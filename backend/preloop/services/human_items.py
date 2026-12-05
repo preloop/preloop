@@ -490,6 +490,98 @@ def provenance_label(
     return f"answered in Preloop by {answered_by or 'a team member'}"
 
 
+#: What an act item records when a person presses Done without a note.
+ACT_DONE_TEXT = "Done"
+#: What an act or provide item records when a person skips it without a note.
+ITEM_SKIPPED_TEXT = "Skipped"
+
+
+def _acted_kind(row: Any) -> Optional[str]:
+    kind = getattr(row, "item_kind", None)
+    return kind if kind in ("act", "provide") else None
+
+
+def provide_value_missing(row: Any, text: Optional[str], *, approving: bool) -> bool:
+    """True when a provide item is being answered without a value."""
+    return (
+        approving
+        and getattr(row, "item_kind", None) == "provide"
+        and not (text or "").strip()
+    )
+
+
+def item_decision_text(
+    row: Any, text: Optional[str], *, approving: bool
+) -> Optional[str]:
+    """The text a decision on an act or provide item records.
+
+    The console answers an act item with approve + "Done" or decline +
+    "Skipped", and a provide item with approve + the typed value. A surface
+    that sends a bare approve or decline (Slack, mobile, the CLI) records
+    the same words, so every reader sees one vocabulary. Decide items,
+    approvals and any decision that carries text are returned unchanged.
+    """
+    kind = _acted_kind(row)
+    if kind is None or (text or "").strip():
+        return text
+    if not approving:
+        return ITEM_SKIPPED_TEXT
+    return ACT_DONE_TEXT if kind == "act" else text
+
+
+def item_outcome(row: Any) -> Optional[str]:
+    """How a decided item ended: answered, done, skipped or dismissed.
+
+    A declined act or provide item was skipped by the person, which is not a
+    declined approval; a declined decide item was dismissed without an
+    answer. None while the item is open.
+    """
+    status = getattr(row, "status", None)
+    kind = getattr(row, "item_kind", None)
+    if kind is None or status not in ("approved", "declined"):
+        return None
+    if status == "declined":
+        return "skipped" if kind in ("act", "provide") else "dismissed"
+    return "done" if kind == "act" else "answered"
+
+
+def skipped_text(kind: Optional[str], note: Optional[str] = None) -> Optional[str]:
+    """What an agent is told when a person skipped its act or provide item.
+
+    Returns None for a decide item (or no item), whose wording is unchanged.
+    ``note`` is the person's own comment; the bare "Skipped" the console
+    sends is not repeated as a note.
+    """
+    if kind == "act":
+        text = (
+            "The person skipped this: they chose not to do it, so treat it as not done."
+        )
+    elif kind == "provide":
+        text = (
+            "The person skipped this: they did not provide a value, so carry "
+            "on without one."
+        )
+    else:
+        return None
+    cleaned = _clean(note).strip()
+    if cleaned and cleaned.lower() != ITEM_SKIPPED_TEXT.lower():
+        text += f" Their note: {cleaned}"
+    return text
+
+
+def declined_reply(kind: Optional[str], message: Optional[str]) -> Optional[str]:
+    """``ask_user``'s reply for a waiting act or provide item a person skipped.
+
+    ``message`` is what the wait loop returned for a declined request
+    ("Tool execution declined: <comment>"). None for a decide item.
+    """
+    note = (message or "").strip()
+    prefix = "Tool execution declined"
+    if note.startswith(prefix):
+        note = note[len(prefix) :].lstrip(": ").strip()
+    return skipped_text(kind, note)
+
+
 def _clean(text: Optional[str]) -> str:
     from preloop.services.operator_notes import _sanitise_body
 
@@ -509,6 +601,7 @@ def render_answer_text(
     brief: Optional[str],
     brief_session_id: Optional[Any],
     brief_written_at: Optional[datetime],
+    kind: Optional[str] = None,
 ) -> str:
     """The text a session receives for one answered item.
 
@@ -522,7 +615,10 @@ def render_answer_text(
         answered_via, answered_by=answered_by, defaulted_at=defaulted_at
     )
     if status == "declined":
-        body = "The question was dismissed without an answer."
+        body = (
+            skipped_text(kind, answer)
+            or "The question was dismissed without an answer."
+        )
     else:
         body = _clean(answer) or "(no answer text)"
     heading = "Correction to an earlier answer" if correction else "Answer"
@@ -696,6 +792,7 @@ def answer_text_for(db: Any, row: Any) -> str:
         brief=continuation.get("brief"),
         brief_session_id=getattr(row, "runtime_session_id", None),
         brief_written_at=getattr(row, "requested_at", None),
+        kind=getattr(row, "item_kind", None),
     )
 
 
@@ -948,8 +1045,8 @@ def ask_user_enabled_for(identity: Any, meta_data: Any) -> bool:
 
     Mirrors the two switches ``tools/list`` applies to builtins: a builtin
     tool configuration that disables ``ask_user`` and the subject governance
-    overrides in ``meta_data``. The full access-rule engine in
-    ``DynamicFastMCP.call_tool`` is MCP-request bound and is not re-run here.
+    overrides in ``meta_data``. The access rules themselves run in
+    :func:`evaluate_filing_policy`.
     """
     from preloop.models.crud import crud_tool_configuration
     from preloop.models.db.session import get_session_factory
@@ -984,6 +1081,203 @@ def ask_user_enabled_for(identity: Any, meta_data: Any) -> bool:
         ):
             return False
     return True
+
+
+@dataclass(frozen=True)
+class FilingPolicy:
+    """What the account's rules say about one ``ask_user`` call.
+
+    Attributes:
+        arguments: The call arguments to file: the caller's, or a redacted
+            copy when a sensitive-data rule redacts what the tool receives.
+        denial: Why the call is refused, or None when it may be filed.
+        code: Machine-readable reason for ``denial``.
+        rule_context: The rule that asked for a person, recorded on the item.
+    """
+
+    arguments: dict[str, Any]
+    denial: Optional[str] = None
+    code: Optional[str] = None
+    rule_context: Optional[dict[str, Any]] = None
+
+
+def _text(value: Any) -> Optional[str]:
+    return str(value) if value is not None else None
+
+
+async def evaluate_filing_policy(
+    identity: Any, arguments: dict[str, Any]
+) -> FilingPolicy:
+    """Run the policy an MCP ``ask_user`` call passes, for ``POST /agents/items``.
+
+    The same three evaluations ``DynamicFastMCP.call_tool`` runs for a
+    builtin tool, called with the same functions and in the same order: the
+    account's sensitive-data rules on the arguments, the access rules
+    (``evaluate_policy_async``) and a resource owner's ceiling on a shared
+    agent. A deny refuses the filing. A rule that asks for approval is
+    recorded on the item, which goes to a person either way; as with the MCP
+    tool, the question keeps its own workflow. Fails closed: if any
+    evaluation raises, the filing is refused.
+
+    Args:
+        identity: The authenticated agent credential (``PermissionIdentity``).
+        arguments: The ``ask_user`` arguments, as an MCP call would carry them.
+
+    Returns:
+        The decision, with the arguments to file.
+    """
+    import asyncio
+    import uuid
+
+    from preloop.api.loop_safety import run_db_off_loop
+    from preloop.models.db.session import get_async_db_session
+    from preloop.services import dynamic_fastmcp as mcp
+    from preloop.services.audit.async_writer import outbox_enabled
+    from preloop.services.policy_evaluator import evaluate_policy_async
+
+    tool = "ask_user"
+    account_id = str(identity.account_id)
+    agent_id = _text(identity.managed_agent_id)
+    session_id = _text(identity.runtime_session_id)
+    user_id = _text(identity.user_id)
+    correlation_id = str(uuid.uuid4())
+    no_workflow = (
+        f"Tool '{tool}' requires approval but no approval workflow is "
+        "configured for this account. Configure an approval workflow (or "
+        "mark one as default) and retry."
+    )
+    try:
+        config, detectors = await run_db_off_loop(
+            lambda: mcp._load_sensitive_data_policy(account_id)
+        )
+        outcome = None
+        bindings: Optional[dict[str, Any]] = None
+        filed = arguments
+        if config is not None:
+            outcome = await asyncio.get_event_loop().run_in_executor(
+                None,
+                lambda: mcp._evaluate_sensitive_tool_target(
+                    config=config,
+                    detector_config=detectors,
+                    target="tool.args",
+                    payload=arguments,
+                    tool_name=tool,
+                    server_name=mcp.BUILTIN_SERVER_NAME,
+                    managed_agent_id=agent_id,
+                    runtime_session_id=session_id,
+                    account_id=account_id,
+                    user_id=user_id,
+                    correlation_id=correlation_id,
+                ),
+            )
+            if outcome.action == "deny":
+                return FilingPolicy(
+                    arguments,
+                    denial=mcp._sensitive_denial_text(outcome, where="tool arguments"),
+                    code="sensitive_data_rule_denied",
+                )
+            if outcome.scan is not None:
+                bindings = outcome.bindings()
+            redact_types = outcome.upstream_redaction_types(config)
+            if redact_types:
+                from preloop.services.sensitive_data.redact import redact_structure
+
+                filed = redact_structure(
+                    arguments,
+                    (
+                        detectors or mcp.sensitive_tool_policy.DetectorConfig()
+                    ).with_types(redact_types),
+                )[0]
+
+        subject = {
+            "api_key_id": _text(identity.api_key_id),
+            "flow_id": _text(identity.flow_id),
+            "managed_agent_id": agent_id,
+            "runtime_session_id": session_id,
+            "runtime_principal_type": identity.runtime_principal_type,
+            "runtime_principal_id": identity.runtime_principal_id,
+            "runtime_principal_name": None,
+        }
+        async with get_async_db_session() as db:
+            decision = await evaluate_policy_async(
+                db=db,
+                tool_name=tool,
+                tool_args=arguments,
+                account_id=uuid.UUID(account_id),
+                user_id=identity.user_id,
+                server_name=mcp.BUILTIN_SERVER_NAME,
+                execution_id=identity.flow_execution_id,
+                tool_source="builtin",
+                extra_bindings=bindings,
+                subject_context=subject,
+                correlation_id=correlation_id,
+                extra_details={
+                    "runtime_session_id": session_id,
+                    "runtime_principal_type": identity.runtime_principal_type,
+                    "runtime_principal_id": identity.runtime_principal_id,
+                    "api_key_id": _text(identity.api_key_id),
+                    "source": "agents_items",
+                },
+            )
+            if outbox_enabled():
+                await db.commit()
+        action, workflow_id, reason = decision
+        owner_action = await run_db_off_loop(
+            lambda: mcp._shared_tool_ceiling(account_id, tool, arguments, agent_id)
+        )
+        if owner_action == "deny":
+            return FilingPolicy(
+                arguments,
+                denial="Tool call denied by the resource owner's policy",
+                code="access_rule_denied",
+            )
+        if owner_action == "require_approval" and action != "deny":
+            action = "require_approval"
+            workflow_id = await run_db_off_loop(
+                lambda: mcp._resolve_approval_workflow_id(account_id, None)
+            )
+        if action == "deny":
+            return FilingPolicy(
+                arguments,
+                denial=f"Access denied: {reason or 'Tool call denied by access rule'}",
+                code="access_rule_denied",
+            )
+        if action == "require_approval":
+            if not workflow_id:
+                return FilingPolicy(
+                    arguments, denial=no_workflow, code="approval_workflow_missing"
+                )
+            return FilingPolicy(
+                filed, rule_context=getattr(decision, "rule_context", None)
+            )
+        if outcome is not None and outcome.action == "require_approval":
+            sensitive_workflow = await run_db_off_loop(
+                lambda: mcp._resolve_approval_workflow_id(
+                    account_id, outcome.approval_workflow
+                )
+            )
+            if not sensitive_workflow:
+                return FilingPolicy(
+                    arguments, denial=no_workflow, code="approval_workflow_missing"
+                )
+            return FilingPolicy(filed, rule_context=outcome.rule_context())
+        return FilingPolicy(filed)
+    except Exception as exc:  # noqa: BLE001 - a rule must never be skipped
+        import logging
+
+        logging.getLogger(__name__).error(
+            "Policy evaluation for a filed ask_user item failed: %s",
+            type(exc).__name__,
+        )
+        return FilingPolicy(
+            arguments,
+            denial=(
+                "Access denied: policy evaluation for 'ask_user' failed and "
+                "the request was blocked as a safety measure. Please retry; "
+                "if this persists, contact your Preloop administrator."
+            ),
+            code="policy_evaluation_failed",
+        )
 
 
 def terminal_answer_allowed(row: Any, approvals_required: int, meta_data: Any) -> bool:

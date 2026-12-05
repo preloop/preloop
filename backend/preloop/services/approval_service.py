@@ -1231,6 +1231,18 @@ class ApprovalService:
         return approval_request
 
     @staticmethod
+    def _item_decision_text(
+        approval_request: ApprovalRequest, comment: Optional[str], *, approving: bool
+    ) -> Optional[str]:
+        """Record "Done" or "Skipped" for a bare decision on an act/provide item.
+
+        Unchanged for approvals, decide items and any decision with text.
+        """
+        from preloop.services.human_items import item_decision_text
+
+        return item_decision_text(approval_request, comment, approving=approving)
+
+    @staticmethod
     def _item_decision_fields(
         approval_request: ApprovalRequest, channel: Optional[str]
     ) -> Dict[str, Any]:
@@ -1720,6 +1732,7 @@ class ApprovalService:
 
         await self._require_consent_owner(approval_request, user_id)
         await self._require_desktop_control_approver(approval_request, user_id)
+        comment = self._item_decision_text(approval_request, comment, approving=True)
 
         # Do not re-decide an already-resolved or expired request.
         guarded = await self._reject_if_not_actionable(approval_request)
@@ -1935,6 +1948,7 @@ class ApprovalService:
             return None
 
         await self._require_consent_owner(approval_request, user_id)
+        comment = self._item_decision_text(approval_request, comment, approving=False)
 
         # Do not re-decide an already-resolved or expired request.
         guarded = await self._reject_if_not_actionable(approval_request)

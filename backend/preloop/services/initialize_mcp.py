@@ -903,6 +903,15 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     "parked_for_human",
                 ):
                     return answer
+            # A person who skips an act or provide item has not declined an
+            # approval: say so, instead of "Tool execution declined".
+            if (
+                item_spec is not None
+                and (approval_meta or {}).get("status") == "declined"
+            ):
+                skipped = human_items.declined_reply(item_spec.kind, answer)
+                if skipped:
+                    return _with_audit_trailer(skipped)
             # Declined / cancelled / timed out — no answer was provided.
             return _with_audit_trailer(
                 f"No answer provided: {answer}" if answer else "No answer provided."

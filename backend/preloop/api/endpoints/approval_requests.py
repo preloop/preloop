@@ -30,7 +30,10 @@ from preloop.services.approval_attribution import (
     attributed_async,
 )
 from preloop.services.approval_service import ApprovalService
-from preloop.services.human_items import is_overrulable_default
+from preloop.services.human_items import (
+    is_overrulable_default,
+    provide_value_missing,
+)
 from preloop.services.product_provenance import confers_publication_authority
 from preloop.models.crud import crud_approval_event, crud_approval_request
 from preloop.models.db.session import get_async_db_session, get_db_session
@@ -132,6 +135,18 @@ def _resolve_form_answer(
     needs no answer: dismissing a question is not filling its form.
     """
     schema, _items = question_form(approval_request.tool_args)
+    if schema is None and provide_value_missing(
+        approval_request, decision.effective_comment, approving=approving
+    ):
+        # A provide item is answered with the value itself. An approve that
+        # carries none would hand the asking agent an empty answer.
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "item_value_required",
+                "message": "This item asks for a value; send it as answer_text",
+            },
+        )
     if schema is None or not approving:
         return None, decision.effective_comment
     try:
@@ -1215,6 +1230,18 @@ async def decide_requests_batch(
                     ok=False,
                     status=approval_request.status,
                     error="This request needs its form filled in; open it to answer",
+                )
+            )
+            continue
+        if provide_value_missing(
+            approval_request, decision.comment, approving=decision.approved
+        ):
+            results.append(
+                ApprovalBatchItemResult(
+                    id=request_id,
+                    ok=False,
+                    status=approval_request.status,
+                    error="This item asks for a value; open it to answer",
                 )
             )
             continue

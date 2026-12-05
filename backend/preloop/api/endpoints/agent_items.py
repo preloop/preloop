@@ -109,6 +109,7 @@ def _state(db: Any, row: ApprovalRequest, *, now: datetime) -> HumanItemState:
         structured_answer=row.structured_answer if decided else None,
         answered_via=row.answered_via if decided else None,  # type: ignore[arg-type]
         answered_by=human_items._answered_by(db, row) if decided else None,
+        outcome=human_items.item_outcome(row),  # type: ignore[arg-type]
         unverified=decided and row.answered_via == "terminal",
         picked_up_at=row.picked_up_at,
         defaulted_at=row.defaulted_at,
@@ -166,8 +167,9 @@ async def file_item(
 ) -> HumanItemFiled:
     """File a human item without blocking and return its one-time token.
 
-    Same workflow resolution, notifications and approval machinery as
-    ``ask_user`` (``require_approval`` in file-only mode).
+    Same policy, workflow resolution, notifications and approval machinery
+    as ``ask_user`` (``require_approval`` in file-only mode). A call the
+    account's rules deny is refused with 403 and a ``code``.
     """
     from preloop.services.approval_attribution import (
         CallerAttribution,
@@ -182,6 +184,36 @@ async def file_item(
     )
 
     identity, meta = await _authenticate(authorization)
+    if not await run_db_off_loop(
+        lambda: human_items.ask_user_enabled_for(identity, meta)
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "tool_disabled", "message": "ask_user is disabled"},
+        )
+    # The policy an MCP ask_user call passes in DynamicFastMCP.call_tool:
+    # sensitive-data rules, access rules and a resource owner's ceiling. It
+    # sees the arguments an MCP call would carry, so the repository and the
+    # dialog flag (which the CLI adds) are left out.
+    call_arguments = payload.model_dump(
+        exclude={"repository", "dialog_shown"}, exclude_none=True
+    )
+    policy = await human_items.evaluate_filing_policy(identity, call_arguments)
+    if policy.denial:
+        raise HTTPException(
+            status_code=403,
+            detail={"code": policy.code, "message": policy.denial},
+        )
+    if policy.arguments is not call_arguments:
+        # A sensitive-data rule redacts what the tool receives: file the
+        # redacted question, as the MCP tool would.
+        payload = HumanItemCreate.model_validate(
+            {
+                **policy.arguments,
+                "repository": payload.repository,
+                "dialog_shown": payload.dialog_shown,
+            }
+        )
     options = [str(o) for o in (payload.options or []) if str(o).strip()]
     try:
         spec = human_items.validate_item_arguments(
@@ -207,13 +239,6 @@ async def file_item(
     except (human_items.HumanItemError, QuestionSchemaError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    if not await run_db_off_loop(
-        lambda: human_items.ask_user_enabled_for(identity, meta)
-    ):
-        raise HTTPException(
-            status_code=403,
-            detail={"code": "tool_disabled", "message": "ask_user is disabled"},
-        )
     workflow_id, error, _meta = await run_db_off_loop(
         lambda: human_items.resolve_question_workflow(
             identity.account_id, payload.approval_workflow
@@ -261,6 +286,7 @@ async def file_item(
             workflow_id=workflow_id,
             return_comment_on_approve=True,
             requested_timeout_seconds=payload.timeout_seconds,
+            rule_context=policy.rule_context,
             **human_items.require_approval_item_kwargs(spec, extra_columns=extra),
         )
     try:

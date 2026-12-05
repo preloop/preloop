@@ -355,6 +355,18 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     picked_up_at: Optional[datetime] = None
     defaulted_at: Optional[datetime] = None
     held_at: Optional[datetime] = None
+    # Display name of the person who decided a human item. None for anything
+    # that is not a human item, and for a terminal answer or an applied
+    # default, where no identified person stands behind the answer. Set by
+    # services/approval_attribution.attach_attribution.
+    answered_by: Optional[str] = None
+    # Read from the row to derive ``delivery_stale``; never serialized.
+    delivery_stale_at: Optional[datetime] = Field(None, exclude=True)
+
+    @computed_field
+    def delivery_stale(self) -> bool:
+        """True when nobody picked the answer up within the delivery window."""
+        return self.delivery_stale_at is not None
 
     @computed_field
     def effective_urgency(self) -> Optional[str]:

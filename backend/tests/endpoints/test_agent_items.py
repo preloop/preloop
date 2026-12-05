@@ -152,6 +152,7 @@ class World:
                 AgentControlCommand,
                 models.ApprovalRequest,
                 models.ApprovalWorkflow,
+                models.ToolAccessRule,
                 models.ToolConfiguration,
                 models.ApiKey,
             ):
@@ -792,3 +793,342 @@ async def test_session_start_request_reads_the_repository() -> None:
         }
     )
     assert hi.repo_key_for(payload.repository) == "github.com/example/app"
+
+
+# ---------------------------------------------------------------------------
+# Filing runs the policy an MCP ask_user call passes
+# ---------------------------------------------------------------------------
+
+
+def _ask_user_rule(
+    world: World, action: str, expression: str | None = None
+) -> uuid.UUID:
+    """Store one access rule on the account's ``ask_user`` builtin."""
+    with Session(world.engine) as db:
+        config = models.ToolConfiguration(
+            account_id=world.account_id,
+            tool_name="ask_user",
+            tool_source="builtin",
+            is_enabled=True,
+        )
+        db.add(config)
+        db.flush()
+        rule = models.ToolAccessRule(
+            account_id=world.account_id,
+            tool_configuration_id=config.id,
+            action=action,
+            priority=0,
+            condition_expression=expression,
+            condition_type="cel" if expression else "simple",
+            description="No questions about production",
+            is_enabled=True,
+        )
+        db.add(rule)
+        db.commit()
+        return rule.id
+
+
+def _item_count(world: World) -> int:
+    with Session(world.engine) as db:
+        return (
+            db.query(models.ApprovalRequest)
+            .filter(models.ApprovalRequest.account_id == world.account_id)
+            .count()
+        )
+
+
+async def test_filing_is_refused_when_an_access_rule_denies_ask_user(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    _ask_user_rule(world, "deny")
+    response = await api.post(BASE, json={"question": "Which region?"}, headers=AUTH)
+    assert response.status_code == 403, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "access_rule_denied"
+    assert "No questions about production" in detail["message"]
+    assert _item_count(world) == 0
+
+
+async def test_a_conditional_deny_reads_the_question_arguments(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    _ask_user_rule(world, "deny", 'args.question.contains("production")')
+    refused = await api.post(
+        BASE, json={"question": "Drop the production table?"}, headers=AUTH
+    )
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"]["code"] == "access_rule_denied"
+    filed = await _file(api, question="Which region?")
+    assert filed["status"] == "pending"
+    assert _item_count(world) == 1
+
+
+async def test_the_cli_only_fields_are_not_shown_to_the_rules(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    seen: dict[str, Any] = {}
+
+    async def allow(**kwargs: Any) -> tuple[str, None, None]:
+        seen.update(kwargs)
+        return ("allow", None, None)
+
+    with patch("preloop.services.policy_evaluator.evaluate_policy_async", allow):
+        await _file(api, kind="act")
+    assert seen["tool_name"] == "ask_user"
+    assert seen["tool_source"] == "builtin"
+    assert seen["tool_args"]["kind"] == "act"
+    assert "repository" not in seen["tool_args"]
+    assert "dialog_shown" not in seen["tool_args"]
+    assert seen["subject_context"]["api_key_id"] == str(world.api_key_id)
+    assert seen["account_id"] == world.account_id
+
+
+async def test_a_require_approval_rule_is_recorded_on_the_filed_item(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    rule_id = _ask_user_rule(world, "require_approval")
+    filed = await _file(api)
+    context = world.row(filed["id"]).rule_context
+    assert isinstance(context, dict)
+    assert str(rule_id) in str(context)
+
+
+async def test_filing_fails_closed_when_the_rules_cannot_be_evaluated(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    async def broken(**_kwargs: Any) -> None:
+        raise RuntimeError("database is away")
+
+    with patch("preloop.services.policy_evaluator.evaluate_policy_async", broken):
+        response = await api.post(BASE, json={"question": "q"}, headers=AUTH)
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"]["code"] == "policy_evaluation_failed"
+    assert "database is away" not in response.text
+    assert _item_count(world) == 0
+
+
+async def test_filing_fails_closed_when_the_sensitive_policy_cannot_be_read(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    with patch(
+        "preloop.services.dynamic_fastmcp._load_sensitive_data_policy",
+        side_effect=RuntimeError("malformed block"),
+    ):
+        response = await api.post(BASE, json={"question": "q"}, headers=AUTH)
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"]["code"] == "policy_evaluation_failed"
+    assert _item_count(world) == 0
+
+
+class _SensitiveOutcome:
+    """The parts of a sensitive-data outcome the filing route reads."""
+
+    scan = None
+    rule = None
+    rule_id = "pii-1"
+    reason = None
+    approval_workflow = None
+
+    def __init__(self, action: str, redact: tuple[str, ...] = ()) -> None:
+        self.action = action
+        self._redact = redact
+
+    def upstream_redaction_types(self, _config: Any) -> tuple[str, ...]:
+        return self._redact
+
+    def detector_summary(self) -> dict[str, Any]:
+        return {"pii.types_found": ["email"]}
+
+    def rule_context(self) -> dict[str, Any]:
+        return {"source": "sensitive_data_rule", "rule_id": self.rule_id}
+
+
+def _sensitive(outcome: _SensitiveOutcome) -> Any:
+    from contextlib import ExitStack
+
+    stack = ExitStack()
+    stack.enter_context(
+        patch(
+            "preloop.services.dynamic_fastmcp._load_sensitive_data_policy",
+            return_value=(object(), None),
+        )
+    )
+    stack.enter_context(
+        patch(
+            "preloop.services.dynamic_fastmcp._evaluate_sensitive_tool_target",
+            return_value=outcome,
+        )
+    )
+    return stack
+
+
+async def test_filing_is_refused_when_a_sensitive_data_rule_denies_the_arguments(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    with _sensitive(_SensitiveOutcome("deny")):
+        response = await api.post(
+            BASE, json={"question": "Mail jane.doe@example.com?"}, headers=AUTH
+        )
+    assert response.status_code == 403, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "sensitive_data_rule_denied"
+    assert "email" in detail["message"]
+    assert "jane.doe@example.com" not in detail["message"]
+    assert _item_count(world) == 0
+
+
+async def test_a_sensitive_data_rule_that_wants_a_person_is_recorded(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    with _sensitive(_SensitiveOutcome("require_approval")):
+        filed = await _file(api)
+    assert world.row(filed["id"]).rule_context == {
+        "source": "sensitive_data_rule",
+        "rule_id": "pii-1",
+    }
+
+
+async def test_a_redacting_rule_files_the_redacted_question(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    def redact(arguments: dict[str, Any], _config: Any) -> tuple[dict[str, Any], int]:
+        return {**arguments, "question": "Mail [EMAIL]?"}, 1
+
+    detectors = type("Detectors", (), {"with_types": lambda self, types: self})()
+    with (
+        _sensitive(_SensitiveOutcome("allow", redact=("email",))),
+        patch(
+            "preloop.services.dynamic_fastmcp._load_sensitive_data_policy",
+            return_value=(object(), detectors),
+        ),
+        patch("preloop.services.sensitive_data.redact.redact_structure", redact),
+    ):
+        filed = await _file(api, question="Mail jane.doe@example.com?", kind="act")
+    row = world.row(filed["id"])
+    assert row.tool_args["question"] == "Mail [EMAIL]?"
+    assert row.item_kind == "act"
+    assert row.repo_key == "github.com/example/app"
+    assert row.dialog_shown is True
+
+
+async def test_a_disabled_ask_user_is_refused_before_the_rules_run(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    rules = AsyncMock()
+    with (
+        patch("preloop.services.human_items.ask_user_enabled_for", return_value=False),
+        patch("preloop.services.human_items.evaluate_filing_policy", rules),
+    ):
+        response = await api.post(BASE, json={"question": "q"}, headers=AUTH)
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"]["code"] == "tool_disabled"
+    rules.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# Act and provide items: done, skipped and a provided value
+# ---------------------------------------------------------------------------
+
+
+async def _console_decline(world: World, item_id: Any, comment: str | None) -> None:
+    async with _Service() as service:
+        await service.decline_request(
+            uuid.UUID(str(item_id)),
+            comment,
+            user_id=world.approver_id,
+            channel="console",
+        )
+
+
+async def _read(api: httpx.AsyncClient, filed: dict[str, Any]) -> dict[str, Any]:
+    response = await api.get(
+        f"{BASE}/{filed['id']}",
+        headers={**AUTH, "X-Preloop-Item-Token": filed["token"]},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def test_act_item_done_reads_as_done(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    filed = await _file(api, kind="act", question="Rotate the key", options=[])
+    await _console_answer(world, filed["id"], "Done")
+    state = await _read(api, filed)
+    assert state["status"] == "approved"
+    assert state["answer"] == "Done"
+    assert state["outcome"] == "done"
+
+
+async def test_act_item_skip_reads_as_skipped_not_declined(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    filed = await _file(api, kind="act", question="Rotate the key", options=[])
+    await _console_decline(world, filed["id"], "Skipped")
+    state = await _read(api, filed)
+    assert state["status"] == "declined"
+    assert state["outcome"] == "skipped"
+    assert state["answer"] == "Skipped"
+    assert state["answered_via"] == "console"
+    (answer,) = world.answers(filed["id"])
+    assert "The person skipped this" in answer.body
+    assert "treat it as not done" in answer.body
+    assert "declined" not in answer.body.lower()
+    assert "dismissed" not in answer.body.lower()
+
+
+@pytest.mark.parametrize(
+    "kind,approving,recorded",
+    [
+        ("act", True, "Done"),
+        ("act", False, "Skipped"),
+        ("provide", False, "Skipped"),
+    ],
+)
+async def test_a_bare_decision_from_any_surface_records_the_same_words(
+    api: httpx.AsyncClient, world: World, kind: str, approving: bool, recorded: str
+) -> None:
+    filed = await _file(api, kind=kind, question="Rotate the key", options=[])
+    if approving:
+        async with _Service() as service:
+            await service.approve_request(
+                uuid.UUID(filed["id"]), None, user_id=world.approver_id, channel="slack"
+            )
+    else:
+        await _console_decline(world, filed["id"], None)
+    assert world.row(filed["id"]).approver_comment == recorded
+
+
+async def test_provide_item_returns_the_value_and_a_skip_says_so(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    filed = await _file(api, kind="provide", question="Staging URL?", options=[])
+    await _console_answer(world, filed["id"], "https://staging.example.com")
+    state = await _read(api, filed)
+    assert state["answer"] == "https://staging.example.com"
+    assert state["outcome"] == "answered"
+
+    skipped = await _file(api, kind="provide", question="Staging URL?", options=[])
+    await _console_decline(world, skipped["id"], "Skipped")
+    assert (await _read(api, skipped))["outcome"] == "skipped"
+    (answer,) = world.answers(skipped["id"])
+    assert "did not provide a value" in answer.body
+
+
+async def test_a_dismissed_decide_item_keeps_its_wording(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    filed = await _file(api)
+    await _console_decline(world, filed["id"], None)
+    state = await _read(api, filed)
+    assert state["outcome"] == "dismissed"
+    assert world.row(filed["id"]).approver_comment is None
+    (answer,) = world.answers(filed["id"])
+    assert "dismissed without an answer" in answer.body
+
+
+async def test_an_open_item_has_no_outcome(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    filed = await _file(api, kind="act")
+    assert (await _read(api, filed))["outcome"] is None

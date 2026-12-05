@@ -28808,9 +28808,11 @@ paths:
       description: 'File a human item without blocking and return its one-time token.
 
 
-        Same workflow resolution, notifications and approval machinery as
+        Same policy, workflow resolution, notifications and approval machinery
 
-        ``ask_user`` (``require_approval`` in file-only mode).'
+        as ``ask_user`` (``require_approval`` in file-only mode). A call the
+
+        account''s rules deny is refused with 403 and a ``code``.'
       operationId: file_item_api_v1_agents_items_post
       parameters:
       - name: authorization
@@ -38171,6 +38173,16 @@ components:
             format: date-time
           - type: 'null'
           title: Held At
+        answered_by:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Answered By
+        delivery_stale:
+          type: boolean
+          title: Delivery Stale
+          description: True when nobody picked the answer up within the delivery window.
+          readOnly: true
         effective_urgency:
           anyOf:
           - type: string
@@ -38287,6 +38299,7 @@ components:
       - approver_comment
       - webhook_posted_at
       - webhook_error
+      - delivery_stale
       - effective_urgency
       - risk_level
       - was_bypassed
@@ -56236,6 +56249,19 @@ components:
           - type: string
           - type: 'null'
           title: Answered By
+        outcome:
+          anyOf:
+          - type: string
+            enum:
+            - answered
+            - done
+            - skipped
+            - dismissed
+          - type: 'null'
+          title: Outcome
+          description: How a decided item ended. A declined act or provide item is
+            'skipped' (the person chose not to do it or gave no value), not a declined
+            approval; a declined decide item is 'dismissed'.
         unverified:
           type: boolean
           title: Unverified

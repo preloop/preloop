@@ -145,6 +145,15 @@ trail as approvals.
   the same user in the same repository; `record` only records the answer.
   `resume` and `record` need `blocks` or a brief
 
+A person answers an `act` item with Done or Skip, and a `provide` item with
+the value (it cannot be answered without one). A skipped item is not a declined
+approval: the agent is told "The person skipped this", with the person's note
+if they left one.
+
+A question filed by the CLI's terminal bridge passes the same sensitive-data
+rules and access rules as an `ask_user` call over MCP. A call a rule denies is
+not filed.
+
 Accounts without the flag see the tool exactly as described above.
 
 ---

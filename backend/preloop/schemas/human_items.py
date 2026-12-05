@@ -126,6 +126,14 @@ class HumanItemState(BaseModel):
     structured_answer: Optional[Dict[str, Any]] = None
     answered_via: Optional[AnsweredVia] = None
     answered_by: Optional[str] = None
+    outcome: Optional[Literal["answered", "done", "skipped", "dismissed"]] = Field(
+        None,
+        description=(
+            "How a decided item ended. A declined act or provide item is "
+            "'skipped' (the person chose not to do it or gave no value), not "
+            "a declined approval; a declined decide item is 'dismissed'."
+        ),
+    )
     unverified: bool = Field(
         False, description="True for an answer typed into a terminal dialog"
     )
