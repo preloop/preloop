@@ -1378,12 +1378,14 @@ def read_flow_executions(
                 skip=skip,
                 limit=limit,
                 statuses=statuses,
+                exclude_statuses=excluded,
                 started_after=started_after,
             )
             total = crud.crud_ci_execution.count(
                 db,
                 context=current_user,
                 statuses=statuses,
+                exclude_statuses=excluded,
                 started_after=started_after,
             )
         except PermissionError:

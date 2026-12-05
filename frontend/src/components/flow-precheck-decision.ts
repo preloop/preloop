@@ -16,6 +16,7 @@ import {
   type PrecheckItem,
 } from '../utils/flow-precheck';
 import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
+import { isSafeSubjectUrl } from '../utils/execution-subject';
 
 /**
  * A pre-check decision (#2541): the decision, why, the rule that decided,
@@ -105,13 +106,16 @@ export class FlowPrecheckDecision extends LitElement {
 
   private renderItem(item: PrecheckItem) {
     const label = precheckItemLabel(item);
+    // Item URLs are tracker data (a commit status target_url is free text),
+    // so only http(s) and same-origin paths become links.
+    const href = item.url && isSafeSubjectUrl(item.url) ? item.url : null;
     const reasons = (item.reasons || []).map((reason) =>
       reason.replace(/_/g, ' ')
     );
     return html`<li data-precheck-item>
       ${
-        item.url
-          ? html`<a href=${item.url} target="_blank" rel="noopener noreferrer"
+        href
+          ? html`<a href=${href} target="_blank" rel="noopener noreferrer"
               >${label}</a
             >`
           : label

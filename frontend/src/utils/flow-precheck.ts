@@ -56,6 +56,28 @@ export const PULL_REQUEST_NEED_LABELS: Record<
 export const MAX_PRECHECK_CHECKS = 8;
 /** Largest `max_items` and `min_count` (server: MAX_PRECHECK_MAX_ITEMS). */
 export const MAX_PRECHECK_ITEMS = 50;
+/** Largest hours value (server: MAX_PRECHECK_HOURS, one year). */
+export const MAX_PRECHECK_HOURS = 24 * 365;
+
+/** The server's `Hours` type: above 0, at most a year. */
+function hoursError(label: string, value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  const hours = Number(value);
+  if (!Number.isFinite(hours) || hours <= 0 || hours > MAX_PRECHECK_HOURS) {
+    return `${label} must be more than 0 and at most ${MAX_PRECHECK_HOURS} hours.`;
+  }
+  return null;
+}
+
+/** `min_count` and `max_items`: whole numbers from 1 to MAX_PRECHECK_ITEMS. */
+function countError(label: string, value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  const count = Number(value);
+  if (!Number.isInteger(count) || count < 1 || count > MAX_PRECHECK_ITEMS) {
+    return `${label} must be a whole number from 1 to ${MAX_PRECHECK_ITEMS}.`;
+  }
+  return null;
+}
 
 /** One check as stored. Keys the form does not render are kept as they are. */
 export interface PrecheckCheck {
@@ -205,7 +227,30 @@ export function precheckDraftError(precheck: FlowPrecheck): string | null {
     }
     if (seen.has(check.id)) return `Two checks are named "${check.id}".`;
     seen.add(check.id);
+    const since = check.since as { hours?: unknown } | string | undefined;
+    const exclude = check.exclude as
+      { claim_max_age_hours?: unknown } | undefined;
+    const rangeError =
+      hoursError(`${check.id}: idle hours`, check.idle_hours) ||
+      hoursError(
+        `${check.id}: since hours`,
+        since && typeof since === 'object' ? (since.hours ?? null) : null
+      ) ||
+      hoursError(
+        `${check.id}: claim age`,
+        exclude && typeof exclude === 'object'
+          ? (exclude.claim_max_age_hours ?? null)
+          : null
+      ) ||
+      countError(`${check.id}: minimum count`, check.min_count) ||
+      countError(`${check.id}: most items`, check.max_items);
+    if (rangeError) return rangeError;
   }
+  const skipHoursError = hoursError(
+    'Run anyway after',
+    precheck.max_skip_hours
+  );
+  if (skipHoursError) return skipHoursError;
   if (!(precheck.applies_to || ['schedule']).length) {
     return 'Choose at least one kind of run the pre-check applies to.';
   }

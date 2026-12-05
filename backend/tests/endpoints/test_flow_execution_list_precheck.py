@@ -136,3 +136,47 @@ def test_normalize_status_filters_accepts_comma_separated_exclusions():
         "SKIPPED",
         "STOPPED",
     ]
+
+
+@pytest.mark.asyncio
+async def test_restricted_ci_list_honours_exclude_status(mocker):
+    """A CI-authenticated caller gets the same exclusions as a user does."""
+    from uuid import uuid4
+
+    from preloop.models import crud
+    from preloop.models.crud.ci_principal import CiAuthorizationContext
+    from preloop.schemas.ci_principal import CiAction
+    from sqlalchemy.orm import Session
+
+    context = CiAuthorizationContext(
+        account_id=uuid4(),
+        principal_id=uuid4(),
+        key_id=uuid4(),
+        project_id=uuid4(),
+        flow_id=uuid4(),
+        tracker_id=uuid4(),
+        repository_identifier="12345",
+        repository_slug="example/repository",
+        tracker_type="github",
+        tracker_url=None,
+        actions=frozenset(CiAction),
+    )
+    # The permission wrapper re-reads the CI principal; keep it synthetic.
+    mocker.patch.object(crud.crud_ci_principal, "authorize", return_value=context)
+    list_rows = mocker.patch.object(crud.crud_ci_execution, "list", return_value=[])
+    count_rows = mocker.patch.object(crud.crud_ci_execution, "count", return_value=0)
+    response = Response()
+
+    rows = await maybe_await(
+        flows.read_flow_executions(
+            response=response,
+            db=mocker.MagicMock(spec=Session),
+            exclude_status=["skipped"],
+            current_user=context,
+        )
+    )
+
+    assert rows == []
+    assert list_rows.call_args.kwargs["exclude_statuses"] == ["SKIPPED"]
+    assert count_rows.call_args.kwargs["exclude_statuses"] == ["SKIPPED"]
+    assert response.headers["X-Total-Count"] == "0"

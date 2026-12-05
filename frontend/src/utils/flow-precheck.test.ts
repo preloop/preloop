@@ -110,6 +110,31 @@ describe('flow-precheck', () => {
     expect(precheckDraftError({ ...draft, applies_to: [] })).to.contain(
       'applies to'
     );
+    const one = (patch: Record<string, unknown>) => ({
+      ...draft,
+      checks: [{ id: 'a', type: 'open_pull_requests', ...patch }],
+    });
+    expect(precheckDraftError(one({ idle_hours: 0.5 }))).to.equal(null);
+    expect(precheckDraftError(one({ idle_hours: 0 }))).to.contain('idle hours');
+    expect(precheckDraftError(one({ idle_hours: 8761 }))).to.contain('8760');
+    expect(precheckDraftError(one({ since: { hours: 0 } }))).to.contain(
+      'since'
+    );
+    expect(precheckDraftError(one({ since: 'last_run' }))).to.equal(null);
+    expect(
+      precheckDraftError(one({ exclude: { claim_max_age_hours: -2 } }))
+    ).to.contain('claim age');
+    expect(precheckDraftError(one({ min_count: 0 }))).to.contain('minimum');
+    expect(precheckDraftError(one({ max_items: 1.5 }))).to.contain(
+      'most items'
+    );
+    expect(precheckDraftError(one({ max_items: 50 }))).to.equal(null);
+    expect(precheckDraftError({ ...draft, max_skip_hours: 0 })).to.contain(
+      'Run anyway after'
+    );
+    expect(precheckDraftError({ ...draft, max_skip_hours: null })).to.equal(
+      null
+    );
   });
 
   it('gives a new check an unused id and drops keys a new type refuses', () => {

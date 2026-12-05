@@ -160,4 +160,42 @@ describe('PreloopFlowForm pre-check section', () => {
     expect(listener.callCount).to.equal(0);
     expect((element as any).formError).to.contain('at least one check');
   });
+
+  it('refuses out-of-range hours and counts before the server sees them', async () => {
+    const element = await mount({ precheck });
+    const listener = sandbox.spy();
+    element.addEventListener('flow-submit', listener);
+    const cases: Array<[Record<string, unknown>, string]> = [
+      [{ idle_hours: 0 }, 'idle hours'],
+      [{ min_count: 0 }, 'minimum count'],
+      [{ max_items: 51 }, 'most items'],
+      [{ since: { hours: -1 } }, 'since hours'],
+    ];
+    for (const [patch, message] of cases) {
+      const [first, ...rest] = precheck.checks;
+      editor(element).dispatchEvent(
+        new CustomEvent('precheck-change', {
+          detail: {
+            value: { ...precheck, checks: [{ ...first, ...patch }, ...rest] },
+          },
+          bubbles: true,
+          composed: true,
+        })
+      );
+      await element.updateComplete;
+      await (element as any).handleFormSubmit(new Event('submit'));
+      expect((element as any).formError, message).to.contain(message);
+    }
+    editor(element).dispatchEvent(
+      new CustomEvent('precheck-change', {
+        detail: { value: { ...precheck, max_skip_hours: 0 } },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await element.updateComplete;
+    await (element as any).handleFormSubmit(new Event('submit'));
+    expect((element as any).formError).to.contain('Run anyway after');
+    expect(listener.callCount).to.equal(0);
+  });
 });

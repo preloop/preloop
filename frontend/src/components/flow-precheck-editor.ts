@@ -362,7 +362,7 @@ export class FlowPrecheckEditor extends LitElement {
               ['idle_hours'],
               'Idle for at least (hours)',
               'Blank: any pull request, however recent.',
-              { min: 0 }
+              { min: 1 }
             )}
             ${this.nameListInput(
               index,
