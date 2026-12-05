@@ -31,8 +31,10 @@ from __future__ import annotations
 
 import logging
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -107,6 +109,25 @@ def attribution_from_user_context(user_context: Any) -> CallerAttribution:
     )
 
 
+#: Attribution of a non-MCP caller that authenticated itself (the CLI
+#: bridge's /agents/items routes). Consulted before the MCP user context.
+_attribution_override: ContextVar[Optional[CallerAttribution]] = ContextVar(
+    "approval_caller_attribution_override", default=None
+)
+
+
+@contextmanager
+def caller_attribution_override(
+    attribution: CallerAttribution,
+) -> Iterator[None]:
+    """Attribute approvals created inside the block to ``attribution``."""
+    token = _attribution_override.set(attribution)
+    try:
+        yield
+    finally:
+        _attribution_override.reset(token)
+
+
 def current_caller_attribution() -> CallerAttribution:
     """Attribution for the MCP request being served, if there is one.
 
@@ -114,6 +135,9 @@ def current_caller_attribution() -> CallerAttribution:
     than raising: an approval must still be creatable when we cannot say who
     asked, it just shows fewer links.
     """
+    override = _attribution_override.get()
+    if override is not None:
+        return override
     try:
         from preloop.services.dynamic_fastmcp_http import get_current_user_context
 

@@ -28805,7 +28805,12 @@ paths:
       tags:
       - Human Items
       summary: File Item
-      description: File a human item without blocking and return its one-time token.
+      description: 'File a human item without blocking and return its one-time token.
+
+
+        Same workflow resolution, notifications and approval machinery as
+
+        ``ask_user`` (``require_approval`` in file-only mode).'
       operationId: file_item_api_v1_agents_items_post
       parameters:
       - name: authorization
@@ -28848,7 +28853,12 @@ paths:
       tags:
       - Human Items
       summary: List Items
-      description: Open and answered-not-picked-up items for the credential's user.
+      description: 'Open and answered-not-picked-up items for the credential''s user.
+
+
+        A list read never stamps ``last_polled_at``: only a token-bearing read
+
+        of one item is a waiting signal.'
       operationId: list_items_api_v1_agents_items_get
       parameters:
       - name: status
@@ -28858,7 +28868,9 @@ paths:
           anyOf:
           - type: string
           - type: 'null'
+          description: open | answered
           title: Status
+        description: open | answered
       - name: repo_key
         in: query
         required: false
@@ -28940,7 +28952,14 @@ paths:
       tags:
       - Human Items
       summary: Get Item
-      description: Status of one item, and the answer once decided.
+      description: 'Status of one item, and the answer once decided.
+
+
+        A read that presents the item''s valid token is the waiter''s signal: it
+
+        stamps ``last_polled_at``, at most once per 15 s per item. A read
+
+        without the token is allowed for the item''s own user and stamps nothing.'
       operationId: get_item_api_v1_agents_items__item_id__get
       parameters:
       - name: item_id
@@ -28993,7 +29012,22 @@ paths:
       tags:
       - Human Items
       summary: Terminal Answer
-      description: Answer from the terminal dialog; first answer wins.
+      description: 'Answer from the terminal dialog; first answer wins.
+
+
+        Accepted only when the item allows terminal answers (an ``ask_user``
+
+        item, one-approval workflow, account switch on), the token matches and
+
+        the item is still pending. Decided under the row lock with
+
+        ``answered_via="terminal"`` and marked unverified. Deliberately skips
+
+        the requester-credential rule and step-up; ``ApprovalService.
+
+        record_terminal_answer`` limits that to one-approval ``ask_user`` rows.
+
+        On conflict returns 409 with the recorded answer and its surface.'
       operationId: terminal_answer_api_v1_agents_items__item_id__terminal_answer_post
       parameters:
       - name: item_id
@@ -61131,6 +61165,16 @@ components:
           title: Session Id
           description: Harness session id. Resolved only against sessions the caller's
             own runtime principal registered, to claim notes for that run.
+        repository:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Repository
+          description: Repository identity the hook observed from its cwd, the same
+            shape /agents/permission-check takes. With human items enabled, answers
+            to this user's questions from this repository ride the response until
+            a session acknowledges them.
       type: object
       title: OperatorNotePendingRequest
       description: 'A harness-side pull for whatever this session has been told.

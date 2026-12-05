@@ -30,6 +30,7 @@ from preloop.services.approval_attribution import (
     attributed_async,
 )
 from preloop.services.approval_service import ApprovalService
+from preloop.services.human_items import is_overrulable_default
 from preloop.services.product_provenance import confers_publication_authority
 from preloop.models.crud import crud_approval_event, crud_approval_request
 from preloop.models.db.session import get_async_db_session, get_db_session
@@ -849,7 +850,9 @@ async def approve_request(
         )
 
         # Check if already resolved
-        if approval_request.status != "pending":
+        if approval_request.status != "pending" and not is_overrulable_default(
+            approval_request
+        ):
             raise HTTPException(
                 status_code=400,
                 detail=f"Request already {approval_request.status}",
@@ -943,7 +946,9 @@ async def decline_request(
         )
 
         # Check if already resolved
-        if approval_request.status != "pending":
+        if approval_request.status != "pending" and not is_overrulable_default(
+            approval_request
+        ):
             raise HTTPException(
                 status_code=400,
                 detail=f"Request already {approval_request.status}",
@@ -1040,7 +1045,9 @@ async def decide_request(
         )
 
         # Check if already resolved
-        if approval_request.status != "pending":
+        if approval_request.status != "pending" and not is_overrulable_default(
+            approval_request
+        ):
             raise HTTPException(
                 status_code=400,
                 detail=f"Request already {approval_request.status}",
@@ -1184,7 +1191,9 @@ async def decide_requests_batch(
                 )
             )
             continue
-        if approval_request.status != "pending":
+        if approval_request.status != "pending" and not is_overrulable_default(
+            approval_request
+        ):
             results.append(
                 ApprovalBatchItemResult(
                     id=request_id,

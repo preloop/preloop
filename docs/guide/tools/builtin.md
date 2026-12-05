@@ -126,6 +126,27 @@ trail as approvals.
 - The agent needs a decision *between options*, not just allow/deny
 - The agent needs a value from the human (a name, an id, a short instruction)
 
+**Human items (opt-in per account):** when an administrator sets
+`human_items_enabled` in the account settings, `ask_user` also takes:
+
+- `kind`: `decide` (default), `act` (the person has to do something) or
+  `provide` (the person has to supply information)
+- `urgency`: `now`, `today` or `whenever`. What people see as `now` is derived
+  from whether the agent is actually waiting, not from this field
+- `due`: ISO 8601 date-time the answer is needed by
+- `default_option` and `apply_default_at_due` (decide only, `due` at least 24
+  hours out): apply the default at the due date unless a person switched
+  auto-defaults off for the account
+- `blocks` and `source`: what the answer unblocks and where the question
+  came from
+- `continuation`: `{mode, brief}`. `waiting` (default) blocks for the answer as
+  before; `resume` files the question and returns at once, and the answer
+  together with the brief (at most 1,500 characters) reaches a later session of
+  the same user in the same repository; `record` only records the answer.
+  `resume` and `record` need `blocks` or a brief
+
+Accounts without the flag see the tool exactly as described above.
+
 ---
 
 ### `get_approval_status`

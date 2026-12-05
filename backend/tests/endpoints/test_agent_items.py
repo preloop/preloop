@@ -1,0 +1,709 @@
+"""The ``/agents/items`` routes and answer delivery, against Postgres.
+
+The routes own their sessions (sync ones off the loop, and the async approval
+service), so these tests commit real rows in a throwaway account and remove
+it afterwards. Notifications and broadcasts are mocked; nothing external runs.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, AsyncIterator, Iterator
+from unittest.mock import AsyncMock, patch
+
+import httpx
+import pytest
+import pytest_asyncio
+from fastapi import FastAPI
+from sqlalchemy import Engine, select
+from sqlalchemy.orm import Session
+
+from preloop.api.endpoints import agent_items
+from preloop.api.endpoints.agent_permission import PermissionIdentity
+from preloop.models import models
+from preloop.models.crud import crud_api_key, crud_user
+from preloop.models.crud import human_items as crud_items
+from preloop.models.models.agent_control_command import AgentControlCommand
+from preloop.services import human_items as hi
+from preloop.services.approval_service import ApprovalService
+
+pytestmark = pytest.mark.asyncio
+
+BASE = "/api/v1/agents/items"
+AUTH = {"Authorization": "Bearer runtime-test-token"}
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+class World:
+    """One committed account with a user, a credential and two workflows."""
+
+    def __init__(self, engine: Engine, meta: dict[str, Any]) -> None:
+        self.engine = engine
+        suffix = uuid.uuid4().hex[:10]
+        with Session(engine) as db:
+            account = models.Account(
+                organization_name=f"Items {suffix}", meta_data=dict(meta)
+            )
+            db.add(account)
+            db.flush()
+            self.account_id = account.id
+            user = crud_user.create(
+                db,
+                obj_in={
+                    "account_id": account.id,
+                    "email": f"asker-{suffix}@example.com",
+                    "username": f"asker-{suffix}",
+                    "full_name": "Jane Doe",
+                    "is_active": True,
+                    "email_verified": True,
+                    "hashed_password": "x",
+                    "user_source": "local",
+                },
+            )
+            approver = crud_user.create(
+                db,
+                obj_in={
+                    "account_id": account.id,
+                    "email": f"approver-{suffix}@example.com",
+                    "username": f"approver-{suffix}",
+                    "full_name": "John Doe",
+                    "is_active": True,
+                    "email_verified": True,
+                    "hashed_password": "x",
+                    "user_source": "local",
+                },
+            )
+            db.flush()
+            self.user_id = user.id
+            self.approver_id = approver.id
+            self.approver_email = approver.email
+            key, _ = crud_api_key.create_runtime_key(
+                db,
+                name="Bridge",
+                account_id=account.id,
+                user_id=user.id,
+                scopes=["mcp:read", "mcp:write"],
+                commit=False,
+            )
+            self.api_key_id = key.id
+            for name, required, default in (
+                ("Single", 1, True),
+                ("Quorum", 2, False),
+            ):
+                db.add(
+                    models.ApprovalWorkflow(
+                        account_id=account.id,
+                        name=name,
+                        approval_type="manual",
+                        is_default=default,
+                        approvals_required=required,
+                        approver_user_ids=[approver.id],
+                    )
+                )
+            db.commit()
+
+    def identity(self) -> PermissionIdentity:
+        return PermissionIdentity(
+            account_id=str(self.account_id),
+            user_id=self.user_id,
+            api_key_id=self.api_key_id,
+            managed_agent_id=None,
+            runtime_session_id=None,
+            managed_agent_name="Agent",
+        )
+
+    def set_meta(self, meta: dict[str, Any]) -> None:
+        with Session(self.engine) as db:
+            account = db.get(models.Account, self.account_id)
+            assert account is not None
+            account.meta_data = dict(meta)
+            db.commit()
+
+    def row(self, item_id: Any) -> models.ApprovalRequest:
+        with Session(self.engine, expire_on_commit=False) as db:
+            row = db.get(models.ApprovalRequest, uuid.UUID(str(item_id)))
+            assert row is not None
+            db.expunge(row)
+            return row
+
+    def answers(self, item_id: Any) -> list[AgentControlCommand]:
+        with Session(self.engine, expire_on_commit=False) as db:
+            rows = list(
+                db.execute(
+                    select(AgentControlCommand).where(
+                        AgentControlCommand.command_id
+                        == crud_items.answer_command_id(item_id)
+                    )
+                ).scalars()
+            )
+            for row in rows:
+                db.expunge(row)
+            return rows
+
+    def cleanup(self) -> None:
+        with Session(self.engine) as db:
+            for model in (
+                AgentControlCommand,
+                models.ApprovalRequest,
+                models.ApprovalWorkflow,
+                models.ToolConfiguration,
+                models.ApiKey,
+            ):
+                db.query(model).filter(model.account_id == self.account_id).delete(
+                    synchronize_session=False
+                )
+            db.query(models.User).filter(
+                models.User.account_id == self.account_id
+            ).delete(synchronize_session=False)
+            db.query(models.Account).filter(
+                models.Account.id == self.account_id
+            ).delete(synchronize_session=False)
+            db.commit()
+
+
+@pytest.fixture
+def mocked_side_effects() -> Iterator[None]:
+    with (
+        patch.object(ApprovalService, "send_notifications", AsyncMock()),
+        patch.object(ApprovalService, "_broadcast_pending", AsyncMock()),
+        patch.object(ApprovalService, "_broadcast_approval_update", AsyncMock()),
+        patch(
+            "preloop.services.approval_helper._deliver_question_in_band",
+            AsyncMock(return_value=False),
+        ),
+    ):
+        yield
+
+
+@pytest_asyncio.fixture
+async def world(
+    approval_db_engine: Engine, mocked_side_effects: None
+) -> AsyncIterator[World]:
+    created = World(approval_db_engine, {"human_items_enabled": True})
+    with patch.object(
+        agent_items,
+        "_resolve_permission_identity",
+        side_effect=lambda _token: created.identity(),
+    ):
+        try:
+            yield created
+        finally:
+            created.cleanup()
+
+
+@pytest_asyncio.fixture
+async def api(world: World) -> AsyncIterator[httpx.AsyncClient]:
+    app = FastAPI()
+    app.include_router(agent_items.router, prefix="/api/v1")
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+        yield client
+
+
+async def _file(api: httpx.AsyncClient, **body: Any) -> dict[str, Any]:
+    payload = {
+        "question": "Which region?",
+        "options": ["eu", "us"],
+        "repository": {"remote": "github.com/example/app"},
+        "dialog_shown": True,
+        **body,
+    }
+    response = await api.post(BASE, json=payload, headers=AUTH)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+async def _console_answer(world: World, item_id: Any, answer: str) -> None:
+    async with _Service() as service:
+        await service.approve_request(
+            uuid.UUID(str(item_id)),
+            answer,
+            user_id=world.approver_id,
+            channel="console",
+        )
+
+
+class _Service:
+    async def __aenter__(self) -> ApprovalService:
+        from preloop.models.db.session import get_async_db_session
+
+        self._cm = get_async_db_session()
+        db = await self._cm.__aenter__()
+        return ApprovalService(db, os.getenv("PRELOOP_URL", "http://localhost"))
+
+    async def __aexit__(self, *exc: Any) -> None:
+        await self._cm.__aexit__(*exc)
+
+
+# ---------------------------------------------------------------------------
+# Filing
+# ---------------------------------------------------------------------------
+
+
+async def test_file_returns_at_once_with_a_one_time_token(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    filed = await _file(api, kind="act", urgency="now")
+    assert filed["status"] == "pending"
+    assert filed["terminal_answer_allowed"] is True
+    row = world.row(filed["id"])
+    assert row.tool_name == "ask_user"
+    assert row.item_kind == "act" and row.urgency == "now"
+    assert row.repo_key == "github.com/example/app"
+    assert row.dialog_shown is True
+    assert row.expires_at is None
+    assert row.terminal_token_hash == hi.hash_item_token(filed["token"])
+    assert filed["token"] not in str(row.tool_args)
+    assert row.api_key_id == world.api_key_id
+
+
+async def test_file_validation_error_is_422(api: httpx.AsyncClient) -> None:
+    response = await api.post(
+        BASE,
+        json={"question": "q", "continuation": {"mode": "dispatch"}},
+        headers=AUTH,
+    )
+    assert response.status_code == 422
+    assert "dispatch" in response.text
+
+
+@pytest.mark.parametrize(
+    "method,path",
+    [
+        ("post", ""),
+        ("get", ""),
+        ("post", "/expire"),
+        ("get", "/{id}"),
+        ("post", "/{id}/terminal-answer"),
+        ("post", "/{id}/ack"),
+    ],
+)
+async def test_unflagged_account_is_refused_everywhere(
+    api: httpx.AsyncClient, world: World, method: str, path: str
+) -> None:
+    world.set_meta({})
+    url = BASE + path.replace("{id}", str(uuid.uuid4()))
+    body = {"question": "q"} if path == "" else {"token": "t", "answer": "a"}
+    kwargs: dict[str, Any] = {"headers": AUTH}
+    if method == "post":
+        kwargs["json"] = body
+    response = await getattr(api, method)(url, **kwargs)
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"]["code"] == "human_items_disabled"
+
+
+async def test_missing_bearer_is_401(api: httpx.AsyncClient) -> None:
+    response = await api.get(BASE)
+    assert response.status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# Terminal answers
+# ---------------------------------------------------------------------------
+
+
+async def test_terminal_answer_decides_and_is_unverified(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    filed = await _file(api)
+    response = await api.post(
+        f"{BASE}/{filed['id']}/terminal-answer",
+        json={"token": filed["token"], "answer": "eu"},
+        headers=AUTH,
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "approved"
+    assert body["answer"] == "eu"
+    assert body["answered_via"] == "terminal"
+    assert body["unverified"] is True
+
+
+@pytest.mark.parametrize(
+    "token,status_code,code",
+    [("wrong", 403, "invalid_item_token"), ("", 422, None)],
+)
+async def test_terminal_answer_token_wrong_or_missing(
+    api: httpx.AsyncClient, token: str, status_code: int, code: str | None
+) -> None:
+    filed = await _file(api)
+    response = await api.post(
+        f"{BASE}/{filed['id']}/terminal-answer",
+        json={"token": token, "answer": "eu"},
+        headers=AUTH,
+    )
+    assert response.status_code == status_code, response.text
+    if code:
+        assert response.json()["detail"]["code"] == code
+
+
+async def test_reused_token_gets_the_recorded_answer(api: httpx.AsyncClient) -> None:
+    filed = await _file(api)
+    url = f"{BASE}/{filed['id']}/terminal-answer"
+    first = await api.post(
+        url, json={"token": filed["token"], "answer": "eu"}, headers=AUTH
+    )
+    assert first.status_code == 200
+    again = await api.post(
+        url, json={"token": filed["token"], "answer": "us"}, headers=AUTH
+    )
+    assert again.status_code == 409
+    assert again.json() == {
+        "code": "already_answered",
+        "status": "approved",
+        "answer": "eu",
+        "answered_via": "terminal",
+        "answered_by": None,
+    }
+
+
+async def test_conflict_returns_the_winner(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    filed = await _file(api)
+    await _console_answer(world, filed["id"], "us")
+    response = await api.post(
+        f"{BASE}/{filed['id']}/terminal-answer",
+        json={"token": filed["token"], "answer": "eu"},
+        headers=AUTH,
+    )
+    assert response.status_code == 409
+    body = response.json()
+    assert body["answer"] == "us"
+    assert body["answered_via"] == "console"
+    assert body["answered_by"] == world.approver_email
+
+
+async def test_two_simultaneous_answers_record_exactly_one(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    filed = await _file(api)
+    url = f"{BASE}/{filed['id']}/terminal-answer"
+    responses = await asyncio.gather(
+        api.post(url, json={"token": filed["token"], "answer": "eu"}, headers=AUTH),
+        api.post(url, json={"token": filed["token"], "answer": "us"}, headers=AUTH),
+    )
+    codes = sorted(r.status_code for r in responses)
+    assert codes == [200, 409]
+    winner = next(r for r in responses if r.status_code == 200).json()["answer"]
+    assert world.row(filed["id"]).approver_comment == winner
+    with Session(world.engine) as db:
+        events = db.execute(
+            select(models.ApprovalEvent).where(
+                models.ApprovalEvent.approval_request_id == uuid.UUID(filed["id"]),
+                models.ApprovalEvent.event_type == "vote_received",
+            )
+        ).all()
+    assert len(events) == 1
+
+
+async def test_quorum_workflow_refuses_terminal_answers(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    filed = await _file(api, approval_workflow="Quorum")
+    assert filed["terminal_answer_allowed"] is False
+    response = await api.post(
+        f"{BASE}/{filed['id']}/terminal-answer",
+        json={"token": filed["token"], "answer": "eu"},
+        headers=AUTH,
+    )
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "terminal_answer_not_allowed"
+    assert world.row(filed["id"]).status == "pending"
+
+
+async def test_quorum_is_not_bypassed_by_the_service_either(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    filed = await _file(api, approval_workflow="Quorum")
+    async with _Service() as service:
+        won, _row = await service.record_terminal_answer(uuid.UUID(filed["id"]), "eu")
+    assert won is False
+    assert world.row(filed["id"]).status == "pending"
+
+
+async def test_account_switch_refuses_terminal_answers(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    world.set_meta({"human_items_enabled": True, "human_items_terminal_answers": False})
+    filed = await _file(api)
+    assert filed["terminal_answer_allowed"] is False
+    response = await api.post(
+        f"{BASE}/{filed['id']}/terminal-answer",
+        json={"token": filed["token"], "answer": "eu"},
+        headers=AUTH,
+    )
+    assert response.status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# Reads and the waiting signal
+# ---------------------------------------------------------------------------
+
+
+async def test_token_read_stamps_at_most_every_15_seconds(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    filed = await _file(api)
+    url = f"{BASE}/{filed['id']}"
+    headers = {**AUTH, agent_items.ITEM_TOKEN_HEADER: filed["token"]}
+    start = _utcnow()
+    clock = {"now": start}
+    with patch.object(hi, "_utcnow", side_effect=lambda: clock["now"]):
+        first = (await api.get(url, headers=headers)).json()
+        assert first["effective_urgency"] == "now"
+        stamped = world.row(filed["id"]).last_polled_at
+        assert stamped == start
+
+        clock["now"] = start + timedelta(seconds=10)
+        await api.get(url, headers=headers)
+        assert world.row(filed["id"]).last_polled_at == start
+
+        clock["now"] = start + timedelta(seconds=16)
+        await api.get(url, headers=headers)
+        assert world.row(filed["id"]).last_polled_at == clock["now"]
+
+        clock["now"] = start + timedelta(seconds=16 + 46)
+        late = (await api.get(f"{BASE}/{filed['id']}", headers=AUTH)).json()
+        assert late["effective_urgency"] == "today"
+
+
+async def test_reads_without_the_token_never_stamp(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    filed = await _file(api)
+    assert (await api.get(f"{BASE}/{filed['id']}", headers=AUTH)).status_code == 200
+    listed = await api.get(BASE, headers=AUTH)
+    assert listed.status_code == 200
+    assert [item["id"] for item in listed.json()["items"]] == [filed["id"]]
+    assert world.row(filed["id"]).last_polled_at is None
+
+
+async def test_wrong_token_read_is_refused(api: httpx.AsyncClient) -> None:
+    filed = await _file(api)
+    response = await api.get(
+        f"{BASE}/{filed['id']}",
+        headers={**AUTH, agent_items.ITEM_TOKEN_HEADER: "nope"},
+    )
+    assert response.status_code == 403
+
+
+async def test_console_list_read_does_not_stamp(
+    api: httpx.AsyncClient, world: World, db_session: Session
+) -> None:
+    from preloop.models.crud import crud_approval_request
+
+    filed = await _file(api)
+    with Session(world.engine) as db:
+        rows = crud_approval_request.get_multi_by_account(
+            db, account_id=str(world.account_id)
+        )
+        assert any(str(r.id) == filed["id"] for r in rows)
+    assert world.row(filed["id"]).last_polled_at is None
+
+
+async def test_server_wait_loop_stamps_like_a_token_read(world: World) -> None:
+    from preloop.services import approval_helper
+
+    filed_id = uuid.uuid4()
+    with patch.object(crud_items, "stamp_polled") as stamp:
+        await approval_helper._stamp_item_poll(filed_id)
+    assert stamp.call_args.kwargs["request_id"] == filed_id
+
+
+# ---------------------------------------------------------------------------
+# Ack and delivery
+# ---------------------------------------------------------------------------
+
+
+async def test_ack_needs_an_answer_and_is_idempotent(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    filed = await _file(api)
+    url = f"{BASE}/{filed['id']}/ack"
+    assert (await api.post(url, headers=AUTH)).status_code == 409
+    await _console_answer(world, filed["id"], "us")
+    first = (await api.post(url, headers=AUTH)).json()
+    second = (await api.post(url, headers=AUTH)).json()
+    assert first["picked_up_at"] is not None
+    assert second["picked_up_at"] == first["picked_up_at"]
+    assert (await api.get(BASE, headers=AUTH)).json()["items"] == []
+
+
+def _pending_text(world: World, repo_key: str | None, now: datetime) -> str | None:
+    with Session(world.engine) as db:
+        return hi.pending_answers_text(
+            db,
+            account_id=world.account_id,
+            user_id=world.user_id,
+            repo_key=repo_key,
+            now=now,
+        )
+
+
+async def test_resume_answer_replays_until_ack_then_stops(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    filed = await _file(
+        api,
+        dialog_shown=False,
+        continuation={"mode": "resume", "brief": "Then pin the region."},
+    )
+    await _console_answer(world, filed["id"], "eu")
+    answer_rows = world.answers(filed["id"])
+    assert len(answer_rows) == 1
+    assert answer_rows[0].kind == "answer"
+    assert answer_rows[0].repo_key == "github.com/example/app"
+    expires_at = answer_rows[0].expires_at
+    assert expires_at is not None and expires_at.tzinfo is not None
+    lifetime = expires_at - datetime.now(timezone.utc)
+    assert timedelta(days=13, hours=23) < lifetime <= timedelta(days=14)
+
+    now = _utcnow()
+    for _ in range(2):  # every session is offered it, again and again
+        text = _pending_text(world, "github.com/example/app", now)
+        assert text is not None
+        assert f"answered in Preloop by {world.approver_email}" in text
+        assert "Then pin the region." in text
+        assert f"`preloop needs ack {filed['id']}`" in text
+    assert _pending_text(world, "github.com/example/other", now) is None
+
+    await api.post(f"{BASE}/{filed['id']}/ack", headers=AUTH)
+    assert _pending_text(world, "github.com/example/app", now) is None
+
+
+async def test_unacked_answer_stops_after_14_days_and_is_flagged(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    filed = await _file(api, continuation={"mode": "resume", "brief": "b"})
+    await _console_answer(world, filed["id"], "eu")
+    later = _utcnow() + timedelta(days=14, minutes=1)
+    assert _pending_text(world, "github.com/example/app", later) is None
+    assert world.row(filed["id"]).delivery_stale_at is not None
+    assert world.answers(filed["id"])[0].status == "expired"
+
+
+async def test_record_item_is_not_delivered(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    filed = await _file(api, continuation={"mode": "record"}, blocks="notes")
+    await _console_answer(world, filed["id"], "eu")
+    assert world.answers(filed["id"]) == []
+
+
+async def test_terminal_answer_delivery_is_labelled_unverified(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    filed = await _file(api)
+    await api.post(
+        f"{BASE}/{filed['id']}/terminal-answer",
+        json={"token": filed["token"], "answer": "eu"},
+        headers=AUTH,
+    )
+    text = _pending_text(world, "github.com/example/app", _utcnow())
+    assert text is not None and "answered in terminal, unverified" in text
+    assert "<operator-note" not in text
+
+
+async def test_notes_pending_route_carries_answers_for_flagged_accounts(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    from types import SimpleNamespace
+
+    from preloop.api.endpoints.operator_notes import _pending_item_answers
+    from preloop.schemas.operator_notes import OperatorNotePendingRequest
+
+    filed = await _file(api, continuation={"mode": "resume", "brief": "b"})
+    await _console_answer(world, filed["id"], "eu")
+    context = SimpleNamespace(
+        api_key=SimpleNamespace(user_id=world.user_id, account_id=world.account_id)
+    )
+    payload = OperatorNotePendingRequest(
+        repository={"remote": "github.com/example/app"}
+    )
+    with Session(world.engine) as db:
+        text = _pending_item_answers(db, context, payload)
+        assert text is not None and filed["id"] in text
+    world.set_meta({})
+    with Session(world.engine) as db:
+        assert _pending_item_answers(db, context, payload) is None
+
+
+# ---------------------------------------------------------------------------
+# Expiry: defaulted, overdue, held and the correction path
+# ---------------------------------------------------------------------------
+
+
+async def test_expire_defaults_holds_and_leaves_overdue(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    due = (_utcnow() + timedelta(hours=25)).isoformat()
+    defaulted = await _file(
+        api, due=due, default_option="eu", apply_default_at_due=True
+    )
+    overdue = await _file(api, due=due)
+    held = await _file(api, kind="provide", due=due)
+    later = _utcnow() + timedelta(hours=26)
+    with patch.object(hi, "_utcnow", return_value=later):
+        response = await api.post(f"{BASE}/expire", headers=AUTH)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body == {
+        "defaulted": [defaulted["id"]],
+        "held": [held["id"]],
+        "overdue": [overdue["id"]],
+    }
+    row = world.row(defaulted["id"])
+    assert (row.status, row.answered_via, row.approver_comment) == (
+        "approved",
+        "default",
+        "eu",
+    )
+    assert row.defaulted_at is not None
+    assert world.row(overdue["id"]).status == "pending"
+    held_row = world.row(held["id"])
+    assert held_row.status == "pending" and held_row.held_at is not None
+
+    text = _pending_text(world, "github.com/example/app", _utcnow())
+    assert text is not None and "default applied on" in text
+
+
+async def test_auto_defaults_switched_off_leaves_the_item_overdue(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    due = (_utcnow() + timedelta(hours=25)).isoformat()
+    world.set_meta({"human_items_enabled": True, "human_items_auto_defaults": False})
+    filed = await _file(api, due=due, default_option="eu", apply_default_at_due=True)
+    assert filed["warnings"] == [hi.AUTO_DEFAULTS_OFF_WARNING]
+    with patch.object(hi, "_utcnow", return_value=_utcnow() + timedelta(hours=26)):
+        body = (await api.post(f"{BASE}/expire", headers=AUTH)).json()
+    assert body["overdue"] == [filed["id"]] and body["defaulted"] == []
+
+
+async def test_a_later_answer_replaces_a_default_as_a_correction(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    due = (_utcnow() + timedelta(hours=25)).isoformat()
+    filed = await _file(api, due=due, default_option="eu", apply_default_at_due=True)
+    with patch.object(hi, "_utcnow", return_value=_utcnow() + timedelta(hours=26)):
+        await api.post(f"{BASE}/expire", headers=AUTH)
+    await api.post(f"{BASE}/{filed['id']}/ack", headers=AUTH)
+    assert world.row(filed["id"]).picked_up_at is not None
+
+    await _console_answer(world, filed["id"], "us")
+    row = world.row(filed["id"])
+    assert (row.status, row.approver_comment, row.answered_via) == (
+        "approved",
+        "us",
+        "console",
+    )
+    assert row.picked_up_at is None
+    text = _pending_text(world, "github.com/example/app", _utcnow())
+    assert text is not None and "Correction to an earlier answer" in text
+    assert "us" in text

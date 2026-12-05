@@ -223,7 +223,7 @@ class AgentControlCommand(Base):
             name="ck_agent_control_command_status",
         ),
         CheckConstraint(
-            "kind IN ('command', 'note')",
+            "kind IN ('command', 'note', 'answer')",
             name="ck_agent_control_command_kind",
         ),
     )

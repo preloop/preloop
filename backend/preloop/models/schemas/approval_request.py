@@ -238,6 +238,7 @@ class ApprovalRequestUpdate(BaseModel):
     # Human items: the surface that recorded the decision.
     answered_via: Optional[str] = None
     picked_up_at: Optional[datetime] = None
+    defaulted_at: Optional[datetime] = None
 
 
 def approval_question_context(

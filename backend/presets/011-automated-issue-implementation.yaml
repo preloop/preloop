@@ -69,6 +69,11 @@ prompt_template: |
      destructive migration), ask once with `ask_user` and wait for the
      answer. For everything else, choose the most reasonable option and
      record the choice in your summary. Do not stall on small unknowns.
+     If ask_user lists kind and urgency (human items are on for the
+     account), set kind to decide for a choice, act when a person has to
+     do something, or provide when they have to supply information, and
+     set urgency to now only while you are blocked waiting for the answer
+     (today otherwise). Leave both out when ask_user does not list them.
   5. Stay inside the scope of the issue. Note anything else you spot in
      the summary instead of implementing it.
 

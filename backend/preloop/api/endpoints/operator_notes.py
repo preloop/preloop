@@ -32,6 +32,7 @@ from preloop.api.auth.jwt import authenticate_runtime_bearer_token
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.models import models
 from preloop.models.crud import (
+    crud_account,
     crud_agent_control_command,
     crud_audit_log,
     crud_managed_agent,
@@ -702,13 +703,55 @@ def _claim_for_hook(
                 defer_delivery=payload.defer_delivery,
             )
             notes.extend(claimed)
+        answers = _pending_item_answers(db, context, payload)
         if not notes:
-            return OperatorNotePendingResponse(notes=[], text=None, channel_event=None)
+            return OperatorNotePendingResponse(
+                notes=[], text=answers, channel_event=None
+            )
+        text = operator_notes.render_notes_block(notes)
         return OperatorNotePendingResponse(
             notes=operator_notes.notes_payload(notes),
-            text=operator_notes.render_notes_block(notes),
+            text=f"{text}\n\n{answers}" if answers else text,
             channel_event=operator_notes.render_channel_event(notes),
         )
+
+
+def _pending_item_answers(
+    db: Session, context: Any, payload: OperatorNotePendingRequest
+) -> Optional[str]:
+    """Answers to the user's human items, offered until a session acks one.
+
+    Every session of the item's user in the item's repository is offered
+    each answered item nobody picked up, whatever the answer row's own claim
+    status, for 14 days. Nothing for an account without human items, so
+    their response is unchanged.
+    """
+    from preloop.api.endpoints.agent_permission import AgentPermissionRepository
+    from preloop.services import human_items
+
+    user_id = getattr(context.api_key, "user_id", None)
+    if user_id is None:
+        return None
+    account_id = context.api_key.account_id
+    try:
+        meta = getattr(crud_account.get(db, id=account_id), "meta_data", None)
+        if not human_items.human_items_enabled(meta):
+            return None
+        repository = (
+            AgentPermissionRepository.model_validate(payload.repository)
+            if payload.repository
+            else None
+        )
+        return human_items.pending_answers_text(
+            db,
+            account_id=account_id,
+            user_id=user_id,
+            repo_key=human_items.repo_key_for(repository),
+        )
+    except Exception as exc:  # noqa: BLE001 - notes must still be delivered
+        db.rollback()
+        logger.warning("Pending item answers unavailable: %s", type(exc).__name__)
+        return None
 
 
 def _end_session(

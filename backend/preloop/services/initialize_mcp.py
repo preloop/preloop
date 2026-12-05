@@ -759,8 +759,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         form.
         """
         from preloop.services.dynamic_fastmcp_http import get_current_user_context
-        from preloop.models.db.session import get_db_session
-        from preloop.models.crud import crud_approval_workflow
+        from preloop.services import human_items
 
         user_context = get_current_user_context()
         if not user_context:
@@ -768,35 +767,48 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
 
         account_id = user_context.account_id
 
+        # Human items ("Needs you") are behind a per-account flag. Without
+        # it the extra parameters are not in the advertised schema and are
+        # refused, so the call behaves exactly as before the feature.
+        # The item parameters are not in this function's signature (so the
+        # registered schema, the catalog and replay stay as they were); a
+        # flagged account's schema advertises them and DynamicFastMCP's
+        # call_tool lifts them out of the arguments into this variable.
+        item_values = {
+            name: value
+            for name, value in (human_items.ask_user_item_args.get() or {}).items()
+            if name in human_items.ITEM_PARAMETERS
+        }
+        item_given = sorted(k for k, v in item_values.items() if v is not None)
+        item_spec = None
+        if item_given:
+            meta = human_items.account_meta(account_id)
+            if not human_items.human_items_enabled(meta):
+                return "Error: Unexpected argument(s) for ask_user: " + ", ".join(
+                    item_given
+                )
+        else:
+            meta = None
+
         # Resolve the workflow to route the question to a human (same rules as
         # request_approval: named workflow, else the account default).
-        workflow_id = None
-        db = next(get_db_session())
-        try:
-            if approval_workflow:
-                workflow = crud_approval_workflow.get_by_name(
-                    db, account_id=account_id, name=approval_workflow
-                )
-                if not workflow:
-                    return (
-                        f"Error: Approval workflow '{approval_workflow}' not found "
-                        "for your account"
-                    )
-                workflow_id = str(workflow.id)
-            else:
-                default_workflow = crud_approval_workflow.get_default(
-                    db, account_id=account_id
-                )
-                if not default_workflow:
-                    return (
-                        "Error: No default approval workflow found for your account. "
-                        "Please create an approval workflow first."
-                    )
-                workflow_id = str(default_workflow.id)
-        finally:
-            db.close()
+        workflow_id, workflow_error = human_items.resolve_question_workflow(
+            account_id, approval_workflow
+        )
+        if workflow_error:
+            return workflow_error
 
         normalized_options = [str(o) for o in (options or []) if str(o).strip()]
+
+        if meta is None:
+            meta = human_items.account_meta(account_id)
+        if human_items.human_items_enabled(meta):
+            try:
+                item_spec = human_items.validate_item_arguments(
+                    options=normalized_options, meta_data=meta, **item_values
+                )
+            except human_items.HumanItemError as item_error:
+                return f"Error: {item_error}"
 
         # A form the console cannot draw is refused here, while the agent can
         # still fix it, rather than delivered to a human as a blank page.
@@ -833,6 +845,11 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         if dropped_item_keys:
             arguments["dropped_item_keys"] = sorted(dropped_item_keys)
 
+        item_kwargs: dict[str, Any] = {}
+        if item_spec is not None:
+            arguments.update(item_spec.tool_args)
+            item_kwargs = human_items.require_approval_item_kwargs(item_spec)
+
         answered, answer = await require_approval(
             tool_name=ASK_USER_TOOL["name"],
             tool_source="builtin",
@@ -842,7 +859,10 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
             ctx=ctx,
             return_comment_on_approve=True,
             requested_timeout_seconds=timeout_seconds,
+            **item_kwargs,
         )
+        if item_spec is not None and not item_spec.waiting:
+            return human_items.filed_reply(item_spec, answered, answer)
 
         # Approval audit trailer: the platform approval workflow captured the
         # decision (approver identity, timestamp) on an approval record; stamp
@@ -855,6 +875,8 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         approval_meta = consume_last_approval_meta()
 
         def _with_audit_trailer(text: str) -> str:
+            if item_spec is not None and item_spec.warnings:
+                text = "\n".join([text, *item_spec.warnings])
             if not approval_meta:
                 return text
             parts = [f"approval_id: {approval_meta.get('request_id')}"]

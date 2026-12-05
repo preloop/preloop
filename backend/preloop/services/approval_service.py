@@ -1225,8 +1225,150 @@ class ApprovalService:
             await self._release_parked_executions(approval_request)
             if approval_request.tool_name == DESKTOP_CONTROL_TOOL:
                 await self._apply_desktop_control(approval_request)
+            if getattr(approval_request, "item_kind", None) is not None:
+                await self._deliver_item_answer(approval_request)
 
         return approval_request
+
+    @staticmethod
+    def _item_decision_fields(
+        approval_request: ApprovalRequest, channel: Optional[str]
+    ) -> Dict[str, Any]:
+        """Item columns a human decision writes (none for plain approvals).
+
+        Records the surface on every decision path. A decision on a defaulted
+        item is a correction: it must be picked up again.
+        """
+        from preloop.services.human_items import answered_via_for_channel
+
+        fields: Dict[str, Any] = {}
+        via = answered_via_for_channel(channel)
+        if via is not None:
+            fields["answered_via"] = via
+        if getattr(approval_request, "defaulted_at", None) is not None:
+            fields["picked_up_at"] = None
+        return fields
+
+    async def _deliver_item_answer(self, approval_request: ApprovalRequest) -> None:
+        """Create the answer row a later session picks up, when one is owed.
+
+        Never raises: the decision is committed, and an item that is not
+        delivered stays visible in the "Needs you" list.
+        """
+        from preloop.services.human_items import deliver_answer
+
+        try:
+            await self.db.run_sync(
+                lambda session: deliver_answer(session, approval_request)
+            )
+        except Exception:  # noqa: BLE001 - the decision itself is committed
+            try:
+                await self.db.rollback()
+            except Exception:  # noqa: BLE001 - nothing left to undo
+                pass
+            logger.error(
+                "Answer to item %s could not be queued for delivery",
+                approval_request.id,
+            )
+
+    async def record_terminal_answer(
+        self, request_id: uuid.UUID, answer: str
+    ) -> tuple[bool, Optional[ApprovalRequest]]:
+        """Decide an item from the CLI's terminal dialog; first answer wins.
+
+        Runs under the same row lock as every other decision. This path does
+        not apply the requester-credential rule or step-up, so it is limited
+        here, in code, to ``ask_user`` items whose workflow needs exactly one
+        approval. Quorum workflows never reach a decision through it.
+
+        Args:
+            request_id: The item.
+            answer: The text typed into the dialog.
+
+        Returns:
+            ``(True, row)`` when this call decided the item, ``(False, row)``
+            when someone else already had (or the row is not eligible), and
+            ``(False, None)`` when the row does not exist.
+        """
+        approval_request = await self.get_approval_request_for_update(request_id)
+        if approval_request is None:
+            return False, None
+        workflow = approval_request.approval_workflow
+        required = workflow.approvals_required if workflow else 1
+        if (
+            approval_request.tool_name != "ask_user"
+            or getattr(approval_request, "item_kind", None) is None
+            or required != 1
+            or approval_request.status != "pending"
+        ):
+            await self.db.rollback()
+            return False, approval_request
+        overdue = await self.expire_if_overdue(approval_request)
+        if overdue is not None:
+            return False, overdue
+        await self._record_event(
+            approval_request_id=request_id,
+            account_id=approval_request.account_id,
+            event_type="vote_received",
+            detail="Answered in the terminal dialog (unverified)",
+            comment=answer,
+        )
+        await self._record_event(
+            approval_request_id=request_id,
+            account_id=approval_request.account_id,
+            event_type="approval_complete",
+            detail="Approval request approved",
+        )
+        updated = await self.update_approval_request(
+            request_id,
+            ApprovalRequestUpdate(
+                status="approved",
+                approver_comment=answer,
+                answered_via="terminal",
+                resolved_at=datetime.utcnow(),
+            ),
+        )
+        if updated:
+            await self._broadcast_approval_update(updated, "approved")
+        return True, updated
+
+    async def apply_item_default(
+        self, request_id: uuid.UUID
+    ) -> Optional[ApprovalRequest]:
+        """Apply a due decide item's declared default under the row lock.
+
+        The caller checked that the default is permitted. Returns the
+        defaulted row, or None when the item was no longer pending.
+        """
+        approval_request = await self.get_approval_request_for_update(request_id)
+        if approval_request is None or approval_request.status != "pending":
+            await self.db.rollback()
+            return None
+        default = (approval_request.tool_args or {}).get("default_option")
+        if not default:
+            await self.db.rollback()
+            return None
+        now = datetime.utcnow()
+        await self._record_event(
+            approval_request_id=request_id,
+            account_id=approval_request.account_id,
+            event_type="approval_complete",
+            detail="Declared default applied at the due date",
+            comment=str(default),
+        )
+        updated = await self.update_approval_request(
+            request_id,
+            ApprovalRequestUpdate(
+                status="approved",
+                approver_comment=str(default),
+                answered_via="default",
+                defaulted_at=now,
+                resolved_at=now,
+            ),
+        )
+        if updated:
+            await self._broadcast_approval_update(updated, "approved")
+        return updated
 
     async def _apply_desktop_control(self, approval_request: ApprovalRequest) -> None:
         """Grant or refuse the desktop control this request was raised for.
@@ -1356,6 +1498,12 @@ class ApprovalService:
         past-deadline pending request is frozen instead of expired, so a
         human decision made during the incident still lands.
         """
+        from preloop.services.human_items import is_overrulable_default
+
+        if is_overrulable_default(approval_request):
+            # A default the platform applied stays answerable for a week: a
+            # person's later answer replaces it (delivered as a correction).
+            return None
         if approval_request.status in self._TERMINAL_STATUSES:
             logger.info(
                 "Approval request %s already %s; ignoring further decision",
@@ -1628,6 +1776,7 @@ class ApprovalService:
                     detail="Approval request approved",
                 )
                 update = ApprovalRequestUpdate(
+                    **self._item_decision_fields(approval_request, channel),
                     status="approved",
                     approver_comment=comment,
                     **result_fields,
@@ -1694,6 +1843,7 @@ class ApprovalService:
         if approval_count >= approvals_required:
             # Quorum met - resolve as approved
             update = ApprovalRequestUpdate(
+                **self._item_decision_fields(approval_request, channel),
                 status="approved",
                 approver_comment=comment,
                 **result_fields,
@@ -1841,6 +1991,7 @@ class ApprovalService:
                     detail="Approval request declined",
                 )
                 update = ApprovalRequestUpdate(
+                    **self._item_decision_fields(approval_request, channel),
                     status="declined",
                     approver_comment=comment,
                     **result_fields,
@@ -1932,6 +2083,7 @@ class ApprovalService:
         timeout_veto = getattr(approval_request, "timeout_decision", None) == "approve"
         if should_decline or timeout_veto:
             update = ApprovalRequestUpdate(
+                **self._item_decision_fields(approval_request, channel),
                 status="declined",
                 approver_comment=comment,
                 **result_fields,
