@@ -176,9 +176,9 @@ func agentIntegrationRefreshOptions(
 		// sends, once every refresh is written (see verifyRefreshedRoutes).
 		LiveValidate: !noRouting, DeferLiveValidate: !noRouting, SkipLiveValidate: noRouting,
 		Level: level, NoModelRouting: noRouting,
-		NoAgentControl: !entry.state.ControlEnabled, NoSidecar: true,
-		Approvals:    nativeApprovalGatesInstalled(entry.agent),
-		NoUsageHooks: !usageHooks, StoreTranscript: transcript,
+		NoAgentControl: !entry.state.ControlEnabled,
+		Approvals:      nativeApprovalGatesInstalled(entry.agent),
+		NoUsageHooks:   !usageHooks, StoreTranscript: transcript,
 	}
 }
 
@@ -241,6 +241,9 @@ func updateAgentIntegrationsFromState(cmd *cobra.Command) error {
 		if yes || confirmUpdateIntegrations(input, output, "Refresh these integrations at their current setup levels?") {
 			for _, entry := range existing {
 				opts := agentIntegrationRefreshOptions(entry, client, input, output)
+				if offerAgentControl(entry, interactive, input, output) {
+					opts.NoAgentControl = false
+				}
 				if remote := findManagedAgentForDiscovered(managed, entry.agent); remote != nil {
 					opts.PreferredModel = remote.LatestModelAlias
 					// The latest model the agent used is not necessarily one it
@@ -257,6 +260,7 @@ func updateAgentIntegrationsFromState(cmd *cobra.Command) error {
 			}
 			verifyRefreshedRoutes(client, routed, output)
 		}
+		reportAgentControlStatus(client, existing, output)
 	}
 	if interactive {
 		var newAgents []AgentConfig

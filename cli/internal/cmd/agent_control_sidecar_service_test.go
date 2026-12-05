@@ -210,6 +210,9 @@ func stubCodexSidecarInstaller(t *testing.T) *int {
 	origResolve := resolveCodexSidecarInvocation
 	t.Cleanup(func() { resolveCodexSidecarInvocation = origResolve })
 	resolveCodexSidecarInvocation = func(agentControlSidecarSpec) error { return nil }
+	origRunning := codexSidecarRunning
+	t.Cleanup(func() { codexSidecarRunning = origRunning })
+	codexSidecarRunning = func(agentControlSidecarSpec) bool { return false }
 	if err := os.MkdirAll(filepath.Dir(codexControlConfigPath()), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -244,6 +247,14 @@ func TestCodexOnboardEnablesSidecarService(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "sidecar service refreshed") {
 		t.Fatalf("missing refreshed line: %q", out.String())
+	}
+
+	// A running service is never restarted by onboarding.
+	codexSidecarRunning = func(agentControlSidecarSpec) bool { return true }
+	out.Reset()
+	maybeEnableCodexSidecarOnOnboard(agent, managedEnrollmentOptions{}, nil, &out)
+	if *calls != 2 || !strings.Contains(out.String(), "already running") {
+		t.Fatalf("restarted a running service: %d calls, %q", *calls, out.String())
 	}
 
 	// Other agents never touch the Codex sidecar.

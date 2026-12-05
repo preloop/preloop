@@ -729,6 +729,9 @@ type managedAgentSummary struct {
 	ModelGatewayConfigured bool                              `json:"model_gateway_configured,omitempty"`
 	TotalRequests          int                               `json:"total_requests,omitempty"`
 	EstimatedCost          float64                           `json:"estimated_cost,omitempty"`
+	ControlEnabled         bool                              `json:"control_enabled,omitempty"`
+	ControlOnline          bool                              `json:"control_online,omitempty"`
+	ControlOfflineReason   string                            `json:"control_offline_reason,omitempty"`
 }
 
 type managedAgentListResponse struct {

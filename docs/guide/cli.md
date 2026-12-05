@@ -188,7 +188,7 @@ tool-scoped API key. See [Connect your MCP client](getting-started/connect-mcp-c
 | `--agents <id,id>`, or one positional agent | Limit the selection. `--all` selects runnable agents. With explicit `--agent-control` it also refreshes outdated console control for previously connected agents whose executable could not be verified. |
 | `--name <text>` | Choose the display name for a single agent |
 | `--import-mcp` | Import supported existing remote MCP servers. Full onboarding does this by default; use `--import-mcp=false` to skip. |
-| `--agent-control` | Enable sending prompts to supported agents from the console. Also available later with `preloop agents control enable "<agent>"`. Claude Code needs Node.js 20 or newer. Full onboarding enables control by default. Use `--no-agent-control` to skip. |
+| `--agent-control` | Enable sending prompts to supported agents from the console. Also available later with `preloop agents control enable "<agent>"`. Claude Code needs Node.js 20 or newer. Every level except `native` enables control by default. Use `--no-agent-control` to skip. |
 | `--report-extensions` or `PRELOOP_DISCOVERY_REPORT=1` | Send a device and extension inventory for console review. Full onboarding sends this by default. Disable with `--no-report-extensions` or `PRELOOP_DISCOVERY_REPORT=0`. `--no-extension-content` omits redacted extension text. |
 | `--runner` | Install the flow runner. A runner can also be added later with `preloop runner setup`. Organization runner requirements still apply. |
 | `--verbose`, `--explain` | Print detailed planning and results |

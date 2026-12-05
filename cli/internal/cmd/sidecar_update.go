@@ -23,7 +23,7 @@ import (
 )
 
 func sidecarSpecs() []agentControlSidecarSpec {
-	return []agentControlSidecarSpec{claudeAgentControlSidecarSpec(), codexAgentControlSidecarSpec()}
+	return []agentControlSidecarSpec{claudeAgentControlSidecarSpec(), codexAgentControlSidecarSpec(), openCodeAgentControlSidecarSpec()}
 }
 
 // Invoked only by a supervised plugin after the server advertises a minimum.
@@ -281,7 +281,8 @@ func refreshSidecar(cmd *cobra.Command, spec agentControlSidecarSpec) (string, e
 		action = "installed " + pkg.version
 	}
 	if _, err := os.Stat(agentControlSidecarServiceFile(spec)); err != nil {
-		return action, nil
+		created, err := ensureMissingSidecarService(spec)
+		return joinAction(action, created), err
 	}
 	pinned, err := pinInstalledSidecarService(spec)
 	if err != nil {
@@ -503,8 +504,20 @@ func openCodeManagedVersion(entry string) string {
 
 func refreshOpenCode(ctx context.Context) (string, error) {
 	doc, exists, err := loadOpenCodeUserConfig()
-	if err != nil || !exists || !openCodePluginRegistered(doc) {
+	if err != nil || !exists {
 		return "", err
+	}
+	registered := ""
+	if registerOpenCodeForControl(doc) {
+		// Remote control is configured but the plugin entry is gone, so
+		// OpenCode would never connect.
+		if err := writeOpenCodeUserConfig(doc); err != nil {
+			return "", err
+		}
+		registered = "registered plugin"
+	}
+	if !openCodePluginRegistered(doc) {
+		return registered, nil
 	}
 	pkg, err := managedRuntimePackage("opencode", openCodePluginPackageName)
 	if err != nil {
@@ -535,7 +548,7 @@ func refreshOpenCode(ctx context.Context) (string, error) {
 			return "", err
 		}
 		if native.version != "" && !newerPlugin(floor, native.version) {
-			return "", nil
+			return registered, nil
 		}
 	}
 	if newerPlugin(floor, pkg.version) {
@@ -546,7 +559,7 @@ func refreshOpenCode(ctx context.Context) (string, error) {
 	}
 	entry := openCodeManagedURL(pkg)
 	if registration == entry {
-		return "", nil
+		return registered, nil
 	}
 	list := asArrayValue(doc["plugin"])
 	for i, item := range list {
@@ -558,7 +571,7 @@ func refreshOpenCode(ctx context.Context) (string, error) {
 	if err := writeOpenCodeUserConfig(doc); err != nil {
 		return "", err
 	}
-	return "installed " + pkg.version + " for next launch", nil
+	return joinAction(registered, "installed "+pkg.version+" for next launch"), nil
 }
 
 // OpenClaw owns its extension directory and applies its native install checks.
