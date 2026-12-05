@@ -1,4 +1,5 @@
 import { hasExternalDecision } from '../actions/approval-actions';
+import { scopesForRequest } from '../utils/talk-control';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import { parseUTCDate } from '../utils/date';
@@ -34,6 +35,11 @@ export class SessionApprovalCard extends LitElement {
   @property({ attribute: false }) approvalScopes: Array<'session' | 'always'> =
     [];
   @property({ type: String }) author = '';
+
+  /** Scopes this request can carry, never one the server would refuse. */
+  private get scopes(): Array<'session' | 'always'> {
+    return scopesForRequest(this.request, this.approvalScopes);
+  }
   @property({ type: Number }) now = Date.now();
   @state() private busy = false;
   @state() private confirming = false;
@@ -330,7 +336,7 @@ export class SessionApprovalCard extends LitElement {
                     </label>
                     <div class="actions">
                       ${
-                        this.approvalScopes.length
+                        this.scopes.length
                           ? html`<sl-button
                                 ?disabled=${this.busy || this.confirming}
                                 variant="success"
@@ -338,7 +344,7 @@ export class SessionApprovalCard extends LitElement {
                                 @click=${() => this.approve('once')}
                                 >${this.busy ? 'Posting…' : 'Allow once'}</sl-button
                               >${
-                                this.approvalScopes.includes('session')
+                                this.scopes.includes('session')
                                   ? html`<sl-button
                                       ?disabled=${this.busy || this.confirming}
                                       variant="success"
@@ -349,7 +355,7 @@ export class SessionApprovalCard extends LitElement {
                                     >`
                                   : nothing
                               }${
-                                this.approvalScopes.includes('always')
+                                this.scopes.includes('always')
                                   ? html`<sl-button
                                       ?disabled=${this.busy || this.confirming}
                                       variant="success"

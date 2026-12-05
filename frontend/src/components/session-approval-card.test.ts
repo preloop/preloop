@@ -324,7 +324,7 @@ describe('inline session decisions', () => {
     fetchStub.resolves(json(request({ status: 'approved' })));
     const scoped = await fixture<SessionApprovalCard>(
       html`<session-approval-card
-        .request=${request()}
+        .request=${request({ managed_agent_id: 'agent-example' })}
         .canDecide=${true}
         .approvalScopes=${['session', 'always']}
       ></session-approval-card>`
@@ -354,7 +354,7 @@ describe('inline session decisions', () => {
   it('shows only the scopes the agent reports', async () => {
     const el = await fixture<SessionApprovalCard>(
       html`<session-approval-card
-        .request=${request()}
+        .request=${request({ managed_agent_id: 'agent-example' })}
         .canDecide=${true}
         .approvalScopes=${['always']}
       ></session-approval-card>`
@@ -379,6 +379,26 @@ describe('inline session decisions', () => {
     for (const link of links) {
       // The console link rule: link colour, no underline until hover.
       expect(getComputedStyle(link).textDecorationLine).to.equal('none');
+    }
+  });
+
+  it('offers no scope where the server would refuse one', async () => {
+    for (const unscopable of [
+      request({ managed_agent_id: 'agent-example', tool_name: 'ask_user' }),
+      request({ managed_agent_id: 'agent-example', is_question: true }),
+      request({ managed_agent_id: null }),
+    ]) {
+      const el = await fixture<SessionApprovalCard>(
+        html`<session-approval-card
+          .request=${unscopable}
+          .canDecide=${true}
+          .approvalScopes=${['session', 'always']}
+        ></session-approval-card>`
+      );
+      expect(el.shadowRoot!.querySelector('[data-testid="approve-session"]')).to
+        .not.exist;
+      expect(el.shadowRoot!.querySelector('[data-testid="approve-always"]')).to
+        .not.exist;
     }
   });
 });

@@ -1525,15 +1525,16 @@ export class TalkComposer extends LitElement {
     if (targetSessionId) this.remember(targetSessionId, text);
     this.lastInputMode = 'text';
     const attachmentIds = this.attachments.map((item) => item.attachment_id);
-    this.attachments = [];
-    await this.deliver(pending, attachmentIds);
+    const sent = await this.deliver(pending, attachmentIds);
+    // Only a delivered prompt used them; after a failure Retry keeps them.
+    if (sent && attachmentIds.length) this.attachments = [];
   }
 
   private async deliver(
     turn: PendingTalkMessage,
     attachmentIds: string[] = []
-  ): Promise<void> {
-    if (!this.agent) return;
+  ): Promise<boolean> {
+    if (!this.agent) return false;
     const { id, text } = turn;
     const inputMode = turn.inputMode ?? 'text';
     const targetSessionId = turn.targetSessionId ?? null;
@@ -1592,6 +1593,9 @@ export class TalkComposer extends LitElement {
                     : 'current',
                 start_new_session: startNewSession,
                 metadata,
+                ...(attachmentIds.length
+                  ? { attachment_ids: attachmentIds }
+                  : {}),
               });
       const queued = response.delivery === 'queued';
       const offline =
@@ -1648,6 +1652,7 @@ export class TalkComposer extends LitElement {
           composed: true,
         })
       );
+      return true;
     } catch (error) {
       this.setPending(
         this.pending.map((item) =>
@@ -1664,6 +1669,7 @@ export class TalkComposer extends LitElement {
       this.statusMessage = null;
       // A refused prompt stays a failed prompt with Retry; it never turns
       // into a note.
+      return false;
     } finally {
       this.sending = false;
     }

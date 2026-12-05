@@ -954,6 +954,8 @@ export interface AgentControlCommandRequest {
   start_new_session?: boolean;
   interrupt?: boolean;
   spawn_worktree?: boolean;
+  /** Uploaded attachment ids sent with this prompt. */
+  attachment_ids?: string[];
 }
 
 export interface AgentControlVoiceTranscriptRequest {

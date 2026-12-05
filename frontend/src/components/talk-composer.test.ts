@@ -1527,8 +1527,82 @@ describe('talk-composer remote control parity', () => {
     expect(bodiesTo('/control/prompts')[0].attachment_ids).to.deep.equal([
       'att-1',
     ]);
-    expect(el.shadowRoot!.querySelector('[data-testid="composer-attachments"]'))
-      .to.not.exist;
+    // Cleared once the prompt was delivered, not before.
+    await waitUntil(
+      () =>
+        !el.shadowRoot!.querySelector('[data-testid="composer-attachments"]'),
+      'attachments kept after a delivered prompt'
+    );
+  });
+
+  async function attachOne(el: TalkComposer): Promise<void> {
+    const input = el.shadowRoot!.querySelector(
+      '[data-testid="composer-file-input"]'
+    ) as HTMLInputElement;
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(['abcd'], 'shot.png', { type: 'image/png' }));
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change'));
+    await waitUntil(
+      () =>
+        el.shadowRoot!.querySelector('[data-testid="composer-attachments"]'),
+      'attachment never listed'
+    );
+  }
+
+  async function submit(el: TalkComposer, text: string): Promise<void> {
+    const box = textarea(el);
+    box.value = text;
+    box.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
+    await el.updateComplete;
+    box.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+    );
+  }
+
+  it('sends attachment ids with the first prompt of a new session', async () => {
+    const el = await fixture<TalkComposer>(
+      html`<talk-composer
+        .agent=${agent({
+          control_capabilities: ['send_text_prompt', 'attachments_image'],
+        })}
+      ></talk-composer>`
+    );
+    await waitUntil(
+      () => el.shadowRoot!.querySelector('[data-testid="composer-attach"]'),
+      'attach button never rendered'
+    );
+    await attachOne(el);
+    await submit(el, 'start with this screenshot');
+    await waitUntil(() => bodiesTo('/control/commands').length === 1);
+    expect(bodiesTo('/control/commands')[0].attachment_ids).to.deep.equal([
+      'att-1',
+    ]);
+  });
+
+  it('keeps attachments when the send fails', async () => {
+    const el = await mountWith({
+      control_capabilities: ['send_text_prompt', 'attachments_image'],
+    });
+    await attachOne(el);
+    fetchStub.callsFake(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/runtime-sessions/') && url.endsWith('/control'))
+        return json({ runtime_session_id: 'sess-1', mode: 'command' });
+      if (url.endsWith('/control/prompts'))
+        return json({ detail: 'agent unavailable' }, 503);
+      return json({ items: [] });
+    });
+    await submit(el, 'see the screenshot');
+    await waitUntil(() => bodiesTo('/control/prompts').length === 1);
+    await waitUntil(
+      () => !el.shadowRoot!.querySelector('[data-state="sending"]')
+    );
+    await el.updateComplete;
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="composer-attachments"]'),
+      'attachments were dropped by a failed send'
+    ).to.exist;
   });
 
   it('rejects a non-image when the agent takes images only', async () => {

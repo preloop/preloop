@@ -344,3 +344,64 @@ export function approvalScopes(
     scopes.push('always');
   return scopes;
 }
+
+/**
+ * True when an argument-level rule raised the request.
+ *
+ * "Always allow <tool>" writes an allow for the whole tool. Behind a rule
+ * that only asks about some calls (refunds on a generic Stripe write tool),
+ * that allow would wave through every other operation the tool can do, so
+ * the option is offered only when the rule asked about the tool as a whole.
+ */
+export function askedByArgumentRule(request: {
+  rule_context?: {
+    expression?: string;
+    referenced_args?: string[];
+  } | null;
+}): boolean {
+  const context = request.rule_context;
+  if (!context) return false;
+  if ((context.referenced_args ?? []).length > 0) return true;
+  const expression = (context.expression ?? '').trim().toLowerCase();
+  return (
+    expression !== '' && expression !== 'true' && /\bargs\b/.test(expression)
+  );
+}
+
+/** Tools the server decides one call at a time (it refuses any scope). */
+const UNSCOPABLE_TOOLS = new Set([
+  'ask_user',
+  'send_note',
+  'desktop_control',
+  'security_maintenance',
+]);
+
+/**
+ * Scopes beyond `once` this approval request can carry.
+ *
+ * Mirrors the server's refusal rules so a card never offers a choice that
+ * would be refused: questions and unscopable tools take no scope, a scope
+ * needs a managed agent, `session` needs a session, and a request raised by
+ * an argument rule is never widened to the whole tool.
+ */
+export function scopesForRequest(
+  request: {
+    tool_name?: string | null;
+    is_question?: boolean;
+    managed_agent_id?: string | null;
+    runtime_session_id?: string | null;
+    rule_context?: {
+      expression?: string;
+      referenced_args?: string[];
+    } | null;
+  },
+  supported: Array<'session' | 'always'>
+): Array<'session' | 'always'> {
+  if (request.is_question) return [];
+  if (UNSCOPABLE_TOOLS.has(request.tool_name ?? '')) return [];
+  if (!request.managed_agent_id) return [];
+  if (askedByArgumentRule(request)) return [];
+  return supported.filter(
+    (scope) => scope !== 'session' || Boolean(request.runtime_session_id)
+  );
+}

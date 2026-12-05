@@ -12,6 +12,7 @@ import {
   offlineReasonText,
   parseUnifiedDiff,
   queuedLabel,
+  scopesForRequest,
 } from './talk-control';
 
 const agent = (overrides: Partial<ManagedAgentSummary>) =>
@@ -184,5 +185,52 @@ describe('talk-control helpers', () => {
         })
       )
     ).to.deep.equal(['session', 'always']);
+  });
+});
+
+describe('scopesForRequest', () => {
+  const both: Array<'session' | 'always'> = ['session', 'always'];
+  const base = {
+    tool_name: 'Bash',
+    managed_agent_id: 'agent-1',
+    runtime_session_id: 'sess-1',
+  };
+
+  it('offers what the agent supports for a scopable request', () => {
+    expect(scopesForRequest(base, both)).to.deep.equal(both);
+  });
+
+  it('offers nothing for tools decided one call at a time', () => {
+    for (const tool of [
+      'ask_user',
+      'send_note',
+      'desktop_control',
+      'security_maintenance',
+    ]) {
+      expect(
+        scopesForRequest({ ...base, tool_name: tool }, both)
+      ).to.deep.equal([]);
+    }
+    expect(
+      scopesForRequest({ ...base, is_question: true }, both)
+    ).to.deep.equal([]);
+  });
+
+  it('needs a managed agent, and a session for the session scope', () => {
+    expect(
+      scopesForRequest({ ...base, managed_agent_id: null }, both)
+    ).to.deep.equal([]);
+    expect(
+      scopesForRequest({ ...base, runtime_session_id: null }, both)
+    ).to.deep.equal(['always']);
+  });
+
+  it('offers nothing when an argument rule asked', () => {
+    expect(
+      scopesForRequest(
+        { ...base, rule_context: { referenced_args: ['amount'] } },
+        both
+      )
+    ).to.deep.equal([]);
   });
 });
