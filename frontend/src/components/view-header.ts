@@ -2,6 +2,7 @@ import { LitElement, html, css, unsafeCSS, type PropertyValues } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { pageTitle } from '../utils/page-title';
+import { lastInputModality, trackInputModality } from '../utils/input-modality';
 
 export { pageTitle };
 
@@ -15,6 +16,23 @@ export class ViewHeader extends LitElement {
 
   @property({ type: String })
   width = '';
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    trackInputModality();
+  }
+
+  private _onHeadingFocus(event: FocusEvent): void {
+    const heading = event.currentTarget as HTMLElement;
+    heading.toggleAttribute(
+      'data-quiet-focus',
+      lastInputModality() !== 'keyboard'
+    );
+  }
+
+  private _onHeadingBlur(event: FocusEvent): void {
+    (event.currentTarget as HTMLElement).removeAttribute('data-quiet-focus');
+  }
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -41,6 +59,12 @@ export class ViewHeader extends LitElement {
       }
       ::slotted([slot='top']) {
         margin-bottom: var(--sl-spacing-small);
+      }
+      /* The shell focuses this heading after each navigation for screen
+         readers. The ring is for keyboard users; a pointer or direct load
+         marks the focus quiet. */
+      h1[data-quiet-focus]:focus {
+        outline: none;
       }
       h1 {
         margin: 0;
@@ -107,6 +131,8 @@ export class ViewHeader extends LitElement {
           <div class="header">
             <h1
               tabindex="-1"
+              @focus=${this._onHeadingFocus}
+              @blur=${this._onHeadingBlur}
               style="display: flex; align-items: center; gap: 12px;"
             >
               <slot name="title-prefix"></slot>${this.headerText}
