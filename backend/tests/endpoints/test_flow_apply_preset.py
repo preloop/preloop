@@ -179,3 +179,21 @@ def test_apply_runs_normal_update_validation(
         )
     assert prepare.called
     assert resp.status_code == 403, resp.text
+
+
+def test_preset_limits_never_replace_the_flows(
+    client: TestClient, db_session: Session, flow: Any, preset: Any
+) -> None:
+    """A preset carrying run limits leaves the flow's own limits in place."""
+    preset.agent_config = {"reasoning_effort": "high", "limits": {"max_turns": 999}}
+    db_session.flush()
+    resp = client.post(
+        f"{FLOWS}/{flow.id}/apply-preset",
+        json={"preset_id": str(preset.id)},
+        headers={"If-Match": f'"{flow.config_revision}"'},
+    )
+    assert resp.status_code == 200, resp.text
+    db_session.expire_all()
+    stored = crud_flow.get(db_session, id=flow.id)
+    assert stored.agent_config["limits"] == {"max_turns": 40}
+    assert stored.agent_config["reasoning_effort"] == "high"

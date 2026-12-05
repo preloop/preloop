@@ -5332,6 +5332,11 @@ def _preset_content_update(flow: Any, preset: Any) -> schemas.FlowUpdate:
         if field == "agent_config":
             stored = flow.agent_config if isinstance(flow.agent_config, dict) else {}
             value = {**stored, **(value if isinstance(value, dict) else {})}
+            # Run limits are the operator's, never the preset's.
+            if "limits" in stored:
+                value["limits"] = stored["limits"]
+            else:
+                value.pop("limits", None)
         values[field] = value
     return schemas.FlowUpdate.model_validate(values)
 

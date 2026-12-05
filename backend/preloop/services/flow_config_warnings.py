@@ -133,9 +133,11 @@ def _max_usd_pricing_warnings(
             and str(model.account_id) != str(account_id)
         ):
             continue
+        # A global model can still carry an account-level price override.
+        owner = model.account_id or account_id
         override = (
-            resolve_pricing_override(db, account_id=model.account_id, ai_model=model)
-            if model.account_id
+            resolve_pricing_override(db, account_id=owner, ai_model=model)
+            if owner
             else None
         )
         # Any token count works: the question is only whether a price exists.

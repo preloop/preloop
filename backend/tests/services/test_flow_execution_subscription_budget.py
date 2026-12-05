@@ -148,3 +148,34 @@ def test_subscription_model_warns_that_max_usd_uses_an_estimate():
 def test_priced_api_key_model_or_no_max_usd_gives_no_warning():
     assert _warnings(_model(), price=0.01) == []
     assert _warnings(_model(), price=None, limits={"max_turns": 5}) == []
+
+
+def test_global_model_uses_the_accounts_pricing_override():
+    """An account override on a global model counts as a price."""
+    model = _model()
+    flow = SimpleNamespace(
+        agent_config={"limits": {"max_usd": 5}}, ai_model_id=model.id
+    )
+    override = {"input_per_million": 1.0}
+    with (
+        patch.object(
+            warnings_module.crud_ai_model,
+            "get_by_ids",
+            return_value={str(model.id): model},
+        ),
+        patch(
+            "preloop.services.pricing_overrides.resolve_pricing_override",
+            return_value=override,
+        ) as resolve,
+        patch(
+            "preloop.services.model_pricing.estimate_ai_model_usage_cost",
+            side_effect=lambda *a, pricing_override=None, **k: (
+                0.01 if pricing_override else None
+            ),
+        ),
+    ):
+        found = warnings_module._max_usd_pricing_warnings(
+            None, flow, account_id="acct-1"
+        )
+    assert found == []
+    assert resolve.call_args.kwargs["account_id"] == "acct-1"
