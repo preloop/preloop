@@ -2439,6 +2439,36 @@ class RunPresetRequest(BaseModel):
         return self
 
 
+class ApplyPresetRequest(BaseModel):
+    """Body for POST /flows/{flow_id}/apply-preset."""
+
+    preset_id: UUID
+    dry_run: bool = Field(
+        default=False,
+        description="Validate and return the diff without saving anything.",
+    )
+
+
+class AppliedFieldChange(BaseModel):
+    """One field the preset changes: the stored value and the new one."""
+
+    before: Any = None
+    after: Any = None
+
+
+class ApplyPresetResponse(BaseModel):
+    """Result of applying a preset to an existing flow."""
+
+    flow_id: UUID
+    preset_id: UUID
+    dry_run: bool
+    changed_fields: Dict[str, AppliedFieldChange]
+    flow: Optional["FlowResponse"] = Field(
+        default=None,
+        description="The saved flow. Null for a dry run.",
+    )
+
+
 class RunPresetItemResult(BaseModel):
     """Target outcome for a preset run, including dispatch failure receipts."""
 

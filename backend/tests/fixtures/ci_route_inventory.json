@@ -548,6 +548,7 @@
   "POST /api/v1/flows/presets/{flow_id}/clone": "deny",
   "POST /api/v1/flows/run-preset": "deny",
   "POST /api/v1/flows/schedule/preview": "deny",
+  "POST /api/v1/flows/{flow_id}/apply-preset": "deny",
   "POST /api/v1/flows/{flow_id}/apply-preset-update": "deny",
   "POST /api/v1/flows/{flow_id}/conversations": "deny",
   "POST /api/v1/flows/{flow_id}/dismiss-preset-update": "deny",
