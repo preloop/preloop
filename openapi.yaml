@@ -36942,6 +36942,14 @@ components:
             $ref: '#/components/schemas/AppliedFieldChange'
           type: object
           title: Changed Fields
+        ignored_preset_limits:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Ignored Preset Limits
+          description: 'The preset''s agent_config.limits, which were not applied:
+            the flow keeps its own run limits. Null when the preset has none.'
         flow:
           anyOf:
           - $ref: '#/components/schemas/FlowResponse'

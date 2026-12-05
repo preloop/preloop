@@ -5417,6 +5417,12 @@ def apply_preset_to_flow(
         preset_id=preset.id,
         dry_run=body.dry_run,
         changed_fields=changed,
+        ignored_preset_limits=(
+            preset.agent_config.get("limits")
+            if isinstance(preset.agent_config, dict)
+            and isinstance(preset.agent_config.get("limits"), dict)
+            else None
+        ),
     )
     if body.dry_run:
         set_flow_etag(response, getattr(flow, "config_revision", None))

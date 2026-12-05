@@ -2463,6 +2463,13 @@ class ApplyPresetResponse(BaseModel):
     preset_id: UUID
     dry_run: bool
     changed_fields: Dict[str, AppliedFieldChange]
+    ignored_preset_limits: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description=(
+            "The preset's agent_config.limits, which were not applied: the "
+            "flow keeps its own run limits. Null when the preset has none."
+        ),
+    )
     flow: Optional["FlowResponse"] = Field(
         default=None,
         description="The saved flow. Null for a dry run.",

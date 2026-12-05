@@ -187,6 +187,14 @@ def test_preset_limits_never_replace_the_flows(
     """A preset carrying run limits leaves the flow's own limits in place."""
     preset.agent_config = {"reasoning_effort": "high", "limits": {"max_turns": 999}}
     db_session.flush()
+    preview = client.post(
+        f"{FLOWS}/{flow.id}/apply-preset",
+        json={"preset_id": str(preset.id), "dry_run": True},
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["ignored_preset_limits"] == {"max_turns": 999}
+    preview_config = preview.json()["changed_fields"]["agent_config"]["after"]
+    assert preview_config["limits"] == {"max_turns": 40}
     resp = client.post(
         f"{FLOWS}/{flow.id}/apply-preset",
         json={"preset_id": str(preset.id)},

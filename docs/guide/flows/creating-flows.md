@@ -49,7 +49,7 @@ To apply any preset to a flow that already exists, use
 to preview, then again without `dry_run` to save. It copies the preset's
 description, icon, prompt, harness (`agent_type`), MCP server and tool
 allowlists, result schema and `validate_result`, and merges the preset's
-`agent_config` keys over the flow's, except run limits: the flow's `limits` are always kept and a preset's `limits` are ignored.
+`agent_config` keys over the flow's, except run limits: the flow's `limits` are always kept and a preset's `limits` are ignored (the response, dry run included, reports them as `ignored_preset_limits`).
 Preset fields that are unset never clear a value. The flow keeps its id,
 name, triggers, schedule, webhook credentials, model binding, repository
 config, callable flows, custom commands, review grant, enabled state and
