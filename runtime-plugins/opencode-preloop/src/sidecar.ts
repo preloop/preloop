@@ -36,6 +36,19 @@ export type SidecarFetch = (
 
 export class SidecarConfigError extends Error {}
 
+/** Directories one sidecar streams events for, besides its own. */
+export const MAX_WATCHED_DIRECTORIES = 32;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise,
+    new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
 /** Agent Control maintenance socket for the OpenCode sidecar. */
 export function controlSocketPath(): string {
   return path.join(os.homedir(), ".preloop", "opencode-control.sock");
@@ -53,8 +66,12 @@ export function createHttpClient(
     method: string,
     route: string,
     body?: unknown,
+    query?: { directory?: string },
   ): Promise<{ data: unknown }> => {
-    const response = await fetchImpl(new URL(route, baseUrl).toString(), {
+    const url = new URL(route, baseUrl);
+    // OpenCode serves one instance per directory; ?directory= selects it.
+    if (query?.directory) url.searchParams.set("directory", query.directory);
+    const response = await fetchImpl(url.toString(), {
       method,
       headers: { "content-type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -72,15 +89,16 @@ export function createHttpClient(
   const id = (value: string): string => encodeURIComponent(value);
   return {
     session: {
-      create: ({ body }) => call("POST", "/session", body ?? {}),
+      create: ({ body, query }) => call("POST", "/session", body ?? {}, query),
       // prompt_async returns as soon as OpenCode accepts the message; turn
       // completion arrives on the event stream.
-      chat: ({ path: p, body }) =>
-        call("POST", `/session/${id(p.id)}/prompt_async`, body),
-      abort: ({ path: p }) => call("POST", `/session/${id(p.id)}/abort`),
+      chat: ({ path: p, body, query }) =>
+        call("POST", `/session/${id(p.id)}/prompt_async`, body, query),
+      abort: ({ path: p, query }) =>
+        call("POST", `/session/${id(p.id)}/abort`, undefined, query),
     },
     permission: {
-      reply: ({ path: p, body }) => {
+      reply: ({ path: p, body, query }) => {
         if (!p.sessionID) {
           throw new Error("permission reply needs the session id");
         }
@@ -88,6 +106,7 @@ export function createHttpClient(
           "POST",
           `/session/${id(p.sessionID)}/permissions/${id(p.id)}`,
           body,
+          query,
         );
       },
     },
@@ -309,31 +328,61 @@ export async function runSidecar(options: SidecarOptions = {}): Promise<SidecarH
 
   let stopped = false;
   const events = new AbortController();
-  const streamEvents = async (): Promise<void> => {
+  /**
+   * Stream one OpenCode instance's events into the plugin, reconnecting
+   * until stopped. `directory` undefined is the server's own directory.
+   * `onOpen` fires each time the stream is connected.
+   */
+  const streamEvents = async (directory?: string, onOpen?: () => void): Promise<void> => {
+    const url = new URL("/event", serverUrl);
+    if (directory) url.searchParams.set("directory", directory);
     while (!stopped) {
       try {
-        const response = await fetchImpl(new URL("/event", serverUrl).toString(), {
+        const response = await fetchImpl(url.toString(), {
           method: "GET",
           headers: { accept: "text/event-stream" },
           signal: events.signal,
         });
         if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
+        onOpen?.();
         await consumeSse(response.body, (event) => {
           void plugin.handleOpenCodeEvent(event).catch((error: unknown) =>
             log(`event handling failed: ${error instanceof Error ? error.message : String(error)}`),
           );
-          if (event.type === "server.instance.disposed" || event.type === "installation.updated") {
+          if (!directory && (event.type === "server.instance.disposed" || event.type === "installation.updated")) {
             void plugin.refreshCatalog().then((changed) => changed && plugin.publishSessionMode());
           }
         });
       } catch (error) {
         if (stopped) return;
-        log(`opencode event stream ended: ${error instanceof Error ? error.message : String(error)}`);
+        log(`opencode event stream${directory ? ` for ${directory}` : ""} ended: ${error instanceof Error ? error.message : String(error)}`);
       }
       await new Promise((resolve) => setTimeout(resolve, 1_000));
     }
   };
   void streamEvents();
+  // A session in another directory publishes only on that directory's
+  // stream, so each directory a remote turn uses gets its own stream,
+  // opened before the session is created or prompted.
+  const watched = new Map<string, Promise<void>>();
+  const serverDirectory = path.resolve(workdir);
+  plugin.watchDirectory = (directory: string): Promise<void> => {
+    if (path.resolve(directory) === serverDirectory) return Promise.resolve();
+    let ready = watched.get(directory);
+    if (!ready) {
+      if (watched.size >= MAX_WATCHED_DIRECTORIES) {
+        return Promise.reject(new Error(
+          `the OpenCode sidecar already watches ${MAX_WATCHED_DIRECTORIES} directories; restart it to use another`,
+        ));
+      }
+      log(`watching OpenCode events for ${directory}`);
+      ready = new Promise<void>((resolve) => {
+        void streamEvents(directory, resolve);
+      });
+      watched.set(directory, ready);
+    }
+    return withTimeout(ready, 10_000, `opencode event stream for ${directory} did not open`);
+  };
 
   // Window-wins connection ownership (see lock.ts).
   const syncOwnership = (): void => {

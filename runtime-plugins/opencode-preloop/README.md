@@ -176,6 +176,19 @@ connection as a window), or set `PRELOOP_OPENCODE_SIDECAR_BRIDGE=1` on the
 sidecar if that server does not load the plugin, so the sidecar bridges
 approvals itself.
 
+**Working directory.** A prompt with a `working_directory` runs its session
+in that directory (`?directory=` on every OpenCode call for the session).
+The directory follows the same rules as the Codex sidecar. It must be
+absolute and must not be the filesystem root, your home directory or a
+credential directory. It must also be authorized for writing in
+`~/.preloop/runner.json` (`preloop runner dirs add <path>`). Without that
+file it must be inside `workspace_root`. OpenCode publishes a session's
+events only on its own directory's `/event` stream. So the sidecar opens a
+stream per directory (up to 32) before it creates or prompts the session.
+Turns there report `session_progress` like any other: `turn_started`,
+`tool_start`/`tool_end`, `assistant_delta`, `waiting_input` and
+`turn_completed`.
+
 **One connection at a time: the window wins.** Each connected OpenCode window
 writes `~/.preloop/opencode-windows/<pid>.json`. While any live window lock
 exists the sidecar closes its Agent Control socket, and it reconnects within

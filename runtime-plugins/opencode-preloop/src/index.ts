@@ -20,6 +20,7 @@ import {
   type PromptAttachment,
   type PromptPart,
 } from "./attachments.js";
+import { DirectoryPolicy, resolveWorkingDirectory } from "./directory.js";
 import { registerWindowLock } from "./lock.js";
 import { refreshModels } from "./models.js";
 import {
@@ -102,6 +103,8 @@ export type OpenCodeClient = {
       /** `sessionID` is required by the HTTP endpoint the sidecar uses. */
       path: { id: string; sessionID?: string };
       body: { response: PermissionResponse };
+      /** OpenCode instance directory of the session (sidecar). */
+      query?: { directory?: string };
     }) => Promise<unknown>;
   };
   /** Provider/model catalog (`GET /config/providers`) and config. */
@@ -115,7 +118,7 @@ export type OpenCodeClient = {
   };
   session?: {
     /** Create a session (`POST /session`); used for start_new_session. */
-    create?: (input: { body?: { title?: string } }) => Promise<unknown>;
+    create?: (input: { body?: { title?: string }; query?: { directory?: string }; }) => Promise<unknown>;
     /**
      * Async prompt surface: enqueues the user message and resolves as soon
      * as OpenCode accepts it. Present on recent SDK builds.
@@ -123,6 +126,7 @@ export type OpenCodeClient = {
     chat?: (input: {
       path: { id: string };
       body: PromptBody;
+      query?: { directory?: string };
     }) => Promise<unknown>;
     /**
      * Blocking prompt surface (https://opencode.ai/docs/sdk/): resolves with
@@ -131,9 +135,10 @@ export type OpenCodeClient = {
     prompt?: (input: {
       path: { id: string };
       body: PromptBody;
+      query?: { directory?: string };
     }) => Promise<unknown>;
     /** Abort a running session (https://opencode.ai/docs/sdk/). */
-    abort?: (input: { path: { id: string } }) => Promise<unknown>;
+    abort?: (input: { path: { id: string }; query?: { directory?: string }; }) => Promise<unknown>;
   };
 };
 
@@ -173,6 +178,22 @@ type QueuedPrompt = {
   reject: (error: unknown) => void;
 };
 
+/** The members of an OpenCode message part read for session_progress. */
+type OpenCodePart = {
+  id?: string;
+  type?: string;
+  text?: string;
+  sessionID?: string;
+  messageID?: string;
+  callID?: string;
+  tool?: string;
+  state?: {
+    status?: string;
+    input?: Record<string, unknown>;
+    metadata?: { exit?: unknown };
+  };
+};
+
 export type OperatorCommand = {
   message_id?: string;
   type?: string;
@@ -187,6 +208,8 @@ export type OperatorCommand = {
     /** OpenCode's own session id (`ses_…`); the target is Preloop's UUID. */
     session_source_id?: string;
     start_new_session?: boolean;
+    /** Directory for the turn; the sidecar runs the session there. */
+    working_directory?: string;
     metadata?: Record<string, unknown>;
     attachments?: PromptAttachment[];
     /** `set_model`: "<providerID>/<modelID>". */
@@ -281,6 +304,20 @@ export class PreloopOpenCodePlugin {
   private idleWaiters = new Map<string, Array<(text: string) => void>>();
   private assistantMessages = new Set<string>();
   private lastAssistantText = new Map<string, string>();
+  /** OpenCode session id -> instance directory the sidecar addresses it in. */
+  private sessionDirectories = new Map<string, string>();
+  /**
+   * Sidecar hook: resolves once the events of a directory's OpenCode
+   * instance are streamed into handleOpenCodeEvent. OpenCode publishes a
+   * session's events only on its own directory's /event stream.
+   */
+  watchDirectory?: (directory: string) => Promise<void>;
+  /** Running turn id per session, for session_progress turn_id. */
+  private turnIds = new Map<string, string>();
+  /** Characters of each text part already sent as assistant_delta. */
+  private partTextSent = new Map<string, number>();
+  /** Tool calls already reported with tool_start. */
+  private toolsStarted = new Set<string>();
   private progressSeq = new Map<string, number>();
 
   /**
@@ -646,6 +683,29 @@ export class PreloopOpenCodePlugin {
     return (
       JSON.stringify([this.models, this.modes, this.defaultModel]) !== before
     );
+  }
+
+  /** `{ query: { directory } }` for a session the sidecar placed. */
+  private directoryQuery(sessionId?: string): { query?: { directory: string } } {
+    const directory = sessionId ? this.sessionDirectories.get(sessionId) : undefined;
+    return directory ? { query: { directory } } : {};
+  }
+
+  /** Validate a turn's working directory (sidecar only) and watch it. */
+  private async turnDirectory(
+    payload: NonNullable<OperatorCommand["payload"]>,
+  ): Promise<string | undefined> {
+    if (!this.sidecarMode || !payload.working_directory) return undefined;
+    const config = (this.controlConfig ?? {}) as ControlConfig & DirectoryPolicy;
+    const directory = await resolveWorkingDirectory(
+      {
+        workspace_root: config.workspace_root ?? this.workingDirectory,
+        runner_config_path: config.runner_config_path,
+      },
+      payload.working_directory,
+    );
+    if (directory) await this.watchDirectory?.(directory);
+    return directory;
   }
 
   /** Emit one `session_progress` event for a session. */
@@ -1035,6 +1095,7 @@ export class PreloopOpenCodePlugin {
   private async buildPromptParts(
     text: string,
     attachments: PromptAttachment[],
+    directory?: string,
   ): Promise<PromptPart[]> {
     if (attachments.length === 0) {
       return [{ type: "text", text }];
@@ -1043,7 +1104,7 @@ export class PreloopOpenCodePlugin {
     const { parts, notes } = await materializeAttachments(attachments, {
       fetchImpl: this.fetchImpl ?? (fetch as unknown as FetchLike),
       bearerToken: config.bearer_token ?? "",
-      workspace: this.workingDirectory ?? process.cwd(),
+      workspace: directory ?? this.workingDirectory ?? process.cwd(),
       baseUrl: this.permissionCheckUrl(config),
     });
     const fullText = [text.trim(), ...notes].filter(Boolean).join("\n\n");
@@ -1106,6 +1167,7 @@ export class PreloopOpenCodePlugin {
     const parts = await this.buildPromptParts(
       text,
       Array.isArray(payload.attachments) ? payload.attachments : [],
+      this.sessionDirectories.get(sessionId),
     );
     const queue = this.promptQueues.get(sessionId) ?? [];
     if (!this.busySessions.has(sessionId) && queue.length === 0) {
@@ -1149,7 +1211,7 @@ export class PreloopOpenCodePlugin {
     const body = this.promptBody(sessionId, parts);
     const chat = this.client?.session?.chat;
     if (chat) {
-      const result = await chat({ path: { id: sessionId }, body });
+      const result = await chat({ path: { id: sessionId }, body, ...this.directoryQuery(sessionId) });
       if (this.observingEvents) {
         // Cover the gap until OpenCode's busy event arrives.
         this.busySessions.add(sessionId);
@@ -1164,7 +1226,7 @@ export class PreloopOpenCodePlugin {
     this.lastAssistantText.delete(sessionId);
     try {
       const result = await this.withTurnTimeout(
-        prompt({ path: { id: sessionId }, body }),
+        prompt({ path: { id: sessionId }, body, ...this.directoryQuery(sessionId) }),
       );
       this.markIdle(sessionId, this.extractText(result));
       return result;
@@ -1195,13 +1257,73 @@ export class PreloopOpenCodePlugin {
     this.reportActivity();
     const text = finalText ?? this.lastAssistantText.get(sessionId) ?? "";
     this.lastAssistantText.delete(sessionId);
+    const turnId = this.turnIds.get(sessionId);
+    this.turnIds.delete(sessionId);
     if (wasBusy) {
-      this.emitProgress(sessionId, "turn_completed", { final_text: text });
+      this.emitProgress(sessionId, "turn_completed", {
+        final_text: text,
+        status: "completed",
+        ...(turnId ? { turn_id: turnId } : {}),
+      });
     }
     const waiters = this.idleWaiters.get(sessionId);
     this.idleWaiters.delete(sessionId);
     for (const waiter of waiters ?? []) waiter(text);
     this.drainQueue(sessionId);
+  }
+
+  /** Send the part text not yet sent as assistant_delta. */
+  private sendTextDelta(sessionId: string, partId: string | undefined, text: string): void {
+    if (!partId) return;
+    const sent = this.partTextSent.get(partId) ?? 0;
+    if (text.length <= sent) return;
+    this.partTextSent.set(partId, text.length);
+    this.trimProgressState();
+    this.emitProgress(sessionId, "assistant_delta", {
+      turn_id: this.turnIds.get(sessionId), item_id: partId, delta: text.slice(sent),
+    });
+  }
+
+  /** tool_start once a tool runs, tool_end when it completes or fails. */
+  private reportToolPart(sessionId: string, part: OpenCodePart): void {
+    const callId = part.callID ?? part.id;
+    const status = part.state?.status;
+    if (!callId || !status) return;
+    const turnId = this.turnIds.get(sessionId);
+    const toolName = part.tool ?? "tool";
+    const input = part.state?.input ?? {};
+    const started = this.toolsStarted.has(callId);
+    if (!started && (status === "running" || status === "completed" || status === "error")) {
+      this.toolsStarted.add(callId);
+      this.trimProgressState();
+      const command = typeof input.command === "string"
+        ? input.command
+        : typeof input.filePath === "string" ? input.filePath : "";
+      this.emitProgress(sessionId, "tool_start", {
+        turn_id: turnId, call_id: callId, tool_name: toolName, command,
+      });
+    }
+    if (status === "completed" || status === "error") {
+      const exit = part.state?.metadata?.exit;
+      this.emitProgress(sessionId, "tool_end", {
+        turn_id: turnId, call_id: callId, tool_name: toolName,
+        exit_code: typeof exit === "number" ? exit : null,
+        status: status === "error" ? "failed" : "completed",
+      });
+    }
+  }
+
+  private trimProgressState(): void {
+    while (this.partTextSent.size > DEDUPE_MAX_ENTRIES) {
+      const oldest = this.partTextSent.keys().next().value;
+      if (oldest === undefined) break;
+      this.partTextSent.delete(oldest);
+    }
+    while (this.toolsStarted.size > DEDUPE_MAX_ENTRIES) {
+      const oldest = this.toolsStarted.values().next().value;
+      if (oldest === undefined) break;
+      this.toolsStarted.delete(oldest);
+    }
   }
 
   /**
@@ -1225,6 +1347,11 @@ export class PreloopOpenCodePlugin {
         if (status === "busy") {
           if (!this.busySessions.has(sessionId)) {
             this.lastAssistantText.delete(sessionId);
+          }
+          if (!this.turnIds.has(sessionId)) {
+            const turnId = randomUUID();
+            this.turnIds.set(sessionId, turnId);
+            this.emitProgress(sessionId, "turn_started", { turn_id: turnId });
           }
           this.busySessions.add(sessionId);
           this.reportActivity();
@@ -1253,9 +1380,7 @@ export class PreloopOpenCodePlugin {
         return;
       }
       case "message.part.updated": {
-        const part = props.part as
-          | { type?: string; text?: string; sessionID?: string; messageID?: string }
-          | undefined;
+        const part = props.part as OpenCodePart | undefined;
         if (
           part?.type === "text" &&
           typeof part.text === "string" &&
@@ -1264,6 +1389,28 @@ export class PreloopOpenCodePlugin {
           this.assistantMessages.has(part.messageID)
         ) {
           this.lastAssistantText.set(part.sessionID, part.text);
+          this.sendTextDelta(part.sessionID, part.id, part.text);
+        } else if (part?.type === "tool" && part.sessionID) {
+          this.reportToolPart(part.sessionID, part);
+        }
+        return;
+      }
+      case "message.part.delta": {
+        // Token deltas (OpenCode 1.x); the final part.updated then only
+        // sends what these did not.
+        const sessionId = props.sessionID as string | undefined;
+        const partId = props.partID as string | undefined;
+        const messageId = props.messageID as string | undefined;
+        const delta = props.delta;
+        if (
+          sessionId && partId && messageId && props.field === "text" &&
+          typeof delta === "string" && delta &&
+          this.assistantMessages.has(messageId)
+        ) {
+          this.partTextSent.set(partId, (this.partTextSent.get(partId) ?? 0) + delta.length);
+          this.emitProgress(sessionId, "assistant_delta", {
+            turn_id: this.turnIds.get(sessionId), item_id: partId, delta,
+          });
         }
         return;
       }
@@ -1329,18 +1476,22 @@ export class PreloopOpenCodePlugin {
   ): Promise<string> {
     const create = this.client?.session?.create;
     const canCreate = this.sidecarMode && Boolean(create);
+    const directory = await this.turnDirectory(payload);
     if (!(canCreate && payload.start_new_session === true)) {
       try {
-        return this.resolveSessionId(payload);
+        const existing = this.resolveSessionId(payload);
+        if (directory) this.sessionDirectories.set(existing, directory);
+        return existing;
       } catch (error) {
         if (!canCreate) throw error;
       }
     }
-    const created = (await create!({ body: {} })) as
+    const created = (await create!({ body: {}, ...(directory ? { query: { directory } } : {}) })) as
       | { id?: string; data?: { id?: string } }
       | undefined;
     const id = created?.data?.id ?? created?.id;
     if (!id) throw new Error("OpenCode did not return a session id");
+    if (directory) this.sessionDirectories.set(id, directory);
     return id;
   }
 
@@ -1353,7 +1504,7 @@ export class PreloopOpenCodePlugin {
     if (!abort) {
       throw new Error("OpenCode SDK client.session.abort is not available");
     }
-    await abort({ path: { id: sessionId } });
+    await abort({ path: { id: sessionId }, ...this.directoryQuery(sessionId) });
     return "interrupted";
   }
 
@@ -1511,6 +1662,7 @@ export class PreloopOpenCodePlugin {
           ? { id: request.id, sessionID: request.sessionID }
           : { id: request.id },
         body: { response },
+        ...this.directoryQuery(request.sessionID),
       });
       return { replied: true, response, reason: decision.reason };
     } finally {
