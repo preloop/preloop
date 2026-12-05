@@ -332,12 +332,17 @@ export class MCPServerForm extends LitElement {
           ? html`
               ${
                 // A catalog server already says this above the Advanced section.
-                this._catalogEntry && !this.server
+                // Saving a connected server does not start a sign-in.
+                (this._catalogEntry && !this.server) ||
+                this.server?.connection_state === 'connected'
                   ? ''
-                  : html`<div class="help-text">
+                  : html`<div
+                      class="help-text"
+                      data-testid="oauth-sign-in-note"
+                    >
                       ${
                         this.server
-                          ? 'You sign in with the provider after you save.'
+                          ? "Saving opens the provider's sign-in page."
                           : "Add opens the provider's sign-in page."
                       }
                     </div>`
@@ -346,7 +351,7 @@ export class MCPServerForm extends LitElement {
                 label="Client ID (optional)"
                 .value=${this.oauthClientId}
                 @sl-input=${(e: any) => (this.oauthClientId = e.target.value)}
-                help-text="Leave empty to register automatically."
+                help-text="Leave empty to register automatically, if the server supports it."
               ></sl-input>
               <sl-input
                 label="Client secret (optional)"
