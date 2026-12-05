@@ -165,8 +165,10 @@ reruns stay hosted like for the local pool. When on:
   port 5432 must stay free and `PRELOOP_CI_POSTGRES_*` unset;
 - fuzz, browser-fixture and docs leaves never use aws runners;
 - backend shards queued on the pool are watched by hosted recovery. A queued
-  AWS shard gets three minutes from job creation to start, also after another
-  test has failed, before recovery cancels the run and retries it hosted.
+  AWS shard gets three minutes from job creation to start. With no other
+  failure, recovery then cancels the run and retries it hosted. If another
+  test has already failed, recovery cancels only the stalled run and leaves
+  that failure for investigation, with no hosted retry.
 
 The security boundary is the same as for the local pool: a fork PR can name
 `preloop-ci-aws` in its own `runs-on`, so fork-workflow approval must stay on.
