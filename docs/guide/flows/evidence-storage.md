@@ -382,7 +382,7 @@ GET  /api/v1/retention/purge-preview   # what today's purge would remove, per cl
 
 ### In the console
 
-Settings > Records edits days per class, never below the floor, and previews
+Audit > Records edits days per class, never below the floor, and previews
 what a purge would remove. Purge itself stays a deployment setting. The page
 says when the sweeper is off, so a stated policy is not mistaken for a
 deletion that already happened.
@@ -472,7 +472,7 @@ POST /api/v1/retention/holds/{id}/release     # {"reason": "..."}
 
 ### In the console
 
-Settings > Records lists legal holds, and the same page is where retention
+Audit > Records lists legal holds, and the same page is where retention
 days are edited. A flow execution, an approval, and a runtime session each
 offer place and release for that one record. A hold is still not object lock:
 the execution page shows `object_lock` as false.
@@ -561,7 +561,7 @@ generated files) are exported with their bytes. Add
 `&runtime_session_id=<id>` to limit the artifact members to one session; the
 other record classes still cover the whole period. In the console, the
 session toolbar's **Add to evidence export** opens this export on
-Settings > Records with the session and its dates filled in.
+Audit > Records with the session and its dates filled in.
 
 `artifacts/manifest.json` is a JSON list of A2A v1 `Artifact` objects built
 with the same mapping the rest of the artifact surface uses
@@ -670,7 +670,7 @@ each audit row.
 
 ### In the console
 
-Settings > Records, under Audit integrity, shows sealed and unsealed counts,
+Audit > Records, under Audit integrity, shows sealed and unsealed counts,
 the seal lag, and the latest checkpoint. Verify chain runs on the server.
 Verify offline shows `preloop audit verify` and the account key id, with a
 download of the public key. The audit timeline links there. A clean result
@@ -738,7 +738,7 @@ all. `preloop audit keys` prints them for that purpose.
 
 ### In the console
 
-Settings > Records lists the active key and retired keys, and can rotate a
+Audit > Records lists the active key and retired keys, and can rotate a
 key. Period exports are on the same page: the download names the signing key
 from the response headers and shows `preloop evidence verify` with that key
 file. The execution page downloads an evidence pack and shows the integrity
@@ -809,14 +809,14 @@ the storage layer.
 7. Decide record retention per class and set `RETENTION_PURGE_ENABLED`
    deliberately. Until it is on, nothing is deleted and the stated retention
    is not enforced. Run `GET /api/v1/retention/purge-preview`, or Preview
-   purge on Settings > Records, before the first enabled pass.
+   purge on Audit > Records, before the first enabled pass.
 8. Place a legal hold before an incident review starts, not after the
    payload window has closed. A hold pins bytes that are still there; it
-   cannot bring back bytes already cleared. Place it from Settings > Records
+   cannot bring back bytes already cleared. Place it from Audit > Records
    or from the execution, approval, or session page, or with
    `POST /api/v1/retention/holds`.
 9. Copy signed checkpoints (`GET /api/v1/audit/chain/checkpoints`, or the
-   table on Settings > Records) and the public keys (`preloop audit keys`,
+   table on Audit > Records) and the public keys (`preloop audit keys`,
    or Download public key on that page) somewhere Preloop cannot write. Held
    only here, they prove consistency between two things under the same
    control. Run `preloop audit verify` on a schedule and treat a break as an

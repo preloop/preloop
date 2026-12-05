@@ -17,6 +17,8 @@ operating system asks you to confirm with your PIN, fingerprint or face. A
 security key without a PIN is refused with "This security key did not verify
 you. Set a PIN or biometric on it, or register a different passkey."
 
+![Settings > Security with password, authenticator app and passkey sections](../../assets/screenshots/guide/security.png)
+
 ## Require a passkey to sign in
 
 With **Require a passkey to sign in** turned on, your account accepts only

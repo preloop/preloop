@@ -19,6 +19,8 @@ These tests use the hosted demo MCP server at `https://example-mcp.preloop.ai/mc
 
 ## Test 1: Basic Approval Workflow
 
+![Audit > Approvals with a pending request waiting for Approve or Deny](../../assets/screenshots/guide/approvals.png)
+
 ### Goal
 
 Verify the complete approval flow works: call tool → receive notification → approve → tool executes.

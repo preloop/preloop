@@ -121,6 +121,8 @@ listed, marked disabled.
 
 ## Flows on your machine
 
+![The Runners page with personal and shared runners and their labels](../../assets/screenshots/guide/runners.png)
+
 A flow reaches your runner in one of two ways:
 
 - **By name.** The flow pins your runner (`runner_id`) or names it in

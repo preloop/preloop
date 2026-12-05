@@ -2,6 +2,8 @@
 
 Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
+![The Emergency page with the reason box and the Block new agent requests button](../assets/screenshots/guide/emergency.png)
+
 Use **Settings > Emergency** (`/console/settings/emergency`) to halt an
 account. The page is shown only to members who may use it.
 

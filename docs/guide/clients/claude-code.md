@@ -342,6 +342,8 @@ A Claude Team or Enterprise organization can deliver the Preloop MCP server
 to every member through server-managed settings. Model routing is optional
 and uses each seat's Claude subscription.
 
+![Settings > Claude organization with the organization ID and allowed email domains](../../assets/screenshots/guide/claude-org.png)
+
 1. In Preloop, open **Settings > Claude organization** as an account admin.
    Enter the Claude organization ID and any email domains to accept for
    model routing.

@@ -197,6 +197,8 @@ nav:
       - Attach to a session: guide/sessions-attach.md
 
   - Sessions, search and audit:
+      - Audit events: guide/audit-events.md
+      - Records, retention and legal holds: guide/records.md
       - Fleet Map: guide/fleet-map.md
       - Device fleet: guide/device-fleet.md
       - Compliance: guide/compliance.md
@@ -239,6 +241,8 @@ nav:
   - Flows:
       - Creating flows: guide/flows/creating-flows.md
       - Flow triggers: guide/flows/flow-triggers.md
+      - Flow change proposals: guide/flows/flow-proposals.md
+      - Webhook triggers: webhook-triggers.md
       - Trigger a flow from a webhook: webhook-triggers.md
       - Flow execution: guide/flows/flow-execution.md
       - Persistent execution: guide/flows/persistent-execution.md
@@ -318,6 +322,8 @@ nav:
       - Authenticator app and recovery codes: guide/users/authenticator-app.md
       - Operating authenticator authentication: operations/mfa.md
       - Accounts and CLI profiles: guide/accounts-and-profiles.md
+      - API keys: guide/api-keys.md
+      - Console theme: guide/appearance.md
       - Removing a member: guide/removing-members.md
       - Single sign-on and SCIM: guide/users/single-sign-on.md
       - Deleting your account: guide/users/deleting-your-account.md

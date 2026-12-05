@@ -18,6 +18,8 @@ have theirs, [Models and providers](../providers/index.md).
 - [Bitbucket and Jira quickstart](../bitbucket-jira-quickstart.md)
 - [Jira repository binding](../flows/jira-repository-binding.md)
 
+![The Trackers page with a connected GitHub tracker](../../assets/screenshots/guide/trackers.png)
+
 To trigger flows from GitHub Actions or another CI system, see
 [Trigger from CI](../flows/ci-trigger.md) under Flows.
 

@@ -147,8 +147,7 @@ Every AI decision is logged with full context:
 - **Model used**: Which AI model evaluated the request
 - **Guidelines applied**: The guidelines text at decision time
 
-!!! cloud "Cloud and Enterprise"
-    The **Audit > All events** view for browsing decision history comes from the audit plugin.
+To browse decision history, use **Audit > All events**. See [Review audit events](../audit-events.md).
 
 ---
 

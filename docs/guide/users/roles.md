@@ -300,6 +300,8 @@ grant after the upgrade.
 
 ## Managing User Roles
 
+![Settings > Users listing members with their status, sign-in method, roles and teams](../../assets/screenshots/guide/users.png)
+
 ### Invite a user with a role
 
 1. Go to **Settings > Invitations** (`/console/settings/invitations`).
@@ -307,6 +309,8 @@ grant after the upgrade.
 3. Enter one or more **Email addresses**, pick the **Roles** and, optionally,
    **Teams (optional)**.
 4. Click **Send invitations**.
+
+![Settings > Invitations with one pending invitation and the Send invitation button](../../assets/screenshots/guide/invitations.png)
 
 **What happens:**
 

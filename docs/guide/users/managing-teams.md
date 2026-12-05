@@ -27,6 +27,8 @@ Teams are intentionally lightweight: a name, a description, members, and roles. 
 3. Enter a **Team name** and an optional **Description**.
 4. Click **Create team** in the dialog.
 
+![Settings > Teams with two teams and their team roles](../../assets/screenshots/guide/teams.png)
+
 Pick names that match real approval or permission boundaries (`SRE`, `Finance`, `Security`). They stay meaningful when reused across approval workflows.
 
 To change the name or description later, open the team's action menu and choose **Edit team**. The same menu has **Delete team**.
