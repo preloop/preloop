@@ -18,7 +18,7 @@ with a neutral name, so review new configuration documents by hand.
 All encryption goes through `preloop.utils.encryption`, which uses Fernet
 (symmetric authenticated encryption from the Python `cryptography` package).
 The key is `SECURITY__ENCRYPTION_KEY`. If that is not set, Preloop derives a key
-from `SECURITY__SECRET_KEY`. Set a dedicated `SECURITY__ENCRYPTION_KEY` for new
+from `SECRET_KEY`. Set a dedicated `SECURITY__ENCRYPTION_KEY` for new
 deployments.
 
 There is one key for the whole deployment. Changing it makes stored

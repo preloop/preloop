@@ -65,7 +65,7 @@ Docs: [Safety Layer](../guide/concepts/safety-layer.md), [Conditional Approval (
 
 **Mechanism.** Provider API keys and MCP server credentials are held in Preloop's
 secret store, encrypted with the deployment key (`SECURITY__ENCRYPTION_KEY`, or a key
-derived from `SECURITY__SECRET_KEY` when that is unset); agents never receive them. Onboarding mints a per-runtime credential, and the gateway issues
+derived from `SECRET_KEY` when that is unset); agents never receive them. Onboarding mints a per-runtime credential, and the gateway issues
 short-lived gateway tokens to enrolled runtimes. Tool lists, allowed-model lists and
 budgets resolve per **subject** (API key or managed agent), so one runtime token sees
 only the tools and models intended for it. A subscription credential stored on one
