@@ -69,7 +69,7 @@ KNOBS = {
     "focus": "",
     "job_duration_warn_minutes": 5,
     "job_duration_fail_minutes": 10,
-    "red_branch_consecutive_runs": 2,
+    "red_branch_min_failing_commits": 2,
     "flaky_min_occurrences": 2,
     "queue_p95_budget_minutes": 10,
     "max_new_issues_per_run": 3,
@@ -397,7 +397,7 @@ class TestGuidePrecheckDecisions:
         "A breach is a finding whatever its estimated saving",
         "the value thresholds below never hide a breach",
         "its p95 is above job_duration_fail_minutes",
-        "red_runs reaches red_branch_consecutive_runs",
+        "its set reaches red_branch_min_failing_commits",
         "flaky_min_occurrences or more times in the window",
         "queue p95 is above queue_p95_budget_minutes",
         "Report-only does not stop step 6.",
@@ -438,7 +438,15 @@ def test_red_branch_uses_only_report_fields(prompt: str) -> None:
     """The red-branch budget is computed from fields the collector returns."""
     assert "default_branch_state" in prompt
     assert "failures[] entries whose branch is the default branch" in prompt
-    assert "red_runs" in prompt
+    assert "Add each reported head_sha to the set" in prompt
+
+
+def test_red_branch_observations_persist_below_threshold(prompt: str) -> None:
+    """The first failing commit survives until the next review."""
+    assert "persist red_head_shas additions and resets even below" in prompt
+    assert "same commit is counted once" in prompt
+    assert "clear every red_head_shas set" in prompt
+    assert "no observed green default branch needs a red_head_shas reset" in prompt
 
 
 def test_report_exposes_the_fields_the_budgets_read() -> None:
@@ -453,6 +461,13 @@ def test_report_exposes_the_fields_the_budgets_read() -> None:
 def test_finding_ids_carry_the_workflow(prompt: str) -> None:
     """Same-named jobs in two workflows never share a finding id."""
     assert '"<kind>:<repository>:<workflow>/<subject>"' in prompt
+
+
+def test_failure_groups_include_signatures(prompt: str) -> None:
+    """Two signatures in the same workflow get separate issue groups."""
+    assert '"failure_signature:<repository>:<workflow>/<signature>"' in prompt
+    assert "still group and track each failing signature separately" in prompt
+    assert '"job_duration:<repository>:<workflow>"' in prompt
 
 
 def test_writes_only_target_reported_repositories(prompt: str) -> None:

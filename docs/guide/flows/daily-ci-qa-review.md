@@ -34,13 +34,14 @@ before/after numbers, but only when the fix clears a value bar.
    ones the flow only reads. Each breach is a finding, whatever its
    estimated saving:
 
-   - `job_duration`: a job with at least 5 runs whose typical run (p50)
-     is over `job_duration_warn_minutes` (warn), and whose p95 is also over
-     `job_duration_fail_minutes` (fail). Durations exclude queue time; one
-     slow run on a small sample is reported, not filed;
-   - `red_branch`: a job failing on the default branch while its latest
-     run is red, for `red_branch_consecutive_runs` distinct commits in a
-     row (counted in the findings ledger, reset when the branch is green);
+   - `job_duration`: warn when p50 exceeds `job_duration_warn_minutes`.
+     A warn becomes a fail breach when there are at least 5 runs and p95
+     also exceeds `job_duration_fail_minutes`. Durations exclude queue
+     time. A slow outlier with a fast p50 is reported without filing;
+   - `red_branch`: a job failing on the default branch while the branch is
+     red, with at least `red_branch_min_failing_commits` distinct failing
+     commit IDs in the findings ledger. The count resets when the review
+     observes a green branch. Green runs between reviews may go unobserved;
    - `flaky`: a test or job that failed then passed on the same commit
      `flaky_min_occurrences` times in the window;
    - `queue`: a repository whose queue p95 is over
@@ -65,9 +66,9 @@ before/after numbers, but only when the fix clears a value bar.
       after it was closed;
    2. otherwise file one issue in the finding's own repository, with the
       budget, the measured value, run links, durations, failing tests and
-      first and last seen. Related breaches are grouped (every slow job of
-      one workflow is one issue), ranked by minutes over budget times runs,
-      and capped at `max_new_issues_per_run` per run;
+     first and last seen. The flow groups slow jobs by workflow and groups
+     failures by workflow and signature. It ranks the groups by minutes
+     over budget times runs and caps them at `max_new_issues_per_run`;
    3. the run's pull request, when it fixes the finding.
 
    Report-only mode stops code changes, not issues. Findings are deduped
@@ -105,9 +106,9 @@ All knobs live in the schedule payload, which reaches the prompt through
 | `value_threshold_runner_minutes_per_week` | `60` | ...or this many runner minutes per week. |
 | `max_open_pull_requests` | `2` | Open pull requests from this flow at which it stops opening new ones. |
 | `focus` | none | Free-text hint, for example `flaky e2e` or `shard balance`. |
-| `job_duration_warn_minutes` | `5` | A job whose duration p95 is above this is a warn breach. |
-| `job_duration_fail_minutes` | `10` | ...above this, a fail breach that needs an action. |
-| `red_branch_consecutive_runs` | `2` | A job red on the default or a protected branch in this many consecutive runs. |
+| `job_duration_warn_minutes` | `5` | A job whose duration p50 exceeds this is a warn breach. |
+| `job_duration_fail_minutes` | `10` | A job with at least 5 runs, p50 above the warn limit and p95 above this limit is a fail breach. |
+| `red_branch_min_failing_commits` | `2` | Distinct failing default-branch commits observed per job since the last observed green state. |
 | `flaky_min_occurrences` | `2` | A test or job that failed then passed on the same commit this many times in the window. |
 | `queue_p95_budget_minutes` | `10` | Queue time p95 per repository. |
 | `max_new_issues_per_run` | `3` | New issues per run at most; `0` turns filing off. The rest are listed and wait for a later run. |

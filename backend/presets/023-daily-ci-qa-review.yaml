@@ -55,12 +55,13 @@ schedule_config:
     # Budgets. Every breach is a finding that gets an action (a comment on
     # its tracked issue, a reopen, a new issue or the run's one pull
     # request) or a stated reason, whatever its estimated saving.
-    # A job whose duration p95 is above these is a warn or fail breach.
+    # Warn when p50 exceeds warn; fail when p50 exceeds warn and p95
+    # exceeds fail over at least five runs.
     job_duration_warn_minutes: 5
     job_duration_fail_minutes: 10
-    # A job red on the default or a protected branch in this many
-    # consecutive completed runs.
-    red_branch_consecutive_runs: 2
+    # Distinct failing default-branch commits observed per job since the
+    # last observed green state.
+    red_branch_min_failing_commits: 2
     # A test or job that failed then passed on the same commit this often.
     flaky_min_occurrences: 2
     # Queue time p95 per repository.
@@ -116,7 +117,7 @@ prompt_template: |
   report_only_days, value_threshold_dev_minutes_per_week,
   value_threshold_runner_minutes_per_week, max_open_pull_requests, focus,
   job_duration_warn_minutes (default 5), job_duration_fail_minutes (default
-  10), red_branch_consecutive_runs (default 2), flaky_min_occurrences
+  10), red_branch_min_failing_commits (default 2), flaky_min_occurrences
   (default 2), queue_p95_budget_minutes (default 10), max_new_issues_per_run
   (default 3). A missing or null knob takes its default.
 
@@ -189,7 +190,9 @@ prompt_template: |
   Then call get_flow_state with key "ci_qa.findings": this flow's own
   findings ledger, keyed by finding id, each entry {kind, repository,
   subject, issue, first_seen, last_seen, worst, last_action, last_action_at}.
-  It is empty on the first run.
+  Red-branch job entries also store red_head_shas, the distinct observed
+  failing commit ids, even before a breach. Signature groups store their
+  issue under the group id. The ledger is empty on the first run.
 
   If the report has partial: true, say so in the report and work with what
   it has. If it fails or no repository could be read, write the report
@@ -203,6 +206,7 @@ prompt_template: |
 
   If changed_since_last_run is false, partial is false, unavailable is
   empty, no ledger signature is "regressed", the default branch is not red,
+  no observed green default branch needs a red_head_shas reset,
   no warn finding in "ci_qa.findings" is due for promotion (step 3), and
   focus is empty: write a three-line report (window, "no new CI
   results", the current headline numbers), result.json with status
@@ -230,11 +234,19 @@ prompt_template: |
     default_branch_state is a failure, or the precheck's default_branch_ci
     matched as failing, has its failing jobs taken from failures[] entries
     whose branch is the default branch (or the precheck's failing checks).
-    For each such job, its findings ledger entry counts red_runs: add one
-    per distinct head_sha seen failing on the default branch since the
-    entry's last update, and reset it to 0 when default_branch_state is a
-    success. The job is a breach when red_runs reaches
-    red_branch_consecutive_runs. One finding per job.
+    Use the red_branch finding id (repository, workflow and base job) as
+    the key for red_head_shas. Add each reported head_sha to the set,
+    using the first 12 characters for both sources so the same commit is
+    counted once. Use a precheck's head SHA for its failing checks; match
+    check names to report jobs when the workflow is available. If it is
+    unknown, use "unknown" as the workflow and move the entry to the
+    matching workflow only when unambiguous. On an observed successful
+    default_branch_state, clear every red_head_shas set for that repository
+    unless a failing precheck matches. Leave the sets alone if no branch
+    state was observed. While the branch is red, a job with current failure
+    evidence breaches when its set reaches red_branch_min_failing_commits.
+    This counts distinct failing commits since the last observed green
+    state; green runs between reviews may go unobserved. One finding per job.
   - flaky: a test or job signature that failed and then passed on the same
     commit (retry, rerun or another runner) flaky_min_occurrences or more
     times in the window, or a ledger signature marked flaky that recurred.
@@ -248,8 +260,9 @@ prompt_template: |
     is empty).
 
   The finding id is "<kind>:<repository>:<workflow>/<subject>" (subject =
-  job base name or test id; "queue" for a queue finding, without a
-  workflow). Use the workflow in search_issues queries too. Fail breaches,
+  job base name or test id, the signature id for a failing finding, or
+  "queue" for a queue finding, without a workflow). Use the workflow in
+  search_issues queries too. Fail breaches,
   red_branch, flaky, queue and failing findings need an action. A warn
   breach is listed and tracked in the findings ledger; when its ledger
   first_seen is 7 or more days old and it was seen in this run, it is due
@@ -325,9 +338,26 @@ prompt_template: |
   Every finding that needs an action ends the run with exactly one of
   these, in order of preference, or with an explicit reason why not:
 
-  1. Tracked already. The findings ledger or a search_issues on the
+  Group first: all job_duration findings of one repository and workflow
+  (for example every unit-test shard of one pipeline) are one issue
+  listing each job with its p50, p95 and runs. Its group id is
+  "job_duration:<repository>:<workflow>". Group failing and red_branch
+  findings by repository, workflow and signature together under
+  "failure_signature:<repository>:<workflow>/<signature>". When a
+  red_branch job has several signatures, attach it to the group for the
+  first signature in sorted order; still group and track each failing
+  signature separately. A red_branch job with no signature keeps its own
+  finding id. GitLab reports pipeline sources (push, merge_request_event,
+  schedule) as workflows: they are one pipeline, so group across them
+  and use "pipeline" as the workflow in the id. A group counts as one
+  issue against the cap; each member finding keeps the group's issue link.
+
+  1. Tracked already. Look up grouped findings by group id in the ledger,
+     so a previous red_branch job link for another signature cannot
+     suppress this group. If the ledger or a search_issues on the
      finding's repository (job name, test id, signature) finds an issue for
-     it. If it is open: add_comment only when the evidence moved since the
+     the same group or individual finding and it is open: add_comment only
+     when the evidence moved since the
      ledger's last_action (a new worst value, a new occurrence, a red run
      after a green one) and the last comment by this flow is more than 20
      hours old; the comment states the new numbers and links. Otherwise
@@ -336,16 +366,7 @@ prompt_template: |
      only, nothing else) and add_comment with the new evidence. An issue
      closed as a duplicate is never reopened: link the issue it duplicates
      instead.
-  2. New issue. Group first: all job_duration findings of one repository
-     and workflow (for example every unit-test shard of one pipeline) are
-     one issue listing each job with its p50, p95 and runs; failing and
-     red_branch findings of one repository that share a signature are one
-     issue. GitLab reports pipeline sources (push, merge_request_event,
-     schedule) as workflows: they are one pipeline, so group across them
-     and use "pipeline" as the workflow in the id. A group counts as one
-     issue against the cap and its id is the
-     group's ("<kind>:<repository>:<workflow>"); each member finding keeps
-     the group's issue link. create_issue once per group or finding, with
+  2. New issue. create_issue once per group or finding, with
      project = the finding's repository (an internal repository's finding
      is filed in that repository's own tracker, never in another
      repository's), a title starting "CI: " that names the budget and the
@@ -374,7 +395,8 @@ prompt_template: |
   Call put_flow_state with key "ci_qa.findings" and the whole updated
   findings ledger (pass the version you read as expected_version): add new
   findings, update last_seen, worst, issue, last_action and last_action_at,
-  and drop entries not seen for 30 days. Keep it under 64 KB.
+  and persist red_head_shas additions and resets even below the threshold.
+  Drop entries not seen for 30 days. Keep it under 64 KB.
 
   Call ci_health_report once more with max_failed_logs 0 and
   ledger_updates for what you learned: "linked" to the open issue or pull
