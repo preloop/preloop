@@ -611,10 +611,8 @@ func maybeEnableCodexSidecarOnOnboard(
 		fmt.Fprintf(out, "  Codex Agent Control sidecar service is not supported on %s. %s\n", runtime.GOOS, hint) //nolint:errcheck
 		return
 	}
-	if _, err := os.Stat(path); err == nil {
-		fmt.Fprintf(out, "  Codex Agent Control sidecar service already installed (%s)\n", path) //nolint:errcheck
-		return
-	}
+	_, statErr := os.Stat(path)
+	existed := statErr == nil
 	if codexPluginInstallFailed(pluginResult) {
 		fmt.Fprintf(out, "  Codex Agent Control sidecar service not installed: the Codex plugin did not install. Fix the plugin, then: %s\n", hint) //nolint:errcheck
 		return
@@ -625,6 +623,12 @@ func maybeEnableCodexSidecarOnOnboard(
 	}
 	if err := agentControlSidecarServiceInstaller(spec, out); err != nil {
 		fmt.Fprintf(out, "  Warning: Codex Agent Control sidecar service not started: %v. %s\n", err, hint) //nolint:errcheck
+		return
+	}
+	if existed {
+		// Reinstalled rather than skipped: the old unit may have a stale
+		// job or point at a removed binary.
+		fmt.Fprintf(out, "  Codex Agent Control sidecar service refreshed (%s)\n", path) //nolint:errcheck
 		return
 	}
 	fmt.Fprintln(out, "  Codex Agent Control sidecar service enabled (remove with `preloop codex sidecar disable`; skip with --no-sidecar)") //nolint:errcheck
@@ -805,7 +809,11 @@ func writeAgentControlSidecarLaunchd(spec agentControlSidecarSpec, bin string, o
 		return err
 	}
 	fmt.Fprintf(out, "Installed %s\n", path)
-	if err := runSidecarServiceManager("launchctl", "load", path); err != nil {
+	// A label left loaded by an earlier install (crashed, or pointing at a
+	// removed binary) makes "launchctl load" a silent no-op, so replace the
+	// job instead of loading on top of it.
+	domain := fmt.Sprintf("gui/%d", os.Getuid())
+	if err := rebootstrapLaunchdJob(domain, "ai.preloop."+spec.ServiceSlug, path); err != nil {
 		return fmt.Errorf("%w: %v", errAgentControlSidecarServiceStart, err)
 	}
 	return nil
@@ -831,8 +839,13 @@ func writeAgentControlSidecarSystemd(spec agentControlSidecarSpec, bin string, o
 	if err := runSidecarServiceManager("systemctl", "--user", "daemon-reload"); err != nil {
 		return fmt.Errorf("%w: %v", errAgentControlSidecarServiceStart, err)
 	}
-	if err := runSidecarServiceManager("systemctl", "--user", "enable", "--now", spec.systemdUnit()); err != nil {
-		return fmt.Errorf("%w: %v", errAgentControlSidecarServiceStart, err)
+	// A unit that hit its restart limit stays failed until reset, and
+	// "enable --now" leaves an already running old process in place.
+	_ = runSidecarServiceManager("systemctl", "--user", "reset-failed", spec.systemdUnit())
+	for _, verb := range []string{"enable", "restart"} {
+		if err := runSidecarServiceManager("systemctl", "--user", verb, spec.systemdUnit()); err != nil {
+			return fmt.Errorf("%w: %v", errAgentControlSidecarServiceStart, err)
+		}
 	}
 	return nil
 }

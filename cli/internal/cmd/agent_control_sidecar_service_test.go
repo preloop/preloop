@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -234,19 +235,20 @@ func TestCodexOnboardEnablesSidecarService(t *testing.T) {
 		t.Fatalf("missing enabled line: %q", out.String())
 	}
 
-	// Re-onboarding with the service already installed is a no-op.
+	// Re-onboarding reinstalls the service: an existing unit file can sit
+	// next to a stale or crashed job, and the installer is idempotent.
 	out.Reset()
 	maybeEnableCodexSidecarOnOnboard(agent, managedEnrollmentOptions{}, nil, &out)
-	if *calls != 1 {
-		t.Fatalf("re-onboard reinstalled the service: %d calls", *calls)
+	if *calls != 2 {
+		t.Fatalf("re-onboard did not refresh the service: %d calls", *calls)
 	}
-	if !strings.Contains(out.String(), "already installed") {
-		t.Fatalf("missing already-installed line: %q", out.String())
+	if !strings.Contains(out.String(), "sidecar service refreshed") {
+		t.Fatalf("missing refreshed line: %q", out.String())
 	}
 
 	// Other agents never touch the Codex sidecar.
 	maybeEnableCodexSidecarOnOnboard(AgentConfig{Name: "Cursor"}, managedEnrollmentOptions{}, nil, &out)
-	if *calls != 1 {
+	if *calls != 2 {
 		t.Fatalf("non-codex agent installed the codex sidecar")
 	}
 }
@@ -344,5 +346,54 @@ func TestSidecarServiceWritersReportStartFailure(t *testing.T) {
 	}
 	if err := writeAgentControlSidecarLaunchd(spec, "/usr/local/bin/preloop", &out); !errors.Is(err, errAgentControlSidecarServiceStart) {
 		t.Fatalf("launchd start failure not reported: %v", err)
+	}
+}
+
+func TestLaunchdSidecarInstallClearsStaleLabel(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	orig := runSidecarServiceManager
+	t.Cleanup(func() { runSidecarServiceManager = orig })
+	var calls []string
+	runSidecarServiceManager = func(name string, args ...string) error {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		if args[0] == "print" {
+			return errStringForTest("not loaded")
+		}
+		return nil
+	}
+	spec := codexAgentControlSidecarSpec()
+	var out bytes.Buffer
+	if err := writeAgentControlSidecarLaunchd(spec, "/usr/local/bin/preloop", &out); err != nil {
+		t.Fatal(err)
+	}
+	target := fmt.Sprintf("gui/%d/ai.preloop.codex-sidecar", os.Getuid())
+	if len(calls) < 2 || calls[0] != "launchctl bootout "+target ||
+		calls[len(calls)-1] != fmt.Sprintf("launchctl bootstrap gui/%d %s", os.Getuid(), spec.launchdPath()) {
+		t.Fatalf("launchd install did not replace the old job: %v", calls)
+	}
+}
+
+func TestSystemdSidecarInstallResetsFailedUnit(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	orig := runSidecarServiceManager
+	t.Cleanup(func() { runSidecarServiceManager = orig })
+	var calls []string
+	runSidecarServiceManager = func(name string, args ...string) error {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		return nil
+	}
+	spec := codexAgentControlSidecarSpec()
+	var out bytes.Buffer
+	if err := writeAgentControlSidecarSystemd(spec, "/usr/local/bin/preloop", &out); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"systemctl --user daemon-reload",
+		"systemctl --user reset-failed preloop-codex-sidecar.service",
+		"systemctl --user enable preloop-codex-sidecar.service",
+		"systemctl --user restart preloop-codex-sidecar.service",
+	}
+	if strings.Join(calls, "|") != strings.Join(want, "|") {
+		t.Fatalf("systemd calls = %v, want %v", calls, want)
 	}
 }

@@ -59,7 +59,7 @@ func TestToolsOnlyWritesMCPAndBackup(t *testing.T) {
 				return agentAuthStateUnknown, ""
 			}
 			t.Cleanup(func() { resolveManagedGatewayUpstreamWithHints, detectAgentAuthState = upstream, auth })
-			real := newRealOnboardRun(t, f, []AgentConfig{a}, testSelection("tools"), "", true)
+			real := newRealOnboardRun(t, f, []AgentConfig{a}, toolsOnlySelection(), "", true)
 			before := snapshotOnboardingHome(t, f.home.home)
 			if err := real.run.execute(); err != nil {
 				t.Fatal(err)
@@ -119,7 +119,7 @@ func TestIndependentConsoleControlAfterTools(t *testing.T) {
 	f.rig.agentKey = "agt_SYNTHETICCONSOLE"
 	agent := f.home.agent
 	agent.RuntimeState = string(agentRuntimeStatePresent)
-	run := newRealOnboardRun(t, f, []AgentConfig{agent}, testSelection("tools"), "", true)
+	run := newRealOnboardRun(t, f, []AgentConfig{agent}, toolsOnlySelection(), "", true)
 	if err := run.run.execute(); err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestUndoToolsKeepsLaterSettings(t *testing.T) {
 		f := fixture(t)
 		a := f.home.agent
 		a.RuntimeState = string(agentRuntimeStatePresent)
-		run := newRealOnboardRun(t, f, []AgentConfig{a}, testSelection("tools"), "", true)
+		run := newRealOnboardRun(t, f, []AgentConfig{a}, toolsOnlySelection(), "", true)
 		if err := run.run.execute(); err != nil {
 			t.Fatal(err)
 		}

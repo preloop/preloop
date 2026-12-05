@@ -79,8 +79,8 @@ type onboardRun struct {
 	// the included ones for later reports.
 	findProjectRoots func(projects []string) []string
 	saveProjects     func(paths []string) error
-	setupRunner   func() error
-	probeAgents   func(agents []AgentConfig, w io.Writer) []deferredLiveValidationResult
+	setupRunner      func() error
+	probeAgents      func(agents []AgentConfig, w io.Writer) []deferredLiveValidationResult
 }
 
 // runnerConsentForOnboarding resolves the flow-run choice a runner installed
@@ -658,9 +658,11 @@ func (r *onboardRun) repeatCommand(plan onboardPlan) (commands []string, asksOnc
 	if r.sel.RemoveApprovals || r.sel.ModelRouting && r.sel.Approvals != nil && !*r.sel.Approvals {
 		options = append(options, "--approvals=false")
 	}
-	if r.sel.AgentControl {
+	// Only spell out the control choice where it differs from the level's
+	// default: on everywhere except native.
+	if controlDefault := r.sel.level() != "native"; r.sel.AgentControl && !controlDefault {
 		options = append(options, "--agent-control")
-	} else if r.sel.Full {
+	} else if !r.sel.AgentControl && controlDefault {
 		options = append(options, "--no-agent-control")
 	}
 	if r.sel.Full && r.sel.Approvals != nil && *r.sel.Approvals {
@@ -766,7 +768,9 @@ func (s *onboardSelection) setLevel(level string) bool {
 		s.Approvals = nil // Preserve existing interactive gates, off on fresh installs.
 	}
 	if !s.controlChosen {
-		s.AgentControl = s.Full
+		// Remote control is part of every level that routes anything through
+		// Preloop; native keeps the agent untouched.
+		s.AgentControl = level != "native"
 	}
 	if !s.importChosen {
 		s.ImportMCPServers = s.Full
