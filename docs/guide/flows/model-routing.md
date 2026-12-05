@@ -1,6 +1,6 @@
 # Model routing on a flow
 
-Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 A flow can choose a model and harness (the agent runtime, such as Codex or OpenCode) per execution from the issue's current labels. The flow's selected model and harness remain the default. This is not an automatic swap mid-conversation.
 

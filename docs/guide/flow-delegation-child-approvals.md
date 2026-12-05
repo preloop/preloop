@@ -6,7 +6,7 @@ status: non-normative
 
 > **Status: findings / design note. Not shipped behaviour.** This page records observations or a proposed design. Nothing here is a product capability unless a linked release note says so.
 
-Editions: Preloop, Preloop Cloud, Preloop Enterprise. The behaviour this note describes is in open source Preloop.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. The behaviour this note describes is in open-source Preloop.
 
 A child execution that asks a human must not park a subtree forever. This page
 records what happens today, decides the three open questions, and states what

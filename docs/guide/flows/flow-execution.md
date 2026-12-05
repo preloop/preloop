@@ -1,6 +1,6 @@
 # Flow Execution
 
-Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Monitor, debug, and manage flow executions. To create a flow first, see [Creating flows](creating-flows.md).
 

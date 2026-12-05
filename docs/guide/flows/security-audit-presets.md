@@ -1,6 +1,6 @@
 # Security audit presets (CRA evidence packs)
 
-Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 These presets (Apache-2.0 licensed, open source) turn a CI-emitted SBOM and optional build evidence
 into a versioned `result.json` plus a human-readable evidence pack. They

@@ -1,6 +1,6 @@
 # Delegation: one flow running another with `run_flow`
 
-Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
+Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 A flow execution can start another flow of the same account as a child of
 itself. The tool is `run_flow`, it is off by default, and every rule that

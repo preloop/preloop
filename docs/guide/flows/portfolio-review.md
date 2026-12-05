@@ -1,6 +1,6 @@
 # Portfolio Review preset (many projects, one repository, one fan out)
 
-Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 The [full-repo review presets](repo-review-presets.md) each review **one
 project**. This preset sits one layer above them: it takes a repository

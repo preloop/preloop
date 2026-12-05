@@ -1,6 +1,6 @@
 # Evidence storage and retention
 
-Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Audit-style flows write an evidence pack (a set of human-readable files
 under `/workspace/evidence/`) plus `/workspace/result.json`. This page is the operator runbook for how

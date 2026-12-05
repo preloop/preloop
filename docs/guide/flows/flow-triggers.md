@@ -1,6 +1,6 @@
 # Flow Triggers
 
-Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 Reference for flow trigger types and their event payloads. To build a flow
 step by step, start with [Creating Flows](creating-flows.md).

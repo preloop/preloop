@@ -1,6 +1,6 @@
 # Product evidence mapping and provenance limits
 
-Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open source Preloop.
+Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 This runbook is for **product-mode** CRA audits: one supported release
 built from several code repositories plus a dedicated compliance
