@@ -453,11 +453,15 @@ func startRunnerDiscovery(state *runnerState) func() {
 	worker := runnerDiscoveryWorker{
 		schedule: schedule,
 		fetchPolicy: func(policy *runnerDiscoveryPolicy) error {
-			return client.client.Get(api.RESTPrefix+"/runners/"+state.ID+"/discovery-policy", policy)
+			err := client.client.Get(api.RESTPrefix+"/runners/"+state.ID+"/discovery-policy", policy)
+			observeOrgRunnerAnswer(err)
+			return err
 		},
 		report: func(salt string) (*runnerDiscoveryCoverage, error) {
 			cfg, _ := config.Load()
-			return runRunnerDiscoveryReport(client, salt, state.DeviceRef, optedInDiscoveryProjects(cfg))
+			coverage, err := runRunnerDiscoveryReport(client, salt, state.DeviceRef, optedInDiscoveryProjects(cfg))
+			observeOrgRunnerAnswer(err)
+			return coverage, err
 		},
 		watch: func() string {
 			home, err := os.UserHomeDir()

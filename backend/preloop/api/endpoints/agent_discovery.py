@@ -33,6 +33,8 @@ from preloop.models.crud import (
     crud_account,
     crud_account_discovery_salt,
     crud_audit_log,
+    crud_claude_org_connection,
+    crud_claude_org_device,
     crud_discovered_agent_candidate,
     crud_discovered_extension,
     crud_discovery_device,
@@ -60,7 +62,10 @@ from preloop.schemas.agent_discovery import (
 from preloop.services import extension_content
 from preloop.services.event_webhooks.emitters import emit_agent_discovered
 from preloop.services.fleet_findings import evaluate_fleet_findings
-from preloop.services.runner_service import hash_runner_token
+from preloop.services.runner_service import (
+    hash_runner_token,
+    is_inventory_only_runner,
+)
 from preloop.utils.audit import log_config_change
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 
@@ -427,6 +432,45 @@ def _runner_discovery_policy(account: models.Account) -> RunnerDiscoveryPolicy:
     )
 
 
+def _org_runner_report_context(
+    db: Session,
+    runner: models.FlowRunner,
+    account: Optional[models.Account],
+    user: Optional[models.User],
+) -> tuple[models.FlowRunner, models.Account, models.User]:
+    """Report context for an inventory-only runner a Claude org enrolled.
+
+    The organization connection's discovery switch replaces the registrant's
+    runner policy (#2866), so an organization whose seats have no member
+    accounts still gets reports. A device being offboarded answers 410 with
+    ``{"action": "offboard"}``; the runner removes itself on it.
+    """
+    device = (
+        crud_claude_org_device.get(db, id=runner.claude_org_device_id)
+        if runner.claude_org_device_id
+        else None
+    )
+    if device is None or device.bootstrap_state in (
+        "offboarding",
+        "offboarded",
+        "opted_out",
+    ):
+        raise HTTPException(status_code=410, detail={"action": "offboard"})
+    connection = crud_claude_org_connection.get(db, id=device.connection_id)
+    if (
+        account is None
+        or not account.is_active
+        or user is None
+        or not user.is_active
+        or user.account_id != account.id
+        or connection is None
+        or not connection.enabled
+        or not connection.discovery_enabled
+    ):
+        raise HTTPException(status_code=403, detail="Runner discovery unavailable")
+    return runner, account, user
+
+
 def _runner_report_context(
     runner_id: UUID,
     authorization: Annotated[str, Header()] = "",
@@ -452,6 +496,8 @@ def _runner_report_context(
         raise HTTPException(status_code=401, detail="Invalid runner credentials")
     account = crud_account.get(db, id=runner.account_id)
     user = crud_user.get(db, id=runner.registered_by_user_id)
+    if is_inventory_only_runner(runner):
+        return _org_runner_report_context(db, runner, account, user)
     if (
         account is None
         or not account.is_active

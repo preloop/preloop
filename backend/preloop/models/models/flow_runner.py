@@ -29,6 +29,10 @@ DEFAULT_RUNNER_CONCURRENCY = 2
 MAX_RUNNER_CONCURRENCY = 32
 
 
+#: ``flow_runner.enrollment_source`` of an inventory-only runner (#2866).
+INVENTORY_ONLY_SOURCE = "claude_org"
+
+
 class FlowRunner(Base):
     """A CLI process that leases and runs flow executions.
 
@@ -43,10 +47,27 @@ class FlowRunner(Base):
             "flow_execution_consent IN ('always', 'ask_me', 'never')",
             name="ck_flow_runner_execution_consent",
         ),
+        CheckConstraint(
+            "enrollment_source IN ('user', 'claude_org')",
+            name="ck_flow_runner_enrollment_source",
+        ),
     )
 
     flow_execution_consent: Mapped[str] = mapped_column(
         String(16), nullable=False, default="ask_me", server_default="ask_me"
+    )
+    #: ``user`` for a runner a signed-in user registered; ``claude_org`` for
+    #: the inventory-only runner a Claude organization bootstrap enrolled
+    #: (#2866). A ``claude_org`` runner is never offered a job and its
+    #: consent cannot change.
+    enrollment_source: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="user", server_default="user"
+    )
+    #: The organization device this runner was enrolled for.
+    claude_org_device_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("claude_org_device.id", ondelete="SET NULL", use_alter=True),
+        nullable=True,
     )
 
     account_id: Mapped[uuid.UUID] = mapped_column(

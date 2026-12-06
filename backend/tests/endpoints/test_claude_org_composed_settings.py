@@ -6,7 +6,6 @@ wrong result it rejects) and ``no_claim`` (what green does not prove).
 
 from __future__ import annotations
 
-from importlib.util import find_spec
 from typing import Any
 
 import pytest
@@ -258,7 +257,6 @@ def test_org_report_limits_file_delivery_evidence(
     assert unlinked["organization_source_unverified"] == 0
     assert not unlinked["devices"][0]["organization_block_reported"]
 
-    # The CLI exchange is supplied by #2866. Exercise both supported installations.
     exchange = client.post(
         "/api/v1/claude-org/devices/bootstrap",
         json={
@@ -270,11 +268,6 @@ def test_org_report_limits_file_delivery_evidence(
         },
         headers=auth,
     )
-    if find_spec("preloop.api.endpoints.claude_org_device_bootstrap") is None:
-        assert exchange.status_code == 404
-        assert client.get(URL + "/deliveries").json() == unlinked
-        return
-
     assert exchange.status_code == 200
     assert exchange.json()["runner_id"]
     label = client.put(

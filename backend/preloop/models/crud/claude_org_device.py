@@ -90,20 +90,22 @@ class CRUDClaudeOrgDevice(CRUDBase[ClaudeOrgDevice]):
         return db.execute(query).scalar_one_or_none()
 
     def get_by_api_key(
-        self, db: Session, *, api_key_id: Any
+        self, db: Session, *, api_key_id: Any, for_update: bool = False
     ) -> Optional[ClaudeOrgDevice]:
         """Return the device whose current token is ``api_key_id``.
 
         Args:
             db: Database session.
             api_key_id: Device token id.
+            for_update: Serialize device writes, including the reporter handoff.
 
         Returns:
             The device, or ``None`` (a replaced token matches nothing).
         """
-        return db.execute(
-            select(ClaudeOrgDevice).where(ClaudeOrgDevice.api_key_id == api_key_id)
-        ).scalar_one_or_none()
+        query = select(ClaudeOrgDevice).where(ClaudeOrgDevice.api_key_id == api_key_id)
+        if for_update:
+            query = query.with_for_update()
+        return db.execute(query).scalar_one_or_none()
 
     def count_active(
         self,

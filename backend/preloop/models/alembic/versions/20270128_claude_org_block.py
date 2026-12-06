@@ -1,7 +1,7 @@
 """Claude organization composed block: sections, copied revision, sealed key.
 
 Revision ID: 20270128_claude_org_block
-Revises: 20270127_claude_org_policy
+Revises: 20270127_runner_org_source
 
 ``block_sections`` holds the sections the admin chose for the one pasted
 block, ``block_copied_revision`` the revision of the block they last copied,
@@ -16,7 +16,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 
 revision = "20270128_claude_org_block"
-down_revision = "20270127_claude_org_policy"
+down_revision = "20270127_runner_org_source"
 branch_labels = None
 depends_on = None
 

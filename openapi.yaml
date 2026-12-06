@@ -5345,6 +5345,82 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/claude-org/devices/bootstrap:
+    get:
+      tags:
+      - Claude organization devices
+      summary: Get Bootstrap Policy
+      description: Return the salt and policy the CLI needs before the exchange.
+      operationId: get_bootstrap_policy_api_v1_claude_org_devices_bootstrap_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaudeOrgBootstrapPolicy'
+        '401':
+          description: Invalid or replaced device token
+        '403':
+          description: Refused; `detail.code` names the reason
+        '409':
+          description: '`no_registrant`'
+        '410':
+          description: The device is being offboarded
+        '429':
+          description: Rate limited
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+    post:
+      tags:
+      - Claude organization devices
+      summary: Post Bootstrap Exchange
+      description: 'Exchange the device token for an inventory-only runner credential.
+
+
+        Reruns reuse the same runner with a new token. When a signed-in user''s
+
+        runner already covers the workstation, no runner is created and no
+
+        token is returned.'
+      operationId: post_bootstrap_exchange_api_v1_claude_org_devices_bootstrap_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClaudeOrgBootstrapExchange'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClaudeOrgBootstrapResult'
+        '401':
+          description: Invalid or replaced device token
+        '403':
+          description: Refused; `detail.code` names the reason
+        '409':
+          description: '`no_registrant`'
+        '410':
+          description: The device is being offboarded
+        '429':
+          description: Rate limited
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/runtime-sessions/resolve:
     get:
       tags:
@@ -44733,6 +44809,125 @@ components:
         \ ``routing``, ``discovery`` or ``overlay``.\n    enabled: Whether it contributed\
         \ to ``composed_settings``.\n    keys: Dotted settings keys it wrote.\n  \
         \  review_items: What claude.ai's save dialog lists for it."
+    ClaudeOrgBootstrapDevice:
+      properties:
+        hostname:
+          anyOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Hostname
+        os_user:
+          anyOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Os User
+        os_version:
+          anyOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Os Version
+        hardware_model:
+          anyOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Hardware Model
+      type: object
+      title: ClaudeOrgBootstrapDevice
+      description: Device names, the same fields a discovery report sends.
+    ClaudeOrgBootstrapExchange:
+      properties:
+        workstation_fingerprint:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Workstation Fingerprint
+        user_ref:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: User Ref
+        cli_version:
+          type: string
+          maxLength: 64
+          minLength: 1
+          title: Cli Version
+        os:
+          type: string
+          maxLength: 16
+          minLength: 1
+          title: Os
+        arch:
+          type: string
+          maxLength: 16
+          minLength: 1
+          title: Arch
+        device:
+          anyOf:
+          - $ref: '#/components/schemas/ClaudeOrgBootstrapDevice'
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      required:
+      - workstation_fingerprint
+      - user_ref
+      - cli_version
+      - os
+      - arch
+      title: ClaudeOrgBootstrapExchange
+      description: '``POST /claude-org/devices/bootstrap`` body.'
+    ClaudeOrgBootstrapPolicy:
+      properties:
+        salt:
+          type: string
+          title: Salt
+        runner_allowed:
+          type: boolean
+          title: Runner Allowed
+        discovery_interval_s:
+          type: integer
+          title: Discovery Interval S
+        content_upload:
+          type: boolean
+          title: Content Upload
+      type: object
+      required:
+      - salt
+      - runner_allowed
+      - discovery_interval_s
+      - content_upload
+      title: ClaudeOrgBootstrapPolicy
+      description: "``GET /claude-org/devices/bootstrap``: what the CLI needs to enroll.\n\
+        \nAttributes:\n    salt: The account's discovery salt for the workstation\
+        \ fingerprint.\n    runner_allowed: False when the account forbids runners.\n\
+        \    discovery_interval_s: Report interval the runner should use.\n    content_upload:\
+        \ Whether redacted extension content may be uploaded."
+    ClaudeOrgBootstrapResult:
+      properties:
+        runner_id:
+          type: string
+          title: Runner Id
+        runner_token:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runner Token
+        account_slug:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Account Slug
+      type: object
+      required:
+      - runner_id
+      title: ClaudeOrgBootstrapResult
+      description: 'The exchange result.
+
+
+        ``runner_token`` is absent when a signed-in user''s runner already covers
+
+        the workstation; the CLI then records ``already_onboarded``.'
     ClaudeOrgComposedSettings:
       properties:
         tool_governance_settings:
@@ -69622,6 +69817,13 @@ components:
           type: boolean
           title: Ephemeral
           default: false
+        enrollment_source:
+          type: string
+          enum:
+          - user
+          - claude_org
+          title: Enrollment Source
+          default: user
         status:
           type: string
           title: Status
@@ -69798,6 +70000,13 @@ components:
           type: boolean
           title: Ephemeral
           default: false
+        enrollment_source:
+          type: string
+          enum:
+          - user
+          - claude_org
+          title: Enrollment Source
+          default: user
         status:
           type: string
           title: Status

@@ -497,20 +497,98 @@ class CRUDDiscoveryDevice:
         db.flush()
         return True
 
+    def link_plugin_profile(
+        self, db: Session, *, device: models.ClaudeOrgDevice
+    ) -> None:
+        """Move a reporting plugin profile to its CLI workstation.
+
+        Args:
+            db: Active exchange transaction.
+            device: Enrolling profile with its new workstation fingerprint.
+        """
+        old, current = device.plugin_device_ref, device.workstation_fingerprint
+        if not current or current == old:
+            return
+        observation = models.DiscoveryObservation
+        evidence = select(observation.id).where(
+            observation.account_id == device.account_id,
+            observation.workstation_fingerprint == old,
+        )
+        if (
+            db.scalar(evidence.where(observation.source_ref == device.id).limit(1))
+            is None
+        ):
+            return
+        self._move_candidates(
+            db,
+            account_id=device.account_id,
+            replaced=old,
+            current=current,
+            profile=("claude_code", device.user_ref),
+        )
+        # The shared directory record stays with any remaining profiles or
+        # independent CLI reporters. Plugin reports carry no CLI machine details.
+        record = self._row(db, account_id=device.account_id, fingerprint=old)
+        if record is None or any(
+            getattr(record, field) for field in (*REPORTED_FIELDS, "cli_version")
+        ):
+            return
+        candidate = models.DiscoveredAgentCandidate
+        if (
+            db.scalar(
+                select(candidate.id)
+                .where(
+                    candidate.account_id == device.account_id,
+                    candidate.workstation_fingerprint == old,
+                )
+                .limit(1)
+            )
+            is not None
+        ):
+            return
+        plugin = models.ClaudeOrgDevice
+        plugin_sources = select(plugin.id).where(
+            plugin.account_id == device.account_id, plugin.plugin_device_ref == old
+        )
+        if (
+            db.scalar(
+                evidence.where(observation.source_ref.not_in(plugin_sources)).limit(1)
+            )
+            is not None
+        ):
+            return
+        target = self._row(db, account_id=device.account_id, fingerprint=current)
+        if target is None:
+            record.workstation_fingerprint = current
+        else:
+            if record.label and not target.label:
+                target.label = record.label
+                target.label_updated_by_user_id = record.label_updated_by_user_id
+            db.delete(record)
+        db.flush()
+
     def _move_candidates(
-        self, db: Session, *, account_id: UUID, replaced: str, current: str
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        replaced: str,
+        current: str,
+        profile: tuple[str, str] | None = None,
     ) -> None:
         """Move candidates to ``current``, merging into a row that exists there."""
         candidate = models.DiscoveredAgentCandidate
         rank = {"new": 0, "ignored": 1, CANDIDATE_STATUS_ONBOARDED: 2}
-        for old in list(
-            db.scalars(
-                select(candidate).where(
-                    candidate.account_id == account_id,
-                    candidate.workstation_fingerprint == replaced,
-                )
+        query = select(candidate).where(
+            candidate.account_id == account_id,
+            candidate.workstation_fingerprint == replaced,
+        )
+        if profile is not None:
+            kind, config_hash = profile
+            query = query.where(
+                candidate.agent_kind == kind, candidate.config_path_hash == config_hash
             )
-        ):
+        for old in list(db.scalars(query)):
             held = db.scalar(
                 select(candidate).where(
                     candidate.account_id == account_id,
