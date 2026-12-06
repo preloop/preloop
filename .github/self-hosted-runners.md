@@ -64,7 +64,6 @@ Repository variables (all optional):
 | `CI_LIGHT_RUNNERS` | `hosted`: light jobs never go private; `local`: local only; `aws`: AWS only. |
 | `CI_LOCAL_RUNNERS=false` | No local routing. |
 | `CI_LOCAL_PARALLELISM` | Busy plus newly assigned local slots allowed (default 3). |
-| `CI_LOCAL_SHARD_WORKERS` | pytest-xdist workers per backend shard on a local slot (default 4, as on a hosted runner; AWS spot shards use 2). |
 | `CI_AWS_RUNNERS`, `CI_AWS_MAX_SHARDS` | AWS spot pool, see below. |
 
 If the general pool goes offline while a run's Detect changed paths is queued

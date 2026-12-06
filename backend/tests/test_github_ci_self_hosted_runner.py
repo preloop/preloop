@@ -1050,21 +1050,6 @@ def test_missing_capability_labels_raise_a_warning(
         assert flagged == (capability in missing), capability
 
 
-def test_local_shard_workers_follow_the_variable() -> None:
-    """Local shards default to the hosted worker count; AWS keeps two."""
-    run = next(
-        step
-        for step in load_ci_jobs()["test-backend"]["steps"]
-        if step.get("name") == "Run tests"
-    )
-    assert run["env"]["SHARD_WORKERS"] == (
-        "${{ runner.environment != 'self-hosted' && 'auto' || "
-        "contains(fromJSON(needs.pick-runner.outputs.backend_runner)"
-        "[format('{0}', matrix.group)], 'preloop-ci-aws') && '2' || "
-        "vars.CI_LOCAL_SHARD_WORKERS || '4' }}"
-    )
-
-
 @pytest.mark.parametrize(
     ("runners", "light", "expected"),
     [
