@@ -22,6 +22,23 @@ def test_frontend_budget_keeps_new_files_and_ignores_removed_files() -> None:
     assert len(groups) > 1
 
 
+def test_frontend_new_file_cost_uses_only_current_durations() -> None:
+    """Removed timings cannot skew the median or fail validation."""
+    files = ["src/one.test.ts", "src/two.test.ts"]
+    durations = {files[0]: 10.0, "src/removed.test.ts": 9999.0, "src/old.test.ts": 0.0}
+    (group,) = plan(files, durations)
+    assert group["seconds"] == 60
+    assert group["files"] == files
+
+
+def test_frontend_all_new_files_get_a_fallback() -> None:
+    """A wholesale rename retains all current browser tests."""
+    files = ["src/new.test.ts"]
+    (group,) = plan(files, {"src/removed.test.ts": 9999.0})
+    assert group["files"] == files
+    assert group["seconds"] == 47
+
+
 def test_frontend_budget_rejects_an_indivisible_file() -> None:
     """A browser session over budget must fail planning."""
     with pytest.raises(ValueError, match="exceeds the five-minute job budget"):

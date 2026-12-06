@@ -328,8 +328,8 @@ tests yield to hosted flow executions and use a reduced fuzz worker budget.
 pytest configuration and packs them longest first. The plan includes a
 five-minute predicted wall-time cap with allowances for setup, collection and
 cleanup. Most files run whole. When a file exceeds the budget, the planner
-assigns its recorded test nodes to groups and its unseen nodes to the first
-group containing that file. Regular shards run pytest-xdist with
+assigns its recorded test nodes to groups and distributes unseen nodes
+across those groups. Regular shards run pytest-xdist with
 `--dist worksteal` and a database clone per worker. Subprocess-heavy files run
 in separate serial groups. Every shard still contributes to combined coverage.
 

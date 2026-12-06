@@ -273,11 +273,20 @@ def test_committed_durations_plan_within_wall_time_budget() -> None:
     split_nodes = [
         node
         for shard in plan["shards"]
-        for nodes in shard["nodes"].values()
+        for slices in shard["nodes"].values()
+        for nodes in slices
         for node in nodes
     ]
     assert len(set(split_nodes)) == len(split_nodes)
     assert len(plan["shards"]) < 40
+
+
+def test_private_prediction_uses_historical_slow_runner_rate(tmp_path: Path) -> None:
+    """Even a light hosted shard can take over five minutes on private capacity."""
+    (file,) = _files(tmp_path, 1)
+    (shard,) = sharding.budget_plan([file], {file: 60}, tmp_path)["shards"]
+    assert shard["hosted_seconds"] < 300 < shard["private_seconds"]
+    assert shard["private_seconds"] == 362
 
 
 def test_oversize_file_with_no_node_history_fails_the_budget(tmp_path: Path) -> None:
@@ -290,12 +299,13 @@ def test_oversize_file_with_no_node_history_fails_the_budget(tmp_path: Path) -> 
 def test_split_file_runs_all_current_nodes_once(tmp_path: Path) -> None:
     """A new test and a retained test sharing a prefix both execute once."""
     file = tmp_path / "test_split.py"
+    new = [f"test_new_{index}" for index in range(200)]
     file.write_text(
-        "def test_get(): pass\ndef test_get_all(): pass\ndef test_new(): pass\n"
+        "".join(f"def {name}(): pass\n" for name in ["test_get", "test_get_all", *new])
     )
     durations = {
-        "test_split.py::test_get": 315.0,
-        "test_split.py::test_get_all": 315.0,
+        "test_split.py::test_get": 5.0,
+        "test_split.py::test_get_all": 5.0,
     }
     plan = sharding.budget_plan([file.name], durations, tmp_path)
     path = tmp_path / "plan.json"
@@ -325,7 +335,10 @@ def test_split_file_runs_all_current_nodes_once(tmp_path: Path) -> None:
         collected.extend(
             line for line in output.splitlines() if line.startswith("test_split.py::")
         )
-    assert sorted(collected) == sorted([*durations, "test_split.py::test_new"])
+    assert sorted(collected) == sorted(
+        [*durations, *(f"test_split.py::{n}" for n in new)]
+    )
+    assert len(plan["shards"]) == 2
 
 
 def test_plan_command_packs_only_selected_files(

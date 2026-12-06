@@ -11,15 +11,19 @@ from run_backend_shard import JOB_BUDGET, _lpt
 
 WORKERS = 2
 SETUP_SECONDS = 45
+UNMEASURED_SECONDS = 2.0
 
 
 def plan(files: list[str], durations: dict[str, float]) -> list[dict]:
     """Include every browser file once, with time reserved for job setup."""
-    if not files or not durations:
-        raise ValueError("Frontend planning requires browser files and timing history")
+    if not files:
+        raise ValueError("Frontend planning requires browser files")
+    durations = {file: durations[file] for file in files if file in durations}
     if any(not math.isfinite(value) or value <= 0 for value in durations.values()):
         raise ValueError("Frontend session durations must be positive finite seconds")
-    fallback = statistics.median(durations.values())
+    fallback = (
+        statistics.median(durations.values()) if durations else UNMEASURED_SECONDS
+    )
     weights = {file: durations.get(file, fallback) for file in files}
     largest = max(weights.values())
     if largest + SETUP_SECONDS > JOB_BUDGET:

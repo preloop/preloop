@@ -1,5 +1,7 @@
 """Assign collected nodes of exceptionally long backend files to one shard."""
 
+from collections import defaultdict
+from itertools import cycle
 import json
 import os
 from pathlib import Path
@@ -11,22 +13,27 @@ import pytest
 def pytest_collection_modifyitems(
     config: pytest.Config, items: list[pytest.Item]
 ) -> None:
-    """Keep full files and assign unseen nodes to their file's first shard."""
+    """Keep full files and distribute unseen nodes across their file's slices."""
     assignment = json.loads(os.environ["PRELOOP_CI_PARTITION"])
     shards = json.loads(Path(assignment["plan"]).read_text())["shards"]
     group = assignment["group"]
-    first: dict[str, int] = {}
+    destinations: dict[str, list[int]] = defaultdict(list)
     owners: dict[str, int] = {}
     for index, shard in enumerate(shards, 1):
-        for path, nodes in shard["nodes"].items():
-            first.setdefault(path, index)
-            owners.update(dict.fromkeys(nodes, index))
+        for path, slices in shard["nodes"].items():
+            for nodes in slices:
+                destinations[path].append(index)
+                owners.update(dict.fromkeys(nodes, index))
 
+    unseen = {path: cycle(groups) for path, groups in destinations.items()}
     kept = []
     other_shards = []
     for item in items:
         path = item.nodeid.split("::", 1)[0]
-        if owners.get(item.nodeid, first.get(path, group)) == group:
+        owner = owners.get(item.nodeid)
+        if owner is None:
+            owner = next(unseen[path]) if path in unseen else group
+        if owner == group:
             kept.append(item)
         else:
             other_shards.append(item)

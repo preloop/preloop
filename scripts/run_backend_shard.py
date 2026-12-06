@@ -161,7 +161,10 @@ _PARAMS = re.compile(r"\[.*\]$")
 JOB_BUDGET = 300
 HOSTED_RATE = 3.3
 HOSTED_OVERHEAD = 95
-PRIVATE_RATE = 1.0
+# The previous private pool took up to 15 minutes or more for a serial
+# group with about 233 hosted case-seconds. Discount further until a
+# representative private run provides new timings.
+PRIVATE_RATE = 0.25
 PRIVATE_OVERHEAD = 110
 SQLALCHEMY_CHECK = 12
 
@@ -343,15 +346,19 @@ def budget_plan(files: list[str], durations: dict[str, float], root: Path) -> di
             if (path in SERIAL_FILES) != serial:
                 continue
             weight = weights[path]
-            if weight <= capacity or serial or len(nodes[path]) < 2:
+            recorded = nodes[path]
+            if weight <= capacity or serial or not recorded:
                 items[path] = (path, None, weight)
                 continue
-            count = min(len(nodes[path]), math.ceil(weight / (0.85 * capacity)))
-            extra = weight - sum(nodes[path].values())
-            for index, group in enumerate(_lpt(list(nodes[path].items()), count)):
-                # The collector assigns unseen nodes to the first group
-                # containing the file. Reserve the estimate on every slice.
-                seconds = sum(nodes[path][node] for node in group) + extra
+            extra = max(0.0, weight - sum(recorded.values()))
+            count = math.ceil(weight / (0.85 * capacity))
+            if not extra:
+                count = min(count, len(recorded))
+            for index, group in enumerate(_lpt(list(recorded.items()), count)):
+                # The collector distributes unseen nodes across these slices.
+                seconds = max(
+                    sum(recorded[node] for node in group) + extra / count, 0.001
+                )
                 items[f"{path}#{index}"] = (path, group, seconds)
             split_files.append(path)
 
@@ -371,11 +378,11 @@ def budget_plan(files: list[str], durations: dict[str, float], root: Path) -> di
 
         for keys, seconds in zip(groups, loads, strict=True):
             paths = sorted({items[key][0] for key in keys})
-            owned: dict[str, list[str]] = {}
+            owned: dict[str, list[list[str]]] = {}
             for key in keys:
                 path, group, _ = items[key]
                 if group is not None:
-                    owned.setdefault(path, []).extend(group)
+                    owned.setdefault(path, []).append(group)
             shards.append(
                 {
                     "files": paths,
