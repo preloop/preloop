@@ -3275,6 +3275,17 @@ async def {internal_name}({params_str}):
         # The block the load above primed, held for this call so the writers
         # in the finally block never depend on the cache TTL (long calls).
         storage_config = apply_storage_redaction_config(user_context.account_id)
+        # ask_user's human-item parameters were lifted out of ``arguments``
+        # above, but they are stored and shown to people, so the rules see
+        # them: the same call the /agents/items route evaluates.
+        policy_arguments = arguments
+        lifted_item_args: dict[str, Any] = {}
+        if name == "ask_user":
+            from preloop.services.human_items import ask_user_item_args
+
+            lifted_item_args = dict(ask_user_item_args.get() or {})
+            if lifted_item_args:
+                policy_arguments = {**arguments, **lifted_item_args}
         if sensitive_config is not None and not _bypass_approval_var.get(False):
             args_outcome = await asyncio.get_event_loop().run_in_executor(
                 None,
@@ -3282,7 +3293,7 @@ async def {internal_name}({params_str}):
                     config=sensitive_config,
                     detector_config=sensitive_detectors,
                     target="tool.args",
-                    payload=arguments,
+                    payload=policy_arguments,
                     tool_name=name,
                     server_name=scope_server_name,
                     managed_agent_id=scope_agent_id,
@@ -3306,11 +3317,21 @@ async def {internal_name}({params_str}):
                 from preloop.services.sensitive_data.redact import redact_structure
 
                 upstream_arguments = redact_structure(
-                    arguments,
+                    policy_arguments,
                     (
                         sensitive_detectors or sensitive_tool_policy.DetectorConfig()
                     ).with_types(upstream_types),
                 )[0]
+                if lifted_item_args:
+                    from preloop.services.human_items import ask_user_item_args
+
+                    ask_user_item_args.set(
+                        {
+                            key: upstream_arguments.pop(key)
+                            for key in lifted_item_args
+                            if key in upstream_arguments
+                        }
+                    )
 
         # ── Evaluate access rules (ToolAccessRule) ──────────────────────
         # This is the central enforcement point for all tool calls.
@@ -3326,7 +3347,7 @@ async def {internal_name}({params_str}):
                 _policy_decision = await evaluate_policy_async(
                     db=db,
                     tool_name=name,
-                    tool_args=arguments,
+                    tool_args=policy_arguments,
                     defer_note_scope=(
                         scope_server_name == BUILTIN_SERVER_NAME
                         and name not in self._proxied_tool_servers
