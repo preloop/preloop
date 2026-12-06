@@ -348,6 +348,12 @@ jobs:
         with:
           retry-tests: 'true'
 
+      - name: Set up Go for CLI integration fixtures
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: cli/go.mod
+          cache: false
+
       - name: Prepare Postgres
         run: python scripts/ci_postgres.py prepare
 
@@ -760,6 +766,12 @@ jobs:
         uses: ./.github/actions/install-ci-python-deps
         with:
           retry-tests: 'true'
+
+      - name: Set up Go for CLI integration fixtures
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: cli/go.mod
+          cache: false
 
       - name: Prepare Postgres
         run: python scripts/ci_postgres.py prepare

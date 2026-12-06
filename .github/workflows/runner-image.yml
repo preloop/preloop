@@ -119,6 +119,12 @@ jobs:
         with:
           python-version: '3.11'
       - uses: $/.github/actions/install-ci-python-deps
+      - name: Set up Go for CLI integration fixtures
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: cli/go.mod
+          cache: false
+
       - name: Prepare Postgres and backend plan
         run: |
           python scripts/ci_postgres.py prepare

@@ -398,3 +398,19 @@ def test_requirements_and_docs_use_supported_python_range_on_all_pools() -> None
         setup = step_script(job, "Set up Python")
         assert "uv venv --managed-python" in setup
         assert "--python '>=3.11.5,<3.12'" in setup
+
+
+def test_backend_jobs_provision_go_for_cli_integration_fixtures() -> None:
+    """Backend jobs can build the CLI even when the runner lacks Go."""
+    for name in ("backend-fast", "test-backend"):
+        steps = load_ci_jobs()[name]["steps"]
+        setup = next(
+            step for step in steps if "actions/setup-go@" in step.get("uses", "")
+        )
+        assert setup["with"]["go-version-file"] == "cli/go.mod"
+        assert setup["with"]["cache"] is False
+        assert steps.index(setup) < next(
+            index
+            for index, step in enumerate(steps)
+            if step.get("name") == "Prepare Postgres"
+        )
