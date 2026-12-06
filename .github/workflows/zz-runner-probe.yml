@@ -1,0 +1,52 @@
+name: Runner probe (temporary)
+
+on:
+  push:
+    branches: [ci/private-runners-first]
+    paths: [.github/workflows/zz-runner-probe.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Probe ${{ matrix.pool }}
+    runs-on: ${{ matrix.labels }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pool: general-gcp
+            labels: [self-hosted, Linux, X64, preloop-ci-general, gcp]
+          - pool: general-aws
+            labels: [self-hosted, Linux, X64, preloop-ci-general, aws]
+          - pool: gce-tests-only
+            labels: [self-hosted, Linux, X64, gce-tests-only]
+          - pool: local
+            labels: [self-hosted, Linux, X64, preloop-ci-local, preloop-ci-postgres]
+    steps:
+      - name: Inventory
+        shell: bash
+        run: |
+          set +e
+          have() { printf '%-14s ' "$1"; if command -v "$1" >/dev/null 2>&1; then "$@" 2>&1 | head -1; else echo MISSING; fi; }
+          echo "runner=$RUNNER_NAME env=$RUNNER_ENVIRONMENT user=$(id -un) groups=$(id -Gn)"
+          . /etc/os-release; echo "os=$PRETTY_NAME kernel=$(uname -r)"
+          echo "cpus=$(nproc) mem=$(free -g | awk '/Mem/{print $2"G total "$7"G avail"}')"
+          echo "load=$(cut -d' ' -f1-3 /proc/loadavg)"
+          df -h "$RUNNER_TEMP" | tail -1
+          [ -f /.dockerenv ] || grep -q kubepods /proc/1/cgroup 2>/dev/null && echo "in-container=yes" || echo "in-container=no"
+          have git --version; have jq --version; have gh --version; have curl --version
+          have python3 --version; have python3.11 --version; have python3.12 --version
+          python3.11 -m venv /tmp/probe-venv && echo "python3.11 venv ok" || echo "python3.11 venv FAIL"
+          have node --version; have npm --version; have go version
+          have docker version --format '{{.Server.Version}}'
+          have helm version --short; have patchelf --version; have uv --version
+          have psql --version; have pg_isready -h 127.0.0.1 -p 5432
+          (exec 3<>/dev/tcp/127.0.0.1/5432) 2>/dev/null && echo "port5432=open" || echo "port5432=closed"
+          sudo -n true 2>/dev/null && echo "sudo=yes" || echo "sudo=no"
+          ls /usr/local/sbin/preloop-ci-offline 2>/dev/null || echo "offline-helper=missing"
+          ldconfig -p 2>/dev/null | grep -c -E 'libnss3|libatk-1.0|libgbm|libasound' | sed 's/^/chromium-libs=/'
+          ls -d "${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}"/*/ 2>/dev/null | tr '\n' ' '; echo
+          echo "toolcache=$RUNNER_TOOL_CACHE"
