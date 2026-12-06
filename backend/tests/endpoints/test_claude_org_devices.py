@@ -763,6 +763,37 @@ def test_admin_offboard_survives_a_repeat_claim(client: TestClient, org: dict) -
     assert page["items"][0]["bootstrap_state"] == "offboarding"
 
 
+@pytest.mark.parametrize("bulk", [False, True], ids=["single", "bulk"])
+def test_admin_offboard_overrides_connection_retirement(
+    client: TestClient, org: dict, bulk: bool
+) -> None:
+    """Keep an explicit admin offboard across re-enable and re-claim."""
+    connection_url = f"{API}/{org['id']}"
+    body = _claim_body(org["id"])
+    claimed = _claim(client, org["key"], body).json()
+    assert client.patch(connection_url, json={"enabled": False}).status_code == 200
+    retired = client.get(f"{connection_url}/devices").json()["items"][0]
+    assert retired["bootstrap_reason"] == "connection_retired"
+
+    path = "offboard-all" if bulk else f"{claimed['device_id']}/offboard"
+    offboard = client.post(f"{connection_url}/devices/{path}")
+    assert offboard.status_code == 200, offboard.text
+    if bulk:
+        assert offboard.json() == {"offboarding": 1}
+    requested = client.get(f"{connection_url}/devices").json()["items"][0]
+    assert requested["bootstrap_reason"] is None
+    assert requested["offboard_requested_at"] == retired["offboard_requested_at"]
+
+    enabled = client.patch(connection_url, json={"enabled": True})
+    assert enabled.status_code == 200, enabled.text
+    again = _claim(client, enabled.json()["enrollment_key"], body)
+    assert again.status_code == 200, again.text
+    assert again.json()["device_id"] == claimed["device_id"]
+    running = _status(client, again.json()["token"], "running")
+    assert running.status_code == 200, running.text
+    assert running.json()["bootstrap_state"] == "offboarding"
+
+
 def test_repeat_claim_without_email_keeps_verified_seat(
     client: TestClient, db_session: Session, org: dict
 ) -> None:
@@ -778,6 +809,42 @@ def test_repeat_claim_without_email_keeps_verified_seat(
     db_session.refresh(device)
     assert device.seat_email == "jane@example.com"
     assert device.identity_state == "verified"
+
+
+@pytest.mark.parametrize("reenable", [False, True], ids=["repeat", "reenabled"])
+def test_repeat_claim_adds_email_to_admin_verified_device(
+    client: TestClient, org: dict, reenable: bool
+) -> None:
+    """Store the first seat email without clearing the admin's verification."""
+    connection_url = f"{API}/{org['id']}"
+    body = _claim_body(org["id"], seat_email=None)
+    first = _claim(client, org["key"], body)
+    assert first.status_code == 200, first.text
+    claimed = first.json()
+    verified = client.post(f"{connection_url}/devices/{claimed['device_id']}/verify")
+    assert verified.status_code == 200, verified.text
+    assert verified.json()["seat_email"] is None
+    assert verified.json()["identity_state"] == "verified"
+
+    key = org["key"]
+    if reenable:
+        assert client.patch(connection_url, json={"enabled": False}).status_code == 200
+        enabled = client.patch(connection_url, json={"enabled": True})
+        assert enabled.status_code == 200, enabled.text
+        key = enabled.json()["enrollment_key"]
+
+    again = _claim(client, key, {**body, "seat_email": "jane@example.com"})
+    assert again.status_code == 200, again.text
+    assert again.json()["device_id"] == claimed["device_id"]
+    device = client.get(f"{connection_url}/devices").json()["items"][0]
+    assert device["seat_email"] == "jane@example.com"
+    assert device["identity_state"] == "verified"
+    assert device["verified_via"] == "admin"
+    assert device["bootstrap_state"] == "none"
+
+    mismatch = _claim(client, key, {**body, "seat_email": "other@example.com"})
+    assert mismatch.status_code == 403, mismatch.text
+    assert mismatch.json()["detail"]["code"] == "rejected"
 
 
 def test_device_token_lookup_is_indexed_and_unique(db_session: Session) -> None:

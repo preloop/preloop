@@ -344,11 +344,14 @@ def claim_device(
         # The hook could not read the email this time; keep the stored one
         # rather than erase it.
         email = existing.seat_email
-    if existing is not None and existing.identity_state == "verified":
-        if (existing.seat_email or "").lower() != (email or "").lower():
-            # A verified device keeps its verified email; a claim naming
-            # someone else is a contradiction, not an update.
-            raise refuse(403, "rejected", existing.id)
+    if (
+        existing is not None
+        and existing.identity_state == "verified"
+        and existing.seat_email
+        and email
+        and existing.seat_email.lower() != email.lower()
+    ):
+        raise refuse(403, "rejected", existing.id)
 
     member_id = crud_gateway_subject.find_member_by_email(
         db, account_id=account_id, email=email
@@ -645,10 +648,12 @@ def request_offboard(
             a later claim on the re-enabled connection start over.
 
     Returns:
-        How many devices moved to ``offboarding``.
+        How many offboard requests were started or updated.
     """
     targets = [
-        d for d in devices if d.bootstrap_state not in ("offboarding", "offboarded")
+        device
+        for device in devices
+        if crud_claude_org_device.can_request_offboard(device, reason=reason)
     ]
     changed = crud_claude_org_device.request_offboard(
         db, devices=targets, now=utcnow(), reason=reason
@@ -695,8 +700,8 @@ def retire_connection_credentials(
 ) -> None:
     """On delete or disable: kill the enrollment keys and every device token.
 
-    Devices are marked ``offboarding`` so they remove themselves if the
-    connection comes back.
+    Devices offboarding due to retirement can start over on claim if the
+    connection comes back. Pending admin offboards still apply.
 
     Args:
         db: Database session (not committed).
@@ -704,7 +709,9 @@ def retire_connection_credentials(
         actor_id: Admin.
     """
     revoke_enrollment_keys(db, connection=connection, actor_id=actor_id)
-    devices = crud_claude_org_device.all_for_connection(db, connection_id=connection.id)
+    devices = crud_claude_org_device.all_for_connection(
+        db, connection_id=connection.id, for_update=True
+    )
     for device in devices:
         _deactivate_token(db, device.api_key_id)
     request_offboard(
