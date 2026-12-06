@@ -17,9 +17,8 @@ MIGRATION_PATH = (
 )
 
 
-RUNNER_SOURCE_PATH = MIGRATION_PATH.with_name("20270127_runner_org_source.py")
-#: The later migration that adds columns to both tables; stepped down first.
 POLICY_PATH = MIGRATION_PATH.with_name("20270127_claude_org_policy.py")
+RUNNER_SOURCE_PATH = MIGRATION_PATH.with_name("20270127_runner_org_source.py")
 
 
 def _load_migration(path: Path = MIGRATION_PATH):
@@ -61,9 +60,8 @@ def test_round_trip_keeps_connections_and_retires_credentials(db_session, test_u
     db_session.flush()
 
     migration = _load_migration()
-    # The later migration references claude_org_device (issue #2866).
-    runner_source = _load_migration(RUNNER_SOURCE_PATH)
     policy = _load_migration(POLICY_PATH)
+    runner_source = _load_migration(RUNNER_SOURCE_PATH)
     conn = db_session.connection()
     with Operations.context(MigrationContext.configure(conn)):
         runner_source.downgrade()
@@ -75,8 +73,8 @@ def test_round_trip_keeps_connections_and_retires_credentials(db_session, test_u
         ).scalar_one()
         assert active is False
         migration.upgrade()
-        runner_source.upgrade()
         policy.upgrade()
+        runner_source.upgrade()
 
     inspector = inspect(conn)
     columns = {c["name"] for c in inspector.get_columns("claude_org_device")}

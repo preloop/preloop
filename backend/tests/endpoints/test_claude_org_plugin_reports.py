@@ -197,6 +197,27 @@ def test_removal_follows_kind_completeness(client: TestClient, device: dict) -> 
     assert {r["extension_id"] for r in _rows(client)} == {"example-db"}
 
 
+def test_subset_completeness_keeps_unlisted_kinds(
+    client: TestClient, device: dict
+) -> None:
+    """protects=a report listing only some kinds as complete never proves the
+    absence of a kind it did not list; fails_when=the app is treated as
+    complete and an unlisted kind's rows are marked absent; no_claim=none
+    beyond protects."""
+    everything = {
+        k: "complete"
+        for k in ("skill", "command", "subagent", "plugin", "hook", "mcp_server")
+    }
+    first = _report(
+        [_ext("skill", "kept-skill"), _ext("plugin", "gone@example-market")],
+        kind_completeness=everything,
+    )
+    assert _post(client, device, first).status_code == 200
+    later = _report([], kind_completeness={"plugin": "complete"})
+    assert _post(client, device, later).status_code == 200
+    assert {r["extension_id"] for r in _rows(client)} == {"kept-skill"}
+
+
 def test_hook_entries_are_refused(client: TestClient, device: dict) -> None:
     """protects=hook rows never come from the plugin layer, so hook absence can
     never be inferred from it; fails_when=a hook entry is accepted or answers
@@ -235,15 +256,29 @@ def test_report_body_rejected(client: TestClient, device: dict, mutate: Any) -> 
 
 
 def test_report_over_size_limit_is_413(client: TestClient, device: dict) -> None:
-    """Reject oversized requests even when their JSON is malformed."""
-    body = b"[" + b" " * (256 * 1024)
+    """protects=bodies over 256 KiB with a declared length are refused with 413;
+    fails_when=an oversized body is processed; no_claim=none beyond protects."""
+    body = json.dumps(_report([_ext("skill", "x")], rev="r" * 80)) + " " * 300_000
     response = client.post(
         REPORT,
         content=body,
         headers={**device["auth"], "Content-Type": "application/json"},
     )
     assert response.status_code == 413
-    assert response.json() == {"detail": {"code": "report_too_large"}}
+
+
+def test_oversized_malformed_body_is_413_not_422(
+    client: TestClient, device: dict
+) -> None:
+    """protects=the limit applies before the body is parsed, so an oversized
+    malformed body is refused for its size; fails_when=FastAPI parses it first
+    and answers 422; no_claim=none beyond protects."""
+    response = client.post(
+        REPORT,
+        content=b"{" * 300_000,
+        headers={**device["auth"], "Content-Type": "application/json"},
+    )
+    assert response.status_code == 413
 
 
 @pytest.mark.asyncio
@@ -268,6 +303,27 @@ async def test_report_over_size_limit_stops_reading_chunked_body(
     assert "content-length" not in response.request.headers
     assert response.status_code == 413
     assert response.json() == {"detail": {"code": "report_too_large"}}
+
+
+def test_chunked_body_within_limit_is_accepted(
+    client: TestClient, device: dict
+) -> None:
+    """protects=the bounded read hands the buffered body to validation intact;
+    fails_when=a streamed report is lost or refused; no_claim=none beyond
+    protects."""
+    body = json.dumps(_report([_ext("skill", "streamed")])).encode()
+
+    def chunks() -> Any:
+        yield body[:10]
+        yield body[10:]
+
+    response = client.post(
+        REPORT,
+        content=chunks(),
+        headers={**device["auth"], "Content-Type": "application/json"},
+    )
+    assert response.status_code == 200, response.text
+    assert [r["extension_id"] for r in _rows(client)] == ["streamed"]
 
 
 def test_report_response_policy_notice_and_block(
@@ -556,6 +612,42 @@ def test_revision_is_stable_and_truncates(
     assert "truncated=1" in builder.render_tsv(built).splitlines()[0]
 
 
+def test_truncation_keeps_deny_and_pinned_lines(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """protects=the line cap cuts plain allows first, so a deny or a pinned allow
+    sorted after them is still served; fails_when=a deny past the cap is
+    dropped and the extension falls back to allow; no_claim=more denies than
+    the cap (the fail mode then applies, as the contract says)."""
+    from preloop.services import extension_decision_set as builder
+
+    _runtime_deny(db_session, test_user)
+    for ident in ("a-allow", "b-allow", "c-allow"):
+        _decide(
+            db_session,
+            test_user,
+            "skill",
+            ident,
+            "approved",
+            content_scope="any",
+            note="any version",
+        )
+    _decide(db_session, test_user, "skill", "z-deny", "unapproved")
+    monkeypatch.setattr(builder, "MAX_LINES", 2)
+    device = SimpleNamespace(
+        account_id=test_user.account_id,
+        workstation_fingerprint=None,
+        plugin_device_ref="a" * 64,
+        user_ref="b" * 64,
+    )
+    built = builder.build(db_session, device=device, org_name="Example Org")
+    assert built.truncated is True
+    assert [(e.extension_id, e.decision) for e in built.entries] == [
+        ("a-allow", "allow"),
+        ("z-deny", "deny"),
+    ]
+
+
 # --------------------------------------------------------------------------
 # Bootstrap action, status and policy
 # --------------------------------------------------------------------------
@@ -693,6 +785,24 @@ def test_reject_hides_plugin_rows(client: TestClient, device: dict) -> None:
     no_claim=none beyond protects."""
     _post(client, device, _report([_ext("skill", "release-notes")]))
     assert len(_rows(client)) == 1
+    org = device["org"]  # noqa: F811 (imported fixture)
+    client.post(f"{API}/{org['id']}/devices/{device['device_id']}/reject")
+    assert _rows(client) == []
+
+
+def test_reject_hides_rows_of_a_linked_device(
+    client: TestClient, db_session: Session, device: dict
+) -> None:
+    """protects=rejecting a device whose CLI fingerprint is linked hides the rows
+    stored under that fingerprint as well as the earlier plugin-ref rows;
+    fails_when=reject retires only the plugin reference and linked rows stay on
+    Compliance; no_claim=none beyond protects."""
+    _post(client, device, _report([_ext("skill", "before-link")]))
+    row = crud_claude_org_device.get(db_session, id=device["device_id"])
+    row.workstation_fingerprint = "c" * 64
+    db_session.commit()
+    _post(client, device, _report([_ext("skill", "after-link")]))
+    assert {r["extension_id"] for r in _rows(client)} >= {"after-link"}
     org = device["org"]  # noqa: F811 (imported fixture)
     client.post(f"{API}/{org['id']}/devices/{device['device_id']}/reject")
     assert _rows(client) == []

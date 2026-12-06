@@ -16,7 +16,8 @@ Mapping:
   shell layer cannot tell a marketplace's provenance).
 * ``kind_completeness``: the discovery models prove removals for plugin,
   skill, hook, command and mcp_server, so those are passed on; the app is
-  ``complete`` only when every kind the plugin lists is complete.
+  ``complete`` only when it lists all of those kinds and every kind it lists
+  is complete.
 
 Once the device has a runner (the CLI layer, #2866) it is the reporter of
 record: plugin reports store no extension rows and still get policy.
@@ -183,7 +184,12 @@ def to_discovery_request(
         for ext in report.extensions
     ]
     listed = report.kind_completeness
-    all_complete = bool(listed) and all(v == "complete" for v in listed.values())
+    # The app claims completeness only when every kind that proves removals
+    # was listed: a complete app proves absence for every kind, so a report
+    # listing a subset must not hide the kinds it never enumerated.
+    all_complete = set(listed) >= set(REMOVAL_KINDS) and all(
+        v == "complete" for v in listed.values()
+    )
     completeness = "complete" if all_complete else "partial"
     kinds = {k: v for k, v in listed.items() if k in REMOVAL_KINDS}
     app: dict[str, Any] = {
