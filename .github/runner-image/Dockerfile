@@ -9,8 +9,6 @@ ARG NODE_VERSION=22.23.5
 ARG GO_VERSION=1.26.11
 ARG GH_VERSION=2.106.1
 ARG HELM_VERSION=3.19.0
-ARG PLAYWRIGHT_FRONTEND=1.65.1
-ARG PLAYWRIGHT_MCP=1.64.0-alpha-1789764292000
 ENV PATH=/opt/preloop-tool-seed/cache/Python/3.11.18/x64/bin:$PATH \
     RUNNER_TOOL_CACHE=/opt/hostedtoolcache \
     PRELOOP_DISABLE_TELEMETRY=true \
@@ -31,12 +29,14 @@ COPY install-tools.sh /usr/local/sbin/preloop-install-tools
 RUN /usr/local/sbin/preloop-install-tools \
     && rm /usr/local/sbin/preloop-install-tools
 
-RUN npm exec --yes --package="playwright@${PLAYWRIGHT_FRONTEND}" -- playwright install-deps chromium \
-    && for version in "$PLAYWRIGHT_FRONTEND" "$PLAYWRIGHT_MCP"; do \
+COPY package.json package-lock.json /tmp/preloop-browser-seed/
+RUN (cd /tmp/preloop-browser-seed && npm ci --ignore-scripts --no-audit --no-fund) \
+    && node /tmp/preloop-browser-seed/node_modules/playwright-frontend/cli.js install-deps chromium \
+    && for package in playwright-frontend playwright-mcp; do \
         PLAYWRIGHT_BROWSERS_PATH=/opt/preloop-tool-seed/browsers \
-            npm exec --yes --package="playwright@${version}" -- playwright install chromium || exit; \
+            node "/tmp/preloop-browser-seed/node_modules/${package}/cli.js" install chromium || exit; \
     done \
-    && rm -rf /var/lib/apt/lists/* /root/.npm /opt/preloop-tool-seed/browsers/.links \
+    && rm -rf /tmp/preloop-browser-seed /var/lib/apt/lists/* /root/.npm /opt/preloop-tool-seed/browsers/.links \
     && dpkg-query -W -f='${Package}\t${Version}\n' > /opt/preloop-tool-seed/ubuntu-packages.tsv
 
 COPY entrypoint.sh /usr/local/sbin/preloop-runner
