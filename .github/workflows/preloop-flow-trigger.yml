@@ -11,23 +11,14 @@
 # PR while the prod flow is being prepared. `workflow_dispatch` ignores
 # the switch: it is how a maintainer trials the flow on one PR.
 #
-# Runs on open PRs once CI Fast is green on the current head (PRs here are
-# ready from the start; draft state is not a gate). Skip a PR with the label
-# `preloop-skip-review`; removing that label retriggers. Manual dispatch
-# also respects the label and open-state gates. Same-repo PRs use
-# `pull_request` (this file on the PR). Fork PRs use
-# `pull_request_target` so PRELOOP_TOKEN is available; the job still
-# checks out the default branch, never the PR head.
-#
-# Fork posture: a fork PR is reviewed automatically only when its author
-# is an OWNER, MEMBER or COLLABORATOR. Any other fork PR is skipped (it
-# would spend a prod execution per push and feed untrusted text into the
-# review agent). A maintainer who has read the PR opts it in by adding
-# the label `preloop-review`: adding the label reviews it once, and every
-# later push is reviewed while the label stays on. Removing the label
-# returns the PR to the default skip. `workflow_dispatch` still reviews a
-# single head without labelling. Only people with triage access can add
-# labels, so the author of a fork PR cannot opt themselves in.
+# Same-repository PRs enter from CI after CI Fast passes. Adding
+# `preloop-review` or removing `preloop-skip-review` can also request a
+# same-repository review. Forks are handled on completion of their CI run
+# by this trusted default-branch workflow, using GitHub API metadata only.
+# Fork authors must be an OWNER, MEMBER or COLLABORATOR, or have a live
+# `preloop-review` label. A maintainer can dispatch a one-off fork review
+# after applying a label to a head whose CI has already completed.
+# Manual dispatch also respects the open-state, skip-label and CI Fast gates.
 #
 # The CLI blocks while the execution runs (stdin is not a TTY), streams
 # the execution log into this job, and exits non-zero on FAILED, STOPPED
@@ -69,17 +60,11 @@ on:
     secrets:
       PRELOOP_TOKEN:
         required: false
-  # Fork PRs do not receive repo secrets on `pull_request`. This event
-  # runs from the base branch and can use PRELOOP_TOKEN. Checkout below
-  # is the default branch only; do not point it at the PR head.
-  pull_request_target:
-    types:
-      - opened
-      - synchronize
-      - reopened
-      - ready_for_review
-      - labeled
-      - unlabeled
+  pull_request:
+    types: [labeled, unlabeled]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
   workflow_dispatch:
     inputs:
       pr:
@@ -98,49 +83,84 @@ permissions:
   pull-requests: read
   actions: read
 
-# Both pull_request and pull_request_target fire for every PR, and only
-# one of them reviews (see the job condition). Keep the other one in a
-# separate group, or it would cancel the reviewing run for the same PR.
-concurrency:
-  group: preloop-flow-${{ github.event.pull_request.number || inputs.pr }}-${{ (github.event_name == 'workflow_dispatch' || (((github.event.action != 'labeled' && github.event.action != 'unlabeled') || (github.event.action == 'labeled' && github.event.label.name == 'preloop-review') || (github.event.action == 'unlabeled' && github.event.label.name == 'preloop-skip-review')) && ((github.event_name == 'pull_request') == (github.event.pull_request.head.repo.full_name == github.repository) || github.event.action == 'labeled' || github.event.action == 'unlabeled'))) && 'review' || 'noop' }}
-  cancel-in-progress: true
-
 jobs:
+  fork:
+    # Filter using GitHub run metadata before allocating a runner.
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+      github.event.workflow_run.conclusion != 'cancelled' &&
+      github.event.workflow_run.head_repository.full_name != '' &&
+      github.event.workflow_run.head_repository.full_name != github.repository &&
+      github.event.workflow_run.actor.login != 'dependabot[bot]' &&
+      github.actor != 'dependabot[bot]' &&
+      vars.PRELOOP_PROD_REVIEW == 'enabled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      pr: ${{ steps.find.outputs.pr }}
+    steps:
+      - name: Identify the live fork PR for this fast-green CI run
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          SOURCE_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+          SOURCE_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          SOURCE_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SOURCE_HEAD: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          fast=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.name == "CI Fast") | .conclusion')
+          if [ "$fast" != success ]; then
+            echo "::notice::Fork review skipped: CI Fast did not pass on this attempt."
+            exit 0
+          fi
+          # GitHub omits workflow_run.pull_requests for fork pull requests.
+          # Match a unique open PR by source owner, repository, branch and SHA.
+          matches=$(gh api --paginate --method GET "repos/$GH_REPO/pulls" \
+            -f state=open -f "head=$SOURCE_OWNER:$SOURCE_BRANCH" -F per_page=100 \
+            --jq '.[]' | jq -sc --arg repo "$SOURCE_REPO" --arg branch "$SOURCE_BRANCH" \
+              --arg head "$SOURCE_HEAD" --arg base "$GH_REPO" '
+                map(select(.head.repo.full_name == $repo and .head.ref == $branch and
+                           .head.sha == $head and .base.repo.full_name == $base and
+                           .user.login != "dependabot[bot]"))')
+          pr=$(jq -r 'if length == 1 then .[0].number else empty end' <<< "$matches")
+          if [ -z "$pr" ]; then
+            echo "::notice::Fork review skipped: no unique open PR matches this CI run."
+            exit 0
+          fi
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+
   trigger:
     permissions:
       contents: read
       pull-requests: read
       actions: read
-    # Same-repo: called by CI after its fast gate only. Forks: pull_request_target only.
-    # Both events fire on a same-repo PR; the fork clause prevents a
-    # double review. Label events only retrigger for the two labels this
-    # workflow owns: skip-review removed, or preloop-review added. Any
-    # other label change is ignored.
-    # Dependabot: runs it triggers get no repository secrets, so skip
-    # both its PRs and any event it is the actor of.
-    if: >
-      github.event_name == 'workflow_dispatch' ||
+    needs: fork
+    if: >-
+      !cancelled() &&
       (
-        github.event.pull_request.user.login != 'dependabot[bot]' &&
-        github.actor != 'dependabot[bot]' &&
-        !contains(github.event.pull_request.labels.*.name, 'preloop-skip-review') &&
-        (github.event.action != 'unlabeled' || github.event.label.name == 'preloop-skip-review') &&
-        (github.event.action != 'labeled' || github.event.label.name == 'preloop-review') &&
+        github.event_name == 'workflow_dispatch' ||
+        (needs.fork.result == 'success' && needs.fork.outputs.pr != '') ||
         (
-          (
-            github.event_name == 'pull_request' &&
-            github.event.pull_request.head.repo.full_name == github.repository
-          ) ||
-          (
-            github.event_name == 'pull_request_target' &&
-            (
-              github.event.pull_request.head.repo.full_name != github.repository ||
-              github.event.action == 'labeled' ||
-              github.event.action == 'unlabeled'
-            )
-          )
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]' &&
+          github.actor != 'dependabot[bot]' &&
+          !contains(github.event.pull_request.labels.*.name, 'preloop-skip-review') &&
+          (inputs.ci_run != '' ||
+            (github.event.action == 'labeled' && github.event.label.name == 'preloop-review') ||
+            (github.event.action == 'unlabeled' && github.event.label.name == 'preloop-skip-review'))
         )
       )
+    concurrency:
+      group: preloop-flow-${{ github.event.pull_request.number || inputs.pr || needs.fork.outputs.pr }}
+      cancel-in-progress: true
     # Avoid legacy private ubuntu-latest aliases; keep this label hosted-only.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -151,11 +171,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           # No checkout has happened yet, so gh needs the repository.
           GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr || needs.fork.outputs.pr }}
           EVENT_NAME: ${{ github.event_name }}
           PROD_REVIEW: ${{ vars.PRELOOP_PROD_REVIEW }}
-          IS_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
-          AUTHOR_ASSOCIATION: ${{ github.event.pull_request.author_association }}
         run: |
           set -euo pipefail
           skip() {
@@ -166,24 +184,25 @@ jobs:
           if [ "$EVENT_NAME" != "workflow_dispatch" ] && [ "${PROD_REVIEW}" != "enabled" ]; then
             skip "PR #${PR_NUMBER}: repository variable PRELOOP_PROD_REVIEW is not 'enabled', so the prod reviewer is not called."
           fi
-          meta=$(gh pr view "$PR_NUMBER" --json state,labels)
-          state=$(printf '%s' "$meta" | jq -r .state)
-          label=$(printf '%s' "$meta" | jq -r '[.labels[].name] | index("preloop-skip-review") != null')
-          optin=$(printf '%s' "$meta" | jq -r '[.labels[].name] | index("preloop-review") != null')
-          if [ "$state" != "OPEN" ]; then
-            skip "PR #${PR_NUMBER} is ${state}, not OPEN."
+          meta=$(gh api "repos/$GH_REPO/pulls/$PR_NUMBER")
+          state=$(jq -r .state <<< "$meta")
+          label=$(jq -r '[.labels[].name] | index("preloop-skip-review") != null' <<< "$meta")
+          optin=$(jq -r '[.labels[].name] | index("preloop-review") != null' <<< "$meta")
+          if [ "$state" != open ]; then
+            skip "PR #${PR_NUMBER} is not open (state: ${state})."
           fi
           if [ "$label" = "true" ]; then
             skip "PR #${PR_NUMBER} has the preloop-skip-review label."
           fi
-          if [ "$EVENT_NAME" = "pull_request_target" ] && [ "$IS_FORK" = "true" ]; then
-            case "$AUTHOR_ASSOCIATION" in
+          if [ "$EVENT_NAME" = workflow_run ]; then
+            association=$(jq -r '.author_association // "unknown"' <<< "$meta")
+            case "$association" in
               OWNER|MEMBER|COLLABORATOR) ;;
               *)
                 if [ "$optin" != "true" ]; then
-                  skip "Fork PR #${PR_NUMBER} from a ${AUTHOR_ASSOCIATION:-unknown} author. A maintainer who has read it can add the preloop-review label, or review one head with workflow_dispatch."
+                  skip "Fork PR #${PR_NUMBER} from a ${association} author. A maintainer can add preloop-review and dispatch a review for this head."
                 fi
-                echo "Fork PR #${PR_NUMBER} from a ${AUTHOR_ASSOCIATION:-unknown} author carries the preloop-review label; reviewing."
+                echo "Fork PR #${PR_NUMBER} from a ${association} author carries the preloop-review label; reviewing."
                 ;;
             esac
           fi
@@ -195,16 +214,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
-          EXPECTED_HEAD: ${{ inputs.head || github.event.pull_request.head.sha }}
-          CI_RUN_ID: ${{ inputs.ci_run }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr || needs.fork.outputs.pr }}
+          EXPECTED_HEAD: ${{ inputs.head || github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
+          CI_RUN_ID: ${{ inputs.ci_run || github.event.workflow_run.id }}
           EVENT_ACTION: ${{ github.event.action }}
           EVENT_LABEL: ${{ github.event.label.name }}
-          IS_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
         run: |
           set -euo pipefail
-          # Fork target events have no write token in their CI. Wait here only
-          # for those forks; same-repository reviews enter through needs: fast.
+          # Label and manual requests may arrive before the CI Fast result.
           deadline=$(( $(date +%s) + 20 * 60 ))
           while :; do
             pr=$(gh api "repos/$GH_REPO/pulls/$PR_NUMBER")
@@ -219,6 +236,7 @@ jobs:
               metadata=$(gh api "repos/$GH_REPO/actions/runs/$run_id")
               test "$(jq -r .head_sha <<< "$metadata")" = "$head"
               test "$(jq -r .event <<< "$metadata")" = pull_request
+              test "$(jq -r .path <<< "$metadata")" = .github/workflows/ci.yml
               state=$(gh api "repos/$GH_REPO/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "CI Fast")] | last | .conclusion // "pending"')
               if [ "$state" = success ]; then break; fi
               case "$state" in failure|cancelled|timed_out|skipped) exit 1 ;; esac
@@ -228,7 +246,7 @@ jobs:
           done
           echo "head=$head" >> "$GITHUB_OUTPUT"
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] ||
-            { [ "$EVENT_ACTION" = labeled ] && [ "$EVENT_LABEL" = preloop-review ] && [ "$IS_FORK" = false ]; }; then
+            { [ "$EVENT_ACTION" = labeled ] && [ "$EVENT_LABEL" = preloop-review ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; }; then
             echo "rerun=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -236,14 +254,22 @@ jobs:
           # Inline replies also create COMMENTED reviews under the bot identity,
           # but with an empty body. Those are discussion, not a review verdict.
           # Only this bot counts.
-          reviewed=$(gh api --paginate "repos/$GH_REPO/pulls/$PR_NUMBER/reviews" --jq "
+          reviewed_heads=$(gh api --paginate "repos/$GH_REPO/pulls/$PR_NUMBER/reviews" --jq '
             .[] | select(
-              .commit_id == \"$head\" and .user.login == \"preloop[bot]\" and
-              (.state == \"APPROVED\" or .state == \"CHANGES_REQUESTED\" or
-                (.state == \"COMMENTED\" and
-                  ((.body // \"\") | test(\"[^[:space:]]\"))))
-            ) | .id")
-          if [ -n "$reviewed" ]; then
+              .user.login == "preloop[bot]" and
+              (.state == "APPROVED" or .state == "CHANGES_REQUESTED" or
+                (.state == "COMMENTED" and
+                  ((.body // "") | test("[^[:space:]]"))))
+            ) | .commit_id')
+          if [ "$GITHUB_EVENT_NAME" = workflow_run ]; then
+            # The CI run records the PR head but omits the original PR action.
+            if [ -z "$reviewed_heads" ]; then
+              echo "event_action=opened" >> "$GITHUB_OUTPUT"
+            else
+              echo "event_action=synchronize" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+          if grep -Fxq "$head" <<< "$reviewed_heads"; then
             echo "reviewed=true" >> "$GITHUB_OUTPUT"
           fi
 
@@ -298,13 +324,13 @@ jobs:
           # webhook reviewer is the flow this job replaces.
           PRELOOP_URL: https://preloop.ai
           PRELOOP_FLOW: ${{ vars.PRELOOP_FLOW || 'Pull Request Reviewer' }}
-          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr || needs.fork.outputs.pr }}
           # The commit this run is for. Empty on workflow_dispatch, where
           # the live head is used.
           REVIEW_HEAD: ${{ steps.fast-admission.outputs.head }}
           REVIEW_RERUN: ${{ steps.fast-admission.outputs.rerun }}
-          EVENT_HEAD_SHA: ${{ inputs.head || github.event.pull_request.head.sha }}
-          EVENT_ACTION: ${{ github.event.action || 'dispatch' }}
+          EVENT_HEAD_SHA: ${{ inputs.head || github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
+          EVENT_ACTION: ${{ steps.fast-admission.outputs.event_action || github.event.action || 'dispatch' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail

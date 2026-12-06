@@ -893,7 +893,12 @@ async def test_conversation_read_failures_are_retried_or_explained(
             db_obj=receipt,
             obj_in={"next_attempt_at": datetime.utcnow() - timedelta(seconds=1)},
         )
-        await drain(f, real_app)
+        # Sending a follow-up can wake its observer. Process the retried
+        # input alone so an observer delivery cannot replace its receipt here.
+        assert await process_one(f.db, real_app)
+        f.db.refresh(receipt)
+        assert receipt.status == "delivered"
+        assert delivery.call_count == count + 1
         assert "Message sent to Repository questions" in delivery.call_args.args[2]
         assert (
             conversations.messages(f.db, row.id)[-1].text == "Continue after the read"

@@ -52,14 +52,28 @@ export interface BrandHero {
   // widget renders a tab per option and swaps the command/caption on click
   // (e.g. "Install the CLI" vs "Install the full stack"). The first entry is
   // the default. Takes precedence over install_command/install_caption.
-  install_tabs?: Array<{ label: string; command: string; caption?: string }>;
+  // Each tab may set `prompt` (the shell prompt drawn before the command,
+  // default "$", e.g. "PS>" for PowerShell) and `caption_link` (a text link
+  // appended to the caption, e.g. "What does this script do?").
+  install_tabs?: Array<{
+    label: string;
+    command: string;
+    caption?: string;
+    prompt?: string;
+    caption_link?: BrandLink;
+  }>;
+  // Optional small-caps label above the H1. Absent renders no eyebrow.
+  eyebrow?: string;
+  // Optional text link after the Book a Demo button in the demo row, with
+  // optional lead-in text (`before`, e.g. "or"). Absent renders nothing.
+  demo_link?: BrandLink & { before?: string };
   // Optional short credibility tags shown under the hero CTAs.
   trust_tags?: string[];
   // Optional static product shot filling the right half of the hero.
   image?: string;
   image_alt?: string;
-  // Optional YouTube video/playlist URL (watch?v=...&list=... or a bare
-  // playlist URL). When set together with `image`, the hero screenshot gets a
+  // Optional YouTube URL: a single video (watch?v=ID, youtu.be/ID), a video
+  // in a playlist (watch?v=ID&list=...), or a bare playlist URL. When set together with `image`, the hero screenshot gets a
   // play-button overlay; clicking swaps the image in place for a
   // youtube-nocookie.com embed. Click-to-load: no YouTube network activity
   // happens until the visitor clicks. Absent/empty (the default) leaves the
@@ -67,11 +81,38 @@ export interface BrandHero {
   video_playlist_url?: string;
 }
 
+/** A text link set from a brand knob. Both keys are required to render. */
+export interface BrandLink {
+  text: string;
+  url: string;
+}
+
 export interface BrandFeature {
   title: string;
   text: string;
   videoUrl: string;
   placeholderImg: string;
+  /** Optional bullets under the body text. Absent renders no list. */
+  bullets?: string[];
+  /** Optional text link under the body text. Absent renders no link. */
+  link?: BrandLink;
+}
+
+/** Optional one-line text strip under the feature blocks. */
+export interface BrandProofStrip {
+  text: string;
+  link_text?: string;
+  link_url?: string;
+}
+
+/** Final call-to-action band. Every key falls back to today's string. */
+export interface BrandFinalCta {
+  /** Default "Move fast. Stay safe. Stay on budget." */
+  title?: string;
+  /** Default "Get Started for Free". */
+  primary_label?: string;
+  /** Default "Request a Demo". */
+  secondary_label?: string;
 }
 
 export interface BrandFAQ {
@@ -238,6 +279,18 @@ export interface BrandLanding {
   features: BrandFeature[];
   faqs: BrandFAQ[];
   legal_disclaimer?: string;
+  /** Label before the agent marquee. Default "secure any agent". */
+  marquee_label?: string;
+  /** Optional proof strip under the features. Absent renders nothing. */
+  proof_strip?: BrandProofStrip;
+  /**
+   * Show the diagram carousel (SaaS edition, needs an extended description).
+   * Default true; `false` turns it off.
+   */
+  diagram_carousel?: boolean;
+  final_cta?: BrandFinalCta;
+  /** Header signup button label. Default "Sign Up". */
+  header_signup_label?: string;
   get_started: BrandGetStarted;
   pricing?: PricingConfig;
 }
@@ -300,6 +353,11 @@ export interface BrandRuntimeConfig {
    * footer renders it above the copyright row when this is set.
    */
   legal_disclaimer?: string;
+  /**
+   * Label of the header signup button, from the landing knob
+   * `header_signup_label`. Absent renders "Sign Up".
+   */
+  header_signup_label?: string;
 }
 
 // Full config - used at build time only (includes landing content)

@@ -303,3 +303,86 @@ describe('finished child turns', () => {
     );
   });
 });
+
+describe('talk status strip lifecycle (#19)', () => {
+  const progress = (kind: string, extra: Record<string, unknown> = {}) => ({
+    type: 'managed_agent_command_progress',
+    timestamp: new Date(T0 + 5_000).toISOString(),
+    payload: { kind, ...extra },
+  });
+
+  it('the turn-summary progress line ends the turn', () => {
+    let turn = applyTurnEvent(
+      { sourceType: 'claude_code' },
+      progress('tool', { tool_name: 'Bash' })
+    );
+    expect(turn.turnState).to.equal('working');
+    turn = applyTurnEvent(turn, progress('summary'));
+    expect(turn.turnState).to.equal('your_turn');
+    expect(turn.runningTool).to.equal(null);
+    const status = deriveAgentStatus({
+      runtime: 'claude',
+      turnStartedAt: utc(turn.turnStartedAt),
+      turnEndedAt: utc(turn.turnEndedAt),
+      turnState: turn.turnState,
+      now: T0 + 90_000,
+    });
+    expect(status.chip.label).to.not.equal('Working');
+    expect(status.line).to.equal(null);
+  });
+
+  it('a stale running tool does not keep an ended turn working', () => {
+    const status = deriveAgentStatus({
+      runtime: 'claude',
+      turnStartedAt: T0,
+      turnEndedAt: T0 + 10_000,
+      turnState: 'your_turn',
+      runningTool: 'tool',
+      now: T0 + 78_000,
+    });
+    expect(status.line).to.equal(null);
+    expect(status.chip.label).to.equal('Your turn');
+  });
+
+  it('streaming assistant text reads writing, not running tool', () => {
+    let turn = applyTurnEvent(
+      { sourceType: 'claude_code' },
+      progress('tool', { tool_name: 'Read' })
+    );
+    turn = applyTurnEvent(turn, progress('assistant'));
+    expect(turn.writing).to.equal(true);
+    const status = deriveAgentStatus({
+      runtime: 'claude',
+      turnStartedAt: T0,
+      turnState: 'working',
+      writing: turn.writing === true,
+      runningTool: turn.runningTool,
+      now: T0 + 8_000,
+    });
+    expect(status.line).to.contain('writing');
+    expect(status.line).to.not.contain('running');
+  });
+
+  it('codex assistant deltas mark writing until a tool starts', () => {
+    const ev = (kind: string, extra: Record<string, unknown> = {}) => ({
+      type: 'managed_agent_session_progress',
+      timestamp: new Date(T0).toISOString(),
+      payload: { kind, ...extra },
+    });
+    let turn = applyTurnEvent({ sourceType: 'codex' }, ev('turn_started'));
+    turn = applyTurnEvent(turn, ev('assistant_delta', { delta: 'Hi' }));
+    expect(turn.writing).to.equal(true);
+    turn = applyTurnEvent(turn, ev('tool_start', { tool_name: 'shell' }));
+    expect(turn.writing).to.equal(false);
+    turn = applyTurnEvent(
+      turn,
+      ev('turn_completed', { status: 'interrupted' })
+    );
+    expect(turn.writing).to.equal(false);
+    expect(turn.turnInterrupted).to.equal(true);
+  });
+});
+
+function utc(value: string | null | undefined): number | null {
+  return value ? Date.parse(value) : null;
+}

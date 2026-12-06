@@ -402,3 +402,40 @@ describe('inline session decisions', () => {
     }
   });
 });
+
+describe('approval card presentation', () => {
+  it('shows the command as a code block, not key=value text', async () => {
+    const el = await fixture<SessionApprovalCard>(
+      html`<session-approval-card
+        .request=${request({
+          tool_name: 'Bash',
+          tool_args: { cwd: '/work/example', command: 'touch notes.txt' },
+          summary:
+            'Allow Bash with cwd=/work/example, command=touch notes.txt?',
+        } as Partial<ApprovalRequest>)}
+      ></session-approval-card>`
+    );
+    const code = el.shadowRoot!.querySelector(
+      '[data-testid="approval-command"]'
+    );
+    expect(code?.textContent).to.equal('touch notes.txt');
+    expect(el.shadowRoot!.textContent).not.to.contain('cwd=/work/example');
+  });
+
+  it('collapses a decided request to one line with its scope', async () => {
+    const el = await fixture<SessionApprovalCard>(
+      html`<session-approval-card
+        .request=${request({
+          status: 'approved',
+          resolved_at: '2026-10-02T10:01:00Z',
+          scope: 'session',
+        } as Partial<ApprovalRequest>)}
+      ></session-approval-card>`
+    );
+    const row = el.shadowRoot!.querySelector(
+      '[data-testid="approval-resolved"]'
+    );
+    expect(row?.textContent).to.contain('Approved for this session');
+    expect(el.shadowRoot!.querySelector('sl-button')).to.equal(null);
+  });
+});

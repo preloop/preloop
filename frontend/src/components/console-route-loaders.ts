@@ -56,6 +56,7 @@ export const consoleRouteLoaders = {
   'flow-view': () => import('../views/authed/flow-view'),
   'flow-executions-view': () => import('../views/authed/flow-executions-view'),
   'flow-execution-view': () => import('../views/authed/flow-execution-view'),
+  'agent-sessions-view': () => import('../views/authed/agent-sessions-view'),
   'runtime-sessions-view': () =>
     import('../views/authed/runtime-sessions-view'),
   'artifacts-view': () => import('../views/authed/artifacts-view'),

@@ -161,7 +161,8 @@ calls | grep -Fxq 'agents onboard -- Claude Code' || fail "missing selected cons
 grep -q '(from active CLI profile)' "$TEST_ROOT/output" || fail "active profile was mislabeled"
 
 rm -f "$HOME/.preloop/config.yaml"
-sed "s|^installer_instance_url=''$|installer_instance_url='https://example.com'|" "$TEST_ROOT/post-install.sh" > "$TEST_ROOT/served.sh"
+# The served origin is stamped near the top of the script, above this block.
+{ printf '%s\n' "installer_instance_url='https://example.com'"; cat "$TEST_ROOT/post-install.sh"; } > "$TEST_ROOT/served.sh"
 mv "$TEST_ROOT/served.sh" "$TEST_ROOT/post-install.sh"
 python3 "$TEST_ROOT/drive.py" "$TEST_ROOT" "n" > "$TEST_ROOT/output" 2>&1 || fail "served installer failed"
 grep -Fq 'https://example.com (from installer URL)' "$TEST_ROOT/output" || fail "installer origin was mislabeled"

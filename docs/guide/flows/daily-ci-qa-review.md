@@ -58,12 +58,21 @@ before/after numbers, but only when the fix clears a value bar.
    no code in report-only mode or when the flow already has
    `max_open_pull_requests` open pull requests.
 5. **Changes one thing, measured**, with tests, the same before/after
-   measurement and the repository's pre-commit hooks.
+   measurement and the repository's pre-commit hooks. A red default branch
+   whose fix is mechanical (a stale generated file regenerated with the
+   repository's own generator, or a one-line fix of a renamed docs anchor or
+   path) skips the savings estimate: the flow runs the failing guard locally
+   before and after, and the guard result is the evidence. It still follows
+   the flow's pull request settings, the report-only period and
+   `max_open_pull_requests`; otherwise it files or updates the issue.
 6. **Acts on every breach**, in this order of preference, or records why
    not:
    1. the finding already has an issue: comment when the evidence moved
       (at most once per 20 hours), or reopen it when the breach recurred
-      after it was closed;
+      after it was closed. When a person closed it with an explanation (for
+      example "not a real breach"), the ledger keeps `closed_reason` and
+      `closed_at`, and the flow reopens it only when the budget rule is met
+      on runs newer than the closure, quoting those runs;
    2. otherwise file one issue in the finding's own repository, with the
       budget, the measured value, run links, durations, failing tests and
      first and last seen. The flow groups slow jobs by workflow and groups

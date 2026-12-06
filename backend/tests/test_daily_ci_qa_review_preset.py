@@ -609,3 +609,50 @@ def test_duration_breach_needs_a_slow_typical_run(prompt: str, phrase: str) -> N
 def test_issues_are_grouped_and_ranked_by_cost(prompt: str, phrase: str) -> None:
     """Related breaches share one issue; the cap applies after ranking."""
     assert phrase in prompt
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "closed_reason, closed_at}",
+        "store that explanation, shortened, as closed_reason",
+        "runs that started after closed_at, counted on those runs alone",
+        "the comment quotes those runs",
+        "No further bar applies: new qualifying data reopens it.",
+    ],
+)
+def test_a_human_closure_is_reopened_only_on_newer_breaches(
+    prompt: str, phrase: str
+) -> None:
+    """A person's closure holds until runs after it breach the rule again."""
+    assert phrase in prompt
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "Mechanical red-branch fix.",
+        "the red repository is the one cloned in /workspace",
+        "running the repository's own generator",
+        "a one-line change of the broken reference",
+        "saw it fail before the fix and pass after it",
+        "without the value bar and without before/after savings numbers",
+        "the flow's existing pull request settings decide whether it is opened",
+        "If any condition fails, do not commit: file or update the red branch issue",
+    ],
+)
+def test_a_mechanical_red_branch_fix_skips_the_savings_bar(
+    prompt: str, phrase: str
+) -> None:
+    """A stale generated file or renamed anchor gets one guarded fix."""
+    assert phrase in prompt
+
+
+def test_mechanical_fix_widens_no_grant(preset: dict[str, Any]) -> None:
+    """The path rides on the existing publication settings and grants."""
+    tools = {entry["name"] for entry in preset["allowed_mcp_tools"]}
+    assert not tools & {"create_pull_request", "update_pull_request"}
+    assert preset["is_enabled"] is False
+    clone = preset["git_clone_config"]
+    assert clone["publication_mode"] == "legacy"
+    assert clone["repositories"] == []

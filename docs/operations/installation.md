@@ -9,6 +9,10 @@ After this page you have the full Preloop control plane (API, console, MCP firew
     core features. See the [Quick Start](../guide/quickstart.md). Both paths use the
     same CLI and console.
 
+Docker Compose and Helm are the supported install surfaces; the repository does not ship Terraform modules. For Kubernetes see [Kubernetes with Helm](kubernetes-helm.md).
+
+In production `SECRET_KEY` is required: the application refuses to start without it, and the Helm chart refuses to install while `environment.jwtSecret` is empty or a placeholder. The installer below generates `SECRET_KEY` for you. The development `docker-compose.yml` in the repository ships development-only credential defaults; override them with a `.env` file (start from `.env.example`).
+
 ## Prerequisites
 
 - Docker with the Compose v2 plugin (the installer checks it and tells you what is wrong; see [Troubleshooting](../guide/troubleshooting.md#installer))
@@ -95,25 +99,26 @@ accepted through `extraEnv`; remove or disable both entries to opt back in.
 
 ## 2. Connect the CLI to your instance
 
-Download the CLI from the URL you use to open your console. For example,
-on a local installation:
+Install the CLI from preloop.ai and set `PRELOOP_URL` to the URL you use
+to open your console. For example, on a local installation:
 
 ```bash
-curl -fsSL http://localhost:3000/install/cli | sh
+curl -fsSL https://preloop.ai/install/cli | PRELOOP_URL='http://localhost:3000' sh
 ```
+
+The installer asks your instance which CLI version it accepts and installs
+that version, so the CLI always matches your instance. An explicit
+`PRELOOP_VERSION=<version>` takes precedence. If the instance does not report
+a version (older releases), the installer says so and installs its default.
 
 On first install, the script saves the instance URL and offers sign-in
 and agent onboarding through the terminal. To finish later, run
 `preloop login` followed by `preloop agents onboard`.
 
-The installer defaults to the version your instance accepts. An explicit
-`?version=<version>` redirects to the published release script. Pass
-`PRELOOP_URL=http://localhost:3000` to that script to select your instance.
-
 !!! info "Windows"
     The CLI runs natively on Windows (`amd64` and `arm64` binaries ship with
     every release). In PowerShell, set `$env:PRELOOP_URL = 'http://localhost:3000'`
-    to your console URL, then run `irm "$env:PRELOOP_URL/install/cli.ps1" | iex`. See
+    to your console URL, then run `irm https://preloop.ai/install/cli.ps1 | iex`. See
     [Windows CLI install](../windows-cli.md). Do not use the shell installer
     under Git Bash: it silently installs to a directory that is not on the
     Windows `PATH`. See [Windows](windows-wsl2.md) for WSL, manual download,

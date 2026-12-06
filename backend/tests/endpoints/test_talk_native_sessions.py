@@ -17,6 +17,7 @@ from preloop.models.crud import (
     crud_runtime_session,
     crud_agent_control_command,
     crud_managed_agent_enrollment,
+    crud_runtime_session_activity,
 )
 from preloop.services.agent_session_lineage import register_session_start
 from tests.endpoints.test_agent_control_persistence import _setup_controllable_agent
@@ -302,6 +303,22 @@ def test_new_command_binds_hook_session_among_other_live_sessions(
         managed_agent_session_source_type=kind,
         managed_agent_session_source_id=agent.session_source_id,
     )
+    # The first prompt of a new conversation carried an image.
+    image_id = str(uuid4())
+    command.envelope = {
+        **command.envelope,
+        "payload": {
+            **command.envelope.get("payload", {}),
+            "attachments": [
+                {
+                    "attachment_id": image_id,
+                    "filename": "example.png",
+                    "content_type": "image/png",
+                }
+            ],
+        },
+    }
+    db_session.flush()
     inbound = AgentControlInboundEnvelope(
         type="event",
         name="command_session",
@@ -326,6 +343,15 @@ def test_new_command_binds_hook_session_among_other_live_sessions(
     )
     assert bound.start_directory == "/tmp/second-example"
     assert bound.control_owned is True
+    # The prompt row written at bind time keeps the thumbnail.
+    prompt = crud_runtime_session_activity.command_message(
+        db_session, account_id=test_user.account_id, command_id=command.command_id
+    )
+    assert prompt is not None
+    [entry] = prompt.metadata_["attachments"]
+    assert entry["attachment_id"] == image_id
+    assert entry["kind"] == "image"
+    assert entry["preview_url"].endswith(f"/attachments/{image_id}/preview")
 
 
 def test_old_opencode_plugin_new_command_keeps_a_tracking_session(

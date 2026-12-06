@@ -78,14 +78,28 @@ jobs:
         run: python scripts/init_db.py --force
 
       - name: Plan backend shards
+        id: plan
         run: |
-          python scripts/run_backend_shard.py plan --shards 6 \
+          python scripts/run_backend_shard.py plan --budget \
             --durations .github/backend-shard-durations.json \
-            --out backend-shard-plan.json --max-ratio 1.15
+            --out backend-shard-plan.json
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          plan = json.loads(Path("backend-shard-plan.json").read_text())
+          group, _ = max(
+              enumerate(plan["shards"], 1),
+              key=lambda entry: (bool(entry[1]["nodes"]), entry[1]["hosted_seconds"]),
+          )
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"canary_group={group}\n")
+          PY
 
       - name: Run tests
         env:
-          SHARD_GROUP: '1'
+          SHARD_GROUP: ${{ steps.plan.outputs.canary_group }}
           SHARD_WORKERS: '2'
         run: |
           python scripts/run_backend_shard.py run --plan backend-shard-plan.json \
@@ -114,9 +128,10 @@ jobs:
           if ! timings=$(
             timeout 10s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" |
               jq -er '
-                def seconds($start; $end):
-                  if $start and $end then
-                    "\(($end | fromdateiso8601) - ($start | fromdateiso8601)) s"
+                # jq 1.6 reserves $end as a variable name.
+                def seconds($from; $to):
+                  if $from and $to then
+                    "\(($to | fromdateiso8601) - ($from | fromdateiso8601)) s"
                   else "unavailable" end;
                 .jobs[] | select(.name == "AWS backend shard canary")
                 | ([.steps[]? | select(.name == "Run tests" and .conclusion != "skipped")][0]) as $tests

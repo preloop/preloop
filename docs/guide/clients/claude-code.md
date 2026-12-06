@@ -347,14 +347,16 @@ and uses each seat's Claude subscription.
 1. In Preloop, open **Settings > Claude organization** as an account admin.
    Enter the Claude organization ID and any email domains to accept for
    model routing.
-2. Start with **Tool governance only** for Preloop MCP tool rules,
-   approvals, and audit. **Tool governance and model routing** is an
-   optional second step that also sends model requests through Preloop.
+2. Select **Tools** for Preloop MCP tool rules, approvals, and audit.
+   Select **Discovery and enforcement** to include the organization plugin
+   and choose its bootstrap and failure behavior. **Apply approvals in
+   managed settings too** includes the current extension restrictions.
+   Select **Model routing** to send model requests through Preloop.
    With routing on, Claude Code stops fetching the organization's own
    policy from claude.ai (`/status` shows "Organization policy: not fetched
    with a custom ANTHROPIC_BASE_URL"), so organization-level controls set in
-   claude.ai stop applying to routed seats. Both options include this MCP
-   entry.
+   claude.ai stop applying to routed seats. Selecting **Tools** includes this
+   MCP entry.
 
    ```json
    {
@@ -376,6 +378,8 @@ and uses each seat's Claude subscription.
 5. Check that it took effect under **Check that it took effect** on the same
    page. With model routing, each seat is listed with its email and when it
    was first and last seen, from its first request through the gateway.
+   **Devices** shows the block revision at the last report. Re-copy and
+   paste the block after a change to the managed approvals or enrollment key.
 
 Claude Code v2.1.259 or later supports `managedMcpServers`. With a saved
 Team or Enterprise login, Claude Code v2.1.315 or later applies the delivered

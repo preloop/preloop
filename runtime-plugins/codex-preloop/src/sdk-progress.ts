@@ -1,7 +1,6 @@
 // session_progress for headless turns the sidecar runs through the SDK
 // (`codex exec --json`). The app-server path streams per-token deltas; exec
-// reports whole items, so a reply arrives as one assistant_delta when the
-// item completes. The events use the same shapes as app-server-client.ts so
+// reports item snapshots, which the session adapter turns into deltas. The events use the same shapes as app-server-client.ts so
 // the server and the apps treat both paths alike.
 
 import type { AppServerEvent } from "./app-server-client.js";
@@ -50,12 +49,13 @@ export function sdkProgressEvents(event: SdkThreadEvent, turnId: string): AppSer
     }
     return [];
   }
+  if (item.type === "agent_message" && (event.type === "item.updated" || event.type === "item.completed")) {
+    return item.text
+      ? [{ kind: "assistant_delta", turn_id: turnId, item_id: callId, delta: item.text }]
+      : [];
+  }
   if (event.type !== "item.completed") return [];
   switch (item.type) {
-    case "agent_message":
-      return item.text
-        ? [{ kind: "assistant_delta", turn_id: turnId, item_id: callId, delta: item.text }]
-        : [];
     case "reasoning":
       return item.text ? [{ kind: "status_title", turn_id: turnId, delta: item.text }] : [];
     case "command_execution":

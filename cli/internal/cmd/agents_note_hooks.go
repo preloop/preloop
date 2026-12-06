@@ -72,6 +72,9 @@ type notePendingRequest struct {
 	Channel   string `json:"channel"`
 	Event     string `json:"event"`
 	SessionID string `json:"session_id,omitempty"`
+	// Repository lets the backend match answers to questions asked in the
+	// same repository (human items). Observed from the hook's cwd.
+	Repository *repositoryIdentity `json:"repository,omitempty"`
 }
 
 // notePendingResponse is the part of the pull this CLI reads: the rendered
@@ -140,11 +143,18 @@ func postNoteHookJSON(
 // claimNotesForHook pulls this session's pending notes at one lifecycle point
 // and returns the rendered block, or "" when none arrived or the pull failed.
 func claimNotesForHook(cred permissionHookCredential, sessionID, event string) string {
+	return claimNotesForHookInRepo(cred, sessionID, event, nil)
+}
+
+// claimNotesForHookInRepo is claimNotesForHook with the repository the
+// session runs in, so answers to its questions can be matched by repo.
+func claimNotesForHookInRepo(cred permissionHookCredential, sessionID, event string, repo *repositoryIdentity) string {
 	var decoded notePendingResponse
 	err := postNoteHookJSON(cred, agentNotesPendingPath, notePendingRequest{
-		Channel:   notePullChannelHook,
-		Event:     event,
-		SessionID: strings.TrimSpace(sessionID),
+		Channel:    notePullChannelHook,
+		Event:      event,
+		SessionID:  strings.TrimSpace(sessionID),
+		Repository: repo,
 	}, &decoded)
 	if err != nil || decoded.Text == nil {
 		return ""
@@ -325,6 +335,12 @@ func init() {
 }
 
 func runAgentsSessionEndHook(cmd *cobra.Command, _ []string) error {
+	// A sidecar-owned Codex thread runs one exec process per turn. Its
+	// child's SessionEnd fires even though the thread can still be resumed.
+	if normalizePermissionSource(mustFlagString(cmd, "source")) == permissionSourceCodexCLI &&
+		os.Getenv("PRELOOP_CONTROL_OWNED") == "1" {
+		return nil
+	}
 	raw, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 1<<20))
 	if err != nil {
 		return nil

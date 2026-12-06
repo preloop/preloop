@@ -451,11 +451,12 @@ test:unit:scripts:
   needs: []
   image: python:3.12-alpine
   before_script:
-    - apk add --no-cache bash
+    - apk add --no-cache bash curl
     - pip install -U pip pytest
   script:
     - sh scripts/test_install_cli_detect_arch.sh
     - sh scripts/test_install_cli_login_skip.sh
+    - sh scripts/test_install_cli_instance_version.sh
     - pytest -v scripts/e2e-rig/tests
   rules:
     - changes:

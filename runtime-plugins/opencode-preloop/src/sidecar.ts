@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { realpathSync } from "node:fs";
 
 import {
   defaultConfigPath,
@@ -90,10 +91,8 @@ export function createHttpClient(
   return {
     session: {
       create: ({ body, query }) => call("POST", "/session", body ?? {}, query),
-      // prompt_async returns as soon as OpenCode accepts the message; turn
-      // completion arrives on the event stream.
-      chat: ({ path: p, body, query }) =>
-        call("POST", `/session/${id(p.id)}/prompt_async`, body, query),
+      prompt: ({ path: p, body, query }) =>
+        call("POST", `/session/${id(p.id)}/message`, body, query),
       abort: ({ path: p, query }) =>
         call("POST", `/session/${id(p.id)}/abort`, undefined, query),
     },
@@ -360,14 +359,16 @@ export async function runSidecar(options: SidecarOptions = {}): Promise<SidecarH
       await new Promise((resolve) => setTimeout(resolve, 1_000));
     }
   };
-  void streamEvents();
+  const baseEventsReady = new Promise<void>((resolve) => { void streamEvents(undefined, resolve); });
   // A session in another directory publishes only on that directory's
   // stream, so each directory a remote turn uses gets its own stream,
   // opened before the session is created or prompted.
   const watched = new Map<string, Promise<void>>();
-  const serverDirectory = path.resolve(workdir);
+  const serverDirectory = realpathSync(workdir);
   plugin.watchDirectory = (directory: string): Promise<void> => {
-    if (path.resolve(directory) === serverDirectory) return Promise.resolve();
+    if (path.resolve(directory) === serverDirectory) {
+      return withTimeout(baseEventsReady, 10_000, "opencode event stream did not open");
+    }
     let ready = watched.get(directory);
     if (!ready) {
       if (watched.size >= MAX_WATCHED_DIRECTORIES) {

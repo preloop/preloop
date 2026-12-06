@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import SQLAlchemyError
 
-from preloop.config import settings
+from preloop.config import MAX_CLIENT_VERSION, settings
 from preloop.models.crud import crud_audit_log
 
 
@@ -75,6 +75,30 @@ def test_cli_installer_carries_instance_to_a_fresh_shell(
     )
     monkeypatch.setenv("PRELOOP_URL", "https://user:secret@example.com")
     assert client.get("/install/cli").status_code == 400
+
+
+def test_instance_cli_route_stays_pinned_to_its_instance(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Older consoles, CLIs and docs links still get the instance's own CLI.
+
+    The console now prints the preloop.ai installer with PRELOOP_URL, but the
+    instance routes stay. The stamped origin sits above the version lookup,
+    so a script served by an instance never asks that instance again and
+    keeps the instance's pinned default.
+    """
+    monkeypatch.delenv("PRELOOP_URL", raising=False)
+    script = client.get("/install/cli", headers={"host": "example.com"}).text
+    stamp = script.index("installer_instance_url=http://example.com\n")
+    pin = script.index(
+        f'PRELOOP_DEFAULT_VERSION="${{PRELOOP_DEFAULT_VERSION:-{MAX_CLIENT_VERSION}}}"'
+    )
+    lookup = script.index('accepted_version="$(instance_client_version')
+    assert pin < lookup and stamp < lookup
+    assert '"$target_url_for_version" != "${installer_instance_url%/}"' in script
+    windows = client.get("/install/cli.ps1")
+    assert windows.status_code == 200
+    assert f"{{ '{MAX_CLIENT_VERSION}' }} else" in windows.text
 
 
 def test_explicit_installer_release_redirect(client: TestClient) -> None:

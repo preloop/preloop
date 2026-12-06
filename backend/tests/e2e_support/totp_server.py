@@ -72,9 +72,15 @@ def capture_email(
     outbox = test_directory() / "outbox"
     outbox.mkdir(mode=0o700, exist_ok=True)
     target = outbox / f"{uuid.uuid4().hex}.json"
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w") as stream:
-        json.dump({"to": to_email, "subject": subject, "text": body_text}, stream)
+    pending = target.with_suffix(".tmp")
+    fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        # The browser polls for .json files while the mail worker writes.
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump({"to": to_email, "subject": subject, "text": body_text}, stream)
+        pending.replace(target)
+    finally:
+        pending.unlink(missing_ok=True)
     return True
 
 

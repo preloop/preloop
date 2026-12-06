@@ -566,6 +566,24 @@ def _scoped(
             if request.before
             else None
         )
+        if request.compact:
+            stats = flow_history.aggregates(db, **scope, start=start, end=anchor)
+            return {
+                "flow_id": flow.id,
+                "start": start,
+                "end": anchor,
+                "aggregates": stats,
+                **flow_history.breakdown(db, **scope, start=start, end=anchor),
+                **(
+                    {
+                        "review_signals": _review_signals(
+                            stats, request.review_thresholds
+                        )
+                    }
+                    if request.review_thresholds
+                    else {}
+                ),
+            }
         rows = flow_history.rows(
             db,
             **scope,
@@ -603,7 +621,11 @@ def _scoped(
             raise ToolError("Execution unavailable")
         return _run_summaries(db, account_id, rows)[0]
     if isinstance(request, InspectFlows):
-        return {"project_id": project_id, **_detail(flow)}
+        detail = _detail(flow)
+        if not request.include_prompt:
+            prompt = detail.pop("prompt_template", None)
+            detail["prompt_chars"] = len(prompt) if isinstance(prompt, str) else 0
+        return {"project_id": project_id, **detail}
     if isinstance(request, ProposeFlowChange):
         return cast(
             dict[str, Any],

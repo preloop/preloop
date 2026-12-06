@@ -11,6 +11,7 @@ index's WHERE clause.
 import importlib.util
 from datetime import UTC, datetime
 from pathlib import Path
+from random import Random
 
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
@@ -99,15 +100,41 @@ def test_model_metadata_declares_the_index(db_session: Session) -> None:
 
 def test_fleet_activity_reads_the_window_from_the_index(db_session: Session) -> None:
     """The activity count is a range scan of the partial index."""
-    from sqlalchemy import func, select
+    from sqlalchemy import func, insert, select
 
     from preloop.models import models
+    from preloop.models.crud import crud_account
     from preloop.models.crud import overview_pulse as pulse
 
     window = pulse.resolve_window(
         datetime(2026, 11, 1, tzinfo=UTC), datetime(2026, 12, 1, tzinfo=UTC), "day"
     )
     a = models.AuditLog
+    target = crud_account.create(db_session, obj_in={"organization_name": "Example A"})
+    other = crud_account.create(db_session, obj_in={"organization_name": "Example B"})
+    # Account, action and time alone each match many rows. Give the planner
+    # stable statistics for a case where only the combined range is selective.
+    history, recent = datetime(2026, 10, 1), datetime(2026, 11, 15)
+    rows = (
+        [(other.id, history)] * 6000
+        + [(target.id, history)] * 750
+        + [(other.id, recent)] * 750
+        + [(target.id, recent)]
+    )
+    Random(0).shuffle(rows)
+    db_session.execute(
+        insert(a),
+        [
+            {
+                "account_id": account_id,
+                "timestamp": timestamp,
+                "action": pulse.TOOL_CALL_ACTION,
+                "status": "success",
+            }
+            for account_id, timestamp in rows
+        ],
+    )
+    db_session.execute(text("ANALYZE audit_log"))
     statement = (
         select(
             func.date_trunc(window.granularity, a.timestamp),
@@ -115,7 +142,7 @@ def test_fleet_activity_reads_the_window_from_the_index(db_session: Session) -> 
             func.count().filter(a.status.in_(pulse.ERROR_STATUSES)),
         )
         .where(
-            a.account_id == "00000000-0000-4000-8000-000000000001",
+            a.account_id == target.id,
             a.action == pulse.TOOL_CALL_ACTION,
             a.timestamp >= window.since,
             a.timestamp < window.until,
