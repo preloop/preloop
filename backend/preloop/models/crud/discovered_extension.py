@@ -408,6 +408,78 @@ class CRUDDiscoveredExtension:
             counts[str(key)] = int(count)
         return counts
 
+    def present_for_profile(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        fingerprint: str,
+        profile_ref: str,
+        agent_kind: str,
+    ) -> list[models.DiscoveredExtension]:
+        """Present rows of one device profile and agent, as ORM rows.
+
+        Args:
+            db: Database session.
+            account_id: Owning account.
+            fingerprint: Workstation fingerprint.
+            profile_ref: Profile reference.
+            agent_kind: Agent kind.
+
+        Returns:
+            The rows still present.
+        """
+        model = models.DiscoveredExtension
+        return list(
+            db.scalars(
+                select(model).where(
+                    model.account_id == account_id,
+                    model.workstation_fingerprint == fingerprint,
+                    model.profile_ref == profile_ref,
+                    model.agent_kind == agent_kind,
+                    model.present.is_(True),
+                )
+            )
+        )
+
+    def retire_profile(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        fingerprint: str,
+        profile_ref: str,
+    ) -> int:
+        """Mark every row of one device profile absent.
+
+        Used when the reporter of record for those rows goes away (a
+        rejected plugin device, or one whose CLI layer took over).
+
+        Args:
+            db: Database session.
+            account_id: Owning account.
+            fingerprint: Workstation fingerprint.
+            profile_ref: Profile reference.
+
+        Returns:
+            Rows changed.
+        """
+        model = models.DiscoveredExtension
+        rows = list(
+            db.scalars(
+                select(model).where(
+                    model.account_id == account_id,
+                    model.workstation_fingerprint == fingerprint,
+                    model.profile_ref == profile_ref,
+                    model.present.is_(True),
+                )
+            )
+        )
+        for row in rows:
+            row.present = False
+        db.flush()
+        return len(rows)
+
     def list_for_device(
         self, db: Session, *, account_id: UUID, fingerprint: str, **filters: Any
     ) -> tuple[list[dict[str, Any]], str | None]:

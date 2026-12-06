@@ -17,10 +17,12 @@ MIGRATION_PATH = (
 )
 
 
-def _load_migration():
-    spec = importlib.util.spec_from_file_location(
-        "claude_org_device_mig", MIGRATION_PATH
-    )
+#: The later migration that adds columns to both tables; stepped down first.
+POLICY_PATH = MIGRATION_PATH.with_name("20270127_claude_org_policy.py")
+
+
+def _load_migration(path: Path = MIGRATION_PATH):
+    spec = importlib.util.spec_from_file_location(f"mig_{path.stem}", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -58,8 +60,10 @@ def test_round_trip_keeps_connections_and_retires_credentials(db_session, test_u
     db_session.flush()
 
     migration = _load_migration()
+    policy = _load_migration(POLICY_PATH)
     conn = db_session.connection()
     with Operations.context(MigrationContext.configure(conn)):
+        policy.downgrade()
         migration.downgrade()
         assert "claude_org_device" not in inspect(conn).get_table_names()
         active = conn.execute(
@@ -67,6 +71,7 @@ def test_round_trip_keeps_connections_and_retires_credentials(db_session, test_u
         ).scalar_one()
         assert active is False
         migration.upgrade()
+        policy.upgrade()
 
     inspector = inspect(conn)
     columns = {c["name"] for c in inspector.get_columns("claude_org_device")}

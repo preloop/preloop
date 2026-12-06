@@ -43,9 +43,11 @@ from preloop.models.crud import (
     crud_audit_log,
     crud_claude_org_connection,
     crud_claude_org_device,
+    crud_discovered_extension,
     crud_gateway_subject,
     crud_user,
 )
+from preloop.services import extension_decision_set
 from preloop.schemas.claude_org_device import (
     BOOTSTRAP_REASONS,
     ClaudeOrgDeviceClaim,
@@ -505,6 +507,8 @@ def record_status(
     if device.bootstrap_state not in ("offboarding", "offboarded"):
         # An admin's offboarding wins over whatever the device was doing.
         fields = {"bootstrap_state": state, "bootstrap_reason": stored_reason}
+        if state != device.bootstrap_state:
+            fields["bootstrap_changed_at"] = utcnow()
     if cli_version:
         fields["cli_version"] = cli_version
     crud_claude_org_device.touch(db, device=device, now=utcnow(), fields=fields)
@@ -575,6 +579,18 @@ def reject_device(
     """
     _deactivate_token(db, device.api_key_id)
     crud_claude_org_device.mark_rejected(db, device=device)
+    # The plugin layer's rows for a rejected device are no longer shown. They
+    # are stored under the CLI fingerprint once linked and under the plugin
+    # reference before, so both are retired.
+    for fingerprint in dict.fromkeys(
+        (extension_decision_set.device_fingerprint(device), device.plugin_device_ref)
+    ):
+        crud_discovered_extension.retire_profile(
+            db,
+            account_id=device.account_id,
+            fingerprint=fingerprint,
+            profile_ref=device.user_ref,
+        )
     _audit_device(db, device, actor_id, AUDIT_REJECTED, {"reason": reason})
     return device
 
