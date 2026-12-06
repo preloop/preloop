@@ -65,6 +65,14 @@ class HistoryCursor(ClosedModel):
     execution_id: UUID
 
 
+class FlowReviewThresholds(ClosedModel):
+    """Window thresholds for screening execution history during a review."""
+
+    minimum_runs: int = Field(ge=1)
+    failure_rate_threshold: float = Field(ge=0, le=1)
+    no_action_rate_threshold: float = Field(gt=0, le=1)
+
+
 class FlowHistory(ClosedModel):
     """Omitting the flow reads this execution's own flow history."""
 
@@ -73,6 +81,7 @@ class FlowHistory(ClosedModel):
     days: int = Field(default=14, ge=1, le=90)
     limit: int = Field(default=10, ge=1, le=25)
     before: HistoryCursor | None = None
+    review_thresholds: FlowReviewThresholds | None = None
 
 
 class ExecutionSummary(ClosedModel):
@@ -154,6 +163,7 @@ Metric = Literal[
     "runs",
     "runs_per_day",
     "success_rate",
+    "failure_rate",
     "no_op_rate",
     "p50_duration_seconds",
     "p90_duration_seconds",

@@ -76073,6 +76073,7 @@ components:
             - runs
             - runs_per_day
             - success_rate
+            - failure_rate
             - no_op_rate
             - p50_duration_seconds
             - p90_duration_seconds
