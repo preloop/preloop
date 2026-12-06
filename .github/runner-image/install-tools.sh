@@ -27,6 +27,14 @@ tar -xf go.tar.gz --strip-components=1 -C "$go_dir"
 touch "$go_dir.complete"
 ln -s "$go_dir/bin/"{go,gofmt} /usr/local/bin/
 
+uv_dir="$seed/uv/$UV_VERSION/x86_64"
+mkdir -p "$uv_dir"
+fetch "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-x86_64-unknown-linux-gnu.tar.gz" uv.tar.gz \
+    f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f
+tar --no-same-owner -xf uv.tar.gz --strip-components=1 -C "$uv_dir"
+touch "$uv_dir.complete"
+ln -s "$uv_dir/"{uv,uvx} /usr/local/bin/
+
 fetch "https://github.com/cli/cli/releases/download/v$GH_VERSION/gh_${GH_VERSION}_linux_amd64.tar.gz" gh.tar.gz \
     1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d
 tar -xf gh.tar.gz --strip-components=2 -C /usr/local/bin "gh_${GH_VERSION}_linux_amd64/bin/gh"

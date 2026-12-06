@@ -7,6 +7,7 @@ USER root
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG NODE_VERSION=22.23.5
 ARG GO_VERSION=1.26.11
+ARG UV_VERSION=0.13.5
 ARG GH_VERSION=2.106.1
 ARG HELM_VERSION=3.19.0
 ENV PATH=/opt/preloop-tool-seed/cache/Python/3.11.18/x64/bin:$PATH \
@@ -19,8 +20,8 @@ ENV PATH=/opt/preloop-tool-seed/cache/Python/3.11.18/x64/bin:$PATH \
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential bzip2 file git-lfs iproute2 iptables kmod libatomic1 \
         libbz2-1.0 libffi8 libgdbm6t64 liblzma5 libncursesw6 libreadline8t64 \
-        libnsl2 libsqlite3-0 libssl3t64 libtcl8.6 libtirpc3t64 libtk8.6 libuuid1 openssh-client patchelf pkg-config \
-        postgresql-client procps python3 python3-venv ripgrep rsync util-linux xz-utils zstd \
+        libnsl2 libpq-dev libsqlite3-0 libssl3t64 libtcl8.6 libtirpc3t64 libtk8.6 libuuid1 openssh-client patchelf pkg-config \
+        postgresql-client procps python3 python3-venv ripgrep rsync util-linux xvfb xz-utils zstd \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=python311 /usr/local/ /opt/preloop-tool-seed/cache/Python/3.11.18/x64/
@@ -41,6 +42,7 @@ RUN (cd /tmp/preloop-browser-seed && npm ci --ignore-scripts --no-audit --no-fun
 
 COPY entrypoint.sh /usr/local/sbin/preloop-runner
 COPY preloop-ci-offline /usr/local/sbin/preloop-ci-offline
+COPY check-deps.sh /usr/local/bin/preloop-runner-check-deps
 COPY smoke.sh /usr/local/bin/preloop-runner-smoke
 ENV PATH=/home/runner/.local/bin:$PATH \
     PRELOOP_TEST_CONCURRENCY=2
