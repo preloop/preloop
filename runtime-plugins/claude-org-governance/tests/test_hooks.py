@@ -809,15 +809,17 @@ def test_failure_waits_six_hours(device: Device) -> None:
 
 
 def tree(path: Path, exclude: Path) -> set[str]:
-    """Every path under ``path`` except below ``exclude``."""
-    runtime = path / "pwsh-runtime"
+    """Every path under ``path`` except below ``exclude``.
+
+    PowerShell's own runtime state is not the hook's: the pwsh runtime
+    directory and the .NET shared-memory directory that pwsh creates under
+    ``$HOME/.dotnet`` on Linux.
+    """
+    skipped = (exclude, path / "pwsh-runtime", path / "home" / ".dotnet")
     return {
         str(p.relative_to(path))
         for p in path.rglob("*")
-        if exclude not in p.parents
-        and p != exclude
-        and runtime not in p.parents
-        and p != runtime
+        if not any(p == s or s in p.parents for s in skipped)
     }
 
 

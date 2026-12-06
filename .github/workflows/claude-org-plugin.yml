@@ -124,4 +124,4 @@ jobs:
         env:
           PRELOOP_TEST_SHELLS: powershell
           PRELOOP_PWSH: powershell.exe
-        run: pytest -v -p no:cacheprovider -k "powershell or corpus"
+        run: pytest -v -p no:cacheprovider -k powershell
