@@ -52,6 +52,8 @@ if ! docker info >/dev/null 2>&1; then
     exit 1
 fi
 
+runuser -u runner -- preloop-runner-check-deps
+
 if [[ ${1:-} == --smoke ]]; then
     runuser -u runner -- preloop-runner-smoke
     exit
