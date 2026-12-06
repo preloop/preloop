@@ -58,7 +58,7 @@ dependencies = [
     "pydantic[email]>=2.4.0",
     "PyJWT>=2.8.0",
     "pyotp>=2.9.0",
-    "bcrypt<5.1.0",
+    "bcrypt<5.2.0",
     "python-multipart>=0.0.6",
     "Pillow>=10.0.0",  # Avatar decode/resize/re-encode (preloop.services.avatar)
     "regex>=2022.10.31",  # Match timeout for account-supplied sensitive-data patterns
