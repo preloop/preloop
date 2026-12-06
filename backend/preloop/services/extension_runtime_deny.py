@@ -204,3 +204,30 @@ def _drift_reason(
         "Code can only run the copy on disk, so ask your lead to review the "
         "change in Extensions, or restore the approved files."
     )
+
+
+#: Sample native calls and the (kinds, id) :func:`call_target` gives them.
+#: The plugin's shell extraction (#2863) and the CLI's (#2867) are tested
+#: against the same table, published as
+#: ``tests/fixtures/claude_org_plugin/tool_inputs.json``. ``None`` means the
+#: call is not an extension invocation.
+SAMPLE_TOOL_INPUTS: tuple[
+    tuple[str, dict[str, Any], tuple[tuple[str, ...], str] | None], ...
+] = (
+    ("Skill", {"skill": "release-notes"}, (("skill", "command"), "release-notes")),
+    ("Skill", {"skill": "  pdf-tools  "}, (("skill", "command"), "pdf-tools")),
+    ("Skill", {"command": "/review 42"}, (("skill", "command"), "review")),
+    ("SlashCommand", {"command": "/deploy staging"}, (("skill", "command"), "deploy")),
+    (
+        "SlashCommand",
+        {"command": "/plugin:lint --fix"},
+        (("skill", "command"), "plugin:lint"),
+    ),
+    ("Agent", {"subagent_type": "code-reviewer"}, (("subagent",), "code-reviewer")),
+    ("Task", {"subagent_type": "planner", "prompt": "x"}, (("subagent",), "planner")),
+    ("mcp__example-db__query", {"sql": "select 1"}, (("mcp_server",), "example-db")),
+    ("mcp__github__search_code", {}, (("mcp_server",), "github")),
+    ("mcp__plugin_formatter_fmt__run", {}, None),
+    ("Skill", {}, None),
+    ("Bash", {"command": "ls"}, None),
+)

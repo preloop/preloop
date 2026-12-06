@@ -5199,6 +5199,104 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/claude-org/devices/report:
+    post:
+      tags:
+      - Claude organization devices
+      summary: Post Plugin Report
+      description: 'Store the plugin''s extension listing and return policy and decisions.
+
+
+        Nothing is stored when discovery is off for the connection or the
+
+        account, or when the device''s CLI layer (a runner) is the reporter of
+
+        record; the response still carries policy.'
+      operationId: post_plugin_report_api_v1_claude_org_devices_report_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PluginReport'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PluginReportResult'
+        '401':
+          description: Invalid, inactive or replaced credential
+        '403':
+          description: Refused; `detail.code` names the reason
+        '429':
+          description: Rate limited
+        '413':
+          description: Body over 256 KiB
+        '422':
+          description: Malformed report
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/claude-org/devices/decisions:
+    get:
+      tags:
+      - Claude organization devices
+      summary: Get Decisions
+      description: 'The device''s decision set; ``ETag`` is its revision.
+
+
+        ``Accept: text/tab-separated-values`` gives the shell layer''s form,
+
+        anything else the JSON form with pins.'
+      operationId: get_decisions_api_v1_claude_org_devices_decisions_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: accept
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Accept
+      - name: if-none-match
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: If-None-Match
+      responses:
+        '200':
+          description: Decision set; JSON or tab-separated by Accept
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DecisionSetJson'
+            text/tab-separated-values: {}
+        '401':
+          description: Invalid, inactive or replaced credential
+        '403':
+          description: Refused; `detail.code` names the reason
+        '429':
+          description: Rate limited
+        '304':
+          description: If-None-Match matched the current revision
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/claude-org/devices/bootstrap:
     get:
       tags:
@@ -41377,6 +41475,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -41412,6 +41511,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -41423,6 +41523,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -41505,6 +41606,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -41521,6 +41623,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -41531,6 +41634,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -41541,6 +41645,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -41575,6 +41680,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -44344,6 +44450,22 @@ components:
           type: integer
           title: Max Devices
           default: 1000
+        bootstrap_mode:
+          type: string
+          title: Bootstrap Mode
+          default: auto
+        hook_fail_mode:
+          type: string
+          title: Hook Fail Mode
+          default: open
+        allow_device_opt_out:
+          type: boolean
+          title: Allow Device Opt Out
+          default: true
+        decision_max_age_seconds:
+          type: integer
+          title: Decision Max Age Seconds
+          default: 86400
         enrollment_key:
           anyOf:
           - type: string
@@ -44395,6 +44517,35 @@ components:
             minimum: 1.0
           - type: 'null'
           title: Max Devices
+        bootstrap_mode:
+          anyOf:
+          - type: string
+            enum:
+            - 'off'
+            - offer
+            - auto
+          - type: 'null'
+          title: Bootstrap Mode
+        hook_fail_mode:
+          anyOf:
+          - type: string
+            enum:
+            - open
+            - closed
+          - type: 'null'
+          title: Hook Fail Mode
+        allow_device_opt_out:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Allow Device Opt Out
+        decision_max_age_seconds:
+          anyOf:
+          - type: integer
+            maximum: 604800.0
+            minimum: 300.0
+          - type: 'null'
+          title: Decision Max Age Seconds
       type: object
       title: ClaudeOrgConnectionUpdate
       description: Change a connection; omitted fields stay as they are.
@@ -46806,6 +46957,75 @@ components:
       - note
       title: Decision
       description: The decision binds the note to the immutable digest in the route.
+    DecisionEntry:
+      properties:
+        kind:
+          type: string
+          title: Kind
+        id:
+          type: string
+          title: Id
+        decision:
+          type: string
+          enum:
+          - allow
+          - deny
+          title: Decision
+        reason:
+          type: string
+          title: Reason
+        pins:
+          items:
+            type: string
+          type: array
+          title: Pins
+        content_scope:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Content Scope
+      type: object
+      required:
+      - kind
+      - id
+      - decision
+      - reason
+      title: DecisionEntry
+      description: One decision line (JSON form).
+    DecisionSetJson:
+      properties:
+        schema:
+          type: string
+          const: preloop.decisions.v1
+          title: Schema
+          default: preloop.decisions.v1
+        revision:
+          type: string
+          title: Revision
+        unknown:
+          type: string
+          title: Unknown
+        generated:
+          type: string
+          format: date-time
+          title: Generated
+        truncated:
+          type: boolean
+          title: Truncated
+        entries:
+          items:
+            $ref: '#/components/schemas/DecisionEntry'
+          type: array
+          title: Entries
+      type: object
+      required:
+      - revision
+      - unknown
+      - generated
+      - truncated
+      - entries
+      title: DecisionSetJson
+      description: '``GET /claude-org/devices/decisions`` with ``Accept: application/json``.'
     DefaultBranchCiCheck:
       properties:
         id:
@@ -62893,7 +63113,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -62910,7 +63129,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -63344,6 +63562,283 @@ components:
       - verdict_states
       title: PlatformReviewStatus
       description: Commit status Preloop sets on the reviewed commit.
+    PluginBlockRef:
+      properties:
+        current_rev:
+          type: string
+          title: Current Rev
+        stale:
+          type: boolean
+          title: Stale
+      type: object
+      required:
+      - current_rev
+      - stale
+      title: PluginBlockRef
+      description: Whether the seat's pasted block is behind the connection's policy.
+    PluginBootstrapInstruction:
+      properties:
+        action:
+          type: string
+          enum:
+          - start
+          - none
+          - remove
+          title: Action
+        mode:
+          type: string
+          title: Mode
+      type: object
+      required:
+      - action
+      - mode
+      title: PluginBootstrapInstruction
+      description: What the plugin's bootstrap starter should do.
+    PluginDecisionsRef:
+      properties:
+        revision:
+          type: string
+          title: Revision
+        changed:
+          type: boolean
+          title: Changed
+      type: object
+      required:
+      - revision
+      - changed
+      title: PluginDecisionsRef
+      description: The current decision set revision and whether the device lacks
+        it.
+    PluginNotice:
+      properties:
+        pending:
+          type: boolean
+          title: Pending
+        org_name:
+          type: string
+          title: Org Name
+        mode:
+          type: string
+          title: Mode
+      type: object
+      required:
+      - pending
+      - org_name
+      - mode
+      title: PluginNotice
+      description: The one-line notice the plugin shows once.
+    PluginPolicy:
+      properties:
+        discovery:
+          type: boolean
+          title: Discovery
+        fail_mode:
+          type: string
+          title: Fail Mode
+        decision_max_age_s:
+          type: integer
+          title: Decision Max Age S
+        unknown_policy:
+          type: string
+          title: Unknown Policy
+        allow_opt_out:
+          type: boolean
+          title: Allow Opt Out
+        notice:
+          $ref: '#/components/schemas/PluginNotice'
+      type: object
+      required:
+      - discovery
+      - fail_mode
+      - decision_max_age_s
+      - unknown_policy
+      - allow_opt_out
+      - notice
+      title: PluginPolicy
+      description: How the plugin behaves; always fetched, never baked in.
+    PluginReport:
+      properties:
+        schema:
+          type: string
+          const: preloop.plugin-report.v1
+          title: Schema
+        session_id:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Session Id
+        rev:
+          anyOf:
+          - type: string
+            maxLength: 80
+          - type: 'null'
+          title: Rev
+        plugin_version:
+          anyOf:
+          - type: string
+            maxLength: 32
+          - type: 'null'
+          title: Plugin Version
+        claude_code_version:
+          anyOf:
+          - type: string
+            pattern: ^[0-9A-Za-z][0-9A-Za-z.+_\-]{0,63}$
+          - type: 'null'
+          title: Claude Code Version
+        trigger:
+          type: string
+          enum:
+          - session_start
+          - config_change
+          title: Trigger
+        kind_completeness:
+          additionalProperties:
+            type: string
+            enum:
+            - complete
+            - partial
+            - failed
+          propertyNames:
+            enum:
+            - plugin
+            - skill
+            - hook
+            - command
+            - mcp_server
+            - subagent
+          type: object
+          maxProperties: 6
+          title: Kind Completeness
+        extensions:
+          items:
+            $ref: '#/components/schemas/PluginReportExtension'
+          type: array
+          maxItems: 200
+          title: Extensions
+        bootstrap:
+          anyOf:
+          - $ref: '#/components/schemas/PluginReportBootstrap'
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      required:
+      - schema
+      - trigger
+      title: PluginReport
+      description: Body of ``POST /claude-org/devices/report``.
+    PluginReportBootstrap:
+      properties:
+        state:
+          type: string
+          enum:
+          - none
+          - offered
+          - running
+          - enrolled
+          - failed
+          - skipped
+          - opted_out
+          - offboarding
+          - offboarded
+          title: State
+          default: none
+        reason:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Reason
+        cli_version:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Cli Version
+      additionalProperties: false
+      type: object
+      title: PluginReportBootstrap
+      description: The plugin's local view of the bootstrap; informational.
+    PluginReportExtension:
+      properties:
+        kind:
+          type: string
+          enum:
+          - plugin
+          - skill
+          - command
+          - mcp_server
+          - subagent
+          title: Kind
+        id:
+          type: string
+          pattern: ^[^\x00-\x1f\x7f/\\]{1,128}$
+          title: Id
+        scope:
+          type: string
+          enum:
+          - user
+          - project
+          title: Scope
+        project_ref:
+          anyOf:
+          - type: string
+            pattern: ^[0-9a-f]{64}$
+          - type: 'null'
+          title: Project Ref
+        version:
+          anyOf:
+          - type: string
+            pattern: ^[A-Za-z0-9][A-Za-z0-9.+_\-]{0,63}$
+          - type: 'null'
+          title: Version
+        content_hash:
+          anyOf:
+          - type: string
+            pattern: ^sha256:[0-9a-f]{64}$
+          - type: 'null'
+          title: Content Hash
+        content_hash_status:
+          type: string
+          enum:
+          - ok
+          - too_large
+          - unreadable
+          title: Content Hash Status
+          default: ok
+      additionalProperties: false
+      type: object
+      required:
+      - kind
+      - id
+      - scope
+      title: PluginReportExtension
+      description: 'One extension as the plugin lists it. No content, paths or commands.
+
+
+        Hooks are not listed by the plugin layer (their rows need the event and
+
+        command count, which takes a JSON parser); report them as ``failed`` in
+
+        ``kind_completeness``.'
+    PluginReportResult:
+      properties:
+        policy:
+          $ref: '#/components/schemas/PluginPolicy'
+        decisions:
+          $ref: '#/components/schemas/PluginDecisionsRef'
+        bootstrap:
+          $ref: '#/components/schemas/PluginBootstrapInstruction'
+        block:
+          $ref: '#/components/schemas/PluginBlockRef'
+      type: object
+      required:
+      - policy
+      - decisions
+      - bootstrap
+      - block
+      title: PluginReportResult
+      description: Response of ``POST /claude-org/devices/report``.
     PolicyDiffItem:
       properties:
         path:
@@ -76612,7 +77107,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

@@ -430,6 +430,8 @@ _TOUCHABLE = frozenset(
         "policy_revision",
         "last_session_id",
         "last_report_at",
+        "bootstrap_changed_at",
+        "decision_revision",
         "os",
         "arch",
     }

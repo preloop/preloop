@@ -788,4 +788,11 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert org_device.down_revision == branch_history.revision
     runner_org_source = script.get_revision("20270127_runner_org_source")
     assert runner_org_source.down_revision == org_device.revision
-    assert script.get_heads() == [runner_org_source.revision]
+    org_policy = script.get_revision("20270127_claude_org_policy")
+    assert org_policy.down_revision == org_device.revision
+    org_merge = script.get_revision("20270128_claude_org_merge")
+    assert set(org_merge.down_revision) == {
+        runner_org_source.revision,
+        org_policy.revision,
+    }
+    assert script.get_heads() == [org_merge.revision]

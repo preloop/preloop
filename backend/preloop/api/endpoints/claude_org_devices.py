@@ -13,9 +13,12 @@ are applied in one place, before any handler runs.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
+from fastapi.responses import JSONResponse, PlainTextResponse
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import _authenticate_with_api_key, oauth2_scheme
@@ -25,16 +28,28 @@ from preloop.api.auth.key_scopes import (
     enforce_api_key_route_scope,
 )
 from preloop.models import models
-from preloop.models.crud import crud_api_key
+from preloop.models.crud import (
+    crud_account,
+    crud_api_key,
+    crud_claude_org_connection,
+    crud_user,
+)
 from preloop.models.db.session import get_db_session
 from preloop.schemas.claude_org_device import (
     ClaudeOrgDeviceClaim,
     ClaudeOrgDeviceClaimResult,
     ClaudeOrgDeviceStatus,
     ClaudeOrgDeviceStatusResult,
+    DecisionSetJson,
+    PluginReport,
+    PluginReportResult,
 )
 from preloop.services import claude_org_devices as devices
-from preloop.services import rate_limit
+from preloop.services import claude_org_plugin_report as plugin_report
+from preloop.services import extension_decision_set, rate_limit
+
+#: Largest report body accepted (the plugin lists at most 200 extensions).
+MAX_REPORT_BYTES = 256 * 1024
 
 router = APIRouter(prefix="/claude-org/devices", tags=["Claude organization devices"])
 
@@ -178,6 +193,13 @@ def post_device_status(
     started on the device: the device token stops working with this
     response.
     """
+    connection = crud_claude_org_connection.get(db, id=device.connection_id)
+    if (
+        payload.bootstrap.state == "opted_out"
+        and connection is not None
+        and not connection.allow_device_opt_out
+    ):
+        raise HTTPException(403, detail={"code": "opt_out_disallowed"})
     try:
         devices.record_status(
             db,
@@ -194,3 +216,141 @@ def post_device_status(
         bootstrap_state=device.bootstrap_state,
         bootstrap_reason=device.bootstrap_reason,
     )
+
+
+def _connection(
+    db: Session, device: models.ClaudeOrgDevice
+) -> models.ClaudeOrgConnection:
+    connection = crud_claude_org_connection.get(db, id=device.connection_id)
+    if connection is None:  # cascades delete the device with it
+        raise HTTPException(401, detail={"code": "invalid_token"})
+    return connection
+
+
+def _reporter(db: Session, device: models.ClaudeOrgDevice) -> models.User:
+    """The device token's owner, as ``record_discovery_report`` expects it."""
+    api_key = crud_api_key.get(db, id=device.api_key_id)
+    user = crud_user.get(db, id=api_key.user_id) if api_key is not None else None
+    if user is None:
+        raise HTTPException(401, detail={"code": "invalid_token"})
+    user._auth_api_key = api_key  # type: ignore[attr-defined]
+    return user
+
+
+@router.post(
+    "/report",
+    response_model=PluginReportResult,
+    responses={
+        **_REFUSALS,
+        413: {"description": "Body over 256 KiB"},
+        422: {"description": "Malformed report"},
+    },
+)
+def post_plugin_report(
+    request: Request,
+    payload: PluginReport,
+    device: models.ClaudeOrgDevice = Depends(current_device),
+    db: Session = Depends(get_db_session),
+) -> PluginReportResult:
+    """Store the plugin's extension listing and return policy and decisions.
+
+    Nothing is stored when discovery is off for the connection or the
+    account, or when the device's CLI layer (a runner) is the reporter of
+    record; the response still carries policy.
+    """
+    length = request.headers.get("content-length")
+    if length is not None and length.isdigit() and int(length) > MAX_REPORT_BYTES:
+        raise HTTPException(413, detail={"code": "report_too_large"})
+    from preloop.api.endpoints.agent_discovery import record_discovery_report
+
+    connection = _connection(db, device)
+    account = crud_account.get(db, id=device.account_id)
+    discovery = plugin_report.discovery_on(connection, account)
+    now = datetime.now(timezone.utc)
+    first_report = device.last_report_at is None
+    if discovery:
+        plugin_report.touch_from_report(db, device=device, report=payload, now=now)
+        if device.runner_id is None:
+            try:
+                request_body = plugin_report.to_discovery_request(device, payload, now)
+            except ValidationError as exc:
+                db.rollback()
+                raise HTTPException(
+                    422,
+                    detail={
+                        "code": "report_unmappable",
+                        "errors": exc.errors(
+                            include_url=False,
+                            include_input=False,
+                            include_context=False,
+                        ),
+                    },
+                ) from None
+            record_discovery_report(
+                db,
+                request_body,
+                account,
+                _reporter(db, device),
+                source_ref=device.id,
+                reported_by_user_id=device.member_user_id,
+            )
+        else:
+            db.commit()
+    result = plugin_report.respond(
+        db,
+        connection=connection,
+        device=device,
+        discovery=discovery,
+        first_report=first_report,
+        seat_rev=payload.rev,
+        now=now,
+    )
+    return result
+
+
+@router.get(
+    "/decisions",
+    response_model=DecisionSetJson,
+    responses={
+        **_REFUSALS,
+        200: {
+            "content": {"text/tab-separated-values": {}},
+            "description": "Decision set; JSON or tab-separated by Accept",
+        },
+        304: {"description": "If-None-Match matched the current revision"},
+    },
+)
+def get_decisions(
+    device: models.ClaudeOrgDevice = Depends(current_device),
+    db: Session = Depends(get_db_session),
+    accept: Optional[str] = Header(default=None),
+    if_none_match: Optional[str] = Header(default=None),
+) -> Response:
+    """The device's decision set; ``ETag`` is its revision.
+
+    ``Accept: text/tab-separated-values`` gives the shell layer's form,
+    anything else the JSON form with pins.
+    """
+    connection = _connection(db, device)
+    account = crud_account.get(db, id=device.account_id)
+    decisions = extension_decision_set.build(
+        db,
+        device=device,
+        org_name=connection.name,
+        discovery=plugin_report.discovery_on(connection, account),
+    )
+    etag = f'"{decisions.revision}"'
+    if device.decision_revision != decisions.revision:
+        device.decision_revision = decisions.revision
+        db.add(device)
+        db.commit()
+    headers = {"ETag": etag, "Cache-Control": "no-cache"}
+    if if_none_match and etag in [t.strip() for t in if_none_match.split(",")]:
+        return Response(status_code=304, headers=headers)
+    if accept and "text/tab-separated-values" in accept:
+        return PlainTextResponse(
+            extension_decision_set.render_tsv(decisions),
+            media_type="text/tab-separated-values",
+            headers=headers,
+        )
+    return JSONResponse(extension_decision_set.render_json(decisions), headers=headers)
