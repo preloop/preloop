@@ -310,33 +310,6 @@ class CRUDDiscoveredExtension:
             else "partial"
         )
 
-    def retire_device(self, db: Session, *, account_id: UUID, fingerprint: str) -> int:
-        """Mark every extension row of one device reference not present.
-
-        The Claude organization plugin reports under its own device
-        reference; when the CLI layer enrolls the same device (#2866) those
-        rows are retired so the device is listed once.
-
-        Args:
-            db: Database session (not committed).
-            account_id: Account id.
-            fingerprint: The device reference the rows were stored under.
-
-        Returns:
-            Rows changed.
-        """
-        model = models.DiscoveredExtension
-        changed = (
-            db.query(model)
-            .filter(
-                model.account_id == account_id,
-                model.workstation_fingerprint == fingerprint,
-                model.present.is_(True),
-            )
-            .update({model.present: False}, synchronize_session=False)
-        )
-        return int(changed or 0)
-
     def count_for_account(self, db: Session, *, account_id: UUID) -> int:
         """Count distinct present extension identities without loading inventory."""
         model = models.DiscoveredExtension
@@ -476,6 +449,7 @@ class CRUDDiscoveredExtension:
         account_id: UUID,
         fingerprint: str,
         profile_ref: str,
+        source_ref: UUID | None = None,
     ) -> int:
         """Mark every row of one device profile absent.
 
@@ -487,21 +461,29 @@ class CRUDDiscoveredExtension:
             account_id: Owning account.
             fingerprint: Workstation fingerprint.
             profile_ref: Profile reference.
+            source_ref: Restrict retirement to the last report from this source.
 
         Returns:
             Rows changed.
         """
         model = models.DiscoveredExtension
-        rows = list(
-            db.scalars(
-                select(model).where(
-                    model.account_id == account_id,
-                    model.workstation_fingerprint == fingerprint,
-                    model.profile_ref == profile_ref,
-                    model.present.is_(True),
+        query = select(model).where(
+            model.account_id == account_id,
+            model.workstation_fingerprint == fingerprint,
+            model.profile_ref == profile_ref,
+            model.present.is_(True),
+        )
+        if source_ref is not None:
+            observation = models.DiscoveryObservation
+            query = query.where(
+                model.last_observation_id.in_(
+                    select(observation.id).where(
+                        observation.account_id == account_id,
+                        observation.source_ref == source_ref,
+                    )
                 )
             )
-        )
+        rows = list(db.scalars(query))
         for row in rows:
             row.present = False
         db.flush()

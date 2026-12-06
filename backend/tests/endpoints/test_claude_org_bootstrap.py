@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from preloop.api.endpoints import runners as runners_endpoint
 from preloop.models import models
 from preloop.models.crud import (
-    crud_discovered_extension,
+    crud_discovery_device,
     crud_flow_runner,
     crud_user,
 )
@@ -40,6 +40,8 @@ from tests.endpoints.test_claude_org_devices import (  # noqa: F401
     org,
     real_client,
 )
+
+from tests.endpoints.test_claude_org_plugin_reports import REPORT, _ext, _report
 
 BOOTSTRAP = "/api/v1/claude-org/devices/bootstrap"
 FINGERPRINT = hashlib.sha256(b"synthetic-workstation").hexdigest()
@@ -217,57 +219,53 @@ def test_user_runner_on_fingerprint_means_already_onboarded(
     assert device.bootstrap_reason == "already_onboarded"
 
 
-def test_exchange_retires_plugin_rows_and_device_listed_once(
+def test_exchange_retires_only_the_enrolling_plugin_profile(
     real_client: TestClient,
     db_session: Session,
     test_user: models.User,
     device_token: str,
+    org: dict,
 ) -> None:
-    """protects=the exchange retires the plugin layer's extension rows for the
-    device so it is listed once (criterion 8); fails_when=plugin rows stay
-    present or the plugin reference still shows as a device; no_claim=plugin
-    rows are inserted directly as C3 stores them (fingerprint column holds
-    plugin_device_ref)."""
-    device = _device(db_session)
-    now = datetime.now(timezone.utc)
-    db_session.add(
-        models.DiscoveredExtension(
-            account_id=test_user.account_id,
-            workstation_fingerprint=device.plugin_device_ref,
-            agent_kind="claude_code",
-            profile_ref="current",
-            extension_kind="skill",
-            extension_id="example-skill",
-            source_kind="user",
-            scope="user",
-            present=True,
-            first_seen_at=now,
-            last_seen_at=now,
+    """protects=each OS user keeps reporting until its own runner takes over;
+    fails_when=exchange hides another profile's inventory or the directory
+    retains a duplicate workstation after both users enroll;
+    no_claim=CLI collection after the handoff.
+    """
+    plugin_ref = _device(db_session).plugin_device_ref
+    other = _claim(
+        real_client,
+        org["key"],
+        _claim_body(org["id"], user_ref="a" * 64, seat_email="other@example.com"),
+    )
+    assert other.status_code == 200, other.text
+    other_token = other.json()["token"]
+    for token, name in ((device_token, "first-skill"), (other_token, "second-skill")):
+        report = real_client.post(
+            REPORT, json=_report([_ext("skill", name)]), headers=_auth(token)
         )
-    )
-    db_session.commit()
-    response = real_client.post(
-        BOOTSTRAP, json=_exchange_body(), headers=_auth(device_token)
-    )
-    assert response.status_code == 200, response.text
-    rows = db_session.query(models.DiscoveredExtension).all()
-    assert rows and all(row.present is False for row in rows)
-    from preloop.models.crud import crud_discovery_device
+        assert report.status_code == 200, report.text
 
-    listed = crud_discovery_device.directory(
-        db_session, account_id=test_user.account_id
-    )
-    fingerprints = [item["fingerprint"] for item in listed]
-    assert device.plugin_device_ref not in fingerprints
-    assert fingerprints.count(FINGERPRINT) <= 1
-    assert (
-        crud_discovered_extension.retire_device(
-            db_session,
-            account_id=test_user.account_id,
-            fingerprint=device.plugin_device_ref,
+    def listed_fingerprints() -> set[str]:
+        rows = crud_discovery_device.directory(
+            db_session, account_id=test_user.account_id
         )
-        == 0
-    )
+        return {row["fingerprint"] for row in rows}
+
+    def present_extensions() -> set[str]:
+        rows = db_session.query(models.DiscoveredExtension).filter_by(present=True)
+        return {row.extension_id for row in rows}
+
+    assert present_extensions() == {"first-skill", "second-skill"}
+    assert listed_fingerprints() == {plugin_ref}
+    for token, remaining in ((device_token, {"second-skill"}), (other_token, set())):
+        response = real_client.post(
+            BOOTSTRAP, json=_exchange_body(), headers=_auth(token)
+        )
+        assert response.status_code == 200, response.text
+        assert present_extensions() == remaining
+        assert listed_fingerprints() == (
+            {plugin_ref, FINGERPRINT} if remaining else {FINGERPRINT}
+        )
 
 
 def test_runner_forbidden(

@@ -24,6 +24,8 @@ from preloop.models.crud import (
     crud_audit_log,
     crud_claude_org_connection,
     crud_discovered_extension,
+    crud_discovery_device,
+    crud_expected_device,
     crud_flow_runner,
     crud_user,
 )
@@ -216,9 +218,16 @@ def exchange(
         device.bootstrap_state, device.bootstrap_reason = "enrolled", None
     device.runner_id = runner.id
     db.add(device)
-    retired = crud_discovered_extension.retire_device(
-        db, account_id=ctx.account.id, fingerprint=device.plugin_device_ref
+    retired = crud_discovered_extension.retire_profile(
+        db,
+        account_id=ctx.account.id,
+        fingerprint=device.plugin_device_ref,
+        profile_ref=device.user_ref,
+        source_ref=device.id,
     )
+    # Use the same candidate/directory write lock as discovery reports.
+    crud_expected_device.lock_account(db, account_id=ctx.account.id)
+    crud_discovery_device.link_plugin_profile(db, device=device)
     db.flush()
     crud_audit_log.log_action(
         db,
