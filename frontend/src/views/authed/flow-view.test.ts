@@ -1958,7 +1958,8 @@ describe('FlowView conversation start', () => {
     await element.startConversation();
     expect(JSON.parse(fetch.thirdCall.args[1].body)).to.deep.equal(next);
   });
-  it('reserves a blank popup synchronously and navigates only after the start succeeds', async () => {
+  it('opens the conversation in place, without a popup, once it exists', async () => {
+    const navigate = sinon.stub(Router, 'go');
     let respond!: (value: Response) => void;
     fetch.returns(
       new Promise<Response>((resolve) => {
@@ -1966,15 +1967,15 @@ describe('FlowView conversation start', () => {
       })
     );
     const pending = element.startConversation();
-    expect(open.calledOnce).to.equal(true);
-    expect(open.firstCall.args[0]).to.equal('about:blank');
-    expect(popup.location.replace.called).to.equal(false);
+    expect(open.called).to.equal(false);
+    expect(navigate.called).to.equal(false);
     await waitUntil(() => fetch.called);
     const id = JSON.parse(fetch.firstCall.args[1].body).request_id;
     respond(new Response(JSON.stringify({ id })));
     await pending;
-    expect(popup.location.replace.firstCall.args[0]).to.equal(
-      `/console/flow-conversations/${id}/talk?window=1`
+    expect(open.called).to.equal(false);
+    expect(navigate.firstCall.args[0]).to.equal(
+      `/console/flow-conversations/${id}/talk`
     );
   });
   it('navigates on phones only after the conversation exists', async () => {
@@ -2009,9 +2010,11 @@ describe('FlowView conversation start', () => {
     expect(changed.request_id).not.to.equal(first.request_id);
     expect(changed.message).to.equal('Inspect the tests instead.');
   });
-  it('closes the reserved popup if starting fails', async () => {
+  it('opens nothing if starting fails', async () => {
+    const navigate = sinon.stub(Router, 'go');
     fetch.rejects(new TypeError('Response lost'));
     await element.startConversation();
-    expect(popup.close.calledOnce).to.equal(true);
+    expect(open.called).to.equal(false);
+    expect(navigate.called).to.equal(false);
   });
 });

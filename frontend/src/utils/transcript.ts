@@ -89,8 +89,47 @@ export interface TranscriptMessageItem {
   failed?: boolean;
   queued?: boolean;
   promptDelivery?: 'queued' | 'sent';
+  /** Remote-control command behind an operator prompt (cancel while queued). */
+  commandId?: string | null;
+  /** Images attached to an operator prompt. */
+  attachments?: TranscriptAttachment[];
   /** Set when the operator message is a delivered note. */
   note?: TranscriptNoteDelivery | null;
+}
+
+/** One file attached to a remote-control prompt. */
+export interface TranscriptAttachment {
+  filename: string;
+  contentType: string;
+  url: string;
+}
+
+/** Old summary rows ("Turn completed in 5515ms; tokens: 15") are status. */
+const TURN_SUMMARY_RE = /^Turn completed in \d+ ?ms/;
+
+function controlAttachments(value: unknown): TranscriptAttachment[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => {
+    if (!entry || typeof entry !== 'object') return [];
+    const item = entry as Record<string, unknown>;
+    // `preview_url` is what the server stores (viewer credentials); `url`
+    // is accepted for rows written by a client that sent its own.
+    const url =
+      typeof item.preview_url === 'string' && item.preview_url
+        ? item.preview_url
+        : typeof item.url === 'string'
+          ? item.url
+          : '';
+    if (!url) return [];
+    return [
+      {
+        filename: typeof item.filename === 'string' ? item.filename : 'image',
+        contentType:
+          typeof item.content_type === 'string' ? item.content_type : '',
+        url,
+      },
+    ];
+  });
 }
 
 /** Who sent a delivered note, and where in the session it landed. */
@@ -742,6 +781,24 @@ export function buildConversation(
     });
   }
 
+  // Old rows: a result's streamed copy and an interrupt's echo were stored
+  // alongside it. Index results and interrupts so both can be hidden.
+  const controlResultTexts = new Map<string, Set<string>>();
+  const interruptCommands = new Set<string>();
+  for (const row of activity) {
+    if ((row.activity_type || '').toLowerCase() !== 'agent_control_message') {
+      continue;
+    }
+    const meta = (row.metadata || {}) as Record<string, unknown>;
+    if (typeof meta.command_id !== 'string') continue;
+    if (meta.kind === 'interrupt') interruptCommands.add(meta.command_id);
+    if (meta.source === 'agent_control_result') {
+      const texts = controlResultTexts.get(meta.command_id) ?? new Set();
+      texts.add((row.summary || '').trim());
+      controlResultTexts.set(meta.command_id, texts);
+    }
+  }
+
   for (const [index, item] of [...activity]
     .sort(compareTranscriptActivity)
     .entries()) {
@@ -837,6 +894,57 @@ export function buildConversation(
           ? metadata.role
           : 'operator';
       const status = (item.status || '').toLowerCase();
+      const text = item.summary || item.title || '';
+      const commandId =
+        typeof metadata.command_id === 'string' ? metadata.command_id : null;
+      if (metadata.kind === 'interrupt') {
+        atoms.push({
+          type: 'divider',
+          order: order++,
+          item: {
+            type: 'divider',
+            key,
+            label: 'Interrupted',
+            timestamp: item.timestamp || null,
+          },
+        });
+        continue;
+      }
+      if (role.toLowerCase() === 'assistant') {
+        const source = metadata.source;
+        if (source === 'agent_control_progress') {
+          if (TURN_SUMMARY_RE.test(text.trim())) continue;
+          if (
+            commandId &&
+            controlResultTexts.get(commandId)?.has(text.trim())
+          ) {
+            continue;
+          }
+        }
+        if (
+          source === 'agent_control_result' &&
+          commandId &&
+          interruptCommands.has(commandId) &&
+          text.trim().toLowerCase() === 'interrupted'
+        ) {
+          continue;
+        }
+        atoms.push({
+          type: 'message',
+          order: order++,
+          item: {
+            type: 'message',
+            key,
+            kind: 'agent_response',
+            activityId: item.activity_id,
+            role: 'assistant',
+            text,
+            timestamp: item.timestamp || null,
+            event: null,
+          },
+        });
+        continue;
+      }
       atoms.push({
         type: 'message',
         order: order++,
@@ -844,6 +952,8 @@ export function buildConversation(
           type: 'message',
           key,
           kind: 'operator',
+          commandId,
+          attachments: controlAttachments(metadata.attachments),
           activityId: item.activity_id,
           role,
           text: item.summary || item.title || '',

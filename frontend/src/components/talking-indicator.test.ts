@@ -1,6 +1,8 @@
 import { expect, fixture, html } from '@open-wc/testing';
 import sinon from 'sinon';
 
+import { Router } from '../router';
+
 import './talking-indicator';
 import type { TalkingIndicator } from './talking-indicator';
 import { PHONE_WIDTH, renderInPhoneFrame } from '../test-helpers/phone-frame';
@@ -56,9 +58,7 @@ describe('talking-indicator', () => {
   });
 
   it('focuses the window and clears the dot when the chip is clicked', async () => {
-    const openStub = sinon
-      .stub(window, 'open')
-      .returns({ closed: false, focus: () => {} } as unknown as Window);
+    const openStub = sinon.stub(Router, 'go');
     const el = await mount();
     el.receive({
       type: 'message',
@@ -77,7 +77,7 @@ describe('talking-indicator', () => {
     await el.updateComplete;
 
     expect(openStub.firstCall.args[0]).to.equal(
-      '/console/agents/a1/talk?session=s1&window=1'
+      '/console/agents/a1/talk?session=s1'
     );
     expect(
       el

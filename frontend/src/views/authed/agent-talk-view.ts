@@ -41,6 +41,7 @@ import '../../components/session-chat-view';
 import '../../components/talk-composer';
 import '../../components/talk-diff-view';
 import { getRuntimeSessionProgress } from '../../api';
+import { latestConversationFor } from '../../agent-sessions-api';
 import { SessionSeqTracker, approvalScopes } from '../../utils/talk-control';
 import '../../components/talk-session-picker';
 import '../../components/talk-status-line';
@@ -75,6 +76,9 @@ import {
   type AgentStatusChip,
 } from '../../utils/agent-display';
 import { agentStateChip, turnInfoFromSession } from '../../utils/agent-status';
+
+/** Kinds whose exited session the server resumes on the next prompt. */
+const RESUMABLE_SOURCE_TYPES = new Set(['claude_code', 'codex']);
 
 /** Agent chips that say what it is doing, as opposed to its lifecycle. */
 const ACTIVITY_CHIP_LABELS = new Set([
@@ -120,6 +124,9 @@ import {
  */
 const EVENT_PAGE_SIZE = 20;
 const TURN_HISTORY_WINDOW = 40;
+
+/** Onboarding chips that only say which planes an agent uses. */
+const PARTIAL_ONBOARDING_LABELS = new Set(['MCP only', 'Gateway only']);
 
 @customElement('agent-talk-view')
 export class AgentTalkView extends LitElement {
@@ -785,9 +792,28 @@ export class AgentTalkView extends LitElement {
    * Lifecycle and onboarding chips come from the agent; what it is doing
    * comes from the session this window is on (D35).
    */
-  private headerChip(agent: ManagedAgentSummary): AgentStatusChip {
+  private headerChip(agent: ManagedAgentSummary): AgentStatusChip | null {
+    const chip = this.sessionChip(agent);
+    // Claude Code and Codex resume an exited session on the next prompt
+    // (docs/remote-control-api.md section 8), so it is idle, not ended.
+    if (
+      chip?.label === 'Ended' &&
+      RESUMABLE_SOURCE_TYPES.has(agent.session_source_type || '')
+    ) {
+      return { label: 'Idle', variant: 'neutral' } as AgentStatusChip;
+    }
+    return chip;
+  }
+
+  private sessionChip(agent: ManagedAgentSummary): AgentStatusChip | null {
     const chip = getAgentStatusChip(agent);
     const session = this.currentSession;
+    // "MCP only" / "Gateway only" describe how the agent was onboarded; in
+    // Talk, with remote control connected, they contradict what the page is
+    // doing. Show what the session is doing instead, or nothing.
+    if (agent.control_online && PARTIAL_ONBOARDING_LABELS.has(chip.label)) {
+      return session ? agentStateChip(session) : null;
+    }
     if (!session || !ACTIVITY_CHIP_LABELS.has(chip.label)) return chip;
     return agentStateChip(session);
   }
@@ -819,6 +845,22 @@ export class AgentTalkView extends LitElement {
       this.agent?.display_name || 'Agent',
       this.sessionSubject
     );
+  }
+
+  /**
+   * Where an unpinned Talk opens: the agent's latest real conversation from
+   * the sessions list, which leaves out onboarding and presence sessions
+   * nobody talked in. No conversation means a fresh start (the composer's
+   * first prompt starts a new session), never a leftover setup session. A
+   * server without the list falls back to the agent's own session rows.
+   */
+  private async landingSession(): Promise<string | null> {
+    if (this.pinnedSessionId) return this.pinnedSessionId;
+    try {
+      return await latestConversationFor(this.agentId);
+    } catch {
+      return this.pickSession(this.sessions);
+    }
   }
 
   private pickSession(sessions: RuntimeSessionSummary[]): string | null {
@@ -859,6 +901,18 @@ export class AgentTalkView extends LitElement {
       if (generation !== this.sessionGeneration) return;
       this.agent = detail.agent;
       this.sessions = sessionPage.sessions || [];
+      if (!this.sessionResolved) {
+        this.sessionResolved = true;
+        if (!this.sessionId && !this.awaitingNewSession) {
+          this.sessionId = await this.landingSession();
+          if (generation !== this.sessionGeneration) return;
+          // No conversation yet: the first prompt starts one and the page
+          // follows it, as after New session.
+          if (!this.sessionId) this.awaitingNewSession = true;
+        }
+      }
+      // The landing conversation (or a pinned one) can be older than the
+      // agent's recent session page; its row names the header and composer.
       if (
         this.sessionId &&
         !this.sessions.some((row) => row.id === this.sessionId)
@@ -871,12 +925,6 @@ export class AgentTalkView extends LitElement {
           }
         } catch {
           // The transcript loader reports an unavailable selection inline.
-        }
-      }
-      if (!this.sessionResolved) {
-        this.sessionResolved = true;
-        if (!this.sessionId && !this.awaitingNewSession) {
-          this.sessionId = this.pickSession(this.sessions);
         }
       }
       this.syncDocumentTitle();
@@ -1696,6 +1744,16 @@ export class AgentTalkView extends LitElement {
     // Sending is not news: the turn the operator just typed is already on
     // screen. Only the reload is owed here; the unread dot belongs to
     // `handleActivity`, which is where the agent's answer arrives.
+    // A queued bubble in the thread asks to take its prompt back; the
+    // composer owns the queue, so the bubble and the queue strip cancel the
+    // same way.
+    this.addEventListener('talk-cancel-queued', (event: Event) => {
+      const commandId = (event as CustomEvent<{ commandId?: string }>).detail
+        ?.commandId;
+      if (typeof commandId !== 'string' || !commandId) return;
+      event.stopPropagation();
+      void this.composer?.cancelQueuedPrompt(commandId);
+    });
     this.addEventListener(TALK_MESSAGE_SENT_EVENT, (event: Event) => {
       const response = (
         event as CustomEvent<{ response?: AgentControlCommandResponse }>
@@ -1708,6 +1766,9 @@ export class AgentTalkView extends LitElement {
           : null;
       if (this.awaitingNewSession && !this.sessionId && created) {
         this.awaitingNewSession = false;
+        // The operator's own new session is what started; a "New session:
+        // … Switch" line offered while it was starting is stale now.
+        this.noticeSessionId = null;
         this.switchSession(created);
         void this.refreshSessions();
         return;

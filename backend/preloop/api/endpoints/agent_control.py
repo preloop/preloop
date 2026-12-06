@@ -1353,6 +1353,42 @@ def _sanitize_agent_control_result_payload(payload: dict[str, Any]) -> dict[str,
     )
 
 
+def _timeline_attachments(agent_id: Any, attachments: Any) -> list[dict[str, Any]]:
+    """Attachment entries stored on a prompt's timeline row.
+
+    Args:
+        agent_id: Agent the prompt went to.
+        attachments: The envelope entries from ``resolve_attachments``.
+
+    Returns:
+        ``{attachment_id, filename, content_type, kind, preview_url}`` per
+        attachment; ``preview_url`` is set for images only.
+    """
+    from preloop.api.endpoints.agent_control_attachments import (
+        IMAGE_CONTENT_TYPES,
+        attachment_preview_path,
+    )
+
+    entries: list[dict[str, Any]] = []
+    for item in attachments if isinstance(attachments, list) else []:
+        if not isinstance(item, dict) or not item.get("attachment_id"):
+            continue
+        content_type = str(item.get("content_type") or "")
+        image = content_type in IMAGE_CONTENT_TYPES
+        entries.append(
+            {
+                "attachment_id": str(item["attachment_id"]),
+                "filename": str(item.get("filename") or "attachment"),
+                "content_type": content_type,
+                "kind": "image" if image else "file",
+                "preview_url": attachment_preview_path(agent_id, item["attachment_id"])
+                if image
+                else None,
+            }
+        )
+    return entries
+
+
 def _persist_agent_control_result(
     db: Session,
     context: AgentControlConnectionContext,
@@ -3016,6 +3052,11 @@ async def _route_managed_agent_prompt(
                 if request.target_session_id
                 else None,
                 "start_new_session": request.start_new_session,
+                # What the prompt carried, for thumbnails under the bubble.
+                # ``preview_url`` takes the viewer's own credentials.
+                "attachments": _timeline_attachments(
+                    agent.id, identity.get("attachments")
+                ),
                 "source_metadata": request.metadata,
                 "local_delivery": local_delivery,
                 "published": subject is not None,

@@ -928,3 +928,106 @@ describe('hasTruncationMarker', () => {
     expect(response).to.include({ text: cut, truncated: true });
   });
 });
+
+describe('remote-control rows render by role', () => {
+  const row = (
+    minute: number,
+    summary: string,
+    metadata: Record<string, unknown>,
+    status = 'completed'
+  ): RuntimeSessionActivityItem =>
+    ({
+      activity_type: 'agent_control_message',
+      timestamp: `2026-12-06T10:0${minute}:00Z`,
+      title: 'Operator message',
+      summary,
+      status,
+      metadata,
+    }) as unknown as RuntimeSessionActivityItem;
+
+  it('shows a reply once, on the agent side, without the summary line', () => {
+    const { items } = buildConversation(
+      [],
+      [
+        row(0, 'Say hi', { command_id: 'c1', kind: 'operator_command' }),
+        row(1, 'Hi there.', {
+          command_id: 'c1',
+          role: 'assistant',
+          source: 'agent_control_progress',
+        }),
+        row(2, 'Turn completed in 5515ms; tokens: 15', {
+          command_id: 'c1',
+          role: 'assistant',
+          source: 'agent_control_progress',
+        }),
+        row(3, 'Hi there.', {
+          command_id: 'c1',
+          role: 'assistant',
+          source: 'agent_control_result',
+        }),
+      ]
+    );
+    const messages = items.filter((item) => item.type === 'message') as {
+      kind: string;
+      text: string;
+    }[];
+    expect(messages.map((m) => [m.kind, m.text])).to.deep.equal([
+      ['operator', 'Say hi'],
+      ['agent_response', 'Hi there.'],
+    ]);
+  });
+
+  it('renders an interrupt as one divider, not two bubbles', () => {
+    const { items } = buildConversation(
+      [],
+      [
+        row(0, 'interrupt', { command_id: 'c2', kind: 'interrupt' }),
+        row(1, 'interrupted', {
+          command_id: 'c2',
+          role: 'assistant',
+          source: 'agent_control_result',
+        }),
+      ]
+    );
+    expect(items.filter((item) => item.type === 'message')).to.have.length(0);
+    expect(
+      items.filter(
+        (item) =>
+          item.type === 'divider' &&
+          (item as { label: string }).label === 'Interrupted'
+      )
+    ).to.have.length(1);
+  });
+
+  it('exposes the command id and image attachments of a prompt', () => {
+    const { items } = buildConversation(
+      [],
+      [
+        row(
+          0,
+          'What is in this picture?',
+          {
+            command_id: 'c3',
+            prompt_delivery: 'queued',
+            attachments: [
+              {
+                filename: 'shot.png',
+                content_type: 'image/png',
+                url: '/api/v1/agents/a/control/attachments/x/content',
+              },
+            ],
+          },
+          'queued'
+        ),
+      ]
+    );
+    const prompt = items.find((item) => item.type === 'message') as {
+      commandId: string;
+      attachments: { filename: string }[];
+      promptDelivery: string;
+    };
+    expect(prompt.commandId).to.equal('c3');
+    expect(prompt.promptDelivery).to.equal('queued');
+    expect(prompt.attachments[0].filename).to.equal('shot.png');
+  });
+});
