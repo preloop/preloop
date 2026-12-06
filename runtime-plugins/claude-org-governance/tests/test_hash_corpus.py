@@ -10,6 +10,18 @@ import pytest
 
 from conftest import pwsh_binary
 
+
+def materialize(command: list[str]) -> list[str]:
+    """Run a corpus materializer and return the case names it prints.
+
+    Raises:
+        AssertionError: the materializer failed; its stderr is in the message.
+    """
+    done = subprocess.run(command, capture_output=True, text=True)
+    assert done.returncode == 0, f"{command[-2]} failed: {done.stderr}"
+    return done.stdout.split()
+
+
 CORPUS = Path(__file__).parent / "hash-corpus"
 LIB = Path(__file__).parent.parent / "plugins" / "preloop" / "scripts" / "lib.sh"
 
@@ -32,12 +44,7 @@ def sh_hashes(
     """Materialize the corpus with the sh materializer and hash every case
     with lib.sh under the restricted PATH."""
     skills = tmp_path_factory.mktemp("corpus") / "skills"
-    names = subprocess.run(
-        ["sh", str(CORPUS / "materialize.sh"), str(skills)],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.split()
+    names = materialize(["sh", str(CORPUS / "materialize.sh"), str(skills)])
     script = (
         f'. "{LIB}"\n'
         'for c in "$@"; do r=$(tree_hash "$SKILLS/$c" "$SKILLS");'
@@ -86,12 +93,9 @@ def ps_hashes(tmp_path_factory: pytest.TempPathFactory) -> dict[str, tuple[str, 
     if not pwsh:
         pytest.skip("PowerShell is not installed")
     skills = tmp_path_factory.mktemp("ps-corpus") / "skills"
-    names = subprocess.run(
-        [pwsh, "-NoProfile", "-File", str(CORPUS / "materialize.ps1"), str(skills)],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.split()
+    names = materialize(
+        [pwsh, "-NoProfile", "-File", str(CORPUS / "materialize.ps1"), str(skills)]
+    )
     script = (
         ". ([scriptblock]::Create([IO.File]::ReadAllText("
         "(Join-Path $env:CLAUDE_PLUGIN_ROOT 'scripts/lib.ps1'))))\n"

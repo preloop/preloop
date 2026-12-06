@@ -30,8 +30,20 @@ foreach ($line in [IO.File]::ReadAllLines((Join-Path $PSScriptRoot 'cases.tsv'),
         'repeat' { for ($i = 1; $i -le [int]$arg; $i++) { Write-Bytes ($full.Replace('%03d', $i.ToString('000'))) $utf8.GetBytes([string]$i) } }
         'big' { $b = New-Object byte[] ([int]$arg); for ($i = 0; $i -lt $b.Length; $i++) { $b[$i] = 0x78 }; Write-Bytes $full $b }
         'link' {
-            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $full) | Out-Null
-            New-Item -ItemType SymbolicLink -Path $full -Value $arg | Out-Null
+            $parent = Split-Path -Parent $full
+            New-Item -ItemType Directory -Force -Path $parent | Out-Null
+            if ([Environment]::OSVersion.Platform -eq 'Win32NT') {
+                # Windows PowerShell 5.1's New-Item refuses a missing target and
+                # resolves a relative one against the current directory, so the
+                # link would not match the sh and Go materializers. mklink keeps
+                # the relative target as written.
+                $target = $arg.Replace('/', '\')
+                $kind = if (Test-Path -LiteralPath (Join-Path $parent $target) -PathType Container) { '/D ' } else { '' }
+                cmd /c "mklink $kind`"$full`" `"$target`"" | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw "mklink failed for $full" }
+            } else {
+                New-Item -ItemType SymbolicLink -Path $full -Value $arg | Out-Null
+            }
         }
         default { throw "unknown op $op" }
     }
