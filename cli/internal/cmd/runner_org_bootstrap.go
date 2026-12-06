@@ -185,6 +185,8 @@ func runOrgBootstrapRunner(cmd *cobra.Command) error {
 	defer stopEnforcement()
 	stopProbe := startOrgRunnerProbe(client, runner.ID)
 	defer stopProbe()
+	stopSelfUpdate := startOrgSelfUpdate(state.URL, restartOrgRunnerAfterUpdate)
+	defer stopSelfUpdate()
 
 	fmt.Fprintf(out, "Inventory-only runner %s connecting...\n", runner.ID) //nolint:errcheck
 	if err := runnerForegroundLoop(runner, orgRunnerInterrupt, out, 1); err != nil {

@@ -67,6 +67,9 @@ func isUnattendedEnrollmentCommand(cmd *cobra.Command) bool {
 }
 
 func runUnattendedEnrollment(cmd *cobra.Command, args []string) error {
+	if quiet, _ := cmd.Flags().GetBool("quiet"); quiet {
+		cmd.SilenceErrors, cmd.Root().SilenceErrors = true, true
+	}
 	opts := unattendedOptions{URL: FlagURL}
 	opts.TokenFile, _ = cmd.Flags().GetString("enrollment-token-file")
 	opts.Apps, _ = cmd.Flags().GetStringSlice("apps")
@@ -101,11 +104,19 @@ func runUnattendedEnrollment(cmd *cobra.Command, args []string) error {
 	if err := checkInstanceCompatibility(opts.URL); err != nil {
 		return err
 	}
-	handled, err := runUnattendedAsTarget(opts, cmd.OutOrStdout())
+	output := cmd.OutOrStdout()
+	if quiet, _ := cmd.Flags().GetBool("quiet"); quiet {
+		// For a caller that keeps its own output clean (an MDM script or a
+		// hook): nothing is printed, including the error; the exit status is
+		// the result.
+		cmd.SilenceErrors, cmd.Root().SilenceErrors = true, true
+		output = io.Discard
+	}
+	handled, err := runUnattendedAsTarget(opts, output)
 	if handled || err != nil {
 		return err
 	}
-	return runUnattendedForUser(opts, cmd.OutOrStdout())
+	return runUnattendedForUser(opts, output)
 }
 
 func normalizeUnattendedApps(values []string) ([]string, error) {
