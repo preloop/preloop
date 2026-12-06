@@ -4,6 +4,7 @@
 import argparse
 import re
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from watchdog_common import Watchdog, run
@@ -23,6 +24,17 @@ SIZES = {
     "TB": 1000**4,
 }
 ROOT_DEVICE = re.compile(r"/dev/[a-zA-Z0-9_./-]+")
+BOOT_GRACE = 300
+
+
+@dataclass(frozen=True)
+class GuestStatus:
+    """Health evidence available through the Incus guest agent."""
+
+    responsive: bool
+    unhealthy: bool = False
+    fenced: bool = False
+    watchdog_stale: bool = False
 
 
 def volume_bytes(output: str, label: str) -> float | None:
@@ -38,19 +50,28 @@ def guest(vm: str, *args: str, timeout: int = 8) -> tuple[int, str]:
     return run(INCUS, "exec", vm, "--", *args, timeout=timeout)
 
 
-def state(vm: str) -> tuple[bool, bool, bool]:
+def state(vm: str) -> GuestStatus:
     """Read guest agent reachability, watchdog health and the runner fence."""
     code, _ = guest(vm, "/usr/bin/true")
     if code:
-        return False, False, False
+        return GuestStatus(False)
     _, metrics = guest(vm, "/usr/bin/cat", GUEST_STATE + "/guest.prom")
-    fenced, _ = guest(vm, "/usr/bin/test", "-f", GUEST_STATE + "/fenced")
     sample = re.search(
         r"^ci_runner_watchdog_last_run_timestamp_seconds (\d+)$", metrics, re.M
     )
-    fresh = sample is not None and abs(time.time() - int(sample[1])) < 180
-    unhealthy = fresh and "ci_runner_watchdog_unhealthy 1" in metrics.splitlines()
-    return True, unhealthy, unhealthy and fenced == 0
+    age = abs(time.time() - int(sample[1])) if sample else float("inf")
+    health = re.search(r"^ci_runner_watchdog_unhealthy ([01])$", metrics, re.M)
+    if age < BOOT_GRACE and health is not None:
+        unhealthy = health[1] == "1"
+        fenced = False
+        if unhealthy and age < 180:
+            fenced = guest(vm, "/usr/bin/test", "-f", GUEST_STATE + "/fenced")[0] == 0
+        return GuestStatus(True, unhealthy=unhealthy, fenced=fenced)
+    code, uptime = guest(vm, "/usr/bin/cat", "/proc/uptime")
+    started = re.match(r"[0-9]+(?:\.[0-9]+)?\s", uptime) if not code else None
+    return GuestStatus(
+        True, watchdog_stale=started is None or float(started[0]) >= BOOT_GRACE
+    )
 
 
 def root_mount(vm: str) -> tuple[str, str, set[str]] | None:
@@ -80,7 +101,7 @@ def trim(vm: str) -> bool:
 
 def repair_readonly(vm: str) -> bool:
     """After fencing, boot and check ext4 only if the root is still mounted ro."""
-    if not state(vm)[2] or (info := root_mount(vm)) is None or "ro" not in info[2]:
+    if not state(vm).fenced or (info := root_mount(vm)) is None or "ro" not in info[2]:
         return False
     if run(INCUS, "stop", vm, "--timeout", "45", timeout=50)[0] != 0:
         return False
@@ -176,19 +197,19 @@ def main() -> int:
             budget="external",
         )
     elif status == "RUNNING":
-        responsive, unhealthy, fenced = state(vm)
-        watch.check("guest_agent", not responsive)
-        watch.check("guest_unhealthy", unhealthy)
+        guest_status = state(vm)
+        watch.check("guest_agent", not guest_status.responsive)
+        watch.check("guest_unhealthy", guest_status.unhealthy)
+        watch.check("guest_watchdog_stale", guest_status.watchdog_stale)
         if (
-            unhealthy
-            and fenced
+            guest_status.fenced
             and (info := root_mount(vm)) is not None
             and "ro" in info[2]
         ):
             watch.repair("fsck_vm", vm, lambda: repair_readonly(vm), budget="external")
-        elif unhealthy:
+        elif guest_status.unhealthy:
             watch.check("repair_deferred")
-        elif responsive and ratio is not None and ratio >= 0.85:
+        elif guest_status.responsive and ratio is not None and ratio >= 0.85:
             watch.repair("trim_vm", vm, lambda: trim(vm), budget="external")
         # Without the guest agent there is no evidence that the VM is drained.
         # Report it while leaving any progressing job alive.
@@ -196,7 +217,12 @@ def main() -> int:
     return int(
         any(
             watch.checks.get(k, 0)
-            for k in ("vm_state_unknown", "guest_agent", "guest_unhealthy")
+            for k in (
+                "vm_state_unknown",
+                "guest_agent",
+                "guest_unhealthy",
+                "guest_watchdog_stale",
+            )
         )
     )
 

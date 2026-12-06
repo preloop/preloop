@@ -14,6 +14,7 @@ from watchdog_common import Watchdog
 
 incus = importlib.import_module("incus-watchdog")
 UNIT = "actions.runner.example-repo.example-slot.service"
+CONTAINER_UNIT = "preloop-uniform@example-slot.service"
 RW = ("/", "/dev/vda2", "ext4", {"rw"})
 RO = ("/", "/dev/vda2", "ext4", {"ro"})
 
@@ -264,6 +265,105 @@ class WatchdogTest(unittest.TestCase):
                         repair.call_args.args[:2], ("runner_restart", "example-slot")
                     )
 
+    def test_inactive_pending_log_and_unobservable_active_unit(self) -> None:
+        watch = self.record()
+        inactive = self.runner(
+            active=False, observable=False, listener=False, pending=True
+        )
+        watch.data["unit_state"] = {UNIT: {"missing_since": watch.now - 180}}
+        unobservable = self.runner(listener=False, observable=False)
+        with (
+            patch.object(guest, "proc_snapshot", return_value={}),
+            patch.object(guest, "observe", return_value=unobservable) as observe,
+            patch.object(guest, "service_action", return_value=True) as service,
+        ):
+            guest.check_runners(watch, [unobservable], ("docker",))
+            service.assert_not_called()
+            observe.return_value = inactive
+            guest.check_runners(watch, [inactive], ("docker",))
+            service.assert_called_once_with("restart", UNIT)
+
+    def test_observe_systemd_failure_and_legacy_cgroup(self) -> None:
+        group = "/system.slice/example.service"
+        processes = {
+            20: guest.Process(20, 1, "20:1", 1, "Runner.Listener", group),
+            22: guest.Process(22, 20, "22:3", 5, "Runner.Worker", group),
+            24: guest.Process(24, 22, "24:5", 70, "pytest", group + "/steps"),
+            25: guest.Process(25, 1, "25:6", 80, "Runner.Worker", "/unrelated"),
+        }
+        diag = self.root / "_diag"
+        diag.mkdir()
+        (diag / "Runner_example.log").write_text("Running job: Example\n")
+        status = (
+            f"ActiveState=active\nControlGroup={group}\n"
+            f"WorkingDirectory={self.root}\nUnitFileState=enabled\nMainPID=20\n"
+        )
+        with patch.object(guest, "run", return_value=(0, status)):
+            runner = guest.observe(UNIT, processes, ("docker",))
+        assert runner is not None
+        self.assertTrue(runner.listener and runner.observable and runner.pending)
+        self.assertEqual(runner.workers, {"22:3": 5, "24:5": 70})
+        with patch.object(guest, "run", return_value=(1, "")):
+            unknown = guest.observe(UNIT, processes, ("docker",))
+        assert unknown is not None
+        self.assertIsNone(unknown.active)
+        self.assertFalse(unknown.idle)
+
+    def test_observe_uniform_requires_owned_container_and_matching_process(
+        self,
+    ) -> None:
+        group = "/system.slice/docker-example.scope"
+        processes = {
+            32: guest.Process(32, 1, "32:12", 1, "docker-init", group),
+            33: guest.Process(33, 32, "33:13", 8, "Runner.Worker", group),
+            44: guest.Process(44, 1, "44:22", 13, "Runner.Worker", "/other"),
+        }
+        status = "ActiveState=active\nControlGroup=/system.slice/example.service\nMainPID=10\n"
+        with (
+            patch.object(guest, "run", side_effect=[(0, status), (0, "true 32")]),
+            patch.object(guest, "diagnostics", return_value=(True, False, "")) as diag,
+        ):
+            runner = guest.observe(CONTAINER_UNIT, processes, ("docker",))
+            diag.assert_called_once_with(Path("/proc/32/root/home/runner"))
+        assert runner is not None
+        self.assertTrue(runner.observable)
+        self.assertEqual(runner.workers, {"33:13": 8})
+        for result in ("false 32", "true 99"):
+            with patch.object(guest, "run", side_effect=[(0, status), (0, result)]):
+                runner = guest.observe(CONTAINER_UNIT, processes, ("docker",))
+            assert runner is not None
+            self.assertFalse(runner.observable)
+            self.assertEqual(runner.workers, {})
+
+    def test_uniform_docker_recovery_preserves_workers_and_waits_for_outage(
+        self,
+    ) -> None:
+        watch = self.record()
+        runner = self.runner(unit=CONTAINER_UNIT, observable=False, listener=False)
+        init = guest.Process(1, 0, "1:1", 1, "systemd", "/init.scope")
+        worker = guest.Process(80, 1, "80:1", 20, "Runner.Worker", "/container")
+        with (
+            patch.object(guest, "run", return_value=(1, "")),
+            patch.object(guest, "proc_snapshot", return_value={1: init}) as proc,
+            patch.object(guest, "observe", return_value=runner),
+            patch.object(guest, "service_action", return_value=True) as service,
+        ):
+            guest.check_services(
+                watch, {"docker_unit": "docker.service"}, [runner], ("docker",)
+            )
+            service.assert_not_called()
+            watch.now += 180
+            proc.return_value = {1: init, 80: worker}
+            guest.check_services(
+                watch, {"docker_unit": "docker.service"}, [runner], ("docker",)
+            )
+            service.assert_not_called()
+            proc.return_value = {1: init}
+            guest.check_services(
+                watch, {"docker_unit": "docker.service"}, [runner], ("docker",)
+            )
+            service.assert_called_once_with("restart", "docker.service")
+
     def test_github_single_call_clock_and_credential(self) -> None:
         credential = self.root / "credential"
         credential.write_text("fixture_token\n")
@@ -281,6 +381,11 @@ class WatchdogTest(unittest.TestCase):
             self.assertEqual(curl.call_count, 1)
             self.assertNotIn("fixture_token", str(curl.call_args.args))
             self.assertIn("fixture_token", curl.call_args.kwargs["stdin"])
+        rejected = "HTTP/2 403\n\n" + json.dumps({"message": "rate limit"})
+        with patch.object(guest, "run", return_value=(0, rejected)):
+            self.assertEqual(
+                guest.github_status(credential, "example/repo"), (403, None, {})
+            )
 
     def test_postgres_connection(self) -> None:
         with patch.object(guest.socket, "create_connection", side_effect=OSError):
@@ -289,8 +394,8 @@ class WatchdogTest(unittest.TestCase):
             self.assertTrue(guest.postgres_ready(5432))
             connect.assert_called_once_with(("127.0.0.1", 5432), timeout=1)
 
-    def test_dns_and_https_failures_are_report_only(self) -> None:
-        for code, failing in ((6, "dns"), (35, "https")):
+    def test_dns_https_and_api_failures_are_report_only(self) -> None:
+        for code, failing in ((6, "dns"), (35, "https"), (403, "github_api")):
             with self.subTest(code=code):
                 watch = self.record()
                 with (
@@ -387,7 +492,7 @@ class WatchdogTest(unittest.TestCase):
                 ["incus-watchdog.py", "default", "example-vm", str(self.root)],
             ),
             patch.object(incus, "run", side_effect=responses * 2),
-            patch.object(incus, "state", return_value=(True, False, False)),
+            patch.object(incus, "state", return_value=incus.GuestStatus(True)),
             patch.object(incus, "trim", return_value=True) as trim,
         ):
             self.assertEqual(incus.main(), 0)
@@ -407,7 +512,7 @@ class WatchdogTest(unittest.TestCase):
         inhibit.unlink()
         with (
             patch("sys.argv", args),
-            patch.object(incus, "state", return_value=(False, False, False)),
+            patch.object(incus, "state", return_value=incus.GuestStatus(False)),
             patch.object(
                 incus,
                 "run",
@@ -440,11 +545,57 @@ class WatchdogTest(unittest.TestCase):
             self.assertEqual(incus.main(), 0)
         command.assert_called_with(incus.INCUS, "start", "example-vm", timeout=45)
 
+    def test_incus_reports_missing_and_stale_guest_metrics_after_boot_grace(
+        self,
+    ) -> None:
+        for age, metrics in (
+            (12, ""),
+            (600, ""),
+            (600, "ci_runner_watchdog_last_run_timestamp_seconds 500\n"),
+        ):
+            with (
+                patch.object(incus.time, "time", return_value=1000),
+                patch.object(
+                    incus,
+                    "guest",
+                    side_effect=[(0, ""), (0, metrics), (0, f"{age}.12 0.0\n")],
+                ),
+            ):
+                status = incus.state("example-vm")
+            self.assertTrue(status.responsive)
+            self.assertEqual(status.watchdog_stale, age > 300)
+            self.assertFalse(status.fenced)
+        args = ["incus-watchdog.py", "default", "example-vm", str(self.root)]
+        with (
+            patch("sys.argv", args),
+            patch.object(
+                incus,
+                "state",
+                return_value=incus.GuestStatus(True, watchdog_stale=True),
+            ),
+            patch.object(
+                incus,
+                "run",
+                side_effect=[
+                    (0, "Usage: 250GiB\nTotal: 400GiB\n"),
+                    (0, "example-vm,RUNNING\n"),
+                ],
+            ),
+        ):
+            self.assertEqual(incus.main(), 1)
+        self.assertIn(
+            'check="guest_watchdog_stale"} 1', (self.root / "incus.prom").read_text()
+        )
+
     def test_incus_fsck_only_on_verified_readonly_root(self) -> None:
         readonly = ("/dev/vda2", "ext4", {"ro"})
         writable = ("/dev/vda2", "ext4", {"rw"})
         with (
-            patch.object(incus, "state", return_value=(True, True, True)),
+            patch.object(
+                incus,
+                "state",
+                return_value=incus.GuestStatus(True, unhealthy=True, fenced=True),
+            ),
             patch.object(incus, "root_mount", side_effect=[readonly, readonly]),
             patch.object(incus, "wait_for_root", side_effect=[readonly, writable]),
             patch.object(
@@ -463,7 +614,9 @@ class WatchdogTest(unittest.TestCase):
                 ["stop", "start", "restart"],
             )
         with (
-            patch.object(incus, "state", return_value=(True, True, False)),
+            patch.object(
+                incus, "state", return_value=incus.GuestStatus(True, unhealthy=True)
+            ),
             patch.object(incus, "guest") as call,
         ):
             self.assertFalse(incus.repair_readonly("example-vm"))

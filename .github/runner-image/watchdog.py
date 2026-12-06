@@ -27,6 +27,7 @@ END = re.compile(
     r"\b(?:Job .+ completed with result:|Job request .+ (?:finished|completed))", re.I
 )
 GITHUB_POLL = 300
+GITHUB_INVALID_RESPONSE = 1000
 RESTART_GRACE = 180
 WORKER_IDLE = 900
 DAY = 86400
@@ -50,7 +51,7 @@ class Runner:
 
     unit: str
     name: str
-    active: bool
+    active: bool | None
     restarts: int
     root: Path | None
     observable: bool
@@ -172,16 +173,14 @@ def observe(
     properties = unit_properties(unit)
     if properties.get("UnitFileState") in {"disabled", "masked", "masked-runtime"}:
         return None
-    active = properties.get("ActiveState") in {
-        "active",
-        "activating",
-        "reloading",
-        "deactivating",
-    }
+    state = properties.get("ActiveState")
+    active = None if not state else state not in {"inactive", "failed"}
     group = properties.get("ControlGroup", "")
     main_pid = int(properties.get("MainPID", "0") or "0")
     root: Path | None = None
-    if unit.startswith(UNIFORM):
+    if active is None:
+        name = unit.removesuffix(".service")
+    elif unit.startswith(UNIFORM):
         name = "preloop-uniform-" + unit.removeprefix(UNIFORM).removesuffix(".service")
         code, result = run(
             *docker,
@@ -301,11 +300,12 @@ def readonly_repair(
     blocked = False
     processes = proc_snapshot() if runners else {}
     for runner in runners:
-        if not runner.active:
+        if runner.active is False:
             continue
         current = observe(runner.unit, processes, docker)
         if (
             current is None
+            or current.active is None
             or not current.observable
             or current.workers
             or (current.pending and stalled(watch, current) != "worker_missing")
@@ -422,18 +422,17 @@ def github_status(credential: Path, repository: str) -> tuple[int, float | None,
     try:
         token = credential.read_text().strip()
     except OSError:
-        return 125, None, {}
+        return GITHUB_INVALID_RESPONSE, None, {}
     if not re.fullmatch(r"[a-zA-Z0-9_]+", token):
-        return 125, None, {}
+        return GITHUB_INVALID_RESPONSE, None, {}
     started = time.time()
     code, output = run(
         "curl",
         "--config",
         "-",
         "--silent",
-        "--fail",
         "--max-time",
-        "8",
+        "7",
         "--include",
         "--suppress-connect-headers",
         "--header",
@@ -446,6 +445,9 @@ def github_status(credential: Path, repository: str) -> tuple[int, float | None,
     if code:
         return code, None, {}
     headers, _, body = output.partition("\n\n")
+    response = re.match(r"HTTP/\S+ ([1-5]\d\d)\b", headers)
+    if response is None:
+        return GITHUB_INVALID_RESPONSE, None, {}
     date = re.search(r"^date: (.+)$", headers, re.I | re.M)
     try:
         skew = (
@@ -456,10 +458,13 @@ def github_status(credential: Path, repository: str) -> tuple[int, float | None,
             if date
             else None
         )
+        status = int(response[1])
+        if status != 200:
+            return status, skew, {}
         items = json.loads(body)["runners"]
         return 0, skew, {item["name"]: item for item in items}
     except (ValueError, KeyError, TypeError):
-        return 125, None, {}
+        return GITHUB_INVALID_RESPONSE, None, {}
 
 
 def stalled(watch: Watchdog, runner: Runner) -> str | None:
@@ -585,6 +590,9 @@ def check_runners(
 ) -> None:
     """Repair confirmed zombie jobs and inactive or crashing listeners."""
     for runner in runners:
+        if runner.active is None:
+            watch.check("unit_unknown")
+            continue
         kind = stalled(watch, runner)
         previous = watch.data.setdefault("unit_state", {}).get(runner.unit, {})
         no_listener = runner.active and not runner.listener
@@ -623,7 +631,15 @@ def check_runners(
                 else "unit_inactive"
             )
             current = observe(runner.unit, proc_snapshot(), docker)
-            if current is not None and not current.workers and not current.pending:
+            if current is None:
+                continue
+            # Old diagnostic logs survive a stopped service. An active unit
+            # needs both observable local state and an idle listener view.
+            if (
+                not runner.active and current.active is False and not current.workers
+            ) or (
+                no_listener and current.active and not current.listener and current.idle
+            ):
                 watch.repair(
                     "runner_restart",
                     runner.name,
@@ -644,7 +660,8 @@ def check_github(
         watch.data["github_seen"] = watch.now
         watch.data["github_checks"] = {
             "dns": code == 6,
-            "https": code not in {0, 6},
+            "https": code not in {0, 6} and code < 100,
+            "github_api": code >= 100,
             "clock_skew": skew is not None and abs(skew) > 5,
         }
         watch.data["github_gauges"] = {}
@@ -697,13 +714,17 @@ def check_services(
     docker_unit = config.get("docker_unit")
     if docker_unit and run(*docker, "info", "--format", "{{.ServerVersion}}")[0] != 0:
         watch.check("docker")
-        current = [observe(runner.unit, proc_snapshot(), docker) for runner in runners]
-        if all(r is None or not r.active or r.idle for r in current):
+        outage_since = watch.data.setdefault("docker_outage_since", watch.now)
+        if docker_restart_safe(
+            runners, docker, watch.now - outage_since >= RESTART_GRACE
+        ):
             watch.repair(
                 "docker_restart",
                 docker_unit,
                 lambda: service_action("restart", docker_unit),
             )
+    else:
+        watch.data.pop("docker_outage_since", None)
     if any(r.unit.startswith(LEGACY) for r in runners):
         for port, container in config.get("postgres", {}).items():
             if not postgres_ready(int(port)):
@@ -713,6 +734,37 @@ def check_services(
                     container,
                     partial(command_ok, *docker, "restart", container, timeout=30),
                 )
+
+
+def docker_restart_safe(
+    runners: list[Runner], docker: tuple[str, ...], outage_confirmed: bool
+) -> bool:
+    """Protect workers even when Docker cannot identify uniform containers."""
+    snapshot = proc_snapshot()
+    uninspected_container = False
+    for runner in runners:
+        current = observe(runner.unit, snapshot, docker)
+        if current is None or current.active is False or current.idle:
+            continue
+        if (
+            runner.unit.startswith(UNIFORM)
+            and current.active
+            and not current.observable
+            and not current.workers
+        ):
+            uninspected_container = True
+        else:
+            return False
+    if not uninspected_container:
+        return True
+    # Docker's live-restore can leave jobs running even if the daemon is
+    # unavailable. A fresh, readable host process table covers those jobs.
+    snapshot = proc_snapshot()
+    return (
+        outage_confirmed
+        and 1 in snapshot
+        and not any(process.name == "Runner.Worker" for process in snapshot.values())
+    )
 
 
 def main() -> int:

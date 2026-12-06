@@ -217,7 +217,8 @@ defaults to the existing runner registration credential and stays out of
 command arguments, logs and samples. The watchdog polls GitHub once every
 five minutes for its first page of runners and uses the same response for the
 network and clock checks. Only explicit offline registrations are eligible for
-a restart. At larger inventory sizes a registration beyond the first page
+a restart. A GitHub API rejection such as a rate limit is reported separately
+from an HTTPS transport failure. At larger inventory sizes a registration beyond the first page
 requires operator investigation.
 
 ```bash
@@ -254,8 +255,10 @@ only for storage that does not support or need discard.
 
 The timer runs every minute. A missing Worker needs three minutes of
 consecutive evidence. An existing Worker needs fifteen minutes without CPU
-or log progress. The retry budget is three attempts per repair kind per hour,
-including failures. Filesystem failures fence the observed idle or dead
+or log progress. If Docker cannot inspect an active uniform slot, its daemon
+restart requires at least three minutes of outage and a fresh host process
+snapshot with no Runner.Worker. The retry budget is three attempts per repair
+kind per hour, including failures. Filesystem failures fence the observed idle or dead
 runners and cause a nonzero exit if the filesystem remains unhealthy. A
 live Worker defers fencing until its job ends or the Worker exits. The guest
 watchdog attempts a remount and leaves filesystem checks to the exterior
@@ -292,9 +295,11 @@ This example uses storage pool `default`. The timer warns at 80% of volume
 quota and attempts a guest trim at 85%. All exterior repairs share one
 attempt in six hours. A stopped VM can be started. An agent outage is
 reported when the watchdog cannot establish that the VM and its jobs are
-safe to restart. Read-only recovery requires a fresh guest fence, a normal
-stop/start, and a second check of the actual root mount. When the mount is
-still read-only ext4, the watchdog runs `e2fsck -p`, reboots and trims.
+safe to restart. The `guest_watchdog_stale` check reports a missing or stale
+guest sample once the VM has been up five minutes. Read-only recovery requires
+a fresh guest fence, a normal stop/start, and a second check of the root mount.
+When the mount is still read-only ext4, the watchdog runs `e2fsck -p`, reboots
+and trims.
 Place an `inhibit` file in the timer's state directory **before** scheduled
 maintenance or storage recovery, or disable the timer. The timer never
 changes Incus device settings or quotas.
