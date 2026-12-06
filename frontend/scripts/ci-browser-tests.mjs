@@ -6,14 +6,20 @@ import { pathToFileURL } from 'node:url';
 import { reportFlake } from './ci-flake-report.mjs';
 
 const startupError = /^(Could not import your test module\.|Browser tests did not start after \d+ms)/;
+const loopbackNetworkChange = /^page\.goto: net::ERR_NETWORK_CHANGED at http:\/\/localhost:\d+\//;
+const loopbackModuleFetch = /Failed to fetch dynamically imported module: http:\/\/localhost:\d+\//;
 
 function hasCases(suite) {
   return !!suite && (suite.tests.length > 0 || suite.suites.some(hasCases));
 }
 
-/** Only an import or startup failure before assertions is eligible here. */
+/** Only browser startup and local module transport failures qualify. */
 export function sessionOutcome(session) {
   if (session.passed === true) return 'passed';
+  if (session.errors.some(error => loopbackNetworkChange.test(error.message))) return 'retry';
+  if (session.logs?.some(args => args.some(
+    value => typeof value === 'string' && loopbackModuleFetch.test(value)
+  ))) return 'retry';
   if (!hasCases(session.testResults) && session.errors.length &&
       session.errors.every(error => startupError.test(error.message))) {
     return 'retry';

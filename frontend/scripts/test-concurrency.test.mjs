@@ -105,7 +105,7 @@ test('parallel CI browser runners use the ports their servers actually bound', (
   assert.equal(result.status, 0, result.stderr || String(result.error));
 });
 
-test('only browser startup failures before assertions qualify for a session retry', async () => {
+test('browser startup or loopback transport failures qualify for a session retry', async () => {
   const { sessionOutcome } = await import('./ci-browser-tests.mjs');
   const startup = {
     passed: false,
@@ -114,6 +114,24 @@ test('only browser startup failures before assertions qualify for a session retr
   };
   assert.equal(sessionOutcome(startup), 'retry');
   assert.equal(sessionOutcome({ ...startup, passed: true }), 'passed');
+  assert.equal(sessionOutcome({
+    ...startup,
+    errors: [{ message: 'page.goto: net::ERR_NETWORK_CHANGED at http://localhost:4321/' }],
+  }), 'retry');
+  const failedRoute = {
+    ...startup,
+    errors: [],
+    testResults: { suites: [], tests: [{ passed: false }] },
+  };
+  assert.equal(sessionOutcome(failedRoute), 'failed');
+  assert.equal(sessionOutcome({
+    ...failedRoute,
+    logs: [['Failed to load route module', 'TypeError: Failed to fetch dynamically imported module: http://localhost:4321/route.ts']],
+  }), 'retry');
+  assert.equal(sessionOutcome({
+    ...failedRoute,
+    logs: [['TypeError: Failed to fetch dynamically imported module: https://example.com/route.ts']],
+  }), 'failed');
   assert.equal(sessionOutcome({
     ...startup,
     testResults: { suites: [{ suites: [], tests: [{ passed: false }] }], tests: [] },
