@@ -56,10 +56,10 @@ jobs:
           python-version: '3.11'
 
       - name: Install pytest (hash-pinned)
-        run: pip install --require-hashes -r .github/requirements/runtime-test.txt
+        run: python -m pip install --require-hashes -r .github/requirements/runtime-test.txt
 
       - name: shellcheck
-        run: shellcheck -s sh runtime-plugins/claude-org-governance/plugins/preloop/scripts/*.sh runtime-plugins/claude-org-governance/build/*.sh runtime-plugins/claude-org-governance/tests/hash-corpus/*.sh
+        run: shellcheck -s sh -x -P SCRIPTDIR runtime-plugins/claude-org-governance/plugins/preloop/scripts/*.sh runtime-plugins/claude-org-governance/build/*.sh runtime-plugins/claude-org-governance/tests/hash-corpus/*.sh
 
       - name: Hook tests (sh and pwsh)
         working-directory: runtime-plugins/claude-org-governance/tests
@@ -104,7 +104,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install pytest (hash-pinned)
-        run: pip install --require-hashes -r .github/requirements/runtime-test.txt
+        run: python -m pip install --require-hashes -r .github/requirements/runtime-test.txt
 
       - name: Hook tests (Windows PowerShell)
         working-directory: runtime-plugins/claude-org-governance/tests

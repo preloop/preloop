@@ -109,7 +109,9 @@ PLATFORM="$(os_name)-$(arch_name)"
 ASSET_URL=$(mget "assets.$PLATFORM.url")
 ASSET_SHA=$(mget "assets.$PLATFORM.sha256" | tr 'A-F' 'a-f')
 MIN_VERSION=$(mget min_version)
-[ -n "$ASSET_URL" ] && [ "${#ASSET_SHA}" -eq 64 ] || skip unsupported_platform
+if [ -z "$ASSET_URL" ] || [ "${#ASSET_SHA}" -ne 64 ]; then
+  skip unsupported_platform
+fi
 case "$ASSET_URL" in https://* | http://127.0.0.1* | http://localhost*) ;; *) skip unsupported_platform ;; esac
 
 # --- step 2: lock ------------------------------------------------------------
