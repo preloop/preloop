@@ -1,0 +1,114 @@
+# Tests for the Preloop organization plugin for Claude Code
+# (runtime-plugins/claude-org-governance, issue #2863).
+#
+# - posix: shellcheck, then every hook test in sh and PowerShell 7 against a
+#   fake Preloop instance, with PATH holding only the tools a seat is sure to
+#   have (a hook that calls anything else fails the test).
+# - busybox: the same suite in Alpine (BusyBox sh, awk and coreutils; no jq,
+#   bash, node, git or openssl), as a non-root user like a real seat.
+# - windows: the hash corpus and the hook decision tests in Windows
+#   PowerShell 5.1 (the shell Claude Code uses when Git Bash is missing).
+#
+# The cross-implementation hash corpus expectations are written by the Go test
+# cli/internal/cmd/agents_inventory_extension_hash_corpus_test.go, which runs
+# in ci.yml with the rest of the CLI tests.
+
+name: Claude org plugin
+
+on:
+  pull_request:
+    paths:
+      - 'runtime-plugins/claude-org-governance/**'
+      - 'cli/internal/cmd/agents_inventory_extension_hash*'
+      - '.github/workflows/claude-org-plugin.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'runtime-plugins/claude-org-governance/**'
+      - 'cli/internal/cmd/agents_inventory_extension_hash*'
+      - '.github/workflows/claude-org-plugin.yml'
+  workflow_call:
+  workflow_dispatch:
+
+concurrency:
+  group: claude-org-plugin-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PRELOOP_DISABLE_TELEMETRY: "true"
+
+permissions:
+  contents: read
+
+jobs:
+  posix:
+    name: Hooks (sh and PowerShell 7, restricted PATH)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Install pytest (hash-pinned)
+        run: python -m pip install --require-hashes -r .github/requirements/runtime-test.txt
+
+      - name: shellcheck
+        run: shellcheck -s sh -x -P SCRIPTDIR runtime-plugins/claude-org-governance/plugins/preloop/scripts/*.sh runtime-plugins/claude-org-governance/build/*.sh runtime-plugins/claude-org-governance/tests/hash-corpus/*.sh
+
+      - name: Hook tests (sh and pwsh)
+        working-directory: runtime-plugins/claude-org-governance/tests
+        run: |
+          command -v pwsh
+          pytest -v -p no:cacheprovider
+
+  busybox:
+    name: Hooks in Alpine (BusyBox userland)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container:
+      image: alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+    steps:
+      - name: Install curl and the test runner
+        # Python runs only the harness and the fake server; the hooks get a
+        # PATH without it.
+        run: apk add --no-cache curl python3 py3-pytest git
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Hook tests as a non-root user
+        run: |
+          adduser -D seat
+          chown -R seat .
+          su seat -c "cd runtime-plugins/claude-org-governance/tests && PRELOOP_DISABLE_TELEMETRY=true python3 -m pytest -v -p no:cacheprovider"
+
+  windows:
+    name: Hooks in Windows PowerShell 5.1
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Install pytest (hash-pinned)
+        run: python -m pip install --require-hashes -r .github/requirements/runtime-test.txt
+
+      - name: Hook tests (Windows PowerShell)
+        working-directory: runtime-plugins/claude-org-governance/tests
+        env:
+          PRELOOP_TEST_SHELLS: powershell
+          PRELOOP_PWSH: powershell.exe
+        run: pytest -v -p no:cacheprovider -k powershell

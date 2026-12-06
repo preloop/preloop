@@ -167,11 +167,13 @@ func TestClaudeOrgPolicyScopedReadsAndRepairs(t *testing.T) {
 	}{
 		{`{}`, false, false, false},
 		{`{"newPolicy":true}`, false, true, false},
-		{`{"allowManagedHooksOnly":false,"allowManagedMcpServersOnly":true,"allowedMcpServers":[{"serverName":"preloop"}],"deniedMcpServers":[{"serverName":"example"}],"strictKnownMarketplaces":[{"source":"github","repo":"preloop/preloop"}],"permissions":{"deny":["mcp__example__*"]}}`, false, true, false},
+		{`{"allowManagedHooksOnly":false,"allowManagedMcpServersOnly":true,"allowedMcpServers":[{"serverName":"preloop"}],"deniedMcpServers":[{"serverName":"example"}],"strictKnownMarketplaces":[{"source":"github","repo":"preloop/claude-plugins"}],"permissions":{"deny":["mcp__example__*"]}}`, false, true, false},
+		// The product repository is not the plugin marketplace (#2863).
+		{`{"strictKnownMarketplaces":[{"source":"github","repo":"preloop/preloop"}]}`, true, true, false},
 		{`{"permissions":{"deny":["mcp__preloop__write*"]}}`, true, true, false},
 		{`{"strictKnownMarketplaces":[{"source":"github","repo":"preloop/*"}]}`, false, true, false},
 		{`{"strictKnownMarketplaces":[{"source":"hostPattern","hostPattern":"^github[.]com$"}]}`, false, true, false},
-		{`{"strictKnownMarketplaces":[{"source":"github","repo":"preloop/preloop","ref":"other"}]}`, true, true, false},
+		{`{"strictKnownMarketplaces":[{"source":"github","repo":"preloop/claude-plugins","ref":"other"}]}`, true, true, false},
 		{`{"allowManagedHooksOnly":true,`, false, true, true},
 	} {
 		writeInventoryFixture(t, home, ".claude/remote-settings.json", tc.doc)

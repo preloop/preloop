@@ -205,8 +205,14 @@ func (r *extensionRoot) resolveEntryLink(path, base string) (string, string) {
 	// Inside the agent's own directory only its extension directories may be
 	// linked: the rest holds credentials (.credentials.json, auth.json) and
 	// settings.
-	if strings.HasPrefix(first, ".") && (len(parts) < 3 || !extensionLinkSubtrees[parts[1]]) {
-		return "", linkOutsideRoot
+	if strings.HasPrefix(first, ".") {
+		if len(parts) < 3 {
+			return "", linkOutsideRoot
+		}
+		claudeSharedSkill := base == filepath.Join(".claude", "skills") && parts[1] == "shared"
+		if !extensionLinkSubtrees[parts[1]] && !claudeSharedSkill {
+			return "", linkOutsideRoot
+		}
 	}
 	return resolved, ""
 }

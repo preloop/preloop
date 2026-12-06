@@ -56,6 +56,28 @@ func TestSkillLinkedFromAKitInTheHomeIsInventoried(t *testing.T) {
 	}
 }
 
+func TestClaudeSkillLinkedFromSharedConfigDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on Windows")
+	}
+	home := t.TempDir()
+	writeInventoryFixture(t, home, ".claude/shared/review-plan/SKILL.md", linkedSkillBody)
+	if err := os.MkdirAll(filepath.Join(home, ".claude", "skills"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, ".claude", "skills", "review-plan")
+	if err := os.Symlink(filepath.Join("..", "shared", "review-plan"), link); err != nil {
+		t.Fatal(err)
+	}
+	exts, _ := collectDisplayExtensions(home, "claude-code", "salt", true)
+	skill := findExtension(t, exts, "skill", "review-plan")
+	target := filepath.Join(".claude", "shared", "review-plan")
+	want, _ := treeHash(openTestRoot(t, home), target, target)
+	if skill.HashStatus != contentHashOK || skill.ContentHash != want {
+		t.Fatalf("shared skill has wrong hash: %+v, want %s", skill, want)
+	}
+}
+
 // protects=a link that leaves the home is listed, marked as not read, and
 // does not make the other items' scan partial; fails_when=it is read, dropped,
 // or fails the whole scan.
