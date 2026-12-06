@@ -251,7 +251,10 @@ export class AppHeader extends LitElement {
                               variant="primary"
                               @click=${this.handleSignup}
                               data-track="cta_get_started_header"
-                              >Sign Up</sl-button
+                              >${
+                                getBrandConfig().header_signup_label ||
+                                'Sign Up'
+                              }</sl-button
                             >
                           `
                         : ''
