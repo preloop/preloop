@@ -17,6 +17,8 @@ import stat
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -161,20 +163,23 @@ def test_no_usable_cache_fail_closed(device: Device, event: str, state: str) -> 
 
 @pytest.mark.parametrize("event", EVENTS)
 @pytest.mark.parametrize("mode", ["open", "closed"])
-@pytest.mark.parametrize(
-    "stdin", ["not json {", '{"hook_event_name":"PreToolUse",', "{}"]
-)
 def test_unparsable_stdin_follows_fail_mode(
-    device: Device, event: str, mode: str, stdin: str
+    device: Device, event: str, mode: str
 ) -> None:
     """protects=input the hook cannot parse is treated as a missing cache;
     fails_when=garbage passes in closed mode or is denied in open mode;
     no_claim=the garbage is synthetic, not a real vendor format change."""
     device.cache(decisions(), fail_mode=mode)
-    run = device.run_hook(event, stdin)
-    assert run.code == 0
     expected = ("deny", CLOSED_REASON) if mode == "closed" else ("allow", "")
-    assert verdict(event, run.stdout) == expected
+    payloads = ["not json {", '{"hook_event_name":"PreToolUse",', "{}"]
+    with ThreadPoolExecutor(max_workers=len(payloads)) as executor:
+        hooks = [
+            executor.submit(device.run_hook, event, stdin, 60) for stdin in payloads
+        ]
+        for stdin, pending in zip(payloads, hooks, strict=True):
+            run = pending.result()
+            assert run.code == 0, stdin
+            assert verdict(event, run.stdout) == expected, stdin
 
 
 # --- strict build and matcher (criteria 5 and 6) -----------------------------
@@ -299,11 +304,29 @@ def test_tool_input_resolves_to_kind_and_id(
         device.cache(None, fail_mode="closed")
         assert device.run_hook(event, raw).stdout == ""
         return
-    for kind in kinds.split():
-        device.cache(header + f"{kind}\t{ident}x\tdeny\tother\n")
-        assert device.run_hook(event, raw).stdout == ""
-        device.cache(header + f"{kind}\t{ident}\tdeny\tmatched\n")
-        assert verdict(event, device.run_hook(event, raw).stdout) == ("deny", "matched")
+    # Each invocation reads its own cache, so slow Windows PowerShell process
+    # startups can overlap while every input still runs through hooks.json.
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        checks = []
+        for kind in kinds.split():
+            for name, target, reason, expected in (
+                ("different", ident + "x", "other", ("allow", "")),
+                ("matching", ident, "matched", ("deny", "matched")),
+            ):
+                cache = device.root / f"{kind}-{name}"
+                probe = replace(
+                    device,
+                    data=cache,
+                    env={**device.env, "CLAUDE_PLUGIN_DATA": str(cache)},
+                )
+                probe.cache(header + f"{kind}\t{target}\tdeny\t{reason}\n")
+                checks.append(
+                    (executor.submit(probe.run_hook, event, raw, 60), expected)
+                )
+        for pending, expected in checks:
+            run = pending.result()
+            assert run.code == 0
+            assert verdict(event, run.stdout) == expected
 
 
 # --- shim rules ----------------------------------------------------------------
