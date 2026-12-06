@@ -104,8 +104,6 @@ jobs:
       cli_fast_runner: ${{ steps.light.outputs.cli_fast_runner }}
       requirements_runner: ${{ steps.light.outputs.requirements_runner }}
       backend_fast_runner: ${{ steps.light.outputs.backend_fast_runner }}
-      light_claimed: ${{ steps.light.outputs.light_claimed }}
-      general_claimed: ${{ steps.light.outputs.general_claimed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -133,12 +131,14 @@ jobs:
           path: ci-selection.json
           retention-days: 30
 
-      # Picks the control-job runner and the fast light jobs' runners from
-      # one inventory snapshot. Private first; hosted is the overflow.
+      # Picks the control-job runner and the fast jobs' runners from one
+      # snapshot: hosted while it has free slots, then idle private runners.
       - name: Pick runners for control and fast jobs
         if: github.run_attempt == 1
         id: light
         env:
+          GH_TOKEN: ${{ github.token }}
+          HOSTED_LIMIT: ${{ vars.CI_HOSTED_LIMIT }}
           RUNNER_READ_TOKEN: ${{ secrets.CI_RUNNER_READ_TOKEN }}
           LOCAL_RUNNERS: ${{ vars.CI_LOCAL_RUNNERS }}
           LOCAL_PARALLELISM: ${{ vars.CI_LOCAL_PARALLELISM }}
@@ -158,9 +158,10 @@ jobs:
   # Control jobs (this picker, the shard plan, the gates and the aggregator)
   # run on the general pool when Detect changed paths saw one of its runners
   # online, else hosted.
-  # Shards take Postgres-ready local slots first. An aged hosted backend queue
-  # opens a capped AWS spillover on trusted runs eligible for recovery.
-  # Frontend and leaves use the remaining compatible idle slots.
+  # Every other job goes hosted while hosted jobs in the repository's active
+  # runs are below CI_HOSTED_LIMIT (default 20). Once hosted is full, a job
+  # takes an idle private runner with the capability it needs (Postgres and
+  # Chromium jobs: local only; others: local, then general), else hosted.
   # The snapshot cannot reserve slots or guarantee they stay online.
   # CI_RUNNER_READ_TOKEN needs repository administration:read.
   # CI_LOCAL_RUNNERS=false disables local routing. CI_AWS_RUNNERS=true enables
@@ -213,8 +214,6 @@ jobs:
           BACKEND_SHARDS: ${{ needs.changes.outputs.backend_jobs }}
           FRONTEND_REQUIRED: ${{ needs.changes.outputs.frontend }}
           LIGHT_RUNNERS: ${{ vars.CI_LIGHT_RUNNERS }}
-          LIGHT_CLAIMED: ${{ needs.changes.outputs.light_claimed }}
-          GENERAL_CLAIMED: ${{ needs.changes.outputs.general_claimed }}
           CONTROL_RUNNERS: ${{ vars.CI_CONTROL_RUNNERS }}
           CLI_REQUIRED: ${{ needs.changes.outputs.cli }}
           EGRESS_REQUIRED: ${{ needs.changes.outputs.egress }}
@@ -225,6 +224,7 @@ jobs:
           LOCAL_PARALLELISM: ${{ vars.CI_LOCAL_PARALLELISM }}
           AWS_RUNNERS: ${{ vars.CI_AWS_RUNNERS }}
           AWS_MAX_SHARDS: ${{ vars.CI_AWS_MAX_SHARDS }}
+          HOSTED_LIMIT: ${{ vars.CI_HOSTED_LIMIT }}
           # Match ci_hosted_recovery.py: trusted PRs and current main only.
           AWS_BACKEND_RECOVERABLE: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
@@ -473,7 +473,7 @@ jobs:
   test-cli-linux:
     name: CLI Tests (Linux)
     needs: [changes, fast, pick-runner]
-    if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.cli == 'true') }}
+    if: ${{ !cancelled() && needs.fast.result == 'success' && needs.pick-runner.result == 'success' && (needs.changes.outputs.cli == 'true') }}
     permissions:
       contents: read
     runs-on: ${{ fromJSON(github.run_attempt == 1 && needs.pick-runner.outputs.cli_linux_runner || '"ubuntu-24.04"') }}
@@ -573,7 +573,7 @@ jobs:
     name: Helm Chart Checks
     runs-on: ${{ fromJSON(github.run_attempt == 1 && needs.pick-runner.outputs.helm_runner || '"ubuntu-24.04"') }}
     needs: [changes, fast, pick-runner]
-    if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.helm == 'true') }}
+    if: ${{ !cancelled() && needs.fast.result == 'success' && needs.pick-runner.result == 'success' && (needs.changes.outputs.helm == 'true') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1028,7 +1028,7 @@ jobs:
     name: Runtime Plugin Tests
     runs-on: ${{ fromJSON(github.run_attempt == 1 && needs.pick-runner.outputs.plugins_runner || '"ubuntu-24.04"') }}
     needs: [changes, fast, pick-runner]
-    if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.plugins == 'true') }}
+    if: ${{ !cancelled() && needs.fast.result == 'success' && needs.pick-runner.result == 'success' && (needs.changes.outputs.plugins == 'true') }}
     timeout-minutes: 30
 
     steps:
@@ -1200,7 +1200,7 @@ jobs:
     name: Egress Proxy
     runs-on: ${{ fromJSON(github.run_attempt == 1 && needs.pick-runner.outputs.egress_runner || '"ubuntu-24.04"') }}
     needs: [changes, fast, pick-runner]
-    if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.egress == 'true') }}
+    if: ${{ !cancelled() && needs.fast.result == 'success' && needs.pick-runner.result == 'success' && (needs.changes.outputs.egress == 'true') }}
     defaults:
       run:
         working-directory: environments/egress-proxy
@@ -1235,7 +1235,7 @@ jobs:
     name: Browser profile
     runs-on: ${{ fromJSON(github.run_attempt == 1 && needs.pick-runner.outputs.browser_profile_runner || '"ubuntu-24.04"') }}
     needs: [changes, fast, pick-runner]
-    if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.browser == 'true') }}
+    if: ${{ !cancelled() && needs.fast.result == 'success' && needs.pick-runner.result == 'success' && (needs.changes.outputs.browser == 'true') }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1309,7 +1309,7 @@ jobs:
       contents: read
     name: CLI Vulnerability Scan
     needs: [fast, pick-runner]
-    if: ${{ !cancelled() && needs.fast.result == 'success' }}
+    if: ${{ !cancelled() && needs.fast.result == 'success' && needs.pick-runner.result == 'success' }}
     runs-on: ${{ fromJSON(github.run_attempt == 1 && needs.pick-runner.outputs.cli_vuln_runner || '"ubuntu-24.04"') }}
     defaults:
       run:

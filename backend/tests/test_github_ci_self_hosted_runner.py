@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -22,15 +22,38 @@ LOCAL_BROWSER = [*LOCAL, "preloop-ci-browser"]
 AWS = ["self-hosted", "Linux", "X64", "preloop-ci-aws"]
 AWS_BACKEND = ["self-hosted", "preloop-ci-aws"]
 AWS_BROWSER = [*AWS, "preloop-ci-browser"]
+GENERAL = ["self-hosted", "Linux", "X64", "preloop-ci-general"]
+HOSTED = "ubuntu-24.04"
+GENERAL_GCP = [*GENERAL, "gcp"]
+GENERAL_AWS = [*GENERAL, "aws"]
 
 HOSTED_JOBS = ("test-runtime-plugins",)
-PINNED_JOBS = (
-    "requirements-resolve",
-    "helm-lint",
-    "cli-vuln-scan",
-    *HOSTED_JOBS,
-)
 TEST_JOBS = ("test-backend", "test-frontend", *HOSTED_JOBS)
+# Control jobs read the general-pool choice of Detect changed paths.
+CONTROL_JOBS = (
+    "pick-runner",
+    "backend-plan",
+    "fast",
+    "recover-capacity",
+    "backend-durations",
+    "cancel-fast-failure",
+    "ci",
+)
+# Light jobs that wait for CI Fast and read a late picker output.
+LATE_LIGHT_JOBS = {
+    "test-cli-linux": "cli_linux_runner",
+    "cli-vuln-scan": "cli_vuln_runner",
+    "test-egress-proxy": "egress_runner",
+    "test-runtime-plugins": "plugins_runner",
+    "helm-lint": "helm_runner",
+    "test-browser-profile": "browser_profile_runner",
+}
+TRUSTED_SOURCE = (
+    "github.event_name == 'push' || (github.event_name == 'schedule' && "
+    "github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && "
+    "github.event.pull_request.head.repo.full_name == github.repository && "
+    "github.actor != 'dependabot[bot]')"
+)
 
 
 def _pick_step(job: str) -> dict:
@@ -138,21 +161,33 @@ def test_aws_canary_reports_available_timings(tmp_path: Path, result: str) -> No
     assert ("::warning::" in proc.stdout) == (result == "api error")
 
 
-def test_extra_suites_stay_on_hosted_and_do_not_wait() -> None:
-    """Runtime plugin tests retain their hosted toolchain."""
+def test_late_light_jobs_read_the_picker_and_rerun_hosted() -> None:
+    """Jobs after CI Fast take the late picker's choice on first attempts."""
     jobs = load_ci_jobs()
-    for name in HOSTED_JOBS:
+    for name, output in LATE_LIGHT_JOBS.items():
         job = jobs[name]
-        assert job["runs-on"] == "ubuntu-24.04", name
-        assert "pick-runner" not in job["needs"], name
+        assert "pick-runner" in job["needs"], name
+        assert job["runs-on"] == (
+            "${{ fromJSON(github.run_attempt == 1 && "
+            f"needs.pick-runner.outputs.{output} || '\"ubuntu-24.04\"') }}}}"
+        ), name
+        # A failed picker skips the job; the CI aggregator then fails.
+        assert "needs.pick-runner.result == 'success'" in job["if"], name
 
 
-def test_non_test_jobs_stay_on_their_own_runners() -> None:
-    """Code-quality jobs and the Windows CLI job are not rerouted."""
+def test_no_linux_job_is_pinned_to_hosted_runners() -> None:
+    """Every Linux job can leave the hosted queue; Windows stays hosted."""
     jobs = load_ci_jobs()
-    for name in PINNED_JOBS:
-        assert jobs[name]["runs-on"] == "ubuntu-24.04", name
-    assert jobs["test-cli-windows"]["runs-on"] == "windows-latest"
+    for name, job in jobs.items():
+        if "uses" in job:
+            continue
+        runs_on = job["runs-on"]
+        if name == "test-cli-windows":
+            assert runs_on == "windows-latest"
+            continue
+        assert runs_on != "ubuntu-24.04", name
+        assert "ubuntu-24.04" in runs_on, name
+        assert "github.run_attempt" in runs_on, name
 
 
 def test_helm_checks_install_pinned_helm_before_rendering() -> None:
@@ -173,11 +208,97 @@ def test_helm_checks_install_pinned_helm_before_rendering() -> None:
     )
 
 
-def test_bootstrap_and_aggregation_do_not_depend_on_optional_capacity() -> None:
-    """An offline spot pool must not prevent the fallback picker from running."""
+def test_changes_uses_the_general_pool_only_for_trusted_first_attempts() -> None:
+    """The first job has no snapshot: trust, attempt and a kill switch gate it."""
     jobs = load_ci_jobs()
-    for name in ("changes", "pick-runner", "ci"):
-        assert jobs[name]["runs-on"] == "ubuntu-24.04", name
+    assert jobs["changes"]["runs-on"] == (
+        "${{ fromJSON(github.run_attempt == 1 && "
+        "vars.CI_CONTROL_RUNNERS != 'hosted' && "
+        f"({TRUSTED_SOURCE}) && "
+        '\'["self-hosted","Linux","X64","preloop-ci-general"]\' '
+        "|| '\"ubuntu-24.04\"') }}"
+    )
+    # Same rule the picker enforces for every private route.
+    for name in ("changes", "pick-runner"):
+        assert _pick_step(name)["env"]["TRUSTED_SOURCE"] == (
+            f"${{{{ {TRUSTED_SOURCE} }}}}"
+        ), name
+
+
+@pytest.mark.parametrize(
+    ("event", "attempt", "kill_switch", "expected"),
+    [
+        ({"event_name": "push", "ref": "refs/heads/main"}, 1, "", GENERAL),
+        ({"event_name": "push", "ref": "refs/tags/v1.0.0"}, 1, "", GENERAL),
+        ({"event_name": "pull_request", "same_repo": True}, 1, "", GENERAL),
+        ({"event_name": "pull_request", "same_repo": True}, 2, "", HOSTED),
+        ({"event_name": "pull_request", "same_repo": True}, 1, "hosted", HOSTED),
+        ({"event_name": "pull_request", "same_repo": False}, 1, "", HOSTED),
+        (
+            {"event_name": "pull_request", "same_repo": True, "bot": True},
+            1,
+            "",
+            HOSTED,
+        ),
+        ({"event_name": "schedule", "ref": "refs/heads/main"}, 1, "", GENERAL),
+        ({"event_name": "merge_group"}, 1, "", HOSTED),
+        ({"event_name": "workflow_dispatch"}, 1, "", HOSTED),
+    ],
+)
+def test_changes_runner_expression_splits_trusted_and_untrusted(
+    event: dict, attempt: int, kill_switch: str, expected: object
+) -> None:
+    """Evaluate the routing expression the way GitHub would."""
+    expression = load_ci_jobs()["changes"]["runs-on"]
+    inner = expression.removeprefix("${{ fromJSON(").removesuffix(") }}")
+    values = {
+        "github.run_attempt == 1": attempt == 1,
+        "vars.CI_CONTROL_RUNNERS != 'hosted'": kill_switch != "hosted",
+        "github.event_name == 'push'": event["event_name"] == "push",
+        "github.event_name == 'schedule'": event["event_name"] == "schedule",
+        "github.event_name == 'pull_request'": event["event_name"] == "pull_request",
+        "github.ref == 'refs/heads/main'": event.get("ref") == "refs/heads/main",
+        "github.event.pull_request.head.repo.full_name == github.repository": bool(
+            event.get("same_repo")
+        ),
+        "github.actor != 'dependabot[bot]'": not event.get("bot"),
+    }
+    python = inner
+    for term, value in values.items():
+        python = python.replace(term, repr(value))
+    python = python.replace("&&", " and ").replace("||", " or ")
+    assert json.loads(eval(python)) == expected  # noqa: S307 - fixed workflow text
+
+
+def test_control_jobs_follow_the_snapshot_and_rerun_hosted() -> None:
+    """Everything after Detect changed paths reads its inventory snapshot."""
+    jobs = load_ci_jobs()
+    changes = jobs["changes"]
+    assert changes["outputs"]["control_runner"] == (
+        "${{ steps.light.outputs.control_runner }}"
+    )
+    assert _pick_step("changes")["if"] == "github.run_attempt == 1"
+    for name in CONTROL_JOBS:
+        assert jobs[name]["runs-on"] == (
+            "${{ fromJSON(github.run_attempt == 1 && "
+            "needs.changes.outputs.control_runner || '\"ubuntu-24.04\"') }}"
+        ), name
+        assert "changes" in jobs[name]["needs"], name
+        # Some general runners have no gh CLI.
+        for step in jobs[name]["steps"]:
+            script = str(step.get("run", ""))
+            assert not re.search(r"(^|[\s;&|(])gh\s+(api|run|workflow)\b", script), (
+                name,
+                step.get("name"),
+            )
+    for name, output in (
+        ("requirements-resolve", "requirements_runner"),
+        ("backend-fast", "backend_fast_runner"),
+    ):
+        assert jobs[name]["runs-on"] == (
+            "${{ fromJSON(github.run_attempt == 1 && "
+            f"needs.changes.outputs.{output} || '\"ubuntu-24.04\"') }}}}"
+        ), name
     assert "pick-light" not in jobs
     for name in ("lint", "cli-fast"):
         assert jobs[name]["needs"] == "changes", name
@@ -202,6 +323,7 @@ def test_private_picker_keeps_the_pr_trust_checks() -> None:
         assert "dependabot[bot]" in env["TRUSTED_SOURCE"]
         assert env["AWS_RUNNERS"] == "${{ vars.CI_AWS_RUNNERS }}"
         assert env["LIGHT_RUNNERS"] == "${{ vars.CI_LIGHT_RUNNERS }}"
+        assert env["CONTROL_RUNNERS"] == "${{ vars.CI_CONTROL_RUNNERS }}"
         assert env["LOCAL_PARALLELISM"] == "${{ vars.CI_LOCAL_PARALLELISM }}"
     late = _pick_step("pick-runner")["env"]
     assert late["AWS_MAX_SHARDS"] == "${{ vars.CI_AWS_MAX_SHARDS }}"
@@ -309,13 +431,18 @@ def _runner(labels: list[str], **extra: object) -> dict:
     return runner
 
 
+def _job(labels: list[str], status: str = "queued", name: str = "job") -> dict:
+    """Return a synthetic job of an active workflow run."""
+    return {"name": name, "status": status, "labels": labels}
+
+
 def _pick(
     tmp_path: Path,
     mode: str,
     runners: list[dict] | str | None,
     *,
-    other_jobs: list[dict] | None = None,
-    prerequisites_age_seconds: int = 180,
+    active: dict[int, list[dict] | None] | None = None,
+    hosted_used: int = 20,
     **env: str,
 ) -> dict[str, str]:
     """Run the picker script against a fake ``gh`` and return its outputs.
@@ -324,8 +451,9 @@ def _pick(
         tmp_path: Scratch directory for the fake binary and output files.
         mode: ``early`` or ``late``.
         runners: Registrations to report, raw stdout, or None for an API error.
-        other_jobs: Jobs in another active CI run. None simulates an API error.
-        prerequisites_age_seconds: Time since completion of that run's prerequisites.
+        active: Jobs of each active run by run id; None for a failed page.
+            Defaults to one run with ``hosted_used`` hosted jobs in progress.
+        hosted_used: Hosted jobs in the default active run.
         **env: Overrides for the picker environment.
 
     Returns:
@@ -333,32 +461,25 @@ def _pick(
     """
     if not shutil.which("jq"):
         pytest.skip("jq required to execute the picker")
+    if active is None:
+        active = {456: [_job([HOSTED], "in_progress")] * hosted_used}
     actions = "repos/example/repository/actions"
-    jobs = load_ci_jobs()
-    completed = datetime.now(timezone.utc) - timedelta(
-        seconds=prerequisites_age_seconds
-    )
-    prerequisites = [
-        {
-            "name": jobs[dependency]["name"],
-            "conclusion": "success",
-            "completed_at": completed.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        }
-        for dependency in jobs["test-backend"]["needs"]
-    ]
-    responses = {
+    ids = list(active)
+    responses: dict[str, str | None] = {
         f"{actions}/runners": json.dumps({"runners": runners})
         if isinstance(runners, list)
         else runners,
-        f"{actions}/workflows/ci.yml/runs?status=in_progress&per_page=6": json.dumps(
-            {"workflow_runs": [{"id": 123}, {"id": 456}]}
-        )
-        if other_jobs is not None
-        else None,
-        f"{actions}/runs/456/jobs?per_page=100": json.dumps(
-            {"jobs": [*prerequisites, *(other_jobs or [])]}
+        f"{actions}/runs?status=in_progress&per_page=100": json.dumps(
+            {"workflow_runs": [{"id": run_id} for run_id in ids[:1]]}
+        ),
+        f"{actions}/runs?status=queued&per_page=100": json.dumps(
+            {"workflow_runs": [{"id": run_id} for run_id in ids[1:]]}
         ),
     }
+    for run_id, jobs in active.items():
+        responses[f"{actions}/runs/{run_id}/jobs?per_page=100&filter=latest"] = (
+            None if jobs is None else json.dumps({"jobs": jobs})
+        )
     gh = tmp_path / "gh"
     gh.write_text(
         "#!/usr/bin/env python3\nimport os\nimport sys\n"
@@ -387,6 +508,7 @@ def _pick(
         AWS_MAX_SHARDS="",
         AWS_BACKEND_RECOVERABLE="true",
         LOCAL_RUNNERS="",
+        HOSTED_LIMIT="",
         REPO="example/repository",
         GITHUB_OUTPUT=str(output),
         GITHUB_STEP_SUMMARY=str(tmp_path / "summary"),
@@ -397,136 +519,168 @@ def _pick(
         env=full_env,
         capture_output=True,
         text=True,
-        timeout=15,
+        timeout=30,
     )
     assert result.returncode == 0, result.stderr
     return dict(line.split("=", 1) for line in output.read_text().splitlines())
 
 
-HOSTED = "ubuntu-24.04"
-
-
-def _queued_backend(age_seconds: int = 180, **overrides: object) -> dict:
-    """Build a hosted shard queue record as returned by the Actions API."""
-    created = datetime.now(timezone.utc) - timedelta(seconds=age_seconds)
-    return {
-        "name": "Backend Tests (1/7)",
-        "labels": [HOSTED],
-        "status": "queued",
-        "created_at": created.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        **overrides,
-    }
-
-
-def test_local_ready_slots_take_priority_over_aws_then_hosted(tmp_path: Path) -> None:
-    """Only a ready local slot can claim a shard ahead of AWS spillover."""
-    runners = [
-        _runner(LOCAL_POSTGRES),
-        _runner(LOCAL_POSTGRES),
-        _runner(LOCAL_POSTGRES, busy=True),
-        _runner(LOCAL),
-        _runner(LOCAL_POSTGRES, status="offline"),
-        _runner([*LOCAL_POSTGRES, "gce-tests-only"]),
-        _runner([*LOCAL[:-3], LOCAL[-1]]),
-    ]
-    outputs = _pick(
-        tmp_path,
-        "late",
-        runners,
-        other_jobs=[_queued_backend()],
-        BACKEND_SHARDS="4",
-        AWS_RUNNERS="true",
-        LOCAL_PARALLELISM="8",
-    )
-    assert list(json.loads(outputs["backend_runner"]).values()) == [
-        LOCAL_POSTGRES,
-        LOCAL_POSTGRES,
-        AWS_BACKEND,
-        HOSTED,
-    ]
-    assert outputs["observed_idle"] == "2"
-    assert outputs["self_hosted"] == "true"
-
-
-def test_aws_off_even_with_hosted_congestion(tmp_path: Path) -> None:
-    outputs = _pick(tmp_path, "late", [], other_jobs=[_queued_backend()])
-    assert set(json.loads(outputs["backend_runner"]).values()) == {HOSTED}
-    assert outputs["self_hosted"] == "false"
-
-
-def test_aws_on_without_hosted_queue_pressure(tmp_path: Path) -> None:
-    outputs = _pick(
-        tmp_path,
-        "late",
-        [_runner(AWS)],
-        other_jobs=[
-            _queued_backend(age_seconds=30),
-            _queued_backend(status="in_progress"),
-            _queued_backend(labels=AWS_BACKEND),
-            _queued_backend(name="Plan backend shards"),
-        ],
-        AWS_RUNNERS="true",
-    )
-    assert set(json.loads(outputs["backend_runner"]).values()) == {HOSTED}
-    assert outputs["self_hosted"] == "false"
-
-
-def test_dependency_wait_does_not_count_as_hosted_queue(tmp_path: Path) -> None:
-    outputs = _pick(
-        tmp_path,
-        "late",
-        [],
-        other_jobs=[_queued_backend()],
-        prerequisites_age_seconds=30,
-        AWS_RUNNERS="true",
-    )
-    assert set(json.loads(outputs["backend_runner"]).values()) == {HOSTED}
-
-
-@pytest.mark.parametrize("runners", [[], None])
-@pytest.mark.parametrize(("cap", "expected"), [("", 1), ("2", 2), ("0", 0), ("bad", 1)])
-def test_congested_hosted_queue_routes_aws_up_to_cap_from_zero(
-    tmp_path: Path, runners: list[dict] | None, cap: str, expected: int
-) -> None:
-    outputs = _pick(
-        tmp_path,
-        "late",
-        runners,
-        other_jobs=[_queued_backend()],
-        AWS_RUNNERS="true",
-        AWS_MAX_SHARDS=cap,
-        BACKEND_SHARDS="4",
-    )
-    assert list(json.loads(outputs["backend_runner"]).values()) == (
-        [AWS_BACKEND] * expected + [HOSTED] * (4 - expected)
-    )
-    assert outputs["self_hosted"] == str(expected > 0).lower()
-    assert outputs["observed_idle"] == "0"
+def _routes(outputs: dict[str, str]) -> list[object]:
+    """Return the backend shard routes in group order."""
+    return list(json.loads(outputs["backend_runner"]).values())
 
 
 @pytest.mark.parametrize(
-    ("limit", "local"), [("", 2), ("invalid", 2), ("1", 0), ("6", 4)]
+    ("used", "expected"),
+    [
+        (0, [HOSTED] * 4),
+        (18, [HOSTED, HOSTED, LOCAL_POSTGRES, LOCAL_POSTGRES]),
+        (20, [LOCAL_POSTGRES, LOCAL_POSTGRES, HOSTED, HOSTED]),
+        (35, [LOCAL_POSTGRES, LOCAL_POSTGRES, HOSTED, HOSTED]),
+    ],
 )
-def test_busy_local_slots_count_towards_measured_parallelism(
-    tmp_path: Path, limit: str, local: int
+def test_backend_shards_use_free_hosted_slots_before_private(
+    tmp_path: Path, used: int, expected: list[object]
 ) -> None:
-    """Idle registrations can outnumber concurrent jobs the VM can sustain."""
+    """Hosted first while it has free slots; idle Postgres slots next."""
     outputs = _pick(
         tmp_path,
         "late",
-        [_runner(LOCAL_POSTGRES)] * 5 + [_runner(LOCAL, busy=True)],
+        [_runner(LOCAL_POSTGRES)] * 2 + [_runner(GENERAL_GCP)] * 4,
+        hosted_used=used,
         BACKEND_SHARDS="4",
-        LOCAL_PARALLELISM=limit,
+        LOCAL_PARALLELISM="8",
     )
-    assert list(json.loads(outputs["backend_runner"]).values()) == (
-        [LOCAL_POSTGRES] * local + [HOSTED] * (4 - local)
+    assert _routes(outputs) == expected
+    private = sum(route != HOSTED for route in expected)
+    assert outputs["observed_idle"] == str(private)
+    assert outputs["self_hosted"] == ("true" if private else "false")
+
+
+@pytest.mark.parametrize(
+    ("limit", "expected"),
+    [("", [LOCAL_POSTGRES]), ("21", [HOSTED]), ("bad", [LOCAL_POSTGRES])],
+)
+def test_hosted_limit_is_configurable(
+    tmp_path: Path, limit: str, expected: list[object]
+) -> None:
+    outputs = _pick(
+        tmp_path,
+        "late",
+        [_runner(LOCAL_POSTGRES)],
+        BACKEND_SHARDS="1",
+        HOSTED_LIMIT=limit,
     )
+    assert _routes(outputs) == expected
+
+
+def test_hosted_usage_counts_every_os_and_queued_jobs(tmp_path: Path) -> None:
+    """Windows and macOS jobs share the limit; private jobs do not use it."""
+    active = {
+        1: [_job([HOSTED], "in_progress")] * 10
+        + [_job(["windows-latest"])] * 4
+        + [_job(["macos-26-intel"], "in_progress")] * 2
+        + [_job([HOSTED], "completed")] * 30,
+        2: [_job(["ubuntu-latest"], "waiting")] * 3
+        + [_job(LOCAL_POSTGRES, "in_progress")] * 5
+        + [_job(GENERAL_GCP, "in_progress")] * 5,
+    }
+    # 19 hosted in use: one free slot, then private.
+    outputs = _pick(
+        tmp_path,
+        "late",
+        [_runner(LOCAL_POSTGRES)] * 2,
+        active=active,
+        BACKEND_SHARDS="2",
+        LOCAL_PARALLELISM="8",
+    )
+    assert _routes(outputs) == [HOSTED, LOCAL_POSTGRES]
+
+
+def test_jobs_queued_on_private_labels_use_up_idle_runners(tmp_path: Path) -> None:
+    """Two runs deciding apart do not both count the same idle runner."""
+    active = {
+        1: [_job([HOSTED], "in_progress")] * 20,
+        2: [_job(LOCAL_POSTGRES), _job(GENERAL_GCP)],
+    }
+    outputs = _pick(
+        tmp_path,
+        "late",
+        [_runner(LOCAL_POSTGRES)] * 2 + [_runner(GENERAL_GCP)] * 3,
+        active=active,
+        BACKEND_SHARDS="2",
+        LOCAL_PARALLELISM="8",
+        CLI_REQUIRED="true",
+        EGRESS_REQUIRED="true",
+    )
+    assert _routes(outputs) == [LOCAL_POSTGRES, HOSTED]
+    # Three idle general, one queued, one reserved for control jobs.
+    assert json.loads(outputs["cli_linux_runner"]) == GENERAL
+    assert json.loads(outputs["egress_runner"]) == HOSTED
+
+
+@pytest.mark.parametrize(
+    "active",
+    [{1: None}, {1: [_job([HOSTED], "in_progress")] * 20, 2: None}],
+)
+def test_unmeasured_hosted_usage_keeps_jobs_hosted(
+    tmp_path: Path, active: dict
+) -> None:
+    """A failed page means usage is unknown: stay hosted."""
+    outputs = _pick(
+        tmp_path,
+        "late",
+        [_runner(LOCAL_POSTGRES)] * 2,
+        active=active,
+        BACKEND_SHARDS="2",
+        FRONTEND_REQUIRED="true",
+    )
+    assert _routes(outputs) == [HOSTED, HOSTED]
+    assert json.loads(outputs["frontend_runner"]) == HOSTED
+
+
+def test_aws_takes_overflow_only_when_hosted_is_full(tmp_path: Path) -> None:
+    """AWS is capped and only used after hosted and local are exhausted."""
+    config = {"AWS_RUNNERS": "true", "BACKEND_SHARDS": "4", "AWS_MAX_SHARDS": "1"}
+    full = _pick(tmp_path, "late", [_runner(LOCAL_POSTGRES)], **config)
+    assert _routes(full) == [LOCAL_POSTGRES, AWS_BACKEND, HOSTED, HOSTED]
+    free = _pick(tmp_path, "late", [_runner(LOCAL_POSTGRES)], hosted_used=17, **config)
+    assert _routes(free) == [HOSTED, HOSTED, HOSTED, LOCAL_POSTGRES]
+    off = _pick(tmp_path, "late", [], **{**config, "AWS_RUNNERS": ""})
+    assert set(_routes(off)) == {HOSTED}
+    unrecoverable = _pick(
+        tmp_path, "late", [], **{**config, "AWS_BACKEND_RECOVERABLE": "false"}
+    )
+    assert set(_routes(unrecoverable)) == {HOSTED}
+
+
+@pytest.mark.parametrize(("cap", "expected"), [("", 1), ("2", 2), ("0", 0), ("bad", 1)])
+def test_aws_backend_cap(tmp_path: Path, cap: str, expected: int) -> None:
+    outputs = _pick(
+        tmp_path, "late", [], BACKEND_SHARDS="4", AWS_RUNNERS="true", AWS_MAX_SHARDS=cap
+    )
+    assert _routes(outputs).count(AWS_BACKEND) == expected
+
+
+@pytest.mark.parametrize(
+    ("limit", "busy", "expected"),
+    [("", 0, 3), ("", 2, 1), ("4", 2, 2), ("bad", 3, 0)],
+)
+def test_busy_local_slots_count_towards_measured_parallelism(
+    tmp_path: Path, limit: str, busy: int, expected: int
+) -> None:
+    runners = [_runner(LOCAL_POSTGRES, busy=True)] * busy + [
+        _runner(LOCAL_POSTGRES)
+    ] * 5
+    outputs = _pick(
+        tmp_path, "late", runners, BACKEND_SHARDS="5", LOCAL_PARALLELISM=limit
+    )
+    assert _routes(outputs).count(LOCAL_POSTGRES) == expected
 
 
 @pytest.mark.parametrize(
     "env",
     [
-        {"LOCAL_RUNNERS": "false", "AWS_RUNNERS": "false"},
         {"TRUSTED_SOURCE": "false"},
         {"RUN_ATTEMPT": "2"},
         {"RUNNER_READ_TOKEN": ""},
@@ -535,38 +689,56 @@ def test_busy_local_slots_count_towards_measured_parallelism(
 def test_hosted_for_disabled_untrusted_or_repeated_runs(
     tmp_path: Path, env: dict[str, str]
 ) -> None:
-    """Forks, bots and reruns stay hosted even with compatible idle slots."""
-    runners = [_runner(LOCAL_POSTGRES), _runner(AWS_BROWSER)]
-    config = {"AWS_RUNNERS": "true", **env}
-    late = _pick(
-        tmp_path,
-        "late",
-        runners,
-        other_jobs=[_queued_backend()],
-        BACKEND_SHARDS="1",
-        FRONTEND_REQUIRED="true",
-        LEAF_FUZZ="true",
-        LEAF_BROWSER_FIXTURE="true",
-        **config,
-    )
-    early = _pick(tmp_path, "early", runners, LIGHT_RUNNERS="local", **config)
-    assert json.loads(late["backend_runner"]) == {"1": HOSTED}
-    for key in ("frontend_runner", "browser_fixture_runner", "fuzz_runner"):
-        assert json.loads(late[key]) == HOSTED
+    """Forks, bots and reruns stay hosted even with hosted full."""
+    runners = [_runner(LOCAL_BROWSER), _runner(LOCAL_POSTGRES)] + [
+        _runner(GENERAL_GCP)
+    ] * 4
+    flags = {
+        "AWS_RUNNERS": "true",
+        "BACKEND_SHARDS": "2",
+        "CLI_REQUIRED": "true",
+        "REQUIREMENTS_REQUIRED": "true",
+        "EGRESS_REQUIRED": "true",
+        "PLUGINS_REQUIRED": "true",
+        "HELM_REQUIRED": "true",
+        "BROWSER_PROFILE_REQUIRED": "true",
+        "FRONTEND_REQUIRED": "true",
+        "LEAF_FUZZ": "true",
+        "LEAF_BROWSER_FIXTURE": "true",
+        "LOCAL_PARALLELISM": "8",
+        **env,
+    }
+    for mode in ("early", "late"):
+        outputs = _pick(tmp_path, mode, runners, **flags)
+        for key, value in outputs.items():
+            if key == "backend_runner":
+                assert set(json.loads(value).values()) == {HOSTED}
+            elif key.endswith("_runner"):
+                assert json.loads(value) == HOSTED, (mode, key)
+
+
+def test_hosted_light_setting_keeps_only_light_jobs_hosted(tmp_path: Path) -> None:
+    """CI_LIGHT_RUNNERS=hosted leaves Postgres and browser routing alone."""
+    runners = [_runner([*LOCAL_POSTGRES, "preloop-ci-browser"])] * 2 + [
+        _runner(GENERAL_GCP)
+    ] * 4
+    flags = {
+        "LIGHT_RUNNERS": "hosted",
+        "BACKEND_SHARDS": "1",
+        "CLI_REQUIRED": "true",
+        "FRONTEND_REQUIRED": "true",
+        "LOCAL_PARALLELISM": "8",
+    }
+    early = _pick(tmp_path, "early", runners, **flags)
+    assert json.loads(early["control_runner"]) == GENERAL
+    assert json.loads(early["backend_fast_runner"]) == LOCAL_POSTGRES
     for key in ("lint_runner", "cli_fast_runner"):
-        assert json.loads(early[key]) == HOSTED
-
-
-def test_aws_backends_require_a_recoverable_event(tmp_path: Path) -> None:
-    outputs = _pick(
-        tmp_path,
-        "late",
-        [],
-        other_jobs=[_queued_backend()],
-        AWS_RUNNERS="true",
-        AWS_BACKEND_RECOVERABLE="false",
-    )
-    assert set(json.loads(outputs["backend_runner"]).values()) == {HOSTED}
+        assert json.loads(early[key]) == HOSTED, key
+    late = _pick(tmp_path, "late", runners, **flags)
+    assert _routes(late) == [LOCAL_POSTGRES]
+    assert json.loads(late["frontend_runner"]) == LOCAL_BROWSER
+    for key in ("cli_linux_runner", "cli_vuln_runner"):
+        assert json.loads(late[key]) == HOSTED, key
 
 
 @pytest.mark.parametrize("runners", [None, "", "null", "invalid json", "{}", []])
@@ -574,60 +746,137 @@ def test_inventory_failure_falls_back(
     tmp_path: Path, runners: list[dict] | str | None
 ) -> None:
     """A missing or invalid runner inventory must still return a hosted plan."""
-    outputs = _pick(tmp_path, "late", runners, BACKEND_SHARDS="1", AWS_RUNNERS="true")
-    assert json.loads(outputs["backend_runner"]) == {"1": HOSTED}
+    outputs = _pick(tmp_path, "late", runners, BACKEND_SHARDS="1")
+    assert _routes(outputs) == [HOSTED]
+    early = _pick(tmp_path, "early", runners)
+    assert json.loads(early["control_runner"]) == HOSTED
+    assert json.loads(early["lint_runner"]) == HOSTED
 
 
 @pytest.mark.parametrize(
-    ("preferred", "local", "aws", "cli", "expected"),
+    ("runners", "env", "expected"),
     [
-        ("", 3, 3, "true", (HOSTED, HOSTED)),
-        ("local", 1, 3, "true", (LOCAL, HOSTED)),
-        ("local", 2, 3, "true", (LOCAL, LOCAL)),
-        ("local", 2, 3, "false", (LOCAL, HOSTED)),
-        ("aws", 3, 1, "true", (AWS, HOSTED)),
-        ("aws", 3, 0, "true", (HOSTED, HOSTED)),
+        ([_runner(GENERAL_GCP, busy=True)], {}, GENERAL),
+        ([_runner(GENERAL_AWS)], {}, GENERAL),
+        ([_runner(GENERAL_GCP, status="offline")], {}, HOSTED),
+        ([_runner([*GENERAL, "gce-tests-only"])], {}, HOSTED),
+        ([_runner(LOCAL_POSTGRES)], {}, HOSTED),
+        ([_runner(GENERAL_GCP)], {"CONTROL_RUNNERS": "hosted"}, HOSTED),
+        ([_runner(GENERAL_GCP)], {"TRUSTED_SOURCE": "false"}, HOSTED),
+        ([_runner(GENERAL_GCP)], {"RUN_ATTEMPT": "2"}, HOSTED),
+        ([_runner(GENERAL_GCP)], {"RUNNER_READ_TOKEN": ""}, HOSTED),
     ],
 )
-def test_light_jobs_default_hosted_and_use_only_the_preferred_private_pool(
-    tmp_path: Path, preferred: str, local: int, aws: int, cli: str, expected: tuple
+def test_control_jobs_need_an_online_general_runner(
+    tmp_path: Path, runners: list[dict], env: dict, expected: object
 ) -> None:
-    """Light jobs preserve slots for shards unless a faster pool is configured."""
+    """Control jobs never queue on a pool with no online runner.
+
+    They do not wait for hosted to fill: a router in the hosted queue cannot
+    route anything.
+    """
+    outputs = _pick(tmp_path, "early", runners, hosted_used=0, **env)
+    assert json.loads(outputs["control_runner"]) == expected
+
+
+def test_fast_jobs_fill_hosted_then_local_then_general(tmp_path: Path) -> None:
+    """Postgres work only goes to local; light work spills to general."""
+    runners = [_runner(LOCAL_POSTGRES)] + [_runner(GENERAL_GCP)] * 3
     outputs = _pick(
         tmp_path,
         "early",
-        [_runner(LOCAL)] * local + [_runner(AWS)] * aws,
-        LIGHT_RUNNERS=preferred,
-        CLI_REQUIRED=cli,
+        runners,
+        hosted_used=19,
+        CLI_REQUIRED="true",
+        REQUIREMENTS_REQUIRED="true",
+        LOCAL_PARALLELISM="8",
+    )
+    # One hosted slot (Backend Fast), the local slot (Lint), then general
+    # minus one reserved (CLI Fast, Requirements Resolve).
+    assert json.loads(outputs["backend_fast_runner"]) == HOSTED
+    assert json.loads(outputs["lint_runner"]) == LOCAL
+    assert json.loads(outputs["cli_fast_runner"]) == GENERAL
+    assert json.loads(outputs["requirements_runner"]) == GENERAL
+
+
+def test_backend_fast_never_uses_a_runner_without_the_ci_postgres(
+    tmp_path: Path,
+) -> None:
+    outputs = _pick(
+        tmp_path,
+        "early",
+        [_runner(GENERAL_GCP)] * 4 + [_runner(LOCAL)],
+        LOCAL_PARALLELISM="8",
+    )
+    assert json.loads(outputs["backend_fast_runner"]) == HOSTED
+    assert json.loads(outputs["lint_runner"]) == LOCAL
+    assert json.loads(outputs["cli_fast_runner"]) == HOSTED
+    assert "requirements_runner" not in outputs
+
+
+@pytest.mark.parametrize(
+    ("preferred", "expected"),
+    [
+        ("", (LOCAL, GENERAL)),
+        ("local", (LOCAL, HOSTED)),
+        ("aws", (AWS, HOSTED)),
+        ("hosted", (HOSTED, HOSTED)),
+    ],
+)
+def test_light_pool_setting_narrows_private_choices(
+    tmp_path: Path, preferred: str, expected: tuple
+) -> None:
+    outputs = _pick(
+        tmp_path,
+        "early",
+        [_runner(LOCAL), _runner(AWS)] + [_runner(GENERAL_GCP)] * 2,
+        BACKEND_REQUIRED="false",
+        CLI_REQUIRED="true",
         AWS_RUNNERS="true",
+        LIGHT_RUNNERS=preferred,
     )
     assert (
-        tuple(json.loads(outputs[key]) for key in ("lint_runner", "cli_fast_runner"))
-        == expected
-    )
-    assert int(outputs["light_claimed"]) == sum(route != HOSTED for route in expected)
+        json.loads(outputs["lint_runner"]),
+        json.loads(outputs["cli_fast_runner"]),
+    ) == expected
 
 
-@pytest.mark.parametrize("aws_enabled", ["", "true"])
-def test_frontend_and_leaves_use_compatible_unclaimed_slots(
-    tmp_path: Path, aws_enabled: str
-) -> None:
-    """Never claim slots already lent to light jobs or one runner twice."""
+def test_browser_jobs_need_a_chromium_ready_local_slot(tmp_path: Path) -> None:
+    """Frontend and browser profile use dip; the fixture can use any local slot."""
     outputs = _pick(
         tmp_path,
         "late",
-        [_runner([*LOCAL_POSTGRES, "preloop-ci-browser"])] * 3
+        [_runner(LOCAL_BROWSER), _runner(LOCAL)] + [_runner(GENERAL_GCP)] * 4,
+        BACKEND_REQUIRED="false",
+        FRONTEND_REQUIRED="true",
+        LEAF_BROWSER_FIXTURE="true",
+        BROWSER_PROFILE_REQUIRED="true",
+        LOCAL_PARALLELISM="8",
+    )
+    assert json.loads(outputs["frontend_runner"]) == LOCAL_BROWSER
+    assert json.loads(outputs["browser_fixture_runner"]) == LOCAL
+    assert json.loads(outputs["browser_profile_runner"]) == HOSTED
+    assert json.loads(outputs["cli_vuln_runner"]) == GENERAL
+
+
+@pytest.mark.parametrize("aws_enabled", ["", "true"])
+def test_frontend_and_leaves_use_compatible_slots(
+    tmp_path: Path, aws_enabled: str
+) -> None:
+    """Never claim one runner twice."""
+    outputs = _pick(
+        tmp_path,
+        "late",
+        [_runner([*LOCAL_POSTGRES, "preloop-ci-browser"])] * 2
         + [_runner(AWS_BROWSER)]
         + [_runner(AWS)] * 2,
         BACKEND_SHARDS="1",
-        LIGHT_RUNNERS="local",
-        LIGHT_CLAIMED="1",
         FRONTEND_REQUIRED="true",
         LEAF_BROWSER_FIXTURE="true",
         LEAF_FUZZ="true",
         AWS_RUNNERS=aws_enabled,
     )
-    assert json.loads(outputs["backend_runner"]) == {"1": LOCAL_POSTGRES}
+    assert _routes(outputs) == [LOCAL_POSTGRES]
     assert json.loads(outputs["frontend_runner"]) == LOCAL_BROWSER
     assert json.loads(outputs["browser_fixture_runner"]) == (
         AWS_BROWSER if aws_enabled else HOSTED
@@ -635,18 +884,25 @@ def test_frontend_and_leaves_use_compatible_unclaimed_slots(
     assert json.loads(outputs["fuzz_runner"]) == (AWS if aws_enabled else HOSTED)
 
 
-def test_generic_local_slot_cannot_take_frontend(tmp_path: Path) -> None:
-    """Keep normal frontend tests hosted until the local browser canary passes."""
-    outputs = _pick(
+def test_fuzz_needs_two_slots_of_one_kind(tmp_path: Path) -> None:
+    one_hosted = _pick(
         tmp_path,
         "late",
-        [_runner(LOCAL)],
+        [_runner(LOCAL)] * 2,
+        hosted_used=19,
         BACKEND_REQUIRED="false",
-        FRONTEND_REQUIRED="true",
-        LEAF_BROWSER_FIXTURE="true",
+        LEAF_FUZZ="true",
     )
-    assert json.loads(outputs["frontend_runner"]) == HOSTED
-    assert json.loads(outputs["browser_fixture_runner"]) == LOCAL
+    assert json.loads(one_hosted["fuzz_runner"]) == LOCAL
+    two_hosted = _pick(
+        tmp_path,
+        "late",
+        [_runner(LOCAL)] * 2,
+        hosted_used=18,
+        BACKEND_REQUIRED="false",
+        LEAF_FUZZ="true",
+    )
+    assert json.loads(two_hosted["fuzz_runner"]) == HOSTED
 
 
 @pytest.mark.parametrize("shards", ["0", "not-a-number", "7"])
@@ -664,8 +920,94 @@ def test_unselected_backend_and_leaves_do_not_claim_slots(
     )
     assert json.loads(outputs["backend_runner"]) == {}
     assert json.loads(outputs["fuzz_runner"]) == LOCAL
-    assert "frontend_runner" not in outputs
-    assert "browser_fixture_runner" not in outputs
+    for key in ("frontend_runner", "browser_fixture_runner", "cli_linux_runner"):
+        assert key not in outputs
+
+
+def test_late_light_jobs_follow_the_same_order(tmp_path: Path) -> None:
+    outputs = _pick(
+        tmp_path,
+        "late",
+        [_runner(LOCAL_BROWSER)] + [_runner(GENERAL_GCP)] * 3,
+        hosted_used=19,
+        BACKEND_REQUIRED="false",
+        CLI_REQUIRED="true",
+        EGRESS_REQUIRED="true",
+        PLUGINS_REQUIRED="true",
+        HELM_REQUIRED="true",
+        BROWSER_PROFILE_REQUIRED="true",
+    )
+    assert json.loads(outputs["browser_profile_runner"]) == HOSTED
+    assert json.loads(outputs["cli_linux_runner"]) == LOCAL
+    assert json.loads(outputs["egress_runner"]) == GENERAL
+    assert json.loads(outputs["plugins_runner"]) == GENERAL
+    for key in ("helm_runner", "cli_vuln_runner"):
+        assert json.loads(outputs[key]) == HOSTED, key
+
+
+def test_picker_uses_curl_without_the_gh_cli(tmp_path: Path) -> None:
+    """General runners on some hosts have no gh; the picker still measures."""
+    if not shutil.which("jq"):
+        pytest.skip("jq required to execute the picker")
+    if shutil.which("gh", path="/usr/bin:/bin"):
+        pytest.skip("a system gh shadows the curl path")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for tool in ("jq", "timeout"):
+        found = shutil.which(tool)
+        assert found, tool
+        (bin_dir / tool).symlink_to(found)
+    base = "https://api.example.test/repos/example/repository/actions"
+    pages = {
+        f"{base}/runners?per_page=100": {
+            "runners": [_runner(GENERAL_AWS)] * 3 + [_runner(LOCAL)]
+        },
+        f"{base}/runs?status=in_progress&per_page=100": {"workflow_runs": [{"id": 7}]},
+        f"{base}/runs?status=queued&per_page=100": {"workflow_runs": []},
+        f"{base}/runs/7/jobs?per_page=100&filter=latest": {
+            "jobs": [_job([HOSTED], "in_progress")] * 20
+        },
+    }
+    body = "".join(
+        f"  '{url}') cat <<'EOF'\n{json.dumps(page)}\nEOF\n  ;;\n"
+        for url, page in pages.items()
+    )
+    curl = bin_dir / "curl"
+    curl.write_text(
+        "#!/bin/sh\n"
+        'for arg; do last="$arg"; done\n'
+        'case "$*" in *"Bearer inventory-token"*|*"Bearer actions-token"*) ;;'
+        " *) exit 22 ;; esac\n"
+        f'case "$last" in\n{body}  *) exit 22 ;;\nesac\n'
+    )
+    curl.chmod(0o755)
+    output = tmp_path / "output"
+    output.write_text("")
+    bash = shutil.which("bash")
+    assert bash
+    result = subprocess.run(
+        [bash, str(PICKER), "early"],
+        env={
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "TRUSTED_SOURCE": "true",
+            "RUN_ATTEMPT": "1",
+            "RUNNER_READ_TOKEN": "inventory-token",
+            "GH_TOKEN": "actions-token",
+            "REPO": "example/repository",
+            "CLI_REQUIRED": "true",
+            "GITHUB_API_URL": "https://api.example.test",
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert json.loads(outputs["control_runner"]) == GENERAL
+    assert json.loads(outputs["lint_runner"]) == LOCAL
+    assert json.loads(outputs["cli_fast_runner"]) == GENERAL
 
 
 def test_leaf_workflows_accept_the_picked_runner() -> None:

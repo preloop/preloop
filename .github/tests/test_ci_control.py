@@ -317,3 +317,50 @@ def test_nightly_upserts_one_issue_per_job_without_default_flow_labels(
     monkeypatch.setenv("CI_NIGHTLY_ISSUE_LABEL", "synthetic-flow-entry")
     follow_up_nightly(forge, 2)
     assert forge.labels == [{"labels": ["synthetic-flow-entry"]}]
+
+
+def test_github_client_uses_https_without_the_gh_cli(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The CI aggregator can run on a private runner that has no gh CLI."""
+    import io
+    import json
+    import urllib.error
+
+    import ci_control
+
+    calls: list[tuple[str, str, bytes | None, str | None]] = []
+
+    def urlopen(request, timeout):  # noqa: ANN001, ANN202 - urllib signature
+        calls.append(
+            (
+                request.full_url,
+                request.get_method(),
+                request.data,
+                request.get_header("Authorization"),
+            )
+        )
+        if request.full_url.endswith("/missing"):
+            raise urllib.error.HTTPError(
+                request.full_url, 404, "Not Found", {}, io.BytesIO(b"")
+            )
+        body = b'{"jobs": []}' if request.get_method() == "GET" else b""
+        return io.BytesIO(body)
+
+    monkeypatch.setattr(ci_control.shutil, "which", lambda name: None)
+    monkeypatch.setattr(ci_control.urllib.request, "urlopen", urlopen)
+    monkeypatch.setenv("GH_TOKEN", "synthetic-token")
+    monkeypatch.setenv("GITHUB_API_URL", "https://api.example.test")
+    api = ci_control.GitHub("example/repository")
+
+    assert api.request("actions/runs/1/jobs") == {"jobs": []}
+    assert api.request("actions/runs/1/cancel", {"a": 1}, method="POST") is None
+    with pytest.raises(RuntimeError, match=r"failed \(404\)"):
+        api.request("missing")
+    assert calls[0] == (
+        "https://api.example.test/repos/example/repository/actions/runs/1/jobs",
+        "GET",
+        None,
+        "Bearer synthetic-token",
+    )
+    assert calls[1][1:3] == ("POST", json.dumps({"a": 1}).encode())
