@@ -253,7 +253,7 @@ Preloop (OSS) supports multiple users on one account, with no access controls be
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Maintainers: follow the [protected-branch release process](./docs/releasing.md).
 
-See the [GitHub Actions runner guide](.github/self-hosted-runners.md) for private CI runner setup.
+For private CI runner setup, see the [GitHub Actions runner guide](.github/self-hosted-runners.md).
 
 ## License
 

@@ -4,7 +4,7 @@ set -euo pipefail
 # The tool cache volume is seeded from the image and mounted read-only. Digests
 # have separate volumes. Actions can install a cache miss in this container.
 seed=/opt/preloop-tool-seed
-install -d -o runner -g docker "$RUNNER_TOOL_CACHE" /home/runner/.cache/ms-playwright
+install -d -o runner -g docker "$RUNNER_TOOL_CACHE" /home/runner/.cache /home/runner/.cache/ms-playwright
 runuser -u runner -- cp -as "$seed/cache/." "$RUNNER_TOOL_CACHE/"
 runuser -u runner -- cp -as "$seed/browsers/." /home/runner/.cache/ms-playwright/
 

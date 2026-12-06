@@ -10,17 +10,20 @@ changes and rebuilds it weekly for Ubuntu package updates. On `main` it pushes
 `ghcr.io/preloop/ci-runner:build-<run-id>-<attempt>` and reports the digest and
 size in the run summary. Copy `ghcr.io/preloop/ci-runner@sha256:<digest>` from a
 successful publish into host configuration. Pin upgrades explicitly and keep
-the previous digest for rollback. The first publication requires making the
+the previous digest for rollback. Update the pinned Actions runner when
+GitHub releases a new version, before GitHub stops accepting the older
+listener. The first publication requires making the
 OSS package public in GHCR if it defaults to private. Confirm an anonymous
 pull before cutting over hosts.
 
 ## Compatibility with CI
 
 The [Dockerfile](runner-image/Dockerfile) uses GitHub's Actions runner 2.338.2
-on Ubuntu 24.04. It includes Python 3.11.18 with venv and Ubuntu's Python 3.12,
-Node 22.23.5 and npm, Go 1.26.11, Helm 3.19.0, GitHub CLI 2.106.1, Docker
-29.9.2, Compose 5.5.1, Buildx 0.38.1, `git-lfs`, `jq`, `patchelf`, GNU tar,
-`zstd`, `xz`, `unzip`, a C/C++ toolchain, and PostgreSQL 16 client tools. Both
+on Ubuntu 24.04. It includes Python 3.11.18 with venv and Ubuntu's Python
+3.12.3, Node 22.23.5, npm 10.9.9, Go 1.26.11, Helm 3.19.0, GitHub CLI
+2.106.1, Docker 29.9.2, Compose 5.5.1, Buildx 0.38.1, Git 2.56.1, Git LFS
+3.4.1, jq 1.7.1, patchelf 0.18.0, GNU tar 1.35, zstd 1.5.5, xz, unzip, gcc 13
+and PostgreSQL 16 client tools. Both
 Chromium revisions from Playwright 1.65.1 and the MCP lockfile's
 1.64.0-alpha-1789764292000 are included, along with fonts and system libraries.
 The Ubuntu package manifest is `/opt/preloop-tool-seed/ubuntu-packages.tsv`.
@@ -35,7 +38,7 @@ includes the Node runtime used by JavaScript actions.
 | `lint` | Python 3.11 + venv, uv 0.13.5, hash-pinned lint/test tools, Node 22 + npm, Git and pre-commit hook toolchains. |
 | `backend-fast` | Python 3.11 + venv, uv 0.13.5, locked dependencies and Postgres 16 with pgvector. |
 | `cli-fast` | Go 1.26.11 from `cli/go.mod`, Git, C toolchain for cgo. |
-| `test-cli-linux` | Go 1.26.11, Git, C toolchain; curl and Bash for installer fixtures. |
+| `test-cli-linux` | Go 1.26.11, Git, C toolchain, curl and Bash for installer fixtures. |
 | `fast` | Python standard library. |
 | `recover-capacity` | Bash, `gh`, base64, grep and Actions write permission. Only runs when recovery is required. |
 | `helm-lint` | Helm 3.19.0, POSIX shell, Python 3.11 + venv, uv 0.13.5, Docker for the nginx smoke test. |
@@ -51,7 +54,7 @@ includes the Node runtime used by JavaScript actions.
 | `ci` | Python 3.11 + venv, coverage from the hashed lock, `jq`, Git, Codecov and Actions artifacts. |
 
 `test-cli-windows` and the Windows and macOS matrix legs use their own OS.
-The called workflows add these Linux requirements:
+The called workflows use the following tools and services.
 
 | Called workflow | Additional requirements |
 | --- | --- |
@@ -78,11 +81,11 @@ and image inputs are pinned in the Dockerfile and `install-tools.sh`.
 
 ## Install on a host
 
-Use a rootful Docker daemon on a Linux x86-64 host with cgroup v2, `curl`, `jq`
-and systemd. The launcher checks the cgroup driver before registering; Docker
+Use a rootful Docker daemon on a Linux x86-64 host with cgroup v2, `curl`, `jq`,
+`flock` and systemd. The launcher checks the cgroup driver before registering. Docker
 in rootless mode without delegated controllers can silently ignore memory and
 CPU flags. Assign a unique lower-case name per host and slot, for example
-`example-ci-01-1`. The systemd instance keeps that slot alive; the runner
+`example-ci-01-1`. The systemd instance keeps that slot alive. The runner
 accepts one job and deregisters, and the next invocation creates a fresh
 container. The GitHub registration name is `preloop-uniform-<instance>`.
 
@@ -97,16 +100,16 @@ stdin. An organization-managed GitHub App installed solely on this repository
 with the same Administration permission is an alternative if the launcher is
 adapted to mint short-lived installation tokens from it.
 
-Install from a reviewed checkout:
+Run these commands from a reviewed checkout.
 
 ```bash
 sudo install -d -m 0755 /etc/preloop-uniform
-sudo install -m 0755 .github/runner-image/launch.sh /etc/preloop-uniform/
+sudo install -m 0755 .github/runner-image/{launch,seed-cache}.sh /etc/preloop-uniform/
 sudo install -m 0644 .github/runner-image/preloop-uniform@.service /etc/systemd/system/
 sudoedit /etc/preloop-uniform/runner.env
 ```
 
-Use the run summary digest and the measured host budget in `runner.env`:
+Set the run summary digest and the measured host budget in `runner.env`.
 
 ```ini
 RUNNER_IMAGE=ghcr.io/preloop/ci-runner@sha256:<digest>
@@ -119,8 +122,13 @@ UNIFORM_CPU_SHARES=1024
 Docker endpoint and network. Keep the network private to CI containers. On a
 host shared with flow execution, use a lower CI CPU share (canary candidate
 128) and cap runner memory. The cap covers the job and its nested containers.
-On an 8-core shared host start with one runner and verify production latency
-and pressure before adding another. On a 20-core worker start with two until
+On hosts whose legacy CI daemon runs rootless without controllers, provision
+a separate rootful daemon with its own socket, data root and bridge. Set
+`UNIFORM_DOCKER_HOST` and `UNIFORM_NETWORK` to those resources. Keep the
+flow runtime and legacy socket in place during the rollout.
+
+On an 8-core shared host start with one runner and verify flow execution
+latency and pressure before adding another. On a 20-core worker start with two until
 concurrent backend, browser, and build measurements justify a larger pool.
 
 ```bash
@@ -132,34 +140,45 @@ sudo journalctl -u preloop-uniform@example-ci-01-1.service
 For a manual canary, execute the launcher on the target host with the image
 already loaded and `RUNNER_IMAGE` set to its digest or local image ID. Pipe a
 short-lived token directly from an authenticated operator workstation. Each
-canary invocation registers one runner for one job:
+canary invocation registers one runner for one job.
 
 ```bash
 set -o pipefail
+image='ghcr.io/preloop/ci-runner@sha256:<digest>'
 gh api -X POST repos/preloop/preloop/actions/runners/registration-token --jq .token |
-  ssh ci-host.example.com 'sudo /etc/preloop-uniform/launch.sh manual preloop-uniform-example-ci-01-1'
+  ssh ci-host.example.com "sudo env RUNNER_IMAGE='$image' /etc/preloop-uniform/launch.sh manual preloop-uniform-example-ci-01-1"
 ```
 
-Share a read-only, image-specific Docker volume for the preinstalled tools.
-Each runner gets writable directories for cache misses and a private work
+Share a read-only, image-specific Docker volume for the preinstalled tool
+cache. Browsers remain in the shared image layers, so warming a new volume
+copies only the tool cache. Each runner gets writable directories for cache
+misses and a private work
 area. Runner storage, nested Docker images and nested Docker volumes are
 removed when the container exits. Reclaim a previous image and its named
-`preloop-uniform-tools-<image-id>` volume after all slots have drained. A busy
+`preloop-uniform-toolcache-<image-id>` volume after all slots have drained. A busy
 runner can be interrupted by stopping its unit, so check GitHub's busy state
 before maintenance. An interrupted or idle stopped runner can leave an
-offline registration; remove only that uniform registration, or allow the
+offline registration. Remove only that uniform registration, or allow the
 same uniquely named slot to replace it on restart.
+
+
+### Workspace ownership
+
+Uniform runners create a fresh `_work` directory for each job. If a legacy
+runner fails checkout because an earlier job left files owned by root, drain
+that slot and restore its own `_work` directory to the runner account before
+restarting the service.
 
 ## Docker isolation and trusted sources
 
 Every runner starts a private Docker daemon in its own network namespace.
-Published ports are local to the runner, and each daemon manages its own
-container names, networks, images and volumes. The outer host Docker socket
+Docker publishes service ports in the runner's network namespace. Each
+daemon manages its own container names, networks, images and volumes. The outer host Docker socket
 is never mounted in a runner. Runner and daemon see the same filesystem paths,
 so job Docker bind mounts and GitHub's service networking work together.
 The launcher uses privileged Docker-in-Docker for kernel and cgroup access.
-A compromised privileged job can threaten the host; the nested daemon gives
-job isolation for ports and storage, not a security sandbox.
+The nested daemon separates job ports and storage. Privileged containers
+share the host kernel, so a compromised job can threaten the host.
 
 The router sends only trusted sources to the private pool. GitHub's separate
 approval requirement for all external contributors matters because a PR can
@@ -169,22 +188,37 @@ and keep the isolated `gce-tests-only` pool out of uniform routing.
 
 ## Postgres
 
-For hosted and uniform jobs after cutover, declare `pgvector/pgvector:pg16`
-as the `postgres` Actions service with a `pg_isready` health check,
-`POSTGRES_USER=test_user`, `POSTGRES_PASSWORD=test_password`,
-`POSTGRES_DB=postgres` and `5432:5432`. Keep `PGPASSWORD=test_password` in the
-job and the existing `scripts/ci_postgres.py prepare/drop` steps. They create
-and drop the job database and its pytest worker clones. Two uniform jobs can
-bind 5432 concurrently because each has its own daemon and network namespace.
-GitHub removes the service after the job; container removal is the second
-cleanup path.
+Add this service to `backend-fast` and `test-backend` at cutover. It runs on
+both hosted and uniform runner assignments.
+
+```yaml
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    env:
+      POSTGRES_USER: test_user
+      POSTGRES_PASSWORD: test_password
+      POSTGRES_DB: postgres
+    ports: ['5432:5432']
+    options: >-
+      --health-cmd "pg_isready -U test_user"
+      --health-interval 2s
+      --health-timeout 5s
+      --health-retries 30
+```
+
+Keep `PGPASSWORD=test_password` in the job and the existing
+`scripts/ci_postgres.py prepare/drop` steps. They create and drop the job
+database and its pytest worker clones. Two uniform jobs can bind 5432
+concurrently because each has its own daemon and network namespace. GitHub
+removes the service after the job. Container removal also clears it.
 
 While the legacy fleet is still routed, `ci.yml` uses the existing Postgres
 prepare step. It reuses a listening server when present and otherwise starts
 a per-job container. Complete the service conversion together with routing
 cutover so older machines with host Postgres on 5432 do not receive the new
-service declaration. Set four pytest workers on both hosted and uniform
-xdist shards after cutover, and keep the serial group at one worker.
+service declaration. Set `SHARD_WORKERS: '4'` on `test-backend` at cutover. The shard plan
+keeps its serial group at one worker.
 
 ## Cutover and rollback
 
@@ -197,9 +231,13 @@ xdist shards after cutover, and keep the serial group at one worker.
    `*.pressure` files plus `memory.peak` inside each Docker cgroup. On a shared
    host correlate the measurements with flow execution latency under load.
 3. In the merged router set the private runner selector to
-   `PRIVATE='["self-hosted","Linux","X64","preloop-ci-uniform"]'` and use
-   `preloop-ci-uniform` as the inventory predicate. Remove legacy capability
-   filtering and keep hosted retry and the trust gate. Coordinate the Postgres
+   `UNIFORM='["self-hosted","Linux","X64","preloop-ci-uniform"]'`. The
+   routing branch still counts overlapping general, local, PostgreSQL, Chromium
+   and AWS pools independently. Replace those inventory and queue counters
+   with one `count_runners "$UNIFORM"` inventory and subtract pending
+   `preloop-ci-uniform` jobs once. Use that same count and label for all spill
+   routes, decrement it by job count (two for fuzz), and preserve the hosted
+   retry and trust gate. Coordinate the Postgres
    services and four-worker setting described above in the same cutover.
 4. Observe a complete trusted CI run, then drain the old slots before stopping
    their runner services. Replace `deb1` through `deb12` on the local VM and

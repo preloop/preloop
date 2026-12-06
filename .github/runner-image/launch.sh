@@ -47,16 +47,20 @@ fi
 read -r image_id platform < <(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$RUNNER_IMAGE")
 [[ $platform == linux/amd64 ]] || { echo 'Expected a linux/amd64 runner image' >&2; exit 1; }
 
+volume="preloop-uniform-toolcache-${image_id#sha256:}"
+"$(dirname "$0")/seed-cache.sh" "$image_id" "$volume"
+
 run() {
     local memory=${UNIFORM_MEMORY:-8g}
     docker run --rm --init -i --name "$name" --hostname "$name" \
-        --label io.preloop.uniform-runner=true --pull never \
+        --label io.preloop.uniform-runner=true --pull never --stop-timeout 60 \
         --privileged --cgroupns private --shm-size 1g --network "${UNIFORM_NETWORK:-bridge}" \
         --cpu-shares "${UNIFORM_CPU_SHARES:-1024}" --cpus "${UNIFORM_CPUS:-4}" \
         --memory "$memory" --memory-swap "$memory" \
         --log-driver local --log-opt max-size=20m --log-opt max-file=2 \
         --mount type=volume,destination=/var/lib/docker \
-        --mount "type=volume,source=preloop-uniform-tools-${image_id#sha256:},destination=/opt/preloop-tool-seed,readonly" \
+        --mount "type=volume,source=$volume,destination=/opt/preloop-tool-seed/cache,volume-nocopy,readonly" \
+        --env ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=0 \
         --env "PRELOOP_RUNNER_NAME=$name" --env "PRELOOP_RUNNER_REPO=$repo" \
         --env "PRELOOP_RUNNER_REPLACE=$1" "$image_id"
 }

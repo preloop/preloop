@@ -10,12 +10,14 @@ env -i PATH="$PATH" HOME="$HOME" PRELOOP_DISABLE_TELEMETRY=true \
     "$workdir/venv/bin/python" -c 'import bz2, ctypes, lzma, readline, sqlite3, ssl, venv'
 "$workdir/venv/bin/python" -m pip --version
 go version
+"$RUNNER_TOOL_CACHE/go/1.26.11/x64/bin/go" env -json > /dev/null
 node --version
 npm --version
 gh --version
 helm version --short
 patchelf --version
 jq --version
+zstd --version
 git lfs version
 docker --version
 docker buildx version
@@ -44,5 +46,7 @@ query() {
 query -c 'CREATE EXTENSION vector; CREATE TABLE runner_identity (name text);'
 query -c "INSERT INTO runner_identity VALUES ('$(hostname)');"
 [[ $(query -c 'SELECT name FROM runner_identity;') == "$(hostname)" ]]
-docker run --rm --network ci-smoke --mount "type=bind,src=$workdir,dst=/test,readonly" \
-    pgvector/pgvector:pg16 test -x /test/venv/bin/python
+hostname > "$workdir/bind-check"
+read_back=$(docker run --rm --network ci-smoke --mount "type=bind,src=$workdir,dst=/test,readonly" \
+    pgvector/pgvector:pg16 cat /test/bind-check)
+[[ $read_back == "$(hostname)" ]]

@@ -14,10 +14,11 @@ trap cleanup EXIT
 trap 'exit 143' TERM INT
 
 smoke() {
+    "$(dirname "$0")/seed-cache.sh" "$image" "$seed"
     docker run --rm --init --privileged --cgroupns private --shm-size 1g \
         --network "${UNIFORM_NETWORK:-bridge}" --cpu-shares 256 --memory 3g --memory-swap 3g \
         --mount type=volume,destination=/var/lib/docker \
-        --mount "type=volume,source=$seed,destination=/opt/preloop-tool-seed,readonly" \
+        --mount "type=volume,source=$seed,destination=/opt/preloop-tool-seed/cache,volume-nocopy,readonly" \
         --name "$1" --hostname "$1" "$image" --smoke
 }
 
