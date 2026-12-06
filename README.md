@@ -51,8 +51,11 @@ Run it in a terminal on macOS, Linux or WSL. The installer signs you in to Prelo
 **Self-host instead.** Your data stays on your machine:
 
 ```bash
-curl -fsSL https://preloop.ai/install/oss | sh        # the stack, with Docker Compose
-curl -fsSL http://localhost:3000/install/cli | sh     # the CLI, pointed at your stack
+# 1. The stack, with Docker Compose
+curl -fsSL https://preloop.ai/install/oss | sh
+
+# 2. The CLI, pointed at your stack
+curl -fsSL https://preloop.ai/install/cli | PRELOOP_URL=http://localhost:3000 sh
 ```
 
 The console is at `http://localhost:3000`. For TLS, SMTP, upgrades and Kubernetes see [Install the OSS stack](https://docs.preloop.ai/self-hosting/installation/), the Helm chart in [`helm/preloop`](helm/preloop) and the [compatibility policy](docs/compatibility.md).
@@ -101,6 +104,8 @@ The request arrives where you are. If nobody answers within ten minutes, the cal
 ## The software factory
 
 A software factory, as we mean it: agents wired to your tracker and your CI, doing bounded work that people sign off.
+
+Each step in it is a loop: something starts an agent, its work is checked, and it retries or stops. Designing those loops is what people now call loop engineering. Loop engineering is the practice, the software factory is what you get when the loops are connected, and Preloop runs both: every loop gets a trigger, a budget, a tool policy and a record.
 
 1. An issue or pull request event arrives from GitHub, GitLab, Bitbucket, Jira or Azure DevOps. A webhook, a schedule or a CI job works too.
 2. A flow starts an agent on your own runner, or in a container the server starts.
