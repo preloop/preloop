@@ -547,6 +547,11 @@ title. An untitled session is labelled with its agent kind, the base name of
 the working directory its hook reported and its start time; if two rows on the
 page would still share a label, the short id is appended.
 
+Talk starts Claude Code and Codex conversations in a working directory you
+select. Their session headers in the console show the native session id and a
+terminal resume command you can copy; `--wide` and `--json` expose the same
+fields.
+
 | Flag | Server filter |
 | --- | --- |
 | `--active` | open sessions with activity in the last 10 minutes |

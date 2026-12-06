@@ -25,6 +25,8 @@ Create a flow that runs an AI agent when an event fires (a GitHub PR, a GitLab M
 - **Tools** - MCP (Model Context Protocol) tools the agent can use (respects approval workflows)
 - **Execution** - Single run of a flow (triggered by an event)
 
+**Loop engineering and the software factory.** Two terms describe what flows are for. *Loop engineering* is the practice of designing the loop that drives an agent: what starts it, how its work is checked, when it retries and when it stops, instead of prompting it by hand. A flow is one such loop, with a trigger, a budget, a tool policy and a record of every call. A *software factory* is what you get when several loops are connected to your tracker and your CI, for example triage, implementation, review and release, with people signing off the work. The presets are ready-made loops to start from, for example [issue triage](issue-triage.md), [issue implementation](automated-issue-implementation.md) and [pull request review](pull-request-review.md).
+
 ---
 
 ## Creating Your First Flow
