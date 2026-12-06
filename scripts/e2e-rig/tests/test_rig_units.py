@@ -273,3 +273,24 @@ def test_ci_claude_install_has_required_settings_in_empty_home(
     ci_cli_onboard.plant_claude_code_install()
     assert json.loads((tmp_path / ".claude.json").read_text()) == {}
     assert json.loads((tmp_path / ".claude/settings.json").read_text()) == {}
+
+
+# --- ask_bridge_canary.canary_env --------------------------------------------
+
+
+def test_canary_env_keeps_the_answering_credential_out_of_children(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ask_bridge_canary
+
+    monkeypatch.setenv("PRELOOP_ANSWER_TOKEN", "answer-secret")
+    monkeypatch.setenv("PRELOOP_TEST_URL", "https://preloop.example.com")
+    monkeypatch.setenv("UNRELATED_SECRET", "x")
+    monkeypatch.setenv("LC_ALL", "C")
+    env = ask_bridge_canary.canary_env()
+    assert "PRELOOP_ANSWER_TOKEN" not in env
+    assert "PRELOOP_TEST_URL" not in env
+    assert "UNRELATED_SECRET" not in env
+    assert env["LC_ALL"] == "C"
+    assert env["PRELOOP_DISABLE_TELEMETRY"] == "true"
+    assert env["PATH"] == ask_bridge_canary.os.environ["PATH"]
