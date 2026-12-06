@@ -26,6 +26,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Test launcher validation and credential handoff
+        run: .github/runner-image/test-launcher.sh
       - name: Build and verify two isolated runner daemons
         env:
           PRELOOP_DISABLE_TELEMETRY: 'true'
@@ -46,6 +48,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Test launcher validation and credential handoff
+        run: .github/runner-image/test-launcher.sh
       - name: Build the release image
         env:
           PRELOOP_DISABLE_TELEMETRY: 'true'

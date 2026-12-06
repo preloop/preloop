@@ -23,6 +23,10 @@ docker --version
 docker buildx version
 docker compose version
 pg_isready --version
+# The discovery fixture must use loopback without inheriting the runner network.
+# shellcheck disable=SC2016 # Expanded inside the new namespace.
+sudo -n /usr/local/sbin/preloop-ci-offline bash -c \
+    '[[ $(id -u) == "$1" && $PRELOOP_DISCOVERY_OFFLINE == true && -z $(ip route show) ]]' _ "$UID"
 
 for browser in "$HOME"/.cache/ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell; do
     "$browser" --no-sandbox --disable-gpu --disable-dev-shm-usage --dump-dom about:blank |

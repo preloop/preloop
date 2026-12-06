@@ -164,6 +164,51 @@ offline registration. Remove only that uniform registration, or allow the
 same uniquely named slot to replace it on restart.
 
 
+
+### Legacy fixture setup
+
+The existing backend jobs call `scripts/ci_postgres.py prepare` before
+initializing the database. A listening server needs the `test_user` superuser
+role so migrations can create the `vector` extension in a fresh test database.
+This example is for a dedicated legacy **CI fixture host**.
+
+```bash
+docker run -d --name preloop-postgres --restart unless-stopped \
+  -p 127.0.0.1:5432:5432 \
+  -e POSTGRES_USER=test_user -e POSTGRES_PASSWORD=test_password \
+  -e POSTGRES_DB=postgres pgvector/pgvector:pg16
+```
+
+| Override | Default |
+| --- | --- |
+| `PRELOOP_CI_POSTGRES_HOST` | `127.0.0.1` |
+| `PRELOOP_CI_POSTGRES_PORT` | `5432` |
+| `PRELOOP_CI_POSTGRES_USER` | `test_user` |
+| `PRELOOP_CI_POSTGRES_PASSWORD` | `test_password` |
+| `PRELOOP_CI_MAINTENANCE_DB` | `postgres` |
+
+`PGPASSWORD` also supplies the fixture password. When the configured server
+refuses a connection, `prepare` starts `pgvector/pgvector:pg16` with a
+job-specific name and port. With the default listening port, the fallback
+binds to `15432 + shard`. If the server accepts connections but rejects the
+fixture authentication, check the role, password and maintenance database
+on that server. `prepare` reports the authentication error.
+
+With the dev dependencies installed, check the fixture from a clean test shell.
+
+```bash
+export PRELOOP_DISABLE_TELEMETRY=true
+export PGPASSWORD=test_password
+export GITHUB_RUN_ID=1 GITHUB_RUN_ATTEMPT=1 PRELOOP_CI_SHARD=99
+python scripts/ci_postgres.py prepare
+python scripts/ci_postgres.py drop
+```
+
+On an existing server, `prepare` reports that it reused the listener and
+created `preloop_ci_1_1_99`. `drop` removes that test database and its worker
+clones. It stops the Postgres container only if this job started it. The next
+job also reclaims abandoned CI databases older than six hours.
+
 ### Workspace ownership
 
 Uniform runners create a fresh `_work` directory for each job. If a legacy
@@ -227,6 +272,79 @@ cutover so older machines with host Postgres on 5432 do not receive the new
 service declaration. Set `SHARD_WORKERS: '4'` on `test-backend` at cutover. The shard plan
 keeps its serial group at one worker.
 
+
+## Current CI operations
+
+### Hosted control and recovery
+
+Path detection, runner selection, shard planning and the final CI check use
+GitHub-hosted `ubuntu-24.04`. On trusted first attempts, the picker samples
+idle private registrations and the hosted backend queue. The snapshot can
+change before assignments start. An empty inventory or a failed lookup falls
+back to hosted capacity. The current controls are `CI_LOCAL_RUNNERS`,
+`CI_LOCAL_PARALLELISM`, `CI_LIGHT_RUNNERS`, `CI_AWS_RUNNERS`,
+`CI_AWS_MAX_SHARDS` and `CI_RUNNER_READ_TOKEN`.
+
+When CI assigns backend work to private capacity it dispatches the bounded
+hosted recovery check for eligible trusted runs. The check can retry once
+when a private shard has waited unassigned for three minutes, its assigned
+runner is offline or missing, or its disk reserve check fails before tests.
+It retains successful jobs and reroutes the failed or cancelled jobs and
+their dependents to hosted capacity. Other test failures stay visible. A
+missing `CI_RUNNER_READ_TOKEN` disables offline-runner inference. A failed
+API lookup stops further recovery mutations. If the bounded watch expires,
+use the current routing controls to send the retry to hosted capacity.
+
+### Backend selection and cleanup
+
+`ci_select.py` records affected test files, the selection reason and the
+shard count in the `ci-selection` artifact. Security and CI paths widen the
+job set. A full workflow includes six xdist groups and a serial group.
+`run_backend_shard.py` packs test nodes using historical durations and
+`--dist worksteal`. The database helper creates one clone per xdist worker.
+
+```bash
+python scripts/run_backend_shard.py plan --shards 6 \
+  --durations .github/backend-shard-durations.json --out plan.json
+```
+
+The full-suite duration job refreshes the weights from JUnit artifacts. The
+coverage job combines shard reports and applies the whole-suite coverage
+floor when the selection includes the full inventory. Compare setup and
+queue time separately from pytest duration when adjusting host budgets.
+
+`install-ci-python-deps` installs the hashed dependency lock into a
+job-local environment with pinned uv and installs the checkout separately
+with `--no-deps`. Hosted runners use an Actions cache for extracted packages.
+Persistent runners keep that cache in their tool directory. Uniform runners
+share the image's seeded tools and keep dependency cache writes and venvs
+inside the individual container. The existing backend steps clean
+`preloop-python` and `preloop-deps` from the slot's `RUNNER_TEMP` before
+checkout and after artifact upload, including after a failed test.
+
+### Discovery and isolated fuzz tests
+
+Linux discovery parity uses a network namespace with loopback for local
+fixtures. The uniform image includes `preloop-ci-offline` for that step.
+For legacy self-hosted discovery runs, install the root-owned helper and
+allow the runner to invoke that helper through sudo. It sets both
+`PRELOOP_DISABLE_TELEMETRY` and `PRELOOP_DISCOVERY_OFFLINE`, then drops to
+the invoking UID and GID before executing the fixture.
+
+The dedicated `gce-tests-only` pool accepts the `fuzz.yml` manual dispatch
+with `execution_host_tests: true`. It runs a restricted Kubernetes pod per
+assignment, with a new workspace and a reduced fuzz budget. The CI picker
+excludes that pool, including when a registration carries other labels.
+
+### CI token permissions and Scorecard
+
+The hosted recovery workflow's trusted job receives `actions: write` for
+cancel and retry and `pull-requests: read` for current-head verification. It
+checks out recovery code pinned to the workflow commit. Closed-PR cancellation
+also needs job-scoped Actions write. Scorecard may flag these grants. The
+tag-only release job's Contents write grant is used to create the release
+draft and upload verified assets. VirusTotal submission uses Contents read.
+
 ## Cutover and rollback
 
 1. Wait for the hosted-first routing PR to merge. Verify GitHub's outside
@@ -247,8 +365,9 @@ keeps its serial group at one worker.
    retry and trust gate. Coordinate the Postgres
    services and four-worker setting described above in the same cutover.
 4. Observe a complete trusted CI run, then drain the old slots before stopping
-   their runner services. Replace `deb1` through `deb12` on the local VM and
-   the six `preloop-ci-general` runners on the execution fleet in measured
+   their runner services. Inventory the live legacy registrations before
+   draining `deb1` through `deb12` on the local VM and the six
+   `preloop-ci-general` runners on the execution fleet in measured
    batches. Stop at each host's observed headroom, regardless of how many
    legacy registrations were present. Leave `gce-tests-only` alone. After the
    rollback window remove the old registrations and retire `preloop-ci-local`,
@@ -262,7 +381,8 @@ keeps its serial group at one worker.
    For an image-only regression, restore the previous digest and restart idle
    uniform slots one at a time.
 
-The Enterprise spot AMI follow-up is in `infra/ci-autoscale/image/`. Provision
+The spot AMI follow-up is in `infra/ci-autoscale/image/` in the Enterprise
+`preloop-ee` repository. Provision
 Docker and cgroup v2, remove custom runner/tool/browser/Postgres installation,
 install the launcher and unit, and pull the same `ghcr.io/preloop/ci-runner`
 digest. Set a unique instance/slot suffix, pass the repository-scoped

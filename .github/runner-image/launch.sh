@@ -84,8 +84,8 @@ mint_registration_token() {
 if [[ $mode == manual ]]; then
     run false
 else
-    # Finish minting before creating a container. A failed API call has no
-    # Docker side effects and systemd retries after RestartSec.
+    # Mint before starting the runner. systemd retries after RestartSec if
+    # the registration API call fails.
     registration_token=$(mint_registration_token)
     printf '%s\n' "$registration_token" | run true
 fi
