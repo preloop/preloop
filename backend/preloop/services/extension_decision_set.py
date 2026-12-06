@@ -208,15 +208,35 @@ def build(
             Entry(kind, ident, decision, reason, hashes, scope, json_decision="allow")
         )
 
-    entries.sort(key=lambda e: (e.kind, e.extension_id))
+    # The cap keeps enforcing lines first: denies, then allows bound to a pin
+    # or exact scope. A plain allow decides the same as the unknown fallback,
+    # so only those are cut while the denies fit.
+    entries.sort(key=lambda e: (_cut_rank(e), e.kind, e.extension_id))
     truncated = len(entries) > MAX_LINES
-    entries = entries[:MAX_LINES]
+    entries = sorted(entries[:MAX_LINES], key=lambda e: (e.kind, e.extension_id))
     return DecisionSet(
         entries=entries,
         unknown=UNKNOWN_POLICY,
         truncated=truncated,
         revision=_revision(entries, UNKNOWN_POLICY, truncated),
     )
+
+
+def _cut_rank(entry: Entry) -> int:
+    """Order in which entries survive the line cap (lower survives longer).
+
+    Args:
+        entry: One decision.
+
+    Returns:
+        0 for a deny, 1 for an allow bound to a pin or exact scope, 2 for a
+        plain allow.
+    """
+    if entry.decision == "deny":
+        return 0
+    if entry.pins or entry.content_scope == "exact":
+        return 1
+    return 2
 
 
 def render_tsv(decisions: DecisionSet) -> str:

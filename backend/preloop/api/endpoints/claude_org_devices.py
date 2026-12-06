@@ -14,10 +14,11 @@ are applied in one place, before any handler runs.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Coroutine, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.routing import APIRoute
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
@@ -237,15 +238,39 @@ def _reporter(db: Session, device: models.ClaudeOrgDevice) -> models.User:
     return user
 
 
-@router.post(
-    "/report",
-    response_model=PluginReportResult,
-    responses={
-        **_REFUSALS,
-        413: {"description": "Body over 256 KiB"},
-        422: {"description": "Malformed report"},
-    },
-)
+class _BoundedBodyRoute(APIRoute):
+    """A route that refuses bodies over ``MAX_REPORT_BYTES`` before parsing.
+
+    FastAPI reads and validates the whole body before the endpoint runs, so a
+    check inside the endpoint cannot bound memory and never sees a chunked
+    body's size. This route reads the stream first, counting bytes, and hands
+    FastAPI the buffered body.
+    """
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        """Wrap the default handler with the bounded read.
+
+        Returns:
+            The request handler.
+        """
+        handler = super().get_route_handler()
+
+        async def bounded(request: Request) -> Response:
+            length = request.headers.get("content-length")
+            if length is not None and length.isdigit():
+                if int(length) > MAX_REPORT_BYTES:
+                    raise HTTPException(413, detail={"code": "report_too_large"})
+            body = bytearray()
+            async for chunk in request.stream():
+                if len(body) + len(chunk) > MAX_REPORT_BYTES:
+                    raise HTTPException(413, detail={"code": "report_too_large"})
+                body.extend(chunk)
+            request._body = bytes(body)
+            return await handler(request)
+
+        return bounded
+
+
 def post_plugin_report(
     request: Request,
     payload: PluginReport,
@@ -258,9 +283,6 @@ def post_plugin_report(
     account, or when the device's CLI layer (a runner) is the reporter of
     record; the response still carries policy.
     """
-    length = request.headers.get("content-length")
-    if length is not None and length.isdigit() and int(length) > MAX_REPORT_BYTES:
-        raise HTTPException(413, detail={"code": "report_too_large"})
     from preloop.api.endpoints.agent_discovery import record_discovery_report
 
     connection = _connection(db, device)
@@ -306,6 +328,20 @@ def post_plugin_report(
         now=now,
     )
     return result
+
+
+router.add_api_route(
+    "/report",
+    post_plugin_report,
+    methods=["POST"],
+    response_model=PluginReportResult,
+    responses={
+        **_REFUSALS,
+        413: {"description": "Body over 256 KiB"},
+        422: {"description": "Malformed report"},
+    },
+    route_class_override=_BoundedBodyRoute,
+)
 
 
 @router.get(
