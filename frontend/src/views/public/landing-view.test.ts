@@ -252,52 +252,62 @@ describe('LandingView hero video', () => {
         width: window.innerWidth,
         height: window.innerHeight,
       };
-      await setViewport({ width: 1440, height: 900 });
     });
 
     afterEach(async () => {
       await setViewport(originalViewport);
     });
 
-    for (const [label, eyebrow] of [
-      ['absent', ''],
-      ['single-line', 'The open-source AI agent control plane'],
-      ['wrapped', 'The open-source AI agent control plane '.repeat(2)],
+    for (const [width, height, minGap, maxGap] of [
+      [1440, 900, 64, 80],
+      [1920, 1080, 126, 130],
     ]) {
-      it(`aligns the video to the H1 cap line when the eyebrow is ${label}`, async () => {
-        fetchStub = stubFetch({
-          ...HERO_WITH_VIDEO,
-          hero: { ...HERO_WITH_VIDEO.hero, eyebrow },
-        });
-        const el = await fixture<LandingView>(
-          html`<landing-view></landing-view>`
-        );
-        await tick();
-        await el.updateComplete;
-        const root = el.shadowRoot!;
-        const title = root.querySelector('h1')!;
-        const visual = root.querySelector('.hero-visual--video')!;
-        const eyebrowElement = root.querySelector('.hero-eyebrow');
-        if (eyebrowElement) {
-          const lines =
-            eyebrowElement.getBoundingClientRect().height /
-            parseFloat(getComputedStyle(eyebrowElement).lineHeight);
-          expect(lines).to.be.closeTo(label === 'wrapped' ? 2 : 1, 0.1);
-        } else {
-          expect(label).to.equal('absent');
-        }
-        const capTop =
-          title.getBoundingClientRect().top +
-          0.12 * parseFloat(getComputedStyle(title).fontSize);
-        expect(visual.getBoundingClientRect().top).to.be.closeTo(capTop, 1);
+      for (const [label, eyebrow] of [
+        ['absent', ''],
+        ['single-line', 'The open-source AI agent control plane'],
+        ['wrapped', 'The open-source AI agent control plane '.repeat(2)],
+      ]) {
+        it(`aligns the video at ${width}×${height} when the eyebrow is ${label}`, async () => {
+          await setViewport({ width, height });
+          fetchStub = stubFetch({
+            ...HERO_WITH_VIDEO,
+            hero: { ...HERO_WITH_VIDEO.hero, eyebrow },
+          });
+          const el = await fixture<LandingView>(
+            html`<landing-view></landing-view>`
+          );
+          await tick();
+          await el.updateComplete;
+          const root = el.shadowRoot!;
+          const title = root.querySelector('h1')!;
+          const visual = root.querySelector('.hero-visual--video')!;
+          const eyebrowElement = root.querySelector('.hero-eyebrow');
+          if (eyebrowElement) {
+            const lines =
+              eyebrowElement.getBoundingClientRect().height /
+              parseFloat(getComputedStyle(eyebrowElement).lineHeight);
+            expect(lines).to.be.closeTo(label === 'wrapped' ? 2 : 1, 0.1);
+          } else {
+            expect(label).to.equal('absent');
+          }
+          const capTop =
+            title.getBoundingClientRect().top +
+            0.12 * parseFloat(getComputedStyle(title).fontSize);
+          expect(visual.getBoundingClientRect().top).to.be.closeTo(capTop, 1);
 
-        const header = root.querySelector('app-header')!;
-        const firstContent = eyebrowElement ?? title;
-        expect(
-          firstContent.getBoundingClientRect().top -
-            header.getBoundingClientRect().bottom
-        ).to.be.within(64, 80);
-      });
+          const header = root.querySelector('app-header')!;
+          const firstContent = eyebrowElement ?? title;
+          expect(
+            firstContent.getBoundingClientRect().top -
+              header.getBoundingClientRect().bottom
+          ).to.be.within(minGap, maxGap);
+
+          const marquee = root.querySelector('.agent-marquee-track')!;
+          expect(marquee.getBoundingClientRect().bottom).to.be.at.most(
+            height - 12
+          );
+        });
+      }
     }
   });
 
