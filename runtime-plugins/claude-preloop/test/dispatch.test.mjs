@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 // Sidecar command dispatch: routing, voice-as-text, interrupt, target keys.
 import os from "node:os";
 // dispatch() lazily builds its SessionManager from the configured config and
@@ -20,6 +21,7 @@ const baseConfig = {
   bearer_token: "agt_secret",
   runtime_principal_id: "claude-code-1",
   observer_enabled: false,
+  workspace_root: realpathSync(os.tmpdir()),
 };
 
 function makeEchoFactory(state) {
@@ -500,7 +502,11 @@ test("interrupt resolves the agent's own session id before the Preloop id", asyn
 
 test("a follow-up to an owned session is not refused over the session's own directory", async () => {
   const { sidecar, state } = makeSidecar();
-  await sidecar.dispatch({ type: "command", name: "send_message", payload: { text: "start" } });
+  await sidecar.dispatch({ type: "command", name: "set_model", payload: { model: "sonnet" } });
+  sidecar.sessions.restored.set("session-1", os.homedir());
+  await sidecar.dispatch({
+    type: "command", name: "send_message", payload: { text: "start", session_source_id: "session-1" },
+  });
   const result = await sidecar.dispatch({
     type: "command",
     name: "send_message",
@@ -513,8 +519,9 @@ test("a follow-up to an owned session is not refused over the session's own dire
 
 test("a new session still refuses the home directory", async () => {
   const { sidecar } = makeSidecar();
+  sidecar.configure({ ...baseConfig, workspace_root: os.homedir() });
   await assert.rejects(
-    sidecar.dispatch({ type: "command", name: "send_message", payload: { text: "x", working_directory: os.homedir() } }),
+    sidecar.dispatch({ type: "command", name: "send_message", payload: { text: "x", start_new_session: true } }),
     /home directory/,
   );
   sidecar.stop();

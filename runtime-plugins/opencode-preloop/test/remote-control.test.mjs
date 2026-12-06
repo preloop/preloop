@@ -236,7 +236,10 @@ test("a prompt during a running turn is queued FIFO, never rejected", async () =
   assert.equal(socket.frames.filter((f) => f.name === "command_error").length, 0);
   assert.equal(socket.frames.filter((f) => f.name === "command_result").length, 0);
 
-  // First turn ends: q-1 dequeues and runs; its result waits for its own turn.
+  // The legacy event for this same turn must not complete q-1.
+  await plugin.handleOpenCodeEvent({
+    type: "session.status", properties: { sessionID: "ses_a", status: { type: "idle" } },
+  });
   await plugin.handleOpenCodeEvent({ type: "session.idle", properties: { sessionID: "ses_a" } });
   await flush();
   assert.equal(progress(socket, "turn_completed").length, 1);
@@ -297,7 +300,7 @@ test("the blocking prompt fallback queues behind its own running turn", async ()
   await first;
   const result = await second;
   assert.deepEqual(prompts, ["one", "two"]);
-  assert.equal(result.parts[0].text, "second reply");
+  assert.equal(result.reply_text, "second reply");
   assert.deepEqual(progress(socket, "turn_completed").map((f) => f.payload.final_text), [
     "first reply",
     "second reply",
@@ -451,8 +454,16 @@ test("session routing: own session id first, never a config path or Preloop UUID
 test("sidecar: start_new_session creates a session even when a target is configured", async () => {
   const { client, calls } = catalogClient();
   let created = 0;
-  client.session.create = async () => ({ data: { id: `ses_new${++created}` } });
-  const { plugin } = makePlugin(client, undefined, { session_reference: "/home/example/.config/opencode/opencode.json" });
+  const titles = [];
+  client.session.create = async ({ body }) => {
+    titles.push(body.title);
+    return { data: { id: `ses_new${++created}` } };
+  };
+  client.session.prompt = client.session.chat;
+  const { plugin } = makePlugin(client, undefined, {
+    session_reference: "/home/example/.config/opencode/opencode.json",
+    workspace_root: fs.realpathSync(os.tmpdir()),
+  });
   plugin.setSidecarMode(true);
   await plugin.dispatch({ type: "command", name: "send_message", payload: { text: "hi", start_new_session: true, session_source_id: "ses_old" } });
   assert.equal(created, 1);
@@ -460,6 +471,7 @@ test("sidecar: start_new_session creates a session even when a target is configu
   await plugin.dispatch({ type: "command", name: "send_message", payload: { text: "again" } });
   assert.equal(created, 2);
   assert.equal(calls[1].path.id, "ses_new2");
+  assert.deepEqual(titles, ["hi", "again"]);
 });
 
 test("attachment urls: foreign hosts and other paths are refused, accepted ones are rebuilt", () => {
@@ -481,4 +493,48 @@ test("attachment urls: foreign hosts and other paths are refused, accepted ones 
     () => attachmentContentUrl("/api/v1/agents/ag1/control/attachments/att1/content/../../../ws", origin),
     /not a Preloop attachment/,
   );
+});
+
+test("the first remote turn stays pending and publishes the full reply after idle", async () => {
+  const { client, calls } = catalogClient();
+  const { plugin, socket } = makePlugin(client);
+  plugin.setSidecarMode(true);
+  const frame = JSON.stringify({
+    type: "command", name: "send_message", message_id: "first",
+    payload: { session_source_id: "ses_a", text: "first prompt" },
+  });
+  await plugin.handleFrame(socket, frame);
+  await plugin.handleFrame(socket, frame);
+  await flush();
+  assert.equal(calls.length, 1);
+  assert.equal(plugin.isSessionBusy("ses_a"), true);
+  assert.equal(socket.frames.filter((f) => f.name === "command_result").length, 0);
+  await plugin.handleOpenCodeEvent({
+    type: "message.updated", properties: { info: { id: "msg_1", role: "assistant", sessionID: "ses_a" } },
+  });
+  for (const [partID, delta] of [["p1", "First "], ["p2", "reply"]]) {
+    await plugin.handleOpenCodeEvent({
+      type: "message.part.delta", properties: { sessionID: "ses_a", messageID: "msg_1", partID, field: "text", delta },
+    });
+  }
+  await plugin.handleOpenCodeEvent({ type: "session.idle", properties: { sessionID: "ses_a" } });
+  await flush();
+  assert.deepEqual(progress(socket, "assistant_delta").map((f) => f.payload.delta), ["First ", "reply"]);
+  const result = socket.frames.find((f) => f.name === "command_result" && f.message_id === "first");
+  assert.equal(result?.payload.reply_text, "First reply");
+});
+
+test("configured and selected OpenCode providers stay visible before unrelated catalog entries", async () => {
+  const { client } = catalogClient();
+  client.config.get = async () => ({ data: { model: "configured/small" } });
+  client.config.providers = async () => ({ data: { providers: [
+    { id: "other", models: Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`m${i}`, {}])) },
+    { id: "configured", models: { small: {}, large: {} } },
+  ] } });
+  const { plugin } = makePlugin(client);
+  await plugin.refreshCatalog();
+  assert.deepEqual(plugin.presenceMessage(baseConfig).payload.models.slice(0, 2).map((m) => m.id),
+    ["configured/small", "configured/large"]);
+  await plugin.dispatch({ type: "command", name: "set_model", payload: { session_source_id: "ses_a", model: "configured/large" } });
+  assert.equal(plugin.presenceMessage(baseConfig).payload.models[0].id, "configured/large");
 });

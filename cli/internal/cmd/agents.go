@@ -157,7 +157,7 @@ var agentSpecs = []agentSpec{
 	},
 	{
 		Name:                "OpenCode",
-		ConfigPaths:         []string{".config/opencode/config.json"},
+		ConfigPaths:         []string{".config/opencode/config.json", ".config/opencode/opencode.json"},
 		DetectionPaths:      []string{".local/share/opencode/auth.json", ".config/opencode/package.json"},
 		BootstrapConfigPath: ".config/opencode/config.json",
 		Parser:              parseGenericMCP,

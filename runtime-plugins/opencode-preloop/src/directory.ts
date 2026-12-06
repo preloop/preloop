@@ -67,16 +67,18 @@ async function refuseUnsafeTalkDirectory(dir: string): Promise<void> {
 }
 
 /** Resolve a Talk directory inside the host owner's configured workspace. */
-export async function resolveWorkingDirectory(config: DirectoryPolicy, directory?: string): Promise<string | undefined> {
-  if (!directory) return undefined;
+export async function resolveWorkingDirectory(config: DirectoryPolicy, directory?: string, sessionCwd?: string): Promise<string | undefined> {
+  if (!directory) return sessionCwd;
   if (directory === "~" || directory.startsWith("~/")) directory = path.join(os.homedir(), directory.slice(2));
   if (!path.isAbsolute(directory)) throw new WorkingDirectoryError("Working directory must be absolute");
+  if (directory === sessionCwd) return sessionCwd;
   let resolved: string;
   try {
     resolved = await fs.realpath(directory);
   } catch {
     throw new WorkingDirectoryError("Working directory does not exist");
   }
+  if (resolved === sessionCwd) return sessionCwd;
   await refuseUnsafeTalkDirectory(resolved);
   const configPath = config.runner_config_path ?? path.join(os.homedir(), ".preloop", "runner.json");
   let runner: { authorized_directories?: { path?: string; mode?: string; harnesses?: string[] | string }[] } | undefined;

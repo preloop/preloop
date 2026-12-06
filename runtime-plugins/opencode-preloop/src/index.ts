@@ -1,3 +1,4 @@
+import os from "node:os";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -255,6 +256,8 @@ export class PreloopOpenCodePlugin {
    * reconnect, so every envelope must be applied at most once.
    */
   private seenCommandIds: Set<string>;
+  private activeCommandIds = new Set<string>();
+  private completedCommands = new Map<string, Record<string, unknown>>();
 
   /**
    * Dedupe for OpenCode permission requests: repeated `permission.asked`
@@ -296,14 +299,17 @@ export class PreloopOpenCodePlugin {
 
   /** Sessions with a running turn, from OpenCode events or a blocking prompt. */
   private busySessions = new Set<string>();
+  private blockingTurns = new Set<string>();
+  private recentIdleStatus = new Set<string>();
+  private interruptedTurns = new Set<string>();
   /** True once OpenCode events reach the plugin (busy tracking is live). */
   private observingEvents = false;
   /** FIFO of operator prompts waiting for the running turn, per session. */
   private promptQueues = new Map<string, QueuedPrompt[]>();
   /** Resolvers waiting for a session's next idle, with its final text. */
-  private idleWaiters = new Map<string, Array<(text: string) => void>>();
+  private idleWaiters = new Map<string, Array<(result: { reply: string; interrupted: boolean }) => void>>();
   private assistantMessages = new Set<string>();
-  private lastAssistantText = new Map<string, string>();
+  private assistantParts = new Map<string, Map<string, string>>();
   /** OpenCode session id -> instance directory the sidecar addresses it in. */
   private sessionDirectories = new Map<string, string>();
   /**
@@ -320,7 +326,6 @@ export class PreloopOpenCodePlugin {
   /** Running turn id per session, for session_progress turn_id. */
   private turnIds = new Map<string, string>();
   /** Characters of each text part already sent as assistant_delta. */
-  private partTextSent = new Map<string, number>();
   /** Tool calls already reported with tool_start. */
   private toolsStarted = new Set<string>();
   private progressSeq = new Map<string, number>();
@@ -581,7 +586,7 @@ export class PreloopOpenCodePlugin {
           tool_approval: this.toolApprovalEnabled(config),
         },
         capability_ids: this.capabilityIds(config),
-        models: this.models,
+        models: this.reportedModels(),
         modes: this.modes,
         current_model: this.currentModel(),
         current_mode: this.lastMode,
@@ -590,6 +595,20 @@ export class PreloopOpenCodePlugin {
         runtime_principal_name: config.runtime_principal_name,
       },
     };
+  }
+
+  /** Report the active model and its provider before the broader catalog. */
+  private reportedModels(): CatalogEntry[] {
+    const current = this.currentModel();
+    const priority = [...new Set([current, this.defaultModel].filter(
+      (model): model is string => Boolean(model),
+    ))];
+    const providers = new Set(priority.map((model) => model.split("/")[0]));
+    return [
+      ...priority.map((id) => this.models.find((model) => model.id === id) ?? { id, label: id }),
+      ...this.models.filter((model) => !priority.includes(model.id) && providers.has(model.id.split("/")[0]!)),
+      ...this.models.filter((model) => !providers.has(model.id.split("/")[0]!)),
+    ];
   }
 
   /** Repeat models/modes/current_model on a `session_mode` presence frame. */
@@ -602,7 +621,7 @@ export class PreloopOpenCodePlugin {
       message_id: randomUUID(),
       payload: {
         session_mode: this.currentSessionMode(),
-        models: this.models,
+        models: this.reportedModels(),
         modes: this.modes,
         current_model: this.currentModel(),
         current_mode: this.lastMode,
@@ -702,16 +721,24 @@ export class PreloopOpenCodePlugin {
   /** Validate a turn's working directory (sidecar only) and watch it. */
   private async turnDirectory(
     payload: NonNullable<OperatorCommand["payload"]>,
+    sessionId?: string,
   ): Promise<string | undefined> {
-    if (!this.sidecarMode || !payload.working_directory) return undefined;
+    if (!this.sidecarMode) return undefined;
     const config = (this.controlConfig ?? {}) as ControlConfig & DirectoryPolicy;
+    const sessionDirectory = sessionId && this.sessionDirectories.get(sessionId);
+    const requested = payload.working_directory
+      ?? (sessionId ? sessionDirectory : config.workspace_root ?? this.workingDirectory ?? os.homedir());
     const directory = await resolveWorkingDirectory(
       {
         workspace_root: config.workspace_root ?? this.workingDirectory,
         runner_config_path: config.runner_config_path,
       },
-      payload.working_directory,
+      requested,
+      sessionDirectory || undefined,
     );
+    if (sessionDirectory && directory !== sessionDirectory) {
+      throw new Error("An OpenCode session keeps its original working directory");
+    }
     if (directory) await this.watchDirectory?.(directory);
     return directory;
   }
@@ -795,9 +822,18 @@ export class PreloopOpenCodePlugin {
       return;
     }
     const outcome = this.handleCommand(command);
+    const commandId = command.message_id;
+    if (command.type === "command" && commandId) {
+      this.sendStatus(socket, {
+        type: "status",
+        name: "command_ack",
+        payload: { command_id: commandId },
+      });
+    }
     if (outcome.duplicate) {
-      // Already applied in a previous connection; acknowledge without
-      // re-executing so the backend can mark it delivered.
+      if (commandId && this.activeCommandIds.has(commandId)) return;
+      // A reconnect can lose the original result. Replay the reply with
+      // the original command id so the server can store it once.
       this.sendStatus(socket, {
         type: "status",
         name: "command_result",
@@ -805,23 +841,30 @@ export class PreloopOpenCodePlugin {
         payload: {
           command_id: command.message_id,
           status: "completed",
+          ...(commandId ? this.completedCommands.get(commandId) : undefined),
           duplicate: true,
         },
       });
       return;
     }
+    if (commandId) this.activeCommandIds.add(commandId);
     void Promise.resolve(outcome.result)
       .then((result) => {
-        this.sendStatus(socket, {
+        const payload = {
+          command_id: commandId,
+          status: typeof result === "object" && result !== null && "interrupted" in result
+            && result.interrupted === true ? "interrupted" : "completed",
+          result,
+          reply_text: this.resultToText(result),
+        };
+        if (commandId && this.seenCommandIds.has(commandId)) {
+          this.completedCommands.set(commandId, payload);
+        }
+        this.sendStatus(this.socket ?? socket, {
           type: "status",
           name: "command_result",
-          message_id: command.message_id,
-          payload: {
-            command_id: command.message_id,
-            status: "completed",
-            result,
-            reply_text: this.resultToText(result),
-          },
+          message_id: commandId,
+          payload,
         });
       })
       .catch((error: unknown) => {
@@ -835,6 +878,9 @@ export class PreloopOpenCodePlugin {
             error: error instanceof Error ? error.message : String(error),
           },
         });
+      })
+      .finally(() => {
+        if (commandId) this.activeCommandIds.delete(commandId);
       });
   }
 
@@ -995,6 +1041,7 @@ export class PreloopOpenCodePlugin {
         break;
       }
       this.seenCommandIds.delete(oldest);
+      this.completedCommands.delete(oldest);
     }
     return {
       duplicate: false,
@@ -1152,7 +1199,7 @@ export class PreloopOpenCodePlugin {
     return this.promptQueues.get(sessionId)?.length ?? 0;
   }
 
-  private waitForIdle(sessionId: string): Promise<string> {
+  private waitForIdle(sessionId: string): Promise<{ reply: string; interrupted: boolean }> {
     return new Promise((resolve) => {
       const waiters = this.idleWaiters.get(sessionId) ?? [];
       waiters.push(resolve);
@@ -1192,7 +1239,7 @@ export class PreloopOpenCodePlugin {
         "OpenCode SDK client.session.chat / client.session.prompt is not available",
       );
     }
-    const sessionId = await this.resolveOrCreateSession(payload);
+    const sessionId = await this.resolveOrCreateSession(payload, text);
     this.reportCommandSession(commandId, sessionId);
     const parts = await this.buildPromptParts(
       text,
@@ -1210,14 +1257,9 @@ export class PreloopOpenCodePlugin {
     return new Promise((resolve, reject) => {
       queue.push({
         commandId,
-        run: async () => {
+        run: () => {
           this.turnCommands.set(sessionId, commandId);
-          const accepted = this.runTurn(sessionId, parts);
-          if (!session.chat) return accepted;
-          const idle = this.waitForIdle(sessionId);
-          const result = await accepted;
-          const finalText = await idle;
-          return finalText ? { reply_text: finalText } : result;
+          return this.runTurn(sessionId, parts);
         },
         resolve,
         reject,
@@ -1230,40 +1272,37 @@ export class PreloopOpenCodePlugin {
     });
   }
 
-  /**
-   * Run one turn. Prefers the async `session.chat` surface (busy state is
-   * then tracked from OpenCode events); the blocking `session.prompt`
-   * fallback marks the session busy itself and is bounded by
-   * `turn_timeout_ms`.
-   */
-  private async runTurn(
-    sessionId: string,
-    parts: PromptPart[],
-  ): Promise<unknown> {
+  /** Hold the queue until OpenCode finishes the turn and return its reply. */
+  private async runTurn(sessionId: string, parts: PromptPart[]): Promise<unknown> {
     const body = this.promptBody(sessionId, parts);
-    const chat = this.client?.session?.chat;
-    if (chat) {
-      const result = await chat({ path: { id: sessionId }, body, ...this.directoryQuery(sessionId) });
-      if (this.observingEvents) {
-        // Cover the gap until OpenCode's busy event arrives.
-        this.busySessions.add(sessionId);
-        this.reportActivity();
-        this.lastAssistantText.delete(sessionId);
-      }
-      return result;
-    }
-    const prompt = this.client!.session!.prompt!;
+    const session = this.client!.session!;
+    const input = { path: { id: sessionId }, body, ...this.directoryQuery(sessionId) };
+    const blocking = session.prompt && (this.sidecarMode || !session.chat);
+    const track = blocking || this.sidecarMode || this.observingEvents;
+    if (!track && session.chat) return session.chat(input);
+
+    const turnId = randomUUID();
     this.busySessions.add(sessionId);
+    this.turnIds.set(sessionId, turnId);
     this.reportActivity();
-    this.lastAssistantText.delete(sessionId);
+    this.emitProgress(sessionId, "turn_started", { turn_id: turnId });
+    if (blocking) this.blockingTurns.add(sessionId);
     try {
-      const result = await this.withTurnTimeout(
-        prompt({ path: { id: sessionId }, body, ...this.directoryQuery(sessionId) }),
-      );
-      this.markIdle(sessionId, this.extractText(result));
-      return result;
+      if (blocking) {
+        const response = await this.withTurnTimeout(session.prompt!(input));
+        const interrupted = this.interruptedTurns.has(sessionId);
+        const text = this.extractText(response) || this.assistantText(sessionId);
+        this.markIdle(sessionId, text);
+        return { reply_text: text, ...(interrupted ? { interrupted: true } : {}) };
+      }
+      const idle = this.waitForIdle(sessionId);
+      const text = await this.withTurnTimeout(Promise.all([session.chat!(input), idle]).then(([, reply]) => reply));
+      return { reply_text: text.reply, ...(text.interrupted ? { interrupted: true } : {}) };
     } catch (error) {
-      this.markIdle(sessionId, "");
+      const interrupted = this.interruptedTurns.has(sessionId);
+      const reply = this.assistantText(sessionId);
+      if (this.turnIds.get(sessionId) === turnId) this.markIdle(sessionId, reply, "failed");
+      if (interrupted) return { reply_text: reply, interrupted: true };
       throw error;
     }
   }
@@ -1283,37 +1322,45 @@ export class PreloopOpenCodePlugin {
     return this.resultToText(result);
   }
 
+  private assistantText(sessionId: string): string {
+    return [...(this.assistantParts.get(sessionId)?.values() ?? [])].join("");
+  }
+
   /** A turn finished: report it, wake waiters, start the next queued prompt. */
-  private markIdle(sessionId: string, finalText?: string): void {
+  private markIdle(sessionId: string, finalText?: string, status = "completed"): void {
     const wasBusy = this.busySessions.delete(sessionId);
+    this.blockingTurns.delete(sessionId);
+    const interrupted = this.interruptedTurns.delete(sessionId);
     this.reportActivity();
-    const text = finalText ?? this.lastAssistantText.get(sessionId) ?? "";
-    this.lastAssistantText.delete(sessionId);
+    const text = finalText ?? this.assistantText(sessionId);
+    this.assistantParts.delete(sessionId);
     const turnId = this.turnIds.get(sessionId);
     this.turnIds.delete(sessionId);
     if (wasBusy) {
       this.emitProgress(sessionId, "turn_completed", {
         final_text: text,
-        status: "completed",
+        status: interrupted ? "interrupted" : status,
         ...(turnId ? { turn_id: turnId } : {}),
       });
     }
     this.turnCommands.delete(sessionId);
     const waiters = this.idleWaiters.get(sessionId);
     this.idleWaiters.delete(sessionId);
-    for (const waiter of waiters ?? []) waiter(text);
+    for (const waiter of waiters ?? []) waiter({ reply: text, interrupted });
     this.drainQueue(sessionId);
   }
 
-  /** Send the part text not yet sent as assistant_delta. */
-  private sendTextDelta(sessionId: string, partId: string | undefined, text: string): void {
-    if (!partId) return;
-    const sent = this.partTextSent.get(partId) ?? 0;
-    if (text.length <= sent) return;
-    this.partTextSent.set(partId, text.length);
-    this.trimProgressState();
+  /** Store each assistant part and emit only the new suffix. */
+  private updateAssistantPart(sessionId: string, partId: string, text: string, append = false): void {
+    if (!this.busySessions.has(sessionId)) return;
+    const parts = this.assistantParts.get(sessionId) ?? new Map<string, string>();
+    const previous = parts.get(partId) ?? "";
+    const next = append ? previous + text : text;
+    if (next.length <= previous.length) return;
+    parts.set(partId, next);
+    this.assistantParts.set(sessionId, parts);
     this.emitProgress(sessionId, "assistant_delta", {
-      turn_id: this.turnIds.get(sessionId), item_id: partId, delta: text.slice(sent),
+      turn_id: this.turnIds.get(sessionId), item_id: partId, delta: next.slice(previous.length),
     });
   }
 
@@ -1347,11 +1394,6 @@ export class PreloopOpenCodePlugin {
   }
 
   private trimProgressState(): void {
-    while (this.partTextSent.size > DEDUPE_MAX_ENTRIES) {
-      const oldest = this.partTextSent.keys().next().value;
-      if (oldest === undefined) break;
-      this.partTextSent.delete(oldest);
-    }
     while (this.toolsStarted.size > DEDUPE_MAX_ENTRIES) {
       const oldest = this.toolsStarted.values().next().value;
       if (oldest === undefined) break;
@@ -1378,24 +1420,25 @@ export class PreloopOpenCodePlugin {
         const status = (props.status as { type?: string } | undefined)?.type;
         if (!sessionId) return;
         if (status === "busy") {
-          if (!this.busySessions.has(sessionId)) {
-            this.lastAssistantText.delete(sessionId);
-          }
+          this.recentIdleStatus.delete(sessionId);
+          this.busySessions.add(sessionId);
           if (!this.turnIds.has(sessionId)) {
             const turnId = randomUUID();
             this.turnIds.set(sessionId, turnId);
             this.emitProgress(sessionId, "turn_started", { turn_id: turnId });
           }
-          this.busySessions.add(sessionId);
           this.reportActivity();
-        } else if (status === "idle") {
+        } else if (status === "idle" && !this.blockingTurns.has(sessionId)) {
+          // Current OpenCode also emits the legacy session.idle event.
+          this.recentIdleStatus.add(sessionId);
           this.markIdle(sessionId);
         }
         return;
       }
       case "session.idle": {
         const sessionId = props.sessionID as string | undefined;
-        if (sessionId) this.markIdle(sessionId);
+        if (sessionId && !this.recentIdleStatus.delete(sessionId)
+          && !this.blockingTurns.has(sessionId)) this.markIdle(sessionId);
         return;
       }
       case "message.updated": {
@@ -1421,8 +1464,7 @@ export class PreloopOpenCodePlugin {
           part.messageID &&
           this.assistantMessages.has(part.messageID)
         ) {
-          this.lastAssistantText.set(part.sessionID, part.text);
-          this.sendTextDelta(part.sessionID, part.id, part.text);
+          this.updateAssistantPart(part.sessionID, part.id ?? part.messageID, part.text);
         } else if (part?.type === "tool" && part.sessionID) {
           this.reportToolPart(part.sessionID, part);
         }
@@ -1440,10 +1482,7 @@ export class PreloopOpenCodePlugin {
           typeof delta === "string" && delta &&
           this.assistantMessages.has(messageId)
         ) {
-          this.partTextSent.set(partId, (this.partTextSent.get(partId) ?? 0) + delta.length);
-          this.emitProgress(sessionId, "assistant_delta", {
-            turn_id: this.turnIds.get(sessionId), item_id: partId, delta,
-          });
+          this.updateAssistantPart(sessionId, partId, delta, true);
         }
         return;
       }
@@ -1506,22 +1545,28 @@ export class PreloopOpenCodePlugin {
    */
   private async resolveOrCreateSession(
     payload: NonNullable<OperatorCommand["payload"]>,
+    firstPrompt: string,
   ): Promise<string> {
     const create = this.client?.session?.create;
     const canCreate = this.sidecarMode && Boolean(create);
-    const directory = await this.turnDirectory(payload);
+    let existing: string | undefined;
     if (!(canCreate && payload.start_new_session === true)) {
       try {
-        const existing = this.resolveSessionId(payload);
-        if (directory) this.sessionDirectories.set(existing, directory);
-        return existing;
+        existing = this.resolveSessionId(payload);
       } catch (error) {
         if (!canCreate) throw error;
       }
     }
-    const created = (await create!({ body: {}, ...(directory ? { query: { directory } } : {}) })) as
-      | { id?: string; data?: { id?: string } }
-      | undefined;
+    const directory = await this.turnDirectory(payload, existing);
+    if (existing) {
+      if (directory) this.sessionDirectories.set(existing, directory);
+      return existing;
+    }
+    const title = firstPrompt.trim().split(/\r?\n/, 1)[0]?.slice(0, 100);
+    const created = (await create!({
+      body: title ? { title } : {},
+      ...(directory ? { query: { directory } } : {}),
+    })) as { id?: string; data?: { id?: string } } | undefined;
     const id = created?.data?.id ?? created?.id;
     if (!id) throw new Error("OpenCode did not return a session id");
     if (directory) this.sessionDirectories.set(id, directory);
@@ -1537,7 +1582,13 @@ export class PreloopOpenCodePlugin {
     if (!abort) {
       throw new Error("OpenCode SDK client.session.abort is not available");
     }
-    await abort({ path: { id: sessionId }, ...this.directoryQuery(sessionId) });
+    if (this.busySessions.has(sessionId)) this.interruptedTurns.add(sessionId);
+    try {
+      await abort({ path: { id: sessionId }, ...this.directoryQuery(sessionId) });
+    } catch (error) {
+      this.interruptedTurns.delete(sessionId);
+      throw error;
+    }
     return "interrupted";
   }
 
