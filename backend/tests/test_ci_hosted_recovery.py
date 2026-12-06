@@ -332,7 +332,8 @@ def test_missing_inventory_still_allows_long_queue_recovery() -> None:
     assert len(api.mutations) == 2
 
 
-def test_workflow_uses_trusted_code_and_hosted_retry_override() -> None:
+def test_workflow_uses_trusted_code_and_falls_back_on_stale_routes() -> None:
+    """Failed-job recovery reuses the picker output from the first attempt."""
     workflow = yaml.safe_load(
         (REPO_ROOT / ".github/workflows/ci-hosted-recovery.yml").read_text()
     )
@@ -349,7 +350,11 @@ def test_workflow_uses_trusted_code_and_hosted_retry_override() -> None:
     assert "workflow_run.head_sha" not in str(watcher["steps"])
     assert "run_attempt == 1" in watcher["if"]
     runner = load_ci_jobs()["test-backend"]["runs-on"]
-    assert "github.run_attempt > 1 && 'ubuntu-24.04'" in runner
+    assert runner == (
+        "${{ needs.pick-runner.outputs.routing_attempt == github.run_attempt && "
+        "fromJSON(needs.pick-runner.outputs.backend_runner)[format('{0}', matrix.group)] "
+        "|| 'ubuntu-24.04' }}"
+    )
 
 
 def test_hosted_only_run_does_not_read_runner_inventory() -> None:
