@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 // Sidecar command dispatch against a fake Codex client. No websocket.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -21,7 +22,7 @@ const baseConfig = {
   control_ws_url: "wss://example.preloop.ai/api/v1/agents/control/ws",
   bearer_token: "agt_secret",
   runtime_principal_id: "codex-1",
-  workspace_root: "/tmp/workspace",
+  workspace_root: realpathSync(os.tmpdir()),
   observer_enabled: false,
 };
 
@@ -90,7 +91,7 @@ test("send_message with start_new_session returns reply_text as command_result",
     output_tokens: 4,
   });
   assert.equal(state.starts.length, 1);
-  assert.equal(state.starts[0].options.workingDirectory, "/tmp/workspace");
+  assert.equal(state.starts[0].options.workingDirectory, realpathSync(os.tmpdir()));
   assert.equal(state.runs, 1);
   sidecar.stop();
 });
@@ -341,7 +342,7 @@ test("clone_less keeps workingDirectory on workspace_root", async () => {
     }),
   );
   assert.equal(state.starts.length, 1);
-  assert.equal(state.starts[0].options.workingDirectory, "/tmp/workspace");
+  assert.equal(state.starts[0].options.workingDirectory, realpathSync(os.tmpdir()));
   assert.equal(socket.responses.length, 1);
   assert.equal(socket.responses[0].name, "command_result");
   assert.equal(socket.responses[0].payload.metadata.workspace_path, undefined);
@@ -824,4 +825,25 @@ test("a handed-over thread resumes in its previous directory", async () => {
   assert.equal(state.resumes[0].id, "thread-1");
   assert.equal(state.resumes[0].options.workingDirectory, "/previous-workspace");
   sidecar.stop();
+});
+
+test("Codex validates the default for new Talk sessions and preserves an owned cwd", async () => {
+  const { sidecar, state } = makeSidecar();
+  try {
+    sidecar.configure({ ...baseConfig, workspace_root: os.homedir() });
+    for (const metadata of [undefined, { source: "flow_execution" }]) {
+      await assert.rejects(sidecar.dispatch({
+        type: "command", name: "send_message",
+        payload: { start_new_session: true, text: "hello", metadata },
+      }), /home directory/);
+    }
+    assert.deepEqual(state.starts, []);
+    sidecar.sessions.restored.set("legacy-thread", os.homedir());
+    const response = await sidecar.dispatch({
+      type: "command", name: "send_message",
+      payload: { session_source_id: "legacy-thread", text: "continue", working_directory: os.homedir() },
+    });
+    assert.equal(response.working_directory, os.homedir());
+    assert.equal(response.reply_text, "ok: continue");
+  } finally { sidecar.stop(); }
 });

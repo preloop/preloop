@@ -370,6 +370,9 @@ export class TalkComposer extends LitElement {
   @state()
   private uploading = false;
 
+  /** Object URLs of picked images, by attachment id, for the chip thumbnail. */
+  private previews = new Map<string, string>();
+
   /** The model and mode last chosen in this window (the plugin confirms). */
   @state()
   private chosenModel = '';
@@ -591,12 +594,6 @@ export class TalkComposer extends LitElement {
       width: 10rem;
     }
 
-    .offline-reason {
-      color: var(--sl-color-warning-700);
-      font-size: var(--console-text-meta, 13px);
-      margin-bottom: var(--sl-spacing-x-small);
-    }
-
     .queue,
     .attachments {
       display: flex;
@@ -617,6 +614,12 @@ export class TalkComposer extends LitElement {
     }
 
     .queue-item span,
+    .attachment-thumb {
+      max-width: 64px;
+      max-height: 64px;
+      border-radius: var(--sl-border-radius-small);
+      object-fit: cover;
+    }
     .attachment span {
       flex: 1;
       min-width: 0;
@@ -651,6 +654,16 @@ export class TalkComposer extends LitElement {
     if (this.controlRefreshTimer !== null)
       window.clearTimeout(this.controlRefreshTimer);
     if (this.staleTimer !== null) window.clearInterval(this.staleTimer);
+    this.dropPreviews();
+  }
+
+  /** Revoke chip thumbnails, all of them or the one of `attachmentId`. */
+  private dropPreviews(attachmentId?: string): void {
+    for (const [id, url] of this.previews) {
+      if (attachmentId !== undefined && id !== attachmentId) continue;
+      URL.revokeObjectURL(url);
+      this.previews.delete(id);
+    }
   }
 
   /** Ask the server how a line typed on this session is delivered. */
@@ -781,6 +794,16 @@ export class TalkComposer extends LitElement {
     this.queue = items;
   }
 
+  /**
+   * Cancel a queued prompt. Hosts call this for the bubbling
+   * `talk-cancel-queued` event (`detail.commandId`) that a queued chat
+   * bubble emits, so the bubble and the queue strip cancel the same way.
+   */
+  public async cancelQueuedPrompt(commandId: string): Promise<void> {
+    await this.cancelQueued(commandId);
+    await this.refreshQueue();
+  }
+
   private async cancelQueued(commandId: string): Promise<void> {
     if (!this.agent) return;
     this.controlError = null;
@@ -840,6 +863,8 @@ export class TalkComposer extends LitElement {
           this.agent.id,
           file
         );
+        if (file.type.startsWith('image/'))
+          this.previews.set(uploaded.attachment_id, URL.createObjectURL(file));
         this.attachments = [...this.attachments, uploaded];
       }
     } catch (error) {
@@ -1243,8 +1268,7 @@ export class TalkComposer extends LitElement {
   /** The words of the line above the input, also what `/status` says. */
   private get modeLine(): string {
     if (this.startsNewSession) return 'New session';
-    if (this.controlMode === 'offline')
-      return 'Offline. Your message is queued for the agent.';
+    if (this.controlMode === 'offline') return this.offlineLine;
     if (this.turnRunning)
       return 'Agent is working. A message is queued as the next prompt.';
     if (this.sessionId && !this.sessionDrivable)
@@ -1254,7 +1278,46 @@ export class TalkComposer extends LitElement {
       return 'Local session. Sending takes it over.';
     if (this.controlMode === 'queued')
       return 'Queued. The agent picks this up when it connects.';
-    return 'Offline. Your message waits for the agent.';
+    return this.offlineLine;
+  }
+
+  /**
+   * What the delivery line under "To:" says. With Agent Control on, a line
+   * is always a prompt: the server's note-mode wording ("a line is a note")
+   * is only shown when sending is actually unavailable.
+   */
+  private get deliveryTargetLine(): string {
+    const control = this.sessionControl;
+    if (!control) return 'Checking delivery details';
+    const preview = control.delivery_preview?.description || control.reason;
+    if (control.delivery_preview?.state === 'unavailable')
+      return preview || 'Sending is unavailable';
+    const enabled = getAgentControlState(this.agent).enabled;
+    // The mode line owns the offline state; this line does not repeat it.
+    if (enabled && this.controlMode === 'offline') return 'Sent as a prompt';
+    if (preview && !(enabled && /\bnote\b/i.test(preview))) return preview;
+    if (!enabled) return preview || 'Checking delivery details';
+    return this.turnRunning
+      ? 'Sent as the next prompt when this turn ends'
+      : 'Sent as a prompt';
+  }
+
+  /**
+   * The one offline state: what happens to a message typed now. An agent
+   * that cannot queue (plugin missing, agent inactive) gets the reason and
+   * what to do instead of a promise to deliver on reconnect.
+   */
+  private get offlineLine(): string {
+    const code = this.agent?.control_offline_reason;
+    if (code === 'not_installed' || code === 'agent_inactive') {
+      const action =
+        code === 'agent_inactive'
+          ? 'Reactivate the agent to send messages.'
+          : 'Install the plugin to send messages.';
+      return `Offline. ${offlineReasonText(code)} ${action}`;
+    }
+    const name = this.agent?.display_name || 'the agent';
+    return `Offline. Your message is sent when ${name} reconnects.`;
   }
 
   private remember(sessionId: string, text: string): void {
@@ -1532,6 +1595,7 @@ export class TalkComposer extends LitElement {
     // The turn owns its files from here: Retry resends them, and they are
     // never left in the composer to ride along with a later line.
     this.attachments = [];
+    this.dropPreviews();
     await this.deliver(pending, pending.attachmentIds ?? []);
   }
 
@@ -1784,19 +1848,6 @@ export class TalkComposer extends LitElement {
     `;
   }
 
-  private renderOfflineReason() {
-    if (this.agent?.control_online !== false) return nothing;
-    const reason = offlineReasonText(this.agent?.control_offline_reason);
-    if (!reason) return nothing;
-    return html`<div
-      class="offline-reason"
-      role="status"
-      data-testid="composer-offline-reason"
-    >
-      ${reason} Messages are queued and sent when it reconnects.
-    </div>`;
-  }
-
   /** Mode line, model and mode pickers, Stop (always shown) and Release. */
   private renderControlRow() {
     const models = controlOptions(this.agent, 'model');
@@ -1914,9 +1965,18 @@ export class TalkComposer extends LitElement {
       ${this.attachments.map(
         (item) =>
           html`<div class="attachment">
-            <sl-icon
-              name=${item.content_type.startsWith('image/') ? 'image' : 'file-earmark'}
-            ></sl-icon>
+            ${
+              this.previews.has(item.attachment_id)
+                ? html`<img
+                    class="attachment-thumb"
+                    data-testid="attachment-thumb"
+                    src=${this.previews.get(item.attachment_id)!}
+                    alt=${item.filename}
+                  />`
+                : html`<sl-icon
+                    name=${item.content_type.startsWith('image/') ? 'image' : 'file-earmark'}
+                  ></sl-icon>`
+            }
             <span>${item.filename}</span>
             <sl-icon-button
               name="x-lg"
@@ -1925,6 +1985,7 @@ export class TalkComposer extends LitElement {
                 this.attachments = this.attachments.filter(
                   (other) => other.attachment_id !== item.attachment_id
                 );
+                this.dropPreviews(item.attachment_id);
               }}
             ></sl-icon-button>
           </div>`
@@ -1959,9 +2020,7 @@ export class TalkComposer extends LitElement {
               <span
                 >${
                   this.sessionId
-                    ? this.sessionControl?.delivery_preview?.description ||
-                      this.sessionControl?.reason ||
-                      'Checking delivery details'
+                    ? this.deliveryTargetLine
                     : this.startsNewSession
                       ? 'Next message starts a new session'
                       : 'Starting a session is unavailable'
@@ -1987,7 +2046,6 @@ export class TalkComposer extends LitElement {
             `
           : nothing
       }
-      ${showControlRow ? this.renderOfflineReason() : nothing}
       ${showControlRow && this.routingKnown ? this.renderControlRow() : nothing}
       ${showControlRow ? this.renderQueue() : nothing}
       ${this.renderAttachments()}

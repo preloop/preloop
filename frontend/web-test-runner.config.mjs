@@ -1,5 +1,6 @@
 import { playwrightLauncher } from '@web/test-runner-playwright';
 import { esbuildPlugin } from '@web/dev-server-esbuild';
+import { defaultReporter, SESSION_STATUS } from '@web/test-runner';
 import fs from 'fs/promises';
 import path from 'path';
 import { testConcurrency } from './scripts/test-concurrency.mjs';
@@ -7,6 +8,30 @@ import { desktopMockServerPlugin } from './scripts/desktop-mock-server.mjs';
 
 const headed = process.env.HEADED === 'true';
 const concurrency = testConcurrency();
+
+function timingReporter(output) {
+  const started = new Map();
+  const durations = {};
+  return {
+    start({ sessions }) {
+      // The runner may start the first pages before initializing reporters.
+      for (const { id } of sessions.forStatus(SESSION_STATUS.INITIALIZING, SESSION_STATUS.TEST_STARTED)) {
+        started.set(id, performance.now());
+      }
+      sessions.on('session-status-updated', ({ id, status, testFile }) => {
+        if (status === SESSION_STATUS.INITIALIZING) {
+          started.set(id, performance.now());
+        } else if (status === SESSION_STATUS.FINISHED && started.has(id)) {
+          const file = path.relative(process.cwd(), testFile);
+          durations[file] = (performance.now() - started.get(id)) / 1000;
+        }
+      });
+    },
+    async stop() {
+      await fs.writeFile(output, JSON.stringify(durations, null, 2) + '\n');
+    },
+  };
+}
 
 const cssInlinePlugin = {
   name: 'css-inline-plugin',
@@ -26,6 +51,9 @@ const cssInlinePlugin = {
 
 export default {
   ...(concurrency === undefined ? {} : { concurrency }),
+  ...(process.env.PRELOOP_BROWSER_TIMINGS
+    ? { reporters: [defaultReporter(), timingReporter(process.env.PRELOOP_BROWSER_TIMINGS)] }
+    : {}),
   plugins: [
     cssInlinePlugin,
     // Viewer socket of the #870 live desktop view, for desktop-view tests.

@@ -6,7 +6,7 @@ from typing import Iterator
 
 import pytest
 
-from preloop.models.crud import crud_runtime_session
+from preloop.models.crud import crud_runtime_session, crud_runtime_session_activity
 from preloop.services import session_progress_log
 
 from tests.endpoints.test_agent_control_persistence import _setup_controllable_agent
@@ -19,9 +19,29 @@ def _clear_log() -> Iterator[None]:
     session_progress_log.clear()
 
 
-def _session(db_session, test_user, *, source_type="codex", ago=timedelta(0), **kw):
+def _prompt(db_session, test_user, session, text="Say hi", at=None, **metadata):
+    crud_runtime_session_activity.log_agent_control_message(
+        db_session,
+        account_id=test_user.account_id,
+        runtime_session_id=session.id,
+        message=text,
+        status="completed",
+        metadata=metadata or {"kind": "operator_command"},
+        timestamp=at or session.last_activity_at,
+    )
+
+
+def _session(
+    db_session,
+    test_user,
+    *,
+    source_type="codex",
+    ago=timedelta(0),
+    prompt="Say hi",
+    **kw,
+):
     when = datetime.now(UTC) - ago
-    return crud_runtime_session.upsert_by_source(
+    session = crud_runtime_session.upsert_by_source(
         db_session,
         account_id=test_user.account_id,
         session_source_type=source_type,
@@ -30,6 +50,9 @@ def _session(db_session, test_user, *, source_type="codex", ago=timedelta(0), **
         last_activity_at=when,
         **kw,
     )
+    if prompt:
+        _prompt(db_session, test_user, session, prompt)
+    return session
 
 
 def _ids(body):
@@ -64,6 +87,7 @@ def test_session_item_carries_agent_seq_and_offline_reason(
     session = crud_runtime_session.get(db_session, agent.runtime_session_id)
     session.last_activity_at = datetime.now(UTC)
     db_session.commit()
+    _prompt(db_session, test_user, session)
     session_progress_log.record(str(session.id), {"kind": "turn_started"})
 
     body = client.get("/api/v1/agent-sessions?status=live").json()
@@ -110,3 +134,102 @@ def test_progress_resume_is_account_scoped(client, db_session, test_user):
     response = client.get(f"/api/v1/runtime-sessions/{uuid.uuid4()}/progress")
     assert response.status_code == 404
     assert client.get("/api/v1/runtime-sessions/x/progress").status_code == 404
+
+
+def test_sessions_without_a_conversation_are_hidden(client, db_session, test_user):
+    """Onboarding and presence sessions nobody typed in are not listed."""
+    empty = _session(db_session, test_user, prompt=None)
+    talked = _session(db_session, test_user)
+    ids = _ids(client.get("/api/v1/agent-sessions").json())
+    assert str(talked.id) in ids
+    assert str(empty.id) not in ids
+
+
+def test_untitled_session_is_titled_from_its_first_prompt(
+    client, db_session, test_user
+):
+    session = _session(db_session, test_user, prompt=None)
+    start = datetime.now(UTC) - timedelta(minutes=5)
+    for offset, (text, metadata) in enumerate(
+        [
+            ("interrupt", {"kind": "interrupt"}),
+            ("Hello", {"role": "assistant"}),
+            ("\nFix the failing build\nthen push", {}),
+            ("A later prompt", {}),
+        ]
+    ):
+        _prompt(
+            db_session,
+            test_user,
+            session,
+            text,
+            at=start + timedelta(seconds=offset),
+            **(metadata or {"kind": "operator_command"}),
+        )
+    titled = _session(db_session, test_user)
+    titled.title = "Named session"
+    db_session.commit()
+
+    items = {
+        item["runtime_session_id"]: item
+        for item in client.get("/api/v1/agent-sessions").json()["items"]
+    }
+    assert items[str(session.id)]["title"] == "Fix the failing build"
+    assert items[str(titled.id)]["title"] == "Named session"
+
+
+def test_ended_resumable_session_is_idle_not_ended(client, db_session, test_user):
+    """A sidecar restart ends the process, not the Claude Code conversation."""
+    ended_at = datetime.now(UTC)
+    claude = _session(
+        db_session, test_user, source_type="claude_code", ended_at=ended_at
+    )
+    opencode = _session(
+        db_session, test_user, source_type="opencode", ended_at=ended_at
+    )
+    items = {
+        item["runtime_session_id"]: item
+        for item in client.get("/api/v1/agent-sessions").json()["items"]
+    }
+    assert items[str(claude.id)]["status"] == "idle"
+    assert items[str(opencode.id)]["status"] == "ended"
+
+
+def test_agent_filter_finds_the_latest_conversation_past_the_recent_window(
+    client, db_session, test_user
+):
+    """Talk lands on an agent's latest conversation, however old it is."""
+    agent, _ = _setup_controllable_agent(
+        client, db_session, test_user, session_source_id="latest-agent"
+    )
+    older = crud_runtime_session.upsert_by_source(
+        db_session,
+        account_id=test_user.account_id,
+        session_source_type=agent.session_source_type,
+        session_source_id=f"{agent.session_source_id}:older",
+        started_at=datetime.now(UTC) - timedelta(days=40),
+        last_activity_at=datetime.now(UTC) - timedelta(days=40),
+    )
+    _prompt(db_session, test_user, older)
+    latest = crud_runtime_session.upsert_by_source(
+        db_session,
+        account_id=test_user.account_id,
+        session_source_type=agent.session_source_type,
+        session_source_id=f"{agent.session_source_id}:latest",
+        started_at=datetime.now(UTC) - timedelta(days=30),
+        last_activity_at=datetime.now(UTC) - timedelta(days=30),
+    )
+    _prompt(db_session, test_user, latest)
+    other = _session(db_session, test_user)
+
+    response = client.get(
+        f"/api/v1/agent-sessions?status=all&limit=1&managed_agent_id={agent.id}"
+    )
+    assert response.status_code == 200, response.text
+    assert _ids(response.json()) == [str(latest.id)]
+    assert str(other.id) not in _ids(
+        client.get(f"/api/v1/agent-sessions?managed_agent_id={agent.id}").json()
+    )
+    assert (
+        client.get(f"/api/v1/agent-sessions?managed_agent_id={uuid.uuid4()}")
+    ).status_code == 404

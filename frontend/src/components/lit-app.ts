@@ -459,6 +459,7 @@ export class LitApp extends LitElement {
               return commands.redirect('/console/settings/runners');
             },
           },
+          { path: '/sessions', component: 'agent-sessions-view' },
           { path: '/runtime-sessions', component: 'runtime-sessions-view' },
           {
             path: '/runtime-sessions/:sessionId',

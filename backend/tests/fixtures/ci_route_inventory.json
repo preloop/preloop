@@ -105,6 +105,7 @@
   "GET /api/v1/agents/{agent_id}": "deny",
   "GET /api/v1/agents/{agent_id}/approval-grants": "deny",
   "GET /api/v1/agents/{agent_id}/control/attachments/{attachment_id}/content": "deny",
+  "GET /api/v1/agents/{agent_id}/control/attachments/{attachment_id}/preview": "deny",
   "GET /api/v1/agents/{agent_id}/control/commands/{command_id}": "deny",
   "GET /api/v1/agents/{agent_id}/control/directories": "deny",
   "GET /api/v1/agents/{agent_id}/control/queue": "deny",

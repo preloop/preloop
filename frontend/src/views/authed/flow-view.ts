@@ -6,11 +6,7 @@ import {
   conversationRequest,
   type FlowConversation,
 } from '../../utils/flow-conversations';
-import {
-  openTalkWindow,
-  isPhoneViewport,
-  talkWindowUrl,
-} from '../../utils/talk-window';
+import { openTalkWindow } from '../../utils/talk-window';
 import { failureStreak } from '../../utils/failure-streak';
 import {
   failureCategoryLabel,
@@ -2098,12 +2094,6 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
       id: options.conversationId,
       display_name: this.flow?.name || 'Flow conversation',
     };
-    const popup = isPhoneViewport()
-      ? null
-      : openTalkWindow(agent, null, {
-          ...options,
-          deferNavigation: true,
-        });
     try {
       await conversationRequest<FlowConversation>(
         `flows/${flowId}/conversations`,
@@ -2112,13 +2102,8 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
       this.conversationStartRequest = null;
       this.showConversationStart = false;
       void this.loadExecutionConversations(this.flowLoadGeneration);
-      if (popup?.win) {
-        popup.win.location.replace(talkWindowUrl(agent.id, null, options));
-      } else if (!popup) {
-        openTalkWindow(agent, null, options);
-      }
+      openTalkWindow(agent, null, options);
     } catch (error) {
-      if (popup?.outcome === 'window') popup.win?.close();
       showToast(
         error instanceof Error
           ? error.message

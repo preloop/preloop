@@ -63,6 +63,7 @@ const NAV_PERMISSIONS: Record<string, string[]> = {
   '/console/governance': ['view_policies', 'view_cost'],
   '/console/trackers': ['view_trackers'],
   '/console/ai-models': ['view_ai_models'],
+  '/console/sessions': ['view_runtime_sessions'],
   '/console/runtime-sessions': ['view_runtime_sessions'],
   '/console/artifacts': ['view_runtime_sessions'],
   '/console/delivery-reports': ['view_flows'],
@@ -990,6 +991,11 @@ export class ConsoleShell extends LitElement {
   private _isNavActive(href: string, exact = false): boolean {
     const current = this._normalizePath(this._currentPath);
     const target = this._normalizePath(href);
+    // A Talk page continues a conversation: it belongs to Sessions, the
+    // conversations home, not to the agent it happens to address.
+    if (/^\/console\/agents\/[^/]+\/talk$/.test(current)) {
+      return target === '/console/sessions';
+    }
     if (exact) {
       return current === target;
     }
@@ -1246,6 +1252,24 @@ export class ConsoleShell extends LitElement {
                         </span>
                       `
                     )}
+                    ${
+                      // Conversations to continue, across agents: the
+                      // sessions-first home, next to the agents they belong to.
+                      this._canAccess('/console/sessions')
+                        ? this._renderNavLink(
+                            '/console/sessions',
+                            html`
+                              <span class="nav-row">
+                                <sl-icon
+                                  name="chat-left-text"
+                                  slot="prefix"
+                                ></sl-icon>
+                                <span class="sidebar-label">Sessions</span>
+                              </span>
+                            `
+                          )
+                        : nothing
+                    }
                     ${this._renderNavLink(
                       '/console/flows',
                       html`
@@ -1384,7 +1408,9 @@ export class ConsoleShell extends LitElement {
                                   )}
                                   ${this._renderNavLink(
                                     '/console/runtime-sessions',
-                                    html`<span class="nav-row">Sessions</span>`
+                                    html`<span class="nav-row"
+                                      >Session explorer</span
+                                    >`
                                   )}
                                   ${
                                     this._canShowWeeklyReview()

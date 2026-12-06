@@ -212,12 +212,15 @@ def build_control_capabilities(
     ]
 
 
-def reported_choices(*reports: Any) -> list[dict[str, str]]:
+def reported_choices(*reports: Any, current: Any = None) -> list[dict[str, str]]:
     """Normalize a plugin's model or mode list to ``{id, label}`` items.
 
     Args:
         *reports: Candidate lists; the first non-empty one is used. Items
             are strings or dicts with ``id`` and optional ``label``.
+        current: The id the plugin reports as active. It is always kept and
+            listed first, even when the report puts it past the cap or
+            leaves it out.
 
     Returns:
         Up to 50 unique choices.
@@ -227,7 +230,7 @@ def reported_choices(*reports: Any) -> list[dict[str, str]]:
             continue
         choices: list[dict[str, str]] = []
         seen: set[str] = set()
-        for item in report[:50]:
+        for item in report:
             if isinstance(item, str):
                 ident, label = item, item
             elif isinstance(item, dict) and isinstance(item.get("id"), str):
@@ -240,8 +243,14 @@ def reported_choices(*reports: Any) -> list[dict[str, str]]:
             if ident and ident not in seen:
                 seen.add(ident)
                 choices.append({"id": ident, "label": label})
-        if choices:
-            return choices
+        if not choices:
+            continue
+        if isinstance(current, str) and current:
+            active = next((c for c in choices if c["id"] == current[:200]), None)
+            if active is not None:
+                choices.remove(active)
+            choices.insert(0, active or {"id": current[:200], "label": current[:200]})
+        return choices[:50]
     return []
 
 
@@ -395,9 +404,12 @@ def build_operator_envelope(
         Envelope ready to persist and deliver.
 
     Raises:
-        AgentControlDispatchError: When the agent has no live runtime session.
+        AgentControlDispatchError: When the agent has no live runtime session
+            and the command is not a prompt. A prompt (``send_message``) to an
+            offline agent is built anyway: it is stored pending and delivered
+            in order when the agent reconnects (remote-control API, section 2).
     """
-    if agent.runtime_session_id is None:
+    if agent.runtime_session_id is None and name != "send_message":
         raise AgentControlDispatchError(
             "Managed agent is not online",
             status_code=409,

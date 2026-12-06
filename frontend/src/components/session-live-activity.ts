@@ -87,6 +87,11 @@ export class SessionLiveActivity extends LitElement {
   @property({ attribute: false }) turn: AgentTurnInfo | null = null;
   /** True where Preloop can interrupt the turn; adds the interrupt hint. */
   @property({ type: Boolean }) canInterrupt = false;
+  /**
+   * The host renders approval cards inline in the thread (Talk), so the
+   * strip does not repeat them with a "Next pending approval" button.
+   */
+  @property({ type: Boolean }) inlineApprovals = false;
   @state() private liveTurn: AgentTurnInfo | null = null;
   @state() private connected = false;
   @state() private error = '';
@@ -337,6 +342,7 @@ export class SessionLiveActivity extends LitElement {
       turnState: turn.turnState ?? null,
       modelBusy: live.busyModel,
       runningTool: live.runningTool || turn.runningTool || null,
+      writing: turn.writing === true,
       reasoningTitle: turn.reasoningTitle ?? null,
       pendingApprovals: pending.length,
       pendingSince: pendingSince ?? null,
@@ -782,7 +788,7 @@ export class SessionLiveActivity extends LitElement {
               >${this.renderTurnEnd(status)}`
       }
       ${!this.state && status.line && work.model && (work.count || 0) > 1 ? html`<span class="transport">${work.model} · ${work.count} requests</span>` : nothing}
-      ${pending.length ? html`<sl-button variant="neutral" size="small" @click=${() => this.dispatchEvent(new CustomEvent('session-approval-jump', { detail: { id: pending[0].id }, bubbles: true, composed: true }))}>Next pending approval</sl-button>` : nothing}
+      ${pending.length && !this.inlineApprovals ? html`<sl-button variant="neutral" size="small" @click=${() => this.dispatchEvent(new CustomEvent('session-approval-jump', { detail: { id: pending[0].id }, bubbles: true, composed: true }))}>Next pending approval</sl-button>` : nothing}
       ${!this.connected ? html`<span class="transport">Reconnecting · last update ${new Date(this.lastUpdate).toLocaleTimeString()}</span>` : nothing}
       ${truncated ? html`<span class="transport">Additional tool history omitted by capture limits.</span>` : nothing}
       ${this.error ? html`<span>${this.error}</span><sl-button variant="neutral" size="small" @click=${() => this.refresh()}>Retry approvals</sl-button>` : nothing}

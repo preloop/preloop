@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import ci_import_graph as graph_mod  # noqa: E402
 import ci_select  # noqa: E402
-from ci_select import SMOKE, impacted_tests, select, shard_count  # noqa: E402
+from ci_select import SMOKE, impacted_tests, select  # noqa: E402
 
 POLICY = json.loads((ROOT / ".github/ci-policy.json").read_text())
 
@@ -243,17 +243,15 @@ def test_main_push_outside_backend_runs_only_smoke() -> None:
         graph=GRAPH,
     )
     assert result["candidate_tests"] == sorted(SMOKE)
-    assert result["backend_shards"] == 1
 
 
-def test_serial_job_follows_impact_selection() -> None:
-    """Only a selection containing a heavy file needs the extra matrix job."""
+def test_heavy_file_follows_impact_selection() -> None:
+    """A serial file is selected under the same impact rules as other files."""
     heavy = "backend/tests/api/test_gateway_import_footprint.py"
     inventory = sorted([*INVENTORY, heavy])
     for path, serial in [(heavy, True), ("backend/tests/test_core.py", False)]:
         result = select([path], POLICY, inventory, read=read, graph=GRAPH)
         assert (heavy in result["candidate_tests"]) == serial
-        assert result["backend_jobs"] == result["backend_shards"] + int(serial)
 
 
 @pytest.mark.parametrize(
@@ -278,7 +276,6 @@ def test_main_rerun_or_missing_diff_runs_everything(
         graph=GRAPH,
     )
     assert result["backend_full"] and result["impact_reason"] == reason
-    assert result["backend_shards"] == 6
 
 
 def test_security_path_runs_every_job_but_selects_tests_by_graph() -> None:
@@ -301,17 +298,6 @@ def test_ci_full_label_selects_every_test() -> None:
         graph=GRAPH,
     )
     assert result["backend_full"] and result["impact_reason"] == "ci:full"
-
-
-def test_shard_count_scales_with_estimated_time() -> None:
-    """Narrow selections use fewer shards of about a full shard's length."""
-    inventory = [f"backend/tests/test_{i}.py" for i in range(36)]
-    durations = {f"{test}::t": 10.0 for test in inventory}
-    assert shard_count(inventory, inventory, durations) == 6
-    assert shard_count(inventory[:1], inventory, durations) == 1
-    assert shard_count(inventory[:7], inventory, durations) == 2
-    assert shard_count(inventory[:35], inventory, durations) == 6
-    assert shard_count([], inventory, durations) == 1
 
 
 def test_last_green_main_without_token_falls_back(

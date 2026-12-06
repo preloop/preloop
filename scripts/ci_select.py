@@ -20,7 +20,6 @@ import argparse
 import fnmatch
 import functools
 import json
-import math
 import os
 from pathlib import Path
 import subprocess
@@ -30,7 +29,7 @@ from typing import Any, Callable
 import urllib.request
 
 import ci_import_graph
-from run_backend_shard import SERIAL_FILES, discover_files
+from run_backend_shard import discover_files
 
 ROOT = Path(__file__).resolve().parents[1]
 SMOKE = (
@@ -78,7 +77,6 @@ GENERIC_NAMES = {
     "requirements.txt",
 }
 GRAPH_CACHE = ROOT / ".ci-import-graph.json"
-SHARDS = 6
 # Backend Fast runs serially under FAST_TIMEOUT_MINUTES (the job's
 # ``timeout-minutes`` in ci.yml). Setup (checkout, deps, Postgres, schema)
 # takes under a minute; FAST_SETUP_SECONDS leaves room for cold caches.
@@ -400,28 +398,6 @@ def capped_tests(
     return sorted(chosen)
 
 
-def shard_count(
-    tests: list[str], inventory: list[str], durations: dict[str, float]
-) -> int:
-    """Size the Backend Tests matrix so a shard runs no longer than in full.
-
-    Args:
-        tests: Selected test files.
-        inventory: Every collectable test file.
-        durations: Recorded per-node durations in seconds.
-
-    Returns:
-        ``SHARDS`` for the whole inventory; otherwise enough shards to keep
-        each near a full-suite shard's estimated length, at least one and at
-        most one per file.
-    """
-    if set(tests) >= set(inventory):
-        return SHARDS
-    per_shard = estimated_seconds(inventory, durations) / SHARDS
-    needed = math.ceil(estimated_seconds(tests, durations) / max(per_shard, 1.0))
-    return max(1, min(SHARDS, len(tests), needed))
-
-
 def select(
     paths: list[str],
     policy: dict[str, Any],
@@ -510,10 +486,6 @@ def select(
         fast, fast_reason = fast_selection(
             paths, inventory, tests, impact_reason, fast_cost, read
         )
-    regular = [path for path in backend if path not in SERIAL_FILES]
-    regular_inventory = [path for path in inventory if path not in SERIAL_FILES]
-    shards = shard_count(regular, regular_inventory, durations) if regular else 0
-    jobs = shards + bool(SERIAL_FILES.intersection(backend))
     return {
         "version": policy["version"],
         "mode": "impact",
@@ -528,8 +500,6 @@ def select(
         "backend_full": backend_full,
         "backend_count": len(backend),
         "backend_estimated_seconds": round(estimated_seconds(backend, durations), 1),
-        "backend_shards": shards,
-        "backend_jobs": jobs,
         "fast_tests": fast,
         "fast_reason": fast_reason,
         "fast_estimated_seconds": round(sum(map(fast_cost, fast)), 1),
@@ -682,15 +652,10 @@ def main() -> int:
         attempt=os.environ["GITHUB_RUN_ATTEMPT"],
     )
     receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
-    shards = receipt["backend_shards"]
-    jobs = receipt["backend_jobs"]
     outputs = {
         **{k: str(v).lower() for k, v in receipt["live"].items()},
         "full": str(receipt["full"]).lower(),
         "backend_full": str(receipt["backend_full"]).lower(),
-        "backend_shards": str(shards),
-        "backend_jobs": str(jobs),
-        "backend_groups": json.dumps(list(range(1, jobs + 1))),
     }
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         for key, value in outputs.items():
@@ -698,7 +663,7 @@ def main() -> int:
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
         summary.write(
             f"### Backend test selection\n\n{receipt['backend_count']} of "
-            f"{len(discover_files(ROOT))} test files in {jobs} job(s): "
+            f"{len(discover_files(ROOT))} test files: "
             f"{receipt['impact_reason']}\n\n"
         )
         summary.write("### Selection receipt\n\n```json\n")

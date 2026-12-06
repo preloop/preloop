@@ -306,6 +306,40 @@ describe('LandingView hero video', () => {
     expect(el.shadowRoot?.innerHTML).to.not.contain('youtube');
   });
 
+  it('shows the whole poster screenshot instead of cropping it to 16:9', async () => {
+    fetchStub = stubFetch(HERO_WITH_VIDEO);
+    const el = (await fixture(
+      html`<landing-view></landing-view>`
+    )) as LandingView;
+    await tick();
+    await el.updateComplete;
+
+    const wrapper = el.shadowRoot?.querySelector(
+      '.hero-visual--video'
+    ) as HTMLElement;
+    const img = wrapper.querySelector('img') as HTMLImageElement;
+    // The bundled poster is 3200x1900. A 16:9 box with object-fit: cover
+    // clipped the console header and the canvas legend. With the image box
+    // at the poster's own ratio, object-fit has nothing left to crop.
+    const box = wrapper.getBoundingClientRect();
+    expect(box.height).to.be.greaterThan(0);
+    expect(box.width / box.height).to.be.closeTo(3200 / 1900, 0.02);
+    const shot = img.getBoundingClientRect();
+    expect(shot.width / shot.height).to.be.closeTo(3200 / 1900, 0.02);
+
+    // Playing must not move the layout: the iframe covers the same box.
+    (
+      el.shadowRoot?.querySelector('.hero-video-play') as HTMLButtonElement
+    ).click();
+    await el.updateComplete;
+    const playing = wrapper.getBoundingClientRect();
+    expect(playing.height).to.be.closeTo(box.height, 0.5);
+    const frame = el.shadowRoot
+      ?.querySelector('iframe.hero-video-frame')
+      ?.getBoundingClientRect() as DOMRect;
+    expect(frame.height).to.be.closeTo(box.height, 1);
+  });
+
   it('swaps in the nocookie iframe on click and restores the image on close', async () => {
     fetchStub = stubFetch(HERO_WITH_VIDEO);
     const el = (await fixture(
@@ -426,6 +460,56 @@ describe('LandingView hero CTA row and footer disclaimer', () => {
     expect((cta?.textContent || '').replace(/\s+/g, ' ')).to.contain(
       'Want a guided tour first?'
     );
+  });
+
+  it('shows the whole install one-liner in the two-column hero', async () => {
+    const { setViewport } = await import('@web/test-runner-commands');
+    await setViewport({ width: 1440, height: 900 });
+    try {
+      fetchStub = stubFetch({
+        ...HERO_WITH_INSTALL_AND_LEGAL,
+        hero: {
+          ...HERO_WITH_INSTALL_AND_LEGAL.hero,
+          // The real one-liner: 46 characters beside the Copy button.
+          install_command: 'curl -fsSL https://preloop.ai/install/cli | sh',
+        },
+      });
+      const el = (await fixture(
+        html`<landing-view></landing-view>`
+      )) as LandingView;
+      await tick();
+      await el.updateComplete;
+
+      const cmd = el.shadowRoot?.querySelector(
+        '.hero-install-cmd'
+      ) as HTMLElement;
+      expect(cmd, 'install command renders').to.exist;
+      expect(
+        cmd.scrollWidth,
+        'the trailing "| sh" is not scrolled out of view'
+      ).to.be.at.most(cmd.clientWidth);
+    } finally {
+      await setViewport({ width: 800, height: 600 });
+    }
+  });
+
+  it('gives every trust tag its own leading marker so a wrapped row has no dangling dot', async () => {
+    fetchStub = stubFetch(HERO_WITH_INSTALL_AND_LEGAL);
+    const el = (await fixture(
+      html`<landing-view></landing-view>`
+    )) as LandingView;
+    await tick();
+    await el.updateComplete;
+
+    const tags = Array.from(
+      el.shadowRoot?.querySelectorAll('.hero-trust-tag') || []
+    );
+    expect(tags.length).to.equal(2);
+    for (const tag of tags) {
+      expect(getComputedStyle(tag, '::before').content).to.not.equal('none');
+      // No trailing separator: that is what dangled at the end of a row.
+      expect(getComputedStyle(tag, '::after').content).to.equal('none');
+    }
   });
 
   it('keeps the disclaimer out of the FAQ and renders it in the footer', async () => {

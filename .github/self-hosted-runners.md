@@ -3,7 +3,7 @@
 The uniform runner image runs on Linux x86-64 Docker hosts. Each registration
 has one custom label, `preloop-ci-uniform`, in addition to GitHub's automatic
 `self-hosted`, `Linux` and `X64` labels. Keep GitHub-hosted labels such as
-`ubuntu-24.04` off private registrations.
+`ubuntu-latest` and `ubuntu-24.04` off private registrations.
 
 The [image workflow](workflows/runner-image.yml) builds and tests the image on
 changes and rebuilds it weekly for Ubuntu package updates. On `main` it pushes
@@ -272,9 +272,7 @@ While the legacy fleet is still routed, `ci.yml` uses the existing Postgres
 prepare step. It reuses a listening server when present and otherwise starts
 a per-job container. Complete the service conversion together with routing
 cutover so older machines with host Postgres on 5432 do not receive the new
-service declaration. Set `SHARD_WORKERS: '4'` on `test-backend` at cutover. The shard plan
-keeps its serial group at one worker.
-
+service declaration.
 
 ## Current CI operations
 
@@ -288,6 +286,18 @@ back to hosted capacity. The current controls are `CI_LOCAL_RUNNERS`,
 `CI_LOCAL_PARALLELISM`, `CI_LIGHT_RUNNERS`, `CI_AWS_RUNNERS`,
 `CI_AWS_MAX_SHARDS` and `CI_RUNNER_READ_TOKEN`.
 
+- The optional light-job picker assigns idle slots to Lint & Format and CLI
+  Fast after path detection. Detect changed paths itself runs on GitHub.
+- The late picker considers the generated backend matrix. Only groups whose
+  private-runner estimate fits the five-minute job budget can take a
+  Postgres-ready local slot or use enabled AWS overflow.
+- The frontend checks job can use a Chromium-ready local slot. Web Test Runner
+  shards use the measured hosted profile. The remaining local slots can serve
+  the browser-fixture and fuzz leaves.
+- Anything without an idle slot at selection time, every picker failure,
+  reruns, forks and Dependabot PRs use `ubuntu-24.04`. CI has no
+  `pull_request_target` job.
+
 When CI assigns backend work to private capacity it dispatches the bounded
 hosted recovery check for eligible trusted runs. The check can retry once
 when a private shard has waited unassigned for three minutes, its assigned
@@ -300,21 +310,45 @@ use the current routing controls to send the retry to hosted capacity.
 
 ### Backend selection and cleanup
 
-`ci_select.py` records affected test files, the selection reason and the
-shard count in the `ci-selection` artifact. Security and CI paths widen the
-job set. A full workflow includes six xdist groups and a serial group.
-`run_backend_shard.py` packs test nodes using historical durations and
-`--dist worksteal`. The database helper creates one clone per xdist worker.
+`ci_select.py` records affected test files and the selection reason in the
+`ci-selection` artifact. Security and CI paths widen the job set.
+`scripts/run_backend_shard.py plan --budget` discovers test files from the
+pytest configuration and packs them longest first. The plan includes a
+five-minute predicted wall-time cap with allowances for setup, collection and
+cleanup. Most files run whole. When a file exceeds the budget, the planner
+assigns its recorded test nodes to groups and distributes unseen nodes
+across those groups. Regular shards run pytest-xdist with
+`--dist worksteal` and a database clone per worker. Subprocess-heavy files run
+in separate serial groups. Every shard still contributes to combined coverage.
+The `backend-shard-plan` artifact records assignments and predictions.
+
+Discovery honors static `collect_ignore` and `collect_ignore_glob` declarations
+in in-scope `conftest.py` files, path-qualified `norecursedirs`, and virtualenv
+directories. Dynamic `pytest_ignore_collect` hooks or computed ignore lists are
+unsupported because discovery runs without importing conftest code.
 
 ```bash
-python scripts/run_backend_shard.py plan --shards 6 \
+PRELOOP_DISABLE_TELEMETRY=true python scripts/run_backend_shard.py plan --budget \
   --durations .github/backend-shard-durations.json --out plan.json
 ```
+
+In `ci.yml`, the `CI_LOCAL_SHARD_WORKERS` repository variable configures the
+xdist worker count for each self-hosted backend shard. Set it to an integer
+from `1` to `16`. An unset or invalid value uses `4`. Each shard caps its
+worker count at the runner's available CPUs (`nproc`) and logs both counts.
+Slots on the same host can still share CPUs, so tune the setting using shard
+timings and host load. GitHub-hosted shards use `auto`. The separate AWS canary
+uses a fixed two-worker baseline for its rollout check.
 
 The full-suite duration job refreshes the weights from JUnit artifacts. The
 coverage job combines shard reports and applies the whole-suite coverage
 floor when the selection includes the full inventory. Compare setup and
 queue time separately from pytest duration when adjusting host budgets.
+The planner uses the newest cache entry or the committed
+`.github/backend-shard-durations.json` fallback. The CI summary shows actual
+pytest wall time for each group. GitHub-hosted shards use a disk-backed Docker
+volume for disposable PostgreSQL fixtures, worker databases and write-ahead
+logs. The persistent local server uses its existing storage.
 
 `install-ci-python-deps` installs the hashed dependency lock into a
 job-local environment with pinned uv and installs the checkout separately
@@ -324,6 +358,22 @@ share the image's seeded tools and keep dependency cache writes and venvs
 inside the individual container. The existing backend steps clean
 `preloop-python` and `preloop-deps` from the slot's `RUNNER_TEMP` before
 checkout and after artifact upload, including after a failed test.
+
+### Frontend shard planning
+
+The frontend planner uses `.github/frontend-browser-durations.json` to balance
+the current Web Test Runner inventory across two-page browser jobs. Inspect
+the plan with:
+
+```bash
+PRELOOP_DISABLE_TELEMETRY=true python3 scripts/ci_frontend_shards.py plan
+```
+
+Each browser job publishes a `frontend-browser-timings-*` artifact with
+measured session seconds. The `Frontend Tests` job runs the build, static
+checks, fleet map and CSP sweep. Hosted jobs cache the Chromium headless shell
+for each Playwright version, distribution and architecture. Legacy private
+jobs use the runner user's persistent npm and browser caches.
 
 ### Discovery and isolated fuzz tests
 
@@ -365,8 +415,9 @@ draft and upload verified assets. VirusTotal submission uses Contents read.
    with one `count_runners "$UNIFORM"` inventory and subtract pending
    `preloop-ci-uniform` jobs once. Use that same count and label for all spill
    routes, decrement it by job count (two for fuzz), and preserve the hosted
-   retry and trust gate. Coordinate the Postgres
-   services and four-worker setting described above in the same cutover.
+   retry and trust gate. Coordinate the Postgres services in the same cutover.
+   Use the existing `CI_LOCAL_SHARD_WORKERS` setting and verify the effective
+   worker count under load. Serial groups still run with one worker.
 4. Observe a complete trusted CI run, then drain the old slots before stopping
    their runner services. Inventory the live legacy registrations before
    draining `deb1` through `deb12` on the local VM and the six
@@ -377,12 +428,12 @@ draft and upload verified assets. VirusTotal submission uses Contents read.
    `preloop-ci-postgres`, `preloop-ci-browser`, `preloop-ci-general`,
    `preloop-ci-aws` and `aws` from CI routing. Retain the old services and
    Postgres until the rollback window closes.
-5. For rollback, revert the router, Postgres service declarations and pytest
-   worker change together. Re-enable the retained legacy services, route new
-   jobs to the hosted fallback while private capacity comes back and drain the
-   uniform units. Stop and disable the uniform units after their jobs finish.
-   For an image-only regression, restore the previous digest and restart idle
-   uniform slots one at a time.
+5. For rollback, revert the router and Postgres service declarations together.
+   Restore the previous worker setting if it was tuned at cutover. Re-enable
+   the retained legacy services, route new jobs to the hosted fallback while
+   private capacity comes back and drain the uniform units. Stop and disable
+   the uniform units after their jobs finish. For an image-only regression,
+   restore the previous digest and restart idle uniform slots one at a time.
 
 The spot AMI follow-up is in `infra/ci-autoscale/image/` in the Enterprise
 `preloop-ee` repository. Provision

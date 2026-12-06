@@ -54,6 +54,12 @@ func prepareCodexHostExec(p hostExecProfile, job map[string]any, workspace, scra
 	return prepareCodexHostExecSandbox(p, job, workspace, scratch, token, false)
 }
 
+// codexFlowOwnWriteTools are the MCP writes that touch only the running
+// flow's own records: its flow state and a change proposal a person must
+// approve. Keep in sync with READ_ONLY_SANDBOX_FLOW_WRITES in
+// backend/preloop/tools/builtin_defs.py.
+var codexFlowOwnWriteTools = []string{"put_flow_state", "propose_flow_change"}
+
 // prepareCodexHostExecSandbox builds Codex exec arguments. readOnly selects
 // the read-only sandbox for read-only review and refuses an MCP token.
 func prepareCodexHostExecSandbox(p hostExecProfile, job map[string]any, workspace, scratch, token string, readOnly bool) ([]string, string, []string, []string, error) {
@@ -98,6 +104,13 @@ func prepareCodexHostExecSandbox(p hostExecProfile, job map[string]any, workspac
 		}
 		url, _ := json.Marshal(strings.TrimRight(base, "/") + "/mcp/v1")
 		args = append(args, "-c", "mcp_servers.preloop-flow.url="+string(url), "-c", `mcp_servers.preloop-flow.bearer_token_env_var="PRELOOP_HOST_MCP_TOKEN"`, "-c", "mcp_servers.preloop-flow.required=true")
+		// approval_policy="never" makes Codex refuse any MCP tool it would
+		// prompt for, before the call reaches Preloop. A flow's writes to its
+		// own records are pre-approved here; Preloop's server-side policy
+		// still applies to them, and every other write keeps Codex's default.
+		for _, tool := range codexFlowOwnWriteTools {
+			args = append(args, "-c", "mcp_servers.preloop-flow.tools."+tool+`.approval_mode="approve"`)
+		}
 		env = append(env, "PRELOOP_HOST_MCP_TOKEN="+token)
 	}
 	return append(args, "-"), prompt, env, nil, nil

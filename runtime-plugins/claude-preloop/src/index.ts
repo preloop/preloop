@@ -455,12 +455,14 @@ export class PreloopClaudeSidecar {
       if (command.message_id) {
         this.turnUsageByMessage.delete(command.message_id);
       }
+      const interrupted = typeof result === "object" && result !== null && "interrupted" in result
+        && result.interrupted === true && "text" in result && typeof result.text === "string";
       const payload: Record<string, unknown> = {
         command_id: command.message_id,
         ...this.commandIdentities.get(command.message_id ?? ""),
-        status: "completed",
+        status: interrupted ? "interrupted" : "completed",
         result,
-        reply_text: typeof result === "string" ? result : "",
+        reply_text: interrupted ? result.text : typeof result === "string" ? result : "",
       };
       if (
         usage &&
@@ -560,7 +562,7 @@ export class PreloopClaudeSidecar {
       return this.releaseToLocal(targetSessionId ?? resumeSessionId);
     }
     if (command.name === "set_model" || command.name === "set_mode") {
-      return this.changeSettings(command.name, targetSessionId ?? resumeSessionId, payload);
+      return this.changeSettings(command.name, resumeSessionId ?? targetSessionId, payload);
     }
     if (command.name !== "send_message") {
       return undefined;
@@ -590,17 +592,12 @@ export class PreloopClaudeSidecar {
     const messageId = command.message_id;
     let workspacePath: string | undefined;
     const workspace = payload.metadata?.["workspace"];
-    // The cwd comes only from a validated workspace: a raw `cwd` in the
-    // payload or metadata is ignored, so a message cannot point a session
-    // at a directory the host owner did not authorize.
-    // An owned session already runs in its directory and cannot move, and
-    // the server repeats that directory on every follow-up; validate it only
-    // when a session is being started.
-    const continuesOwned = payload.start_new_session !== true && Boolean(nativeTarget) &&
-      this.sessions.ownedSessionIds().includes(nativeTarget!);
-    let cwd = continuesOwned
-      ? undefined
-      : await resolveWorkingDirectory(this.verify(), payload.working_directory);
+    const config = this.verify();
+    const sessionCwd = nativeTarget ? this.sessions.sessionCwd(nativeTarget) : undefined;
+    let cwd = await resolveWorkingDirectory(config, payload.working_directory, sessionCwd);
+    if (sessionCwd && cwd !== sessionCwd) {
+      throw new Error("A Claude Code session keeps its original working directory");
+    }
     if (workspace && typeof workspace === "object") {
       const spec = workspace as WorkspaceSpec;
       if ((spec as FlowWorkspaceSpec).mode === FLOW_WORKSPACE_MODE) {
@@ -618,6 +615,9 @@ export class PreloopClaudeSidecar {
           this.workspaceByMessage.set(messageId, cwd);
         }
       }
+    }
+    if (!cwd && !nativeTarget) {
+      cwd = await resolveWorkingDirectory(config, config.workspace_root ?? os.homedir());
     }
     const preparedCheckout = workspacePath !== undefined;
     if (preparedCheckout && cwd) {
@@ -669,7 +669,7 @@ export class PreloopClaudeSidecar {
       if (messageId && turn.usage) {
         this.turnUsageByMessage.set(messageId, turn.usage);
       }
-      return turn.text;
+      return turn.interrupted ? turn : turn.text;
     } finally {
       if (preparedCheckout && cwd) {
         this.workspaces?.release(cwd);

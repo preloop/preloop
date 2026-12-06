@@ -2,7 +2,7 @@
 // the launcher socket at ~/.preloop/codex-control.sock.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import fs from "node:fs";
+import fs, { realpathSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -17,7 +17,7 @@ const baseConfig = {
   control_ws_url: "wss://example.preloop.ai/api/v1/agents/control/ws",
   bearer_token: "agt_secret",
   runtime_principal_id: "codex-1",
-  workspace_root: "/tmp/workspace",
+  workspace_root: realpathSync(os.tmpdir()),
   observer_enabled: false,
 };
 
@@ -121,7 +121,7 @@ test("launcher hello, switch, and switched round-trip on the Codex socket", asyn
   });
   await new Promise((resolve) => client.once("connect", resolve));
   client.write(
-    `${JSON.stringify({ type: "hello", session_id: "local-1", cwd: "/tmp/workspace" })}\n`,
+    `${JSON.stringify({ type: "hello", session_id: "local-1", cwd: realpathSync(os.tmpdir()) })}\n`,
   );
   await waitFor(() => bridge.mode === "local");
   assert.equal(bridge.lastSessionId, "local-1");
