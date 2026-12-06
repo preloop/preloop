@@ -49,6 +49,10 @@ class GitHub:
         if result.returncode:
             status = re.search(r"HTTP (\d{3})", result.stderr)
             code = status.group(1) if status else f"exit {result.returncode}"
+            if code in {"502", "503", "504"}:
+                raise RuntimeError(
+                    f"GitHub API unavailable: {method} {path} returned HTTP {code}"
+                )
             raise RuntimeError(f"GitHub {method} {path} failed ({code})")
         return json.loads(result.stdout) if result.stdout.strip() else None
 
@@ -195,12 +199,12 @@ def approve_full(api: GitHub, number: int) -> str:
     run = max(eligible, key=lambda r: r["id"])
     if run["status"] != "completed":
         return "full validation follows completion of the current PR run"
+    if run["conclusion"] != "success":
+        return "current CI is not green"
     jobs = api.pages(f"actions/runs/{run['id']}/jobs", "jobs")
     if not any(j["name"] == "CI Fast" and j["conclusion"] == "success" for j in jobs):
         return "fast tier is not green"
-    if run["conclusion"] != "success" or not any(
-        j["name"] == "CI" and j["conclusion"] == "success" for j in jobs
-    ):
+    if not any(j["name"] == "CI" and j["conclusion"] == "success" for j in jobs):
         return "current CI is not green"
     selection = read_selection(api, run["id"])
     if (

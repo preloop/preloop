@@ -175,11 +175,10 @@ def test_body_sets_no_reserved_trigger_key(tmp_path: Path) -> None:
 
 
 def test_gate_runs_gh_without_a_checkout() -> None:
-    # The gate calls `gh pr view` before any checkout; without GH_REPO gh
-    # fails with "not a git repository" (run 36290238949).
+    # The REST request names its repository before any checkout.
     gate = _steps()["gate"]
     assert gate["env"]["GH_REPO"] == "${{ github.repository }}"
-    assert "state" in gate["run"] and "OPEN" in gate["run"]
+    assert 'gh api "repos/$GH_REPO/pulls/$PR_NUMBER"' in gate["run"]
     assert "PRELOOP_PROD_REVIEW" in gate["env"]["PROD_REVIEW"]
 
 
@@ -220,8 +219,7 @@ def _run_gate(
     *,
     author_association: str,
     labels: list[str],
-    event_name: str = "pull_request_target",
-    is_fork: bool = True,
+    event_name: str = "workflow_run",
 ) -> tuple[str, str]:
     """Run the gate step's shell with a stubbed ``gh`` and return (notice, skip)."""
     if shutil.which("bash") is None or shutil.which("jq") is None:
@@ -230,8 +228,8 @@ def _run_gate(
     bin_dir.mkdir(parents=True)
     meta = json.dumps(
         {
-            "state": "OPEN",
-            "isDraft": False,
+            "state": "open",
+            "author_association": author_association,
             "labels": [{"name": name} for name in labels],
         }
     )
@@ -248,8 +246,6 @@ def _run_gate(
         "PR_NUMBER": "1116",
         "EVENT_NAME": event_name,
         "PROD_REVIEW": "enabled",
-        "IS_FORK": "true" if is_fork else "false",
-        "AUTHOR_ASSOCIATION": author_association,
     }
     out = subprocess.run(
         ["bash", "-c", _steps()["gate"]["run"]],
@@ -299,26 +295,106 @@ def test_gate_reviews_a_fork_pr_from_a_member_without_a_label(tmp_path: Path) ->
         assert skip == "skip=false", association
 
 
-def test_label_events_only_retrigger_for_the_two_owned_labels() -> None:
+def test_only_same_repository_labels_and_fast_ci_call_the_reviewer() -> None:
     doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    on = doc.get("on") or doc[True]
-    assert "workflow_call" in on
-    assert "pull_request" not in on
-    for event in ("pull_request_target",):
-        assert {"labeled", "unlabeled"} <= set(on[event]["types"]), event
+    events = doc[True]
+    assert set(events) == {
+        "workflow_call",
+        "pull_request",
+        "workflow_dispatch",
+        "workflow_run",
+    }
+    assert events["pull_request"] == {"types": ["labeled", "unlabeled"]}
+    assert events["workflow_run"] == {"workflows": ["CI"], "types": ["completed"]}
     condition = doc["jobs"]["trigger"]["if"]
-    assert (
-        "github.event.action != 'labeled' || github.event.label.name == 'preloop-review'"
-        in condition
+    assert "head.repo.full_name == github.repository" in condition
+    assert "inputs.ci_run != ''" in condition
+    assert "action == 'labeled' && github.event.label.name == 'preloop-review'" in (
+        condition
     )
     assert (
-        "github.event.action != 'unlabeled' || github.event.label.name == 'preloop-skip-review'"
+        "action == 'unlabeled' && github.event.label.name == 'preloop-skip-review'"
         in condition
     )
-    # Same-repo PRs: adding preloop-review or removing preloop-skip-review
-    # starts a review (the clauses above already limit which labels).
-    assert "github.event.action == 'labeled' ||" in condition
-    assert "github.event.action == 'unlabeled'" in condition
+    checkout = next(
+        step
+        for step in doc["jobs"]["trigger"]["steps"]
+        if step.get("uses", "").startswith("actions/checkout@")
+    )
+    assert checkout["with"] == {
+        "ref": "${{ github.event.repository.default_branch }}",
+        "persist-credentials": False,
+    }
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_pr"),
+    [
+        ("match", "pr=992"),
+        ("stale", ""),
+        ("wrong-repo", ""),
+        ("wrong-branch", ""),
+        ("multiple", ""),
+        ("dependabot", ""),
+        ("red-fast", ""),
+    ],
+)
+def test_fork_run_requires_fast_success_and_a_unique_live_pr(
+    tmp_path: Path, case: str, expected_pr: str
+) -> None:
+    """The fork listener accepts only GitHub metadata for the exact run head."""
+    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    fork = doc["jobs"]["fork"]
+    assert "head_repository.full_name != github.repository" in fork["if"]
+    assert "workflow_run.path == '.github/workflows/ci.yml'" in fork["if"]
+    step = fork["steps"][0]
+    assert "secrets." not in json.dumps(fork)
+
+    source = "example/fork"
+    branch = "feature"
+    pr = json.loads(json.dumps(GITHUB_PR))
+    pr["head"].update(repo={"full_name": source}, ref=branch)
+    if case == "stale":
+        pr["head"]["sha"] = "a" * 40
+    if case == "wrong-repo":
+        pr["head"]["repo"]["full_name"] = "example/other"
+    if case == "wrong-branch":
+        pr["head"]["ref"] = "other"
+    if case == "dependabot":
+        pr["user"]["login"] = "dependabot[bot]"
+    rows = [pr, dict(pr, number=993)] if case == "multiple" else [pr]
+    response = tmp_path / "response.jsonl"
+    response.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    gh = tmp_path / "gh"
+    gh.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        "  *'/actions/runs/42/attempts/2/jobs?per_page=100'*) echo \"$FAST\" ;;\n"
+        "  *'/pulls'*'head=example:feature'*) cat \"$RESPONSE\" ;;\n"
+        "  *) exit 1 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    output = tmp_path / "output"
+    output.touch()
+    env = dict(
+        shutil.os.environ,
+        PRELOOP_DISABLE_TELEMETRY="true",
+        PATH=f"{tmp_path}:{shutil.os.environ['PATH']}",
+        GITHUB_OUTPUT=str(output),
+        RESPONSE=str(response),
+        FAST="failure" if case == "red-fast" else "success",
+        GH_REPO="preloop/preloop",
+        RUN_ID="42",
+        RUN_ATTEMPT="2",
+        SOURCE_OWNER="example",
+        SOURCE_REPO=source,
+        SOURCE_BRANCH=branch,
+        SOURCE_HEAD=GITHUB_PR["head"]["sha"],
+    )
+    subprocess.run(["bash", "-c", step["run"]], env=env, check=True)
+    assert output.read_text(encoding="utf-8").strip() == expected_pr
 
 
 EXEC_ID = "11111111-2222-4333-8444-555555555555"
@@ -451,10 +527,9 @@ def _run_fast_admission(
     *,
     fast: str,
     reviews: list[dict[str, Any]],
-    event_name: str = "pull_request_target",
+    event_name: str = "pull_request",
     action: str = "synchronize",
     label: str = "",
-    is_fork: bool = False,
     run_head: str = HEAD_SHA,
 ) -> tuple[int, str]:
     """Run the fast-admission step against stubbed API routes."""
@@ -469,7 +544,11 @@ def _run_fast_admission(
         "/pulls/7/reviews": reviews,
         "/pulls/7": {"state": "open", "head": {"sha": HEAD_SHA}},
         "/runs/99/jobs": {"jobs": [{"name": "CI Fast", "conclusion": fast}]},
-        "/runs/99": {"head_sha": run_head, "event": "pull_request"},
+        "/runs/99": {
+            "head_sha": run_head,
+            "event": "pull_request",
+            "path": ".github/workflows/ci.yml",
+        },
     }
     (tmp_path / "routes.json").write_text(json.dumps(routes), encoding="utf-8")
     output = tmp_path / "github_output"
@@ -480,7 +559,6 @@ def _run_fast_admission(
         "GITHUB_EVENT_NAME": event_name,
         "EVENT_ACTION": action,
         "EVENT_LABEL": label,
-        "IS_FORK": "true" if is_fork else "false",
         "PRELOOP_DISABLE_TELEMETRY": "true",
         "FAKE_ROUTES": str(tmp_path / "routes.json"),
         "GH_REPO": "preloop/preloop",
@@ -563,16 +641,16 @@ def test_fast_admission_dedups_only_on_bot_reviews(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("action", "label", "is_fork", "skip"),
+    ("action", "label", "event_name", "skip"),
     [
-        ("labeled", "preloop-review", False, False),
-        ("labeled", "preloop-review", True, True),
-        ("unlabeled", "preloop-skip-review", False, True),
-        ("synchronize", "", False, True),
+        ("labeled", "preloop-review", "pull_request", False),
+        ("completed", "", "workflow_run", True),
+        ("unlabeled", "preloop-skip-review", "pull_request", True),
+        ("synchronize", "", "pull_request", True),
     ],
 )
 def test_only_same_repo_review_label_repeats_a_completed_head(
-    tmp_path: Path, action: str, label: str, is_fork: bool, skip: bool
+    tmp_path: Path, action: str, label: str, event_name: str, skip: bool
 ) -> None:
     """An explicit same-repository opt-in can repeat a review on the same SHA."""
     code, output = _run_fast_admission(
@@ -581,11 +659,37 @@ def test_only_same_repo_review_label_repeats_a_completed_head(
         reviews=[_review("Bot")],
         action=action,
         label=label,
-        is_fork=is_fork,
+        event_name=event_name,
     )
     assert code == 0
     assert ("reviewed=true" in output) is skip
     assert ("rerun=true" in output) is not skip
+
+
+@pytest.mark.parametrize(
+    ("reviews", "action", "dedup"),
+    [
+        ([], "opened", False),
+        ([_review("User", login="octocat")], "opened", False),
+        ([_review("Bot", "COMMENTED", body="")], "opened", False),
+        ([dict(_review("Bot"), commit_id="a" * 40)], "synchronize", False),
+        ([_review("Bot")], "synchronize", True),
+    ],
+)
+def test_fork_run_distinguishes_first_and_follow_up_reviews(
+    tmp_path: Path, reviews: list[dict[str, Any]], action: str, dedup: bool
+) -> None:
+    """Fork CI completion classifies the review using the bot's verdict history."""
+    code, output = _run_fast_admission(
+        tmp_path, fast="success", reviews=reviews, event_name="workflow_run"
+    )
+    assert code == 0
+    assert f"event_action={action}" in output
+    assert ("reviewed=true" in output) is dedup
+    assert (
+        "steps.fast-admission.outputs.event_action"
+        in (_steps()["trigger"]["env"]["EVENT_ACTION"])
+    )
 
 
 @pytest.mark.parametrize("body", [None, "", " \n\t"])
@@ -612,61 +716,59 @@ def test_fast_admission_keeps_explicit_bot_verdicts(tmp_path: Path, state: str) 
     assert "reviewed=true" in output
 
 
-def _concurrency_lane(event: str, action: str, label: str, fork: bool) -> str:
-    """Evaluate the concurrency-group lane expression for one event.
-
-    The expression only uses ``==``, ``!=``, ``&&``, ``||``, parentheses,
-    string literals and ``github.*`` lookups, so a token rewrite into Python
-    evaluates it faithfully (``a && b || c`` keeps Actions' value semantics).
-    """
+@pytest.mark.parametrize(
+    ("event", "action", "label", "fork", "ci_run", "selected_fork", "expected"),
+    [
+        ("pull_request", "synchronize", "", False, "99", "", True),
+        ("pull_request", "synchronize", "", True, "99", "", False),
+        ("pull_request", "labeled", "preloop-review", False, "", "", True),
+        ("pull_request", "labeled", "preloop-review", True, "", "", False),
+        ("pull_request", "labeled", "needs-triage", False, "", "", False),
+        ("pull_request", "unlabeled", "preloop-skip-review", False, "", "", True),
+        ("pull_request", "unlabeled", "needs-triage", False, "", "", False),
+        ("workflow_run", "completed", "", True, "", "7", True),
+        ("workflow_run", "completed", "", False, "", "", False),
+        ("workflow_dispatch", "", "", False, "", "", True),
+    ],
+)
+def test_only_admitted_events_join_the_review_concurrency_group(
+    event: str,
+    action: str,
+    label: str,
+    fork: bool,
+    ci_run: str,
+    selected_fork: str,
+    expected: bool,
+) -> None:
+    """Skipped jobs never cancel an active review for their PR."""
     doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    group = doc["concurrency"]["group"]
-    expression = group.rsplit("${{", 1)[1].rsplit("}}", 1)[0]
+    assert "concurrency" not in doc
+    trigger = doc["jobs"]["trigger"]
+    assert trigger["concurrency"] == {
+        "group": (
+            "preloop-flow-${{ github.event.pull_request.number || inputs.pr || "
+            "needs.fork.outputs.pr }}"
+        ),
+        "cancel-in-progress": True,
+    }
     values = {
+        "cancelled()": False,
+        "contains(github.event.pull_request.labels.*.name, 'preloop-skip-review')": False,
         "github.event_name": event,
         "github.event.action": action,
         "github.event.label.name": label,
         "github.event.pull_request.head.repo.full_name": (
-            "someone/preloop" if fork else "preloop/preloop"
+            "example/fork" if fork else "preloop/preloop"
         ),
+        "github.event.pull_request.user.login": "octocat",
+        "github.actor": "octocat",
         "github.repository": "preloop/preloop",
+        "inputs.ci_run": ci_run,
+        "needs.fork.result": "success" if selected_fork else "skipped",
+        "needs.fork.outputs.pr": selected_fork,
     }
-    python = expression.replace("&&", " and ").replace("||", " or ")
+    expression = trigger["if"].replace("&&", " and ").replace("||", " or ")
+    expression = re.sub(r"!(?!=)", "not ", expression)
     for name in sorted(values, key=len, reverse=True):
-        python = python.replace(name, repr(values[name]))
-    assert "github." not in python, python
-    return eval(python)  # noqa: S307 - expression read from our own workflow
-
-
-@pytest.mark.parametrize("fork", [False, True])
-@pytest.mark.parametrize(
-    ("action", "label", "lane"),
-    [
-        ("labeled", "preloop-review", "review"),
-        ("unlabeled", "preloop-skip-review", "review"),
-        ("labeled", "needs-triage", "noop"),
-        ("unlabeled", "needs-triage", "noop"),
-        ("labeled", "preloop-skip-review", "noop"),
-    ],
-)
-def test_only_owned_label_changes_join_the_review_lane(
-    fork: bool, action: str, label: str, lane: str
-) -> None:
-    """Any other label change must not cancel a running review, fork or not."""
-    assert _concurrency_lane("pull_request_target", action, label, fork) == lane
-
-
-@pytest.mark.parametrize(
-    ("event", "fork", "lane"),
-    [
-        ("pull_request", False, "review"),
-        ("pull_request_target", True, "review"),
-        ("pull_request_target", False, "noop"),
-        ("pull_request", True, "noop"),
-    ],
-)
-def test_push_events_keep_one_review_lane_per_pr(
-    event: str, fork: bool, lane: str
-) -> None:
-    """Same-repo pushes review via CI, fork pushes via pull_request_target."""
-    assert _concurrency_lane(event, "synchronize", "", fork) == lane
+        expression = expression.replace(name, repr(values[name]))
+    assert eval(f"({expression})") is expected  # noqa: S307 - our workflow expression

@@ -309,6 +309,8 @@ type managedEnrollmentOptions struct {
 	// would-prompt tool calls to Preloop's mobile/watch approval flow. Off by
 	// default; enabled via `preloop agents onboard --approvals`.
 	Approvals bool
+	// HumanItems wires the ask_user bridge into Claude Code (--human-items).
+	HumanItems bool
 	// NoUsageHooks skips the Cursor usage/session hooks that onboarding
 	// installs by default (`preloop agents onboard Cursor --no-usage-hooks`).
 	// Other agents are unaffected.

@@ -1,0 +1,97 @@
+{
+  "type": "object",
+  "properties": {
+    "question": {
+      "type": "string",
+      "description": "The question to ask the human"
+    },
+    "options": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "Optional list of answer options to offer"
+    },
+    "allow_free_text": {
+      "type": "boolean",
+      "description": "Whether the user may type a free-text answer (default true)"
+    },
+    "context": {
+      "type": "string",
+      "description": "Optional additional context shown to the human"
+    },
+    "items": {
+      "type": "array",
+      "description": "Optional rows the question is about (findings, files, hosts). Each row: id (required), title, description, severity, badges, href. A question with items is answered in Preloop, not in the terminal.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string"},
+          "title": {"type": "string"},
+          "label": {"type": "string"},
+          "description": {"type": "string"},
+          "severity": {"type": "string"},
+          "badges": {"type": "array", "items": {"type": "string"}},
+          "href": {"type": "string"}
+        },
+        "required": ["id"]
+      }
+    },
+    "input_schema": {
+      "type": "object",
+      "description": "Optional JSON Schema subset describing the shape of the answer. A flat object of string, number, integer and boolean fields is shown as a terminal form; anything deeper is answered in Preloop."
+    },
+    "approval_workflow": {
+      "type": "string",
+      "description": "Optional name of the approval workflow to route the question to"
+    },
+    "timeout_seconds": {
+      "type": "integer",
+      "description": "Optional decision window in seconds"
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["decide", "act", "provide"],
+      "description": "decide (default): pick an answer. act: the human must do something. provide: the human must supply information."
+    },
+    "urgency": {
+      "type": "string",
+      "enum": ["now", "today", "whenever"],
+      "description": "How soon the answer is needed"
+    },
+    "due": {
+      "type": "string",
+      "description": "ISO 8601 date-time the answer is needed by"
+    },
+    "default_option": {
+      "type": "string",
+      "description": "The option to apply when nobody answers by the due time"
+    },
+    "apply_default_at_due": {
+      "type": "boolean",
+      "description": "Apply default_option automatically at the due time"
+    },
+    "blocks": {
+      "type": "string",
+      "description": "What this question blocks, in one sentence"
+    },
+    "source": {
+      "type": "string",
+      "description": "Where the question came from (file, ticket, step)"
+    },
+    "continuation": {
+      "type": "object",
+      "description": "What you do while the question is open",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["waiting", "resume", "record"],
+          "description": "waiting (default): wait for the answer. resume: carry on; the answer arrives at a later session in this repository. record: the answer is only recorded."
+        },
+        "brief": {
+          "type": "string",
+          "description": "Your own plan for when the answer arrives, at most 1,500 characters"
+        }
+      }
+    }
+  },
+  "required": ["question"]
+}

@@ -176,6 +176,39 @@ def test_approval_requires_green_ci_in_the_original_pr_scope(
     assert not forge.dispatches
 
 
+def test_follow_up_needs_no_jobs_api_for_known_red_ci() -> None:
+    """The completed run already rules out full admission."""
+
+    class FailedRunForge(Forge):
+        def pages(self, path: str, key: str = "") -> list[dict]:
+            """Fail if the controller fetches irrelevant job details."""
+            assert not path.endswith("/jobs")
+            return super().pages(path, key)
+
+    forge = FailedRunForge()
+    forge.conclusion = "failure"
+    assert approve_full(forge, 1) == "current CI is not green"
+    assert not forge.dispatches
+
+
+def test_follow_up_reports_unavailable_github_api(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Availability failures stay explicit and stop approval admission."""
+    from subprocess import CompletedProcess
+
+    from ci_control import GitHub
+
+    monkeypatch.setattr(
+        "ci_control.subprocess.run",
+        lambda *args, **kwargs: CompletedProcess(
+            args, 1, "", "gh: Bad Gateway (HTTP 502)"
+        ),
+    )
+    with pytest.raises(RuntimeError, match=r"GitHub API unavailable: .* HTTP 502"):
+        GitHub("example/project").pages("actions/runs/2/jobs", "jobs")
+
+
 @pytest.mark.parametrize("fast", ["failure", "skipped", "cancelled", None])
 def test_non_green_fast_never_dispatches(fast: str | None) -> None:
     """Missing, skipped, cancelled and failed gates remain closed."""

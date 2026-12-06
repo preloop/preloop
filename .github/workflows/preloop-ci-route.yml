@@ -1,8 +1,9 @@
 name: Restricted CI review route
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_run:
+    workflows: [Restricted CI review request]
+    types: [requested]
 
 permissions:
   contents: read
@@ -10,14 +11,14 @@ permissions:
 
 # Queue runs so the authenticated polling step can stop obsolete owned work.
 concurrency:
-  group: preloop-ci-route-${{ github.event.pull_request.number }}
+  group: preloop-ci-route-${{ github.event.workflow_run.pull_requests[0].number || github.run_id }}
   cancel-in-progress: false
 
 env:
   PRELOOP_DISABLE_TELEMETRY: 'true'
-  CI_PR: ${{ github.event.pull_request.number }}
-  CI_HEAD: ${{ github.event.pull_request.head.sha }}
-  CI_BASE: ${{ github.event.pull_request.base.sha }}
+  CI_PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+  CI_HEAD: ${{ github.event.workflow_run.head_sha }}
+  CI_BASE: ${{ github.event.workflow_run.pull_requests[0].base.sha }}
   CI_URL: ${{ vars.PRELOOP_CI_ROUTE_URL }}
   CI_FLOW: ${{ vars.PRELOOP_CI_ROUTE_FLOW_ID }}
   CI_PROJECT: ${{ vars.PRELOOP_CI_ROUTE_PROJECT_ID }}
@@ -27,18 +28,37 @@ jobs:
     # Never even load the CI secret for a fork or Dependabot event.
     if: >-
       vars.PRELOOP_CI_ROUTE_ENABLED == 'enabled' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.draft == false &&
-      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.path == '.github/workflows/preloop-ci-route-request.yml' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.pull_requests[0].head.repo.id == github.event.repository.id &&
+      github.event.workflow_run.pull_requests[0].base.repo.id == github.event.repository.id &&
+      github.event.workflow_run.pull_requests[0].head.sha == github.event.workflow_run.head_sha &&
+      !github.event.workflow_run.pull_requests[1] &&
+      github.event.workflow_run.actor.login != 'dependabot[bot]' &&
       github.actor != 'dependabot[bot]'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      eligible: ${{ steps.paths.outputs.eligible }}
+      eligible: ${{ steps.paths.outputs.eligible == 'true' && steps.config.outputs.configured == 'true' }}
       trusted_sha: ${{ steps.paths.outputs.trusted_sha }}
     steps:
+      # Pin downstream jobs to the reviewed default-branch copy selected here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Require every changed path inside the subset
+        id: paths
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CI_PATHS: ${{ vars.PRELOOP_CI_ROUTE_PATHS }}
+        run: |
+          echo "trusted_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          python scripts/ci_review_route.py gate
       - name: Check operator configuration
         id: config
+        if: steps.paths.outputs.eligible == 'true'
         env:
           CI_KEY: ${{ secrets.PRELOOP_CI_ROUTE_TOKEN }}
         run: |
@@ -47,21 +67,6 @@ jobs:
           else
             echo 'Restricted CI review skipped: operator configuration is incomplete.'
           fi
-      # Pin downstream jobs to the reviewed default-branch copy selected here.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.config.outputs.configured == 'true'
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
-      - name: Require every changed path inside the subset
-        id: paths
-        if: steps.config.outputs.configured == 'true'
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          CI_PATHS: ${{ vars.PRELOOP_CI_ROUTE_PATHS }}
-        run: |
-          echo "trusted_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          python scripts/ci_review_route.py gate
 
   complete:
     needs: select
