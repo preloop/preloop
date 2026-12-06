@@ -212,12 +212,9 @@ def test_ci_aggregator_fails_when_pick_runner_fails() -> None:
     """A crashed pick must not read as a path-filter skip on the required check."""
     aggregator = load_ci_jobs()["ci"]
     assert "pick-runner" in aggregator["needs"]
-    for step in aggregator["steps"]:
-        if step.get("name") == "Require every suite to have passed or been skipped":
-            assert "check pick-runner" in step["run"]
-            assert step["env"]["PICKRUNNER"] == "${{ needs.pick-runner.result }}"
-            return
-    raise AssertionError("ci aggregator has no result-check step")
+    step = next(s for s in aggregator["steps"] if "CI_NEEDS" in s.get("env", {}))
+    assert step["env"]["CI_NEEDS"] == "${{ toJSON(needs) }}"
+    assert "python3 scripts/ci_receipt.py" in step["run"]
 
 
 RECLAIM_STEP = "Reclaim self-hosted workspace ownership"
@@ -258,9 +255,10 @@ def test_root_only_steps_are_gated_to_the_github_image() -> None:
             if step.get("name") == RECLAIM_STEP:
                 continue
             if "sudo" in script or "apt-get" in script:
-                assert step.get("if") == "runner.environment == 'github-hosted'", (
-                    f"{name}: step {step.get('name')!r} needs root but is not gated"
-                )
+                assert (
+                    step.get("if", "").split(" && ")[0]
+                    == "runner.environment == 'github-hosted'"
+                ), f"{name}: step {step.get('name')!r} needs root but is not gated"
 
 
 def test_test_jobs_are_bounded_and_start_clean() -> None:
@@ -378,6 +376,7 @@ def _pick(
         PATH=f"{tmp_path}:{os.environ['PATH']}",
         BACKEND_REQUIRED="true",
         BACKEND_SHARDS="7",
+        PRIVATE_BACKEND_GROUPS="[1,2,3,4,5,6,7]",
         TRUSTED_SOURCE="true",
         RUN_ATTEMPT="1",
         RUNNER_READ_TOKEN="inventory-token",
@@ -446,6 +445,22 @@ def test_local_ready_slots_take_priority_over_aws_then_hosted(tmp_path: Path) ->
     ]
     assert outputs["observed_idle"] == "2"
     assert outputs["self_hosted"] == "true"
+
+
+def test_private_pool_only_receives_jobs_that_fit_its_budget(tmp_path: Path) -> None:
+    """An idle private slot cannot claim a shard budgeted for hosted only."""
+    outputs = _pick(
+        tmp_path,
+        "late",
+        [_runner(LOCAL_POSTGRES)] * 2,
+        BACKEND_SHARDS="3",
+        PRIVATE_BACKEND_GROUPS="[2]",
+    )
+    assert json.loads(outputs["backend_runner"]) == {
+        "1": HOSTED,
+        "2": LOCAL_POSTGRES,
+        "3": HOSTED,
+    }
 
 
 def test_aws_off_even_with_hosted_congestion(tmp_path: Path) -> None:

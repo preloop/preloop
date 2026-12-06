@@ -57,6 +57,34 @@ def test_failed_install_is_not_published_to_path(
     assert not output.exists()
 
 
+def test_system_venv_is_reused_within_the_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """System setup already created this isolated environment and installed pip."""
+    lock = tmp_path / "requirements.txt"
+    lock.touch()
+    venv = tmp_path / "job" / "preloop-python"
+    python = venv / "bin" / "python"
+    monkeypatch.setattr(installer.sys, "prefix", str(venv))
+    monkeypatch.setattr(installer.sys, "executable", str(python))
+    run = Mock()
+    monkeypatch.setattr(installer.subprocess, "run", run)
+    assert installer.install(tmp_path, venv.parent, lock.name, False) == python.parent
+    run.assert_called_once_with(
+        [
+            "uv",
+            "pip",
+            "install",
+            "--python",
+            str(python),
+            "--require-hashes",
+            "-r",
+            str(lock),
+        ],
+        check=True,
+    )
+
+
 def test_archive_cache_is_hosted_only_and_keyed_to_lockfile() -> None:
     action = yaml.safe_load((ACTION / "action.yml").read_text())
     setup = action["runs"]["steps"][0]

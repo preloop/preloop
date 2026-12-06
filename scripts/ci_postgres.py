@@ -212,6 +212,11 @@ def _start_ephemeral_server(
         capture_output=True,
         text=True,
     )
+    storage = []
+    if os.environ.get("PRELOOP_CI_POSTGRES_TMPFS") == "true":
+        # Only the disposable container uses this path. Persistent runners'
+        # existing servers are untouched.
+        storage = ["--tmpfs", "/var/lib/postgresql/data:rw,size=1g"]
     subprocess.run(
         [
             "docker",
@@ -221,6 +226,7 @@ def _start_ephemeral_server(
             container,
             "-p",
             f"127.0.0.1:{port}:5432",
+            *storage,
             "-e",
             "POSTGRES_USER",
             "-e",

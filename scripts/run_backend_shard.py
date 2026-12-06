@@ -155,6 +155,16 @@ SPLIT_FRACTION = 1 / 3
 DEFAULT_MAX_RATIO = 1.15
 _PARAMS = re.compile(r"\[.*\]$")
 
+# JUnit totals include worker contention. In two green hosted runs, four
+# xdist workers delivered at least 3.4 case-seconds per wall second before
+# collection. Reserve time for setup, collection and teardown independently.
+JOB_BUDGET = 300
+HOSTED_RATE = 3.3
+HOSTED_OVERHEAD = 95
+PRIVATE_RATE = 1.0
+PRIVATE_OVERHEAD = 110
+SQLALCHEMY_CHECK = 12
+
 
 def _test_functions(path: Path) -> set[str]:
     """Return ``Class::test`` / ``test`` names defined in one file, statically."""
@@ -317,6 +327,80 @@ def _load_durations(path: Path) -> dict[str, float]:
     return {str(k): float(v) for k, v in loaded.items()}
 
 
+def budget_plan(files: list[str], durations: dict[str, float], root: Path) -> dict:
+    """Pack every selected file into jobs with a five-minute predicted wall time."""
+    weights, nodes = file_weights(files, durations, root)
+    shards: list[dict] = []
+    split_files: list[str] = []
+    for serial in (False, True):
+        rate = 1.0 if serial else HOSTED_RATE
+        overhead = HOSTED_OVERHEAD
+        # Leave space for the compatibility check on at least one group,
+        # including a selective run that has only one group.
+        capacity = (JOB_BUDGET - overhead - SQLALCHEMY_CHECK) * rate
+        items: dict[str, tuple[str, list[str] | None, float]] = {}
+        for path in sorted(files):
+            if (path in SERIAL_FILES) != serial:
+                continue
+            weight = weights[path]
+            if weight <= capacity or serial or len(nodes[path]) < 2:
+                items[path] = (path, None, weight)
+                continue
+            count = min(len(nodes[path]), math.ceil(weight / (0.85 * capacity)))
+            extra = weight - sum(nodes[path].values())
+            for index, group in enumerate(_lpt(list(nodes[path].items()), count)):
+                # The collector assigns unseen nodes to the first group
+                # containing the file. Reserve the estimate on every slice.
+                seconds = sum(nodes[path][node] for node in group) + extra
+                items[f"{path}#{index}"] = (path, group, seconds)
+            split_files.append(path)
+
+        for path, _, seconds in items.values():
+            if seconds > capacity:
+                raise ValueError(f"{path} exceeds the {JOB_BUDGET}s shard budget")
+        if not items:
+            continue
+        costs = {key: item[2] for key, item in items.items()}
+        count = math.ceil(sum(costs.values()) / capacity)
+        while True:
+            groups = _lpt(list(costs.items()), count)
+            loads = [sum(costs[key] for key in group) for group in groups]
+            if max(loads) <= capacity:
+                break
+            count += 1
+
+        for keys, seconds in zip(groups, loads, strict=True):
+            paths = sorted({items[key][0] for key in keys})
+            owned: dict[str, list[str]] = {}
+            for key in keys:
+                path, group, _ = items[key]
+                if group is not None:
+                    owned.setdefault(path, []).extend(group)
+            shards.append(
+                {
+                    "files": paths,
+                    "nodes": owned,
+                    "seconds": round(seconds, 3),
+                    "serial": serial,
+                    "hosted_seconds": round(overhead + seconds / rate, 2),
+                    "private_seconds": round(
+                        PRIVATE_OVERHEAD + seconds / PRIVATE_RATE, 2
+                    ),
+                }
+            )
+    # Run the compatibility test on a shard with enough room for both versions.
+    compatibility = min(shards, key=lambda shard: shard["hosted_seconds"])
+    compatibility["hosted_seconds"] += SQLALCHEMY_CHECK
+    compatibility["private_seconds"] += SQLALCHEMY_CHECK
+    if len(shards) > 99:
+        raise ValueError("Backend plan exceeds the routing limit of 99 groups")
+    return {
+        "shards": shards,
+        "split_files": split_files,
+        "compatibility_group": shards.index(compatibility) + 1,
+    }
+
+
 def command_plan(args: argparse.Namespace, root: Path) -> int:
     """Write a plan, print predicted seconds, and enforce the balance ratio."""
     files = discover_files(root)
@@ -328,6 +412,26 @@ def command_plan(args: argparse.Namespace, root: Path) -> int:
             print("::error::the selection receipt names no collectable test file")
             return 2
     durations = _load_durations(args.durations)
+    if getattr(args, "budget", False):
+        plan = budget_plan(files, durations, root)
+        args.out.write_text(json.dumps(plan, indent=1) + "\n")
+        lines = ["Predicted hosted job seconds (300s budget):"]
+        private_groups = []
+        for group, shard in enumerate(plan["shards"], 1):
+            lines.append(f"- shard {group}: {shard['hosted_seconds']:.1f}s")
+            if shard["private_seconds"] <= JOB_BUDGET:
+                private_groups.append(group)
+        print("\n".join(lines))
+        if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(summary, "a", encoding="utf-8") as handle:
+                handle.write("\n".join(lines) + "\n")
+        if output := os.environ.get("GITHUB_OUTPUT"):
+            groups = list(range(1, len(plan["shards"]) + 1))
+            with open(output, "a", encoding="utf-8") as handle:
+                handle.write(f"count={len(groups)}\ngroups={json.dumps(groups)}\n")
+                handle.write(f"private_groups={json.dumps(private_groups)}\n")
+                handle.write(f"compatibility_group={plan['compatibility_group']}\n")
+        return 0
     serial = sorted(SERIAL_FILES.intersection(files))
     regular = [path for path in files if path not in SERIAL_FILES]
     plan: dict = {"shards": [], "split_files": []}
@@ -405,11 +509,21 @@ def command_run(args: argparse.Namespace, root: Path) -> int:
         options = ["-n", str(workers), "--dist", "worksteal", *options]
     print(
         f"Shard {args.group}/{len(plan['shards'])}: {len(shard['files'])} files,"
-        f" {len(shard['deselect'])} deselected nodes, {workers} workers,"
+        f" {workers} workers,"
         f" predicted {shard['seconds']:.0f}s serial",
         flush=True,
     )
-    deselect = [arg for node in shard["deselect"] for arg in ("--deselect", node)]
+    if shard.get("nodes"):
+        env["PRELOOP_CI_PARTITION"] = json.dumps(
+            {"plan": str(args.plan.resolve()), "group": args.group}
+        )
+        env["PYTHONPATH"] = os.pathsep.join(
+            [str(Path(__file__).resolve().parent), env.get("PYTHONPATH", "")]
+        )
+        options = ["-p", "ci_backend_partition", *options]
+    deselect = [
+        arg for node in shard.get("deselect", []) for arg in ("--deselect", node)
+    ]
     return subprocess.run(
         [sys.executable, "-m", "pytest", *shard["files"], *deselect, *options],
         cwd=root,
@@ -422,7 +536,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     planner = sub.add_parser("plan", help="write a balanced shard plan")
-    planner.add_argument("--shards", type=int, required=True)
+    size = planner.add_mutually_exclusive_group(required=True)
+    size.add_argument("--shards", type=int)
+    size.add_argument("--budget", action="store_true", help="size jobs to 300 seconds")
     planner.add_argument("--durations", type=Path, required=True)
     planner.add_argument("--out", type=Path, required=True)
     planner.add_argument("--max-ratio", type=float, default=DEFAULT_MAX_RATIO)

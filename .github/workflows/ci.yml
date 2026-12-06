@@ -11,7 +11,7 @@
 # graph, scripts/ci_select.py) on PRs and on `main` pushes, in as many shards
 # as that selection needs. Version tags, the `ci:full` label, full reruns,
 # stacked PRs, the merge queue, the nightly schedule and manual runs run the
-# whole suite in all 6 shards (ci_select.SHARDS). The receipt (ci-selection artifact) records
+# whole suite. The receipt (ci-selection artifact) records
 # which files ran and why.
 #
 # Make the `CI` aggregator the required check. Individual shards may be
@@ -92,9 +92,7 @@ jobs:
       upgrade: ${{ steps.out.outputs.upgrade }}
       claude: ${{ steps.out.outputs.claude }}
       backend_full: ${{ steps.out.outputs.backend_full }}
-      backend_shards: ${{ steps.out.outputs.backend_shards }}
-      backend_jobs: ${{ steps.out.outputs.backend_jobs }}
-      backend_groups: ${{ steps.out.outputs.backend_groups }}
+      frontend_groups: ${{ steps.frontend.outputs.groups }}
       lint_runner: ${{ steps.light.outputs.lint_runner }}
       cli_fast_runner: ${{ steps.light.outputs.cli_fast_runner }}
       light_claimed: ${{ steps.light.outputs.light_claimed }}
@@ -117,6 +115,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/ci_select.py
+      - name: Plan frontend browser shards
+        if: steps.out.outputs.frontend == 'true'
+        id: frontend
+        run: python3 scripts/ci_frontend_shards.py plan
       - name: Retain selection receipt
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -168,7 +170,8 @@ jobs:
       contents: read
       actions: read # Observe the hosted backend queue in other CI runs.
     name: Pick test runner
-    needs: changes
+    needs: [changes, backend-plan]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.backend-plan.result == 'success' || needs.backend-plan.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -192,7 +195,8 @@ jobs:
           # Empty on forks and Dependabot: secrets are not exposed there.
           RUNNER_READ_TOKEN: ${{ secrets.CI_RUNNER_READ_TOKEN }}
           BACKEND_REQUIRED: ${{ needs.changes.outputs.backend }}
-          BACKEND_SHARDS: ${{ needs.changes.outputs.backend_jobs }}
+          BACKEND_SHARDS: ${{ needs.backend-plan.outputs.count }}
+          PRIVATE_BACKEND_GROUPS: ${{ needs.backend-plan.outputs.private_groups }}
           FRONTEND_REQUIRED: ${{ needs.changes.outputs.frontend }}
           LIGHT_RUNNERS: ${{ vars.CI_LIGHT_RUNNERS }}
           LIGHT_CLAIMED: ${{ needs.changes.outputs.light_claimed }}
@@ -329,10 +333,6 @@ jobs:
 
       - name: Install frontend dependencies
         run: cd frontend && npm ci
-
-      - name: Frontend format and type checks
-        if: needs.changes.outputs.frontend == 'true'
-        run: cd frontend && npm run format:check && npm run typecheck
 
       - name: Typecheck CI selection and control scripts
         run: mypy --follow-imports=skip --ignore-missing-imports scripts/ci_select.py scripts/ci_import_graph.py scripts/ci_control.py scripts/ci_receipt.py
@@ -583,12 +583,8 @@ jobs:
         run: python -m pytest backend/tests/test_nginx_headers_smoke.py -q
 
   # Plan the shards once per run so every shard reads the same partition.
-  # Durations come from the newest main-branch cache entry written by
-  # backend-durations; without one, .github/backend-shard-durations.json
-  # (file-level, measured under xdist) is the fallback.
-  # Files are packed heaviest first (non-contiguous); a file heavier than a
-  # third of a shard is split at test-node level. The plan step fails when
-  # the predicted max shard exceeds 1.15x the mean.
+  # Restore recorded case times from main, with a committed fallback.
+  # The matrix and routing eligibility come from the same five-minute plan.
   backend-plan:
     permissions:
       contents: read
@@ -597,6 +593,11 @@ jobs:
     needs: changes
     if: needs.changes.outputs.backend == 'true'
     timeout-minutes: 5
+    outputs:
+      count: ${{ steps.plan.outputs.count }}
+      groups: ${{ steps.plan.outputs.groups }}
+      private_groups: ${{ steps.plan.outputs.private_groups }}
+      compatibility_group: ${{ steps.plan.outputs.compatibility_group }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -613,24 +614,17 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-selection
-      # Plans only the selected files into the selection's shard count. The
-      # balance check applies to whole-suite plans; a handful of files cannot
-      # always pack within 1.15x.
-      - name: Plan shards and check predicted balance
-        env:
-          SHARDS: ${{ needs.changes.outputs.backend_shards }}
-          BACKEND_FULL: ${{ needs.changes.outputs.backend_full }}
+      - name: Plan shards within the wall-time budget
+        id: plan
         run: |
           durations=.ci-durations/pytest-durations.json
           if [ ! -s "$durations" ]; then
             echo "no cached main durations; using the committed fallback"
             durations=.github/backend-shard-durations.json
           fi
-          ratio=1.15
-          if [ "$BACKEND_FULL" != "true" ]; then ratio=1000; fi
-          python3 scripts/run_backend_shard.py plan --shards "$SHARDS" \
-            --selection ci-selection.json \
-            --durations "$durations" --out backend-shard-plan.json --max-ratio "$ratio"
+          python3 scripts/run_backend_shard.py plan --budget \
+            --selection ci-selection.json --durations "$durations" \
+            --out backend-shard-plan.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           overwrite: true
@@ -638,7 +632,7 @@ jobs:
           path: backend-shard-plan.json
           retention-days: 7
 
-  # The last group runs selected subprocess-heavy files serially. Each other
+  # Subprocess-heavy files run in serial groups. Each regular
   # group runs its planned files with pytest-xdist (--dist worksteal),
   # one cloned database per worker. Coverage is still collected in every
   # shard and combined before the 60% floor.
@@ -654,20 +648,20 @@ jobs:
   test-backend:
     permissions:
       contents: read
-    name: Backend Tests (${{ matrix.group }}/${{ needs.changes.outputs.backend_jobs }})
+    name: Backend Tests (${{ matrix.group }}/${{ needs.backend-plan.outputs.count }})
     # Retry attempts bypass cached picker outputs: rerun-failed-jobs does not
     # rerun a successful picker. Recovery must never requeue a lost spot slot.
     runs-on: ${{ github.run_attempt > 1 && 'ubuntu-24.04' || fromJSON(needs.pick-runner.outputs.backend_runner)[format('{0}', matrix.group)] }}
     needs: [changes, backend-plan, pick-runner]
     if: ${{ !cancelled() && needs.backend-plan.result == 'success' && needs.pick-runner.result == 'success' && needs.changes.outputs.backend == 'true' }}
-    # Hang bound, not a speed target: the self-hosted pool (6-CPU slice
-    # shared by three runners) measured 11-15+ min for one serial shard.
-    timeout-minutes: 25
+    timeout-minutes: 15
     strategy:
       fail-fast: false
+      # Leave six of the organization's 20 hosted slots available to other
+      # jobs when a full backend matrix is ready.
+      max-parallel: 14
       matrix:
-        # 1..N, N from the selection: 6 for the whole suite.
-        group: ${{ fromJSON(needs.changes.outputs.backend_groups) }}
+        group: ${{ fromJSON(needs.backend-plan.outputs.groups) }}
 
     env:
       OPENAI_API_KEY: mock_key
@@ -765,6 +759,8 @@ jobs:
         uses: ./.github/actions/install-ci-python-deps
 
       - name: Prepare Postgres
+        env:
+          PRELOOP_CI_POSTGRES_TMPFS: ${{ runner.environment == 'github-hosted' }}
         run: python scripts/ci_postgres.py prepare
 
       - name: Initialize database
@@ -792,7 +788,7 @@ jobs:
       # The locked backend suite uses SQLAlchemy 2.0. Exercise newer bind
       # rendering too: 2.1 adds VARCHAR casts that exposed untyped JSON paths.
       - name: Check subscription aggregates with current SQLAlchemy
-        if: matrix.group == 1
+        if: matrix.group == fromJSON(needs.backend-plan.outputs.compatibility_group)
         run: |
           uv pip install --python "$(command -v python)" \
             --require-hashes -r .github/requirements/sqlalchemy-21.txt
@@ -839,7 +835,7 @@ jobs:
       contents: read
     name: Refresh backend test durations
     runs-on: ubuntu-24.04
-    needs: [changes, test-backend]
+    needs: [changes, backend-plan, test-backend]
     if: ${{ !cancelled() && needs.test-backend.result == 'success' && needs.changes.outputs.backend_full == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
     timeout-minutes: 10
     steps:
@@ -857,7 +853,7 @@ jobs:
           merge-multiple: true
       - name: Convert JUnit times to node durations
         env:
-          SHARDS: ${{ needs.changes.outputs.backend_jobs }}
+          SHARDS: ${{ needs.backend-plan.outputs.count }}
         run: |
           mkdir -p .ci-durations
           python3 scripts/ci_refresh_durations.py test-results --shards "$SHARDS" \
@@ -875,11 +871,20 @@ jobs:
   test-frontend:
     permissions:
       contents: read
-    name: Frontend Tests
-    runs-on: ${{ fromJSON(github.run_attempt == 1 && needs.pick-runner.outputs.frontend_runner || '"ubuntu-24.04"') }}
+    name: ${{ matrix.name }}
+    runs-on: ${{ fromJSON(matrix.kind == 'checks' && github.run_attempt == 1 && needs.pick-runner.outputs.frontend_runner || '"ubuntu-24.04"') }}
     needs: [changes, pick-runner]
     if: ${{ !cancelled() && needs.pick-runner.result == 'success' && needs.changes.outputs.frontend == 'true' }}
-    timeout-minutes: 45
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.frontend_groups) }}
+    env:
+      CHROMIUM_PROBE: |
+        import { chromium } from "playwright";
+        const browser = await chromium.launch();
+        await browser.close();
     defaults:
       run:
         working-directory: frontend
@@ -895,19 +900,19 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
+          package-manager-cache: false
+          cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
           cache-dependency-path: frontend/package-lock.json
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --prefer-offline
 
-      - name: Check formatting
-        run: npm run format:check
-
-      - name: Typecheck
-        run: npm run typecheck
+      - name: Check formatting and types
+        if: matrix.kind == 'checks'
+        run: npm run format:check && npm run typecheck
 
       - name: Production build
+        if: matrix.kind == 'checks'
         run: |
           npm run build
           # dist/vendor holds third-party files copied verbatim (Shoelace's
@@ -930,60 +935,78 @@ jobs:
           fi
 
       - name: Identify the Playwright browser build
+        if: runner.environment == 'github-hosted'
         id: playwright
         run: |
           . /etc/os-release
           version=$(node -p "require('@playwright/test/package.json').version")
-          {
-            printf 'platform=%s-%s\n' "$ID" "$VERSION_ID"
-            printf 'version=%s\n' "$version"
-          } >> "$GITHUB_OUTPUT"
+          printf 'key=playwright-shell-%s-%s-%s-%s\n' \
+            "$RUNNER_ARCH" "$ID" "$VERSION_ID" "$version" >> "$GITHUB_OUTPUT"
 
-      # Playwright ships browser builds per distro and release. Local and AWS
-      # both report self-hosted and can use different Linux distributions.
-      - name: Cache Playwright browsers
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore Playwright Chromium headless shell
+        if: runner.environment == 'github-hosted'
+        id: browser-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.arch }}-${{ steps.playwright.outputs.platform }}-${{ steps.playwright.outputs.version }}
+          key: ${{ steps.playwright.outputs.key }}
 
-      # GitHub-hosted only: the runner image preconfigures Google's
-      # chrome-stable apt source, which this job never uses. Its index
-      # intermittently fails with "Hash Sum mismatch" and takes
-      # "playwright install --with-deps" down with it (main and five PRs on
-      # 2026-09-09). Needs root, and a self-hosted runner user may have no
-      # sudo and no such apt source, so it is skipped there.
-      - name: Drop the runner image's chrome apt source
-        if: runner.environment == 'github-hosted'
-        run: sudo rm -f /etc/apt/sources.list.d/google-chrome*.list /etc/apt/sources.list.d/google.list
-
-      # --with-deps shells out to apt-get as root and only knows Ubuntu
-      # package names, so it is used on the GitHub image only. A self-hosted
-      # runner installs the browser into ~/.cache/ms-playwright without
-      # touching the system; its OS libraries are a one-time setup on that
-      # machine ("npx playwright install-deps" as root, once).
-      - name: Install Playwright browsers
-        env:
-          WITH_DEPS: ${{ runner.environment == 'github-hosted' && '--with-deps' || '' }}
+      - name: Prepare Playwright Chromium
+        id: chromium
         run: |
-          # Retry: a no-op for cached browsers.
-          for attempt in 1 2 3; do
-            # shellcheck disable=SC2086 # WITH_DEPS is one flag or empty
-            npx playwright install $WITH_DEPS chromium && exit 0
-            echo "playwright install failed (attempt $attempt), retrying in 15s"
-            sleep 15
-          done
-          echo "playwright install failed after 3 attempts" >&2
-          exit 1
+          npx playwright install --only-shell chromium
+          if node --input-type=module -e "$CHROMIUM_PROBE"; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Run tests
-        run: npm run test
+      - name: Install missing Chromium system libraries
+        if: runner.environment == 'github-hosted' && steps.chromium.outputs.ready == 'false'
+        run: |
+          # The runner image has a Chrome apt source that can fail to update.
+          sudo rm -f /etc/apt/sources.list.d/google-chrome*.list /etc/apt/sources.list.d/google.list
+          npx playwright install-deps chromium
 
-      # Builds the console with a SaaS fixture brand and loads every route
-      # under the enforced Content-Security-Policy (#2280), analytics off and
-      # on; fails on any CSP violation.
+      - name: Verify Chromium after system setup
+        if: steps.chromium.outputs.ready == 'false'
+        run: node --input-type=module -e "$CHROMIUM_PROBE"
+
+      - name: Save Playwright Chromium headless shell
+        if: runner.environment == 'github-hosted' && matrix.kind == 'checks' && steps.browser-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.playwright.outputs.key }}
+
+      - name: Run browser tests
+        if: matrix.kind == 'browser'
+        env:
+          PRELOOP_TEST_CONCURRENCY: '2'
+          PRELOOP_BROWSER_TIMINGS: browser-timings.json
+          TEST_FILES: ${{ toJSON(matrix.files) }}
+        run: |
+          mapfile -t files < <(jq -r '.[]' <<< "$TEST_FILES")
+          ./node_modules/.bin/web-test-runner "${files[@]}"
+
+      - name: Retain browser case durations
+        if: matrix.kind == 'browser'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          overwrite: true
+          name: frontend-browser-timings-${{ matrix.group }}
+          path: frontend/browser-timings.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Run frontend config and fleet-map tests
+        if: matrix.kind == 'checks'
+        run: npm run test:checks && npm run test:fleet-map
+
+      # Both analytics variants use independent loopback servers.
       - name: CSP violation sweep
-        run: npm run test:csp
+        if: matrix.kind == 'checks'
+        run: npm run test:csp -- --fully-parallel --workers=2
 
   # ==========================================================================
   # Runtime Plugin Tests (Hermes + OpenClaw)
@@ -1491,6 +1514,7 @@ jobs:
       - full-secret-scan
       - full-zizmor
       - pick-runner
+      - backend-plan
       - fast
       - test-cli-windows
       - test-cli-linux
@@ -1548,7 +1572,7 @@ jobs:
       - name: Combine coverage and enforce floor
         if: needs.changes.outputs.backend == 'true' && needs.test-backend.result == 'success'
         env:
-          SHARDS: ${{ needs.changes.outputs.backend_jobs }}
+          SHARDS: ${{ needs.backend-plan.outputs.count }}
           BACKEND_FULL: ${{ needs.changes.outputs.backend_full }}
         run: |
           mapfile -t coverage_files < <(find coverage-shards -name 'coverage-data.*' -type f | sort)
@@ -1588,7 +1612,7 @@ jobs:
         id: coverage
         if: needs.changes.outputs.backend == 'true' && needs.test-backend.result == 'success'
         env:
-          SHARDS: ${{ needs.changes.outputs.backend_jobs }}
+          SHARDS: ${{ needs.backend-plan.outputs.count }}
         run: python3 scripts/ci_refresh_durations.py test-results --shards "$SHARDS" --summary
 
       - name: Enforce exact expected results and record candidate timings
