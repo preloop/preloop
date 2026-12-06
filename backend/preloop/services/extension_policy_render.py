@@ -51,26 +51,31 @@ class RenderRefusalError(ValueError):
         self.status_code = status_code
 
 
-def render_overlay(
+def render_overlay_keys(
     policy: EnforcementPolicy,
     approvals: Sequence[Approval],
     *,
-    platform: Platform,
+    hook_requirement: str,
     hook_registered: bool = False,
-) -> RenderedOverlay:
-    """Render exact settings bytes or refuse an empty/unsafe restriction.
+) -> tuple[dict[str, object], list[OmittedKey]]:
+    """Render the overlay's settings keys with no device target.
+
+    The Claude organization block (#2868) carries the same keys as the
+    device file, so both go through this function.
 
     Args:
         policy: Validated account policy.
         approvals: Durable name decisions, not per-device effective states.
-        platform: Destination operating system.
-        hook_registered: Active hook bundle exists for this account and platform.
+        hook_requirement: What to name in the refusal when
+            ``managed_hooks_only`` is on and no managed hook is registered.
+        hook_registered: A managed hook that keeps Preloop's hooks running
+            under ``allowManagedHooksOnly`` is in place.
 
     Returns:
-        Canonical settings and manifest inputs; no installation claim.
+        The verified settings keys (possibly empty) and the omitted ones.
 
     Raises:
-        RenderRefusalError: Empty policy, marketplace lockout or missing hook bundle.
+        RenderRefusalError: Marketplace lockout or missing managed hook.
     """
     candidates: dict[str, object] = {}
     omitted: list[OmittedKey] = []
@@ -138,7 +143,7 @@ def render_overlay(
         if not hook_registered:
             raise RenderRefusalError(
                 409,
-                f"Register and deploy the claude-code managed hook bundle for {platform} before enabling managed_hooks_only; user-installed Preloop hooks would be blocked",
+                f"{hook_requirement} before enabling managed_hooks_only; user-installed Preloop hooks would be blocked",
             )
         candidates["allowManagedHooksOnly"] = True
     if options.block_user_project_skills:
@@ -147,12 +152,45 @@ def render_overlay(
         candidates["disableSkillShellExecution"] = True
     if options.disable_sideload_flags:
         candidates["disableSideloadFlags"] = True
-    settings = {}
+    settings: dict[str, object] = {}
     for key, value in candidates.items():
         if key in VERIFIED_KEYS:
             settings[key] = value
         else:
             omitted.append(OmittedKey(key=key, reason="shape unverified"))
+    return settings, omitted
+
+
+def render_overlay(
+    policy: EnforcementPolicy,
+    approvals: Sequence[Approval],
+    *,
+    platform: Platform,
+    hook_registered: bool = False,
+) -> RenderedOverlay:
+    """Render exact settings bytes or refuse an empty/unsafe restriction.
+
+    Args:
+        policy: Validated account policy.
+        approvals: Durable name decisions, not per-device effective states.
+        platform: Destination operating system.
+        hook_registered: Active hook bundle exists for this account and platform.
+
+    Returns:
+        Canonical settings and manifest inputs; no installation claim.
+
+    Raises:
+        RenderRefusalError: Empty policy, marketplace lockout or missing hook bundle.
+    """
+    rows = [a for a in approvals if a.agent_kind == "claude_code"]
+    settings, omitted = render_overlay_keys(
+        policy,
+        approvals,
+        hook_requirement=(
+            f"Register and deploy the claude-code managed hook bundle for {platform}"
+        ),
+        hook_registered=hook_registered,
+    )
     if not settings:
         raise RenderRefusalError(409, NOTHING_TO_ENFORCE)
     encoded = json.dumps(settings, sort_keys=True, indent=2, ensure_ascii=False) + "\n"

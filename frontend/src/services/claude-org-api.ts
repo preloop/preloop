@@ -1,6 +1,12 @@
 import { REST_API_PREFIX } from '../api-path';
 import { extractErrorMessage, fetchWithAuth } from '../api';
 
+export type BlockSection = 'tools' | 'routing' | 'discovery' | 'overlay';
+type BootstrapMode = 'auto' | 'offer' | 'off';
+type HookFailMode = 'open' | 'closed';
+export type DeviceAction = 'verify' | 'reject' | 'offboard';
+export type KeyAction = 'rotate' | 'revoke';
+
 export interface ClaudeOrgConnection {
   id: string;
   name: string;
@@ -20,6 +26,11 @@ export interface ClaudeOrgConnection {
   /** True for a rate limit, overload or dropped connection. */
   last_error_transient?: boolean | null;
   /** Seats that have routed through the gateway; absent on older servers. */
+  block_sections?: BlockSection[];
+  discovery_enabled?: boolean;
+  bootstrap_mode?: BootstrapMode;
+  hook_fail_mode?: HookFailMode;
+  allow_device_opt_out?: boolean;
   seat_count?: number;
   last_seat_at?: string | null;
 }
@@ -37,6 +48,20 @@ export interface ClaudeOrgManagedSettings {
   managed_settings: Record<string, unknown>;
   hooks_block: Record<string, unknown>;
   notes: string[];
+  composed_settings?: Record<string, unknown>;
+  revision?: string;
+  block_copied_revision?: string | null;
+  enrollment_key_created_at?: string | null;
+  review_items_as_of?: string;
+  initial_bootstrap_mode?: BootstrapMode;
+  sections?: {
+    id: BlockSection;
+    enabled: boolean;
+    keys: string[];
+    review_items: string[];
+  }[];
+  warnings?: string[];
+  seats_on_revision?: { current: number; older: number; unknown: number };
 }
 
 export interface ClaudeOrgConnectionCreate {
@@ -49,6 +74,38 @@ export interface ClaudeOrgConnectionUpdate {
   name?: string;
   allowed_email_domains?: string[];
   enabled?: boolean;
+  block_sections?: BlockSection[];
+  block_copied_revision?: string;
+  discovery_enabled?: boolean;
+  bootstrap_mode?: BootstrapMode;
+  hook_fail_mode?: HookFailMode;
+  allow_device_opt_out?: boolean;
+}
+
+export interface ClaudeOrgDevice {
+  id: string;
+  seat_email: string | null;
+  identity_state: 'claimed' | 'verified' | 'rejected';
+  verified_via: 'gateway' | 'admin' | null;
+  member_user_id: string | null;
+  os: string | null;
+  arch: string | null;
+  workstation_fingerprint: string | null;
+  device_label: string | null;
+  bootstrap_state: string;
+  bootstrap_reason: string | null;
+  plugin_version: string | null;
+  cli_version: string | null;
+  policy_revision: string | null;
+  last_report_at: string | null;
+}
+
+export interface ClaudeOrgDevicePage {
+  items: ClaudeOrgDevice[];
+  total: number;
+  offset: number;
+  limit: number;
+  bootstrap_counts: Record<string, number>;
 }
 
 /** A refused request, with the HTTP status so the view can tell 403 apart. */
@@ -105,6 +162,18 @@ export const claudeOrgApi = {
     request(`/${id(connectionId)}`, 'DELETE'),
   managedSettings: (connectionId: string): Promise<ClaudeOrgManagedSettings> =>
     request(`/${id(connectionId)}/managed-settings`),
+  devices: (connectionId: string, offset = 0): Promise<ClaudeOrgDevicePage> =>
+    request(`/${id(connectionId)}/devices?limit=25&offset=${offset}`),
+  deviceAction: (
+    connectionId: string,
+    deviceId: string,
+    action: DeviceAction
+  ): Promise<unknown> =>
+    request(`/${id(connectionId)}/devices/${id(deviceId)}/${action}`, 'POST'),
+  offboardAll: (connectionId: string): Promise<unknown> =>
+    request(`/${id(connectionId)}/devices/offboard-all`, 'POST'),
+  keyAction: (connectionId: string, action: KeyAction): Promise<unknown> =>
+    request(`/${id(connectionId)}/enrollment-key/${action}`, 'POST'),
   seats: (connectionId: string): Promise<ClaudeOrgSeat[]> =>
     request(`/${id(connectionId)}/seats`),
 };

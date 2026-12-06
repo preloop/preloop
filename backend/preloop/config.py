@@ -404,6 +404,9 @@ class Settings(BaseSettings):
         description="Total runner model request limit, capped by remaining flow time",
     )
     preloop_url: str = Field("http://localhost:8000", description="Preloop URL")
+    claude_org_auto_bootstrap_pilot: str = Field(
+        "", description="Claude organization UUID for the automatic installation pilot"
+    )
     model_endpoint_allowed_cidrs: str = Field(
         "",
         description=(

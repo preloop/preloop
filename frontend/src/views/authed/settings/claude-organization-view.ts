@@ -1,3 +1,8 @@
+import {
+  deliveryOptions,
+  deliveryPreview,
+  deviceTable,
+} from './claude-org-delivery';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -11,6 +16,7 @@ import { ConsoleStatus } from '../../../controllers/console-status';
 import { confirmDialog, showToast } from '../../../components/confirm-dialog';
 import { formatLocalDateTime } from '../../../utils/date';
 import { relativeTime } from '../../../utils/relative-time';
+import { downloadText } from '../../../utils/records-format';
 import {
   ClaudeOrgApiError,
   claudeOrgApi,
@@ -19,6 +25,11 @@ import {
 } from '../../../services/claude-org-api';
 import type {
   ClaudeOrgConnection,
+  ClaudeOrgConnectionUpdate,
+  ClaudeOrgDevice,
+  ClaudeOrgDevicePage,
+  KeyAction,
+  DeviceAction,
   ClaudeOrgManagedSettings,
   ClaudeOrgSeat,
 } from '../../../services/claude-org-api';
@@ -55,7 +66,12 @@ export class ClaudeOrganizationView extends LitElement {
   @state() private settingsError = '';
   @state() private seats: ClaudeOrgSeat[] | null = null;
   @state() private seatsError = '';
+  @state() private devices: ClaudeOrgDevicePage | null = null;
+  @state() private devicesError = '';
+  @state() private showKey = false;
   private generation = 0;
+  private settingsRequest = 0;
+  private deviceRequest = 0;
 
   connectedCallback() {
     super.connectedCallback();
@@ -95,23 +111,189 @@ export class ClaudeOrganizationView extends LitElement {
   }
 
   private async select(connectionId: string) {
-    const generation = this.generation;
     this.selectedId = connectionId;
+    this.showKey = false;
     this.settings = null;
-    this.settingsError = '';
+    this.devices = null;
+    this.devicesError = '';
+    this.error = '';
     void this.loadSeats(connectionId);
+    await this.loadSettings(connectionId);
+    if (this.settingsFor(connectionId)?.composed_settings)
+      void this.loadDevices(0);
+  }
+
+  private settingsFor(id: string): ClaudeOrgManagedSettings | null {
+    return this.selectedId === id ? this.settings : null;
+  }
+
+  private async loadSettings(connectionId: string): Promise<void> {
+    const request = ++this.settingsRequest;
+    const generation = this.generation;
+    this.settingsError = '';
     try {
       const result = await claudeOrgApi.managedSettings(connectionId);
-      if (generation !== this.generation || this.selectedId !== connectionId)
-        return;
-      this.settings = result;
+      if (
+        request === this.settingsRequest &&
+        generation === this.generation &&
+        connectionId === this.selectedId
+      )
+        this.settings = result;
     } catch (error) {
-      if (generation === this.generation && this.selectedId === connectionId)
+      if (
+        request === this.settingsRequest &&
+        generation === this.generation &&
+        connectionId === this.selectedId
+      ) {
+        this.settings = null;
         this.settingsError = errorText(
           error,
           'Unable to load the managed settings.'
         );
+      }
     }
+  }
+
+  private async loadDevices(offset: number): Promise<void> {
+    const id = this.selectedId;
+    const request = ++this.deviceRequest;
+    this.devicesError = '';
+    try {
+      const page = await claudeOrgApi.devices(id, offset);
+      if (
+        request === this.deviceRequest &&
+        id === this.selectedId &&
+        this.isConnected
+      )
+        this.devices = page;
+    } catch (error) {
+      if (request === this.deviceRequest && id === this.selectedId)
+        this.devicesError = errorText(error, 'Unable to load devices.');
+    }
+  }
+
+  private async change(
+    operation?: (id: string) => Promise<unknown>
+  ): Promise<void> {
+    if (this.busy) return;
+    const id = this.selectedId;
+    this.busy = true;
+    this.error = '';
+    try {
+      await operation?.(id);
+      if (id === this.selectedId && this.isConnected) {
+        this.showKey = false;
+        await Promise.all([
+          this.loadSettings(id),
+          this.loadDevices(this.devices?.offset ?? 0),
+        ]);
+      }
+    } catch (error) {
+      if (id === this.selectedId)
+        this.error = errorText(error, 'Unable to update this organization.');
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async saveChoices(changes: ClaudeOrgConnectionUpdate): Promise<void> {
+    const connection = this.connections.find(
+      (row) => row.id === this.selectedId
+    );
+    if (
+      changes.discovery_enabled &&
+      !connection?.discovery_enabled &&
+      connection?.bootstrap_mode === 'auto' &&
+      !this.settings?.enrollment_key_created_at
+    ) {
+      changes = {
+        ...changes,
+        bootstrap_mode: this.settings?.initial_bootstrap_mode ?? 'offer',
+      };
+    }
+    await this.change(async (id) => {
+      const updated = await claudeOrgApi.update(id, changes);
+      this.connections = this.connections.map((row) =>
+        row.id === id ? updated : row
+      );
+    });
+  }
+
+  private async copyBlock(): Promise<void> {
+    const settings = this.settings;
+    const id = this.selectedId;
+    if (!settings?.composed_settings || !settings.revision) return;
+    try {
+      await navigator.clipboard.writeText(
+        JSON.stringify(settings.composed_settings, null, 2)
+      );
+    } catch {
+      showToast(
+        'Copy failed. Show the enrollment key and copy the JSON by hand.',
+        'danger'
+      );
+      return;
+    }
+    showToast('Managed settings copied.', 'success');
+    if (this.selectedId === id)
+      await this.saveChoices({ block_copied_revision: settings.revision });
+  }
+
+  private async confirmAction(
+    action: KeyAction | DeviceAction | 'offboard-all',
+    device?: ClaudeOrgDevice
+  ): Promise<void> {
+    const id = this.selectedId;
+    const connection = this.connections.find((row) => row.id === id);
+    if (!connection) return;
+    const subject =
+      device?.device_label ||
+      device?.seat_email ||
+      (device ? 'this device' : connection.name);
+    const prompts = {
+      rotate: [
+        'Rotate enrollment key',
+        'The previous key can enroll devices for 7 days. Paste the new block during that overlap.',
+      ],
+      revoke: [
+        'Revoke enrollment key',
+        'New device enrollment stops immediately. Existing enrolled devices keep their credentials.',
+      ],
+      verify: [
+        'Verify device',
+        'Confirm that the reported seat belongs to this device.',
+      ],
+      reject: [
+        'Reject device',
+        'Its device token stops working and it cannot claim another.',
+      ],
+      offboard: [
+        'Offboard device',
+        'The device will be asked to remove its Preloop agent at its next contact.',
+      ],
+      'offboard-all': [
+        'Offboard all devices',
+        'Every device in this organization will be asked to remove its Preloop agent at its next contact.',
+      ],
+    };
+    const [title, detail] = prompts[action];
+    if (
+      !(await confirmDialog({
+        title,
+        message: `${title} for ${subject}?`,
+        detail,
+        variant: action === 'verify' ? 'primary' : 'danger',
+        confirmLabel: title,
+      })) ||
+      id !== this.selectedId
+    )
+      return;
+    await this.change(() => {
+      if (action === 'rotate' || action === 'revoke')
+        return claudeOrgApi.keyAction(id, action);
+      if (action === 'offboard-all') return claudeOrgApi.offboardAll(id);
+      return claudeOrgApi.deviceAction(id, device!.id, action);
+    });
   }
 
   /** Seats seen through a connection: the proof the pasted block works. */
@@ -181,6 +363,7 @@ export class ClaudeOrganizationView extends LitElement {
       this.connections = this.connections.map((row) =>
         row.id === updated.id ? updated : row
       );
+      if (this.selectedId === updated.id) await this.select(updated.id);
     } catch (error) {
       if (generation === this.generation)
         this.error = errorText(error, 'Unable to update this connection.');
@@ -462,13 +645,93 @@ export class ClaudeOrganizationView extends LitElement {
     </h3>`;
   }
 
+  private renderHooks() {
+    const hooks = JSON.stringify(this.settings?.hooks_block, null, 2);
+    return html`<sl-details data-hooks summary="Optional: approval hooks">
+      <p class="warning">
+        Hooks need a Preloop credential on each device. Without one, they deny
+        tool calls.
+      </p>
+      <div class="code-head">
+        <sl-button
+          size="small"
+          data-action="copy-hooks"
+          @click=${() => this.copy(hooks, 'Approval hooks')}
+          >Copy</sl-button
+        >
+      </div>
+      <pre data-block="hooks"><code>${hooks}</code></pre>
+    </sl-details>`;
+  }
+
   private renderSettings() {
     if (!this.selectedId) return nothing;
+    const connection = this.connections.find(
+      (row) => row.id === this.selectedId
+    );
+    if (
+      connection &&
+      (this.settings?.composed_settings ||
+        (connection.block_sections && this.settingsError))
+    ) {
+      return html`<section class="settings" aria-label="Managed settings">
+        ${this.renderStepHead(2, 'Choose what to deliver, then paste one block')}
+        <p>
+          As an organization owner, open
+          <a href=${CLAUDE_ADMIN_URL} target="_blank" rel="noopener"
+            >Claude Code › Managed settings</a
+          >
+          in claude.ai. This block replaces the whole configuration. Merge any
+          keys you added yourself before saving.
+        </p>
+        ${deliveryOptions(connection, (changes) => void this.saveChoices(changes), this.busy)}
+        ${
+          this.settingsError
+            ? html`<p role="alert">${this.settingsError}</p>
+                <sl-button
+                  size="small"
+                  @click=${() => this.select(connection.id)}
+                  >Retry</sl-button
+                >`
+            : nothing
+        }
+        ${
+          this.settings
+            ? deliveryPreview(
+                this.settings,
+                this.showKey,
+                this.busy,
+                () => {
+                  this.showKey = !this.showKey;
+                },
+                () => void this.copyBlock(),
+                (action) => void this.confirmAction(action)
+              )
+            : nothing
+        }
+        ${
+          this.settings && !connection.block_sections?.includes('discovery')
+            ? html`<sl-details data-hooks summary="Optional: approval hooks">
+                <p class="warning">
+                  Hooks need a Preloop credential on each device. Without one,
+                  they deny tool calls. Merge these keys into your existing
+                  block if you use credentialed hooks.
+                </p>
+                <sl-button
+                  size="small"
+                  data-download-hooks
+                  @click=${() => downloadText('preloop-approval-hooks.json', JSON.stringify(this.settings!.hooks_block, null, 2))}
+                  >Download approval hooks</sl-button
+                >
+              </sl-details>`
+            : nothing
+        }
+      </section>`;
+    }
     if (this.settingsError)
       return html`<p role="alert">${this.settingsError}</p>`;
     if (!this.settings)
       return html`<p role="status">Loading managed settings…</p>`;
-    const hooks = JSON.stringify(this.settings.hooks_block, null, 2);
     return html`<section aria-label="Managed settings" class="settings">
       ${this.renderStepHead(2, 'Paste one block into claude.ai')}
       <ol class="how">
@@ -516,21 +779,7 @@ export class ClaudeOrganizationView extends LitElement {
             </ul>`
           : nothing
       }
-      <sl-details data-hooks summary="Optional: approval hooks">
-        <p class="warning">
-          Hooks need a Preloop credential on each device. Without one, they deny
-          tool calls.
-        </p>
-        <div class="code-head">
-          <sl-button
-            size="small"
-            data-action="copy-hooks"
-            @click=${() => this.copy(hooks, 'Approval hooks')}
-            >Copy</sl-button
-          >
-        </div>
-        <pre data-block="hooks"><code>${hooks}</code></pre>
-      </sl-details>
+      ${this.renderHooks()}
     </section>`;
   }
 
@@ -607,10 +856,43 @@ export class ClaudeOrganizationView extends LitElement {
                   </tbody>
                 </table>`
       }
-      <p class="meta">
-        Governing Claude Code’s built-in tools and listing extensions on
-        Compliance still need the Preloop CLI on each device.
-      </p>
+      ${
+        this.settings.composed_settings
+          ? html`<div class="code-head">
+                <h4>Devices</h4>
+                <sl-button
+                  size="small"
+                  data-refresh-devices
+                  ?disabled=${this.busy}
+                  @click=${() => this.change()}
+                  >Refresh</sl-button
+                >
+              </div>
+              ${
+                this.devicesError
+                  ? html`<p role="alert">${this.devicesError}</p>`
+                  : deviceTable(
+                      this.devices,
+                      this.settings.revision,
+                      this.busy,
+                      (action, device) =>
+                        void this.confirmAction(action, device),
+                      (offset) => void this.loadDevices(offset)
+                    )
+              }
+              <a href="/console/settings/compliance"
+                >See extensions on Compliance</a
+              >
+              <p class="meta">
+                Seats that sign in with an API key, a cloud provider or their
+                own base URL do not receive organization settings. Onboard those
+                with the CLI.
+              </p>`
+          : html`<p class="meta">
+              Governing Claude Code’s built-in tools and listing extensions on
+              Compliance still need the Preloop CLI on each device.
+            </p>`
+      }
     </section>`;
   }
 
@@ -679,7 +961,8 @@ export class ClaudeOrganizationView extends LitElement {
         display: block;
       }
       .main-column {
-        max-width: 880px;
+        max-width: var(--console-page-max-width);
+        min-width: 0;
       }
       .card {
         display: block;
@@ -827,6 +1110,65 @@ export class ClaudeOrganizationView extends LitElement {
         padding: var(--sl-spacing-large) 0;
         text-align: center;
         color: var(--console-meta-color);
+      }
+      .delivery-options,
+      .discovery-options fieldset {
+        border: 0;
+        padding: 0;
+        margin: var(--sl-spacing-medium) 0;
+      }
+      .delivery-options label {
+        display: flex;
+        align-items: baseline;
+        gap: var(--sl-spacing-small);
+        cursor: pointer;
+        padding: 3px 0;
+      }
+      .delivery-options > label,
+      .discovery-options legend {
+        font-weight: 600;
+      }
+      .delivery-options input {
+        accent-color: var(--sl-color-primary-600);
+      }
+      .delivery-options p {
+        margin: 0 0 var(--sl-spacing-medium) 1.8rem;
+      }
+      .discovery-options {
+        border-inline-start: 2px solid var(--sl-color-neutral-300);
+        margin: 0 0 1rem 0.5rem;
+        padding-inline-start: 1rem;
+      }
+      .discovery-options fieldset:first-child {
+        margin-top: 0;
+      }
+      .stale {
+        border-inline-start: 3px solid var(--sl-color-warning-600);
+        padding: var(--sl-spacing-small) var(--sl-spacing-medium);
+        background: var(--sl-color-warning-50);
+      }
+      .device-scroll {
+        overflow-x: auto;
+      }
+      .device-scroll :is(td, th) {
+        padding: var(--sl-spacing-small);
+        vertical-align: top;
+      }
+      .device-scroll td {
+        min-width: 4rem;
+      }
+      .device-scroll td:last-child {
+        width: 6rem;
+      }
+      .key-actions {
+        margin: var(--sl-spacing-medium) 0;
+      }
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
       }
       .warning {
         color: var(--sl-color-warning-800);

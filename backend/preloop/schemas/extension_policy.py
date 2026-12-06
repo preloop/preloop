@@ -248,6 +248,7 @@ class DeviceDelivery(DeliveryReport):
     model_config = ConfigDict(extra="forbid", from_attributes=True)
     reported_at: datetime
     current: bool = False
+    organization_block_reported: bool = False
 
 
 class DeliverySummary(StrictModel):
@@ -258,6 +259,7 @@ class DeliverySummary(StrictModel):
     delivered_current: int
     not_delivered: int
     stale: int
+    organization_source_unverified: int = 0
     governed_devices: int
 
 

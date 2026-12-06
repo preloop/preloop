@@ -1282,6 +1282,117 @@ export class LandingView extends LitElement {
     }`;
   }
 
+  private _renderHeroVisual() {
+    return this._heroVideoEmbedUrl
+      ? html`<div
+          class="hero-visual hero-visual--video ${
+            this._heroVideoActive ? 'is-playing' : ''
+          }"
+          @click=${this._playHeroVideo}
+        >
+          ${this._renderScreenshot(
+            this._heroImage,
+            this._heroImageAlt,
+            '(max-width: 1150px) calc(100vw - 32px), (max-width: 1232px) calc(100vw - 600px), 632px'
+          )}
+          ${
+            this._heroVideoActive
+              ? html`
+                  <iframe
+                    class="hero-video-frame"
+                    src=${this._heroVideoEmbedUrl}
+                    title="${getBrandConfig().name || 'Preloop'} product tour video"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                    referrerpolicy="strict-origin-when-cross-origin"
+                    allowfullscreen
+                  ></iframe>
+                  <button
+                    type="button"
+                    class="hero-video-close"
+                    aria-label="Close the video and show the product screenshot"
+                    @click=${this._closeHeroVideo}
+                  >
+                    &times;
+                  </button>
+                `
+              : html`
+                  <button
+                    type="button"
+                    class="hero-video-play"
+                    aria-label="Play the Preloop product tour video"
+                  >
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      width="22"
+                      height="22"
+                      fill="currentColor"
+                      viewBox="0 0 16 16"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M4.5 2.7a.7.7 0 0 1 1.05-.61l8.1 4.68a.7.7 0 0 1 0 1.21l-8.1 4.68a.7.7 0 0 1-1.05-.6V2.7z"
+                      />
+                    </svg>
+                  </button>
+                `
+          }
+        </div>`
+      : html`<a
+          class="hero-visual"
+          href=${this._heroImage}
+          title="Click to enlarge"
+          @click=${(event: MouseEvent) => this._openScreenshot(event, this._heroImage)}
+        >
+          ${this._renderScreenshot(
+            this._heroImage,
+            this._heroImageAlt,
+            '(max-width: 1150px) calc(100vw - 32px), (max-width: 1232px) calc(100vw - 600px), 632px'
+          )}
+        </a>`;
+  }
+
+  private _renderHeroDemo() {
+    if (!this._heroInstall || !this._ctaSecondary) return '';
+    return html`<div class="section-container hero-secondary-cta">
+      <span class="hero-secondary-text">Want a guided tour first?</span>
+      <sl-button
+        variant="default"
+        size="large"
+        href=${this._ctaSecondaryUrl}
+        target=${this._ctaSecondaryUrl.startsWith('http') ? '_blank' : '_self'}
+        @click=${this._handleSecondaryCta}
+        data-track="cta_demo_hero"
+        >${this._ctaSecondary}</sl-button
+      >
+      ${
+        this._heroDemoLink
+          ? html`<span class="hero-demo-link"
+              >${
+                this._heroDemoLink.before
+                  ? html`${this._heroDemoLink.before} `
+                  : ''
+              }<a
+                href=${this._heroDemoLink.url}
+                target=${ifDefined(
+                  isExternal(this._heroDemoLink.url) ? '_blank' : undefined
+                )}
+                rel=${ifDefined(
+                  isExternal(this._heroDemoLink.url)
+                    ? 'noopener noreferrer'
+                    : undefined
+                )}
+                @click=${() =>
+                  trackGoal('Hero Video Link', {
+                    location: 'landing',
+                  })}
+                >${this._heroDemoLink.text}</a
+              ></span
+            >`
+          : ''
+      }
+    </div>`;
+  }
+
   render() {
     return html`
       <app-header></app-header>
@@ -1293,7 +1404,7 @@ export class LandingView extends LitElement {
               this._heroImage ? 'has-visual' : ''
             }"
           >
-            <div class="hero-content">
+            <div class="hero-column">
               ${
                 this._productHunt?.enabled
                   ? html`
@@ -1321,298 +1432,189 @@ export class LandingView extends LitElement {
                   ? html`<p class="hero-eyebrow">${this._heroEyebrow}</p>`
                   : ''
               }
-              <h1 class="fw-bold">${unsafeHTML(this._heroTitle)}</h1>
-              <p class="lead">${this._heroLead}</p>
+              <div class="hero-content">
+                <h1 class="fw-bold">${unsafeHTML(this._heroTitle)}</h1>
+                <p class="lead">${this._heroLead}</p>
 
-              ${
-                !this._heroInstall
-                  ? html`<div class="hero-buttons">
-                      ${
-                        this._ctaPrimaryUrl
-                          ? html`<sl-button
-                              variant="primary"
-                              size="large"
-                              href=${this._ctaPrimaryUrl}
-                              target=${
-                                this._ctaPrimaryUrl.startsWith('http')
-                                  ? '_blank'
-                                  : '_self'
-                              }
-                              data-track="cta_get_started_hero"
-                              >${this._ctaPrimary}</sl-button
-                            >`
-                          : html`<sl-button
-                              variant="primary"
-                              size="large"
-                              @click=${this._handleSignup}
-                              data-track="cta_get_started_hero"
-                              >${this._ctaPrimary}</sl-button
-                            >`
-                      }
-                      ${
-                        this._ctaSecondary
-                          ? html`<sl-button
-                              variant="text"
-                              size="large"
-                              href=${this._ctaSecondaryUrl}
-                              target=${
-                                this._ctaSecondaryUrl.startsWith('http')
-                                  ? '_blank'
-                                  : '_self'
-                              }
-                              @click=${this._handleSecondaryCta}
-                              data-track="cta_demo_hero"
-                              >${this._ctaSecondary}</sl-button
-                            >`
-                          : ''
-                      }
-                    </div>`
-                  : ''
-              }
-              ${
-                this._heroInstall
-                  ? html`
-                      <div
-                        class="hero-install"
-                        role="group"
-                        aria-label="Install Preloop"
-                      >
+                ${
+                  !this._heroInstall
+                    ? html`<div class="hero-buttons">
                         ${
-                          this._heroInstallTabs.length > 1
-                            ? html`<div
-                                class="hero-install-tabs"
-                                role="tablist"
-                                aria-label="Choose what to install"
-                              >
-                                ${this._heroInstallTabs.map(
-                                  (tab, index) => html`
-                                    <button
-                                      type="button"
-                                      class="hero-install-tab ${
-                                        index === this._heroInstallActiveTab
-                                          ? 'active'
-                                          : ''
-                                      }"
-                                      role="tab"
-                                      aria-selected="${
-                                        index === this._heroInstallActiveTab
-                                      }"
-                                      @click=${() =>
-                                        this._selectHeroInstallTab(index)}
-                                    >
-                                      ${tab.label}
-                                    </button>
-                                  `
-                                )}
-                              </div>`
-                            : html`<span class="hero-install-label"
-                                >Install the CLI</span
+                          this._ctaPrimaryUrl
+                            ? html`<sl-button
+                                variant="primary"
+                                size="large"
+                                href=${this._ctaPrimaryUrl}
+                                target=${
+                                  this._ctaPrimaryUrl.startsWith('http')
+                                    ? '_blank'
+                                    : '_self'
+                                }
+                                data-track="cta_get_started_hero"
+                                >${this._ctaPrimary}</sl-button
+                              >`
+                            : html`<sl-button
+                                variant="primary"
+                                size="large"
+                                @click=${this._handleSignup}
+                                data-track="cta_get_started_hero"
+                                >${this._ctaPrimary}</sl-button
                               >`
                         }
-                        <div class="hero-install-row">
-                          <span class="hero-install-prompt" aria-hidden="true"
-                            >${
-                              this._heroInstallTabs[this._heroInstallActiveTab]
-                                ?.prompt || LANDING_DEFAULTS.installPrompt
-                            }</span
-                          >
-                          <code class="hero-install-cmd"
-                            >${this._heroInstall}</code
-                          >
-                          <button
-                            type="button"
-                            class="hero-install-copy"
-                            @click=${this._handleCopyHeroInstall}
-                            aria-label="Copy install command to clipboard"
-                            title="${
-                              this._heroInstallCopied
-                                ? 'Copied!'
-                                : 'Copy to clipboard'
-                            }"
-                          >
-                            ${
-                              this._heroInstallCopied
-                                ? html`
-                                    <svg
-                                      xmlns="http://www.w3.org/2000/svg"
-                                      width="16"
-                                      height="16"
-                                      fill="currentColor"
-                                      viewBox="0 0 16 16"
-                                      aria-hidden="true"
-                                    >
-                                      <path
-                                        d="M10.97 4.97a.75.75 0 0 1 1.07 1.05l-3.99 4.99a.75.75 0 0 1-1.08.02L4.324 8.384a.75.75 0 1 1 1.06-1.06l2.094 2.093 3.473-4.425a.267.267 0 0 1 .02-.022z"
-                                      />
-                                    </svg>
-                                    <span>Copied</span>
-                                  `
-                                : html`
-                                    <svg
-                                      xmlns="http://www.w3.org/2000/svg"
-                                      width="16"
-                                      height="16"
-                                      fill="currentColor"
-                                      viewBox="0 0 16 16"
-                                      aria-hidden="true"
-                                    >
-                                      <path
-                                        d="M4 1.5H3a2 2 0 0 0-2 2V14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V3.5a2 2 0 0 0-2-2h-1v1h1a1 1 0 0 1 1 1V14a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3.5a1 1 0 0 1 1-1h1v-1z"
-                                      />
-                                      <path
-                                        d="M9.5 1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5h-3a.5.5 0 0 1-.5-.5v-1a.5.5 0 0 1 .5-.5h3zm-3-1A1.5 1.5 0 0 0 5 1.5v1A1.5 1.5 0 0 0 6.5 4h3A1.5 1.5 0 0 0 11 2.5v-1A1.5 1.5 0 0 0 9.5 0h-3z"
-                                      />
-                                    </svg>
-                                    <span>Copy</span>
-                                  `
-                            }
-                          </button>
-                        </div>
                         ${
-                          this._heroInstallCaption ||
-                          this._heroInstallTabs[this._heroInstallActiveTab]
-                            ?.caption_link
-                            ? html`<p class="hero-install-caption">
-                                ${this._heroInstallCaption}
-                                ${this._renderCaptionLink()}
-                              </p>`
+                          this._ctaSecondary
+                            ? html`<sl-button
+                                variant="text"
+                                size="large"
+                                href=${this._ctaSecondaryUrl}
+                                target=${
+                                  this._ctaSecondaryUrl.startsWith('http')
+                                    ? '_blank'
+                                    : '_self'
+                                }
+                                @click=${this._handleSecondaryCta}
+                                data-track="cta_demo_hero"
+                                >${this._ctaSecondary}</sl-button
+                              >`
                             : ''
                         }
-                      </div>
-                    `
-                  : ''
-              }
-              ${
-                this._heroTrustTags.length
-                  ? html`<ul class="hero-trust-tags">
-                      ${this._heroTrustTags.map(
-                        (tag) => html`<li class="hero-trust-tag">${tag}</li>`
-                      )}
-                    </ul>`
-                  : ''
-              }
+                      </div>`
+                    : ''
+                }
+                ${
+                  this._heroInstall
+                    ? html`
+                        <div
+                          class="hero-install"
+                          role="group"
+                          aria-label="Install Preloop"
+                        >
+                          ${
+                            this._heroInstallTabs.length > 1
+                              ? html`<div
+                                  class="hero-install-tabs"
+                                  role="tablist"
+                                  aria-label="Choose what to install"
+                                >
+                                  ${this._heroInstallTabs.map(
+                                    (tab, index) => html`
+                                      <button
+                                        type="button"
+                                        class="hero-install-tab ${
+                                          index === this._heroInstallActiveTab
+                                            ? 'active'
+                                            : ''
+                                        }"
+                                        role="tab"
+                                        aria-selected="${
+                                          index === this._heroInstallActiveTab
+                                        }"
+                                        @click=${() =>
+                                          this._selectHeroInstallTab(index)}
+                                      >
+                                        ${tab.label}
+                                      </button>
+                                    `
+                                  )}
+                                </div>`
+                              : html`<span class="hero-install-label"
+                                  >Install the CLI</span
+                                >`
+                          }
+                          <div class="hero-install-row">
+                            <span class="hero-install-prompt" aria-hidden="true"
+                              >${
+                                this._heroInstallTabs[
+                                  this._heroInstallActiveTab
+                                ]?.prompt || LANDING_DEFAULTS.installPrompt
+                              }</span
+                            >
+                            <code class="hero-install-cmd"
+                              >${this._heroInstall}</code
+                            >
+                            <button
+                              type="button"
+                              class="hero-install-copy"
+                              @click=${this._handleCopyHeroInstall}
+                              aria-label="Copy install command to clipboard"
+                              title="${
+                                this._heroInstallCopied
+                                  ? 'Copied!'
+                                  : 'Copy to clipboard'
+                              }"
+                            >
+                              ${
+                                this._heroInstallCopied
+                                  ? html`
+                                      <svg
+                                        xmlns="http://www.w3.org/2000/svg"
+                                        width="16"
+                                        height="16"
+                                        fill="currentColor"
+                                        viewBox="0 0 16 16"
+                                        aria-hidden="true"
+                                      >
+                                        <path
+                                          d="M10.97 4.97a.75.75 0 0 1 1.07 1.05l-3.99 4.99a.75.75 0 0 1-1.08.02L4.324 8.384a.75.75 0 1 1 1.06-1.06l2.094 2.093 3.473-4.425a.267.267 0 0 1 .02-.022z"
+                                        />
+                                      </svg>
+                                      <span>Copied</span>
+                                    `
+                                  : html`
+                                      <svg
+                                        xmlns="http://www.w3.org/2000/svg"
+                                        width="16"
+                                        height="16"
+                                        fill="currentColor"
+                                        viewBox="0 0 16 16"
+                                        aria-hidden="true"
+                                      >
+                                        <path
+                                          d="M4 1.5H3a2 2 0 0 0-2 2V14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V3.5a2 2 0 0 0-2-2h-1v1h1a1 1 0 0 1 1 1V14a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3.5a1 1 0 0 1 1-1h1v-1z"
+                                        />
+                                        <path
+                                          d="M9.5 1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5h-3a.5.5 0 0 1-.5-.5v-1a.5.5 0 0 1 .5-.5h3zm-3-1A1.5 1.5 0 0 0 5 1.5v1A1.5 1.5 0 0 0 6.5 4h3A1.5 1.5 0 0 0 11 2.5v-1A1.5 1.5 0 0 0 9.5 0h-3z"
+                                        />
+                                      </svg>
+                                      <span>Copy</span>
+                                    `
+                              }
+                            </button>
+                          </div>
+                          ${
+                            this._heroInstallCaption ||
+                            this._heroInstallTabs[this._heroInstallActiveTab]
+                              ?.caption_link
+                              ? html`<p class="hero-install-caption">
+                                  ${this._heroInstallCaption}
+                                  ${this._renderCaptionLink()}
+                                </p>`
+                              : ''
+                          }
+                        </div>
+                      `
+                    : ''
+                }
+                ${
+                  this._heroTrustTags.length
+                    ? html`<ul class="hero-trust-tags">
+                        ${this._heroTrustTags.map(
+                          (tag) => html`<li class="hero-trust-tag">${tag}</li>`
+                        )}
+                      </ul>`
+                    : ''
+                }
+              </div>
             </div>
             ${
-              this._heroImage && this._heroVideoEmbedUrl
-                ? html`<div
-                    class="hero-visual hero-visual--video ${
-                      this._heroVideoActive ? 'is-playing' : ''
-                    }"
-                    @click=${this._playHeroVideo}
-                  >
-                    ${this._renderScreenshot(
-                      this._heroImage,
-                      this._heroImageAlt,
-                      '(max-width: 1150px) calc(100vw - 32px), (max-width: 1232px) calc(100vw - 600px), 632px'
-                    )}
-                    ${
-                      this._heroVideoActive
-                        ? html`
-                            <iframe
-                              class="hero-video-frame"
-                              src=${this._heroVideoEmbedUrl}
-                              title="${getBrandConfig().name || 'Preloop'} product tour video"
-                              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                              referrerpolicy="strict-origin-when-cross-origin"
-                              allowfullscreen
-                            ></iframe>
-                            <button
-                              type="button"
-                              class="hero-video-close"
-                              aria-label="Close the video and show the product screenshot"
-                              @click=${this._closeHeroVideo}
-                            >
-                              &times;
-                            </button>
-                          `
-                        : html`
-                            <button
-                              type="button"
-                              class="hero-video-play"
-                              aria-label="Play the Preloop product tour video"
-                            >
-                              <svg
-                                xmlns="http://www.w3.org/2000/svg"
-                                width="22"
-                                height="22"
-                                fill="currentColor"
-                                viewBox="0 0 16 16"
-                                aria-hidden="true"
-                              >
-                                <path
-                                  d="M4.5 2.7a.7.7 0 0 1 1.05-.61l8.1 4.68a.7.7 0 0 1 0 1.21l-8.1 4.68a.7.7 0 0 1-1.05-.6V2.7z"
-                                />
-                              </svg>
-                            </button>
-                          `
-                    }
+              this._heroImage
+                ? html`<div class="hero-media-column">
+                    ${this._renderHeroVisual()} ${this._renderHeroDemo()}
                   </div>`
-                : this._heroImage
-                  ? html`<a
-                      class="hero-visual"
-                      href=${this._heroImage}
-                      title="Click to enlarge"
-                      @click=${(event: MouseEvent) => this._openScreenshot(event, this._heroImage)}
-                    >
-                      ${this._renderScreenshot(
-                        this._heroImage,
-                        this._heroImageAlt,
-                        '(max-width: 1150px) calc(100vw - 32px), (max-width: 1232px) calc(100vw - 600px), 632px'
-                      )}
-                    </a>`
-                  : ''
+                : ''
             }
           </div>
-          ${
-            this._heroInstall && this._ctaSecondary
-              ? html`<div class="section-container hero-secondary-cta">
-                  <span class="hero-secondary-text"
-                    >Want a guided tour first?</span
-                  >
-                  <sl-button
-                    variant="default"
-                    size="large"
-                    href=${this._ctaSecondaryUrl}
-                    target=${
-                      this._ctaSecondaryUrl.startsWith('http')
-                        ? '_blank'
-                        : '_self'
-                    }
-                    @click=${this._handleSecondaryCta}
-                    data-track="cta_demo_hero"
-                    >${this._ctaSecondary}</sl-button
-                  >
-                  ${
-                    this._heroDemoLink
-                      ? html`<span class="hero-demo-link"
-                          >${
-                            this._heroDemoLink.before
-                              ? html`${this._heroDemoLink.before} `
-                              : ''
-                          }<a
-                            href=${this._heroDemoLink.url}
-                            target=${ifDefined(
-                              isExternal(this._heroDemoLink.url)
-                                ? '_blank'
-                                : undefined
-                            )}
-                            rel=${ifDefined(
-                              isExternal(this._heroDemoLink.url)
-                                ? 'noopener noreferrer'
-                                : undefined
-                            )}
-                            @click=${() =>
-                              trackGoal('Hero Video Link', {
-                                location: 'landing',
-                              })}
-                            >${this._heroDemoLink.text}</a
-                          ></span
-                        >`
-                      : ''
-                  }
-                </div>`
-              : ''
-          }
+          ${!this._heroImage ? this._renderHeroDemo() : ''}
         </section>
 
         <section
