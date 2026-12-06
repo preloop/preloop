@@ -104,6 +104,7 @@ export interface DeliverySummary {
   delivered_current: number;
   not_delivered: number;
   stale: number;
+  organization_source_unverified?: number;
   governed_devices: number;
 }
 export interface ExtensionEnforcementStatus {

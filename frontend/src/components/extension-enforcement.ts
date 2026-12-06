@@ -98,8 +98,6 @@ export class ExtensionEnforcement extends LitElement {
   @property({ attribute: false }) renderer = renderEnforcementPolicy;
   @property({ attribute: false }) deliveryLoader = getDeliverySummary;
   @property({ attribute: false }) downloader = downloadText;
-  @property({ attribute: false }) copier = (text: string): Promise<void> =>
-    navigator.clipboard.writeText(text);
   @state() private policy: EnforcementPolicy | null = null;
   @state() private registrations: OverlayRegistration[] = [];
   @state() private overlay: RenderedOverlay | null = null;
@@ -108,7 +106,6 @@ export class ExtensionEnforcement extends LitElement {
   @state() private busy = false;
   @state() private dirty = false;
   @state() private error = '';
-  @state() private copied = false;
   @state() private deliveries: DeliverySummary | null = null;
   static styles = css`
     :host {
@@ -206,7 +203,6 @@ export class ExtensionEnforcement extends LitElement {
   protected willUpdate(changed: PropertyValues): void {
     if (changed.has('approvalRevision')) {
       this.overlay = null;
-      this.copied = false;
     }
   }
   protected updated(changed: PropertyValues): void {
@@ -282,7 +278,7 @@ export class ExtensionEnforcement extends LitElement {
         summary.not_delivered
           ? html`; <strong>not delivered on ${summary.not_delivered}</strong>`
           : nothing
-      }${summary.stale ? html`; ${summary.stale} still hold an older revision` : nothing}.${runtime}
+      }${summary.stale ? html`; ${summary.stale} still hold an older revision` : nothing}.${summary.organization_source_unverified ? html` ${summary.organization_source_unverified} ${summary.organization_source_unverified === 1 ? 'device reported' : 'devices reported'} both the file and an organization block. Effective file delivery is unverified.` : nothing}${runtime}
     </p>`;
   }
   private failedDevices(): TemplateResult | typeof nothing {
@@ -325,7 +321,6 @@ export class ExtensionEnforcement extends LitElement {
       void this.loadDeliveries();
       this.dirty = false;
       this.overlay = null;
-      this.copied = false;
     } catch (error) {
       this.error =
         error instanceof Error
@@ -338,7 +333,6 @@ export class ExtensionEnforcement extends LitElement {
   private changed(): void {
     this.dirty = true;
     this.overlay = null;
-    this.copied = false;
     this.requestUpdate();
   }
   private editMarketplace(index: number, update: Partial<Marketplace>): void {
@@ -357,7 +351,6 @@ export class ExtensionEnforcement extends LitElement {
     this.busy = true;
     this.error = '';
     this.overlay = null;
-    this.copied = false;
     try {
       if (this.dirty) {
         this.policy = await this.saver(this.policy);
@@ -375,16 +368,6 @@ export class ExtensionEnforcement extends LitElement {
         error instanceof Error ? error.message : 'Unable to preview policy';
     } finally {
       this.busy = false;
-    }
-  }
-  private async copy(): Promise<void> {
-    if (!this.overlay) return;
-    try {
-      await this.copier(this.overlay.settings_json);
-      this.copied = true;
-    } catch {
-      this.error =
-        'Unable to copy. Download the response and use settings_json.';
     }
   }
   private marketplace(m: Marketplace, index: number): TemplateResult {
@@ -531,7 +514,6 @@ export class ExtensionEnforcement extends LitElement {
                       this.platform = (e.target as HTMLSelectElement)
                         .value as OverlayPlatform;
                       this.overlay = null;
-                      this.copied = false;
                     }}
                   >
                     <option value="darwin">macOS</option>
@@ -597,6 +579,18 @@ export class ExtensionEnforcement extends LitElement {
                     Reload saved policy (discard edits)
                   </button>
                 </div>
+                <h3>Claude Team or Enterprise organization</h3>
+                <p>
+                  <a data-composer href="/console/settings/claude-organization"
+                    >Choose what to deliver on the Claude organization page</a
+                  >
+                  and include your approvals in the managed settings block.
+                </p>
+                <p class="meta">
+                  Vendor console delivery is unverified for agents routed
+                  through Preloop with a non-default ANTHROPIC_BASE_URL. Device
+                  delivery records show the file observed on disk.
+                </p>
                 <p class="meta">
                   ${registered ? html`Last registered: <code>${registered.manifest.policy_revision_hash}</code> · ${registered.registered_at}` : 'No registered extension bundle for this platform.'}
                   ${this.overlay && registered && this.overlay.policy_revision_hash !== registered.manifest.policy_revision_hash ? html`<strong>Out of date</strong>` : nothing}
@@ -657,37 +651,7 @@ export class ExtensionEnforcement extends LitElement {
                           Remove --dry-run to export reviewed files.
                           Registration requires a separate online export with
                           --register.
-                        </p>
-                        <h3>Claude Team or Enterprise organization</h3>
-                        <p class="meta">
-                          <strong>Unverified:</strong> not yet tested in a Team
-                          organization. Delivery is unverified for agents routed
-                          through Preloop with a non-default ANTHROPIC_BASE_URL.
-                          Prefer device delivery.
-                        </p>
-                        <ol>
-                          <li>
-                            Sign in to claude.ai as an organization owner.
-                          </li>
-                          <li>
-                            Open Organization settings → Claude Code → Managed
-                            settings.
-                          </li>
-                          <li>
-                            Paste the block below, merging it with any settings
-                            already there, and save.
-                          </li>
-                        </ol>
-                        <p class="meta">
-                          This client-side control can be bypassed on an
-                          unmanaged device, caches for up to 24 hours, and is
-                          not delivered to cloud-provider sessions.
-                        </p>
-                        <div>
-                          <button type="button" data-copy @click=${this.copy}>
-                            Copy for Claude admin console</button
-                          >${this.copied ? html`<span role="status"> Copied</span>` : nothing}
-                        </div> `
+                        </p> `
                     : nothing
                 }
               </fieldset>`

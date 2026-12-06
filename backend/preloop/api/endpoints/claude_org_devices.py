@@ -28,6 +28,7 @@ from preloop.api.auth.key_scopes import (
     CLAUDE_ORG_ENROLLMENT_SCOPE,
     enforce_api_key_route_scope,
 )
+from preloop.config import settings
 from preloop.models import models
 from preloop.models.crud import (
     crud_account,
@@ -327,6 +328,7 @@ def post_plugin_report(
         discovery=discovery,
         first_report=first_report,
         seat_rev=payload.rev,
+        base_url=(settings.preloop_url or "").strip() or str(request.base_url),
         now=now,
     )
     return result

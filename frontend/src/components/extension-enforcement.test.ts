@@ -120,14 +120,10 @@ describe('extension enforcement', () => {
   });
   // protects=AC10 saved response download and AC11a honest console label;
   // fails_when=only settings download or console verification claimed; no_claim=vendor delivery.
-  it('downloads the complete response and warns before vendor-console copy', async () => {
+  it('downloads the complete response and links organization admins to the composer', async () => {
     const saved: string[] = [];
-    const copied: string[] = [];
     const el = await mount({
       downloader: (_name: string, data: string) => saved.push(data),
-      copier: async (text: string) => {
-        copied.push(text);
-      },
     });
     (
       el.shadowRoot!.querySelector('[data-preview]') as HTMLButtonElement
@@ -140,9 +136,10 @@ describe('extension enforcement', () => {
     expect(el.shadowRoot!.textContent?.replace(/\s+/g, ' ')).to.include(
       'unverified for agents routed through Preloop'
     );
-    (el.shadowRoot!.querySelector('[data-copy]') as HTMLButtonElement).click();
-    await waitUntil(() => copied.length === 1);
-    expect(copied[0]).to.equal(overlay.settings_json);
+    expect(el.shadowRoot!.querySelector('[data-copy]')).to.be.null;
+    expect(
+      el.shadowRoot!.querySelector('[data-composer]')?.getAttribute('href')
+    ).to.equal('/console/settings/claude-organization');
   });
   // protects=AC10 actionable refusals; fails_when=server explanation replaced;
   // no_claim=fixture rejects as server 409/422.

@@ -159,6 +159,8 @@ class ClaudeOrgDeviceRead(BaseModel):
     plugin_version: Optional[str]
     cli_version: Optional[str]
     policy_revision: Optional[str]
+    workstation_fingerprint: str | None = None
+    device_label: str | None = None
     has_runner: bool = False
     first_seen_at: datetime
     last_seen_at: datetime
@@ -173,6 +175,7 @@ class ClaudeOrgDevicePage(BaseModel):
     total: int
     limit: int
     offset: int
+    bootstrap_counts: dict[str, int] = Field(default_factory=dict)
 
 
 class ClaudeOrgOffboardResult(BaseModel):

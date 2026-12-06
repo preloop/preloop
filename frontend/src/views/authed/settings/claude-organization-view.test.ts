@@ -47,6 +47,41 @@ describe('Claude organization settings', () => {
   let posted: unknown;
   let fetchStub: sinon.SinonStub;
   let seats: unknown[];
+  let block: Record<string, unknown>;
+  let devices: Record<string, unknown>[];
+  const syntheticKey = 'enro_example_test_fixture';
+  const composed = {
+    ...managed,
+    composed_settings: {
+      pluginConfigs: {
+        'preloop@preloop': { options: { enroll: syntheticKey } },
+      },
+    },
+    revision: 'r1',
+    sections: [
+      {
+        id: 'discovery',
+        enabled: true,
+        keys: ['enabledPlugins'],
+        review_items: ['Load plugins or other code (1)'],
+      },
+    ],
+    seats_on_revision: { current: 1, older: 0, unknown: 0 },
+    enrollment_key_created_at: '2026-01-01T00:00:00Z',
+  };
+  function composerFixture(): void {
+    rows = [
+      {
+        ...row,
+        block_sections: ['tools', 'discovery'],
+        discovery_enabled: true,
+        bootstrap_mode: 'auto',
+        hook_fail_mode: 'open',
+        allow_device_opt_out: true,
+      },
+    ];
+    block = { ...composed };
+  }
 
   beforeEach(() => {
     localStorage.setItem('accessToken', 'test-token');
@@ -54,12 +89,26 @@ describe('Claude organization settings', () => {
     listStatus = 200;
     posted = undefined;
     seats = [];
+    block = managed;
+    devices = [];
     fetchStub = sinon
       .stub(window, 'fetch')
       .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
         const path = String(input);
         const method = init?.method ?? 'GET';
-        if (path.endsWith('/managed-settings')) return json(managed);
+        if (path.endsWith('/managed-settings')) return json(block);
+        if (path.includes('/devices?'))
+          return json({
+            items: devices,
+            total: devices.length,
+            offset: 0,
+            limit: 25,
+            bootstrap_counts: {},
+          });
+        if (method === 'POST' && /\/(devices|enrollment-key)\//.test(path)) {
+          block = { ...block, revision: 'updated' };
+          return json({});
+        }
         if (path.endsWith('/seats')) return json(seats);
         if (method === 'POST') {
           posted = JSON.parse(init!.body as string);
@@ -68,7 +117,13 @@ describe('Claude organization settings', () => {
         }
         if (method === 'PATCH') {
           const body = JSON.parse(init!.body as string);
-          return json({ ...row, ...body });
+          rows = [{ ...rows[0], ...body }];
+          block = {
+            ...block,
+            revision: body.block_copied_revision ?? 'updated',
+            block_copied_revision: body.block_copied_revision,
+          };
+          return json(rows[0]);
         }
         if (method === 'DELETE') return new Response(null, { status: 204 });
         if (listStatus !== 200)
@@ -97,6 +152,252 @@ describe('Claude organization settings', () => {
     return el;
   }
 
+  // protects=one masked preview and exact clipboard JSON; fails_when=the key leaks or copy masks it; no_claim=OS clipboard (stub).
+  it('masks the enrollment key, reveals it on request and copies the real block', async () => {
+    composerFixture();
+    const write = sinon.stub().resolves();
+    sinon.stub(navigator, 'clipboard').value({ writeText: write });
+    const shadow = (await view()).shadowRoot!;
+    expect(shadow.querySelectorAll('pre')).to.have.length(1);
+    expect(shadow.textContent).not.to.include(syntheticKey);
+    expect(shadow.textContent).to.include('Load plugins or other code (1)');
+    shadow.querySelector<HTMLElement>('[data-show-key]')!.click();
+    await settle();
+    expect(shadow.querySelector('pre')!.textContent).to.include(syntheticKey);
+    shadow.querySelector<HTMLElement>('[data-copy-block]')!.click();
+    await waitUntil(() => write.calledOnce);
+    expect(JSON.parse(write.firstCall.args[0])).to.deep.equal(
+      composed.composed_settings
+    );
+    await waitUntil(() =>
+      fetchStub
+        .getCalls()
+        .some(
+          (c) =>
+            c.args[1]?.body === JSON.stringify({ block_copied_revision: 'r1' })
+        )
+    );
+  });
+
+  // protects=routing credential guidance accompanies the copied header;
+  // fails_when=the composer drops the server note; no_claim=vendor delivery.
+  it('shows the signed header note when model routing is selected', async () => {
+    composerFixture();
+    const note = 'Treat the signed routing header value like a credential.';
+    rows = [{ ...rows[0], block_sections: ['tools', 'routing'] }];
+    block = {
+      ...block,
+      composed_settings: managed.managed_settings,
+      sections: [
+        { id: 'routing', enabled: true, keys: ['env'], review_items: [] },
+      ],
+      notes: [note],
+    };
+    expect((await view()).shadowRoot!.textContent).to.include(note);
+  });
+
+  // protects=one paste target even without discovery; fails_when=legacy hooks compete with the main Copy button; no_claim=hook execution.
+  it('keeps credentialed hooks available separately when discovery is off', async () => {
+    composerFixture();
+    rows = [
+      { ...rows[0], block_sections: ['tools'], discovery_enabled: false },
+    ];
+    block = { ...block, composed_settings: toolSettings, sections: [] };
+    const root = (await view()).shadowRoot!;
+    expect(root.querySelectorAll('pre')).to.have.length(1);
+    expect(root.querySelector('[data-download-hooks]')).to.exist;
+    expect(root.querySelector('[data-action="copy-hooks"]')).to.be.null;
+  });
+
+  for (const initialMode of ['auto', 'offer'] as const) {
+    // protects=first enable uses the server's pilot default; fails_when=every org silently installs an agent; no_claim=platform signing.
+    it(`starts a new deployment with ${initialMode} selected`, async () => {
+      composerFixture();
+      rows = [
+        { ...rows[0], block_sections: ['tools'], discovery_enabled: false },
+      ];
+      block = {
+        ...block,
+        initial_bootstrap_mode: initialMode,
+        enrollment_key_created_at: null,
+      };
+      const shadow = (await view()).shadowRoot!;
+      shadow.querySelector<HTMLInputElement>('[name="discovery"]')!.click();
+      await waitUntil(() =>
+        fetchStub.getCalls().some((c) => c.args[1]?.method === 'PATCH')
+      );
+      const call = fetchStub
+        .getCalls()
+        .find((c) => c.args[1]?.method === 'PATCH')!;
+      expect(JSON.parse(call.args[1].body).bootstrap_mode).to.equal(
+        initialMode
+      );
+    });
+  }
+
+  for (const [selector, patch] of [
+    ['[name="bootstrap_mode"][value="offer"]', { bootstrap_mode: 'offer' }],
+    ['[name="hook_fail_mode"][value="closed"]', { hook_fail_mode: 'closed' }],
+    ['[name="allow_device_opt_out"]', { allow_device_opt_out: false }],
+    ['[name="overlay"]', { block_sections: ['tools', 'discovery', 'overlay'] }],
+    [
+      '[name="discovery"]',
+      { block_sections: ['tools'], discovery_enabled: false },
+    ],
+  ] as const) {
+    // protects=saved policy and refreshed revision; fails_when=a control changes only in the DOM; no_claim=server persistence (fetch fixture).
+    it(`saves ${selector} then fetches the block`, async () => {
+      composerFixture();
+      const shadow = (await view()).shadowRoot!;
+      shadow.querySelector<HTMLInputElement>(selector)!.click();
+      await waitUntil(() =>
+        fetchStub.getCalls().some((c) => c.args[1]?.method === 'PATCH')
+      );
+      const call = fetchStub
+        .getCalls()
+        .find((c) => c.args[1]?.method === 'PATCH')!;
+      expect(JSON.parse(call.args[1].body)).to.deep.equal(patch);
+      await waitUntil(
+        () =>
+          fetchStub
+            .getCalls()
+            .filter((c) => String(c.args[0]).endsWith('/managed-settings'))
+            .length === 2
+      );
+    });
+  }
+
+  // protects=stale banner follows observed revisions; fails_when=it persists after reports catch up; no_claim=next-session delivery.
+  it('refreshes devices and clears the stale warning', async () => {
+    composerFixture();
+    block = { ...block, seats_on_revision: { older: 3 } };
+    const shadow = (await view()).shadowRoot!;
+    expect(shadow.querySelector('[data-stale]')!.textContent).to.include(
+      '3 devices'
+    );
+    block = { ...block, seats_on_revision: { older: 0 } };
+    shadow.querySelector<HTMLElement>('[data-refresh-devices]')!.click();
+    await waitUntil(() => !shadow.querySelector('[data-stale]'));
+  });
+
+  // protects=copy history warns before the next report; fails_when=only device counts are checked; no_claim=what actually got pasted.
+  it('shows a warning when the last copied revision differs', async () => {
+    composerFixture();
+    block = { ...block, block_copied_revision: 'previous' };
+    expect((await view()).shadowRoot!.querySelector('[data-stale]')).to.exist;
+  });
+
+  // protects=device identity, coverage, reasons and stale reports; fails_when=a reported state is hidden; no_claim=real device bootstrap.
+  it('renders device coverage, identity and fleet links', async () => {
+    composerFixture();
+    devices = [
+      'none',
+      'enrolled',
+      'opted_out',
+      'offboarding',
+      'offboarded',
+      'failed',
+      'skipped',
+    ].map((state, i) => ({
+      id: String(i),
+      bootstrap_state: state,
+      bootstrap_reason: state === 'failed' ? 'checksum_mismatch' : 'container',
+      identity_state: i ? 'verified' : 'claimed',
+      verified_via: 'admin',
+      policy_revision: i ? 'old' : 'r1',
+      device_label: 'Test Mac',
+      workstation_fingerprint: 'abc',
+      member_user_id: 'user-1',
+      last_report_at: '2025-01-01T00:00:00Z',
+    }));
+    const shadow = (await view()).shadowRoot!;
+    const text = shadow.querySelector('[data-devices]')!.textContent!;
+    for (const word of [
+      'Plugin + agent',
+      'Opted out',
+      'Offboarding',
+      'Offboarded',
+      'Failed: download did not match its checksum',
+      'Skipped: container',
+      'Verified (admin)',
+      'Claimed',
+      'No report since',
+      'Email not reported',
+      'Current',
+      'Older',
+    ])
+      expect(text).to.include(word);
+    expect(
+      shadow.querySelector('[data-devices] a[href$="/devices/abc"]')!
+        .textContent
+    ).to.include('Test Mac');
+  });
+
+  for (const action of [
+    'rotate',
+    'revoke',
+    'verify',
+    'reject',
+    'offboard',
+    'offboard-all',
+  ]) {
+    // protects=confirmed actions target the selected connection and device; fails_when=cancel writes or the route is wrong; no_claim=server-side action (stub).
+    it(`confirms ${action} before calling its endpoint`, async () => {
+      composerFixture();
+      devices = [
+        { id: 'dev-1', identity_state: 'claimed', bootstrap_state: 'none' },
+      ];
+      const shadow = (await view()).shadowRoot!;
+      const button = shadow.querySelector<HTMLElement>(
+        `[data-action="${action}"]`
+      )!;
+      const closed = () =>
+        new Promise((resolve) =>
+          document
+            .querySelector('confirm-dialog')!
+            .shadowRoot!.querySelector('sl-dialog')!
+            .addEventListener('sl-after-hide', resolve, { once: true })
+        );
+      button.click();
+      await waitUntil(
+        () =>
+          !!document
+            .querySelector('confirm-dialog')
+            ?.shadowRoot?.querySelector('sl-dialog[open]')
+      );
+      const cancelled = closed();
+      await answerConfirmDialog(false);
+      await cancelled;
+      expect(fetchStub.getCalls().some((c) => c.args[1]?.method === 'POST')).to
+        .be.false;
+      button.click();
+      const confirmed = closed();
+      await answerConfirmDialog(true);
+      await confirmed;
+      const path =
+        action === 'rotate' || action === 'revoke'
+          ? `enrollment-key/${action}`
+          : action === 'offboard-all'
+            ? 'devices/offboard-all'
+            : `devices/dev-1/${action}`;
+      await waitUntil(() =>
+        fetchStub
+          .getCalls()
+          .some(
+            (c) =>
+              c.args[1]?.method === 'POST' &&
+              String(c.args[0]).endsWith(`/conn-1/${path}`)
+          )
+      );
+      await waitUntil(
+        () =>
+          fetchStub
+            .getCalls()
+            .filter((c) => String(c.args[0]).endsWith('/managed-settings'))
+            .length === 2
+      );
+    });
+  }
   it('lists connections and renders the managed settings JSON', async () => {
     const el = await view();
     await waitUntil(

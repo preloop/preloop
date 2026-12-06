@@ -347,14 +347,16 @@ and uses each seat's Claude subscription.
 1. In Preloop, open **Settings > Claude organization** as an account admin.
    Enter the Claude organization ID and any email domains to accept for
    model routing.
-2. Start with **Tool governance only** for Preloop MCP tool rules,
-   approvals, and audit. **Tool governance and model routing** is an
-   optional second step that also sends model requests through Preloop.
+2. Select **Tools** for Preloop MCP tool rules, approvals, and audit.
+   Select **Discovery and enforcement** to include the organization plugin
+   and choose its bootstrap and failure behavior. **Apply approvals in
+   managed settings too** includes the current extension restrictions.
+   Select **Model routing** to send model requests through Preloop.
    With routing on, Claude Code stops fetching the organization's own
    policy from claude.ai (`/status` shows "Organization policy: not fetched
    with a custom ANTHROPIC_BASE_URL"), so organization-level controls set in
-   claude.ai stop applying to routed seats. Both options include this MCP
-   entry.
+   claude.ai stop applying to routed seats. Selecting **Tools** includes this
+   MCP entry.
 
    ```json
    {
@@ -376,6 +378,8 @@ and uses each seat's Claude subscription.
 5. Check that it took effect under **Check that it took effect** on the same
    page. With model routing, each seat is listed with its email and when it
    was first and last seen, from its first request through the gateway.
+   **Devices** shows the block revision at the last report. Re-copy and
+   paste the block after a change to the managed approvals or enrollment key.
 
 Claude Code v2.1.259 or later supports `managedMcpServers`. With a saved
 Team or Enterprise login, Claude Code v2.1.315 or later applies the delivered
@@ -389,18 +393,21 @@ settings fetch. Claude Code waits for confirmation from Anthropic before
 using a cached managed MCP server or cached routing environment variables.
 [Claude Code server-managed settings](https://code.claude.com/docs/en/server-managed-settings)
 
-Organization delivery and CLI onboarding are separate paths:
+**Tools** delivers the Preloop MCP tools. **Model routing** adds per-seat
+metering. **Discovery and enforcement** adds a Claude Code plugin that reports
+the seat's Claude extensions when a session starts. The Preloop CLI adds
+background reporting between sessions and inventory across supported agents.
 
-- Delivering only `managedMcpServers` works with nothing installed on the
-  device. It covers the Preloop MCP tools. It does not cover Claude Code's
-  built-in tools, approval hooks, the extension inventory, or model
-  metering (metering needs **Tool governance and model routing**).
-- Onboarding a device with the Preloop CLI does not apply the
-  organization's managed settings. Each path configures only its own part.
+To govern Claude Code's built-in tools, install the CLI and provision a
+Preloop hook credential on each device. If you use the **Optional: approval
+hooks** download, merge it into the managed settings after provisioning those
+credentials. The hooks deny tool calls when the credential is missing.
 
-For approvals on Claude Code's built-in tools, add the separate
-**Optional: approval hooks** block after each device has a Preloop CLI hook
-credential. Those hooks deny tool calls when that credential is missing.
+By default, the first time an admin selects discovery, **Show developers a
+command to run** is selected. A self-hosted operator can set
+`CLAUDE_ORG_AUTO_BOOTSTRAP_PILOT` to the pilot's Claude organization UUID
+to preselect automatic CLI installation for that organization. The admin can
+change the choice before copying the block.
 
 ### Install the organization plugin
 
@@ -453,9 +460,10 @@ occurred.
 Turning on discovery for a connection
 (`PATCH /api/v1/account/claude-org-connections/{id}` with
 `"discovery_enabled": true`) creates an org enrollment key (`enro_`). The
-key is shown once, in that response. It goes into the managed settings
-block, and the Preloop plugin on each seat trades it for a device token of
-its own. The key can only claim devices.
+initial response includes the key. An admin can copy the active key again
+from the composed managed settings block. A connection enabled before the
+composer was available needs a key rotation to enable re-copy. The plugin
+on each seat uses this key to claim a device token of its own.
 
 Each device has an identity state:
 

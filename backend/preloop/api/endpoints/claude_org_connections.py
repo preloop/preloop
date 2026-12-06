@@ -28,16 +28,19 @@ from preloop.models.crud import (
     crud_audit_log,
     crud_claude_org_connection,
     crud_claude_org_device,
+    crud_discovery_device,
     crud_gateway_subject,
     crud_user,
 )
 from preloop.models.db.session import get_db_session
 from preloop.schemas.claude_org_connection import (
+    ClaudeOrgBlockSection,
+    ClaudeOrgComposedSettings,
     ClaudeOrgConnectionCreate,
     ClaudeOrgConnectionRead,
     ClaudeOrgSeat,
     ClaudeOrgConnectionUpdate,
-    ClaudeOrgManagedSettings,
+    ClaudeOrgSeatsOnRevision,
 )
 from preloop.schemas.claude_org_device import (
     ClaudeOrgDevicePage,
@@ -46,9 +49,17 @@ from preloop.schemas.claude_org_device import (
     ClaudeOrgEnrollmentKeyRevoked,
     ClaudeOrgOffboardResult,
 )
-from preloop.services import claude_org_devices, gateway_claude_seat_auth
+from preloop.services import (
+    claude_org_devices,
+    extension_decision_set,
+    gateway_claude_seat_auth,
+)
+from preloop.services.extension_policy_render import RenderRefusalError
 from preloop.services.claude_org_settings import (
     NOTES,
+    REVIEW_ITEMS_AS_OF,
+    CompositionError,
+    compose_connection_block,
     build_org_hooks_block,
     build_org_managed_settings,
 )
@@ -65,10 +76,10 @@ AUDIT_DELETED = "claude_org_connection_deleted"
 
 
 def _get_owned(
-    db: Session, account_id: Any, connection_id: UUID
+    db: Session, account_id: Any, connection_id: UUID, *, for_update: bool = False
 ) -> models.ClaudeOrgConnection:
     connection = crud_claude_org_connection.get_in_account(
-        db, connection_id=connection_id, account_id=account_id
+        db, connection_id=connection_id, account_id=account_id, for_update=for_update
     )
     if connection is None:
         raise HTTPException(status_code=404, detail="Claude organization not found")
@@ -118,6 +129,7 @@ def _summary(connection: models.ClaudeOrgConnection) -> dict[str, Any]:
         "hook_fail_mode": connection.hook_fail_mode,
         "allow_device_opt_out": connection.allow_device_opt_out,
         "decision_max_age_seconds": connection.decision_max_age_seconds,
+        "block_sections": list(connection.block_sections or []),
     }
 
 
@@ -128,8 +140,12 @@ def _no_store(response: Response) -> None:
 
 
 def _utc(value: datetime) -> datetime:
-    """Treat a naive database timestamp as UTC."""
-    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    """Normalize database timestamps to UTC, including timezone-aware values."""
+    return (
+        value.astimezone(timezone.utc)
+        if value.tzinfo
+        else value.replace(tzinfo=timezone.utc)
+    )
 
 
 def _read_connection(
@@ -257,7 +273,7 @@ def update_claude_org_connection(
     connection revokes its enrollment keys and every device token, and asks
     its devices to offboard.
     """
-    connection = _get_owned(db, current_user.account_id, connection_id)
+    connection = _get_owned(db, current_user.account_id, connection_id, for_update=True)
     changes = {k: v for k, v in payload.model_dump(exclude_unset=True).items()}
     if any(value is None for value in changes.values()):
         raise HTTPException(status_code=422, detail="Fields cannot be null")
@@ -310,7 +326,7 @@ def delete_claude_org_connection(
     The binding key is deactivated, not deleted, so usage and gateway
     subjects recorded under it stay readable.
     """
-    connection = _get_owned(db, current_user.account_id, connection_id)
+    connection = _get_owned(db, current_user.account_id, connection_id, for_update=True)
     api_key = crud_api_key.get(db, id=connection.api_key_id)
     summary = _summary(connection)
     claude_org_devices.retire_connection_credentials(
@@ -352,27 +368,82 @@ def list_claude_org_seats(
 
 
 @router.get(
-    "/{connection_id}/managed-settings", response_model=ClaudeOrgManagedSettings
+    "/{connection_id}/managed-settings",
+    response_model=ClaudeOrgComposedSettings,
+    responses={409: {"description": "The extension policy cannot be composed"}},
 )
 def get_claude_org_managed_settings(
     connection_id: UUID,
     request: Request,
+    response: Response,
+    tools: Optional[bool] = None,
+    routing: Optional[bool] = None,
+    discovery: Optional[bool] = None,
+    overlay: Optional[bool] = None,
+    telemetry: bool = False,
     current_user: models.User = Depends(require_account_admin),
     db: Session = Depends(get_db_session),
-) -> ClaudeOrgManagedSettings:
-    """The JSON for claude.ai > Claude Code > Managed settings."""
+) -> ClaudeOrgComposedSettings:
+    """The JSON for claude.ai > Claude Code > Managed settings.
+
+    ``composed_settings`` is the one block to paste. A section flag that is
+    omitted takes the connection's saved ``block_sections``. The block
+    carries the org enrollment key, so the response is never cached.
+    """
     connection = _get_owned(db, current_user.account_id, connection_id)
     base_url = (settings.preloop_url or "").strip().rstrip("/") or str(
         request.base_url
     ).rstrip("/")
-    return ClaudeOrgManagedSettings(
+    stored = set(connection.block_sections or [])
+    chosen = [
+        name
+        for name, value in (
+            ("tools", tools),
+            ("routing", routing),
+            ("discovery", discovery),
+            ("overlay", overlay),
+        )
+        if (name in stored if value is None else value)
+    ]
+    connection_header = gateway_claude_seat_auth.connection_header_value(connection.id)
+    try:
+        block, created_at = compose_connection_block(db, connection, base_url, chosen)
+    except (CompositionError, RenderRefusalError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    counts = crud_claude_org_device.revision_counts(
+        db, connection_id=connection.id, revision=block.revision
+    )
+    _no_store(response)
+    return ClaudeOrgComposedSettings(
         tool_governance_settings=build_org_managed_settings(base_url),
-        managed_settings=build_org_managed_settings(
-            base_url,
-            gateway_claude_seat_auth.connection_header_value(connection.id),
-        ),
+        managed_settings=build_org_managed_settings(base_url, connection_header),
         hooks_block=build_org_hooks_block(),
         notes=list(NOTES),
+        composed_settings=block.settings,
+        revision=block.revision,
+        sections=[
+            ClaudeOrgBlockSection(
+                id=row.id,
+                enabled=row.enabled,
+                keys=row.keys,
+                review_items=row.review_items,
+            )
+            for row in block.sections
+        ],
+        warnings=block.warnings
+        + (
+            ["Telemetry evidence is unavailable on this instance."] if telemetry else []
+        ),
+        seats_on_revision=ClaudeOrgSeatsOnRevision(**counts),
+        block_copied_revision=connection.block_copied_revision,
+        enrollment_key_created_at=_utc(created_at) if created_at else None,
+        review_items_as_of=REVIEW_ITEMS_AS_OF,
+        initial_bootstrap_mode=(
+            "auto"
+            if settings.claude_org_auto_bootstrap_pilot.strip().lower()
+            == connection.claude_organization_uuid
+            else "offer"
+        ),
     )
 
 
@@ -432,8 +503,18 @@ def list_claude_org_devices(
         limit=limit,
         offset=offset,
     )
+    inventory_keys = [extension_decision_set.device_fingerprint(row) for row in rows]
+    labels = crud_discovery_device.labels(
+        db, account_id=current_user.account_id, fingerprints=inventory_keys
+    )
+    items = [_device_read(row) for row in rows]
+    for item, inventory_key in zip(items, inventory_keys, strict=True):
+        item.device_label = labels.get(inventory_key)
     return ClaudeOrgDevicePage(
-        items=[_device_read(row) for row in rows],
+        items=items,
+        bootstrap_counts=crud_claude_org_device.bootstrap_counts(
+            db, connection_id=connection.id
+        ),
         total=total,
         limit=limit,
         offset=offset,
@@ -533,9 +614,9 @@ def rotate_claude_org_enrollment_key(
 ) -> ClaudeOrgEnrollmentKey:
     """Mint a new org enrollment key; the replaced key works for 7 more days.
 
-    The key is stored hashed, so this response is the only time it is shown.
+    The admin can copy the new key in the composed managed settings block.
     """
-    connection = _get_owned(db, current_user.account_id, connection_id)
+    connection = _get_owned(db, current_user.account_id, connection_id, for_update=True)
     if not connection.enabled:
         raise HTTPException(status_code=409, detail="Connection is disabled")
     secret, previous_expires_at = claude_org_devices.rotate_enrollment_key(
@@ -564,7 +645,7 @@ def revoke_claude_org_enrollment_key(
 
     Devices that already hold a token keep it; new devices cannot claim.
     """
-    connection = _get_owned(db, current_user.account_id, connection_id)
+    connection = _get_owned(db, current_user.account_id, connection_id, for_update=True)
     revoked = claude_org_devices.revoke_enrollment_keys(
         db, connection=connection, actor_id=current_user.id
     )

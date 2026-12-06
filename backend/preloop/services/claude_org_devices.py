@@ -18,8 +18,8 @@ same Claude Code session id for the same email, and to ``rejected`` when the
 email contradicts the claim. Telemetry never verifies: the ingest key rides in
 the same block, so any member could post an event naming any email.
 
-Both credentials are ordinary ``api_key`` rows stored hashed, so a key is
-shown once when minted. Tokens are never logged.
+Both credentials authenticate against hashed ``api_key`` rows. The admin
+composer can retrieve the current enrollment key from its encrypted copy.
 """
 
 from __future__ import annotations
@@ -157,6 +157,8 @@ def _mint_enrollment_key(
         key_value=f"{ENROLLMENT_KEY_PREFIX}{secrets.token_urlsafe(32)}",
         commit=False,
     )
+    # Sealed copy for the composed block (#2868); the key row stays hashed.
+    crud_claude_org_connection.store_enrollment_key(db, connection, secret)
     return secret
 
 
@@ -238,6 +240,7 @@ def revoke_enrollment_keys(
     for row in rows:
         row.is_active = False
         db.add(row)
+    crud_claude_org_connection.store_enrollment_key(db, connection, None)
     db.flush()
     _audit_connection(db, connection, actor_id, AUDIT_KEY_REVOKED, {"count": len(rows)})
     return len(rows)
