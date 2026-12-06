@@ -294,7 +294,10 @@ def claim_device(
     """
     context = enrollment_key.context_data or {}
     connection_id = context.get(CONNECTION_CONTEXT)
+    from preloop.models.crud import crud_expected_device
+
     account_id = enrollment_key.account_id
+    crud_expected_device.lock_account(db, account_id=account_id)
 
     def refuse(
         status_code: int, code: str, device_id: Any = None

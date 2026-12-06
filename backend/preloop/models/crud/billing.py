@@ -397,6 +397,9 @@ class CRUDBilling:
         user = models.User(**user_data)
         db.add(user)
         db.flush()
+        from .claude_org_seat import attribute_member
+
+        attribute_member(db, user)
         invite.status = models.UserInvitationStatus.ACCEPTED
         invite.accepted_by = user.id
         invite.accepted_at = datetime.now(timezone.utc)

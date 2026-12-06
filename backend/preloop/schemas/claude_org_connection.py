@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import EmailStr, BaseModel, ConfigDict, Field, field_validator
 
 _DOMAIN = re.compile(r"^(?=.{1,253}$)([a-z0-9-]{1,63}\.)+[a-z]{2,63}$")
 
@@ -46,6 +46,10 @@ class ClaudeOrgConnectionUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=255)
     allowed_email_domains: Optional[list[str]] = Field(default=None, max_length=50)
     enabled: Optional[bool] = None
+    auto_invite: Optional[bool] = None
+    seat_invitation_domains: list[str] | None = Field(default=None, max_length=50)
+    invite_claimed: Optional[bool] = None
+    seat_invitation_role_id: uuid.UUID | None = None
     #: Let seats claim device tokens with the org enrollment key. Turning it
     #: on the first time mints that key; the response carries it once.
     discovery_enabled: Optional[bool] = None
@@ -55,7 +59,7 @@ class ClaudeOrgConnectionUpdate(BaseModel):
     allow_device_opt_out: Optional[bool] = None
     decision_max_age_seconds: Optional[int] = Field(default=None, ge=300, le=7 * 86400)
 
-    @field_validator("allowed_email_domains")
+    @field_validator("allowed_email_domains", "seat_invitation_domains")
     @classmethod
     def _dom(cls, values: Optional[list[str]]) -> Optional[list[str]]:
         return None if values is None else _domains(values)
@@ -84,6 +88,10 @@ class ClaudeOrgConnectionRead(BaseModel):
     #: Whether the latest failure is one that passes on its own (a rate
     #: limit, an overload or a dropped connection) rather than a setup fault.
     last_error_transient: bool | None = None
+    auto_invite: bool = False
+    seat_invitation_domains: list[str] | None = None
+    invite_claimed: bool = False
+    seat_invitation_role_id: uuid.UUID | None = None
     seat_count: int = 0
     last_seat_at: datetime | None = None
     discovery_enabled: bool = False
@@ -109,10 +117,26 @@ class ClaudeOrgSeat(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
+    identity_state: Literal["claimed", "verified"] = "verified"
+    has_claimed_devices: bool = False
     email: str | None
     linked_user_id: uuid.UUID | None
     first_seen_at: datetime
     last_seen_at: datetime
+
+
+class ClaudeSeatInvite(BaseModel):
+    """The observed seat an admin selected."""
+
+    email: EmailStr
+
+
+class ClaudeSeatPendingInvite(BaseModel):
+    """Invitation metadata safe to show in the seats table."""
+
+    model_config = ConfigDict(from_attributes=True)
+    id: uuid.UUID
+    email: EmailStr
 
 
 class ClaudeOrgManagedSettings(BaseModel):

@@ -62,7 +62,11 @@ def test_round_trip_keeps_connections_and_retires_credentials(db_session, test_u
     migration = _load_migration()
     policy = _load_migration(POLICY_PATH)
     conn = db_session.connection()
+    seats = _load_migration(
+        MIGRATION_PATH.with_name("20270128_claude_seat_ownership.py")
+    )
     with Operations.context(MigrationContext.configure(conn)):
+        seats.downgrade()
         policy.downgrade()
         migration.downgrade()
         assert "claude_org_device" not in inspect(conn).get_table_names()
@@ -72,6 +76,7 @@ def test_round_trip_keeps_connections_and_retires_credentials(db_session, test_u
         assert active is False
         migration.upgrade()
         policy.upgrade()
+        seats.upgrade()
 
     inspector = inspect(conn)
     columns = {c["name"] for c in inspector.get_columns("claude_org_device")}

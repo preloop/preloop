@@ -1032,3 +1032,32 @@ def test_seat_session_names_the_seat_subscription(
     assert row["claude_seat_email"] == "jane.doe@example.com"
     schema = ModelGatewayUsageService._session_row_to_schema(row)
     assert schema.claude_seat_email == "jane.doe@example.com"
+
+
+def test_verified_routed_seat_can_receive_one_invitation(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    profiles: StubProfiles,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A routed seat qualifies without a plugin claim or a matching session."""
+    connection = _connect(client, db_session, test_user)
+    path = f"{API}/{connection['id']}"
+    assert client.patch(
+        path, json={"auto_invite": True, "seat_invitation_domains": ["example.com"]}
+    ).is_success
+    profiles.profiles[SEAT_TOKEN] = SeatProfile(
+        account_uuid="example-seat", email="seat@example.com", organization_uuid=ORG
+    )
+    sent: list[str] = []
+    monkeypatch.setattr(
+        "preloop.api.endpoints.invitations.send_invitation_email",
+        lambda **kw: sent.append(kw["user_email"]) or True,
+    )
+    for _ in range(2):
+        response, _, _ = _call(client, connection=connection)
+        assert response.status_code == 200
+    assert sent == ["seat@example.com"]
+    seats = client.get(path + "/seats").json()
+    assert len(seats) == 1 and seats[0]["identity_state"] == "verified"

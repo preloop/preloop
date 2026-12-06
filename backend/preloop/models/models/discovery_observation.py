@@ -46,6 +46,10 @@ class DiscoveryObservation(Base):
     workstation_fingerprint: Mapped[str] = mapped_column(
         String(64), nullable=False, index=True
     )
+    owner_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("user.id", ondelete="SET NULL")
+    )
+    seat_email: Mapped[str | None] = mapped_column(String(320))
     source_ref: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     observation_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), nullable=False

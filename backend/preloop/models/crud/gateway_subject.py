@@ -124,15 +124,17 @@ class CRUDGatewaySubject(CRUDBase[GatewaySubject]):
         if not email:
             return None
         rows = db.execute(
-            select(User.id, User.membership_kind).where(
+            select(User.id, User.membership_kind, User.is_active).where(
                 User.account_id == account_id,
-                func.lower(User.email) == email.lower(),
+                func.lower(User.email) == email.strip().lower(),
             )
         ).all()
         if not rows:
             return None
         # A direct member wins over an inherited one with the same email.
-        rows.sort(key=lambda row: 0 if row.membership_kind == "direct" else 1)
+        rows.sort(
+            key=lambda row: (not row.is_active, row.membership_kind != "direct", row.id)
+        )
         return rows[0].id
 
     def resolve(

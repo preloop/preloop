@@ -61,6 +61,9 @@ describe('Claude organization settings', () => {
         const method = init?.method ?? 'GET';
         if (path.endsWith('/managed-settings')) return json(managed);
         if (path.endsWith('/seats')) return json(seats);
+        if (path.endsWith('/seat-invitations')) return json([]);
+        if (path.endsWith('/features'))
+          return json({ features: { rbac: false } });
         if (method === 'POST') {
           posted = JSON.parse(init!.body as string);
           const created = { ...row, id: 'conn-2', ...(posted as object) };
@@ -311,7 +314,10 @@ describe('Claude organization settings', () => {
   it('numbers the steps and collapses the form once connected', async () => {
     const el = await view();
     await waitUntil(
-      () => !!el.shadowRoot!.querySelector('[data-testid="no-seats"]')
+      () =>
+        !!el
+          .shadowRoot!.querySelector('claude-org-seats')
+          ?.shadowRoot?.querySelector('[data-testid="no-seats"]')
     );
     const steps = [...el.shadowRoot!.querySelectorAll('h3.step')].map((h) =>
       h.textContent!.replace(/\s+/g, ' ').trim()
@@ -347,6 +353,65 @@ describe('Claude organization settings', () => {
     );
   });
 
+  it('keeps claimed ownership visible and lets an admin invite and revoke a seat', async () => {
+    seats = [
+      {
+        email: 'member@example.com',
+        linked_user_id: 'member',
+        identity_state: 'claimed',
+        first_seen_at: row.created_at,
+        last_seen_at: row.updated_at,
+      },
+      {
+        email: 'seat@example.com',
+        linked_user_id: null,
+        identity_state: 'verified',
+        first_seen_at: row.created_at,
+        last_seen_at: row.updated_at,
+      },
+    ];
+    let pending: { id: string; email: string }[] = [];
+    const invites =
+      '/api/v1/account/claude-org-connections/conn-1/seat-invitations';
+    fetchStub
+      .withArgs(invites)
+      .callsFake(async (_: string, init: RequestInit) => {
+        if (init.method === 'POST') {
+          expect(JSON.parse(String(init.body))).to.deep.equal({
+            email: 'seat@example.com',
+          });
+          pending = [{ id: 'invitation', email: 'seat@example.com' }];
+          return json({ email_sent: true });
+        }
+        return json(pending);
+      });
+    fetchStub
+      .withArgs('/api/v1/invitations/invitation')
+      .callsFake(async (_: string, init: RequestInit) => {
+        expect(init.method).to.equal('DELETE');
+        pending = [];
+        return new Response(null, { status: 204 });
+      });
+    const el = await view();
+    const root = el.shadowRoot!.querySelector('claude-org-seats')!.shadowRoot!;
+    expect(root.querySelector('tbody tr')!.textContent).to.include('Claimed');
+    expect(root.querySelector('tbody a')!.getAttribute('href')).to.include(
+      '/users/member'
+    );
+    const toggle = root.querySelector('sl-switch')!;
+    expect(toggle.checked).to.equal(false);
+    toggle.checked = true;
+    toggle.dispatchEvent(new Event('sl-change'));
+    await waitUntil(() => root.textContent!.includes('settings saved'));
+    root
+      .querySelector('tbody sl-button')!
+      .dispatchEvent(new MouseEvent('click'));
+    await waitUntil(() => root.textContent!.includes('Invitation pending'));
+    root.querySelector('li sl-button')!.dispatchEvent(new MouseEvent('click'));
+    await waitUntil(() => root.textContent!.includes('Invitation revoked'));
+    expect(root.querySelector('li')).to.equal(null);
+  });
+
   it('lists the seats that routed, newest first, with their member link', async () => {
     rows = [{ ...row, seat_count: 2, last_seat_at: new Date().toISOString() }];
     seats = [
@@ -365,10 +430,15 @@ describe('Claude organization settings', () => {
     ];
     const el = await view();
     await waitUntil(
-      () => !!el.shadowRoot!.querySelector('[data-testid="seats"]')
+      () =>
+        !!el
+          .shadowRoot!.querySelector('claude-org-seats')
+          ?.shadowRoot?.querySelector('[data-testid="seats"]')
     );
     const cells = [
-      ...el.shadowRoot!.querySelectorAll('[data-testid="seats"] tbody tr'),
+      ...el
+        .shadowRoot!.querySelector('claude-org-seats')!
+        .shadowRoot!.querySelectorAll('[data-testid="seats"] tbody tr'),
     ].map((tr) => tr.querySelector('td')!.textContent!.trim());
     expect(cells).to.deep.equal([
       'jane.doe@example.com',
@@ -376,6 +446,7 @@ describe('Claude organization settings', () => {
     ]);
     expect(
       el
+        .shadowRoot!.querySelector('claude-org-seats')!
         .shadowRoot!.querySelector<HTMLAnchorElement>(
           '[data-testid="seats"] a'
         )!

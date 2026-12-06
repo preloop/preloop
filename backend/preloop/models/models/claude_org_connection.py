@@ -20,6 +20,7 @@ Two invariants are enforced by the database:
 """
 
 import uuid
+from typing import Optional
 
 from sqlalchemy import (
     Boolean,
@@ -110,6 +111,22 @@ class ClaudeOrgConnection(Base):
     )
     decision_max_age_seconds: Mapped[int] = mapped_column(
         Integer, nullable=False, default=86400, server_default="86400"
+    )
+
+    auto_invite: Mapped[bool] = mapped_column(
+        Boolean, server_default="false", default=False
+    )
+    invite_claimed: Mapped[bool] = mapped_column(
+        Boolean, server_default="false", default=False
+    )
+    seat_invitation_domains: Mapped[Optional[list[str]]] = mapped_column(
+        JSONB(none_as_null=True)
+    )
+    seat_invitation_role_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True)
+    )
+    seat_inviter_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        ForeignKey("user.id", ondelete="SET NULL")
     )
 
     def __repr__(self) -> str:

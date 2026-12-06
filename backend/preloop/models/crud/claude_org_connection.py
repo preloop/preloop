@@ -14,6 +14,11 @@ from .base import CRUDBase
 UPDATABLE_FIELDS = frozenset(
     {
         "name",
+        "auto_invite",
+        "invite_claimed",
+        "seat_invitation_role_id",
+        "seat_inviter_id",
+        "seat_invitation_domains",
         "claude_organization_uuid",
         "allowed_email_domains",
         "enabled",

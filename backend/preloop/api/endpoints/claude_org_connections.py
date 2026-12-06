@@ -32,7 +32,10 @@ from preloop.models.crud import (
     crud_user,
 )
 from preloop.models.db.session import get_db_session
+from preloop.schemas.invitation import InvitationEmailDelivery
 from preloop.schemas.claude_org_connection import (
+    ClaudeSeatInvite,
+    ClaudeSeatPendingInvite,
     ClaudeOrgConnectionCreate,
     ClaudeOrgConnectionRead,
     ClaudeOrgSeat,
@@ -114,6 +117,12 @@ def _summary(connection: models.ClaudeOrgConnection) -> dict[str, Any]:
         "enabled": connection.enabled,
         "discovery_enabled": connection.discovery_enabled,
         "max_devices": connection.max_devices,
+        "auto_invite": connection.auto_invite,
+        "invite_claimed": connection.invite_claimed,
+        "seat_invitation_domains": connection.seat_invitation_domains,
+        "seat_invitation_role_id": str(connection.seat_invitation_role_id)
+        if connection.seat_invitation_role_id
+        else None,
         "bootstrap_mode": connection.bootstrap_mode,
         "hook_fail_mode": connection.hook_fail_mode,
         "allow_device_opt_out": connection.allow_device_opt_out,
@@ -129,7 +138,11 @@ def _no_store(response: Response) -> None:
 
 def _utc(value: datetime) -> datetime:
     """Treat a naive database timestamp as UTC."""
-    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return (
+        value.astimezone(timezone.utc)
+        if value.tzinfo
+        else value.replace(tzinfo=timezone.utc)
+    )
 
 
 def _read_connection(
@@ -257,10 +270,34 @@ def update_claude_org_connection(
     connection revokes its enrollment keys and every device token, and asks
     its devices to offboard.
     """
+    from preloop.models.crud.billing import billing
+
+    billing.lock_account(db, str(current_user.account_id))
     connection = _get_owned(db, current_user.account_id, connection_id)
     changes = {k: v for k, v in payload.model_dump(exclude_unset=True).items()}
-    if any(value is None for value in changes.values()):
+    if any(
+        value is None
+        for key, value in changes.items()
+        if key != "seat_invitation_role_id"
+    ):
         raise HTTPException(status_code=422, detail="Fields cannot be null")
+    invitation_settings = {
+        "auto_invite",
+        "invite_claimed",
+        "seat_invitation_domains",
+        "seat_invitation_role_id",
+    }
+    if connection.auto_invite and connection.seat_invitation_domains is None:
+        invitation_settings.add("allowed_email_domains")
+    if invitation_settings & changes.keys() and changes != {"auto_invite": False}:
+        from preloop.services.claude_seat_invitations import validate_inviter
+
+        validate_inviter(
+            db,
+            current_user,
+            changes.get("seat_invitation_role_id", connection.seat_invitation_role_id),
+        )
+        changes["seat_inviter_id"] = current_user.id
     was_enabled = connection.enabled
     crud_claude_org_connection.update_connection(
         db, connection=connection, fields=changes, commit=False
@@ -332,22 +369,54 @@ def list_claude_org_seats(
     current_user: models.User = Depends(require_account_admin),
     db: Session = Depends(get_db_session),
 ) -> List[ClaudeOrgSeat]:
-    """Seats that have called the gateway through this connection, newest first.
+    """List observed plugin and routed seats, newest first."""
+    from preloop.models.crud.claude_org_seat import observed_seats
 
-    Capped at 200 rows; ``seat_count`` on the connection is the full count.
-    """
     connection = _get_owned(db, current_user.account_id, connection_id)
-    subjects = crud_gateway_subject.list_for_key(
-        db, account_id=current_user.account_id, api_key_id=connection.api_key_id
-    )
     return [
         ClaudeOrgSeat(
-            email=row.email,
-            linked_user_id=row.linked_user_id,
-            first_seen_at=_utc(row.first_seen_at),
-            last_seen_at=_utc(row.last_seen_at),
+            email=row["email"],
+            linked_user_id=row["linked_user_id"],
+            first_seen_at=_utc(row["first_seen_at"]),
+            last_seen_at=_utc(row["last_seen_at"]),
+            identity_state="verified" if row["verified"] else "claimed",
+            has_claimed_devices=row["has_claimed_devices"],
         )
-        for row in subjects
+        for row in observed_seats(db, connection)
+    ]
+
+
+@router.post(
+    "/{connection_id}/seat-invitations", response_model=InvitationEmailDelivery
+)
+def invite_claude_org_seat(
+    connection_id: UUID,
+    payload: ClaudeSeatInvite,
+    current_user: models.User = Depends(require_account_admin),
+    db: Session = Depends(get_db_session),
+) -> InvitationEmailDelivery:
+    """Invite an observed seat using the connection's role and identity guards."""
+    from preloop.services.claude_seat_invitations import invite_seat
+
+    connection = _get_owned(db, current_user.account_id, connection_id)
+    return invite_seat(db, connection, payload.email, actor=current_user)
+
+
+@router.get(
+    "/{connection_id}/seat-invitations", response_model=list[ClaudeSeatPendingInvite]
+)
+def pending_seat_invitations(
+    connection_id: UUID,
+    current_user: models.User = Depends(require_account_admin),
+    db: Session = Depends(get_db_session),
+) -> list[ClaudeSeatPendingInvite]:
+    """List pending seat invitations, including seats outside the visible seat page."""
+    from preloop.models.crud.claude_org_seat import pending_invitations
+
+    connection = _get_owned(db, current_user.account_id, connection_id)
+    return [
+        ClaudeSeatPendingInvite.model_validate(row)
+        for row in pending_invitations(db, connection)
     ]
 
 
@@ -454,6 +523,10 @@ def verify_claude_org_device(
         raise _device_refused(exc) from None
     db.commit()
     db.refresh(device)
+    if device.member_user_id is None and device.seat_email:
+        from preloop.services.claude_seat_invitations import maybe_invite
+
+        maybe_invite(db, connection, device.seat_email)
     return _device_read(device)
 
 
