@@ -644,9 +644,9 @@ export class PreloopOpenCodePlugin {
         ? (value as { data: unknown }).data
         : value;
     try {
-      const providers = this.client?.config?.providers;
-      if (providers) {
-        const data = unwrap(await providers()) as
+      const configClient = this.client?.config;
+      if (configClient?.providers) {
+        const data = unwrap(await configClient.providers()) as
           | {
               providers?: Array<{
                 id?: string;
@@ -674,18 +674,17 @@ export class PreloopOpenCodePlugin {
           this.defaultModel = `${firstDefault[0]}/${firstDefault[1]}`;
         }
       }
-      const getConfig = this.client?.config?.get;
-      if (getConfig) {
-        const config = unwrap(await getConfig()) as
+      if (configClient?.get) {
+        const config = unwrap(await configClient.get()) as
           | { model?: string }
           | undefined;
         if (typeof config?.model === "string" && config.model.includes("/")) {
           this.defaultModel = config.model;
         }
       }
-      const agents = this.client?.app?.agents;
-      if (agents) {
-        const list = unwrap(await agents()) as
+      const app = this.client?.app;
+      if (app?.agents) {
+        const list = unwrap(await app.agents()) as
           | Array<{ name?: string; mode?: string; hidden?: boolean; description?: string }>
           | undefined;
         this.modes = (Array.isArray(list) ? list : [])
@@ -1547,8 +1546,8 @@ export class PreloopOpenCodePlugin {
     payload: NonNullable<OperatorCommand["payload"]>,
     firstPrompt: string,
   ): Promise<string> {
-    const create = this.client?.session?.create;
-    const canCreate = this.sidecarMode && Boolean(create);
+    const session = this.client?.session;
+    const canCreate = this.sidecarMode && Boolean(session?.create);
     let existing: string | undefined;
     if (!(canCreate && payload.start_new_session === true)) {
       try {
@@ -1563,7 +1562,7 @@ export class PreloopOpenCodePlugin {
       return existing;
     }
     const title = firstPrompt.trim().split(/\r?\n/, 1)[0]?.slice(0, 100);
-    const created = (await create!({
+    const created = (await session!.create!({
       body: title ? { title } : {},
       ...(directory ? { query: { directory } } : {}),
     })) as { id?: string; data?: { id?: string } } | undefined;
@@ -1578,13 +1577,13 @@ export class PreloopOpenCodePlugin {
     payload: NonNullable<OperatorCommand["payload"]>,
   ): Promise<"interrupted"> {
     const sessionId = this.resolveSessionId(payload);
-    const abort = this.client?.session?.abort;
-    if (!abort) {
+    const session = this.client?.session;
+    if (!session?.abort) {
       throw new Error("OpenCode SDK client.session.abort is not available");
     }
     if (this.busySessions.has(sessionId)) this.interruptedTurns.add(sessionId);
     try {
-      await abort({ path: { id: sessionId }, ...this.directoryQuery(sessionId) });
+      await session.abort({ path: { id: sessionId }, ...this.directoryQuery(sessionId) });
     } catch (error) {
       this.interruptedTurns.delete(sessionId);
       throw error;

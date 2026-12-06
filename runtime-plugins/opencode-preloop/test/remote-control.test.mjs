@@ -538,3 +538,34 @@ test("configured and selected OpenCode providers stay visible before unrelated c
   await plugin.dispatch({ type: "command", name: "set_model", payload: { session_source_id: "ses_a", model: "configured/large" } });
   assert.equal(plugin.presenceMessage(baseConfig).payload.models[0].id, "configured/large");
 });
+
+test("native SDK methods keep the receiver when loading the catalog and stopping", async () => {
+  const { client } = catalogClient();
+  const providers = client.config.providers;
+  client.config.providers = function () {
+    assert.equal(this, client.config);
+    return providers();
+  };
+  client.config.get = function () {
+    assert.equal(this, client.config);
+    return { data: { model: "example/model-b" } };
+  };
+  const agents = client.app.agents;
+  client.app.agents = function () {
+    assert.equal(this, client.app);
+    return agents();
+  };
+  client.session.abort = function ({ path }) {
+    assert.equal(this, client.session);
+    assert.equal(path.id, "ses_a");
+  };
+  const { plugin } = makePlugin(client);
+  await plugin.refreshCatalog();
+  const presence = plugin.presenceMessage(baseConfig).payload;
+  assert.equal(presence.current_model, "example/model-b");
+  assert.ok(presence.models.some((model) => model.id === "example/model-a"));
+  assert.ok(presence.modes.some((mode) => mode.id === "plan"));
+  assert.equal(await plugin.dispatch({
+    type: "command", name: "send_message", payload: { session_source_id: "ses_a", interrupt: true },
+  }), "interrupted");
+});
