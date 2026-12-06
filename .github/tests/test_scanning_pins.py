@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # Dockerfiles that Scorecard reported as unpinned, and the lockfile their
 # npm ci command installs.
 PINNED = {
+    ".github/runner-image/Dockerfile": ".github/runner-image/package-lock.json",
     "examples/sandboxed-agent-rig/agent/Dockerfile": (
         "examples/sandboxed-agent-rig/agent/package-lock.json"
     ),
@@ -18,7 +19,7 @@ PINNED = {
 
 def test_flagged_dockerfiles_pin_images_and_use_npm_ci() -> None:
     """protects=Scorecard Pinned-Dependencies stays clear on these images;
-    fails_when=a base image drops its digest or npm install comes back.
+    fails_when=a base image drops its digest or an unlocked npm command comes back.
     """
     for dockerfile, lockfile in PINNED.items():
         text = (ROOT / dockerfile).read_text()
@@ -31,5 +32,6 @@ def test_flagged_dockerfiles_pin_images_and_use_npm_ci() -> None:
         for line in from_lines:
             assert "@sha256:" in line, line
         assert "npm install" not in text, dockerfile
+        assert "npm exec" not in text, dockerfile
         assert "npm ci" in text, dockerfile
         assert (ROOT / lockfile).is_file(), lockfile
