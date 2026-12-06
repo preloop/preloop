@@ -1008,6 +1008,7 @@ func init() {
 	agentsEnrollCmd.Flags().StringSlice("apps", nil, "explicit unattended apps: claude_code,codex,cursor")
 	agentsEnrollCmd.Flags().String("target-user", "", "explicit OS target user (required on Linux)")
 	agentsEnrollCmd.Flags().String("device-ref", "", "MDM device reference; only its account-salted hash is sent")
+	agentsEnrollCmd.Flags().Bool("quiet", false, "with --unattended: print nothing on stdout or stderr; the exit status is the result")
 	agentsEnrollCmd.Flags().Bool("no-credential-import", false, "refuse upstream credential import before any apply mutation")
 	agentsEnrollCmd.Flags().Bool("dry-run", false, "preview account and config changes without writing")
 	agentsEnrollCmd.Flags().BoolP("yes", "y", false, "skip the onboarding confirmation prompt")
@@ -1414,7 +1415,7 @@ func runAgentsEnroll(cmd *cobra.Command, args []string) error {
 	if modelRouteRequested(cmd) && !stdinIsTerminal() && !nonInteractiveAutoConfirm() {
 		return errors.New(noTerminalOnboardingError)
 	}
-	for _, flag := range []string{"enrollment-token-file", "apps", "target-user", "device-ref"} {
+	for _, flag := range []string{"enrollment-token-file", "apps", "target-user", "device-ref", "quiet"} {
 		if cmd.Flags().Changed(flag) {
 			return fmt.Errorf("--%s requires --unattended", flag)
 		}

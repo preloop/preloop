@@ -358,3 +358,31 @@ class DecisionSetJson(BaseModel):
     generated: datetime
     truncated: bool
     entries: list[DecisionEntry]
+
+
+class CliManifestSignature(BaseModel):
+    """Platform signature an asset must carry, when signing exists (#1343)."""
+
+    kind: Literal["apple-notarized", "authenticode"]
+    identity: str = Field(
+        max_length=256,
+        description="Apple Team ID, or the Authenticode signer subject",
+    )
+
+
+class CliManifestAsset(BaseModel):
+    """One CLI release asset and its pinned hash."""
+
+    url: str
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    size: int
+    signature: Optional[CliManifestSignature] = None
+
+
+class CliManifest(BaseModel):
+    """``preloop.cli-manifest.v1``: the CLI release this instance pins (#2867)."""
+
+    schema_name: Literal["preloop.cli-manifest.v1"] = Field(alias="schema")
+    version: str
+    min_version: str
+    assets: dict[str, CliManifestAsset]

@@ -5345,6 +5345,39 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/claude-org/devices/cli-manifest:
+    get:
+      tags:
+      - Claude organization devices
+      summary: Get Cli Manifest
+      description: 'The CLI release this instance pins, with the SHA-256 of every
+        asset.
+
+
+        The plugin''s bootstrap starter and the inventory-only runner download
+
+        only an asset whose hash matches this manifest (#2867).'
+      operationId: get_cli_manifest_api_v1_claude_org_devices_cli_manifest_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CliManifest'
+        '401':
+          description: Invalid, inactive or replaced credential
+        '403':
+          description: Refused; `detail.code` names the reason
+        '429':
+          description: Rate limited
+        '404':
+          description: This build pins no CLI release
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/claude-org/devices/bootstrap:
     get:
       tags:
@@ -45741,6 +45774,74 @@ components:
       - expires
       title: ClaudeSubscriptionSyncBundle
       description: Local credential snapshot accepted from older Claude CLI sync clients.
+    CliManifest:
+      properties:
+        schema:
+          type: string
+          const: preloop.cli-manifest.v1
+          title: Schema
+        version:
+          type: string
+          title: Version
+        min_version:
+          type: string
+          title: Min Version
+        assets:
+          additionalProperties:
+            $ref: '#/components/schemas/CliManifestAsset'
+          type: object
+          title: Assets
+      type: object
+      required:
+      - schema
+      - version
+      - min_version
+      - assets
+      title: CliManifest
+      description: '``preloop.cli-manifest.v1``: the CLI release this instance pins
+        (#2867).'
+    CliManifestAsset:
+      properties:
+        url:
+          type: string
+          title: Url
+        sha256:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Sha256
+        size:
+          type: integer
+          title: Size
+        signature:
+          anyOf:
+          - $ref: '#/components/schemas/CliManifestSignature'
+          - type: 'null'
+      type: object
+      required:
+      - url
+      - sha256
+      - size
+      title: CliManifestAsset
+      description: One CLI release asset and its pinned hash.
+    CliManifestSignature:
+      properties:
+        kind:
+          type: string
+          enum:
+          - apple-notarized
+          - authenticode
+          title: Kind
+        identity:
+          type: string
+          maxLength: 256
+          title: Identity
+          description: Apple Team ID, or the Authenticode signer subject
+      type: object
+      required:
+      - kind
+      - identity
+      title: CliManifestSignature
+      description: Platform signature an asset must carry, when signing exists (#1343).
     CliSessionResponse:
       properties:
         id:

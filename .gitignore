@@ -99,3 +99,6 @@ cli/cmd/preloop/rsrc_windows_*.syso
 cli/internal/cmd/runtime-packages/*.tgz
 runtime-plugins/*-preloop/src/maintenance.generated.ts
 !/runtime-plugins/claude-org-governance/build/
+
+# Rendered by the release workflow from SHA256SUMS (#2867); never committed.
+backend/preloop/static/installers/cli-manifest.json

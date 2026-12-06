@@ -11,16 +11,16 @@ the account's extension approvals, their pins and the account's
   Approved with no content condition is ``allow``. Approved with pins (or an
   exact content scope) is ``allow`` in the tab-separated form only when every
   row this device last reported for it has ``effective_state`` approved;
-  otherwise ``deny`` with a content-changed reason. The JSON form, for the
-  CLI layer, carries the pins and leaves the comparison to the CLI.
+  otherwise ``deny`` with a content-changed reason. The JSON form keeps
+  the same verdict and carries pins so the CLI can recheck allowed local
+  definitions when invoked.
 * ``unknown`` is ``allow`` in v1; the field exists so the plugin does not
   change when a deny-unknown option arrives.
 
 Reasons name the organization and never carry an admin's note.
 
 The revision is the SHA-256 of the tab-separated body without the
-``generated`` field, followed by the pins of every entry, so a pin change
-the JSON form carries also moves the revision.
+``generated`` field, followed by the JSON verdict and pins of every entry.
 """
 
 from __future__ import annotations
@@ -61,11 +61,10 @@ class Entry:
     Attributes:
         kind: Extension kind.
         extension_id: Extension id.
-        decision: ``allow`` or ``deny`` for the tab-separated form.
+        decision: ``allow`` or ``deny`` in either format.
         reason: Shown to the developer on deny.
         pins: Pinned content hashes (JSON form).
         content_scope: Approval content scope (JSON form).
-        json_decision: The decision the JSON form carries.
     """
 
     kind: str
@@ -74,7 +73,6 @@ class Entry:
     reason: str
     pins: tuple[str, ...] = ()
     content_scope: Optional[str] = None
-    json_decision: str = ""
 
 
 @dataclass(frozen=True)
@@ -119,11 +117,16 @@ def _lines(entries: list[Entry]) -> list[str]:
 def _revision(entries: list[Entry], unknown: str, truncated: bool) -> str:
     header = f"{HEADER}\tunknown={unknown}" + ("\ttruncated=1" if truncated else "")
     body = "\n".join([header, *_lines(entries)]) + "\n"
-    pins = json.dumps(
-        [[e.kind, e.extension_id, list(e.pins), e.content_scope] for e in entries],
+    # Include the JSON verdict so older caches cannot retain an allow that
+    # the TSV form already denied.
+    json_fields = json.dumps(
+        [
+            [e.kind, e.extension_id, list(e.pins), e.content_scope, e.decision]
+            for e in entries
+        ],
         separators=(",", ":"),
     )
-    digest = hashlib.sha256((body + "#pins " + pins).encode("utf-8")).hexdigest()
+    digest = hashlib.sha256((body + "#pins " + json_fields).encode("utf-8")).hexdigest()
     return f"sha256:{digest}"
 
 
@@ -193,7 +196,7 @@ def build(
         kind, ident = approval.extension_kind, approval.extension_id
         if approval.approval_state == "unapproved":
             reason = f"Not approved by {org}"
-            entries.append(Entry(kind, ident, "deny", reason, json_decision="deny"))
+            entries.append(Entry(kind, ident, "deny", reason))
             continue
         hashes = tuple(pin["content_hash"] for pin in pins.get(approval.id, []))
         scope = approval.content_scope
@@ -204,9 +207,7 @@ def build(
             if not rows or states != {"approved"}:
                 decision = "deny"
                 reason = f"Content changed since approval by {org}"
-        entries.append(
-            Entry(kind, ident, decision, reason, hashes, scope, json_decision="allow")
-        )
+        entries.append(Entry(kind, ident, decision, reason, hashes, scope))
 
     # The cap keeps enforcing lines first: denies, then allows bound to a pin
     # or exact scope. A plain allow decides the same as the unknown fallback,
@@ -277,8 +278,8 @@ def render_json(decisions: DecisionSet) -> dict[str, Any]:
             {
                 "kind": e.kind,
                 "id": e.extension_id,
-                "decision": e.json_decision or e.decision,
-                "reason": e.reason if e.json_decision == "deny" else "",
+                "decision": e.decision,
+                "reason": e.reason,
                 "pins": list(e.pins),
                 "content_scope": e.content_scope,
             }

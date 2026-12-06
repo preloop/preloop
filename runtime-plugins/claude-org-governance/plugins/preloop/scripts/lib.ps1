@@ -24,11 +24,18 @@ function Get-Opt([string]$Name) {
     return $v
 }
 
+function Test-AllowedUrl([string]$Url) {
+    # Check the literal authority before .NET can normalize the hostname.
+    if ($Url -cmatch '[\s\\\x00-\x1f\x7f]' -or
+        -not ($Url -cmatch '^https?://(?<host>\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(?::[0-9]{1,5})?(?:[/?#]|$)')) { return $false }
+    $hostname = $Matches['host']
+    $uri = $null
+    if (-not [Uri]::TryCreate($Url, [UriKind]::Absolute, [ref]$uri) -or $uri.UserInfo) { return $false }
+    return ($uri.Scheme -eq 'https' -or $hostname -cin @('localhost', '127.0.0.1', '[::1]'))
+}
+
 function Test-Configured {
-    $u = Get-Opt 'URL'
-    if (-not $u -or -not (Get-Opt 'ENROLL')) { return $false }
-    if ($u.StartsWith('https://')) { return $true }
-    return ($u.StartsWith('http://127.0.0.1') -or $u.StartsWith('http://localhost'))
+    return ((Get-Opt 'ENROLL') -and (Test-AllowedUrl (Get-Opt 'URL')))
 }
 
 function Get-HomeDir {
@@ -378,11 +385,19 @@ function Get-Download([string]$Url, [string]$OutFile) {
 # --- shim -----------------------------------------------------------------------
 
 # Invoke-CliHandoff: when the CLI layer is enrolled, run it with the hook's
-# stdin and exit with its code. Returns otherwise.
+# stdin and exit with its code. Returns otherwise. As in lib.sh: when the
+# state file lacks the engine version or the binary's size changed, the binary
+# is asked with `plugin-hook probe` and only an exact answer hands over.
 function Invoke-CliHandoff([string]$Event, [string]$StdinText) {
     $s = Read-Json (Join-Path (Get-BootstrapDir) 'state.json')
     if ($null -eq $s -or $s.state -ne 'enrolled' -or -not $s.binary) { return }
     if (-not (Test-Path -LiteralPath $s.binary -PathType Leaf)) { return }
+    $size = (Get-Item -LiteralPath $s.binary).Length
+    if ($s.plugin_hook -ne 'v1' -or "$size" -ne "$($s.binary_size)") {
+        $probe = $null
+        try { $probe = ('' | & $s.binary agents plugin-hook probe 2>$null) } catch { $probe = $null }
+        if ("$probe".Trim() -ne 'preloop-plugin-hook v1') { return }
+    }
     $StdinText | & $s.binary agents plugin-hook $Event
     exit $LASTEXITCODE
 }

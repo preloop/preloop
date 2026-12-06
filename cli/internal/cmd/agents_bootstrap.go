@@ -62,10 +62,15 @@ const (
 
 // orgBootstrapState is ~/.preloop/org-bootstrap/state.json (mode 0600).
 type orgBootstrapState struct {
-	State            string     `json:"state"`
-	Reason           string     `json:"reason,omitempty"`
-	Binary           string     `json:"binary,omitempty"`
-	BinarySHA256     string     `json:"binary_sha256,omitempty"`
+	State        string `json:"state"`
+	Reason       string `json:"reason,omitempty"`
+	Binary       string `json:"binary,omitempty"`
+	BinarySHA256 string `json:"binary_sha256,omitempty"`
+	// BinarySize and PluginHook tell the plugin's shim, without hashing,
+	// that Binary is still the build that wrote them and has the hook
+	// engine. A mismatch makes the shim ask the binary (plugin-hook probe).
+	BinarySize       int64      `json:"binary_size,omitempty"`
+	PluginHook       string     `json:"plugin_hook,omitempty"`
 	CLIVersion       string     `json:"cli_version,omitempty"`
 	RunnerID         string     `json:"runner_id,omitempty"`
 	URL              string     `json:"url,omitempty"`
@@ -258,18 +263,61 @@ func runAgentsBootstrap(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	opts.URL = normalized
-	state, err := runOrgBootstrap(opts, orgBootstrap, out)
-	if asJSON && state != nil {
-		encoded, _ := json.MarshalIndent(state, "", "  ")
-		fmt.Fprintln(out, string(encoded)) //nolint:errcheck
+	if !asJSON {
+		_, err := runOrgBootstrap(opts, orgBootstrap, out)
+		return err
 	}
+	// --json: the step messages are dropped and one object is printed at the
+	// end, whatever the result.
+	state, err := runOrgBootstrap(opts, orgBootstrap, io.Discard)
+	writeOrgBootstrapResultJSON(out, state, err)
 	return err
 }
 
-// validateOrgBootstrapURL accepts only https://host[:port] with no path.
+// orgBootstrapResult is the one object `agents bootstrap --json` prints. It
+// carries no URL, path or credential.
+type orgBootstrapResult struct {
+	State      string  `json:"state"`
+	Reason     *string `json:"reason"`
+	RunnerID   *string `json:"runner_id"`
+	CLIVersion string  `json:"cli_version"`
+}
+
+func writeOrgBootstrapResultJSON(out io.Writer, state *orgBootstrapState, err error) {
+	result := orgBootstrapResult{CLIVersion: version.Version}
+	var terminal *orgBootstrapError
+	switch {
+	case errors.As(err, &terminal):
+		result.State = terminal.state
+		if terminal.reason != "" {
+			result.Reason = &terminal.reason
+		}
+	case err != nil:
+		reason := "other"
+		result.State, result.Reason = orgStateFailed, &reason
+	case state == nil:
+		// Another process holds the lock and is doing the work.
+		reason := "in_progress"
+		result.State, result.Reason = orgStateRunning, &reason
+	default:
+		result.State = state.State
+		if state.Reason != "" {
+			result.Reason = &state.Reason
+		}
+	}
+	if state != nil && state.RunnerID != "" {
+		result.RunnerID = &state.RunnerID
+	}
+	encoded, _ := json.Marshal(result)
+	fmt.Fprintln(out, string(encoded)) //nolint:errcheck
+}
+
+// validateOrgBootstrapURL accepts only https://host[:port] with no path, or
+// http to a loopback host (a local stack, and the tests).
 func validateOrgBootstrapURL(raw string) (string, error) {
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil ||
+	loopback := err == nil && parsed.Scheme == "http" && (parsed.Hostname() == "127.0.0.1" || parsed.Hostname() == "localhost" || parsed.Hostname() == "::1")
+	if err != nil || (parsed.Scheme != "https" && !loopback) || parsed.Host == "" || parsed.User != nil ||
 		parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Path != "" && parsed.Path != "/") {
 		return "", errors.New("agents bootstrap requires an explicit --url https://host with no path")
 	}
@@ -542,8 +590,7 @@ func runOrgBootstrap(opts orgBootstrapOptions, deps orgBootstrapDeps, out io.Wri
 	if resolved, resolveErr := filepath.EvalSymlinks(binary); resolveErr == nil {
 		binary = resolved
 	}
-	state.Binary = binary
-	state.BinarySHA256 = fileSHA256(binary)
+	recordOrgBootstrapBinary(state, binary)
 	// Removal needs this receipt even if the service or first report fails.
 	if state.BinarySHA256 == "" {
 		return finishOrgBootstrap(opts, deviceClient, orgFailed("service_install_failed"), out)
@@ -683,6 +730,24 @@ func absPath(path string) string {
 		return abs
 	}
 	return path
+}
+
+// recordOrgBootstrapBinary stores the binary the shim execs, its hash and
+// size, and the hook engine version this build implements.
+func recordOrgBootstrapBinary(state *orgBootstrapState, binary string) {
+	state.Binary = binary
+	state.BinarySHA256 = fileSHA256(binary)
+	recordOrgBootstrapHookBinary(state)
+}
+
+// recordOrgBootstrapHookBinary updates the shim handshake. The installed
+// binary's hash stays tied to the receipt used by offboarding.
+func recordOrgBootstrapHookBinary(state *orgBootstrapState) {
+	state.BinarySize = 0
+	if info, err := os.Stat(state.Binary); err == nil {
+		state.BinarySize = info.Size()
+	}
+	state.PluginHook = pluginHookEngineVersion
 }
 
 func fileSHA256(path string) string {

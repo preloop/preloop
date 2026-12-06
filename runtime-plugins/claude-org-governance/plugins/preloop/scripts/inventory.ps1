@@ -179,7 +179,6 @@ try {
         ',"notice_pending":' + (Format-JsonScalar ((Get-Field $resp 'policy.notice.pending') -eq $true)) +
         ',"org_name":' + (ConvertTo-JsonString (Get-Field $resp 'policy.notice.org_name')) +
         ',"notice_mode":' + (ConvertTo-JsonString (Get-Field $resp 'policy.notice.mode')) +
-        ',"notice_command":' + (ConvertTo-JsonString (Get-Field $resp 'policy.notice.command')) +
         ',"revision":' + (ConvertTo-JsonString $rev) + ',"decisions_at":' + (Pick $decAt 'null') +
         ',"bootstrap_action":' + (ConvertTo-JsonString (Get-Field $resp 'bootstrap.action')) +
         ',"bootstrap_mode":' + (ConvertTo-JsonString (Get-Field $resp 'bootstrap.mode')) + "}`n"

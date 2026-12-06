@@ -28,19 +28,26 @@ lists skills, commands, subagents and plugins, posts a
 changed, the decision set (`decisions.tsv`). When the server answers
 `bootstrap: start`, it runs the bootstrap starter (below).
 
-Every script first checks, in order: the `url` and `enroll` options are set
-(otherwise exit 0); the CLI layer is enrolled (`~/.preloop/org-bootstrap/state.json`)
-and, if so, `exec preloop agents plugin-hook <event>` with stdin passed
-through; for PreToolUse, an attended `preloop agents onboard` hook already
+Every script first checks for a permitted `url` and an enrollment key.
+It then checks whether the CLI layer is enrolled (`~/.preloop/org-bootstrap/state.json`)
+and its `plugin_hook` and `binary_size` still match the binary (otherwise the
+script asks the binary with `preloop agents plugin-hook probe` and uses it only
+on the exact answer, so a rolled-back CLI without the engine falls back to the
+shell layer) and, if so, `exec preloop agents plugin-hook <event>` with stdin
+passed through. The CLI engine gives the same answers as the shell layer on
+`tests/fixtures/contract/pre-tool-use-truth-table.json`, makes no network call
+in PreToolUse, and refreshes the policy and decision set in a detached
+process from SessionStart; for PreToolUse, an attended `preloop agents onboard` hook already
 exists in settings (then it leaves the decision to it).
 
 ### Options
 
 Delivered by `pluginConfigs` in the organization block, read by the scripts as
 `CLAUDE_PLUGIN_OPTION_<KEY>`: `url` (instance base URL, https), `org`
-(connection id), `enroll` (organization enrollment key; it can only claim a
-device token), `rev` (revision of the pasted block). The plugin does nothing
-while `url` or `enroll` is empty.
+(connection id), `enroll` (organization enrollment key, scoped to device
+claims), `rev` (revision of the pasted block). Instance and CLI download
+URLs must omit user information. HTTP is accepted for local development
+on `localhost`, `127.0.0.1`, or `[::1]`.
 
 ### Decisions and fail mode
 
@@ -50,6 +57,10 @@ while `url` or `enroll` is empty.
 | Line says `allow`, or no line and `unknown=allow` | Allowed, no output |
 | No line and `unknown=deny` | Denied |
 | No cache, cache older than `decision_max_age_s`, or input the hook cannot parse | `open`: allowed. `closed`: denied ("Preloop could not check this extension against your organization's policy.") |
+
+Both decision formats carry the server's deny verdict and reason. When
+an allowed skill, command, or subagent has content pins, the CLI also
+checks the on-disk definition when it is invoked.
 
 `preloop` and `preloop-strict` run the same scripts. In `preloop-strict` the
 PreToolUse and UserPromptExpansion entries set `onFailure: "block"`, so a

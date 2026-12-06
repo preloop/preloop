@@ -16,7 +16,6 @@ if data_writable && [ "$(policy_get notice_pending 2>/dev/null)" = true ]; then
 		_msg="Your organization ($_org) uses Preloop to inventory AI agents and their extensions on this device."
 		case "$(policy_get notice_mode)" in
 		auto) _msg="$_msg A small background service is being installed for your user account. Details and opt-out: $(opt_url)/docs/org-device" ;;
-		offer) _msg="$_msg To also cover other agents and scans while Claude Code is closed, run: $(policy_get notice_command)" ;;
 		esac
 		printf '{"systemMessage":%s}\n' "$(json_str "$_msg")"
 		printf '%s' "$_key" >"$_d/notice-shown"

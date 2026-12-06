@@ -90,6 +90,41 @@ checksums without a trusted signature establish file consistency, not publisher
 identity. The installers do not currently enforce these attestations; perform
 this verification before executing a downloaded installer or binary.
 
+## Install scripts stop on a failed check
+
+`install-cli.sh` and `install-cli.ps1` verify the binary against the
+release's `SHA256SUMS`. A mismatch deletes the download and exits 1 in every
+case. When the check cannot run (the `SHA256SUMS` file cannot be fetched,
+it has no line for the asset, or no SHA-256 tool is installed) the installer
+also exits 1, naming the escape `PRELOOP_INSTALL_ALLOW_UNVERIFIED=1`; with
+it set, it installs with a warning. The override never accepts a mismatch.
+
+## The CLI manifest an instance pins
+
+Each release renders `cli-manifest.json` (`preloop.cli-manifest.v1`) from
+`SHA256SUMS` and the six CLI binaries with `scripts/render-cli-manifest.sh`
+and bakes it into the backend image; the release job checks the baked file
+against the published `SHA256SUMS` again before the release is created. A
+missing asset or a hash that differs fails the release.
+
+An instance serves it at `GET /install/cli-manifest.json` and, for plugin
+devices, `GET /api/v1/claude-org/devices/cli-manifest`. Both answer 404 on a
+development build. The organization plugin's bootstrap starter and the
+inventory-only runner's daily self-update download the asset for their
+platform and refuse it unless its SHA-256 (and, for the runner, its size)
+equals the manifest. An asset entry may carry
+`"signature": {"kind": "apple-notarized" | "authenticode", "identity": ...}`.
+Where the platform tool exists (`codesign` on macOS,
+`Get-AuthenticodeSignature` on Windows), an asset that fails the signature
+check, or is signed by another identity, is refused the same way. The hash
+pin comes from the instance, never from the host the binary is downloaded
+from.
+
+An operator can pin a different build (for example a hotfix) without an
+instance release. To do that, set `PRELOOP_CLI_MANIFEST_FILE` to a file with
+the same schema. A file that does not validate is never served, and the error
+is logged.
+
 ## OpenSSF Scorecard
 
 The [Signed-Releases check](https://github.com/ossf/scorecard/blob/main/docs/checks.md#signed-releases)

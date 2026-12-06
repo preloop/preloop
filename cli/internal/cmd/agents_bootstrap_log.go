@@ -28,6 +28,9 @@ type orgBootstrapLogLine struct {
 	Reason     string `json:"reason,omitempty"`
 	DurationMS int64  `json:"duration_ms"`
 	CLIVersion string `json:"cli_version"`
+	// Layer is "cli" for lines the plugin hook engine writes. The plugin's
+	// shell layer writes "plugin" to the same file; bootstrap lines omit it.
+	Layer string `json:"layer,omitempty"`
 }
 
 var orgBootstrapLogMu sync.Mutex
@@ -44,6 +47,11 @@ func orgBootstrapLogPath() (string, error) {
 // logOrgBootstrapStep appends one line, rotating at 1 MiB and keeping one
 // previous file. Logging is best effort: a full disk never fails a step.
 func logOrgBootstrapStep(step, result, reason string, started time.Time) {
+	logOrgBootstrapLine(step, result, reason, "", started)
+}
+
+// logOrgBootstrapLine is logOrgBootstrapStep with a layer marker.
+func logOrgBootstrapLine(step, result, reason, layer string, started time.Time) {
 	path, err := orgBootstrapLogPath()
 	if err != nil {
 		return
@@ -54,6 +62,7 @@ func logOrgBootstrapStep(step, result, reason string, started time.Time) {
 		Result:     result,
 		Reason:     reason,
 		CLIVersion: version.Version,
+		Layer:      layer,
 	}
 	if !started.IsZero() {
 		line.DurationMS = time.Since(started).Milliseconds()

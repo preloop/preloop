@@ -164,6 +164,9 @@ func (r *extensionRoot) linkedFileList(base string) (files, logical []string) {
 }
 
 func (r *extensionRoot) markdownDetails(path, id string, skill bool, plugin string) (*inventoryExtensionDetails, *extensionLocalDetail) {
+	if r.scan.hashOnly {
+		return &inventoryExtensionDetails{}, &extensionLocalDetail{}
+	}
 	file := path
 	if skill {
 		file = filepath.Join(path, "SKILL.md")

@@ -89,7 +89,7 @@ case "\$url" in
     printf '{"tag_name": "v7.7.7"}\n'
     ;;
   https://github.com/*/SHA256SUMS)
-    exit 22
+    cp "$TEST_ROOT/fixture-sha256sums" "\$out"
     ;;
   https://github.com/*)
     echo "\$url" >> "$TEST_ROOT/github.log"
@@ -115,6 +115,11 @@ esac
 exit 0
 EOF
 
+fixture_hash=$("$PYTHON" -I -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$TEST_ROOT/fixture-preloop")
+for fixture_asset in preloop-linux-amd64 preloop-linux-arm64 preloop-darwin-amd64 preloop-darwin-arm64 preloop-windows-amd64.exe preloop-windows-arm64.exe; do
+  printf '%s  %s\n' "$fixture_hash" "$fixture_asset"
+done > "$TEST_ROOT/fixture-sha256sums"
+
 pass=0
 fail=0
 
@@ -132,6 +137,7 @@ run_installer() {
     sh "$INSTALLER" > "$TEST_ROOT/$name.out" 2>&1 < /dev/null || {
       echo "installer exited non-zero in $name:" >&2
       cat "$TEST_ROOT/$name.out" >&2
+      return 1
     }
 }
 
@@ -155,6 +161,7 @@ echo "1.4.2" > "$TEST_ROOT/accepts"
 run_installer instance PRELOOP_DEFAULT_VERSION=2.0.0 PRELOOP_URL="$STUB_URL"
 check "instance version downloaded" downloaded 1.4.2
 check "instance version installed" grep -q "^Installed preloop 1.4.2 " "$TEST_ROOT/instance.out"
+check "instance version verified" grep -q "SHA256 verified" "$TEST_ROOT/instance.out"
 check "instance version explained" grep -qx "Installing CLI 1.4.2, the version $STUB_URL accepts." "$TEST_ROOT/instance.out"
 check "lookup sends no User-Agent" sh -c "! grep -qi '^user-agent:' '$TEST_ROOT/requests.log'"
 check "lookup sends no client headers" sh -c "! grep -qi '^x-client-' '$TEST_ROOT/requests.log'"

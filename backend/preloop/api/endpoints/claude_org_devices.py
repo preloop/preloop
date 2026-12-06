@@ -13,14 +13,16 @@ are applied in one place, before any handler runs.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Coroutine
 from datetime import datetime, timezone
-from typing import Any, Callable, Coroutine, Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.routing import APIRoute
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
+from starlette.types import Message
 
 from preloop.api.auth.jwt import _authenticate_with_api_key, oauth2_scheme
 from preloop.api.auth.key_scopes import (
@@ -39,6 +41,7 @@ from preloop.models.crud import (
 from preloop.models.db.session import get_db_session
 from preloop.schemas.claude_org_device import (
     ClaudeOrgDeviceClaim,
+    CliManifest,
     ClaudeOrgDeviceClaimResult,
     ClaudeOrgDeviceStatus,
     ClaudeOrgDeviceStatusResult,
@@ -47,11 +50,48 @@ from preloop.schemas.claude_org_device import (
     PluginReportResult,
 )
 from preloop.services import claude_org_devices as devices
+from preloop.services import cli_manifest
 from preloop.services import claude_org_plugin_report as plugin_report
 from preloop.services import extension_decision_set, rate_limit
 
 #: Largest report body accepted (the plugin lists at most 200 extensions).
 MAX_REPORT_BYTES = 256 * 1024
+
+
+class _BoundedPluginReportRoute(APIRoute):
+    """Cap bytes supplied to FastAPI's body parser, including streamed bodies."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        """Return the report handler with a bounded ASGI receive stream."""
+        handle = super().get_route_handler()
+
+        async def bounded_handler(request: Request) -> Response:
+            length = request.headers.get("content-length")
+            if length is not None:
+                significant = length.lstrip("0") or "0"
+                if (
+                    not length.isascii()
+                    or not length.isdecimal()
+                    or len(significant) > len(str(MAX_REPORT_BYTES))
+                    or int(significant) > MAX_REPORT_BYTES
+                ):
+                    raise HTTPException(413, detail={"code": "report_too_large"})
+
+            received = 0
+
+            async def receive() -> Message:
+                nonlocal received
+                message = await request.receive()
+                if message["type"] == "http.request":
+                    received += len(message.get("body", b""))
+                    if received > MAX_REPORT_BYTES:
+                        raise HTTPException(413, detail={"code": "report_too_large"})
+                return message
+
+            return await handle(Request(request.scope, receive))
+
+        return bounded_handler
+
 
 router = APIRouter(prefix="/claude-org/devices", tags=["Claude organization devices"])
 
@@ -241,41 +281,7 @@ def _reporter(db: Session, device: models.ClaudeOrgDevice) -> models.User:
     return user
 
 
-class _BoundedBodyRoute(APIRoute):
-    """A route that refuses bodies over ``MAX_REPORT_BYTES`` before parsing.
-
-    FastAPI reads and validates the whole body before the endpoint runs, so a
-    check inside the endpoint cannot bound memory and never sees a chunked
-    body's size. This route reads the stream first, counting bytes, and hands
-    FastAPI the buffered body.
-    """
-
-    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
-        """Wrap the default handler with the bounded read.
-
-        Returns:
-            The request handler.
-        """
-        handler = super().get_route_handler()
-
-        async def bounded(request: Request) -> Response:
-            length = request.headers.get("content-length")
-            if length is not None and length.isdigit():
-                if int(length) > MAX_REPORT_BYTES:
-                    raise HTTPException(413, detail={"code": "report_too_large"})
-            body = bytearray()
-            async for chunk in request.stream():
-                if len(body) + len(chunk) > MAX_REPORT_BYTES:
-                    raise HTTPException(413, detail={"code": "report_too_large"})
-                body.extend(chunk)
-            request._body = bytes(body)
-            return await handler(request)
-
-        return bounded
-
-
 def post_plugin_report(
-    request: Request,
     payload: PluginReport,
     device: models.ClaudeOrgDevice = Depends(current_device),
     db: Session = Depends(get_db_session),
@@ -344,7 +350,7 @@ router.add_api_route(
         413: {"description": "Body over 256 KiB"},
         422: {"description": "Malformed report"},
     },
-    route_class_override=_BoundedBodyRoute,
+    route_class_override=_BoundedPluginReportRoute,
 )
 
 
@@ -394,3 +400,22 @@ def get_decisions(
             headers=headers,
         )
     return JSONResponse(extension_decision_set.render_json(decisions), headers=headers)
+
+
+@router.get(
+    "/cli-manifest",
+    response_model=CliManifest,
+    responses={**_REFUSALS, 404: {"description": "This build pins no CLI release"}},
+)
+def get_cli_manifest(
+    device: models.ClaudeOrgDevice = Depends(current_device),
+) -> Response:
+    """The CLI release this instance pins, with the SHA-256 of every asset.
+
+    The plugin's bootstrap starter and the inventory-only runner download
+    only an asset whose hash matches this manifest (#2867).
+    """
+    manifest = cli_manifest.load()
+    if manifest is None:
+        raise HTTPException(404, detail={"code": "no_manifest"})
+    return JSONResponse(manifest, headers={"Cache-Control": "no-cache"})
