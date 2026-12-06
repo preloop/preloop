@@ -1297,3 +1297,17 @@ BUILTIN_TOOL_ANNOTATIONS: Dict[str, Dict[str, Any]] = {
         "Put flow state", read_only=False, open_world=False, destructive=True
     ),
 }
+
+#: Writes a flow may make while its agent runs in the read-only sandbox
+#: (``agent_config.sandbox_type: read-only``). Each touches only records the
+#: running flow owns inside Preloop: ``put_flow_state`` writes the calling
+#: flow's own state (the server binds the key to the execution's flow), and
+#: ``propose_flow_change`` files a proposal that a person must approve before
+#: anything changes. Harnesses that refuse every write under read-only (Codex
+#: with ``approval_policy = "never"``) pre-approve exactly these tools; every
+#: other write, and the shell, stay refused. Preloop's own approval policy
+#: still runs on the server for each call.
+READ_ONLY_SANDBOX_FLOW_WRITES: tuple[str, ...] = (
+    "put_flow_state",
+    "propose_flow_change",
+)

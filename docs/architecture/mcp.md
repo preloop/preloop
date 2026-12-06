@@ -387,6 +387,13 @@ The summary excludes logs, workspace contents and raw results.
 With `review_thresholds`, the tool flags a high failure rate or a high
 early-stop rate among successful runs with recorded markers. An early-stop
 flag prompts inspection of the result and the flow's expected deliverable.
+With `compact: true` the tool returns only the window's aggregates, the run
+counts by status (`by_status`), failure counts by category
+(`failure_categories`), `successful_runs`,
+`successful_runs_with_recorded_action` and the review signals, with no run
+summaries, so a reviewer can screen many flows cheaply. `inspect_flows` with
+a `flow_id` and `include_prompt: false` returns the definition without its
+prompt and reports the prompt's length as `prompt_chars`.
 
 To review another flow, grant the history and inspection tools and choose
 **May review flows** under the reviewing flow's **Governance** section.
@@ -401,9 +408,12 @@ Restricted CI reviews retain their isolated execution policy.
 
 The disabled **Weekly flow review** preset runs on Mondays at 07:00 UTC.
 Choose a model, configure its scope and enable the flow to begin. It reviews
-14 days of history and reconciles previous decisions in flow state. For
-each flow it reads the current prompt to identify which output is due and
-checks successful runs for evidence that they delivered it. An early stop
+14 days of history and reconciles previous decisions in flow state. It
+screens every flow with one compact history call and skips flows without
+runs in the window. Only flagged flows (a review signal, or enough
+successful runs with no recorded action) get run pages and a definition
+read; for those it reads the current prompt to identify which output is due
+and checks successful runs for evidence that they delivered it. An early stop
 on a quiet trigger can be expected. A result that explicitly skipped work
 the prompt required counts against the no-action threshold. Missing result
 or delivery evidence is reported as unknown. Failure findings include the
@@ -422,6 +432,17 @@ from run results without that marker.
 | `minimum_runs` | `10` | Minimum sample for either check. |
 | `failure_rate_threshold` | `0.20` | The failure rate exceeds the threshold. |
 | `no_action_rate_threshold` | `1.0` | The share of eligible successes without the required action meets or exceeds the threshold. |
+| `window_days` | `14` | History window and proposal evaluation window. |
+| `max_flows_per_run` | `20` | Flows reviewed per run; the rest, least recently reviewed first, wait for the next run. |
+| `max_pages_per_flow` | `1` | Pages of 10 run summaries read for a flagged flow. |
+
+The defaults keep a review of 20 flows well under 1M tokens. The preset runs
+in the read-only sandbox: no shell and no writes except its own flow state
+(`put_flow_state`) and change proposals (`propose_flow_change`), which a
+person approves before anything changes. Codex, which refuses any write
+that needs approval under the read-only sandbox, is configured to allow
+exactly those two tools (`READ_ONLY_SANDBOX_FLOW_WRITES`); Preloop's own
+approval policy still applies to them.
 
 The preset submits up to three concrete proposals per run. Its final
 report lists every reviewed flow, citing evidence for each finding and

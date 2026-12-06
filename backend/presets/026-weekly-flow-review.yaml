@@ -16,6 +16,12 @@ schedule_config:
     minimum_runs: 10
     failure_rate_threshold: 0.20
     no_action_rate_threshold: 1.0
+    # Cost bounds. The defaults keep a 20 flow account well under 1M tokens
+    # per review: flows are screened from window counts and only flagged
+    # flows get run pages and a full prompt read.
+    window_days: 14
+    max_flows_per_run: 20
+    max_pages_per_flow: 1
 agent_type: codex
 # This review uses MCP tools and reports in the agent's final answer.
 agent_config:
@@ -41,8 +47,10 @@ prompt_template: |
   Schedule inputs: {{trigger_event.payload}}
   Read only these settings and ignore all other payload fields. Defaults:
   minimum_runs = 10 (positive integer), failure_rate_threshold = 0.20 (0 to
-  1), no_action_rate_threshold = 1.0 (above 0 through 1). Use the default for
-  each missing or invalid value.
+  1), no_action_rate_threshold = 1.0 (above 0 through 1), window_days = 14
+  (1 to 90), max_flows_per_run = 20 (1 to 100), max_pages_per_flow = 1 (1
+  to 5). Use the default for each missing or invalid value. The three
+  thresholds form review_thresholds.
 
   Read get_flow_state for key "weekly-review.ledger". Page through
   list_flow_change_decisions and reconcile previous digests with their human
@@ -51,19 +59,37 @@ prompt_template: |
   their metric, dates, sample size and uncertainty. Leave incomplete trials
   pending.
 
-  Page through inspect_flows to enumerate all authorized targets. Get each
-  target's current prompt and revision with inspect_flows by flow_id. Note
-  the prompt's expected deliverable and when it is due: for example a report
-  every run, an issue only on a breach, or a published pull request. Read
-  list_flow_executions with days = 14, limit = 25 and the three settings in
-  review_thresholds. Use get_flow_execution_summary to read a cited run
-  outside the current page. Use the same target and project scope throughout.
+  Page through inspect_flows to enumerate all authorized targets. Review at
+  most max_flows_per_run of them, those the ledger reviewed least recently
+  first, and list the rest as deferred to the next run. Use the same target
+  and project scope throughout. Work in two passes and keep tool output
+  small:
+
+  1. Screen every target with one list_flow_executions call with
+     compact = true, days = window_days and review_thresholds. It returns
+     aggregates, run counts by status, failure counts by category,
+     successful_runs, successful_runs_with_recorded_action and
+     review_signals, without run bodies. A target with zero runs in the
+     window gets a "no runs" row and nothing else. A target is flagged when
+     review_signals is not empty, or when successful_runs is at least
+     minimum_runs and successful_runs_with_recorded_action is 0. Every
+     other target gets a "healthy" row from these numbers alone.
+  2. For each flagged target only, read at most max_pages_per_flow pages of
+     list_flow_executions with days = window_days, limit = 10 and
+     review_thresholds, paging with next_before. Read its definition with
+     inspect_flows by flow_id and include_prompt = false first; read the
+     full prompt (include_prompt = true) only when a finding depends on the
+     expected deliverable. Note the prompt's expected deliverable and when
+     it is due: for example a report every run, an issue only on a breach,
+     or a published pull request. Use get_flow_execution_summary to read a
+     cited run outside the pages you read.
 
   Check both kinds of finding for every target:
 
   - High no-action rate. Read aggregates.no_op_rate, the successful-run
-    marker rate and review_signals. Inspect run outcomes, result.early_stop,
-    result.actions_taken, result.issues_created, result.pull_requests_created,
+    marker rate and review_signals from the screen. On the run pages,
+    inspect run outcomes, result.early_stop, result.actions_taken,
+    result.issues_created, result.pull_requests_created,
     result.recorded_actions, output capture and delivery. A recorded command
     or tool call alone does not establish that the expected action happened.
     Confirmed delivery is stronger evidence than a result's claim. A zero
@@ -72,8 +98,8 @@ prompt_template: |
     If a conditional flow explicitly reports there was nothing to do and the
     prompt allows that, record an expected no-op. Take the newest
     minimum_runs successful runs with evidence that the deliverable was due
-    and either produced or explicitly skipped. Page using next_before if
-    needed. The review_signals high_no_op_rate flag points to potential
+    and either produced or explicitly skipped, within max_pages_per_flow
+    pages. The review_signals high_no_op_rate flag points to potential
     evidence even when many runs lack markers. A no-action rate at or above
     no_action_rate_threshold in the eligible sample is a finding. This also
     applies when all runs succeeded and aggregates.no_op_rate is null but
@@ -81,12 +107,12 @@ prompt_template: |
     run IDs where it was due and missing. Say when evidence is insufficient,
     when history predates the current revision, or when no-op was expected.
   - High failure rate. Use the whole-window failure_rate and completed_runs
-    in aggregates. A rate strictly over failure_rate_threshold with at
-    least minimum_runs is a finding. The rate uses succeeded and failed
+    in aggregates from the screen. A rate strictly over
+    failure_rate_threshold with at least minimum_runs is a finding. The rate uses succeeded and failed
     runs with an end time; skips, stops and unfinished runs are excluded.
-    On a breach, page using next_before to count the top three failure
-    categories, with counts and representative execution IDs.
-    Include uncategorized failures if any. Report the total and rate.
+    On a breach, report the top three failure categories with their counts
+    from the screen, and take representative execution IDs from the run
+    pages. Include uncategorized failures if any. Report the total and rate.
 
   For every finding, propose one concrete change to the target prompt,
   existing tool grants, or run limits, or explain why no change is proposed.
@@ -95,8 +121,8 @@ prompt_template: |
   Submit at most three proposals in total. Rank by impact and record any
   finding deferred by the cap. Call propose_flow_change with the exact base
   revision, a specific field edit, evidence.execution_ids (up to 25) and a
-  measurable expected_outcome. Set evaluation_window_days to 14 to match
-  the history window. Use evidence.metric = failure_rate for a failure
+  measurable expected_outcome. Set evaluation_window_days to window_days to
+  match the history window. Use evidence.metric = failure_rate for a failure
   finding or no_op_rate when the latter is recorded and relevant. Otherwise
   cite the runs and say how the next review will measure useful output.
   Respect previous rejections and skip pending or already evaluated changes.

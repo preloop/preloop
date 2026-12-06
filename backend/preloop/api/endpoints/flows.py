@@ -5329,7 +5329,78 @@ PRESET_CONTENT_FIELDS = (
     "allowed_mcp_tools",
     "result_schema",
     "validate_result",
+    "precheck",
 )
+
+#: Preset fields the endpoint keeps from the flow. Each one that differs is
+#: listed in the response as ``not_applied_fields`` so a preview shows what
+#: the flow still lacks. ``schedule_config`` is applied with
+#: ``apply_schedule``.
+PRESET_KEPT_FIELDS = (
+    "trigger_event_source",
+    "trigger_event_types",
+    "schedule_config",
+    "ai_model_id",
+    "git_clone_config",
+    "callable_flows",
+    "custom_commands",
+)
+
+#: Schedule keys that set when a flow runs. The payload is the operator's.
+SCHEDULE_TIMING_KEYS = (
+    "type",
+    "every",
+    "unit",
+    "expr",
+    "cron",
+    "at",
+    "days",
+    "timezone",
+)
+
+
+def _schedule_timing(schedule: Any) -> Optional[Dict[str, Any]]:
+    """Return the timing part of a schedule config, or None without one."""
+    if not isinstance(schedule, dict) or not schedule.get("type"):
+        return None
+    return {key: schedule[key] for key in SCHEDULE_TIMING_KEYS if key in schedule}
+
+
+def _preset_schedule_update(flow: Any, preset: Any) -> Dict[str, Any]:
+    """Return ``flow``'s schedule with the preset's timing and its own payload.
+
+    Raises:
+        HTTPException: 422 when the preset has no schedule or the flow is not
+            triggered by a schedule.
+    """
+    timing = _schedule_timing(preset.schedule_config)
+    if timing is None:
+        raise HTTPException(status_code=422, detail="The preset has no schedule")
+    if flow.trigger_event_source != "schedule":
+        raise HTTPException(
+            status_code=422,
+            detail="apply_schedule needs a flow triggered by a schedule",
+        )
+    stored = flow.schedule_config if isinstance(flow.schedule_config, dict) else {}
+    payload = stored.get("payload")
+    if payload is None and isinstance(preset.schedule_config, dict):
+        payload = preset.schedule_config.get("payload")
+    return {**timing, **({"payload": payload} if payload is not None else {})}
+
+
+def _not_applied(flow: Any, preset: Any, schedule_applied: bool) -> List[str]:
+    """List the preset's kept fields whose value differs from the flow's."""
+    fields = []
+    for field in PRESET_KEPT_FIELDS:
+        value = getattr(preset, field, None)
+        if value is None or (field == "schedule_config" and schedule_applied):
+            continue
+        current = getattr(flow, field, None)
+        if field == "schedule_config":
+            value, current = _schedule_timing(value), _schedule_timing(current)
+        if jsonable_encoder(value) != jsonable_encoder(current):
+            fields.append(field)
+    return fields
 
 
 def _preset_content_update(flow: Any, preset: Any) -> schemas.FlowUpdate:
@@ -5376,10 +5447,13 @@ def apply_preset_to_flow(
     """Apply a preset's content to an existing flow.
 
     Copies the preset's prompt, description, icon, harness, agent settings,
-    MCP server and tool allowlists and result schema onto the flow. The
-    flow's identity, triggers, schedule, webhook credentials, model binding,
-    repository config, callable flows, custom commands, review grant and
-    enabled state are kept. ``agent_config`` is merged, preset keys winning.
+    MCP server and tool allowlists, result schema and pre-check onto the
+    flow. With ``apply_schedule`` the preset's schedule timing is adopted
+    too, keeping the flow's schedule payload. The response lists the
+    preset's schedule and every kept preset field that differs from the
+    flow. The flow's identity, triggers, schedule, webhook credentials,
+    model binding, repository config, callable flows, custom commands,
+    review grant and enabled state are kept. ``agent_config`` is merged, preset keys winning.
 
     The change goes through the same validation as ``PUT /flows/{id}``, so it
     cannot grant anything a normal edit by the caller could not, bumps the
@@ -5415,11 +5489,13 @@ def apply_preset_to_flow(
         raise HTTPException(status_code=404, detail="Preset not found")
 
     flow_in = _preset_content_update(flow, preset)
+    if body.apply_schedule:
+        flow_in.schedule_config = _preset_schedule_update(flow, preset)
     _reject_unsupported_persistent_preset(flow_in.agent_config, preset)
     prepare_flow_update(db=db, flow=flow, flow_in=flow_in, current_user=current_user)
 
     changed: Dict[str, AppliedFieldChange] = {}
-    for field in PRESET_CONTENT_FIELDS:
+    for field in (*PRESET_CONTENT_FIELDS, "schedule_config"):
         if field not in flow_in.model_fields_set:
             continue
         before = jsonable_encoder(getattr(flow, field))
@@ -5438,6 +5514,8 @@ def apply_preset_to_flow(
             and isinstance(preset.agent_config.get("limits"), dict)
             else None
         ),
+        preset_schedule=_schedule_timing(preset.schedule_config),
+        not_applied_fields=_not_applied(flow, preset, body.apply_schedule),
     )
     if body.dry_run:
         set_flow_etag(response, getattr(flow, "config_revision", None))
