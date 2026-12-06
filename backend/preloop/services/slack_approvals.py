@@ -80,17 +80,24 @@ def approval_message(
     context = request.rule_context or {}
     args = omit_preloop_markers(redact_dict(request.tool_args or {}))
     headline, rows = approval_context_for_request(request, api_key_name=api_key_name)
-    lines = [f"{label}: {value}" for label, value in rows]
     question = approval_question_context(request.tool_name, args)
     can_answer = False
+    interactive_question = question["is_question"] and not uses_external_link(workflow)
     contextual = not (
         question["is_question"]
         or question["question_schema"]
         or uses_external_link(workflow)
     )
-    if question["is_question"] and not uses_external_link(workflow):
+    if interactive_question:
+        rows = [(label, value) for label, value in rows if label != "Arguments"]
+    lines = [f"{label}: {value}" for label, value in rows]
+    if interactive_question:
         prompt, can_answer = question_lines(question)
-        lines[2:2] = prompt
+        after_tool = next(
+            (index + 1 for index, (label, _) in enumerate(rows) if label == "Tool"),
+            len(rows),
+        )
+        lines[after_tool:after_tool] = prompt
     elif contextual:
         lines.insert(0, headline)
     votes = request.responses or []

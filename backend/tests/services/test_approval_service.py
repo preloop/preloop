@@ -1030,6 +1030,48 @@ class TestPostWebhookNotification:
         # webhook_posted_at is stamped by the worker on real delivery, not here.
         assert not mock_update.called
 
+    @pytest.mark.parametrize("key_name", ["Automation key", None])
+    async def test_post_webhook_api_key_attribution(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        approval_service: ApprovalService,
+        sample_approval_request: ApprovalRequest,
+        sample_approval_workflow: ApprovalWorkflow,
+        key_name: str | None,
+    ) -> None:
+        """Resolve the request's credential name through the account-scoped CRUD."""
+        from preloop.models import models
+        from preloop.models.crud import crud_api_key
+
+        request = sample_approval_request
+        request.api_key_id = uuid.uuid4()
+        request.managed_agent_name = None
+        captured = self._queue(monkeypatch)
+        sync_db = MagicMock()
+        monkeypatch.setattr(
+            approval_service.db,
+            "run_sync",
+            AsyncMock(side_effect=lambda operation: operation(sync_db)),
+        )
+        get_key = MagicMock(
+            return_value=models.ApiKey(name=key_name) if key_name else None
+        )
+        monkeypatch.setattr(crud_api_key, "get", get_key)
+
+        assert await approval_service.post_webhook_notification(
+            request, sample_approval_workflow
+        )
+
+        get_key.assert_called_once_with(
+            sync_db, id=request.api_key_id, account_id=str(request.account_id)
+        )
+        expected = f"API key: {key_name}" if key_name else "Agent: Unidentified agent"
+        assert expected in [
+            block["text"]["text"]
+            for block in captured["payload"]["blocks"]
+            if block["type"] == "section"
+        ]
+
     async def test_post_webhook_mattermost_success(
         self,
         monkeypatch,

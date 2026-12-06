@@ -210,3 +210,34 @@ async def test_bot_uses_api_key_attribution_without_a_rule(
     assert 'Arguments: record: "sample-record"' in message
     assert "private content" not in message
     assert "Rule:" not in message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("runner_snapshot", [False, True])
+async def test_slack_question_keeps_prompt_with_answer_action(
+    runner_snapshot: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The question stays together after any caller or runner information."""
+    message = await render(
+        "slack",
+        "bot",
+        {
+            "tool_name": "ask_user",
+            "managed_agent_name": "Review agent",
+            "tool_args": {"question": "Which option?", "options": ["Sample option"]},
+            "rule_context": {"runner_flow": RUNNER_CONTEXT}
+            if runner_snapshot
+            else None,
+        },
+        monkeypatch,
+    )
+    lines = body("slack", "bot", message).splitlines()
+    preceding = "Time limit: 30m" if runner_snapshot else "Tool: ask_user"
+    assert lines.index("Which option?") == lines.index(preceding) + 1
+    assert "1. Sample option" in lines
+    assert not any(line.startswith("Arguments:") for line in lines)
+    assert [action["action_id"] for action in message["blocks"][-1]["elements"]] == [
+        "answer",
+        "decline",
+        "open",
+    ]
