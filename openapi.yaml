@@ -4741,7 +4741,14 @@ paths:
       - Claude Organization Connections
       - Claude Organization Connections
       summary: Get Claude Org Managed Settings
-      description: The JSON for claude.ai > Claude Code > Managed settings.
+      description: 'The JSON for claude.ai > Claude Code > Managed settings.
+
+
+        ``composed_settings`` is the one block to paste. A section flag that is
+
+        omitted takes the connection''s saved ``block_sections``. The block
+
+        carries the org enrollment key, so the response is never cached.'
       operationId: get_claude_org_managed_settings_api_v1_account_claude_org_connections__connection_id__managed_settings_get
       security:
       - bearerAuth: []
@@ -4753,13 +4760,54 @@ paths:
           type: string
           format: uuid
           title: Connection Id
+      - name: tools
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Tools
+      - name: routing
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Routing
+      - name: discovery
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Discovery
+      - name: overlay
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Overlay
+      - name: telemetry
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Telemetry
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ClaudeOrgManagedSettings'
+                $ref: '#/components/schemas/ClaudeOrgComposedSettings'
+        '409':
+          description: The extension policy cannot be composed
         '422':
           description: Validation Error
           content:
@@ -5041,7 +5089,7 @@ paths:
         days.
 
 
-        The key is stored hashed, so this response is the only time it is shown.'
+        The admin can copy the new key in the composed managed settings block.'
       operationId: rotate_claude_org_enrollment_key_api_v1_account_claude_org_connections__connection_id__enrollment_key_rotate_post
       security:
       - bearerAuth: []
@@ -44567,6 +44615,117 @@ components:
       - clean
       title: ClassifierVerdictLabel
       description: The two verdicts a classifier can return.
+    ClaudeOrgBlockSection:
+      properties:
+        id:
+          type: string
+          title: Id
+        enabled:
+          type: boolean
+          title: Enabled
+        keys:
+          items:
+            type: string
+          type: array
+          title: Keys
+        review_items:
+          items:
+            type: string
+          type: array
+          title: Review Items
+      type: object
+      required:
+      - id
+      - enabled
+      - keys
+      - review_items
+      title: ClaudeOrgBlockSection
+      description: "One section of the composed block.\n\nAttributes:\n    id: ``tools``,\
+        \ ``routing``, ``discovery`` or ``overlay``.\n    enabled: Whether it contributed\
+        \ to ``composed_settings``.\n    keys: Dotted settings keys it wrote.\n  \
+        \  review_items: What claude.ai's save dialog lists for it."
+    ClaudeOrgComposedSettings:
+      properties:
+        tool_governance_settings:
+          additionalProperties: true
+          type: object
+          title: Tool Governance Settings
+        managed_settings:
+          additionalProperties: true
+          type: object
+          title: Managed Settings
+        hooks_block:
+          additionalProperties: true
+          type: object
+          title: Hooks Block
+        notes:
+          items:
+            type: string
+          type: array
+          title: Notes
+        composed_settings:
+          additionalProperties: true
+          type: object
+          title: Composed Settings
+        revision:
+          type: string
+          title: Revision
+        sections:
+          items:
+            $ref: '#/components/schemas/ClaudeOrgBlockSection'
+          type: array
+          title: Sections
+        warnings:
+          items:
+            type: string
+          type: array
+          title: Warnings
+        seats_on_revision:
+          $ref: '#/components/schemas/ClaudeOrgSeatsOnRevision'
+        block_copied_revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Block Copied Revision
+        enrollment_key_created_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Enrollment Key Created At
+        review_items_as_of:
+          type: string
+          title: Review Items As Of
+        initial_bootstrap_mode:
+          type: string
+          enum:
+          - offer
+          - auto
+          title: Initial Bootstrap Mode
+          default: offer
+      type: object
+      required:
+      - tool_governance_settings
+      - managed_settings
+      - hooks_block
+      - notes
+      - composed_settings
+      - revision
+      - sections
+      - warnings
+      - seats_on_revision
+      - review_items_as_of
+      title: ClaudeOrgComposedSettings
+      description: "The managed settings response with the one composed block (#2868).\n\
+        \nThe fields of :class:`ClaudeOrgManagedSettings` stay for one release so\n\
+        an older console keeps working.\n\nAttributes:\n    composed_settings: The\
+        \ one block to paste; ``rev`` included.\n    revision: ``sha256:`` of the\
+        \ canonical block without ``rev``.\n    sections: Every section, enabled or\
+        \ not.\n    warnings: Why something was left out.\n    seats_on_revision:\
+        \ Live devices by reported block revision.\n    block_copied_revision: Revision\
+        \ the admin last copied.\n    enrollment_key_created_at: When the current\
+        \ enrollment key was\n        minted, if there is one.\n    review_items_as_of:\
+        \ Date the review item wording was observed."
     ClaudeOrgConnectionCreate:
       properties:
         name:
@@ -44687,6 +44846,16 @@ components:
           type: integer
           title: Decision Max Age Seconds
           default: 86400
+        block_sections:
+          items:
+            type: string
+          type: array
+          title: Block Sections
+        block_copied_revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Block Copied Revision
         enrollment_key:
           anyOf:
           - type: string
@@ -44767,6 +44936,25 @@ components:
             minimum: 300.0
           - type: 'null'
           title: Decision Max Age Seconds
+        block_sections:
+          anyOf:
+          - items:
+              type: string
+              enum:
+              - tools
+              - routing
+              - discovery
+              - overlay
+            type: array
+            maxItems: 4
+          - type: 'null'
+          title: Block Sections
+        block_copied_revision:
+          anyOf:
+          - type: string
+            pattern: ^sha256:[0-9a-f]{64}$
+          - type: 'null'
+          title: Block Copied Revision
       type: object
       title: ClaudeOrgConnectionUpdate
       description: Change a connection; omitted fields stay as they are.
@@ -44906,6 +45094,11 @@ components:
         offset:
           type: integer
           title: Offset
+        bootstrap_counts:
+          additionalProperties:
+            type: integer
+          type: object
+          title: Bootstrap Counts
       type: object
       required:
       - items
@@ -44982,6 +45175,16 @@ components:
           - type: string
           - type: 'null'
           title: Policy Revision
+        workstation_fingerprint:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Workstation Fingerprint
+        device_label:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Device Label
         has_runner:
           type: boolean
           title: Has Runner
@@ -45083,38 +45286,6 @@ components:
       - revoked
       title: ClaudeOrgEnrollmentKeyRevoked
       description: How many keys a revoke deactivated.
-    ClaudeOrgManagedSettings:
-      properties:
-        tool_governance_settings:
-          additionalProperties: true
-          type: object
-          title: Tool Governance Settings
-        managed_settings:
-          additionalProperties: true
-          type: object
-          title: Managed Settings
-        hooks_block:
-          additionalProperties: true
-          type: object
-          title: Hooks Block
-        notes:
-          items:
-            type: string
-          type: array
-          title: Notes
-      type: object
-      required:
-      - tool_governance_settings
-      - managed_settings
-      - hooks_block
-      - notes
-      title: ClaudeOrgManagedSettings
-      description: "What the Claude admin pastes into claude.ai managed settings.\n\
-        \nAttributes:\n    tool_governance_settings: Managed MCP delivery for tool\
-        \ governance.\n    managed_settings: Managed MCP delivery and model routing\
-        \ together.\n    hooks_block: Optional; Preloop approval and session hooks.\
-        \ Only for\n        devices that already hold a Preloop hook credential.\n\
-        \    notes: Plain-language caveats shown next to the JSON."
     ClaudeOrgOffboardResult:
       properties:
         offboarding:
@@ -45240,6 +45411,25 @@ components:
         \nAttributes:\n    email: The seat's email as Claude reports it.\n    linked_user_id:\
         \ The Preloop member with the same email, if any.\n    first_seen_at: First\
         \ routed request.\n    last_seen_at: Latest routed request."
+    ClaudeOrgSeatsOnRevision:
+      properties:
+        current:
+          type: integer
+          title: Current
+          default: 0
+        older:
+          type: integer
+          title: Older
+          default: 0
+        unknown:
+          type: integer
+          title: Unknown
+          default: 0
+      type: object
+      title: ClaudeOrgSeatsOnRevision
+      description: "Live devices by the block revision they last reported.\n\nAttributes:\n\
+        \    current: On the current ``revision``.\n    older: On another revision.\n\
+        \    unknown: No revision reported yet."
     ClaudeSubscriptionSyncBundle:
       properties:
         access:
@@ -48043,6 +48233,10 @@ components:
         stale:
           type: integer
           title: Stale
+        organization_source_unverified:
+          type: integer
+          title: Organization Source Unverified
+          default: 0
         governed_devices:
           type: integer
           title: Governed Devices
@@ -48277,6 +48471,10 @@ components:
         current:
           type: boolean
           title: Current
+          default: false
+        organization_block_reported:
+          type: boolean
+          title: Organization Block Reported
           default: false
       additionalProperties: false
       type: object

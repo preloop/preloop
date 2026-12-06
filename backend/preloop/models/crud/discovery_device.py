@@ -102,6 +102,22 @@ class CRUDDiscoveryDevice:
             "runner_ids": [],
         }
 
+    def labels(
+        self, db: Session, *, account_id: UUID, fingerprints: list[str]
+    ) -> dict[str, str]:
+        """Return admin labels for the requested devices in this account."""
+        if not fingerprints:
+            return {}
+        device = models.DiscoveryDevice
+        rows = db.execute(
+            select(device.workstation_fingerprint, device.label).where(
+                device.account_id == account_id,
+                device.workstation_fingerprint.in_(fingerprints),
+                device.label.is_not(None),
+            )
+        )
+        return {fingerprint: label for fingerprint, label in rows}
+
     def directory(
         self,
         db: Session,

@@ -13,8 +13,11 @@ from typing import Any, Optional
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..models.claude_org_device import ClaudeOrgDevice
+from preloop.models import models
+
 from .base import CRUDBase
+
+ClaudeOrgDevice = models.ClaudeOrgDevice
 
 #: A device asked to offboard that never confirms is forced after this long.
 OFFBOARD_FORCE_AFTER = timedelta(days=30)
@@ -132,6 +135,69 @@ class CRUDClaudeOrgDevice(CRUDBase[ClaudeOrgDevice]):
         if exclude_id is not None:
             query = query.where(ClaudeOrgDevice.id != exclude_id)
         return int(db.execute(query).scalar_one())
+
+    def verified_block_fingerprints(self, db: Session, *, account_id: Any) -> set[str]:
+        """Linked workstations with verified org identity and a reported block."""
+        connection = models.ClaudeOrgConnection
+        return set(
+            db.scalars(
+                select(ClaudeOrgDevice.workstation_fingerprint)
+                .join(connection, connection.id == ClaudeOrgDevice.connection_id)
+                .where(
+                    connection.account_id == account_id,
+                    connection.enabled.is_(True),
+                    ClaudeOrgDevice.account_id == account_id,
+                    ClaudeOrgDevice.identity_state == "verified",
+                    ClaudeOrgDevice.bootstrap_state != "offboarded",
+                    ClaudeOrgDevice.workstation_fingerprint.is_not(None),
+                    ClaudeOrgDevice.last_report_at.is_not(None),
+                    ClaudeOrgDevice.policy_revision.is_not(None),
+                )
+            )
+        )
+
+    def bootstrap_counts(self, db: Session, *, connection_id: Any) -> dict[str, int]:
+        """Count devices in each bootstrap state across all pages."""
+        states = db.execute(
+            select(ClaudeOrgDevice.bootstrap_state, func.count())
+            .where(ClaudeOrgDevice.connection_id == connection_id)
+            .group_by(ClaudeOrgDevice.bootstrap_state)
+        )
+        return {state: count for state, count in states}
+
+    def revision_counts(
+        self, db: Session, *, connection_id: Any, revision: str
+    ) -> dict[str, int]:
+        """Count live devices by whether they report a block revision.
+
+        Rejected and offboarded devices are left out.
+
+        Args:
+            db: Database session.
+            connection_id: Connection id.
+            revision: The current composed block revision.
+
+        Returns:
+            ``current``, ``older`` and ``unknown`` (no revision reported yet).
+        """
+        rows = db.execute(
+            select(ClaudeOrgDevice.policy_revision, func.count(ClaudeOrgDevice.id))
+            .where(
+                ClaudeOrgDevice.connection_id == connection_id,
+                ClaudeOrgDevice.bootstrap_state.not_in(_RETIRED),
+                ClaudeOrgDevice.identity_state != "rejected",
+            )
+            .group_by(ClaudeOrgDevice.policy_revision)
+        ).all()
+        counts = {"current": 0, "older": 0, "unknown": 0}
+        for value, count in rows:
+            if value is None:
+                counts["unknown"] += int(count)
+            elif value == revision:
+                counts["current"] += int(count)
+            else:
+                counts["older"] += int(count)
+        return counts
 
     def record_claim(
         self,
