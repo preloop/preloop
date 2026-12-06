@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -236,7 +237,13 @@ func newOrgTestFixture(t *testing.T) *orgTestFixture {
 
 func (f *orgTestFixture) run(t *testing.T) (*orgBootstrapState, error) {
 	t.Helper()
-	return runOrgBootstrap(orgBootstrapOptions{URL: f.url, DeviceTokenFile: f.tokenFile, Quiet: true}, f.deps, io.Discard)
+	return f.enroll(false)
+}
+
+func (f *orgTestFixture) enroll(installed bool) (*orgBootstrapState, error) {
+	return runOrgBootstrap(orgBootstrapOptions{
+		URL: f.url, DeviceTokenFile: f.tokenFile, Quiet: true, InstalledByBootstrap: installed,
+	}, f.deps, io.Discard)
 }
 
 func orgExitCode(err error) int {
@@ -680,7 +687,7 @@ func TestOrgBootstrapRefusesForeignInputs(t *testing.T) {
 
 func resetOrgBootstrapFlags(t *testing.T) {
 	t.Helper()
-	for _, name := range []string{"device-token-file", "quiet", "json", "status", "remove", "opt-out"} {
+	for _, name := range []string{"device-token-file", "installed-by-bootstrap", "quiet", "json", "status", "remove", "opt-out"} {
 		flag := agentsBootstrapCmd.Flags().Lookup(name)
 		_ = flag.Value.Set(flag.DefValue)
 		flag.Changed = false
@@ -718,7 +725,13 @@ func TestOrgBootstrapDeviceTokenFile(t *testing.T) {
 
 func installedBootstrapBinary(t *testing.T, f *orgTestFixture) string {
 	t.Helper()
-	binary, _ := f.deps.executable()
+	binary, err := f.deps.executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved, err := filepath.EvalSymlinks(binary); err == nil {
+		return resolved
+	}
 	return binary
 }
 
@@ -731,15 +744,17 @@ func TestOrgBootstrapRemove(t *testing.T) {
 	for _, marker := range []bool{true, false} {
 		t.Run(map[bool]string{true: "marker", false: "no marker"}[marker], func(t *testing.T) {
 			f := newOrgTestFixture(t)
-			if _, err := f.run(t); err != nil {
+			if _, err := f.enroll(marker); err != nil {
 				t.Fatal(err)
 			}
 			dir, _ := orgBootstrapDir()
 			binary := installedBootstrapBinary(t, f)
-			if marker {
-				if err := os.WriteFile(filepath.Join(dir, orgBootstrapMarkerFile), nil, 0o600); err != nil {
-					t.Fatal(err)
-				}
+			data, err := os.ReadFile(filepath.Join(dir, orgBootstrapMarkerFile))
+			if marker && (err != nil || strings.TrimSpace(string(data)) != binary) {
+				t.Fatalf("bootstrap did not mark the installed binary: %q, %v", data, err)
+			}
+			if !marker && !os.IsNotExist(err) {
+				t.Fatalf("bootstrap marked an existing binary: %v", err)
 			}
 			if err := removeOrgBootstrap(orgStateOffboarded, false, io.Discard); err != nil {
 				t.Fatal(err)
@@ -750,7 +765,7 @@ func TestOrgBootstrapRemove(t *testing.T) {
 			if _, err := os.Stat(orgTestServicePath(t)); !os.IsNotExist(err) {
 				t.Errorf("service definition remains: %v", err)
 			}
-			_, err := os.Stat(binary)
+			_, err = os.Stat(binary)
 			if marker && !os.IsNotExist(err) {
 				t.Errorf("marked binary remains: %v", err)
 			}
@@ -773,13 +788,14 @@ func TestOrgBootstrapRemove(t *testing.T) {
 // is deleted; no_claim=none beyond protects.
 func TestOrgBootstrapRemoveKeepsReplacedBinary(t *testing.T) {
 	f := newOrgTestFixture(t)
-	if _, err := f.run(t); err != nil {
+	if _, err := f.enroll(true); err != nil {
 		t.Fatal(err)
 	}
-	dir, _ := orgBootstrapDir()
 	binary := installedBootstrapBinary(t, f)
-	_ = os.WriteFile(filepath.Join(dir, orgBootstrapMarkerFile), nil, 0o600)
 	if err := os.WriteFile(binary, []byte("developer build"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.run(t); err != nil {
 		t.Fatal(err)
 	}
 	if err := removeOrgBootstrap(orgStateOffboarded, false, io.Discard); err != nil {
@@ -787,6 +803,39 @@ func TestOrgBootstrapRemoveKeepsReplacedBinary(t *testing.T) {
 	}
 	if _, err := os.Stat(binary); err != nil {
 		t.Fatalf("replaced binary removed: %v", err)
+	}
+}
+
+// protects=the binary receipt survives a failed service start or report;
+// fails_when=removal cannot clean up the bootstrap's binary after a failure;
+// no_claim=service manager calls are fakes.
+func TestOrgBootstrapRemoveAfterEnrollmentFailure(t *testing.T) {
+	for _, step := range []string{"install", "start", "report"} {
+		t.Run(step, func(t *testing.T) {
+			f := newOrgTestFixture(t)
+			switch step {
+			case "install":
+				f.installErr = errors.New("synthetic install failure")
+			case "start":
+				f.startErr = errors.New("synthetic start failure")
+			case "report":
+				f.server.failReports = 1
+			}
+			if _, err := f.enroll(true); err == nil {
+				t.Fatal("expected enrollment failure")
+			}
+			binary := installedBootstrapBinary(t, f)
+			state, err := readOrgBootstrapState()
+			if err != nil || state.State != orgStateFailed || state.Binary != binary || state.BinarySHA256 != fileSHA256(binary) {
+				t.Fatalf("missing binary receipt after %s failure: %+v, %v", step, state, err)
+			}
+			if err := removeOrgBootstrap(orgStateOffboarded, false, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(binary); !os.IsNotExist(err) {
+				t.Fatalf("bootstrap binary remains: %v", err)
+			}
+		})
 	}
 }
 
@@ -835,6 +884,11 @@ func TestOrgBootstrapOptOut(t *testing.T) {
 		if !orgBootstrapOptedOut() {
 			t.Fatal("no opt-out marker")
 		}
+		dir, _ := orgBootstrapDir()
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 1 || entries[0].Name() != orgBootstrapOptOutFile {
+			t.Fatalf("state after opt-out = %v, %v", entries, err)
+		}
 		if _, err := os.Stat(orgTestServicePath(t)); !os.IsNotExist(err) {
 			t.Fatal("service remains after opt-out")
 		}
@@ -866,6 +920,94 @@ func TestOrgBootstrapOptOut(t *testing.T) {
 			t.Fatal("opt-out marker written despite refusal")
 		}
 	})
+}
+
+// protects=opt-out requires an authenticated server request;
+// fails_when=a missing or invalid token leads to local teardown;
+// no_claim=the service manager calls are fakes.
+func TestOrgBootstrapOptOutRequiresDeviceToken(t *testing.T) {
+	for _, name := range []string{"missing", "invalid"} {
+		t.Run(name, func(t *testing.T) {
+			f := newOrgTestFixture(t)
+			if _, err := f.enroll(true); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(f.tokenFile); err != nil {
+				t.Fatal(err)
+			}
+			if name == "invalid" {
+				if err := os.WriteFile(f.tokenFile, []byte("invalid"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out bytes.Buffer
+			if err := removeOrgBootstrap(orgStateOptedOut, false, &out); err == nil || out.Len() != 0 {
+				t.Fatalf("opt-out without token = %v, output = %q", err, out.String())
+			}
+			if state, err := readOrgBootstrapState(); err != nil || state.State != orgStateEnrolled {
+				t.Fatalf("enrollment changed: %+v, %v", state, err)
+			}
+			if _, err := os.Stat(orgTestServicePath(t)); err != nil {
+				t.Fatalf("service changed: %v", err)
+			}
+			if _, err := os.Stat(installedBootstrapBinary(t, f)); err != nil {
+				t.Fatalf("binary changed: %v", err)
+			}
+			if runner, err := readRunnerState(); err != nil || runner.Token == "" {
+				t.Fatalf("runner credential missing: %v", err)
+			}
+			if orgBootstrapOptedOut() {
+				t.Fatal("opt-out marker written without server approval")
+			}
+		})
+	}
+}
+
+// protects=marker write failure surfaces before local teardown;
+// fails_when=opt-out reports success or loses its local state on write failure;
+// no_claim=a directory stands in for a marker file that cannot be written.
+func TestOrgBootstrapOptOutMarkerWriteFailure(t *testing.T) {
+	f := newOrgTestFixture(t)
+	if _, err := f.enroll(true); err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := orgBootstrapDir()
+	marker := filepath.Join(dir, orgBootstrapOptOutFile)
+	if err := os.Mkdir(marker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := removeOrgBootstrap(orgStateOptedOut, false, &out); err == nil || !strings.Contains(err.Error(), "persist the opt-out marker") || out.Len() != 0 {
+		t.Fatalf("opt-out with unwritable marker = %v, output = %q", err, out.String())
+	}
+	if _, err := readOrgBootstrapState(); err != nil {
+		t.Fatalf("state removed before writing the marker: %v", err)
+	}
+	if _, err := os.Stat(orgTestServicePath(t)); err != nil {
+		t.Fatalf("service removed before writing the marker: %v", err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeOrgBootstrap(orgStateOptedOut, false, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if !orgBootstrapOptedOut() {
+		t.Fatal("opt-out marker missing after retry")
+	}
+}
+
+// protects=marker directory creation failures are returned;
+// fails_when=an unusable state directory is treated as success;
+// no_claim=a file stands in for a directory that cannot be created.
+func TestOrgBootstrapOptOutMarkerDirectoryFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeOrgBootstrapOptOutMarker(path); err == nil || !strings.Contains(err.Error(), "create the opt-out marker directory") {
+		t.Fatalf("opt-out marker directory error = %v", err)
+	}
 }
 
 // protects=the status command prints the state and the last log lines;

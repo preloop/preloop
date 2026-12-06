@@ -56,7 +56,11 @@ func removeOrgBootstrap(kind string, fromService bool, out io.Writer) error {
 			client = api.NewEnrollmentClient(state.URL, token)
 		}
 	}
-	if kind == orgStateOptedOut && client != nil {
+	if kind == orgStateOptedOut {
+		if client == nil {
+			logOrgBootstrapStep("opt_out", orgStateFailed, "device_token", started)
+			return errors.New("could not read the device token to record the opt-out; nothing was changed")
+		}
 		// Ask first: when the organization disallows opt-out nothing changes.
 		if err := postOrgBootstrapStatus(client, orgStateOptedOut, ""); err != nil {
 			var apiErr *api.APIError
@@ -67,35 +71,85 @@ func removeOrgBootstrap(kind string, fromService bool, out io.Writer) error {
 			logOrgBootstrapStep("opt_out", orgStateFailed, orgBootstrapHTTPReason(err), started)
 			return fmt.Errorf("could not reach the server to record the opt-out; nothing was changed")
 		}
+		if err := writeOrgBootstrapOptOutMarker(dir); err != nil {
+			logOrgBootstrapStep("opt_out", orgStateFailed, "other", started)
+			return err
+		}
 	}
 	owned := orgRemoval.ownsService()
 	if owned && !fromService {
 		_ = orgRemoval.stopService()
 	}
 	removedBinary := removeBootstrapBinary(dir, state)
-	if err := os.RemoveAll(dir); err != nil {
+	if err := clearOrgBootstrapState(dir); err != nil {
 		logOrgBootstrapStep("remove", orgStateFailed, "other", started)
 		return err
 	}
 	if kind == orgStateOffboarded {
 		_ = postOrgBootstrapStatus(client, orgStateOffboarded, "")
 	}
-	if kind == orgStateOptedOut {
-		if err := os.MkdirAll(dir, 0o700); err == nil {
-			_ = os.WriteFile(filepath.Join(dir, orgBootstrapOptOutFile), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
-		}
-	}
 	reason := ""
 	if removedBinary {
 		reason = "binary_removed"
 	}
 	logOrgBootstrapStep("remove", kind, reason, started)
-	fmt.Fprintf(out, "Removed the organization bootstrap from this device (%s).\n", strings.ReplaceAll(kind, "_", " ")) //nolint:errcheck
 	if owned {
 		// Last: from inside the service this ends the process.
 		if err := orgRemoval.removeService(fromService); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+	}
+	fmt.Fprintf(out, "Removed the organization bootstrap from this device (%s).\n", strings.ReplaceAll(kind, "_", " ")) //nolint:errcheck
+	return nil
+}
+
+// writeOrgBootstrapOptOutMarker persists the server's acceptance before any
+// local teardown so a failed write leaves the local state available for retry.
+func writeOrgBootstrapOptOutMarker(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("could not create the opt-out marker directory: %w", err)
+	}
+	marker := filepath.Join(dir, orgBootstrapOptOutFile)
+	if err := writeFileAtomic(marker, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
+		return fmt.Errorf("could not persist the opt-out marker: %w", err)
+	}
+	return nil
+}
+
+// clearOrgBootstrapState preserves an opt-out even when the runner is also
+// cleaning up after the server ended its session.
+func clearOrgBootstrapState(dir string) error {
+	// Remove a symlink as a single entry, as RemoveAll would.
+	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return os.Remove(dir)
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Name() == orgBootstrapOptOutFile && entry.Type().IsRegular() {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(dir, entry.Name())); err != nil {
+			return err
+		}
+	}
+	if orgBootstrapOptedOut() {
+		return nil
+	}
+	if err := os.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	return nil
 }

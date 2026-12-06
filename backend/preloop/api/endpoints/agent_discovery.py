@@ -453,6 +453,7 @@ def _org_runner_report_context(
         account is None
         or not account.is_active
         or user is None
+        or not user.is_active
         or user.account_id != account.id
         or connection is None
         or not connection.enabled
