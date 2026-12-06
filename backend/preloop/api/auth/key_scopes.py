@@ -22,6 +22,13 @@ exports under ``/api/v1/telemetry/otlp/`` and reach nothing else. The MCP
 backend and the model gateway refuse it through
 :func:`is_single_purpose_api_key`.
 
+A Claude organization's enrollment key (scope ``enrollment:org_device``,
+issue #2864) rides in the organization's managed settings, so every member
+can read it. It may only claim a device token, on
+:data:`CLAUDE_ORG_CLAIM_PATH`. The device token it yields (scope
+``claude_org:device``) may only call the other routes under
+:data:`CLAUDE_ORG_DEVICE_PATH_PREFIX`.
+
 Keys without scopes (personal API keys) and keys with any other scope keep
 their previous behaviour.
 """
@@ -43,6 +50,56 @@ MCP_SCOPE_PREFIX = "mcp:"
 ENROLLMENT_PROVISION_SCOPE = "enrollment:provision"
 ENROLLMENT_APPLIED_PATH = "/api/v1/agents/enrollment/applied"
 ENROLLMENT_EXCHANGE_PATH = "/api/v1/agents/enrollment/exchange"
+
+
+#: Scope of a Claude organization's enrollment key (``enro_``).
+CLAUDE_ORG_ENROLLMENT_SCOPE = "enrollment:org_device"
+#: Scope of a device token claimed with that key (``cod_``).
+CLAUDE_ORG_DEVICE_SCOPE = "claude_org:device"
+#: The one route an org enrollment key may call.
+CLAUDE_ORG_CLAIM_PATH = "/api/v1/claude-org/devices/claim"
+#: Routes a device token may call, other than the claim route.
+CLAUDE_ORG_DEVICE_PATH_PREFIX = "/api/v1/claude-org/devices/"
+
+
+def _has_scope(api_key: Any, scope: str) -> bool:
+    scopes = getattr(api_key, "scopes", None)
+    return isinstance(scopes, (list, tuple)) and scope in scopes
+
+
+def is_claude_org_enrollment_key(api_key: Any) -> bool:
+    """Any key carrying the org enrollment scope, even mixed with others."""
+    return _has_scope(api_key, CLAUDE_ORG_ENROLLMENT_SCOPE)
+
+
+def is_claude_org_device_key(api_key: Any) -> bool:
+    """Any key carrying the Claude org device scope, even mixed with others."""
+    return _has_scope(api_key, CLAUDE_ORG_DEVICE_SCOPE)
+
+
+def claude_org_route_allowed(api_key: Any, method: str, path: str) -> bool:
+    """Whether a Claude org enrollment key or device token may call a route.
+
+    Args:
+        api_key: A key for which :func:`is_claude_org_enrollment_key` or
+            :func:`is_claude_org_device_key` holds.
+        method: HTTP method.
+        path: Request path.
+
+    Returns:
+        True only for the claim route (enrollment key, exact scopes) or a
+        device route other than claim (device token, exact scopes).
+    """
+    path = path.rstrip("/")
+    scopes = list(getattr(api_key, "scopes", None) or [])
+    if scopes == [CLAUDE_ORG_ENROLLMENT_SCOPE]:
+        return method == "POST" and path == CLAUDE_ORG_CLAIM_PATH
+    if scopes == [CLAUDE_ORG_DEVICE_SCOPE]:
+        return (
+            path.startswith(CLAUDE_ORG_DEVICE_PATH_PREFIX)
+            and path != CLAUDE_ORG_CLAIM_PATH
+        )
+    return False
 
 
 def is_enrollment_authority(api_key: Any) -> bool:
@@ -115,6 +172,8 @@ def is_single_purpose_api_key(api_key: Any) -> bool:
         or is_device_scoped_api_key(api_key)
         or is_telemetry_ingest_api_key(api_key)
         or is_enrollment_authority(api_key)
+        or is_claude_org_enrollment_key(api_key)
+        or is_claude_org_device_key(api_key)
     )
 
 
@@ -294,6 +353,18 @@ def enforce_api_key_route_scope(api_key: Any, request: Optional[Request]) -> Non
     Raises:
         HTTPException: 403 with ``detail.code`` ``api_key_scope_denied``.
     """
+    if is_claude_org_enrollment_key(api_key) or is_claude_org_device_key(api_key):
+        if request is not None and claude_org_route_allowed(
+            api_key, request.method, request.url.path
+        ):
+            return
+        raise HTTPException(
+            403,
+            detail={
+                "code": API_KEY_SCOPE_DENIED,
+                "message": "Claude organization device routes only",
+            },
+        )
     if is_enrollment_authority(api_key):
         if (
             request is not None

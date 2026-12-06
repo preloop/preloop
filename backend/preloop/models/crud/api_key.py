@@ -181,6 +181,41 @@ class CRUDApiKey(CRUDBase[ApiKey]):
         rows = query.order_by(ApiKey.created_at.desc(), ApiKey.id).limit(limit).all()
         return rows, total
 
+    def list_active_by_context_value(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        context_key: str,
+        value: str,
+        scopes: List[str],
+    ) -> List[ApiKey]:
+        """Active keys with exactly ``scopes`` whose context names ``value``.
+
+        Expiry is not checked here; callers use ``ApiKey.is_expired``.
+
+        Args:
+            db: Database session.
+            account_id: Owning account.
+            context_key: Top-level ``context_data`` field.
+            value: Its string value.
+            scopes: The exact scope list to match.
+
+        Returns:
+            Matching keys, newest first.
+        """
+        rows = (
+            db.query(ApiKey)
+            .filter(
+                ApiKey.account_id == account_id,
+                ApiKey.is_active.is_(True),
+                ApiKey.context_data[context_key].as_string() == value,
+            )
+            .order_by(ApiKey.created_at.desc(), ApiKey.id)
+            .all()
+        )
+        return [row for row in rows if list(row.scopes or []) == scopes]
+
     def create_runtime_key(
         self,
         db: Session,

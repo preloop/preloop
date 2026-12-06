@@ -105,6 +105,7 @@ async def get_anthropic_gateway_auth_context(
             db,
             request.headers.get(SEAT_CONNECTION_HEADER),
             endpoint=request.url.path,
+            session_id=request.headers.get("X-Claude-Code-Session-Id"),
         )
         if seat_context is not None:
             return seat_context

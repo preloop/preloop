@@ -12,7 +12,14 @@ from .base import CRUDBase
 
 #: Fields an update may set directly on the connection row.
 UPDATABLE_FIELDS = frozenset(
-    {"name", "claude_organization_uuid", "allowed_email_domains", "enabled"}
+    {
+        "name",
+        "claude_organization_uuid",
+        "allowed_email_domains",
+        "enabled",
+        "discovery_enabled",
+        "max_devices",
+    }
 )
 
 

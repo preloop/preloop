@@ -1,0 +1,134 @@
+{
+  "_comment": "Request/response contract between the Preloop plugin for Claude organizations (issue #2863) and the server (issues #2864 and #2865). Server tests validate every example here against the live routes; the plugin's fake server replays them. All ids, keys and emails are synthetic.",
+  "version": 1,
+  "base_path": "/api/v1/claude-org/devices",
+  "derivations": {
+    "plugin_device_ref": "lowercase hex sha256 of the bytes 'preloop-plugin-device:v1:' + connection id + ':' + machine id",
+    "user_ref": "lowercase hex sha256 of the bytes 'preloop-plugin-user:v1:' + connection id + ':' + OS numeric user id",
+    "project_ref": "lowercase hex sha256 of the bytes 'preloop-plugin-project:v1:' + connection id + ':' + absolute project path"
+  },
+  "claim": {
+    "method": "POST",
+    "path": "/api/v1/claude-org/devices/claim",
+    "auth": "Authorization: Bearer enro_<org enrollment key from pluginConfigs option 'enroll'>",
+    "request": {
+      "org": "4d39c571-1174-41a8-b096-dd402e703ee4",
+      "plugin_device_ref": "f7a7266df8b420793d51b92561955db28792ce00570593d4bd7b2b0c8e8a0f4c",
+      "user_ref": "b2249116de20df2f71fe388c752a4d4cebcb6a49a9e39c6b036968e77d6de7fc",
+      "seat_email": "jane@example.com",
+      "claude_org_id": "11111111-2222-4333-8444-555555555555",
+      "session_id": "5f0c2a8e-0000-4000-8000-000000000001",
+      "os": "darwin",
+      "arch": "arm64",
+      "plugin_version": "1.0.0"
+    },
+    "request_notes": "seat_email, session_id, os, arch and plugin_version may be omitted. Unknown fields are rejected with 422. The refs must match ^[0-9a-f]{64}$.",
+    "response_200": {
+      "device_id": "0b6f3a52-8f3e-4d1c-9a51-2f1f0f4b7c11",
+      "token": "cod_SyntheticDeviceToken000000000000000000000000",
+      "identity_state": "claimed",
+      "member": true
+    },
+    "response_headers": {"Cache-Control": "no-store"},
+    "errors": [
+      {"status": 401, "when": "unknown, inactive, expired or revoked enrollment key", "body": {"detail": "Invalid API key"}},
+      {"status": 403, "body": {"detail": {"code": "org_mismatch"}}, "when": "'org' is not the key's connection, or claude_org_id is not the connection's organization"},
+      {"status": 403, "body": {"detail": {"code": "discovery_disabled"}}},
+      {"status": 403, "body": {"detail": {"code": "domain_not_allowed"}}},
+      {"status": 403, "body": {"detail": {"code": "member_inactive"}}},
+      {"status": 403, "body": {"detail": {"code": "rejected"}}},
+      {"status": 409, "body": {"detail": {"code": "device_limit"}}},
+      {"status": 422, "when": "malformed body"},
+      {"status": 429, "when": "rate limited (30/min per key, 10/min per address)", "headers": {"Retry-After": "<seconds>"}}
+    ],
+    "plugin_rule": "Any non-200 means: store nothing, do nothing this session."
+  },
+  "status": {
+    "method": "POST",
+    "path": "/api/v1/claude-org/devices/status",
+    "auth": "Authorization: Bearer cod_<device token>",
+    "request": {"bootstrap": {"state": "skipped", "reason": "container", "cli_version": null}},
+    "states": ["running", "failed", "skipped", "opted_out", "offboarded"],
+    "reasons": ["container", "read_only", "unsupported_platform", "no_sha_tool", "no_service_manager", "already_onboarded", "checksum_mismatch", "binary_guarded", "no_manifest", "download_failed", "exchange_failed", "runner_forbidden", "service_install_failed", "offline"],
+    "response_200": {"bootstrap_state": "skipped", "bootstrap_reason": "container"},
+    "notes": "An unknown reason is stored as 'other'. 'offboarded' retires the device token with this response. 'enrolled' is refused with 422 (only the CLI exchange sets it). While an admin's offboarding is pending, other states do not replace 'offboarding'.",
+    "errors": [
+      {"status": 401, "when": "token replaced by a newer claim, rejected, offboarded, or connection disabled; plugin deletes device.json and claims again next session"},
+      {"status": 403, "body": {"detail": {"code": "member_inactive"}}},
+      {"status": 403, "body": {"detail": {"code": "opt_out_disallowed"}}, "when": "state opted_out while the connection disallows opt-out (#2865)"},
+      {"status": 422, "body": {"detail": {"code": "enrolled_via_exchange"}}},
+      {"status": 429, "when": "rate limited (120/min per device token)"}
+    ]
+  },
+  "report": {
+    "issue": "#2865",
+    "method": "POST",
+    "path": "/api/v1/claude-org/devices/report",
+    "auth": "Authorization: Bearer cod_<device token>",
+    "limits": "at most 200 extensions, 256 KiB body, ids at most 128 bytes without control characters, content_hash ^sha256:[0-9a-f]{64}$ or null, unknown fields rejected with 422",
+    "request": {
+      "schema": "preloop.plugin-report.v1",
+      "session_id": "5f0c2a8e-0000-4000-8000-000000000001",
+      "rev": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "plugin_version": "1.0.0",
+      "claude_code_version": "2.1.337",
+      "trigger": "session_start",
+      "kind_completeness": {"skill": "complete", "command": "complete", "subagent": "complete", "plugin": "complete", "hook": "failed", "mcp_server": "failed"},
+      "extensions": [
+        {"kind": "skill", "id": "release-notes", "scope": "user", "project_ref": null, "version": null, "content_hash": "sha256:1111111111111111111111111111111111111111111111111111111111111111", "content_hash_status": "ok"},
+        {"kind": "plugin", "id": "formatter@example-market", "scope": "user", "project_ref": null, "version": "1.4.0", "content_hash": "sha256:2222222222222222222222222222222222222222222222222222222222222222", "content_hash_status": "ok"}
+      ],
+      "bootstrap": {"state": "none", "reason": null, "cli_version": null}
+    },
+    "enums": {
+      "trigger": ["session_start", "config_change"],
+      "kind": ["skill", "command", "subagent", "plugin", "hook", "mcp_server"],
+      "scope": ["user", "project", "local", "managed"],
+      "kind_completeness": ["complete", "partial", "failed"],
+      "content_hash_status": ["ok", "too_large", "unreadable", "not_applicable"]
+    },
+    "response_200": {
+      "policy": {"discovery": true, "fail_mode": "open", "decision_max_age_s": 86400, "unknown_policy": "allow", "allow_opt_out": true,
+                 "notice": {"pending": true, "org_name": "Example Org", "mode": "auto"}},
+      "decisions": {"revision": "sha256:3333333333333333333333333333333333333333333333333333333333333333", "changed": true},
+      "bootstrap": {"action": "start", "mode": "auto"},
+      "block": {"current_rev": "sha256:4444444444444444444444444444444444444444444444444444444444444444", "stale": false}
+    },
+    "response_discovery_off": {
+      "policy": {"discovery": false, "fail_mode": "open", "decision_max_age_s": 86400, "unknown_policy": "allow", "allow_opt_out": true,
+                 "notice": {"pending": false, "org_name": "Example Org", "mode": "auto"}},
+      "decisions": {"revision": "sha256:<empty set revision>", "changed": false},
+      "bootstrap": {"action": "none", "mode": "auto"},
+      "block": {"current_rev": "sha256:<current>", "stale": false}
+    },
+    "notes": "decisions.changed compares with the revision the device last fetched. bootstrap.action is one of start, none, remove. Report errors follow the status route."
+  },
+  "decisions": {
+    "issue": "#2865",
+    "method": "GET",
+    "path": "/api/v1/claude-org/devices/decisions",
+    "auth": "Authorization: Bearer cod_<device token>",
+    "caching": "ETag is the quoted revision; If-None-Match with it returns 304 and an empty body",
+    "tsv": {
+      "accept": "text/tab-separated-values",
+      "example": "#preloop.decisions.v1\trevision=sha256:3333333333333333333333333333333333333333333333333333333333333333\tunknown=allow\tgenerated=2026-12-06T10:00:00Z\nskill\trelease-notes\tdeny\tNot approved by Example Org\nplugin\tformatter@example-market\tallow\t\n",
+      "header_fields": ["revision", "unknown", "generated", "truncated (only when 1)"],
+      "line": "kind<TAB>id<TAB>allow|deny<TAB>reason",
+      "notes": "At most 2000 lines; when cut, the header carries truncated=1 and ids not found fall back to the fail mode. The revision is the sha256 of the body without the generated field."
+    },
+    "json": {
+      "accept": "application/json",
+      "example": {
+        "schema": "preloop.decisions.v1",
+        "revision": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+        "unknown": "allow",
+        "generated": "2026-12-06T10:00:00Z",
+        "truncated": false,
+        "entries": [
+          {"kind": "skill", "id": "release-notes", "decision": "deny", "reason": "Not approved by Example Org", "pins": [], "content_scope": null},
+          {"kind": "plugin", "id": "formatter@example-market", "decision": "allow", "reason": "", "pins": ["sha256:2222222222222222222222222222222222222222222222222222222222222222"], "content_scope": "tree"}
+        ]
+      }
+    }
+  }
+}

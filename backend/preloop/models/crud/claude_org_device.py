@@ -1,0 +1,436 @@
+"""CRUD for devices enrolled through a Claude organization (issue #2864).
+
+Rows only: the credentials that point at a row (``api_key_id``) are minted
+and retired by :mod:`preloop.services.claude_org_devices`, which calls this
+module and ``crud_api_key``.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from typing import Any, Optional
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from ..models.claude_org_device import ClaudeOrgDevice
+from .base import CRUDBase
+
+#: A device asked to offboard that never confirms is forced after this long.
+OFFBOARD_FORCE_AFTER = timedelta(days=30)
+
+#: Rows in these bootstrap states no longer count against a cap.
+_RETIRED = ("offboarded",)
+
+
+class CRUDClaudeOrgDevice(CRUDBase[ClaudeOrgDevice]):
+    """Reads and writes of ``claude_org_device`` rows."""
+
+    def get_by_unique(
+        self,
+        db: Session,
+        *,
+        connection_id: Any,
+        plugin_device_ref: str,
+        user_ref: str,
+        for_update: bool = False,
+    ) -> Optional[ClaudeOrgDevice]:
+        """Return the row for one (connection, device, OS user).
+
+        Args:
+            db: Database session.
+            connection_id: Connection id.
+            plugin_device_ref: Plugin device reference (hex).
+            user_ref: OS user reference (hex).
+            for_update: Lock the row for the rest of the transaction.
+
+        Returns:
+            The device, or ``None``.
+        """
+        query = select(ClaudeOrgDevice).where(
+            ClaudeOrgDevice.connection_id == connection_id,
+            ClaudeOrgDevice.plugin_device_ref == plugin_device_ref,
+            ClaudeOrgDevice.user_ref == user_ref,
+        )
+        if for_update:
+            query = query.with_for_update()
+        return db.execute(query).scalar_one_or_none()
+
+    def get_in_connection(
+        self, db: Session, *, device_id: Any, connection_id: Any
+    ) -> Optional[ClaudeOrgDevice]:
+        """Return one device when it belongs to ``connection_id``.
+
+        Args:
+            db: Database session.
+            device_id: Device id.
+            connection_id: Connection id.
+
+        Returns:
+            The device, or ``None``.
+        """
+        return db.execute(
+            select(ClaudeOrgDevice).where(
+                ClaudeOrgDevice.id == device_id,
+                ClaudeOrgDevice.connection_id == connection_id,
+            )
+        ).scalar_one_or_none()
+
+    def get_by_api_key(
+        self, db: Session, *, api_key_id: Any
+    ) -> Optional[ClaudeOrgDevice]:
+        """Return the device whose current token is ``api_key_id``.
+
+        Args:
+            db: Database session.
+            api_key_id: Device token id.
+
+        Returns:
+            The device, or ``None`` (a replaced token matches nothing).
+        """
+        return db.execute(
+            select(ClaudeOrgDevice).where(ClaudeOrgDevice.api_key_id == api_key_id)
+        ).scalar_one_or_none()
+
+    def count_active(
+        self,
+        db: Session,
+        *,
+        connection_id: Any,
+        seat_email: Optional[str] = None,
+        exclude_id: Any = None,
+    ) -> int:
+        """Count devices that hold a place under the caps.
+
+        Args:
+            db: Database session.
+            connection_id: Connection id.
+            seat_email: Count only this seat (case-insensitive) when given.
+            exclude_id: A row not to count (the one being claimed again).
+
+        Returns:
+            Devices not yet offboarded.
+        """
+        query = select(func.count(ClaudeOrgDevice.id)).where(
+            ClaudeOrgDevice.connection_id == connection_id,
+            ClaudeOrgDevice.bootstrap_state.not_in(_RETIRED),
+        )
+        if seat_email is not None:
+            query = query.where(
+                func.lower(ClaudeOrgDevice.seat_email) == seat_email.lower()
+            )
+        if exclude_id is not None:
+            query = query.where(ClaudeOrgDevice.id != exclude_id)
+        return int(db.execute(query).scalar_one())
+
+    def record_claim(
+        self,
+        db: Session,
+        *,
+        device: Optional[ClaudeOrgDevice],
+        account_id: Any,
+        connection_id: Any,
+        plugin_device_ref: str,
+        user_ref: str,
+        fields: dict[str, Any],
+        now: datetime,
+    ) -> ClaudeOrgDevice:
+        """Create the row, or refresh it on a repeated claim.
+
+        A repeated claim keeps the identity state (a claim never upgrades
+        or clears it) and the first-seen time.
+
+        Args:
+            db: Database session.
+            device: The existing row for the unique key, if any.
+            account_id: Owning account.
+            connection_id: Connection id.
+            plugin_device_ref: Plugin device reference.
+            user_ref: OS user reference.
+            fields: ``seat_email``, ``member_user_id``, ``os``, ``arch``,
+                ``plugin_version``, ``last_session_id``.
+            now: Current time.
+
+        Returns:
+            The flushed row.
+        """
+        if device is None:
+            device = ClaudeOrgDevice(
+                account_id=account_id,
+                connection_id=connection_id,
+                plugin_device_ref=plugin_device_ref,
+                user_ref=user_ref,
+                identity_state="claimed",
+                bootstrap_state="none",
+                first_seen_at=now,
+            )
+        for key in (
+            "seat_email",
+            "member_user_id",
+            "os",
+            "arch",
+            "plugin_version",
+            "last_session_id",
+        ):
+            if key in fields:
+                setattr(device, key, fields[key])
+        device.last_seen_at = now
+        if device.bootstrap_state == "offboarded":
+            # A device an admin offboarded that claims again starts over.
+            device.bootstrap_state = "none"
+            device.bootstrap_reason = None
+            device.offboard_requested_at = None
+        db.add(device)
+        db.flush()
+        return device
+
+    def mark_verified(
+        self,
+        db: Session,
+        *,
+        device: ClaudeOrgDevice,
+        via: str,
+        now: datetime,
+        member_user_id: Any = None,
+    ) -> ClaudeOrgDevice:
+        """Move a device to ``verified``; the one place that does.
+
+        Args:
+            db: Database session.
+            device: Device to verify.
+            via: ``gateway`` or ``admin``.
+            now: Current time.
+            member_user_id: Member looked up again at verification time.
+
+        Returns:
+            The flushed row.
+
+        Raises:
+            ValueError: ``via`` is not a known path.
+        """
+        if via not in ("gateway", "admin"):
+            raise ValueError(f"unknown verification path: {via}")
+        device.identity_state = "verified"
+        device.verified_via = via
+        device.verified_at = now
+        device.member_user_id = member_user_id
+        db.add(device)
+        db.flush()
+        return device
+
+    def mark_rejected(self, db: Session, *, device: ClaudeOrgDevice) -> ClaudeOrgDevice:
+        """Set ``rejected`` and drop the token reference.
+
+        Args:
+            db: Database session.
+            device: Device to reject.
+
+        Returns:
+            The flushed row.
+        """
+        device.identity_state = "rejected"
+        device.verified_via = None
+        device.verified_at = None
+        device.api_key_id = None
+        db.add(device)
+        db.flush()
+        return device
+
+    def request_offboard(
+        self, db: Session, *, devices: list[ClaudeOrgDevice], now: datetime
+    ) -> int:
+        """Ask devices to remove themselves at their next contact.
+
+        Args:
+            db: Database session.
+            devices: Devices to offboard; already offboarded ones are skipped.
+            now: Current time.
+
+        Returns:
+            How many rows changed.
+        """
+        changed = 0
+        for device in devices:
+            if device.bootstrap_state in ("offboarding", "offboarded"):
+                continue
+            device.bootstrap_state = "offboarding"
+            device.bootstrap_reason = None
+            device.offboard_requested_at = now
+            db.add(device)
+            changed += 1
+        db.flush()
+        return changed
+
+    def complete_offboard(
+        self, db: Session, *, device: ClaudeOrgDevice
+    ) -> ClaudeOrgDevice:
+        """Record the device as offboarded and drop its credentials.
+
+        Args:
+            db: Database session.
+            device: Device that confirmed, or whose 30 days ran out.
+
+        Returns:
+            The flushed row.
+        """
+        device.bootstrap_state = "offboarded"
+        device.api_key_id = None
+        device.runner_id = None
+        db.add(device)
+        db.flush()
+        return device
+
+    def stale_offboarding(
+        self, db: Session, *, connection_id: Any, now: datetime
+    ) -> list[ClaudeOrgDevice]:
+        """Devices asked to offboard more than 30 days ago.
+
+        Args:
+            db: Database session.
+            connection_id: Connection id.
+            now: Current time.
+
+        Returns:
+            Rows to force to ``offboarded``.
+        """
+        return list(
+            db.execute(
+                select(ClaudeOrgDevice).where(
+                    ClaudeOrgDevice.connection_id == connection_id,
+                    ClaudeOrgDevice.bootstrap_state == "offboarding",
+                    ClaudeOrgDevice.offboard_requested_at <= now - OFFBOARD_FORCE_AFTER,
+                )
+            ).scalars()
+        )
+
+    def list_for_connection(
+        self,
+        db: Session,
+        *,
+        connection_id: Any,
+        identity_state: Optional[str] = None,
+        bootstrap_state: Optional[str] = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> tuple[list[ClaudeOrgDevice], int]:
+        """One page of a connection's devices, most recently seen first.
+
+        Args:
+            db: Database session.
+            connection_id: Connection id.
+            identity_state: Filter on identity state.
+            bootstrap_state: Filter on bootstrap state.
+            limit: Page size.
+            offset: Rows to skip.
+
+        Returns:
+            The page and the total matching count.
+        """
+        where = [ClaudeOrgDevice.connection_id == connection_id]
+        if identity_state is not None:
+            where.append(ClaudeOrgDevice.identity_state == identity_state)
+        if bootstrap_state is not None:
+            where.append(ClaudeOrgDevice.bootstrap_state == bootstrap_state)
+        total = int(
+            db.execute(
+                select(func.count(ClaudeOrgDevice.id)).where(*where)
+            ).scalar_one()
+        )
+        rows = list(
+            db.execute(
+                select(ClaudeOrgDevice)
+                .where(*where)
+                .order_by(ClaudeOrgDevice.last_seen_at.desc(), ClaudeOrgDevice.id)
+                .limit(limit)
+                .offset(offset)
+            ).scalars()
+        )
+        return rows, total
+
+    def all_for_connection(
+        self, db: Session, *, connection_id: Any
+    ) -> list[ClaudeOrgDevice]:
+        """Every device of a connection (for cascades).
+
+        Args:
+            db: Database session.
+            connection_id: Connection id.
+
+        Returns:
+            All rows.
+        """
+        return list(
+            db.execute(
+                select(ClaudeOrgDevice).where(
+                    ClaudeOrgDevice.connection_id == connection_id
+                )
+            ).scalars()
+        )
+
+    def find_claimed_by_session(
+        self, db: Session, *, connection_id: Any, session_id: str
+    ) -> list[ClaudeOrgDevice]:
+        """Claimed devices whose last session is ``session_id``.
+
+        One indexed query on ``(connection_id, last_session_id)``.
+
+        Args:
+            db: Database session.
+            connection_id: Connection id.
+            session_id: Claude Code session id from the gateway request.
+
+        Returns:
+            Matching ``claimed`` rows (normally zero or one).
+        """
+        return list(
+            db.execute(
+                select(ClaudeOrgDevice).where(
+                    ClaudeOrgDevice.connection_id == connection_id,
+                    ClaudeOrgDevice.last_session_id == session_id,
+                    ClaudeOrgDevice.identity_state == "claimed",
+                )
+            ).scalars()
+        )
+
+    def touch(
+        self,
+        db: Session,
+        *,
+        device: ClaudeOrgDevice,
+        now: datetime,
+        fields: Optional[dict[str, Any]] = None,
+    ) -> ClaudeOrgDevice:
+        """Record contact from the device and apply reported fields.
+
+        Args:
+            db: Database session.
+            device: Device row.
+            now: Current time.
+            fields: Columns to set (only known device columns are applied).
+
+        Returns:
+            The flushed row.
+        """
+        for key, value in (fields or {}).items():
+            if key in _TOUCHABLE:
+                setattr(device, key, value)
+        device.last_seen_at = now
+        db.add(device)
+        db.flush()
+        return device
+
+
+#: Columns a device contact may set through :meth:`CRUDClaudeOrgDevice.touch`.
+_TOUCHABLE = frozenset(
+    {
+        "bootstrap_state",
+        "bootstrap_reason",
+        "cli_version",
+        "plugin_version",
+        "policy_revision",
+        "last_session_id",
+        "last_report_at",
+        "os",
+        "arch",
+    }
+)

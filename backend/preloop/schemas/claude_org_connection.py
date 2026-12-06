@@ -46,6 +46,10 @@ class ClaudeOrgConnectionUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=255)
     allowed_email_domains: Optional[list[str]] = Field(default=None, max_length=50)
     enabled: Optional[bool] = None
+    #: Let seats claim device tokens with the org enrollment key. Turning it
+    #: on the first time mints that key; the response carries it once.
+    discovery_enabled: Optional[bool] = None
+    max_devices: Optional[int] = Field(default=None, ge=1, le=100_000)
 
     @field_validator("allowed_email_domains")
     @classmethod
@@ -78,6 +82,11 @@ class ClaudeOrgConnectionRead(BaseModel):
     last_error_transient: bool | None = None
     seat_count: int = 0
     last_seat_at: datetime | None = None
+    discovery_enabled: bool = False
+    max_devices: int = 1000
+    #: The org enrollment key, only in the response that minted it. It is
+    #: stored hashed, so it cannot be shown again; rotate for a new one.
+    enrollment_key: str | None = None
 
 
 class ClaudeOrgSeat(BaseModel):

@@ -26,6 +26,7 @@ from .gateway_identity_provider import (
     GatewayIdentityProviderAudience,
 )
 from .claude_org_connection import ClaudeOrgConnection
+from .claude_org_device import ClaudeOrgDevice
 from .ci_principal import CiPrincipal
 from .execution_result_grant import ExecutionResultGrant
 from .review_publication_receipt import ReviewPublicationReceipt
@@ -340,6 +341,7 @@ __all__ = [
     "GatewayIdentityProvider",
     "GatewayIdentityProviderAudience",
     "ClaudeOrgConnection",
+    "ClaudeOrgDevice",
     "CiPrincipal",
     "ApiUsage",
     "ApiTrafficEvent",

@@ -21,7 +21,7 @@ Two invariants are enforced by the database:
 
 import uuid
 
-from sqlalchemy import Boolean, ForeignKey, String, UniqueConstraint
+from sqlalchemy import Boolean, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -40,6 +40,9 @@ class ClaudeOrgConnection(Base):
             gateway subjects the seats' requests use.
         allowed_email_domains: Lowercase domains; empty means any.
         enabled: Disabled connections are ignored (seat tokens get 401).
+        discovery_enabled: Seats may claim device tokens with the org
+            enrollment key and report through the plugin (issue #2864).
+        max_devices: Cap on enrolled devices for the connection.
     """
 
     __tablename__ = "claude_org_connection"
@@ -69,6 +72,12 @@ class ClaudeOrgConnection(Base):
         JSONB, nullable=False, default=list
     )
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    discovery_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    max_devices: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1000, server_default="1000"
+    )
 
     def __repr__(self) -> str:
         """Return a short representation."""
