@@ -9,7 +9,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
-from ci_frontend_shards import plan  # noqa: E402
+from ci_frontend_shards import MAX_SESSIONS_PER_SHARD, plan  # noqa: E402
 
 
 def test_frontend_budget_keeps_new_files_and_ignores_removed_files() -> None:
@@ -66,3 +66,12 @@ def test_frontend_matrix_keeps_build_config_fleet_map_and_csp() -> None:
     assert steps["Run browser tests"]["env"]["PRELOOP_TEST_CONCURRENCY"] == "2"
     package = json.loads((ROOT / "frontend/package.json").read_text())
     assert "npm run test:checks" in package["scripts"]["test"]
+
+
+def test_frontend_bounds_browser_sessions_even_for_fast_files() -> None:
+    """A small time estimate cannot create an oversized browser process."""
+    files = [f"src/example-{index}.test.ts" for index in range(300)]
+    groups = plan(files, dict.fromkeys(files, 0.1))
+    assert len(groups) == 3
+    assert max(len(group["files"]) for group in groups) <= MAX_SESSIONS_PER_SHARD
+    assert sorted(file for group in groups for file in group["files"]) == sorted(files)

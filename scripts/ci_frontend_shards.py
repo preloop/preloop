@@ -12,6 +12,7 @@ from run_backend_shard import JOB_BUDGET, _lpt
 WORKERS = 2
 SETUP_SECONDS = 45
 UNMEASURED_SECONDS = 2.0
+MAX_SESSIONS_PER_SHARD = 128
 
 
 def plan(files: list[str], durations: dict[str, float]) -> list[dict]:
@@ -30,7 +31,10 @@ def plan(files: list[str], durations: dict[str, float]) -> list[dict]:
         raise ValueError("A browser test file exceeds the five-minute job budget")
     # List scheduling on two pages costs at most the average load plus half
     # the longest session. Count all sessions, including new files.
-    for count in range(1, min(len(files), 255) + 1):
+    # Bound how many pages one browser process serves even when historical
+    # durations underestimate session startup under shared-runner load.
+    minimum = math.ceil(len(files) / MAX_SESSIONS_PER_SHARD)
+    for count in range(minimum, min(len(files), 255) + 1):
         groups = _lpt(list(weights.items()), count)
         predictions = []
         for group in groups:
@@ -38,7 +42,10 @@ def plan(files: list[str], durations: dict[str, float]) -> list[dict]:
             peak = max(samples)
             predicted = min(sum(samples), (sum(samples) + peak) / WORKERS)
             predictions.append(predicted + SETUP_SECONDS)
-        if max(predictions) <= JOB_BUDGET:
+        if (
+            max(predictions) <= JOB_BUDGET
+            and max(map(len, groups)) <= MAX_SESSIONS_PER_SHARD
+        ):
             return [
                 {
                     "kind": "browser",

@@ -84,6 +84,7 @@ test('parallel CI browser runners use the ports their servers actually bound', (
       ));
       const ports = await Promise.all(configs.map(async (config, index) => {
         assert.equal(config.port, 0);
+        assert.equal(config.testsStartTimeout, 60_000);
         const server = servers[index];
         config.plugins.find(plugin => plugin.name === 'ci-dynamic-port').serverStart({ server });
         await config.browsers[0].initialize(config, []);

@@ -76,7 +76,7 @@ const dynamicPortPlugin = {
 
 export default {
   ...(concurrency === undefined ? {} : { concurrency }),
-  ...(dynamicPort ? { port: 0 } : {}),
+  ...(dynamicPort ? { port: 0, testsStartTimeout: 60_000 } : {}),
   ...(process.env.PRELOOP_BROWSER_TIMINGS
     ? { reporters: [defaultReporter(), timingReporter(process.env.PRELOOP_BROWSER_TIMINGS)] }
     : {}),
