@@ -207,16 +207,18 @@ services:
       --health-interval 2s
       --health-timeout 5s
       --health-retries 30
-      --tmpfs /var/lib/postgresql/data:rw,nosuid,nodev,size=1g
 ```
 
 Keep `PGPASSWORD=test_password` in the job and the existing
 `scripts/ci_postgres.py prepare/drop` steps. They create and drop the job
 database and its pytest worker clones. Two uniform jobs can bind 5432
 concurrently because each has its own daemon and network namespace. GitHub
-removes the service after the job. Container removal also clears it. The
-1 GiB tmpfs bounds disposable database storage within the runner memory budget
-and avoids synchronous writes to the shared host disk.
+removes the service after the job. Container removal also clears it.
+
+Where disk I/O slows fixture setup, test a 3 GiB tmpfs by adding
+`--tmpfs /var/lib/postgresql/data:rw,nosuid,nodev,size=3g` to the service
+options. Count that storage against the runner's memory limit and size the
+limit for concurrent load. A full shard filled a 1 GiB tmpfs in the canary.
 
 While the legacy fleet is still routed, `ci.yml` uses the existing Postgres
 prepare step. It reuses a listening server when present and otherwise starts
