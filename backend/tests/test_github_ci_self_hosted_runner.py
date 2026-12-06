@@ -1063,3 +1063,27 @@ def test_local_shard_workers_follow_the_variable() -> None:
         "[format('{0}', matrix.group)], 'preloop-ci-aws') && '2' || "
         "vars.CI_LOCAL_SHARD_WORKERS || '4' }}"
     )
+
+
+@pytest.mark.parametrize(
+    ("runners", "light", "expected"),
+    [
+        ([_runner(LOCAL)] * 3, "", HOSTED),
+        ([_runner(LOCAL)] * 3 + [_runner(GENERAL_GCP)] * 2, "local", GENERAL),
+        ([_runner(GENERAL_GCP)] * 2, "hosted", HOSTED),
+    ],
+)
+def test_requirements_resolve_needs_an_ubuntu_runner(
+    tmp_path: Path, runners: list[dict], light: str, expected: object
+) -> None:
+    """Debian 12's Python 3.11.2 cannot resolve the docs lock."""
+    outputs = _pick(
+        tmp_path,
+        "early",
+        runners,
+        BACKEND_REQUIRED="false",
+        REQUIREMENTS_REQUIRED="true",
+        LIGHT_RUNNERS=light,
+        LOCAL_PARALLELISM="8",
+    )
+    assert json.loads(outputs["requirements_runner"]) == expected

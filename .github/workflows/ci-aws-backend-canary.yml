@@ -114,9 +114,10 @@ jobs:
           if ! timings=$(
             timeout 10s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" |
               jq -er '
-                def seconds($start; $end):
-                  if $start and $end then
-                    "\(($end | fromdateiso8601) - ($start | fromdateiso8601)) s"
+                # jq 1.6 reserves $end as a variable name.
+                def seconds($from; $to):
+                  if $from and $to then
+                    "\(($to | fromdateiso8601) - ($from | fromdateiso8601)) s"
                   else "unavailable" end;
                 .jobs[] | select(.name == "AWS backend shard canary")
                 | ([.steps[]? | select(.name == "Run tests" and .conclusion != "skipped")][0]) as $tests

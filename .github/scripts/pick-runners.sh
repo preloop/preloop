@@ -95,7 +95,8 @@ scan_active_jobs() {
   result=$(cat /dev/null "$dir"/*.json 2>/dev/null | jq -enr '
     def hosted: (.labels | length) > 0
       and all(.labels[]; test("^(ubuntu|windows|macos)-"));
-    def waiting($label): .status != "in_progress" and (.labels | index($label)) != null;
+    # jq 1.6 reserves $label and $end as variable names.
+    def waiting($name): .status != "in_progress" and (.labels | index($name)) != null;
     [inputs | .jobs[]
       | select(.status | IN("queued", "in_progress", "waiting", "pending", "requested"))
     ] as $active
@@ -186,6 +187,7 @@ note "Free: hosted $hosted_free; idle general $general_idle of $general_online o
 #   browser   local Chromium-ready slot, then AWS Chromium
 #   fixture   any local slot, then AWS Chromium (browser-fixture leaf)
 #   fuzz      FUZZ_SLOTS local slots, then AWS
+#   ubuntu    general only: needs Python 3.11.5+ (Debian 12 has 3.11.2)
 # Sets picked (the runner) and overflow (true when hosted was full and no
 # private runner fitted). Updates the counters.
 route() {
@@ -225,6 +227,11 @@ route() {
       if (( aws_idle >= slots )); then
         aws_idle=$((aws_idle - slots)); aws_browser=$((aws_browser - slots))
         picked="$AWS"; return
+      fi
+      ;;
+    ubuntu)
+      if [[ "${LIGHT_RUNNERS:-}" != hosted ]] && (( general_idle > 0 )); then
+        general_idle=$((general_idle - 1)); picked="$GENERAL"; return
       fi
       ;;
     light)
@@ -269,7 +276,8 @@ case "${1:-}" in
     else
       out "cli_fast_runner=$HOSTED"
     fi
-    [[ "${REQUIREMENTS_REQUIRED:-false}" == true ]] && assign requirements light
+    # Resolves every lock, including docs.txt (Python 3.11.5+).
+    [[ "${REQUIREMENTS_REQUIRED:-false}" == true ]] && assign requirements ubuntu
     ;;
   late)
     # Routes are keyed by the exact GitHub matrix group, starting at one.
