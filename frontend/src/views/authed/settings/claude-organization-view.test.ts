@@ -47,6 +47,7 @@ describe('Claude organization settings', () => {
   let posted: unknown;
   let fetchStub: sinon.SinonStub;
   let seats: unknown[];
+  let pendingInvitations: { id: string; email: string }[];
   let block: Record<string, unknown>;
   let devices: Record<string, unknown>[];
   const syntheticKey = 'enro_example_test_fixture';
@@ -89,6 +90,7 @@ describe('Claude organization settings', () => {
     listStatus = 200;
     posted = undefined;
     seats = [];
+    pendingInvitations = [];
     block = managed;
     devices = [];
     fetchStub = sinon
@@ -110,7 +112,7 @@ describe('Claude organization settings', () => {
           return json({});
         }
         if (path.endsWith('/seats')) return json(seats);
-        if (path.endsWith('/seat-invitations')) return json([]);
+        if (path.endsWith('/seat-invitations')) return json(pendingInvitations);
         if (path.endsWith('/features'))
           return json({ features: { rbac: false } });
         if (method === 'POST') {
@@ -271,16 +273,40 @@ describe('Claude organization settings', () => {
   }
 
   // protects=stale banner follows observed revisions; fails_when=it persists after reports catch up; no_claim=next-session delivery.
-  it('refreshes devices and clears the stale warning', async () => {
+  it('refreshes device revisions, seat identity and pending invitations', async () => {
     composerFixture();
+    let finishInitial!: (response: Response) => void;
+    fetchStub
+      .withArgs(sinon.match(/\/seats$/))
+      .onFirstCall()
+      .returns(new Promise<Response>((resolve) => (finishInitial = resolve)));
     block = { ...block, seats_on_revision: { older: 3 } };
     const shadow = (await view()).shadowRoot!;
     expect(shadow.querySelector('[data-stale]')!.textContent).to.include(
       '3 devices'
     );
     block = { ...block, seats_on_revision: { older: 0 } };
+    const now = new Date().toISOString();
+    seats = [
+      {
+        email: 'seat@example.com',
+        identity_state: 'verified',
+        first_seen_at: now,
+        last_seen_at: now,
+      },
+    ];
+    pendingInvitations = [{ id: 'invite-1', email: 'seat@example.com' }];
     shadow.querySelector<HTMLElement>('[data-refresh-devices]')!.click();
     await waitUntil(() => !shadow.querySelector('[data-stale]'));
+    const seatPanel = shadow.querySelector('claude-org-seats')!.shadowRoot!;
+    await waitUntil(() =>
+      seatPanel.textContent!.includes('Invitation pending')
+    );
+    finishInitial(json([]));
+    await settle();
+    expect(seatPanel.querySelector('tbody sl-badge')!.textContent).to.include(
+      'Verified'
+    );
   });
 
   // protects=copy history warns before the next report; fails_when=only device counts are checked; no_claim=what actually got pasted.

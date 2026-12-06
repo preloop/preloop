@@ -36,6 +36,7 @@ export class ClaudeOrgSeats extends LitElement {
   @state() private busy = false;
   @state() private message = '';
   @state() private error = '';
+  private pendingRequest = 0;
 
   protected willUpdate(changed: PropertyValues<this>) {
     if (
@@ -46,17 +47,25 @@ export class ClaudeOrgSeats extends LitElement {
       this.busy = false;
       this.error = '';
       this.message = '';
-      void this.loadPending(this.connection.id);
       void this.loadRoles(this.connection.id);
+    }
+    if (
+      (changed.has('seats') && this.seats !== null) ||
+      (changed.has('loadError') && this.loadError)
+    ) {
+      void this.loadPending(this.connection.id);
     }
   }
 
   private async loadPending(id: string) {
+    const request = ++this.pendingRequest;
     try {
       const rows = await claudeOrgApi.pendingSeatInvitations(id);
-      if (this.connection.id === id) this.pending = rows;
+      if (this.connection.id === id && request === this.pendingRequest)
+        this.pending = rows;
     } catch (error) {
-      if (this.connection.id === id) this.error = this.errorText(error);
+      if (this.connection.id === id && request === this.pendingRequest)
+        this.error = this.errorText(error);
     }
   }
 

@@ -73,6 +73,7 @@ export class ClaudeOrganizationView extends LitElement {
   private generation = 0;
   private settingsRequest = 0;
   private deviceRequest = 0;
+  private seatRequest = 0;
 
   connectedCallback() {
     super.connectedCallback();
@@ -187,6 +188,7 @@ export class ClaudeOrganizationView extends LitElement {
         await Promise.all([
           this.loadSettings(id),
           this.loadDevices(this.devices?.offset ?? 0),
+          this.loadSeats(id),
         ]);
       }
     } catch (error) {
@@ -299,16 +301,25 @@ export class ClaudeOrganizationView extends LitElement {
 
   /** Seats seen through a connection: the proof the pasted block works. */
   private async loadSeats(connectionId: string) {
+    const request = ++this.seatRequest;
     const generation = this.generation;
     this.seats = null;
     this.seatsError = '';
     try {
       const rows = await claudeOrgApi.seats(connectionId);
-      if (generation !== this.generation || this.selectedId !== connectionId)
+      if (
+        request !== this.seatRequest ||
+        generation !== this.generation ||
+        this.selectedId !== connectionId
+      )
         return;
       this.seats = rows;
     } catch (error) {
-      if (generation === this.generation && this.selectedId === connectionId)
+      if (
+        request === this.seatRequest &&
+        generation === this.generation &&
+        this.selectedId === connectionId
+      )
         this.seatsError = errorText(error, 'Unable to load the seats.');
     }
   }
