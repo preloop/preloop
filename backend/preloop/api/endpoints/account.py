@@ -828,7 +828,9 @@ def _managed_agent_control_fields(
             last_heartbeat_at=heartbeat_at,
         ),
         "control_models": reported_choices(
-            snapshot.get("models"), validation.get("control_models")
+            snapshot.get("models"),
+            validation.get("control_models"),
+            current=snapshot.get("current_model"),
         )
         if can_set_model
         else [],
@@ -843,7 +845,9 @@ def _managed_agent_control_fields(
             else None
         ),
         "control_modes": reported_choices(
-            snapshot.get("modes"), validation.get("control_modes")
+            snapshot.get("modes"),
+            validation.get("control_modes"),
+            current=snapshot.get("current_mode"),
         )
         if can_set_mode
         else [],

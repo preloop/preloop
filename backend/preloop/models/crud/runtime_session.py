@@ -2331,6 +2331,13 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         )
 
     #: Source types an Agent Control agent can drive from Talk.
+    #: Activity rows that make a session a conversation worth listing.
+    CONVERSATION_ACTIVITY_TYPES = (
+        "agent_control_message",
+        "user_prompt",
+        "transcript_message",
+    )
+
     CONTROLLABLE_SOURCE_TYPES = (
         "claude_code",
         "codex",
@@ -2387,10 +2394,23 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             .scalar_subquery()
         )
         is_live = case((live, True), else_=False)
+        activity_model = models.RuntimeSessionActivity
+        # A session nobody talked in (the agent's onboarding or presence
+        # session, a harness that started and exited) is not a conversation.
+        has_conversation = (
+            select(activity_model.id)
+            .where(
+                activity_model.runtime_session_id == self.model.id,
+                activity_model.activity_type.in_(self.CONVERSATION_ACTIVITY_TYPES),
+            )
+            .correlate(self.model)
+            .exists()
+        )
         query = db.query(self.model, is_live, queued).filter(
             self.model.account_id == account_id,
             self.model.session_source_type.in_(self.CONTROLLABLE_SOURCE_TYPES),
             self.model.parent_session_id.is_(None),
+            has_conversation,
         )
         if status == "live":
             query = query.filter(live)

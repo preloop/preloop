@@ -1406,6 +1406,14 @@ def _persist_agent_control_result(
     elif isinstance(error_text, str) and error_text.strip():
         message = error_text.strip()
 
+    command_payload = (
+        command.envelope.get("payload") if isinstance(command.envelope, dict) else None
+    )
+    if isinstance(command_payload, dict) and command_payload.get("interrupt"):
+        # The runtime's "interrupted" acknowledgement is the outcome of the
+        # interrupt event already on the timeline, not an agent reply.
+        message = None
+
     sanitized = _sanitize_agent_control_payload(inbound.payload)
     result_account_id = command.consuming_account_id or context.account_id
     crud_runtime_session_activity.log_agent_control_result(
@@ -2992,7 +3000,9 @@ async def _route_managed_agent_prompt(
             message=request.message,
             status="delivered" if local_delivery else "queued",
             metadata={
-                "kind": "operator_command",
+                # An interrupt is a session event, not a prompt: clients show
+                # one "Interrupted" divider for it, never a chat bubble.
+                "kind": "interrupt" if request.interrupt else "operator_command",
                 "delivery_route": "herdr_pane" if herdr_target else "agent_control",
                 # Not "author_*": the activity redactor masks any key that
                 # contains "auth".
