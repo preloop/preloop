@@ -1,0 +1,18 @@
+[Unit]
+Description=Preloop ephemeral GitHub Actions runner %i
+Wants=network-online.target
+After=network-online.target docker.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/preloop-uniform/runner.env
+LoadCredential=registration:/etc/preloop-uniform/registration.credential
+ExecStart=/etc/preloop-uniform/launch.sh serve preloop-uniform-%i
+ExecStop=/etc/preloop-uniform/launch.sh stop preloop-uniform-%i
+Restart=always
+RestartSec=20s
+TimeoutStopSec=75s
+
+[Install]
+WantedBy=multi-user.target
