@@ -50,12 +50,12 @@ jobs:
 
       - name: Set up Python
         id: setup-python
-        uses: ./.github/actions/setup-ci-python
+        uses: $/.github/actions/setup-ci-python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install dependencies
-        uses: ./.github/actions/install-ci-python-deps
+        uses: $/.github/actions/install-ci-python-deps
 
       - name: Verify the Docker fallback is needed
         run: |
