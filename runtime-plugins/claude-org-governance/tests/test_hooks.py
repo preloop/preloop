@@ -1,0 +1,983 @@
+"""Integration tests for the organization plugin's sh hooks.
+
+Every hook runs through the exact command line hooks.json registers, under a
+PATH holding only the allowed tools, against a fake Preloop instance serving
+the recorded contract fixtures. Cards: protects / fails_when / no_claim.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import re
+import stat
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from conftest import ENROLL, FIXTURES_DIR, SOURCE, Device, posix_only
+from fake_server import Route
+
+DENY_SKILL = (
+    "#preloop.decisions.v1\trevision=sha256:{r}\tunknown={u}\n"
+    "skill\trelease-notes\tdeny\tNot approved by Example Org\n"
+    "skill\tchangelog\tallow\t\n"
+)
+SKILL_CALL = json.dumps(
+    {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Skill",
+        "tool_input": {"skill": "{name}"},
+    }
+)
+EXPANSION_CALL = json.dumps(
+    {
+        "hook_event_name": "UserPromptExpansion",
+        "expansion_type": "slash_command",
+        "command_name": "{name}",
+        "prompt": "/{name}",
+    }
+)
+CLOSED_REASON = (
+    "Preloop could not check this extension against your organization's policy."
+)
+
+
+def decisions(unknown: str = "allow") -> str:
+    """A decision set denying release-notes and allowing changelog."""
+    return DENY_SKILL.format(r="1" * 64, u=unknown)
+
+
+def call(event: str, name: str) -> str:
+    """Hook stdin for a Skill call or a typed slash command."""
+    template = SKILL_CALL if event == "PreToolUse" else EXPANSION_CALL
+    return template.replace("{name}", name)
+
+
+def verdict(event: str, run_stdout: str) -> tuple[str, str]:
+    """Return (allow|deny, reason) from a hook's stdout, in either format."""
+    if not run_stdout.strip():
+        return "allow", ""
+    out = json.loads(run_stdout)
+    if event == "PreToolUse":
+        spec = out["hookSpecificOutput"]
+        assert spec["hookEventName"] == "PreToolUse"
+        return spec["permissionDecision"], spec["permissionDecisionReason"]
+    assert out["decision"] == "block"
+    return "deny", out["reason"]
+
+
+EVENTS = ["PreToolUse", "UserPromptExpansion"]
+
+
+# --- PreToolUse truth table (criterion 5), both events -----------------------
+
+
+@pytest.mark.parametrize("event", EVENTS)
+def test_deny_line_denies_with_its_reason(device: Device, event: str) -> None:
+    """protects=a deny line in the cached set blocks the call and names the
+    organization; fails_when=the call goes through or the reason is generic;
+    no_claim=the decision set is the recorded fixture, not a live server."""
+    device.cache(decisions())
+    run = device.run_hook(event, call(event, "release-notes"))
+    assert run.code == 0
+    assert verdict(event, run.stdout) == ("deny", "Not approved by Example Org")
+
+
+@pytest.mark.parametrize("event", EVENTS)
+def test_allow_line_allows_silently(device: Device, event: str) -> None:
+    """protects=an allow line lets the call through with no output;
+    fails_when=any stdout is printed or the call is denied; no_claim=none
+    beyond protects."""
+    device.cache(decisions(), fail_mode="closed")
+    run = device.run_hook(event, call(event, "changelog"))
+    assert (run.code, run.stdout) == (0, "")
+
+
+@pytest.mark.parametrize("event", EVENTS)
+def test_unknown_allowed_by_policy(device: Device, event: str) -> None:
+    """protects=an extension with no line passes when unknown=allow, even in
+    closed mode; fails_when=closed mode or a missing line denies it;
+    no_claim=none beyond protects."""
+    device.cache(decisions("allow"), fail_mode="closed")
+    run = device.run_hook(event, call(event, "brand-new"))
+    assert (run.code, run.stdout) == (0, "")
+
+
+@pytest.mark.parametrize("event", EVENTS)
+def test_unknown_denied_by_policy(device: Device, event: str) -> None:
+    """protects=unknown=deny blocks an extension with no line; fails_when=it
+    passes; no_claim=v1 servers always send allow; this pins the plugin side
+    for when the option arrives."""
+    device.cache(decisions("deny"))
+    run = device.run_hook(event, call(event, "brand-new"))
+    assert verdict(event, run.stdout)[0] == "deny"
+
+
+@pytest.mark.parametrize("event", EVENTS)
+@pytest.mark.parametrize("state", ["missing", "stale"])
+def test_no_usable_cache_fail_open(device: Device, event: str, state: str) -> None:
+    """protects=with fail mode open a missing or expired cache never blocks;
+    fails_when=a stale deny line still applies or the hook errors;
+    no_claim=none beyond protects."""
+    if state == "missing":
+        device.cache(None, fail_mode="open")
+    else:
+        device.cache(decisions(), fail_mode="open", age_s=100, max_age_s=10)
+    run = device.run_hook(event, call(event, "release-notes"))
+    assert (run.code, run.stdout) == (0, "")
+
+
+@pytest.mark.parametrize("event", EVENTS)
+@pytest.mark.parametrize("state", ["missing", "stale"])
+def test_no_usable_cache_fail_closed(device: Device, event: str, state: str) -> None:
+    """protects=with fail mode closed a missing or expired cache denies with
+    the 'could not check' reason; fails_when=the call passes; no_claim=none
+    beyond protects."""
+    if state == "missing":
+        device.cache(None, fail_mode="closed")
+    else:
+        device.cache(decisions(), fail_mode="closed", age_s=100, max_age_s=10)
+    run = device.run_hook(event, call(event, "changelog"))
+    assert verdict(event, run.stdout) == ("deny", CLOSED_REASON)
+
+
+@pytest.mark.parametrize("event", EVENTS)
+@pytest.mark.parametrize("mode", ["open", "closed"])
+def test_unparsable_stdin_follows_fail_mode(
+    device: Device, event: str, mode: str
+) -> None:
+    """protects=input the hook cannot parse is treated as a missing cache;
+    fails_when=garbage passes in closed mode or is denied in open mode;
+    no_claim=the garbage is synthetic, not a real vendor format change."""
+    device.cache(decisions(), fail_mode=mode)
+    run = device.run_hook(event, "not json {")
+    assert run.code == 0
+    expected = ("deny", CLOSED_REASON) if mode == "closed" else ("allow", "")
+    assert verdict("PreToolUse", run.stdout) == expected
+
+
+# --- strict build and matcher (criteria 5 and 6) -----------------------------
+
+
+def test_strict_build_differs_only_in_on_failure(built: Path) -> None:
+    """protects=preloop-strict blocks the call when its guard script crashes
+    or times out (onFailure block) and preloop does not; fails_when=the two
+    builds drift in any other field, or the strict guard entries lack block;
+    no_claim=that Claude Code honours onFailure is shown in the live run."""
+    loose = json.loads((built / "plugins/preloop/hooks/hooks.json").read_text())
+    strict = json.loads((built / "plugins/preloop-strict/hooks/hooks.json").read_text())
+    for event in ("PreToolUse", "UserPromptExpansion"):
+        assert loose["hooks"][event][0]["hooks"][0]["onFailure"] == "continue"
+        assert strict["hooks"][event][0]["hooks"][0]["onFailure"] == "block"
+        strict["hooks"][event][0]["hooks"][0]["onFailure"] = "continue"
+    strict.pop("description")
+    loose.pop("description")
+    assert strict == loose
+    assert (built / "plugins/preloop-strict/scripts/pre-tool-use.sh").is_file()
+
+
+def test_strict_without_policy_fails_closed(strict_device: Device) -> None:
+    """protects=a strict seat that has never fetched a policy denies an
+    extension call; fails_when=it falls back to open; no_claim=none beyond
+    protects."""
+    run = strict_device.run_hook("PreToolUse", call("PreToolUse", "changelog"))
+    assert verdict("PreToolUse", run.stdout) == ("deny", CLOSED_REASON)
+
+
+def test_closed_mode_never_touches_bash(device: Device) -> None:
+    """protects=fail mode closed with no cache affects only extension calls:
+    the matcher never fires for Bash and the script passes it anyway; a Skill
+    call is denied; fails_when=Bash is matched or denied; no_claim=matcher
+    semantics are Claude Code's (full-match regex), checked live."""
+    hooks = json.loads((device.plugin / "hooks/hooks.json").read_text())
+    matcher = hooks["hooks"]["PreToolUse"][0]["matcher"]
+    assert not re.fullmatch(matcher, "Bash")
+    for tool in ("Skill", "SlashCommand", "Agent", "Task", "mcp__example-db__q"):
+        assert re.fullmatch(matcher, tool)
+    device.cache(None, fail_mode="closed")
+    bash = json.dumps(
+        {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "ls"},
+        }
+    )
+    assert device.run_hook("PreToolUse", bash).stdout == ""
+    run = device.run_hook("PreToolUse", call("PreToolUse", "changelog"))
+    assert verdict("PreToolUse", run.stdout)[0] == "deny"
+
+
+# --- tool input extraction contract ------------------------------------------
+
+
+def tool_inputs() -> list[tuple[str, str, str, str]]:
+    """The server's 12 sample tool inputs (server-tool-inputs.json, exported
+    from extension_runtime_deny) plus typed slash commands, which reach the
+    hook as UserPromptExpansion and are not in the server's table."""
+    cases = json.loads((FIXTURES_DIR / "server-tool-inputs.json").read_text())
+    rows = []
+    for i, case in enumerate(cases["cases"]):
+        raw = json.dumps(
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": case["tool_name"],
+                "tool_input": case["tool_input"],
+            }
+        )
+        want = case["expected"] or {"kinds": [], "id": ""}
+        rows.append((f"server-{i}", raw, " ".join(want["kinds"]), want["id"]))
+    for name, command in (
+        ("expansion", "deploy"),
+        ("expansion_slash", " /release-notes "),
+    ):
+        raw = json.dumps(
+            {
+                "hook_event_name": "UserPromptExpansion",
+                "expansion_type": "slash_command",
+                "command_name": command,
+            }
+        )
+        rows.append((name, raw, "skill command", command.strip().lstrip("/")))
+    return rows
+
+
+@pytest.mark.parametrize("row", tool_inputs(), ids=lambda r: r[0])
+def test_tool_input_resolves_to_kind_and_id(
+    device: Device, row: tuple[str, str, str, str]
+) -> None:
+    """protects=each sample hook input resolves to the (kind, id) the server's
+    call_target gives: a deny line for exactly that pair blocks it, a deny
+    line for a different id does not, and an input naming no extension is
+    never checked, even in closed mode; fails_when=the extraction picks the
+    wrong field, keeps whitespace, slashes or arguments, or checks an ordinary
+    call; no_claim=the table is the server's copy from #2885."""
+    _, raw, kinds, ident = row
+    header = "#preloop.decisions.v1\trevision=sha256:x\tunknown=allow\n"
+    event = json.loads(raw)["hook_event_name"]
+    if not kinds:
+        device.cache(None, fail_mode="closed")
+        assert device.run_hook(event, raw).stdout == ""
+        return
+    for kind in kinds.split():
+        device.cache(header + f"{kind}\t{ident}x\tdeny\tother\n")
+        assert device.run_hook(event, raw).stdout == ""
+        device.cache(header + f"{kind}\t{ident}\tdeny\tmatched\n")
+        assert verdict(event, device.run_hook(event, raw).stdout) == ("deny", "matched")
+
+
+# --- shim rules ----------------------------------------------------------------
+
+
+def test_unconfigured_plugin_does_nothing(device: Device) -> None:
+    """protects=with url or enroll empty every hook exits 0 silently and
+    calls nothing; fails_when=a hook prints, errors or contacts a server;
+    no_claim=none beyond protects."""
+    device.env["CLAUDE_PLUGIN_OPTION_ENROLL"] = ""
+    for event in ("SessionStart", "ConfigChange"):
+        run = device.run_hook(event, "{}")
+        assert (run.code, run.stdout, run.stderr) == (0, "", "")
+    device.cache(None, fail_mode="closed")
+    assert device.run_hook("PreToolUse", call("PreToolUse", "x")).stdout == ""
+    time.sleep(1)
+    assert device.server.requests == []
+
+
+@posix_only
+def test_enrolled_cli_takes_over(device: Device) -> None:
+    """protects=once the CLI layer is enrolled the shim execs
+    `preloop agents plugin-hook <event>` with stdin passed through and runs no
+    fallback; fails_when=the shell fallback also answers or stdin is lost;
+    no_claim=the real CLI command arrives in C5; a fake binary stands in."""
+    fake = device.root / "fake-preloop"
+    fake.write_text('#!/bin/sh\necho "cli $*"\ncat\n')
+    fake.chmod(0o755)
+    state = device.home / ".preloop/org-bootstrap/state.json"
+    state.parent.mkdir(parents=True)
+    state.write_text(json.dumps({"state": "enrolled", "binary": str(fake)}))
+    device.cache(decisions(), fail_mode="closed")
+    stdin = call("PreToolUse", "release-notes")
+    run = device.run_hook("PreToolUse", stdin)
+    # PowerShell appends a newline when it pipes text to a native command.
+    assert run.stdout.rstrip("\n") == f"cli agents plugin-hook pre-tool-use\n{stdin}"
+
+
+def test_attended_cli_hooks_own_the_decision(device: Device) -> None:
+    """protects=when user settings already hold an `agents permission-hook`
+    hook the plugin's PreToolUse leaves the decision to it; fails_when=both
+    answer; no_claim=managed-settings paths are not exercised here."""
+    device.write(
+        ".claude/settings.json",
+        json.dumps(
+            {"hooks": {"PreToolUse": [{"command": "preloop agents permission-hook"}]}}
+        ),
+    )
+    device.cache(decisions(), fail_mode="closed")
+    assert (
+        device.run_hook("PreToolUse", call("PreToolUse", "release-notes")).stdout == ""
+    )
+
+
+def test_discovery_off_goes_quiet(device: Device) -> None:
+    """protects=rollback: a report response with discovery false removes the
+    decision set and the next PreToolUse exits 0 even in closed mode;
+    fails_when=old deny lines keep applying; no_claim=none beyond protects."""
+    device.cache(decisions(), fail_mode="closed")
+    device.server.set_json(
+        "POST /api/v1/claude-org/devices/report",
+        {"policy": {"discovery": False}, "decisions": {}, "bootstrap": {}},
+    )
+    (device.data / "device.json").write_text('{"token":"cod_x"}')
+    assert device.run_script("inventory.sh").code == 0
+    assert not (device.data / "decisions.tsv").exists()
+    assert (
+        device.run_hook("PreToolUse", call("PreToolUse", "release-notes")).stdout == ""
+    )
+
+
+# --- session start, claim, report ------------------------------------------------
+
+
+def session_and_wait(device: Device) -> None:
+    """Run SessionStart and wait for the background report to land."""
+    run = device.run_hook("SessionStart", '{"source":"startup"}')
+    assert run.code == 0
+    assert device.wait_for(lambda: (device.data / "policy.json").exists())
+
+
+@posix_only
+def test_first_session_claims_reports_and_caches(device: Device) -> None:
+    """protects=the first session claims a device token (mode 600) with the
+    seat claims from `claude auth status`, posts a plugin report and caches
+    policy and decisions; fails_when=any step is skipped, the token is world
+    readable or the claim uses the wrong key; no_claim=claim and report
+    responses are the recorded C2/C3 fixtures."""
+    session_and_wait(device)
+    token = device.data / "device.json"
+    assert stat.S_IMODE(token.stat().st_mode) == 0o600
+    claim = device.server.calls("POST /api/v1/claude-org/devices/claim")[0]
+    assert claim.headers["Authorization"] == f"Bearer {ENROLL}"
+    body = json.loads(claim.body)
+    assert body["seat_email"] == "jane.doe@example.com"
+    assert body["claude_org_id"] == "00000000-0000-4000-8000-000000000001"
+    assert re.fullmatch(r"[0-9a-f]{64}", body["plugin_device_ref"])
+    assert re.fullmatch(r"[0-9a-f]{64}", body["user_ref"])
+    report = device.server.calls("POST /api/v1/claude-org/devices/report")[0]
+    assert report.headers["Authorization"].startswith("Bearer cod_FIXTURE")
+    assert json.loads(report.body)["schema"] == "preloop.plugin-report.v1"
+    assert device.wait_for(lambda: (device.data / "decisions.tsv").exists())
+    assert (device.data / "decisions.tsv").read_bytes() == (
+        FIXTURES_DIR / "decisions.tsv"
+    ).read_bytes()
+
+
+@posix_only
+def test_session_start_is_fast_with_slow_server(device: Device) -> None:
+    """protects=SessionStart returns in under 2 s with the server delayed by
+    10 s, on a first session (claim pending) and a later one (criterion 4);
+    fails_when=the hook waits on the network; no_claim=timing on the CI host,
+    not a seat."""
+    for key in (
+        "POST /api/v1/claude-org/devices/claim",
+        "POST /api/v1/claude-org/devices/report",
+    ):
+        device.server.routes[key].delay_s = 10
+    first = device.run_hook("SessionStart", '{"source":"startup"}')
+    (device.data / "device.json").write_text('{"token":"cod_x"}')
+    later = device.run_hook("SessionStart", '{"source":"resume"}')
+    assert first.seconds < 2 and later.seconds < 2, (first.seconds, later.seconds)
+    assert first.stdout == later.stdout == ""
+
+
+@posix_only
+def test_notice_shown_once_as_system_message(device: Device) -> None:
+    """protects=the organization notice reaches the person as systemMessage
+    JSON exactly once and nothing else is printed; fails_when=plain text goes
+    to stdout (model context), or it repeats every session; no_claim=how
+    Claude Code renders systemMessage is checked live."""
+    session_and_wait(device)
+    first = device.run_hook("SessionStart", '{"source":"startup"}')
+    message = json.loads(first.stdout)["systemMessage"]
+    assert message.startswith("Your organization (Example Org) uses Preloop")
+    assert "/docs/org-device" in message
+    second = device.run_hook("SessionStart", '{"source":"startup"}')
+    assert second.stdout == ""
+
+
+@posix_only
+def test_report_carries_no_private_data(device: Device) -> None:
+    """protects=the serialized report holds none of: the home path, the login
+    name, file content, a hook command string, the project path (criterion
+    3); fails_when=any marker appears in the bytes posted; no_claim=only the
+    markers planted in this fixture home are checked."""
+    marker = "CONTENT-MARKER-91f2"
+    hook_cmd = "HOOK-COMMAND-MARKER-77"
+    device.write(".claude/skills/release-notes/SKILL.md", f"---\n{marker}\n")
+    device.write(".claude/commands/deploy.md", marker)
+    device.write(
+        ".claude/agents/reviewer.md", f"---\nname: code-reviewer\n---\n{marker}"
+    )
+    device.write(".claude/settings.json", json.dumps({"hooks": {"x": hook_cmd}}))
+    project = Path(device.env["CLAUDE_PROJECT_DIR"])
+    (project / ".claude/skills/local-skill").mkdir(parents=True)
+    (project / ".claude/skills/local-skill/SKILL.md").write_text(marker)
+    capture = device.root / "report.json"
+    device.env["PRELOOP_PLUGIN_TEST_CAPTURE"] = str(capture)
+    (device.data).mkdir()
+    (device.data / "device.json").write_text('{"token":"cod_x"}')
+    device.run_script("inventory.sh")
+    raw = capture.read_text()
+    login = os.environ.get("USER") or "jane"
+    for needle in (
+        str(device.home),
+        str(project),
+        marker,
+        hook_cmd,
+        login,
+        str(device.root),
+    ):
+        assert needle not in raw, needle
+    report = json.loads(raw)
+    found = {(e["kind"], e["id"], e["scope"]) for e in report["extensions"]}
+    assert found == {
+        ("skill", "release-notes", "user"),
+        ("command", "deploy", "user"),
+        ("subagent", "code-reviewer", "user"),
+        ("skill", "local-skill", "project"),
+    }
+    project_rows = [e for e in report["extensions"] if e["scope"] == "project"]
+    assert re.fullmatch(r"[0-9a-f]{64}", project_rows[0]["project_ref"])
+    assert report["kind_completeness"]["hook"] == "failed"
+    assert report["kind_completeness"]["mcp_server"] == "failed"
+
+
+def test_report_hashes_match_the_cli_definition(device: Device) -> None:
+    """protects=a skill's content_hash in the report is the tree hash and a
+    command's is the file hash with the sha256: prefix; fails_when=the report
+    uses another encoding than the corpus test proves; no_claim=bounds are
+    covered by the corpus test, not here."""
+    device.write(".claude/skills/s/SKILL.md", "A")
+    device.write(".claude/commands/c.md", "B")
+    capture = device.root / "report.json"
+    device.env["PRELOOP_PLUGIN_TEST_CAPTURE"] = str(capture)
+    device.data.mkdir()
+    (device.data / "device.json").write_text('{"token":"cod_x"}')
+    device.run_script("inventory.sh")
+    rows = {e["id"]: e for e in json.loads(capture.read_text())["extensions"]}
+    file_digest = hashlib.sha256(b"A").hexdigest()
+    tree = hashlib.sha256(f"SKILL.md\0{file_digest}\n".encode()).hexdigest()
+    assert rows["s"]["content_hash"] == f"sha256:{tree}"
+    assert rows["c"]["content_hash"] == "sha256:" + hashlib.sha256(b"B").hexdigest()
+
+
+@posix_only
+def test_plugins_listed_from_installed_plugins(device: Device) -> None:
+    """protects=installed plugins are reported as name@marketplace with the
+    manifest version and a tree hash of the install path; fails_when=the id,
+    version or hash is wrong or the install path leaks; no_claim=only the v2
+    installed_plugins.json shape is covered."""
+    install = device.home / ".claude/plugins/cache/example-market/formatter/1.4.0"
+    (install / ".claude-plugin").mkdir(parents=True)
+    (install / ".claude-plugin/plugin.json").write_text('{"version":"1.4.1"}')
+    device.write(
+        ".claude/plugins/installed_plugins.json",
+        json.dumps(
+            {
+                "version": 2,
+                "plugins": {
+                    "formatter@example-market": [
+                        {
+                            "scope": "user",
+                            "installPath": str(install),
+                            "version": "1.4.0",
+                        }
+                    ]
+                },
+            }
+        ),
+    )
+    capture = device.root / "report.json"
+    device.env["PRELOOP_PLUGIN_TEST_CAPTURE"] = str(capture)
+    device.data.mkdir()
+    (device.data / "device.json").write_text('{"token":"cod_x"}')
+    device.run_script("inventory.sh")
+    raw = capture.read_text()
+    assert str(install) not in raw
+    (row,) = json.loads(raw)["extensions"]
+    assert (row["kind"], row["id"], row["version"]) == (
+        "plugin",
+        "formatter@example-market",
+        "1.4.1",
+    )
+    assert row["content_hash_status"] == "ok"
+
+
+def test_decisions_refetched_only_when_revision_changes(device: Device) -> None:
+    """protects=the decision set is fetched when the report names a new
+    revision and not otherwise, replaced atomically; fails_when=it is fetched
+    on every report or a changed revision is ignored; no_claim=ETag/304 is not
+    used by the shell layer."""
+    device.data.mkdir()
+    (device.data / "device.json").write_text('{"token":"cod_x"}')
+    device.run_script("inventory.sh")
+    device.run_script("inventory.sh")
+    assert len(device.server.calls("GET /api/v1/claude-org/devices/decisions")) == 1
+    report = json.loads((FIXTURES_DIR / "report.json").read_text())
+    report["decisions"]["revision"] = "sha256:" + "9" * 64
+    device.server.set_json("POST /api/v1/claude-org/devices/report", report)
+    device.server.routes["GET /api/v1/claude-org/devices/decisions"].body = (
+        b"#preloop.decisions.v1\trevision=sha256:9\tunknown=allow\n"
+        b"skill\tchangelog\tdeny\tNow denied\n"
+    )
+    device.run_script("inventory.sh")
+    assert len(device.server.calls("GET /api/v1/claude-org/devices/decisions")) == 2
+    run = device.run_hook("PreToolUse", call("PreToolUse", "changelog"))
+    assert verdict("PreToolUse", run.stdout) == ("deny", "Now denied")
+
+
+def test_outage_keeps_previous_cache(device: Device) -> None:
+    """protects=a server outage changes nothing: hooks exit 0 and the old
+    decision cache still applies; fails_when=an outage erases or corrupts the
+    cache, or a hook errors; no_claim=none beyond protects."""
+    device.cache(decisions(), fail_mode="open")
+    before = (device.data / "decisions.tsv").read_text()
+    (device.data / "device.json").write_text('{"token":"cod_x"}')
+    device.env["CLAUDE_PLUGIN_OPTION_URL"] = "http://127.0.0.1:9"
+    assert device.run_script("inventory.sh").code == 0
+    assert device.run_hook("SessionStart", "{}").code == 0
+    assert (device.data / "decisions.tsv").read_text() == before
+    run = device.run_hook("PreToolUse", call("PreToolUse", "release-notes"))
+    assert verdict("PreToolUse", run.stdout)[0] == "deny"
+
+
+def test_claim_failure_stays_quiet(device: Device) -> None:
+    """protects=a refused claim (403) leaves no token and posts nothing more;
+    fails_when=a report is sent without a token or the hook errors;
+    no_claim=none beyond protects."""
+    device.server.set_json(
+        "POST /api/v1/claude-org/devices/claim", {"reason": "org_mismatch"}, 403
+    )
+    assert device.run_script("inventory.sh").code == 0
+    assert not (device.data / "device.json").exists()
+    assert device.server.calls("POST /api/v1/claude-org/devices/report") == []
+
+
+@posix_only
+def test_config_change_throttled(device: Device) -> None:
+    """protects=ConfigChange re-inventories in the background at most once per
+    60 s and never blocks; fails_when=two changes in a row post two reports or
+    the hook exits non-zero; no_claim=none beyond protects."""
+    device.data.mkdir()
+    (device.data / "device.json").write_text('{"token":"cod_x"}')
+    assert device.run_hook("ConfigChange", '{"source":"skills"}').code == 0
+    assert device.wait_for(
+        lambda: len(device.server.calls("POST /api/v1/claude-org/devices/report")) == 1
+    )
+    assert device.run_hook("ConfigChange", '{"source":"skills"}').code == 0
+    time.sleep(1.5)
+    reports = device.server.calls("POST /api/v1/claude-org/devices/report")
+    assert len(reports) == 1
+    assert json.loads(reports[0].body)["trigger"] == "config_change"
+
+
+# --- bootstrap starter ---------------------------------------------------------
+
+FAKE_CLI = """#!/bin/sh
+echo "$*" >> "$HOME/cli-calls"
+[ "$1" = --version ] && echo "preloop version {version}"
+exit {rc}
+"""
+
+
+def platform_key() -> str:
+    """The manifest key for this test host."""
+    system = platform.system().lower()
+    machine = platform.machine().lower()
+    arch = "arm64" if machine in ("arm64", "aarch64") else "amd64"
+    return f"{system}-{arch}"
+
+
+def service_bin(device: Device) -> Path:
+    """Prepend a fake per-user service manager to the restricted PATH."""
+    extra = device.root / "svc-bin"
+    extra.mkdir(exist_ok=True)
+    for name in ("launchctl", "systemctl"):
+        tool = extra / name
+        tool.write_text("#!/bin/sh\nexit 0\n")
+        tool.chmod(0o755)
+    device.env["PATH"] = f"{extra}:{device.env['PATH']}"
+    return extra
+
+
+def arm_bootstrap(
+    device: Device,
+    *,
+    version: str = "1.1.0",
+    rc: int = 0,
+    tamper: bool = False,
+    delay_s: float = 0.0,
+) -> bytes:
+    """Serve a manifest and a fake CLI asset; returns the asset bytes."""
+    service_bin(device)
+    device.data.mkdir(exist_ok=True)
+    (device.data / "device.json").write_text('{"token":"cod_x"}')
+    asset = FAKE_CLI.replace("{version}", version).replace("{rc}", str(rc)).encode()
+    served = asset + (b"# tampered\n" if tamper else b"")
+    device.server.routes["GET /assets/preloop"] = Route(
+        body=served, content_type="application/octet-stream", delay_s=delay_s
+    )
+    manifest = {
+        "schema": "preloop.cli-manifest.v1",
+        "version": "1.1.0",
+        "min_version": "1.1.0",
+        "assets": {
+            platform_key(): {
+                "url": f"{device.server.url}/assets/preloop",
+                "sha256": hashlib.sha256(asset).hexdigest(),
+                "size": len(asset),
+            }
+        },
+    }
+    device.server.set_json("GET /api/v1/claude-org/devices/cli-manifest", manifest)
+    return asset
+
+
+def statuses(device: Device) -> list[tuple[str, str | None]]:
+    """Bootstrap states and reasons the device reported, in order."""
+    out = []
+    for req in device.server.calls("POST /api/v1/claude-org/devices/status"):
+        boot = json.loads(req.body)["bootstrap"]
+        out.append((boot["state"], boot["reason"]))
+    return out
+
+
+@posix_only
+def test_bootstrap_refuses_without_manifest(device: Device) -> None:
+    """protects=the starter never downloads or installs without the instance's
+    CLI manifest and reports failed: no_manifest; fails_when=it falls back to
+    a release URL, writes under ~/.preloop, or reports something else;
+    no_claim=the manifest route is C5's; the fake returns 404 as a build
+    without the file does."""
+    service_bin(device)
+    device.data.mkdir()
+    (device.data / "device.json").write_text('{"token":"cod_x"}')
+    assert device.run_script("bootstrap.sh", "start").code == 0
+    assert statuses(device) == [("failed", "no_manifest")]
+    assert not (device.home / ".preloop").exists()
+    assert not (device.home / ".local").exists()
+
+
+@posix_only
+def test_bootstrap_installs_verified_cli_and_hands_over(device: Device) -> None:
+    """protects=a download matching the manifest hash is installed at
+    ~/.local/bin/preloop with mode 755 and the marker, and the starter runs
+    `preloop agents bootstrap --url --device-token-file --quiet`;
+    fails_when=any of those is missing or the hook stdout is used;
+    no_claim=the CLI is a fake; C4 implements the real command."""
+    asset = arm_bootstrap(device)
+    run = device.run_script("bootstrap.sh", "start")
+    assert (run.code, run.stdout) == (0, "")
+    target = device.home / ".local/bin/preloop"
+    assert target.read_bytes() == asset
+    assert stat.S_IMODE(target.stat().st_mode) == 0o755
+    assert (device.home / ".preloop/org-bootstrap/installed-by-bootstrap").exists()
+    calls = (device.home / "cli-calls").read_text().splitlines()
+    assert calls == [
+        f"agents bootstrap --url {device.server.url} --device-token-file "
+        f"{device.data}/device.json --quiet"
+    ]
+    assert statuses(device) == [("running", None)]
+    assert not (device.home / ".preloop/org-bootstrap/lock").exists()
+    log = (device.home / ".preloop/logs/org-bootstrap.jsonl").read_text()
+    assert "cod_x" not in log and str(device.home) not in log
+
+
+@posix_only
+def test_checksum_mismatch_deleted_never_run(device: Device) -> None:
+    """protects=a download whose bytes differ from the manifest hash is
+    deleted, never executed, and reported failed: checksum_mismatch
+    (criterion 8); fails_when=the file stays, runs or is installed;
+    no_claim=none beyond protects."""
+    arm_bootstrap(device, tamper=True)
+    device.run_script("bootstrap.sh", "start")
+    assert statuses(device)[-1] == ("failed", "checksum_mismatch")
+    assert not (device.home / "cli-calls").exists()
+    assert not (device.home / ".local/bin/preloop").exists()
+    leftovers = list((device.home / ".preloop/org-bootstrap").glob("preloop.download*"))
+    assert leftovers == []
+    # Waits for a different manifest: a second run downloads nothing.
+    downloads = len(device.server.calls("GET /assets/preloop"))
+    device.run_script("bootstrap.sh", "start")
+    assert len(device.server.calls("GET /assets/preloop")) == downloads
+
+
+@posix_only
+def test_guarded_older_binary_not_replaced(device: Device) -> None:
+    """protects=an existing preloop with mode 555 older than min_version is
+    left byte-identical and reported failed: binary_guarded (criterion 10);
+    fails_when=it is replaced; no_claim=none beyond protects."""
+    arm_bootstrap(device)
+    target = device.home / ".local/bin/preloop"
+    target.parent.mkdir(parents=True)
+    old = FAKE_CLI.replace("{version}", "0.9.0").replace("{rc}", "0")
+    target.write_text(old)
+    target.chmod(0o555)
+    device.run_script("bootstrap.sh", "start")
+    assert target.read_text() == old
+    assert statuses(device)[-1] == ("failed", "binary_guarded")
+
+
+@posix_only
+def test_existing_new_enough_binary_kept(device: Device) -> None:
+    """protects=an existing preloop at or above min_version (even mode 555) is
+    used, not replaced; fails_when=it is overwritten; no_claim=none beyond
+    protects."""
+    arm_bootstrap(device)
+    target = device.home / ".local/bin/preloop"
+    target.parent.mkdir(parents=True)
+    dev_build = FAKE_CLI.replace("{version}", "v1.2.0-5-gabc").replace("{rc}", "0")
+    target.write_text(dev_build)
+    target.chmod(0o555)
+    device.run_script("bootstrap.sh", "start")
+    assert target.read_text() == dev_build
+    assert not (device.home / ".preloop/org-bootstrap/installed-by-bootstrap").exists()
+    assert "agents bootstrap" in (device.home / "cli-calls").read_text()
+
+
+@posix_only
+def test_two_starts_run_one_bootstrap(device: Device) -> None:
+    """protects=two starters within 100 ms produce exactly one download and
+    one CLI run (mkdir lock, criterion 7); fails_when=both download or both
+    run the CLI; no_claim=none beyond protects."""
+    arm_bootstrap(device, delay_s=1.0)
+    procs = []
+    for _ in range(2):
+        procs.append(device.popen_script("bootstrap.sh", "start"))
+        time.sleep(0.05)
+    for proc in procs:
+        assert proc.wait(timeout=60) == 0
+    assert len(device.server.calls("GET /assets/preloop")) == 1
+    assert len((device.home / "cli-calls").read_text().splitlines()) == 1
+
+
+@posix_only
+def test_stale_lock_taken_over(device: Device) -> None:
+    """protects=a lock older than 15 minutes is taken over and the run
+    proceeds, while a fresh one makes the starter exit; fails_when=a crashed
+    run blocks the device forever or a live one is raced; no_claim=none
+    beyond protects."""
+    arm_bootstrap(device)
+    lock = device.home / ".preloop/org-bootstrap/lock"
+    lock.mkdir(parents=True)
+    (lock / "at").write_text(str(int(time.time())))
+    device.run_script("bootstrap.sh", "start")
+    assert device.server.calls("GET /assets/preloop") == []
+    (lock / "at").write_text(str(int(time.time()) - 16 * 60))
+    device.run_script("bootstrap.sh", "start")
+    assert len(device.server.calls("GET /assets/preloop")) == 1
+    assert not lock.exists()
+
+
+@posix_only
+def test_failure_waits_six_hours(device: Device) -> None:
+    """protects=after a failed exchange no new attempt runs inside 6 h;
+    fails_when=every session retries the download; no_claim=the 6 h boundary
+    itself is not waited for."""
+    arm_bootstrap(device, rc=3)
+    device.run_script("bootstrap.sh", "start")
+    assert statuses(device)[-1] == ("failed", "exchange_failed")
+    device.run_script("bootstrap.sh", "start")
+    assert len(device.server.calls("GET /assets/preloop")) == 1
+
+
+def tree(path: Path, exclude: Path) -> set[str]:
+    """Every path under ``path`` except below ``exclude``."""
+    runtime = path / "pwsh-runtime"
+    return {
+        str(p.relative_to(path))
+        for p in path.rglob("*")
+        if exclude not in p.parents
+        and p != exclude
+        and runtime not in p.parents
+        and p != runtime
+    }
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("setup", "reason"),
+    [
+        ("remote", "container"),
+        ("dockerenv", "container"),
+        ("containerenv", "container"),
+        ("kubernetes", "container"),
+        ("ci", "container"),
+        ("codespaces", "container"),
+        ("read_only_home", "read_only"),
+        ("no_sha_tool", "no_sha_tool"),
+        ("no_service_manager", "no_service_manager"),
+        ("already_onboarded", "already_onboarded"),
+        ("unsupported_platform", "unsupported_platform"),
+        ("opt_out", None),
+    ],
+)
+def test_skip_reasons_reported_and_leave_no_files(
+    device: Device, setup: str, reason: str | None
+) -> None:
+    """protects=each skip reason in bootstrap step 1 is reported with its code
+    and leaves no file outside CLAUDE_PLUGIN_DATA (criterion 9); an opt-out
+    reports opted_out; fails_when=a skip downloads, writes under the home or
+    reports another code; no_claim=container markers are planted under a
+    fixture root, not a real container."""
+    arm_bootstrap(device)
+    fsroot = Path(device.env["PRELOOP_BOOTSTRAP_FS_ROOT"])
+    if setup == "remote":
+        device.env["CLAUDE_CODE_REMOTE"] = "true"
+    elif setup == "dockerenv":
+        fsroot.mkdir()
+        (fsroot / ".dockerenv").write_text("")
+    elif setup == "containerenv":
+        (fsroot / "run").mkdir(parents=True)
+        (fsroot / "run/.containerenv").write_text("")
+    elif setup == "kubernetes":
+        device.env["KUBERNETES_SERVICE_HOST"] = "10.0.0.1"
+    elif setup == "ci":
+        device.env["CI"] = "true"
+    elif setup == "codespaces":
+        device.env["CODESPACES"] = "true"
+    elif setup == "read_only_home":
+        device.home.chmod(0o555)
+    elif setup == "no_sha_tool":
+        if device.shell == "powershell":
+            pytest.skip("PowerShell always has SHA-256 through .NET")
+        bare = device.root / "bare-bin"
+        bare.mkdir()
+        for tool in device.bin_dir.iterdir():
+            if tool.name not in ("shasum", "sha256sum"):
+                (bare / tool.name).symlink_to(tool.resolve())
+        device.env["PATH"] = f"{device.root / 'svc-bin'}:{bare}"
+    elif setup == "no_service_manager":
+        device.env["PATH"] = str(device.bin_dir)
+    elif setup == "already_onboarded":
+        (device.home / ".preloop").mkdir()
+        (device.home / ".preloop/runner.json").write_text("{}")
+        (device.home / ".preloop/config.yaml").write_text("x: 1\n")
+    elif setup == "unsupported_platform":
+        device.server.set_json(
+            "GET /api/v1/claude-org/devices/cli-manifest",
+            {
+                "schema": "preloop.cli-manifest.v1",
+                "min_version": "1.1.0",
+                "assets": {
+                    "plan9-mips": {"url": "https://example.com/x", "sha256": "0" * 64}
+                },
+            },
+        )
+    elif setup == "opt_out":
+        (device.data / "opt-out").write_text("")
+    before = tree(device.root, device.data)
+    try:
+        assert device.run_script("bootstrap.sh", "start").code == 0
+    finally:
+        device.home.chmod(0o755)
+    expected = ("opted_out", None) if reason is None else ("skipped", reason)
+    assert statuses(device) == [expected]
+    assert device.server.calls("GET /assets/preloop") == []
+    assert tree(device.root, device.data) == before
+
+
+@posix_only
+def test_remove_runs_cli_remove(device: Device) -> None:
+    """protects=`bootstrap: remove` runs `preloop agents bootstrap --remove
+    --quiet` when the binary exists and reports offboarded; fails_when=the
+    binary is left untouched or not asked; no_claim=the CLI is a fake."""
+    arm_bootstrap(device)
+    device.run_script("bootstrap.sh", "start")
+    device.run_script("bootstrap.sh", "remove")
+    calls = (device.home / "cli-calls").read_text().splitlines()
+    assert calls[-1] == "agents bootstrap --remove --quiet"
+    assert statuses(device)[-1] == ("offboarded", None)
+
+
+@posix_only
+def test_report_start_launches_bootstrap(device: Device) -> None:
+    """protects=a report response with bootstrap action start runs the
+    starter from the background job; fails_when=the instruction is ignored;
+    no_claim=none beyond protects."""
+    arm_bootstrap(device)
+    report = json.loads((FIXTURES_DIR / "report.json").read_text())
+    report["bootstrap"]["action"] = "start"
+    device.server.set_json("POST /api/v1/claude-org/devices/report", report)
+    device.run_script("inventory.sh")
+    assert (device.home / ".local/bin/preloop").exists()
+
+
+@posix_only
+def test_concurrent_session_starts_one_bootstrap(device: Device) -> None:
+    """protects=two SessionStart hooks within 100 ms start exactly one
+    bootstrap run end to end (criterion 7); fails_when=two downloads or two
+    CLI runs; no_claim=none beyond protects."""
+    arm_bootstrap(device, delay_s=1.0)
+    report = json.loads((FIXTURES_DIR / "report.json").read_text())
+    report["bootstrap"]["action"] = "start"
+    device.server.set_json("POST /api/v1/claude-org/devices/report", report)
+    threads = [
+        threading.Thread(target=device.run_hook, args=("SessionStart", "{}"))
+        for _ in range(2)
+    ]
+    for t in threads:
+        t.start()
+        time.sleep(0.05)
+    for t in threads:
+        t.join()
+    assert device.wait_for(lambda: (device.home / "cli-calls").exists(), 30)
+    time.sleep(2)
+    assert len(device.server.calls("GET /assets/preloop")) == 1
+    assert len((device.home / "cli-calls").read_text().splitlines()) == 1
+
+
+# --- packaging -------------------------------------------------------------------
+
+
+def test_marketplace_build_is_self_contained(built: Path) -> None:
+    """protects=the published layout: marketplace.json lists preloop and
+    preloop-strict, each with its own manifest, hooks and every script for
+    both shells, and all versions agree; fails_when=a plugin directory relies
+    on a file outside itself (Claude Code caches each plugin separately) or a
+    version drifts; no_claim=the push to preloop/claude-plugins is not run
+    here."""
+    market = json.loads((built / ".claude-plugin/marketplace.json").read_text())
+    assert market["name"] == "preloop"
+    assert [p["name"] for p in market["plugins"]] == ["preloop", "preloop-strict"]
+    scripts = {
+        "session-start",
+        "pre-tool-use",
+        "config-change",
+        "inventory",
+        "bootstrap",
+        "lib",
+    }
+    for plugin in market["plugins"]:
+        root = built / plugin["source"]
+        manifest = json.loads((root / ".claude-plugin/plugin.json").read_text())
+        assert manifest["name"] == plugin["name"]
+        assert set(manifest["userConfig"]) == {"url", "org", "enroll", "rev"}
+        for name in scripts:
+            for ext in ("sh", "ps1"):
+                assert (root / "scripts" / f"{name}.{ext}").is_file(), (root, name, ext)
+    check = SOURCE / "build" / "check-versions.sh"
+    assert subprocess.run(["sh", str(check), str(built)]).returncode == 0
+    lib = built / "plugins/preloop/scripts/lib.sh"
+    original = lib.read_text()
+    lib.write_text(
+        original.replace('PRELOOP_PLUGIN_VERSION="', 'PRELOOP_PLUGIN_VERSION="9')
+    )
+    try:
+        assert subprocess.run(["sh", str(check), str(built)]).returncode == 1
+    finally:
+        lib.write_text(original)

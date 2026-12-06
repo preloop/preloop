@@ -1,0 +1,8 @@
+{
+  "policy": {"discovery": true, "fail_mode": "open", "decision_max_age_s": 86400,
+             "unknown_policy": "allow", "allow_opt_out": true,
+             "notice": {"pending": true, "org_name": "Example Org", "mode": "auto"}},
+  "decisions": {"revision": "sha256:1111111111111111111111111111111111111111111111111111111111111111", "changed": true},
+  "bootstrap": {"action": "none", "mode": "auto"},
+  "block": {"current_rev": "sha256:2222222222222222222222222222222222222222222222222222222222222222", "stale": false}
+}

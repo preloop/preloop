@@ -1,0 +1,42 @@
+# Shared tree-hash corpus for the CLI (Go), the plugin's sh and PowerShell hooks.
+# Columns: case, op, path, arg. Paths are relative to the skills directory (the
+# hash bound); the hashed base of a case is <skills>/<case>. Ops: dir; file (arg is
+# the content with \n \r \t \\ escapes); link (arg is the link target, as written);
+# repeat (path holds %03d, arg is the count, each file holds its own number); big
+# (arg is a byte count of 'x'). Expected values: expected.tsv, written by the Go test
+# with PRELOOP_UPDATE_HASH_CORPUS=1.
+empty	dir	empty
+single	file	single/SKILL.md	---\nname: single\n---\nSteps.\n
+nested	file	nested/SKILL.md	top\n
+nested	file	nested/scripts/run.sh	echo a\n
+nested	file	nested/ref/deep/notes.md	n\n
+dotfiles	file	dotfiles/SKILL.md	s\n
+dotfiles	file	dotfiles/.hidden	h\n
+dotfiles	dir	dotfiles/emptydir
+sort_bytes	file	sort_bytes/B	1
+sort_bytes	file	sort_bytes/a.txt	2
+sort_bytes	file	sort_bytes/a-b	3
+sort_bytes	file	sort_bytes/a/x	4
+sort_bytes	file	sort_bytes/_u	5
+link_file_inside	file	link_file_inside/SKILL.md	s\n
+link_file_inside	link	link_file_inside/alias.md	SKILL.md
+link_outside	file	../outside.txt	outside\n
+link_outside	file	link_outside/SKILL.md	s\n
+link_outside	link	link_outside/out	../../outside.txt
+link_dangling	file	link_dangling/SKILL.md	s\n
+link_dangling	link	link_dangling/gone	missing.md
+link_dir_inside	file	shared/lib.md	shared\n
+link_dir_inside	file	link_dir_inside/SKILL.md	s\n
+link_dir_inside	link	link_dir_inside/lib	../shared
+non_ascii	file	non_ascii/SKILL.md	s\n
+non_ascii	file	non_ascii/résumé.md	café\n
+non_ascii	file	non_ascii/日本/説明.txt	x\n
+crlf	file	crlf/SKILL.md	line one\r\nline two\r\n
+files_500	repeat	files_500/f%03d.txt	500
+files_501	repeat	files_501/f%03d.txt	501
+bytes_at_bound	big	bytes_at_bound/blob.bin	16777216
+bytes_over_bound	big	bytes_over_bound/blob.bin	16777217
+depth_8	file	depth_8/1/2/3/4/5/6/7/8/leaf.md	leaf\n
+depth_9	file	depth_9/1/2/3/4/5/6/7/8/9/leaf.md	leaf\n
+spaces	file	spaces/my notes.md	a b\n
+spaces	file	spaces/dir with space/x.md	\\back\tslash\n

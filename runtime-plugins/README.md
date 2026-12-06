@@ -23,6 +23,11 @@ Packages:
   OpenClaw plugin
 - `claude-preloop`: `@preloop-ai/claude-plugin` (npm), sidecar daemon for
   Claude Code (no in-process plugin API; built on the Claude Agent SDK)
+- `claude-org-governance`: the `preloop` and `preloop-strict` Claude Code
+  plugins an organization enables on every seat from claude.ai (inventory,
+  extension decisions, bootstrap starter). Shell and PowerShell hooks only, no
+  node. Published to the marketplace repository `preloop/claude-plugins`; see
+  [its README](claude-org-governance/README.md).
 - `codex-preloop`: `@preloop-ai/codex-plugin` (npm), sidecar daemon for
   Codex CLI (bin `preloop-codex-plugin`; built on `@openai/codex-sdk`;
   config `~/.codex/preloop-control.json`)
