@@ -370,9 +370,12 @@ describe('AgentsView', () => {
       await waitUntil(() => !!outlet.querySelector('agents-view'));
       const restored = outlet.querySelector('agents-view') as AgentsView;
       await waitForAgents(restored);
+      // History restoration waits for two animation frames, which headless
+      // Chromium can throttle in a background page under concurrent testing.
       await waitUntil(
         () => scroll.scrollTop === 250,
-        `Scroll restoration: ${JSON.stringify(window.history.state)} / ${scroll.scrollTop}`
+        `Scroll restoration: ${JSON.stringify(window.history.state)} / ${scroll.scrollTop}`,
+        { timeout: 5000 }
       );
       expect((restored as any).agents.items).to.have.length(75);
       expect(pageOffsets).to.deep.equal([0, 50, 0, 50]);
