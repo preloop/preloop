@@ -88,17 +88,12 @@ def test_changed_content_reads_changed_then_approving_replaces(
     assert pinned(client) == {H2, H3}
 
 
-def test_any_version_needs_a_reason_and_clears_pins(client: TestClient) -> None:
-    """protects=the explicit name-only choice; fails_when=it is accepted with
-    no reason, keeps pins, or a later hash reads changed; no_claim=none.
-    """
+def test_any_version_without_a_reason_clears_pins(client: TestClient) -> None:
+    """A name-only approval can omit its note and accepts later content."""
     report_hashes(client, H1)
     assert client.put(APPROVAL, json={"approval_state": "approved"}).status_code == 200
     bare = {"approval_state": "approved", "content_scope": "any"}
-    assert client.put(APPROVAL, json=bare).status_code == 422
-    blank = {**bare, "note": "  "}
-    assert client.put(APPROVAL, json=blank).status_code == 422
-    response = client.put(APPROVAL, json={**bare, "note": "Vendor-signed plugin"})
+    response = client.put(APPROVAL, json=bare)
     assert response.status_code == 200, response.text
     assert response.json()["approval_mode"] == "any_version"
     assert response.json()["pins"] == []

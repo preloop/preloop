@@ -119,6 +119,8 @@ export interface LoadAttentionInputsOptions {
    * Overview strip does not draw that lane and passes false.
    */
   includeAnsweredItems?: boolean;
+  /** Load MCP inventory only when opening a direct link to a finding. */
+  includeMCPFindings?: boolean;
   /** Deliver actionable approvals without waiting for background analytics. */
   onApprovalsLoaded?: (approvals: AttentionApproval[]) => void;
 }
@@ -132,7 +134,7 @@ export interface LoadAttentionInputsOptions {
 export async function loadAttentionInputs(
   options: LoadAttentionInputsOptions = {}
 ): Promise<LoadedAttentionInputs> {
-  const mcpFindings = loadMCPFindings();
+  const mcpFindings = options.includeMCPFindings ? loadMCPFindings() : [];
   const extensionItems = loadExtensionAttentionItems();
   const now = options.now || new Date();
   const sessionsStart = new Date(

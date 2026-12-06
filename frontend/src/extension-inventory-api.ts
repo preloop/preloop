@@ -481,21 +481,39 @@ export async function setExtensionApproval(
 /** Change account-wide states in one transaction; approving pins each item's current content. */
 export async function setBulkExtensionApproval(
   rows: ExtensionKey[],
-  approval_state: 'approved' | 'unapproved'
+  approval_state: 'approved' | 'unapproved',
+  onlyUndecided = false
 ): Promise<void> {
-  await request('/extension-approvals/bulk', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      approval_state,
-      extensions: rows.map(({ agent_kind, extension_kind, extension_id }) => ({
-        agent_kind,
-        extension_kind,
-        extension_id,
-      })),
-    }),
-  });
-  invalidateVersionConstraints();
+  const extensions = rows.map(
+    ({ agent_kind, extension_kind, extension_id }) => ({
+      agent_kind,
+      extension_kind,
+      extension_id,
+    })
+  );
+  let saved = 0;
+  try {
+    while (saved < extensions.length) {
+      const batch = extensions.slice(saved, saved + 500);
+      await request('/extension-approvals/bulk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          approval_state,
+          extensions: batch,
+          ...(onlyUndecided ? { only_undecided: true } : {}),
+        }),
+      });
+      saved += batch.length;
+    }
+  } catch (error) {
+    if (!saved) throw error;
+    throw new Error(
+      `Processed ${saved} of ${extensions.length} extensions. ${error instanceof Error ? error.message : 'The remaining decisions could not be saved.'}`
+    );
+  } finally {
+    if (saved) invalidateVersionConstraints();
+  }
 }
 
 /** Read device observations for exactly one extension, without aggregation. */

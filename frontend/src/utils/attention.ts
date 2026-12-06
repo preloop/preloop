@@ -1496,21 +1496,21 @@ function markedUnpricedRequestsOf(
   }, 0);
 }
 
-/**
- * A model that is priced, at zero. Either somebody is on a promotion or an
- * override has a typo in it; the console cannot tell, so it asks once.
- */
+/** Models with token usage that recorded zero cost outside subscriptions. */
 function zeroPricedModelsOf(
   usageSummary: AccountGatewayUsageSummaryResponse
 ): AttentionUnpricedModel[] {
   return (usageSummary.usage_by_model || [])
     .filter((model) => (model.zero_priced_request_count || 0) > 0)
-    .map(unpricedModelOf)
+    .map((model) => ({
+      ...unpricedModelOf(model),
+      requests: model.zero_priced_request_count || 0,
+    }))
     .sort((left, right) => right.requests - left.requests);
 }
 
 /**
- * "3 models priced at $0" - low tone, one click to accept. Kept separate from
+ * "3 models with $0 requests" - low tone, one click to accept. Kept separate from
  * the unpriced item because the fix is different: an unpriced model needs a
  * price, a zero-priced model needs somebody to confirm the zero.
  */
@@ -1528,8 +1528,8 @@ function zeroPricedItem(
       severity: 'low',
       title: `${models.length} model${
         models.length === 1 ? '' : 's'
-      } priced at $0`,
-      detail: 'Promo or mistake?',
+      } with $0 requests`,
+      detail: 'Review recorded costs',
       href: PRICING_HREF,
       at: models[0].lastRequestAt,
       action: { label: 'Review prices', href: PRICING_HREF },
@@ -1782,11 +1782,7 @@ export function deriveAttentionItems(inputs: AttentionInputs): AttentionResult {
       now
     ),
     ...(inputs.mcpFindings || [])
-      .filter(
-        (finding) =>
-          finding.state === 'open' ||
-          inputs.focusedItemId === `mcp:${finding.id}`
-      )
+      .filter((finding) => inputs.focusedItemId === `mcp:${finding.id}`)
       .map((finding): AttentionItem => ({
         id: `mcp:${finding.id}`,
         kind: 'mcp',
@@ -1797,7 +1793,7 @@ export function deriveAttentionItems(inputs: AttentionInputs): AttentionResult {
             : finding.evidence_class === 'observed_call'
               ? 'Observed MCP call needs inventory review'
               : 'Configured MCP route needs inventory review',
-        detail: `Account approval: ${finding.approval_state}. ${finding.limitation}`,
+        detail: `Inventory approval: ${finding.approval_state}`,
         href: '/console/tools',
         at: finding.first_seen_at,
         fingerprint: finding.id,
@@ -1811,7 +1807,14 @@ export function deriveAttentionItems(inputs: AttentionInputs): AttentionResult {
       .map((item): AttentionItem => ({
         id: item.dismissalId,
         kind: 'extension',
-        severity: item.severity === 'action' ? 'warning' : 'low',
+        severity:
+          item.fleetFinding?.evidence.reason === 'unapproved'
+            ? 'critical'
+            : item.fleetFinding?.evidence.reason === 'new_since_baseline'
+              ? 'low'
+              : item.severity === 'action'
+                ? 'warning'
+                : 'low',
         title: item.title,
         detail: item.detail,
         href: item.href,

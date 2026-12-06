@@ -2029,6 +2029,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             ApiUsage.estimated_cost.isnot(None),
             ApiUsage.estimated_cost == 0,
             ApiUsage.total_tokens > 0,
+            func.coalesce(ApiUsage.cost_source, "") != "subscription",
         )
         failed_condition = ApiUsage.status_code >= 400
         # One OR branch per model the caller asked about, which is bounded by

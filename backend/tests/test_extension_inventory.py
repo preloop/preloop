@@ -371,6 +371,11 @@ def test_bulk_decisions_preserve_pins_constraints_and_notes(client: TestClient) 
             client.get(APPROVAL.replace("reviewer@community", "another")).json()["pins"]
             == []
         )
+    result = client.post(
+        url, json={**body, "approval_state": "unapproved", "only_undecided": True}
+    )
+    assert result.status_code == 200 and result.json() == {"count": 0}
+    assert client.get(APPROVAL).json()["approval_state"] == "approved"
     body["approval_state"] = "unapproved"
     body["extensions"].append({**key, "extension_id": "invalid/path"})
     assert client.post(url, json=body).status_code == 422

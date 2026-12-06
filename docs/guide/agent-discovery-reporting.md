@@ -1000,8 +1000,8 @@ exact version or a prefix ending in `.*`; null means any version. Approving pins
 the current content in the same transaction: with an optional
 `pin: {content_hash, version, note}` only that hash, otherwise every hash present
 devices report. `keep_existing_pins: true` keeps older pins instead of replacing
-them. `content_scope: "any"` approves any version instead; it needs a reason in
-`note`, cannot carry a `pin`, and clears the pins. `POST .../bulk` approves the
+them. `content_scope: "any"` approves any version, accepts an optional `note`,
+and clears all pins. This scope cannot be combined with a `pin`. `POST .../bulk` approves the
 same way, pinning each item's current content. The list shows
 the stored name decision, not a claim that a particular version complies.
 Approvals apply account-wide, not per device. Inventory and approvals do not
