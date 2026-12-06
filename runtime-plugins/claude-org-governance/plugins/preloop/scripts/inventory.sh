@@ -167,7 +167,7 @@ BODY=$(printf '{"schema":"preloop.plugin-report.v1","session_id":%s,"rev":%s,"pl
 http POST /api/v1/claude-org/devices/report "$BODY"
 RESP=$HTTP_BODY
 [ "$HTTP_STATUS" = 200 ] || exit 0
-DUMP=$(printf '%s' "$RESP" | json_dump)
+DUMP=$(printf '%s' "$RESP" | json_dump fields)
 get() { printf '%s\n' "$DUMP" | awk -F '\t' -v p="$1" '$1 == p { sub(/^[^\t]*\t/, ""); print; exit }'; }
 
 REV=$(get decisions.revision)

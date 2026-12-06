@@ -10,7 +10,7 @@ discovery_off && exit 0
 cli_hooks_present && exit 0
 
 input=$(cat)
-dump=$(printf '%s' "$input" | json_dump 2>/dev/null) || dump=""
+dump=$(printf '%s' "$input" | json_dump fields 2>/dev/null) || dump=""
 expected_event=${1:-PreToolUse}
 field() { printf '%s\n' "$dump" | awk -F '\t' -v p="$1" '$1 == p { sub(/^[^\t]*\t/, ""); print; exit }'; }
 

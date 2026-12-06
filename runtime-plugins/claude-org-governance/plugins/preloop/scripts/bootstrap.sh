@@ -88,7 +88,7 @@ fi
 http GET /api/v1/claude-org/devices/cli-manifest
 MANIFEST=$HTTP_BODY
 MSTATUS=$HTTP_STATUS
-MDUMP=$(printf '%s' "$MANIFEST" | json_dump)
+MDUMP=$(printf '%s' "$MANIFEST" | json_dump fields)
 mget() { printf '%s\n' "$MDUMP" | awk -F '\t' -v p="$1" '$1 == p { sub(/^[^\t]*\t/, ""); print; exit }'; }
 MHASH=$(printf '%s' "$MANIFEST" | sha256_stdin)
 

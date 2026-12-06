@@ -232,11 +232,11 @@ json_str() {
 	if [ -z "$1" ]; then printf 'null'; else printf '"%s"' "$(json_esc "$1")"; fi
 }
 
-# json_dump reads a JSON object and emits "<path><TAB><value>" for scalars.
+# json_dump fields reads a JSON object and emits "<path><TAB><value>" for scalars.
 # In plugins mode it emits "<id><TAB><version><TAB><install path>" for each
 # first installation record, and a bare "partial" if it skips any records.
 json_dump() {
-	LC_ALL=C awk -v mode="${1:-}" '
+	LC_ALL=C awk -v mode="$1" '
 	function bad() { exit 1 }
 	function peek() {
 		while (pos <= n && index(" \t\r\n", substr(s, pos, 1))) pos++
@@ -359,7 +359,7 @@ json_dump() {
 
 # json_get path reads JSON on stdin and prints the scalar at path.
 json_get() {
-	dump=$(json_dump) || return 1
+	dump=$(json_dump fields) || return 1
 	printf '%s\n' "$dump" | awk -F '\t' -v p="$1" '$1 == p { sub(/^[^\t]*\t/, ""); print; exit }'
 }
 
