@@ -7,9 +7,11 @@
 # late: runs in Pick test runner. Backend shards, frontend, the reusable
 #   leaves and the jobs that wait for CI Fast.
 #
-# Hosted budget: hosted jobs queued or in progress across the repository's
+# Hosted budget: hosted jobs queued or in progress across this repository's
 # active runs, against CI_HOSTED_LIMIT (default 20, the account's concurrent
-# hosted job limit; Linux, Windows and macOS jobs all count).
+# hosted job limit; Linux, Windows and macOS jobs all count). Other
+# repositories sharing the account are not counted: lower the limit by
+# their typical usage.
 # Private capacity: idle online registrations minus jobs already queued on
 # that pool. Postgres and browser jobs only use the local (dip) pool; other
 # jobs use the local pool, then the general pool on the execution hosts.
@@ -30,6 +32,12 @@ FUZZ_SLOTS=2
 GENERAL_RESERVE=1
 # Runs whose jobs are fetched at once while measuring hosted usage.
 FETCH_PARALLEL=8
+# More active runs than this means hosted is full; stop counting there so
+# the API cost stays bounded (two pages plus this many job requests).
+MAX_SCAN_RUNS=40
+# Control jobs a run starts that may need hosted slots: shard plan, Pick
+# test runner, CI Fast and the CI aggregator.
+CONTROL_JOBS=4
 
 out() { echo "$1" >> "$GITHUB_OUTPUT"; }
 note() { echo "$1"; echo "- $1" >> "$GITHUB_STEP_SUMMARY"; }
@@ -80,6 +88,12 @@ scan_active_jobs() {
   runs=$( { api 10s "repos/${REPO}/actions/runs?status=in_progress&per_page=100" &&
             api 10s "repos/${REPO}/actions/runs?status=queued&per_page=100"; } 2>/dev/null) || return 1
   ids=$(jq -rs '[.[].workflow_runs[]?.id | numbers] | unique | .[]' <<< "$runs" 2>/dev/null) || return 1
+  if (( $(wc -w <<< "$ids") > MAX_SCAN_RUNS )); then
+    # Each active run holds at least one job, so hosted is saturated.
+    hosted_used=$MAX_SCAN_RUNS queued_general=0 queued_local=0 queued_postgres=0 queued_browser=0
+    scan_truncated=true
+    return 0
+  fi
   dir=$(mktemp -d) || return 1
   for id in $ids; do
     api 10s "repos/${REPO}/actions/runs/${id}/jobs?per_page=100&filter=latest" \
@@ -121,6 +135,7 @@ aws_browser=0
 # Without a measurement every job stays hosted.
 hosted_free=1000
 trusted_attempt=false
+scan_truncated=false
 if [[ "${TRUSTED_SOURCE:-false}" != true || "${RUN_ATTEMPT:-1}" != 1 ]]; then
   note "Untrusted sources and later attempts use hosted runners."
 elif [[ -z "${RUNNER_READ_TOKEN:-}" ]]; then
@@ -130,9 +145,7 @@ else
 fi
 if [[ "$trusted_attempt" == true ]] && runners=$(GH_TOKEN="$RUNNER_READ_TOKEN" api 15s \
     "repos/${REPO}/actions/runners" --paginate 2>/dev/null); then
-  if [[ "${CONTROL_RUNNERS:-}" != hosted ]]; then
-    general_online=$(count_runners "$GENERAL") || general_online=0
-  fi
+  general_online=$(count_runners "$GENERAL") || general_online=0
   if [[ "${LIGHT_RUNNERS:-}" != hosted ]] && (( general_online > 0 )); then
     general_idle=$(count_runners "$GENERAL" 0) || general_idle=0
   fi
@@ -162,6 +175,10 @@ if [[ "$trusted_attempt" == true ]] && runners=$(GH_TOKEN="$RUNNER_READ_TOKEN" a
   limit="${HOSTED_LIMIT:-20}"
   [[ "$limit" =~ ^[1-9][0-9]{0,2}$ ]] || limit=20
   if scan_active_jobs; then
+    if [[ "$scan_truncated" == true ]]; then
+      hosted_used=$limit
+      note "More than $MAX_SCAN_RUNS active runs: hosted counted as full; private queues not counted."
+    fi
     hosted_free=$((limit - hosted_used))
     (( hosted_free > 0 )) || hosted_free=0
     general_idle=$((general_idle - queued_general - GENERAL_RESERVE))
@@ -170,7 +187,8 @@ if [[ "$trusted_attempt" == true ]] && runners=$(GH_TOKEN="$RUNNER_READ_TOKEN" a
     local_browser=$((local_browser - queued_browser))
     note "Hosted jobs: $hosted_used of $limit in use. Queued on private: general $queued_general, local $queued_local."
   else
-    note "Could not measure hosted usage; using hosted runners."
+    echo "::warning title=Hosted usage unknown::Could not read the active runs' jobs (API error, rate limit or timeout); every job of this run stays hosted."
+    note "WARNING: could not measure hosted usage; using hosted runners."
     general_idle=0 local_idle=0 local_postgres=0 local_browser=0 aws_idle=0 aws_browser=0
   fi
 elif [[ "$trusted_attempt" == true ]]; then
@@ -265,8 +283,16 @@ case "${1:-}" in
     # Control jobs are seconds long and must not wait in the hosted queue.
     # Any online general runner takes them; with none (or for untrusted
     # runs) they stay hosted.
+    # Online, not idle: they take seconds, light jobs leave GENERAL_RESERVE
+    # idle runners for them, so a busy pool delays them briefly at most.
     control="$HOSTED"
-    (( general_online > 0 )) && control="$GENERAL"
+    if [[ "${CONTROL_RUNNERS:-}" != hosted ]] && (( general_online > 0 )); then
+      control="$GENERAL"
+    else
+      # Control jobs on hosted use slots from the same budget.
+      hosted_free=$((hosted_free - CONTROL_JOBS))
+      (( hosted_free > 0 )) || hosted_free=0
+    fi
     out "control_runner=$control"
     note "control jobs: $control"
     [[ "${BACKEND_REQUIRED:-false}" == true ]] && assign backend_fast postgres

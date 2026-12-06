@@ -1105,3 +1105,57 @@ def test_private_frontend_bounds_browser_concurrency(
     assert f"browser test concurrency: {expected}" in result.stdout
     seen = "unset" if expected == "runner default" else expected
     assert f"npm saw {seen}" in result.stdout
+
+
+def test_too_many_active_runs_count_as_a_full_hosted_pool(tmp_path: Path) -> None:
+    """The scan stops at its run cap instead of paging every run's jobs."""
+    active: dict[int, list[dict] | None] = {run: None for run in range(1, 42)}
+    outputs = _pick(
+        tmp_path,
+        "late",
+        [_runner(LOCAL_POSTGRES)],
+        active=active,
+        BACKEND_SHARDS="2",
+    )
+    # No job page was read (each would fail), yet the plan is not all hosted.
+    assert _routes(outputs) == [LOCAL_POSTGRES, HOSTED]
+    assert "hosted counted as full" in (tmp_path / "summary").read_text()
+
+
+def test_unreadable_hosted_usage_is_reported(tmp_path: Path) -> None:
+    """A failed scan routes hosted and says so instead of failing silently."""
+    _pick(tmp_path, "late", [_runner(LOCAL_POSTGRES)], active={1: None})
+    assert "could not measure hosted usage" in (tmp_path / "summary").read_text()
+
+
+def test_hosted_control_jobs_use_the_hosted_budget(tmp_path: Path) -> None:
+    """Control jobs on hosted runners leave fewer slots for the fast jobs."""
+    outputs = _pick(
+        tmp_path,
+        "early",
+        [_runner(LOCAL_POSTGRES)] * 3,
+        hosted_used=14,
+        CLI_REQUIRED="true",
+        CONTROL_RUNNERS="hosted",
+        LOCAL_PARALLELISM="8",
+    )
+    # 6 free minus 4 control jobs: Backend Fast and Lint take the last two.
+    assert json.loads(outputs["control_runner"]) == HOSTED
+    assert json.loads(outputs["backend_fast_runner"]) == HOSTED
+    assert json.loads(outputs["lint_runner"]) == HOSTED
+    assert json.loads(outputs["cli_fast_runner"]) == LOCAL
+
+
+def test_hosted_control_setting_keeps_general_for_light_jobs(tmp_path: Path) -> None:
+    """CI_CONTROL_RUNNERS=hosted moves only the control jobs."""
+    outputs = _pick(
+        tmp_path,
+        "early",
+        [_runner(GENERAL_GCP)] * 3,
+        BACKEND_REQUIRED="false",
+        REQUIREMENTS_REQUIRED="true",
+        CONTROL_RUNNERS="hosted",
+    )
+    assert json.loads(outputs["control_runner"]) == HOSTED
+    assert json.loads(outputs["lint_runner"]) == GENERAL
+    assert json.loads(outputs["requirements_runner"]) == GENERAL

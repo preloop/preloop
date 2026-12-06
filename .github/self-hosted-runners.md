@@ -15,10 +15,16 @@ decides up front, per job, from one snapshot. It is covered by
    Pick test runner, CI Fast, the CI aggregator, hosted recovery start, the
    fast-failure cancel and the duration refresh run there too, else hosted.
 2. **Hosted while it has free slots.** The picker counts hosted jobs queued or
-   in progress across every active run of the repository (all workflows;
+   in progress across every active run of this repository (all workflows;
    Linux, Windows and macOS jobs all count) against `CI_HOSTED_LIMIT`
    (default 20, the account's concurrent hosted job limit). Each job takes a
-   free hosted slot while there is one.
+   free hosted slot while there is one. The count covers this repository
+   only: hosted jobs of other repositories on the same account use the same
+   slots, so lower `CI_HOSTED_LIMIT` by their usage. It reads at most 40
+   active runs; more than that counts as a full hosted pool. A failed read
+   (API error, rate limit, timeout) keeps the run hosted and raises a
+   warning annotation. Control jobs that run hosted take their slots out of
+   the same budget.
 3. **Then an idle private runner with the capability.** Idle online
    registrations, minus jobs already queued on that pool in any active run:
    - Postgres jobs (backend shards, Backend Fast): a local slot with
@@ -65,7 +71,7 @@ Repository variables (all optional):
 | Variable | Effect |
 | --- | --- |
 | `CI_HOSTED_LIMIT` | Hosted slots before private routing starts (default 20). |
-| `CI_CONTROL_RUNNERS=hosted` | Control jobs stay hosted. Use when the general pool is down. |
+| `CI_CONTROL_RUNNERS=hosted` | Control jobs stay hosted (light jobs may still use the general pool). Use when control jobs must not run there. |
 | `CI_LIGHT_RUNNERS` | `hosted`: light jobs never go private; `local`: local only; `aws`: AWS only. |
 | `CI_LOCAL_RUNNERS=false` | No local routing. |
 | `CI_LOCAL_PARALLELISM` | Busy plus newly assigned local slots allowed (default 3). |
@@ -241,7 +247,21 @@ Something already listens on port 5432 on these hosts, so no Postgres job is
 routed here.
 
 They take the control jobs and, when hosted is full and the local pool has no
-idle slot, light Linux jobs. `CI_SELF_HOSTED_BOOTSTRAP` and
+idle slot, light Linux jobs. Control jobs pick any online general runner,
+not only an idle one: they take seconds, and light jobs leave one general
+runner idle for them, so a busy pool delays them briefly at most.
+
+Trust boundary: a job here runs code from a trusted pull request's merge
+commit with the runner user's Docker access, on a host that also runs flow
+executions, and sees `CI_RUNNER_READ_TOKEN` (repository administration
+read). Only same-repository pull requests not opened by Dependabot, pushes
+and the main schedule are routed here, on their first attempt; their authors
+already have write access to the repository. That is the same boundary as the
+local pool, and the same caveat applies: a fork pull request could name
+`preloop-ci-general` in its own `runs-on`, which only GitHub's fork-workflow
+approval stops today. To make the boundary hard, move the private runners
+into a runner group restricted to workflows on `main`, or require approval
+for all outside contributors. `CI_SELF_HOSTED_BOOTSTRAP` and
 `CI_SELF_HOSTED_TESTS` are no longer used.
 
 ## Postgres
