@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+: "${SUDO_UID:?Call this helper through sudo}" "${SUDO_GID:?Call this helper through sudo}"
+# shellcheck disable=SC2016 # Expanded inside the new namespace.
+exec unshare --net bash -eu -c '
+    ip link set lo up
+    uid=$1 gid=$2
+    shift 2
+    exec setpriv --reuid="$uid" --regid="$gid" --init-groups env \
+        PRELOOP_DISABLE_TELEMETRY=true PRELOOP_DISCOVERY_OFFLINE=true "$@"
+' _ "$SUDO_UID" "$SUDO_GID" "$@"
