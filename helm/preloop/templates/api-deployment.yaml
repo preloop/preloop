@@ -240,21 +240,7 @@ spec:
               value: {{ .Values.stripe.secretKey | quote }}
             - name: STRIPE_WEBHOOK_SECRET
               value: {{ .Values.stripe.webhookSecret | quote }}
-            {{- if .Values.apns.enabled }}
-            - name: APNS_TEAM_ID
-              value: {{ .Values.apns.teamId | quote }}
-            - name: APNS_KEY_ID
-              value: {{ .Values.apns.keyId | quote }}
-            - name: APNS_AUTH_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "preloop.secretName" . }}
-                  key: apns-auth-key
-            - name: APNS_BUNDLE_ID
-              value: {{ .Values.apns.bundleId | quote }}
-            - name: APNS_USE_SANDBOX
-              value: {{ .Values.apns.useSandbox | quote }}
-            {{- end }}
+            {{- include "preloop.pushEnv" . | nindent 12 }}
             {{- with .Values.notifications.operatorAccountIds }}
             - name: OPERATOR_ACCOUNT_IDS
               value: {{ join "," . | quote }}
@@ -325,13 +311,6 @@ spec:
             {{- if .Values.computeBackend.gcp.machineType }}
             - name: GCP_MACHINE_TYPE
               value: {{ .Values.computeBackend.gcp.machineType | quote }}
-            {{- end }}
-            {{- if .Values.fcm.enabled }}
-            - name: FCM_CREDENTIALS_JSON
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "preloop.secretName" . }}
-                  key: fcm-credentials-json
             {{- end }}
             {{- if .Values.githubApp.enabled }}
             - name: GITHUB_APP_ID

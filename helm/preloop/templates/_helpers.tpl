@@ -513,3 +513,29 @@ map "$http_x_forwarded_proto:$scheme" $preloop_hsts {
 {{- define "preloop.gatewaySendTimeout" -}}
 {{- max .Values.gateway.proxy.sendTimeout (add .Values.runnerModels.totalSeconds 15) -}}
 {{- end -}}
+
+{{/* Push provider settings for workloads that send mobile notifications. */}}
+{{- define "preloop.pushEnv" -}}
+{{- if .Values.apns.enabled }}
+- name: APNS_TEAM_ID
+  value: {{ .Values.apns.teamId | quote }}
+- name: APNS_KEY_ID
+  value: {{ .Values.apns.keyId | quote }}
+- name: APNS_AUTH_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "preloop.secretName" . }}
+      key: apns-auth-key
+- name: APNS_BUNDLE_ID
+  value: {{ .Values.apns.bundleId | quote }}
+- name: APNS_USE_SANDBOX
+  value: {{ .Values.apns.useSandbox | quote }}
+{{- end }}
+{{- if .Values.fcm.enabled }}
+- name: FCM_CREDENTIALS_JSON
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "preloop.secretName" . }}
+      key: fcm-credentials-json
+{{- end }}
+{{- end -}}

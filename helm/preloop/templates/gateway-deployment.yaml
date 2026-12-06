@@ -182,21 +182,7 @@ spec:
               value: {{ .Values.stripe.secretKey | quote }}
             - name: STRIPE_WEBHOOK_SECRET
               value: {{ .Values.stripe.webhookSecret | quote }}
-            {{- if .Values.apns.enabled }}
-            - name: APNS_TEAM_ID
-              value: {{ .Values.apns.teamId | quote }}
-            - name: APNS_KEY_ID
-              value: {{ .Values.apns.keyId | quote }}
-            - name: APNS_AUTH_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "preloop.secretName" . }}
-                  key: apns-auth-key
-            - name: APNS_BUNDLE_ID
-              value: {{ .Values.apns.bundleId | quote }}
-            - name: APNS_USE_SANDBOX
-              value: {{ .Values.apns.useSandbox | quote }}
-            {{- end }}
+            {{- include "preloop.pushEnv" . | nindent 12 }}
             {{- if .Values.notifications.productTeamEmail }}
             - name: PRODUCT_TEAM_EMAIL
               value: {{ .Values.notifications.productTeamEmail | quote }}
@@ -208,13 +194,6 @@ spec:
             {{- if .Values.notifications.mattermostWebhookUrl }}
             - name: MATTERMOST_WEBHOOK_URL
               value: {{ .Values.notifications.mattermostWebhookUrl | quote }}
-            {{- end }}
-            {{- if .Values.fcm.enabled }}
-            - name: FCM_CREDENTIALS_JSON
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "preloop.secretName" . }}
-                  key: fcm-credentials-json
             {{- end }}
             {{- if .Values.githubApp.enabled }}
             - name: GITHUB_APP_ID

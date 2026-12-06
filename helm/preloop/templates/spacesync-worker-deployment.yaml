@@ -63,6 +63,9 @@ spec:
           env:
             {{- include "preloop.executionEnv" $ | nindent 12 }}
             {{- include "preloop.governanceReviewEnv" $ | nindent 12 }}
+            {{- if eq .name "flow-execution" }}
+            {{- include "preloop.pushEnv" $ | nindent 12 }}
+            {{- end }}
             - name: PRELOOP_URL
               value: {{ $.Values.environment.preloopUrl | quote }}
             - name: HOST

@@ -536,6 +536,46 @@ describe('ApprovalView', () => {
       );
   }
 
+  it('focuses the comment from a decline link and posts it after confirmation', async () => {
+    const originalUrl = location.href;
+    history.replaceState(null, '', '?action=decline');
+    try {
+      const element = await renderRequest(pendingRequest());
+      const comment = element.shadowRoot!.querySelector(
+        'sl-input.decision-comment'
+      )!;
+      await waitUntil(
+        () => element.shadowRoot!.activeElement === comment,
+        'decline link did not focus the comment'
+      );
+      expect(decisionCall('decline')).to.be.undefined;
+
+      comment.value = 'Please narrow the request';
+      comment.dispatchEvent(new Event('sl-input'));
+      element.shadowRoot!.querySelector<HTMLElement>('.deny')!.click();
+      await waitUntil(
+        () => !!document.querySelector('confirm-dialog'),
+        'no confirm dialog'
+      );
+      expect(decisionCall('decline')).to.be.undefined;
+      document
+        .querySelector('confirm-dialog')!
+        .shadowRoot!.querySelector<HTMLElement>(
+          '[data-testid="confirm-dialog-confirm"]'
+        )!
+        .click();
+
+      await waitUntil(() => !!decisionCall('decline'), 'no decline call');
+      const [url, options] = decisionCall('decline')!.args;
+      expect(String(url)).to.include('/approval-requests/req-1/decline');
+      expect(
+        JSON.parse((options as RequestInit).body as string).comment
+      ).to.equal('Please narrow the request');
+    } finally {
+      history.replaceState(null, '', originalUrl);
+    }
+  });
+
   describe('rejected decisions without a WebSocket update', () => {
     for (const publicOnly of [false, true]) {
       for (const status of ['approved', 'declined', 'expired', 'cancelled']) {
