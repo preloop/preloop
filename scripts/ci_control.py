@@ -86,6 +86,10 @@ class GitHub:
             with urllib.request.urlopen(request, timeout=45) as response:
                 body = response.read().decode()
         except urllib.error.HTTPError as exc:
+            if exc.code in {502, 503, 504}:
+                raise RuntimeError(
+                    f"GitHub API unavailable: {method} {path} returned HTTP {exc.code}"
+                ) from exc
             raise RuntimeError(f"GitHub {method} {path} failed ({exc.code})") from exc
         except (urllib.error.URLError, TimeoutError) as exc:
             raise RuntimeError(f"GitHub {method} {path} failed ({exc})") from exc

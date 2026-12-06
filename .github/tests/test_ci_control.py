@@ -199,6 +199,8 @@ def test_follow_up_reports_unavailable_github_api(
 
     from ci_control import GitHub
 
+    # Exercise the gh path even on a runner without the gh CLI.
+    monkeypatch.setattr("ci_control.shutil.which", lambda name: "/usr/bin/gh")
     monkeypatch.setattr(
         "ci_control.subprocess.run",
         lambda *args, **kwargs: CompletedProcess(
@@ -373,9 +375,10 @@ def test_github_client_uses_https_without_the_gh_cli(
                 request.get_header("Authorization"),
             )
         )
-        if request.full_url.endswith("/missing"):
+        if request.full_url.endswith(("/missing", "/down")):
+            code = 404 if request.full_url.endswith("/missing") else 502
             raise urllib.error.HTTPError(
-                request.full_url, 404, "Not Found", {}, io.BytesIO(b"")
+                request.full_url, code, "error", {}, io.BytesIO(b"")
             )
         body = b'{"jobs": []}' if request.get_method() == "GET" else b""
         return io.BytesIO(body)
@@ -390,6 +393,8 @@ def test_github_client_uses_https_without_the_gh_cli(
     assert api.request("actions/runs/1/cancel", {"a": 1}, method="POST") is None
     with pytest.raises(RuntimeError, match=r"failed \(404\)"):
         api.request("missing")
+    with pytest.raises(RuntimeError, match=r"GitHub API unavailable: .* HTTP 502"):
+        api.request("down")
     assert calls[0] == (
         "https://api.example.test/repos/example/repository/actions/runs/1/jobs",
         "GET",
