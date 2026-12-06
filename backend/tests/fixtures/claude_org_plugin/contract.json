@@ -4,7 +4,7 @@
   "base_path": "/api/v1/claude-org/devices",
   "derivations": {
     "plugin_device_ref": "lowercase hex sha256 of the bytes 'preloop-plugin-device:v1:' + connection id + ':' + machine id",
-    "user_ref": "lowercase hex sha256 of the bytes 'preloop-plugin-user:v1:' + connection id + ':' + OS numeric user id",
+    "user_ref": "lowercase hex sha256 of the bytes 'preloop-plugin-user:v1:' + connection id + ':' + OS numeric user id (on Windows, the account SID string)",
     "project_ref": "lowercase hex sha256 of the bytes 'preloop-plugin-project:v1:' + connection id + ':' + absolute project path"
   },
   "claim": {
