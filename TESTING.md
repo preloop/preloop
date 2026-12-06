@@ -27,6 +27,20 @@ pytest backend/tests/utils backend/tests/schemas backend/tests/models/test_db_se
 cd frontend && npm run test
 ```
 
+### CLI Hook Latency
+
+The CLI suite measures the pre-tool-use hook's p95 with a single-file pin and,
+on platforms with change timestamps, a memoized 500-file pin. Enforce the
+50 ms limit on a dedicated performance runner:
+
+```bash
+cd cli
+PRELOOP_DISABLE_TELEMETRY=true PRELOOP_ENFORCE_HOOK_LATENCY_BUDGET=1 \
+  go test -count=1 -v -run '^TestPluginHookPreToolUseLatency$' ./internal/cmd
+```
+
+Dedicated CI enforcement is tracked in [#2923](https://github.com/preloop/preloop/issues/2923).
+
 ### Agent Control Validation
 
 Use these targeted checks when changing Agent Control, managed-agent onboarding,

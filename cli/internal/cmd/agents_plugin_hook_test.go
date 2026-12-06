@@ -503,8 +503,9 @@ func TestPluginHookOfferNoticeShowsInventoryMessage(t *testing.T) {
 // plus the warm memo for a 500-file skill on systems with change timestamps.
 // Set PRELOOP_ENFORCE_HOOK_LATENCY_BUDGET=1 on a dedicated runner to enforce
 // the 50 ms budget. Shared runners can add scheduler and filesystem delays.
+// Dedicated CI enforcement: https://github.com/preloop/preloop/issues/2923.
 // The benchmark below measures the 500-file workload on Windows.
-func TestPluginHookPreToolUseLatencyBudget(t *testing.T) {
+func TestPluginHookPreToolUseLatency(t *testing.T) {
 	if testing.Short() {
 		t.Skip("benchmark-style test")
 	}
