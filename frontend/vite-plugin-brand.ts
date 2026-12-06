@@ -4,7 +4,14 @@ import { Plugin } from 'vite';
 import * as yaml from 'js-yaml';
 import * as fs from 'fs';
 import * as path from 'path';
-import { BrandConfig } from './src/brand-config';
+import type {
+  BrandConfig,
+  BrandFeature,
+  BrandFinalCta,
+  BrandHero,
+  BrandLink,
+  BrandProofStrip,
+} from './src/brand-config';
 import {
   collectLandingPublicAssetPaths,
   socialImageProblems,
@@ -488,6 +495,10 @@ export function brandPlugin(
           (brandConfig.landing as { legal_disclaimer?: string })
             .legal_disclaimer || '',
         get_started: brandConfig.landing.get_started || {},
+        marquee_label: brandConfig.landing.marquee_label || '',
+        proof_strip: brandConfig.landing.proof_strip || null,
+        diagram_carousel: brandConfig.landing.diagram_carousel !== false,
+        final_cta: brandConfig.landing.final_cta || {},
         product_hunt: (brandConfig.landing as any).product_hunt || null,
         featured_video: (brandConfig.landing as any).featured_video || null,
         pricing: brandConfig.landing.pricing || null,
@@ -989,6 +1000,7 @@ export function brandPlugin(
         legal_disclaimer:
           (brandConfig.landing as { legal_disclaimer?: string })
             .legal_disclaimer || '',
+        header_signup_label: brandConfig.landing.header_signup_label || '',
       };
 
       // A JSON data block plus a static loader, not an inline script: the
@@ -1043,7 +1055,7 @@ export function brandPlugin(
  * Generate route-specific slotted HTML content for SEO
  * Content uses named slots that web components can consume
  */
-async function generateSlottedContentForRoute(
+export async function generateSlottedContentForRoute(
   route: string,
   config: BrandConfig,
   brandKey: string,
@@ -1084,6 +1096,13 @@ async function generateSlottedContentForRoute(
     ${(hero.trust_tags || []).length ? `<span slot="cta-install-tags">${escapeHtml((hero.trust_tags || []).join('|'))}</span>` : ''}
     ${hero.image ? `<div slot="hero-image" data-src="${escapeAttr(hero.image)}" data-alt="${escapeAttr(hero.image_alt || '')}"></div>` : ''}
     ${hero.image && (hero as any).video_playlist_url ? `<div slot="hero-video" data-url="${escapeAttr((hero as any).video_playlist_url)}"></div>` : ''}
+    ${hero.eyebrow ? `<p slot="hero-eyebrow">${escapeHtml(hero.eyebrow)}</p>` : ''}
+    ${renderInstallHelpSlot(hero.install_tabs)}
+    ${renderDemoLinkSlot(hero.demo_link)}
+    ${config.landing?.marquee_label ? `<span slot="marquee-label">${escapeHtml(config.landing.marquee_label)}</span>` : ''}
+    ${renderProofStripSlot(config.landing?.proof_strip)}
+    ${config.landing?.diagram_carousel === false ? '<span slot="diagram-carousel" data-enabled="false"></span>' : ''}
+    ${renderFinalCtaSlot(config.landing?.final_cta)}
 
     <!-- Extended description slot (only if exists) -->
     ${meta.extended_description ? `<p slot="extended-description">${escapeHtml(meta.extended_description)}</p>` : ''}
@@ -1095,9 +1114,9 @@ async function generateSlottedContentForRoute(
     ${features
       .map(
         (feature, idx) => `
-    <div slot="feature-${idx}" data-title="${escapeAttr(feature.title || '')}" data-text="${escapeAttr(feature.text || '')}" data-video="${escapeAttr(feature.videoUrl || '')}" data-img="${escapeAttr(feature.placeholderImg || '')}">
+    <div slot="feature-${idx}" data-title="${escapeAttr(feature.title || '')}" data-text="${escapeAttr(feature.text || '')}" data-video="${escapeAttr(feature.videoUrl || '')}" data-img="${escapeAttr(feature.placeholderImg || '')}"${renderFeatureExtraAttrs(feature)}>
       <h3>${escapeHtml(feature.title || '')}</h3>
-      <p>${escapeHtml(feature.text || '')}</p>
+      <p>${escapeHtml(feature.text || '')}</p>${renderFeatureExtraHtml(feature)}
     </div>`
       )
       .join('\n')}
@@ -1245,6 +1264,104 @@ async function generateSlottedContentForRoute(
       return '';
     }
   }
+}
+
+/** A `{text, url}` knob, or null unless both are non-empty strings. */
+function brandLink(value: unknown): BrandLink | null {
+  if (!value || typeof value !== 'object') return null;
+  const v = value as { text?: unknown; url?: unknown };
+  const text = typeof v.text === 'string' ? v.text.trim() : '';
+  const url = typeof v.url === 'string' ? v.url.trim() : '';
+  return text && url ? { text, url } : null;
+}
+
+/** A crawlable anchor for a brand link. */
+function anchorHtml(link: BrandLink): string {
+  return `<a href="${escapeAttr(link.url)}">${escapeHtml(link.text)}</a>`;
+}
+
+/** Bullets and link of a feature block as data attributes for the view. */
+function renderFeatureExtraAttrs(feature: BrandFeature): string {
+  const bullets = (feature.bullets || []).filter(
+    (b) => typeof b === 'string' && b.trim()
+  );
+  const link = brandLink(feature.link);
+  return (
+    (bullets.length
+      ? ` data-bullets="${escapeAttr(JSON.stringify(bullets))}"`
+      : '') +
+    (link
+      ? ` data-link-text="${escapeAttr(link.text)}" data-link-url="${escapeAttr(link.url)}"`
+      : '')
+  );
+}
+
+/** Bullets and link of a feature block as crawlable markup. */
+function renderFeatureExtraHtml(feature: BrandFeature): string {
+  const bullets = (feature.bullets || []).filter(
+    (b) => typeof b === 'string' && b.trim()
+  );
+  const link = brandLink(feature.link);
+  return (
+    (bullets.length
+      ? `\n      <ul>${bullets.map((b) => `<li>${escapeHtml(b)}</li>`).join('')}</ul>`
+      : '') + (link ? `\n      <p>${anchorHtml(link)}</p>` : '')
+  );
+}
+
+/**
+ * Install-tab captions and their links as crawlable text. The tabs
+ * themselves travel as JSON in `cta-install-tabs`, which crawlers skip.
+ */
+function renderInstallHelpSlot(tabs: BrandHero['install_tabs']): string {
+  if (!Array.isArray(tabs)) return '';
+  const items = tabs
+    .filter((tab) => tab && tab.label && tab.command)
+    .map((tab) => {
+      const link = brandLink(tab.caption_link);
+      if (!tab.caption && !link) return '';
+      return `<li>${escapeHtml(tab.label)}: ${escapeHtml(tab.caption || '')}${
+        link ? ` ${anchorHtml(link)}` : ''
+      }</li>`;
+    })
+    .filter(Boolean);
+  return items.length
+    ? `<ul slot="cta-install-help">${items.join('')}</ul>`
+    : '';
+}
+
+/** The optional link after Book a Demo. */
+function renderDemoLinkSlot(value: BrandHero['demo_link']): string {
+  const link = brandLink(value);
+  if (!link) return '';
+  const before = (value?.before || '').trim();
+  return `<p slot="hero-demo-link" data-before="${escapeAttr(before)}" data-text="${escapeAttr(link.text)}" data-url="${escapeAttr(link.url)}">${
+    before ? `${escapeHtml(before)} ` : ''
+  }${anchorHtml(link)}</p>`;
+}
+
+/** The optional proof strip under the features. */
+function renderProofStripSlot(value: BrandProofStrip | undefined): string {
+  const text = typeof value?.text === 'string' ? value.text.trim() : '';
+  if (!text) return '';
+  const link = brandLink({ text: value?.link_text, url: value?.link_url });
+  return `<p slot="proof-strip" data-text="${escapeAttr(text)}"${
+    link
+      ? ` data-link-text="${escapeAttr(link.text)}" data-link-url="${escapeAttr(link.url)}"`
+      : ''
+  }>${escapeHtml(text)}${link ? ` ${anchorHtml(link)}` : ''}</p>`;
+}
+
+/** The final CTA band, only when the brand overrides any of its strings. */
+function renderFinalCtaSlot(value: BrandFinalCta | undefined): string {
+  if (!value) return '';
+  const title = (value.title || '').trim();
+  const primary = (value.primary_label || '').trim();
+  const secondary = (value.secondary_label || '').trim();
+  if (!title && !primary && !secondary) return '';
+  return `<div slot="final-cta" data-title="${escapeAttr(title)}" data-primary="${escapeAttr(primary)}" data-secondary="${escapeAttr(secondary)}">${
+    title ? `<h2>${escapeHtml(title)}</h2>` : ''
+  }</div>`;
 }
 
 /**

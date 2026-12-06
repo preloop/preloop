@@ -35,14 +35,14 @@ includes the Node runtime used by JavaScript actions.
 | Direct `ci.yml` Linux job | Image and workflow requirements |
 | --- | --- |
 | `changes` | Python, Git, Bash, `gh`, `jq`, tar and Actions cache/artifact tools. |
-| `pick-runner` | Git, Bash, `gh`, `jq`, coreutils `timeout`, Actions REST API. |
+| `pick-runner` | Git, Bash, `curl`, `jq`, coreutils `timeout`, Actions REST API. |
 | `requirements-resolve` | Python 3.11 + venv and pip 25.2, hash-pinned locks, `jq`, Docker CLI for changed image recipes on PRs. |
 | `lint` | Python 3.11 + venv, uv 0.13.5, hash-pinned lint/test tools, Node 22 + npm, Git and pre-commit hook toolchains. |
 | `backend-fast` | Python 3.11 + venv, uv 0.13.5, locked dependencies and Postgres 16 with pgvector. |
 | `cli-fast` | Go 1.26.11 from `cli/go.mod`, Git, C toolchain for cgo. |
 | `test-cli-linux` | Go 1.26.11, Git, C toolchain, curl and Bash for installer fixtures. |
 | `fast` | Python standard library. |
-| `recover-capacity` | Bash, `gh`, base64, grep and Actions write permission. Only runs when recovery is required. |
+| `recover-capacity` | Bash, `curl`, `jq`, grep and Actions write permission. Only runs when recovery is required. |
 | `helm-lint` | Helm 3.19.0, POSIX shell, Python 3.11 + venv, uv 0.13.5, Docker for the nginx smoke test. |
 | `backend-plan` | Python, Git, Actions cache and artifacts. |
 | `test-backend` | Python 3.11 + venv, uv 0.13.5, Postgres 16 + pgvector, Go 1.26.11 for CLI integration fixtures, local Docker and artifact tools. The serial group stays serial. |
@@ -52,7 +52,7 @@ includes the Node runtime used by JavaScript actions.
 | `test-egress-proxy` | Go 1.26.10 from `environments/egress-proxy/go.mod`, Git, gcc for `go test -race`. |
 | `test-browser-profile` | Go 1.26.10, Node 22 + npm, locked Playwright MCP Chromium, Python 3.11 + venv and uv 0.13.5. |
 | `cli-vuln-scan` | Go 1.26.11 and `govulncheck` 1.7.0 installed by the job. |
-| `cancel-fast-failure` | Bash and `gh` with Actions write permission. Only runs for a failing fast gate on a trusted PR. |
+| `cancel-fast-failure` | Bash and `curl` with Actions write permission. Only runs for a failing fast gate on a trusted PR. |
 | `ci` | Python 3.11 + venv, coverage from the hashed lock, `jq`, Git, Codecov and Actions artifacts. |
 
 `test-cli-windows` and the Windows and macOS matrix legs use their own OS.
@@ -276,37 +276,163 @@ service declaration.
 
 ## Current CI operations
 
-### Hosted control and recovery
+### Routing
 
-Path detection, runner selection, shard planning and the final CI check use
-GitHub-hosted `ubuntu-24.04`. On trusted first attempts, the picker samples
-idle private registrations and the hosted backend queue. The snapshot can
-change before assignments start. An empty inventory or a failed lookup falls
-back to hosted capacity. The current controls are `CI_LOCAL_RUNNERS`,
-`CI_LOCAL_PARALLELISM`, `CI_LIGHT_RUNNERS`, `CI_AWS_RUNNERS`,
-`CI_AWS_MAX_SHARDS` and `CI_RUNNER_READ_TOKEN`.
+GitHub fixes a job's `runs-on` when the job is created; a job queued for a
+hosted runner never moves to a private one. So `.github/scripts/pick-runners.sh`
+decides up front, per job, from one snapshot. It is covered by
+`backend/tests/test_github_ci_self_hosted_runner.py`.
+The picker classifies runners by their labels.
 
-- The optional light-job picker assigns idle slots to Lint & Format and CLI
-  Fast after path detection. Detect changed paths itself runs on GitHub.
-- The late picker considers the generated backend matrix. Only groups whose
-  private-runner estimate fits the five-minute job budget can take a
-  Postgres-ready local slot or use enabled AWS overflow.
-- The frontend checks job can use a Chromium-ready local slot. Web Test Runner
-  shards use the measured hosted profile. The remaining local slots can serve
-  the browser-fixture and fuzz leaves.
-- Anything without an idle slot at selection time, every picker failure,
-  reruns, forks and Dependabot PRs use `ubuntu-24.04`. CI has no
-  `pull_request_target` job.
+1. **Control jobs first leave the hosted queue.** Detect changed paths runs on
+   the general pool (`preloop-ci-general`) for trusted first attempts, so the
+   job that routes everything else starts in seconds even when hosted is full.
+   It is the only job routed without a snapshot. Its picker step then lists
+   the runners; when at least one general runner is online, the shard plan,
+   Pick test runner, CI Fast, the CI aggregator, hosted recovery start, the
+   fast-failure cancel and the duration refresh run there too, else hosted.
+2. **Hosted while it has free slots.** The picker counts hosted jobs queued or
+   in progress across every active run of this repository (all workflows;
+   Linux, Windows and macOS jobs all count) against `CI_HOSTED_LIMIT`
+   (default 20, the account's concurrent hosted job limit). Each job takes a
+   free hosted slot while there is one. The count covers this repository
+   only: hosted jobs of other repositories on the same account use the same
+   slots, so lower `CI_HOSTED_LIMIT` by their usage. It reads at most 40
+   active runs; more than that counts as a full hosted pool. A failed read
+   (API error, rate limit, timeout) keeps the run hosted and raises a
+   warning annotation. Control jobs that run hosted take their slots out of
+   the same budget.
+3. **Then an idle private runner with the capability.** Idle online
+   registrations, minus jobs already queued on that pool in any active run:
+   - Postgres jobs (backend shards, Backend Fast): a local slot with
+     `preloop-ci-postgres`. Only shards whose private-runner estimate fits
+     the five-minute job budget can use local or AWS slots;
+   - Chromium jobs (browser profile): a local slot with
+     `preloop-ci-browser`; the browser-fixture leaf takes any local slot.
+     Frontend Tests stays hosted: its timing-sensitive Web Test Runner suite
+     failed on loaded local browser slots (two of three runs, with
+     `PRELOOP_TEST_CONCURRENCY=4`) and passes on hosted runners;
+   - fuzz: two local slots;
+   - Requirements Resolve: a general runner only (the docs lock needs
+     Python 3.11.5 or later; Debian 12 has 3.11.2);
+   - other Linux jobs (lint, CLI, runtime plugins, Helm checks,
+     govulncheck): a local slot, then a general runner.
+     Egress Proxy stays hosted: its race detector needs a C compiler. The
+     execution hosts also run flow executions, which keep priority, so the
+     local pool comes first. One idle general runner is left for the control
+     jobs of other runs.
+4. **Else hosted (queued).** That includes every picker failure: a failed
+   runner listing or any unreadable page of the hosted count keeps all jobs
+   hosted.
 
-When CI assigns backend work to private capacity it dispatches the bounded
-hosted recovery check for eligible trusted runs. The check can retry once
-when a private shard has waited unassigned for three minutes, its assigned
-runner is offline or missing, or its disk reserve check fails before tests.
-It retains successful jobs and reroutes the failed or cancelled jobs and
-their dependents to hosted capacity. Other test failures stay visible. A
-missing `CI_RUNNER_READ_TOKEN` disables offline-runner inference. A failed
-API lookup stops further recovery mutations. If the bounded watch expires,
-use the current routing controls to send the retry to hosted capacity.
+The two pickers run at different times: the early one in Detect changed paths
+(control, Lint & Format, CLI Fast, Requirements Resolve, Backend Fast), the
+late one in Pick test runner (backend shards, frontend, leaves and the jobs
+after CI Fast). Jobs the early picker assigned already exist when the late one
+counts, so they are not counted twice.
+
+Not a reservation: two runs that count at the same moment see the same free
+hosted slots and idle runners. Both may assign, and the later jobs queue on
+hosted or wait for the private runner to free up. The overshoot is bounded by
+one run's assignments; the next run's count sees those queued jobs. Jobs not
+created yet (for example leaves that wait for CI Fast in another run) are not
+counted until they exist.
+
+Only trusted first attempts use private runners: pushes, the main nightly
+schedule and same-repository pull requests not opened by Dependabot. Fork and
+Dependabot pull requests, reruns, merge-queue and manual runs stay hosted.
+Windows and macOS jobs and the reusable leaves without a `runner` input
+(docs, parity, Windows, TOTP, flow review, release validation, upgrade,
+Claude) always use hosted runners.
+
+Repository variables (all optional):
+
+| Variable | Effect |
+| --- | --- |
+| `CI_HOSTED_LIMIT` | Hosted slots before private routing starts (default 20). |
+| `CI_CONTROL_RUNNERS=hosted` | Control jobs stay hosted (light jobs may still use the general pool). Use when control jobs must not run there. |
+| `CI_LIGHT_RUNNERS` | `hosted`: light jobs never go private; `local`: local only; `aws`: AWS only. |
+| `CI_LOCAL_RUNNERS=false` | No local routing. |
+| `CI_LOCAL_PARALLELISM` | Busy plus newly assigned local slots allowed (default 3). |
+| `CI_AWS_RUNNERS`, `CI_AWS_MAX_SHARDS` | [AWS Spot pool](#aws-spot-pool-preloop-ci-aws). |
+
+If the general pool goes offline while a run's Detect changed paths is queued
+on it, that job waits for a runner. Set `CI_CONTROL_RUNNERS=hosted`, cancel
+the run and rerun it; reruns always use hosted runners.
+
+### Legacy private pools
+
+#### Local pool (`preloop-ci-local`)
+
+A Debian 12 VM hosts the deb runner slots, labelled `self-hosted`, `Linux`,
+`X64` and `preloop-ci-local`. Slots that passed the Postgres and Chromium
+checks also carry `preloop-ci-postgres` and `preloop-ci-browser`. Do not add
+slots without measuring: more registrations on the same VM make every job on
+it slower. `CI_LOCAL_PARALLELISM` caps busy plus newly assigned slots.
+
+When local runners are online but none carries `preloop-ci-postgres` (or
+`preloop-ci-browser`), the picker emits a warning annotation and a summary
+line instead of quietly routing those jobs hosted.
+
+Each slot reads its Postgres port from the runner environment
+(`PRELOOP_CI_POSTGRES_PORT`, default 5432), so slots on one VM can use
+different servers; neither the workflow nor the picker assumes a port.
+
+#### AWS Spot pool (`preloop-ci-aws`)
+
+The pool is **off** by default. The repository variable `CI_AWS_RUNNERS=true`
+turns it on for trusted sources on their first attempt; forks, Dependabot and
+reruns stay hosted like for the local pool. When on:
+
+- with `CI_LIGHT_RUNNERS=aws`, light jobs that find hosted full take an idle
+  aws runner instead of a local or general one;
+- backend shards take free hosted slots, then Postgres-ready local slots.
+  AWS takes a shard only when hosted is full and no local slot is idle, on
+  trusted first attempts of PRs and `main` (the runs hosted recovery covers);
+- `CI_AWS_MAX_SHARDS` caps AWS backend shards per run (default `1`, `0`
+  disables AWS backend spillover, invalid values fall back to `1`). The
+  remaining shards stay hosted;
+- AWS backend shards ask only for `self-hosted` and `preloop-ci-aws`, so a job
+  launches a VM from zero registrations. Light jobs and leaves still need an
+  idle AWS registration;
+- AWS VMs do not carry `preloop-ci-postgres`. Backend shards there start the
+  pre-pulled `pgvector/pgvector:pg16` image through the Docker Postgres
+  fallback on `127.0.0.1` port `15432 + shard`, so loopback
+  port 5432 must stay free and `PRELOOP_CI_POSTGRES_*` unset;
+- when hosted and local slots are unavailable, browser profile and
+  browser-fixture can use an idle AWS Chromium runner, and fuzz can use two
+  idle AWS runners. The docs leaf stays hosted;
+- backend shards queued on the pool are watched by hosted recovery. A queued
+  AWS shard gets three minutes from job creation to start. With no other
+  failure, recovery then cancels the run and retries it hosted. If another
+  test has already failed, recovery cancels only the stalled run and leaves
+  that failure for investigation, with no hosted retry.
+
+#### General pool (`preloop-ci-general`)
+
+General runners take the control jobs and, when hosted is full and the local
+pool has no idle slot, light Linux jobs. Control jobs pick any online general runner,
+not only an idle one: they take seconds, and light jobs leave one general
+runner idle for them, so a busy pool delays them briefly at most.
+
+The general pool uses `curl` or `scripts/ci_control.py` for Actions API calls
+because some runners lack `gh`. The current workflow routes Postgres jobs to
+other pools. The previous `CI_SELF_HOSTED_BOOTSTRAP` and
+`CI_SELF_HOSTED_TESTS` settings have no effect.
+
+### Hosted recovery
+
+When CI assigns backend work to private capacity, it dispatches the bounded
+hosted recovery check for eligible trusted PRs, pushes to `main` and the main
+nightly. The check can watch for up to 30 minutes and retry once when a
+private shard has waited unassigned for three minutes, its assigned runner
+is offline or missing, or its disk reserve check fails before tests. It
+retains successful jobs and reroutes failed or cancelled jobs and their
+dependents to hosted capacity. Other test failures stay visible. A missing
+`CI_RUNNER_READ_TOKEN` disables offline-runner inference. A failed API lookup
+stops further recovery mutations. If the bounded watch expires or recovery
+fails, set `CI_LOCAL_RUNNERS=false`, cancel the stalled run, and rerun it
+manually on hosted capacity.
 
 ### Backend selection and cleanup
 
@@ -388,6 +514,8 @@ The dedicated `gce-tests-only` pool accepts the `fuzz.yml` manual dispatch
 with `execution_host_tests: true`. It runs a restricted Kubernetes pod per
 assignment, with a new workspace and a reduced fuzz budget. The CI picker
 excludes that pool, including when a registration carries other labels.
+The pool shares an execution host with general runners. Its registrations
+add no CPU capacity to the general pool.
 
 ### CI token permissions and Scorecard
 
@@ -400,8 +528,8 @@ draft and upload verified assets. VirusTotal submission uses Contents read.
 
 ## Cutover and rollback
 
-1. Wait for the hosted-first routing PR to merge. Verify GitHub's outside
-   contributor approval and the trusted-source checks before serving jobs.
+1. Verify the current routing, GitHub's outside contributor approval and
+   the trusted-source checks before serving jobs.
 2. Publish the runner image. Start canaries beside the old slots with the
    new label. Check both fixed-port services under parallel load, test suites,
    runner deregistration, disk use, memory peak and CPU, I/O and memory PSI.
@@ -410,7 +538,7 @@ draft and upload verified assets. VirusTotal submission uses Contents read.
    host correlate the measurements with flow execution latency under load.
 3. In the merged router set the private runner selector to
    `UNIFORM='["self-hosted","Linux","X64","preloop-ci-uniform"]'`. The
-   routing branch still counts overlapping general, local, PostgreSQL, Chromium
+   current picker counts overlapping general, local, PostgreSQL, Chromium
    and AWS pools independently. Replace those inventory and queue counters
    with one `count_runners "$UNIFORM"` inventory and subtract pending
    `preloop-ci-uniform` jobs once. Use that same count and label for all spill
