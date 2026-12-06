@@ -178,10 +178,16 @@ p.lead {
   font-weight: 500;
 }
 
-.hero-trust-tag:not(:last-child)::after {
+/* The marker leads every tag, so a tag that wraps to a second row still
+   carries its own dot and no row ends on a dangling separator. */
+.hero-trust-tag {
+  padding-left: 0.7rem;
+}
+
+.hero-trust-tag::before {
   content: '';
   position: absolute;
-  right: -0.65rem;
+  left: 0;
   top: 50%;
   width: 3px;
   height: 3px;
@@ -221,8 +227,8 @@ p.lead {
 .hero-install-tabs {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 1.25rem;
+  justify-content: flex-start;
+  gap: 1.75rem;
 }
 
 .hero-install-tab {
@@ -285,6 +291,14 @@ p.lead {
   white-space: nowrap;
   overflow-x: auto;
   padding: 0;
+}
+
+/* Two-column hero: the copy column is a fixed 520px. At the base size the
+   install one-liner is 30px wider than the room left beside the Copy button,
+   which hid the trailing "| sh". 13px leaves room for wider monospace
+   fallbacks than the one measured (SF Mono). */
+.hero-inner.has-visual .hero-install-row {
+  font-size: 0.8125rem;
 }
 
 .hero-install-cmd::-webkit-scrollbar {
