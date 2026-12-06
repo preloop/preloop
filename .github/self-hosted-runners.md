@@ -5,9 +5,11 @@ Backend tests use GitHub-hosted `ubuntu-24.04` by default. Setting
 runner for every selected job, including the serial subprocess tests. A full
 run starts six xdist shards and one serial job. An impact-selected run starts
 only the groups it needs. All groups read one runner label from the picker.
-Self-hosted backend shards use the `CI_LOCAL_SHARD_WORKERS` repository
-variable for their xdist worker count. Set it to an integer from `1` to `16`.
-An unset or invalid value uses `4`. GitHub-hosted shards use `auto`.
+In `ci.yml`, all self-hosted backend shards use the `CI_LOCAL_SHARD_WORKERS`
+repository variable for their xdist worker count. Set it to an integer from
+`1` to `16`. An unset or invalid value uses `4`. Set it to `2` to retain the
+previous count across all private pools. GitHub-hosted shards use `auto`.
+The separate AWS canary uses a fixed two-worker baseline for its rollout check.
 Fork and Dependabot PRs always remain hosted. Trusted same-repository PRs and
 pushes may use the general pool.
 
