@@ -125,6 +125,30 @@ scan_active_jobs() {
   read -r hosted_used queued_general queued_local queued_postgres queued_browser <<< "$result"
 }
 
+# Returns 0 for an assigned private failure, 1 for a clean attempt, and
+# 2 when the complete previous attempt could not be inspected.
+previous_private_failure() {
+  local page jobs result count total failed seen=0
+  [[ "$run_attempt" =~ ^[1-9][0-9]*$ && "${GITHUB_RUN_ID:-}" =~ ^[1-9][0-9]*$ ]] || return 2
+  for ((page=1; page<=20; page++)); do
+    jobs=$(api 10s "repos/${REPO}/actions/runs/${GITHUB_RUN_ID}/attempts/$((run_attempt - 1))/jobs?per_page=100&page=$page" 2>/dev/null) || return 2
+    result=$(jq -er '
+      select((.total_count | type) == "number" and .total_count > 0
+        and (.jobs | type) == "array")
+      | [.total_count, (.jobs | length), any(.jobs[];
+          (.conclusion | IN("failure", "cancelled", "timed_out"))
+          and (.runner_name | type == "string" and length > 0)
+          and (.labels | index("self-hosted") != null))]
+      | @tsv' <<< "$jobs" 2>/dev/null) || return 2
+    read -r total count failed <<< "$result"
+    [[ "$failed" == false ]] || return 0
+    seen=$((seen + count))
+    (( seen == total )) && return 1
+    (( count == 100 && seen < total )) || return 2
+  done
+  return 2
+}
+
 general_online=0
 general_idle=0
 local_idle=0
@@ -136,10 +160,22 @@ aws_browser=0
 hosted_free=1000
 trusted_attempt=false
 scan_truncated=false
-if [[ "${TRUSTED_SOURCE:-false}" != true || "${RUN_ATTEMPT:-1}" != 1 ]]; then
-  note "Untrusted sources and later attempts use hosted runners."
+run_attempt="${RUN_ATTEMPT:-1}"
+out "routing_attempt=$run_attempt"
+if [[ "${TRUSTED_SOURCE:-false}" != true ]]; then
+  note "Untrusted sources use hosted runners."
 elif [[ -z "${RUNNER_READ_TOKEN:-}" ]]; then
   note "CI_RUNNER_READ_TOKEN is unavailable; using hosted runners."
+elif [[ "$run_attempt" != 1 && "${RERUN_RUNNERS:-}" == hosted ]]; then
+  note "CI_RERUN_RUNNERS=hosted; using hosted runners for this rerun."
+elif [[ "$run_attempt" != 1 ]]; then
+  previous_attempt_status=0
+  previous_private_failure || previous_attempt_status=$?
+  case "$previous_attempt_status" in
+    0) note "The previous attempt had a failed, timed-out, or cancelled job on a private runner; using hosted runners." ;;
+    1) note "The previous attempt had no failed or cancelled jobs on private runners."; trusted_attempt=true ;;
+    *) note "Could not inspect the previous attempt's jobs; using hosted runners." ;;
+  esac
 else
   trusted_attempt=true
 fi
@@ -314,7 +350,7 @@ case "${1:-}" in
     private_group_ids=$(jq -er 'if type == "array" then map(numbers) | join(" ") else error("invalid groups") end' \
       <<< "$private_groups" 2>/dev/null) || private_group_ids=""
     aws_limit=0
-    if [[ "$trusted_attempt" == true && -n "$private_group_ids" && "${AWS_RUNNERS:-}" == true &&
+    if [[ "$run_attempt" == 1 && "$trusted_attempt" == true && -n "$private_group_ids" && "${AWS_RUNNERS:-}" == true &&
           "${AWS_BACKEND_RECOVERABLE:-false}" == true ]]; then
       aws_limit="${AWS_MAX_SHARDS:-1}"
       [[ "$aws_limit" =~ ^(0|[1-9][0-9]?)$ ]] || aws_limit=1
@@ -323,8 +359,10 @@ case "${1:-}" in
     hosted_shards=0
     local_shards=0
     aws_shards=0
+    private_eligible=0
     for ((group=1; group<=splits; group++)); do
       if [[ " $private_group_ids " == *" $group "* ]]; then
+        private_eligible=$((private_eligible + 1))
         route postgres
         if [[ "$overflow" == true ]] && (( aws_shards < aws_limit )); then
           # AWS starts a VM on demand, so it needs no idle registration.
@@ -341,6 +379,12 @@ case "${1:-}" in
       esac
       routes+="\"$group\":$picked,"
     done
+    if (( splits > 0 )); then
+      note "Backend private eligibility: $private_eligible/$splits groups fit the job budget. $((splits - private_eligible)) exceed it."
+      if (( private_eligible == 0 && local_postgres > 0 )); then
+        echo "::warning title=No backend shards eligible for private runners::All $splits backend groups exceed the private job budget with $local_postgres idle Postgres-capable runners."
+      fi
+    fi
     out "backend_runner=${routes%,}}"
     private_shards=$((local_shards + aws_shards))
     out "self_hosted=$([ "$private_shards" -gt 0 ] && echo true || echo false)"
