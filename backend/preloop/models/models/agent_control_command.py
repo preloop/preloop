@@ -170,6 +170,10 @@ class AgentControlCommand(Base):
         ForeignKey("user.id", ondelete="SET NULL"),
         nullable=True,
     )
+    # Repository an ``answer`` row (a human item's answer, see
+    # services/human_items.py) is addressed to, so every session of the
+    # item's user in that repository is offered it. NULL on other rows.
+    repo_key: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
 
     account = relationship("Account", foreign_keys=[account_id])
     managed_agent = relationship("ManagedAgent", foreign_keys=[managed_agent_id])
@@ -219,7 +223,7 @@ class AgentControlCommand(Base):
             name="ck_agent_control_command_status",
         ),
         CheckConstraint(
-            "kind IN ('command', 'note')",
+            "kind IN ('command', 'note', 'answer')",
             name="ck_agent_control_command_kind",
         ),
     )

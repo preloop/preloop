@@ -784,8 +784,10 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert attachment.down_revision == scope_grant.revision
     branch_history = script.get_revision("20270125_default_branch_ci")
     assert branch_history.down_revision == attachment.revision
+    human_items = script.get_revision("20270125_human_items")
+    assert human_items.down_revision == branch_history.revision
     org_device = script.get_revision("20270126_claude_org_device")
-    assert org_device.down_revision == branch_history.revision
+    assert org_device.down_revision == human_items.revision
     runner_org_source = script.get_revision("20270127_runner_org_source")
     assert runner_org_source.down_revision == org_device.revision
     org_policy = script.get_revision("20270127_claude_org_policy")
