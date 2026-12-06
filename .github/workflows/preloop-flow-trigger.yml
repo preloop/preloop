@@ -254,14 +254,22 @@ jobs:
           # Inline replies also create COMMENTED reviews under the bot identity,
           # but with an empty body. Those are discussion, not a review verdict.
           # Only this bot counts.
-          reviewed=$(gh api --paginate "repos/$GH_REPO/pulls/$PR_NUMBER/reviews" --jq "
+          reviewed_heads=$(gh api --paginate "repos/$GH_REPO/pulls/$PR_NUMBER/reviews" --jq '
             .[] | select(
-              .commit_id == \"$head\" and .user.login == \"preloop[bot]\" and
-              (.state == \"APPROVED\" or .state == \"CHANGES_REQUESTED\" or
-                (.state == \"COMMENTED\" and
-                  ((.body // \"\") | test(\"[^[:space:]]\"))))
-            ) | .id")
-          if [ -n "$reviewed" ]; then
+              .user.login == "preloop[bot]" and
+              (.state == "APPROVED" or .state == "CHANGES_REQUESTED" or
+                (.state == "COMMENTED" and
+                  ((.body // "") | test("[^[:space:]]"))))
+            ) | .commit_id')
+          if [ "$GITHUB_EVENT_NAME" = workflow_run ]; then
+            # The CI run records the PR head but omits the original PR action.
+            if [ -z "$reviewed_heads" ]; then
+              echo "event_action=opened" >> "$GITHUB_OUTPUT"
+            else
+              echo "event_action=synchronize" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+          if grep -Fxq "$head" <<< "$reviewed_heads"; then
             echo "reviewed=true" >> "$GITHUB_OUTPUT"
           fi
 
@@ -322,7 +330,7 @@ jobs:
           REVIEW_HEAD: ${{ steps.fast-admission.outputs.head }}
           REVIEW_RERUN: ${{ steps.fast-admission.outputs.rerun }}
           EVENT_HEAD_SHA: ${{ inputs.head || github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
-          EVENT_ACTION: ${{ github.event_name == 'workflow_run' && 'synchronize' || github.event.action || 'dispatch' }}
+          EVENT_ACTION: ${{ steps.fast-admission.outputs.event_action || github.event.action || 'dispatch' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail

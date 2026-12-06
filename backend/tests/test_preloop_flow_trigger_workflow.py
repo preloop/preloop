@@ -666,6 +666,32 @@ def test_only_same_repo_review_label_repeats_a_completed_head(
     assert ("rerun=true" in output) is not skip
 
 
+@pytest.mark.parametrize(
+    ("reviews", "action", "dedup"),
+    [
+        ([], "opened", False),
+        ([_review("User", login="octocat")], "opened", False),
+        ([_review("Bot", "COMMENTED", body="")], "opened", False),
+        ([dict(_review("Bot"), commit_id="a" * 40)], "synchronize", False),
+        ([_review("Bot")], "synchronize", True),
+    ],
+)
+def test_fork_run_distinguishes_first_and_follow_up_reviews(
+    tmp_path: Path, reviews: list[dict[str, Any]], action: str, dedup: bool
+) -> None:
+    """Fork CI completion classifies the review using the bot's verdict history."""
+    code, output = _run_fast_admission(
+        tmp_path, fast="success", reviews=reviews, event_name="workflow_run"
+    )
+    assert code == 0
+    assert f"event_action={action}" in output
+    assert ("reviewed=true" in output) is dedup
+    assert (
+        "steps.fast-admission.outputs.event_action"
+        in (_steps()["trigger"]["env"]["EVENT_ACTION"])
+    )
+
+
 @pytest.mark.parametrize("body", [None, "", " \n\t"])
 def test_fast_admission_ignores_bot_inline_reply_reviews(
     tmp_path: Path, body: str | None
