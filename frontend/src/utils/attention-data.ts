@@ -114,6 +114,11 @@ export interface LoadAttentionInputsOptions {
   includeBudgetPolicies?: boolean;
   /** Data the caller already fetched; each entry removes one request. */
   prefetched?: PrefetchedAttentionInputs;
+  /**
+   * Fetch resolved requests for the "Answered, not picked up" lane. The
+   * Overview strip does not draw that lane and passes false.
+   */
+  includeAnsweredItems?: boolean;
   /** Deliver actionable approvals without waiting for background analytics. */
   onApprovalsLoaded?: (approvals: AttentionApproval[]) => void;
 }
@@ -152,6 +157,7 @@ export async function loadAttentionInputs(
     dismissals,
     priceOverrides,
     spendOutliers,
+    answeredItems,
   ] = await Promise.allSettled([
     (prefetched.approvals
       ? Promise.resolve(prefetched.approvals)
@@ -219,6 +225,18 @@ export async function loadAttentionInputs(
     // Findings the server already evaluated (#960). A 403 for an operator
     // without cost access drops the section like any other input.
     getSpendOutliers(),
+    options.includeAnsweredItems === false
+      ? Promise.resolve([] as AttentionApproval[])
+      : // Approved and declined are both answers (a skipped to-do is a
+        // decline); the backend delivers either to the asking agent.
+        Promise.all(
+          (['approved', 'declined'] as const).map((status) =>
+            listApprovalRequests({
+              status,
+              limit: ATTENTION_QUERY.approvalsLimit,
+            })
+          )
+        ).then((lists) => lists.flat()),
   ]);
 
   const dismissalList =
@@ -272,6 +290,12 @@ export async function loadAttentionInputs(
     spendOutliers:
       spendOutliers.status === 'fulfilled' && Array.isArray(spendOutliers.value)
         ? (spendOutliers.value as SpendOutlierFinding[])
+        : [],
+    // Only human items with a non-waiting continuation are read from these;
+    // the derivation drops every other row.
+    answeredItems:
+      answeredItems.status === 'fulfilled' && Array.isArray(answeredItems.value)
+        ? (answeredItems.value as AttentionApproval[])
         : [],
     policyNotices: await policyNotices,
     classifierStatus: await classifierStatus,
