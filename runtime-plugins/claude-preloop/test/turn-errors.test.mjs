@@ -5,7 +5,7 @@ import { test } from "node:test";
 
 import { SessionManager } from "../dist/sessions.js";
 import { PreloopClaudeSidecar } from "../dist/index.js";
-import fs from "node:fs";
+import fs, { realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -21,7 +21,7 @@ const config = {
   control_ws_url: "wss://example.preloop.ai/api/v1/agents/control/ws",
   bearer_token: "agt_secret",
   runtime_principal_id: "claude-code-1",
-  workspace_root: "/tmp/workspace",
+  workspace_root: realpathSync(os.tmpdir()),
 };
 
 function errorResultFactory(state) {
@@ -322,4 +322,31 @@ test("rejects configured binaries without verified prompt UUID support", async (
       { probe: async () => version, isExecutable: () => true, bundledVersion: () => "2.1.330" },
     ), /update Claude Code.*2\.1\.330/i);
   }
+});
+
+test("user interruption reports interrupted and returns the partial reply", async () => {
+  const progress = [];
+  let started;
+  let finish;
+  const waiting = new Promise((resolve) => { started = resolve; });
+  const manager = new SessionManager(config, async ({ prompt }) => ({
+    async interrupt() { finish(); },
+    async *[Symbol.asyncIterator]() {
+      yield { type: "system", subtype: "init", session_id: "s-interrupt" };
+      for await (const message of prompt) {
+        yield { type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "Partial reply" } } };
+        await new Promise((resolve) => { finish = resolve; started(); });
+        yield { type: "result", is_error: true, user_message_uuid: message.uuid,
+          result: "[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null" };
+      }
+    },
+  }), { onLiveProgress: (_id, event) => progress.push(event), log: () => {} });
+  try {
+    const turn = manager.completeTurn({ text: "a long reply", commandId: "turn-1" });
+    await waiting;
+    await manager.interrupt("s-interrupt");
+    assert.deepEqual(await turn, { text: "Partial reply", interrupted: true });
+    assert.equal(progress.at(-1).status, "interrupted");
+    assert.equal(progress.at(-1).final_text, "Partial reply");
+  } finally { manager.stop(); }
 });

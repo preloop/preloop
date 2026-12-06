@@ -113,3 +113,22 @@ test("file changes and MCP calls map to tool events", () => {
   assert.equal(mcp[0].tool_name, "preloop.get_issue");
   assert.deepEqual(sdkProgressEvents({ type: "turn.failed", error: { message: "x" } }, "t")[0].status, "failed");
 });
+
+test("headless assistant updates emit each suffix once and keep partial text on Stop", async () => {
+  const { plugin, sent } = sidecar(streamedFactory([
+    ...EVENTS.slice(0, 2),
+    { type: "item.updated", item: { id: "msg_1", type: "agent_message", text: "partial" } },
+    { type: "item.updated", item: { id: "msg_1", type: "agent_message", text: "partial answer" } },
+  ], true));
+  const running = plugin.dispatch({
+    type: "command", name: "send_message", message_id: "stream",
+    payload: { text: "a long job", start_new_session: true },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  assert.equal(progress(sent).filter((e) => e.kind === "assistant_delta").map((e) => e.delta).join(""), "partial answer");
+  await plugin.dispatch({
+    type: "command", name: "send_message", message_id: "stop",
+    payload: { interrupt: true, session_source_id: "thread-h1", metadata: { target_command_id: "stale" } },
+  });
+  assert.equal((await running).reply_text, "partial answer");
+});

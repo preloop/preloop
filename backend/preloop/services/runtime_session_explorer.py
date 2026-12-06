@@ -109,6 +109,11 @@ def _default_activity_title(activity: Any) -> str:
     """
     activity_type = getattr(activity, "activity_type", None)
     if activity_type == "agent_control_message":
+        metadata = getattr(activity, "metadata_", None) or {}
+        if str(metadata.get("role") or "").lower() == "assistant":
+            return "Assistant message"
+        if metadata.get("kind") == "interrupt":
+            return "Interrupted"
         return "Operator message"
     if activity_type == "transcript_message":
         metadata = getattr(activity, "metadata_", None) or {}

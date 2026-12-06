@@ -73,6 +73,7 @@ export type TurnUsage = {
 export type TurnOutcome = {
   text: string;
   usage?: TurnUsage;
+  interrupted?: true;
 };
 
 export type SdkQueryHandle = AsyncIterable<SdkMessage> & {
@@ -182,7 +183,8 @@ export type LiveProgress =
   | {
       kind: "turn_completed";
       turn_id: string;
-      status: "completed" | "failed";
+      status: "completed" | "failed" | "interrupted";
+      final_text?: string;
       command_id?: string;
     }
   | {
@@ -217,6 +219,7 @@ type TurnWaiter = {
   resolve: (outcome: TurnOutcome) => void;
   reject: (error: Error) => void;
   settled: boolean;
+  interruptRequested?: boolean;
   /** Sent while another turn ran; reported as dequeued when it reaches the head. */
   queued?: boolean;
   timer?: ReturnType<typeof setTimeout>;
@@ -234,6 +237,7 @@ class OwnedSession {
   lastActivity = Date.now();
   private turnWaiters: TurnWaiter[] = [];
   private turnText: string[] = [];
+  private streamedText = "";
   private ended = false;
   /** Aborting it makes the SDK kill the Claude Code child process. */
   readonly abort = new AbortController();
@@ -290,6 +294,7 @@ class OwnedSession {
       event.delta?.type === "text_delta" &&
       event.delta.text
     ) {
+      this.streamedText += event.delta.text;
       this.emitLive({
         kind: "assistant_delta",
         turn_id: `turn-${this.liveTurn}`,
@@ -299,13 +304,13 @@ class OwnedSession {
     }
   }
 
-  private endLiveTurn(failed: boolean, finalText?: string): void {
+  private endLiveTurn(status: "completed" | "failed" | "interrupted", finalText?: string): void {
     if (!this.liveTurnOpen) return;
     this.liveTurnOpen = false;
     this.emitLive({
       kind: "turn_completed",
       turn_id: `turn-${this.liveTurn}`,
-      status: failed ? "failed" : "completed",
+      status,
       // The contract's turn_completed carries the reply for push and recaps.
       ...(finalText ? { final_text: finalText } : {}),
     });
@@ -362,15 +367,23 @@ class OwnedSession {
             (message.user_message_uuid ? [message.user_message_uuid] : []));
           const answered = this.turnWaiters.filter(item => ids.has(item.uuid));
           if (!answered.length) continue;
-          const reply = message.result ?? this.turnText.join("\n").trim();
+          const failed = resultIsError(message);
+          const interrupted = failed && (answered.some((waiter) => waiter.interruptRequested)
+            || /^\[ede_diagnostic\] result_type=user(?:\s|$)/.test(message.result ?? ""));
+          const reply = interrupted
+            ? this.streamedText || this.turnText.join("\n").trim()
+            : message.result ?? this.turnText.join("\n").trim();
           this.turnText = [];
-          this.endLiveTurn(resultIsError(message), reply);
+          this.streamedText = "";
+          this.endLiveTurn(interrupted ? "interrupted" : failed ? "failed" : "completed", reply);
           for (const waiter of answered) {
             this.removeWaiter(waiter);
             if (waiter.settled) continue;
             waiter.settled = true;
             clearTimeout(waiter.timer);
-            if (resultIsError(message)) {
+            if (interrupted) {
+              waiter.resolve({ text: reply, interrupted: true });
+            } else if (failed) {
               waiter.reject(new Error(`Claude Code turn failed: ${resultErrorText(message)}`));
             } else {
               const usage = readTurnUsage(message);
@@ -390,7 +403,7 @@ class OwnedSession {
           error instanceof Error ? error : new Error(String(error));
       }
     } finally {
-      this.endLiveTurn(true);
+      this.endLiveTurn("failed");
       this.ended = true;
       const error = this.endError
         ? new Error(`Claude Code session ended: ${this.endError.message}`)
@@ -499,8 +512,9 @@ class OwnedSession {
             if (this.stopOnTimeout) {
               this.terminate();
             } else if (!this.turnWaiters.length) {
-              this.endLiveTurn(true);
+              this.endLiveTurn("failed");
               this.turnText = [];
+              this.streamedText = "";
               void this.interrupt().catch(() => {});
             }
           }
@@ -531,7 +545,14 @@ class OwnedSession {
     if (!this.handle) {
       throw new Error("session has no active SDK handle");
     }
-    await this.handle.interrupt();
+    const active = this.turnWaiters[0];
+    if (active) active.interruptRequested = true;
+    try {
+      await this.handle.interrupt();
+    } catch (error) {
+      if (active) active.interruptRequested = false;
+      throw error;
+    }
   }
 
   close(): void {
@@ -893,12 +914,14 @@ export class SessionManager {
         params.onProgress,
         params.commandId,
       );
-      params.onProgress?.({
-        kind: "summary",
-        summary: `Turn completed in ${Date.now() - started}ms; tokens: ${reply.usage?.total_tokens ?? "unknown"}`,
-      });
+      if (!reply.interrupted) {
+        params.onProgress?.({
+          kind: "summary",
+          summary: `Turn completed in ${Date.now() - started}ms; tokens: ${reply.usage?.total_tokens ?? "unknown"}`,
+        });
+      }
       this.log(
-        `turn end session=${label()} outcome=completed duration_ms=${Date.now() - started} model=${modelLabel} execution_id=${executionLabel} binary=${binary}`,
+        `turn end session=${label()} outcome=${reply.interrupted ? "interrupted" : "completed"} duration_ms=${Date.now() - started} model=${modelLabel} execution_id=${executionLabel} binary=${binary}`,
       );
       return reply;
     } catch (error) {
@@ -949,7 +972,7 @@ export class SessionManager {
 
   /** Working directory of a live owned session. */
   sessionCwd(sessionId: string): string | undefined {
-    return this.findBySessionId(sessionId)?.cwd;
+    return this.findBySessionId(sessionId)?.cwd ?? this.restored.get(sessionId) ?? undefined;
   }
 
   /** Close owned SDK sessions so a local `claude --resume` can take the TTY. */

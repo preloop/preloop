@@ -13,6 +13,7 @@ import { employeeClientOptionsFor } from "./employee.js";
 
 import type { ControlConfig } from "./config.js";
 import { resolveSandboxMode } from "./config.js";
+import { AppServerDriver, stdioTransportFactory } from "./app-server-client.js";
 import type { AppServerEvent } from "./app-server-client.js";
 import { SdkThreadEvent, sdkProgressEvents } from "./sdk-progress.js";
 
@@ -30,6 +31,7 @@ export type CodexUsage = {
 export type CodexTurn = {
   finalResponse: string;
   usage: CodexUsage | null;
+  interrupted?: true;
 };
 
 export type CodexThreadOptions = {
@@ -143,7 +145,11 @@ export function clientOptionsFor(
 ): { codexPathOverride?: string; apiKey?: string; baseUrl?: string; env?: Record<string, string>; config?: Record<string, unknown> } {
   if (config.codex_employee_scoped) return employeeClientOptionsFor(config);
   return {
-    env: { ...Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === "string")), PRELOOP_CONTROL_OWNED: "1" },
+    env: {
+      ...Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === "string")),
+      ...(config.codex_home ? { CODEX_HOME: config.codex_home } : {}),
+      PRELOOP_CONTROL_OWNED: "1",
+    },
     ...(config.codex_path ? { codexPathOverride: config.codex_path } : {}),
     ...(config.codex_gateway_api_key ? { apiKey: config.codex_gateway_api_key } : {}),
     ...(config.codex_gateway_base_url ? { baseUrl: config.codex_gateway_base_url } : {}),
@@ -259,6 +265,7 @@ export function wrapThread(thread: SdkThread): CodexThread {
       const { events } = await thread.runStreamed(input, { signal: options.signal });
       let finalResponse = "";
       let usage: CodexUsage | null = null;
+      const assistantItems = new Map<string, string>();
       // exec has no turn id; one per run keeps a turn's events together.
       const turnId = randomUUID();
       const progress = (event: SdkThreadEvent) => {
@@ -269,16 +276,35 @@ export function wrapThread(thread: SdkThread): CodexThread {
       try {
         for await (const event of events) {
           if (event.type === "thread.started" && event.thread_id) await options.onSessionStarted(event.thread_id);
-          progress(event as SdkThreadEvent);
-          if (event.type === "item.completed" && event.item?.type === "agent_message") finalResponse = event.item.text ?? "";
-          else if (event.type === "turn.completed") usage = event.usage ?? null;
-          else if (event.type === "turn.failed") throw new Error(event.error?.message ?? "Codex turn failed");
+          const sdkEvent: SdkThreadEvent = event;
+          if (sdkEvent.item?.type === "agent_message" && sdkEvent.item.text) {
+            const item = sdkEvent.item;
+            const key = item.id ?? "";
+            const previous = assistantItems.get(key) ?? "";
+            const text = sdkEvent.item.text;
+            assistantItems.set(key, text);
+            if (event.type === "item.completed") finalResponse = text;
+            progress({ ...sdkEvent, item: { ...item, text: text.slice(previous.length) } });
+          } else if (event.type === "turn.failed") {
+            if (!options.signal?.aborted) progress(sdkEvent);
+            throw new Error(event.error?.message ?? "Codex turn failed");
+          } else {
+            progress(sdkEvent);
+            if (event.type === "turn.completed") usage = event.usage ?? null;
+          }
         }
       } catch (error) {
-        if (options.signal?.aborted && thread.id && options.onProgress) {
-          options.onProgress(thread.id, { kind: "turn_completed", turn_id: turnId, status: "interrupted", duration_ms: null });
+        if (!options.signal?.aborted) throw error;
+      }
+      if (options.signal?.aborted) {
+        const partial = [...assistantItems.values()].join("\n");
+        if (thread.id) {
+          options.onProgress?.(thread.id, {
+            kind: "turn_completed", turn_id: turnId, status: "interrupted", duration_ms: null,
+            final_text: partial,
+          });
         }
-        throw error;
+        return { finalResponse: partial, usage, interrupted: true };
       }
       return { finalResponse, usage };
     },
@@ -298,6 +324,50 @@ export async function ensureSdkClient(
     return created.load();
   }
   return created;
+}
+
+/**
+ * Owned Talk threads use private app-server turns for token streaming.
+ * Fall back to the SDK only if app-server cannot initialize, before any turn.
+ */
+function streamingClient(config: ControlConfig, sdk: CodexClient): CodexClient {
+  const thread = (options: CodexThreadOptions, resumeId?: string): CodexThread => {
+    let id = resumeId ?? null;
+    return {
+      get id() { return id; },
+      async run(input, runOptions) {
+        const driver = new AppServerDriver({
+          owned: true,
+          transportFactory: stdioTransportFactory(
+            config.codex_path, config.codex_home, options.workingDirectory, true,
+          ),
+        });
+        let client: CodexClient = driver;
+        try {
+          await driver.ready();
+        } catch {
+          driver.stop();
+          client = sdk;
+        }
+        const native = id ? client.resumeThread(id, options) : client.startThread(options);
+        try {
+          return await native.run(input, {
+            ...runOptions,
+            onSessionStarted: async (startedId) => {
+              id = startedId;
+              await runOptions?.onSessionStarted?.(startedId);
+            },
+          });
+        } finally {
+          id = native.id ?? id;
+        }
+      },
+    };
+  };
+  return {
+    startThread: (options) => thread(options),
+    resumeThread: (id, options) => thread(options, id),
+  };
 }
 
 export class SessionManager {
@@ -356,7 +426,12 @@ export class SessionManager {
       codex_gateway_api_key: gateway.api_key,
       codex_gateway_base_url: gateway.base_url, codex_model: gateway.model,
     } : this.config;
-    const client = gateway ? await ensureSdkClient(this.clientFactory, taskConfig) : await this.clientOrLoad();
+    const sdk = gateway ? await ensureSdkClient(this.clientFactory, taskConfig) : await this.clientOrLoad();
+    const streamTalk = this.clientFactory === sdkCodexClientFactory
+      && taskConfig.codex_app_server_enabled !== false && !taskConfig.codex_employee_scoped
+      && !taskConfig.codex_gateway_api_key && !taskConfig.codex_gateway_base_url
+      && params.metadata?.source !== "flow_execution" && !gateway;
+    const client = streamTalk ? streamingClient(taskConfig, sdk) : sdk;
     const cwd = (resumeId && this.restored.get(resumeId)) || params.cwd;
     const options = threadOptionsFor(taskConfig, cwd);
     if (params.model) options.model = params.model;
@@ -399,7 +474,6 @@ export class SessionManager {
       }
     }
     if (resume) this.restored.delete(resume);
-    if (params.commandId) this.commandSessions.set(params.commandId, session);
     const limits = params.metadata?.["run_limits"] as Record<string, number> | undefined;
     if (limits?.max_history_chars && params.text.length > limits.max_history_chars) {
       throw new Error("Employee prompt exceeds configured context limit");
@@ -425,9 +499,11 @@ export class SessionManager {
         await owned.activeRun;
         if (position > 0) params.onDequeued?.(owned.thread.id ?? undefined);
         this.applyOverrides(owned, params);
+        if (params.commandId) this.commandSessions.set(params.commandId, owned);
         params.onDelivery?.("sent");
         return await this.runTurn(owned, input, timeoutMs, params.onSessionStarted, params.onProgress);
       } finally {
+        if (params.commandId) this.commandSessions.delete(params.commandId);
         owned.depth -= 1;
       }
     };
@@ -464,7 +540,8 @@ export class SessionManager {
     onSessionStarted?: (id: string, cwd?: string) => void,
     onProgress?: (threadId: string, event: AppServerEvent) => void,
   ): Promise<TurnOutcome> {
-    if (session.thread.id) onSessionStarted?.(session.thread.id, session.cwd);
+    const registeredId = session.thread.id;
+    if (registeredId) onSessionStarted?.(registeredId, session.cwd);
     const controller = new AbortController();
     session.controller = controller;
     session.lastActivity = Date.now();
@@ -486,7 +563,7 @@ export class SessionManager {
         }
         const running = session.thread.run(text, { signal: controller.signal, onProgress, onSessionStarted: async id => {
           this.remember(session);
-          onSessionStarted?.(id, session.cwd);
+          if (id !== registeredId) onSessionStarted?.(id, session.cwd);
           await session.registrar.register(id, session.cwd);
         } });
         session.activeRun = running.then(resolve, reject);
@@ -498,6 +575,7 @@ export class SessionManager {
         working_directory: session.cwd,
         session_id: session.thread.id ?? undefined,
         usage: turn.usage ?? null,
+        ...(turn.interrupted ? { stopped: true } : {}),
       };
     } catch (error) {
       if (timedOut) {
@@ -527,9 +605,10 @@ export class SessionManager {
 
   /** Abort the in-flight run on an owned thread. */
   async interrupt(targetSessionId?: string, commandId?: string): Promise<void> {
-    const session = commandId ? this.commandSessions.get(commandId) : targetSessionId
-      ? this.find(targetSessionId)
-      : this.mostRecent();
+    const commandSession = commandId ? this.commandSessions.get(commandId) : undefined;
+    const target = targetSessionId ? this.find(targetSessionId) : undefined;
+    const session = target ?? commandSession
+      ?? (!targetSessionId && !commandId ? this.mostRecent() : undefined);
     if (!session || !session.controller) {
       throw new Error(
         "interrupt is only supported for sessions owned by the sidecar; " +
@@ -565,6 +644,11 @@ export class SessionManager {
       }
     }
     return latest;
+  }
+
+  /** Working directory of an owned thread, including a restored thread. */
+  sessionCwd(sessionId: string): string | undefined {
+    return this.find(sessionId)?.cwd ?? this.restored.get(sessionId) ?? undefined;
   }
 
   ownedSessionIds(): string[] {

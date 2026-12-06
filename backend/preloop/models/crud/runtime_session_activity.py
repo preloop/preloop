@@ -961,13 +961,25 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         )
         if existing is not None:
             return existing
+        if kind == "summary":
+            # The turn-summary line ("Turn completed in N ms") is status, not
+            # conversation: it is broadcast to live viewers but never stored.
+            return original
+        safe_summary = (scrub_secrets(summary) or "")[:2000]
+        if kind == "assistant" and self._result_repeats_progress(
+            db,
+            account_id=account_id,
+            command_id=command_id,
+            text=safe_summary,
+        ):
+            # A late streaming copy of a reply that is already stored.
+            return original
         metadata = {
             "command_id": command_id,
             "progress_id": identity,
             "source": "agent_control_progress",
             "role": "assistant",
         }
-        safe_summary = (scrub_secrets(summary) or "")[:2000]
         if kind == "tool" and call_id and tool_name:
             source = (original.metadata_ or {}).get("source_metadata") or {}
             source = source if isinstance(source, dict) else {}
@@ -1066,6 +1078,13 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
                 db.commit()
             return original
 
+        self._drop_progress_copies(
+            db,
+            account_id=account_id,
+            runtime_session_id=runtime_session_id,
+            command_id=command_id,
+            message=message,
+        )
         result_metadata = {
             **(metadata or {}),
             # Identity and deduplication markers belong to the server. Runtime
@@ -1085,6 +1104,119 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             timestamp=timestamp,
             commit=commit,
         )
+
+    @staticmethod
+    def _same_reply(progress_text: str, reply_text: str) -> bool:
+        """Whether a stored progress line is a copy of the final reply.
+
+        Progress lines are capped at 2000 characters, so a capped line that
+        starts the reply is a copy too.
+        """
+        progress_text = progress_text.strip()
+        reply_text = reply_text.strip()
+        if not progress_text or not reply_text:
+            return False
+        if progress_text == reply_text:
+            return True
+        return len(progress_text) >= 2000 and reply_text.startswith(progress_text)
+
+    def _result_repeats_progress(
+        self, db: Session, *, account_id: Any, command_id: str, text: str
+    ) -> bool:
+        """Whether the command's stored reply already holds ``text``."""
+        result = (
+            db.query(self.model)
+            .filter(
+                self.model.account_id == account_id,
+                self.model.activity_type == "agent_control_message",
+                self.model.metadata_["command_id"].astext == command_id,
+                self.model.metadata_["source"].astext == "agent_control_result",
+            )
+            .first()
+        )
+        return result is not None and self._same_reply(text, result.summary or "")
+
+    def _drop_progress_copies(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        runtime_session_id: Any,
+        command_id: str,
+        message: str,
+    ) -> None:
+        """Delete streamed assistant lines that repeat the final reply.
+
+        A runtime streams the reply as progress and then reports it as the
+        result. Only the result is kept, so every client shows the reply once
+        whatever it renders. Intermediate assistant text (between tool calls)
+        differs from the reply and stays.
+        """
+        from preloop.models.crud import crud_session_search_document
+        from preloop.models.models.session_search_document import (
+            SOURCE_KIND_TRANSCRIPT_MESSAGE,
+        )
+
+        rows = (
+            db.query(self.model)
+            .filter(
+                self.model.account_id == account_id,
+                self.model.runtime_session_id == runtime_session_id,
+                self.model.activity_type == "agent_control_message",
+                self.model.metadata_["command_id"].astext == command_id,
+                self.model.metadata_["source"].astext == "agent_control_progress",
+            )
+            .all()
+        )
+        for row in rows:
+            if not self._same_reply(row.summary or "", message):
+                continue
+            crud_session_search_document.delete_for_source(
+                db, source_kind=SOURCE_KIND_TRANSCRIPT_MESSAGE, source_id=str(row.id)
+            )
+            db.delete(row)
+
+    def first_prompts(
+        self, db: Session, *, account_id: Any, runtime_session_ids: Sequence[Any]
+    ) -> dict[str, str]:
+        """The first prompt typed into each session, for untitled sessions.
+
+        Args:
+            db: Database session.
+            account_id: Account the sessions belong to.
+            runtime_session_ids: Sessions to look up.
+
+        Returns:
+            Session id to the first operator prompt or hook ``user_prompt``
+            text. Agent replies, progress and interrupts are not prompts.
+        """
+        wanted = [str(value) for value in runtime_session_ids]
+        if not wanted:
+            return {}
+        role = self.model.metadata_["role"].astext
+        kind = self.model.metadata_["kind"].astext
+        rows = (
+            db.query(self.model.runtime_session_id, self.model.summary)
+            .filter(
+                self.model.account_id == account_id,
+                self.model.runtime_session_id.in_(wanted),
+                self.model.summary.isnot(None),
+                self.model.summary != "",
+                or_(
+                    self.model.activity_type == "user_prompt",
+                    and_(
+                        self.model.activity_type == "agent_control_message",
+                        role.is_distinct_from("assistant"),
+                        kind.is_distinct_from("interrupt"),
+                        kind.is_distinct_from("operator_note"),
+                    ),
+                ),
+            )
+            .distinct(self.model.runtime_session_id)
+            .order_by(self.model.runtime_session_id, self.model.timestamp.asc())
+            .all()
+        )
+        return {str(session_id): summary for session_id, summary in rows}
 
     def list_for_runtime_session(
         self,

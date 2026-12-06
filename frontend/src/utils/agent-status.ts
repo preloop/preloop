@@ -212,6 +212,8 @@ export interface AgentStatusInput {
   modelBusy?: boolean;
   /** Name of a tool observed running. */
   runningTool?: string | null;
+  /** The agent is streaming reply text right now. */
+  writing?: boolean;
   /** A PreToolUse hook (policy check) is in flight. */
   hookRunning?: boolean;
   pendingApprovals?: number;
@@ -349,9 +351,12 @@ export function deriveAgentStatus(input: AgentStatusInput): AgentStatus {
     turnOpen &&
     startedAt !== null &&
     now - lastSeen <= STALE_WORKING_MS;
+  // A turn that ended is over: a tool row still marked running (its end was
+  // never reported) must not keep the strip ticking on an idle session.
+  const runningTool = turnOpen ? input.runningTool : null;
   const busy =
     Boolean(input.hookRunning) ||
-    Boolean(input.runningTool) ||
+    Boolean(runningTool) ||
     Boolean(input.modelBusy) ||
     serverWorking;
 
@@ -368,7 +373,7 @@ export function deriveAgentStatus(input: AgentStatusInput): AgentStatus {
     }
     const phase: AgentPhase = input.hookRunning
       ? 'hook_running'
-      : input.runningTool
+      : runningTool && !input.writing
         ? 'tool_running'
         : 'thinking';
     if (runtime === 'claude') {
@@ -377,8 +382,8 @@ export function deriveAgentStatus(input: AgentStatusInput): AgentStatus {
       if (phase !== 'hook_running' && tokens > 0)
         parts.push(`↓ ${fmtTokens(tokens)} tokens`);
       if (phase === 'hook_running') parts.push('running PreToolUse hook');
-      else if (phase === 'tool_running')
-        parts.push(`running ${input.runningTool}`);
+      else if (phase === 'tool_running') parts.push(`running ${runningTool}`);
+      else if (input.writing) parts.push('writing');
       else
         parts.push(
           thinkingLabel(startedAt !== null ? (now - startedAt) / 1000 : 0)
@@ -398,8 +403,10 @@ export function deriveAgentStatus(input: AgentStatusInput): AgentStatus {
       phase === 'hook_running'
         ? ' · Running hook'
         : phase === 'tool_running'
-          ? ` · ${CODEX_STATUS.running} ${input.runningTool}`
-          : '';
+          ? ` · ${CODEX_STATUS.running} ${runningTool}`
+          : input.writing
+            ? ' · Writing'
+            : '';
     return result(phase, 'working', {
       line: `${header} (${elapsed}${hint})${suffix}`,
       glyph: 'codex',
@@ -488,6 +495,8 @@ export interface AgentTurnInfo {
   turnInterrupted?: boolean | null;
   /** Tool reported running by live progress events. */
   runningTool?: string | null;
+  /** Reply text is streaming (assistant progress after the last tool). */
+  writing?: boolean | null;
   /** Codex: the first bold span of this turn's reasoning summary. */
   reasoningTitle?: string | null;
   /** Reasoning summary text streamed so far in this turn (bounded). */
@@ -547,6 +556,7 @@ export function applyTurnEvent(
         turnEndedAt: null,
         turnInterrupted: null,
         runningTool: null,
+        writing: null,
       };
     case 'runtime_session_tool_ended':
       return { ...turn, turnState: state ?? turn.turnState, runningTool: null };
@@ -557,6 +567,7 @@ export function applyTurnEvent(
         turnEndedAt: at,
         turnInterrupted: payload.interrupted === true,
         runningTool: null,
+        writing: false,
       };
     case 'runtime_session_waiting_for_input':
       return {
@@ -570,6 +581,16 @@ export function applyTurnEvent(
     case 'managed_agent_session_progress':
       return applySessionProgress(turn, payload, at);
     case 'managed_agent_command_progress':
+      if (payload.kind === 'summary')
+        // The turn-summary line ("Turn completed in N ms") is the last
+        // progress of a command: the turn is over.
+        return {
+          ...turn,
+          turnState: turn.turnState === 'ended' ? 'ended' : 'your_turn',
+          turnEndedAt: at,
+          runningTool: null,
+          writing: false,
+        };
       return {
         ...turn,
         turnState: turn.turnState === 'ended' ? 'ended' : 'working',
@@ -580,6 +601,7 @@ export function applyTurnEvent(
           payload.kind === 'tool' && typeof payload.tool_name === 'string'
             ? payload.tool_name
             : null,
+        writing: payload.kind === 'assistant',
       };
     default:
       return turn;
@@ -627,6 +649,7 @@ function applySessionProgress(
         turnEndedAt: null,
         turnInterrupted: null,
         runningTool: null,
+        writing: null,
         reasoningTitle: null,
         reasoningText: null,
         outputTokens: null,
@@ -641,6 +664,7 @@ function applySessionProgress(
         turnEndedAt: at,
         turnInterrupted: payload.status === 'interrupted',
         runningTool: null,
+        writing: false,
       };
     case 'status_title': {
       // Reasoning summary deltas: the header is the first bold span of the
@@ -657,6 +681,7 @@ function applySessionProgress(
       return {
         ...open,
         runningTool: str(payload.tool_name) || str(payload.command) || 'tool',
+        writing: false,
       };
     case 'tool_end':
       return { ...open, runningTool: null };
@@ -670,7 +695,7 @@ function applySessionProgress(
         : open;
     }
     case 'assistant_delta':
-      return open;
+      return { ...open, writing: true };
     default:
       return turn;
   }

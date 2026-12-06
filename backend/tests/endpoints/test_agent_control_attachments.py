@@ -181,3 +181,49 @@ def test_reported_capability_ids_allow_upload_without_patching(
         assert still_refused.status_code == 409, still_refused.text
     finally:
         agent_control_manager._presence.pop(str(agent.id), None)
+
+
+def test_signed_in_viewer_gets_an_image_preview_for_the_prompt_bubble(
+    client: Any, db_session: Any, test_user: Any
+) -> None:
+    """The timeline row points at a preview the console can load itself."""
+    from preloop.api.endpoints.agent_control import _timeline_attachments
+    from preloop.utils.redaction import redact_dict
+
+    agent = _agent(client, db_session, test_user, "openclaw-attach-preview")
+    with patch(CAPS, return_value=True):
+        image = _upload(client, agent, "shot.png", PNG, "image/png").json()
+        text = _upload(client, agent, "notes.txt", b"hello", "text/plain").json()
+    entries = resolve_attachments(
+        db_session,
+        test_user.account_id,
+        agent.id,
+        [image["attachment_id"], text["attachment_id"]],
+    )
+    stored = redact_dict({"attachments": _timeline_attachments(agent.id, entries)})
+    [shown, plain] = stored["attachments"]
+    assert shown["filename"] == "shot.png" and shown["kind"] == "image"
+    assert plain["kind"] == "file" and plain["preview_url"] is None
+
+    preview = client.get(shown["preview_url"])
+    assert preview.status_code == 200
+    assert preview.content == PNG
+    not_image = (
+        f"/api/v1/agents/{agent.id}/control/attachments/{text['attachment_id']}/preview"
+    )
+    assert client.get(not_image).status_code == 404
+
+
+def test_preview_route_documents_every_served_image_type() -> None:
+    """The OpenAPI response lists each image type the preview serves."""
+    from preloop.api.endpoints.agent_control_attachments import (
+        IMAGE_CONTENT_TYPES,
+        router,
+    )
+
+    [route] = [
+        r
+        for r in router.routes
+        if getattr(r, "path", "").endswith("/attachments/{attachment_id}/preview")
+    ]
+    assert set(route.responses[200]["content"]) == set(IMAGE_CONTENT_TYPES)

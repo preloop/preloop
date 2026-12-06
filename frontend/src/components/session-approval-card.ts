@@ -24,6 +24,21 @@ import type { AnswerForm } from './answer-form';
 import './approval-rule-context-block';
 
 /** Decisions always pass through the existing authenticated workflow API. */
+/** The resolved card's state chip, with a literal variant per state. */
+function resolvedChip(variant: string, label: string) {
+  if (variant === 'success')
+    return html`<sl-badge pill class="chip" variant="success"
+      >${label}</sl-badge
+    >`;
+  if (variant === 'danger')
+    return html`<sl-badge pill class="chip" variant="danger"
+      >${label}</sl-badge
+    >`;
+  return html`<sl-badge pill class="chip" variant="neutral"
+    >${label}</sl-badge
+  >`;
+}
+
 @customElement('session-approval-card')
 export class SessionApprovalCard extends LitElement {
   @property({ attribute: false }) request!: ApprovalRequest;
@@ -64,6 +79,19 @@ export class SessionApprovalCard extends LitElement {
         padding: 0.8rem;
         background: var(--sl-color-neutral-50);
         overflow-wrap: anywhere;
+      }
+      article.resolved {
+        border-color: var(--console-hairline, var(--sl-color-neutral-200));
+        display: flex;
+        gap: 0.6rem;
+        align-items: center;
+        padding: 0.4rem 0.8rem;
+      }
+      pre.command {
+        background: var(--console-page, var(--sl-color-neutral-0));
+        padding: 0.5rem 0.6rem;
+        border-radius: var(--sl-border-radius-medium);
+        font-family: var(--console-font-mono, ui-monospace, monospace);
       }
       article:focus-visible {
         outline: 2px solid var(--sl-color-primary-600);
@@ -279,6 +307,34 @@ export class SessionApprovalCard extends LitElement {
       awaitsMyDecision(r, this.now) &&
       !this.voted;
     const keyboardChoices = enabled && !r.is_question;
+    const resolution = resolvedLine(r.status, (r as { scope?: unknown }).scope);
+    if (resolution && r.resolved_at && !r.is_question) {
+      // A decided request collapses to one line, like native approvals.
+      const by = approvedAtTimeout
+        ? 'Preloop'
+        : r.was_bypassed
+          ? 'Bypass'
+          : r.decided_by_ai
+            ? 'AI decision'
+            : r.decided_by_human
+              ? 'Human decision'
+              : '';
+      return html`<article
+        class="resolved"
+        aria-label=${`Approval for ${r.tool_name}`}
+        data-testid="approval-resolved"
+      >
+        <header>
+          <span>${r.tool_name}</span>${resolvedChip(
+            approvedAtTimeout ? 'neutral' : approvalStatusVariant(r.status),
+            approvedAtTimeout ? 'Approved at timeout' : resolution
+          )}
+        </header>
+        ${by ? html`<span class="keys">Resolved · ${by}</span>` : nothing}
+        <a href=${`/console/approval/${encodeURIComponent(r.id)}`}>Details</a>
+      </article>`;
+    }
+    const command = commandOf(r.tool_args);
     return html`<article
       aria-label=${`Approval for ${r.tool_name}`}
       tabindex=${keyboardChoices ? '0' : nothing}
@@ -295,7 +351,14 @@ export class SessionApprovalCard extends LitElement {
           >${approvedAtTimeout ? 'Approved at timeout' : approvalStatusLabel(r.status)}</sl-badge
         >
       </header>
-      <p>${r.summary || ''}</p>
+      ${
+        command
+          ? html`<pre
+              class="command"
+              data-testid="approval-command"
+            ><code>${command}</code></pre>`
+          : html`<p>${r.summary || ''}</p>`
+      }
       ${r.status === 'pending' && r.timeout_approval_notice ? html`<p>${r.timeout_approval_notice}</p>` : nothing}
       <div>
         Requested
@@ -397,4 +460,29 @@ export class SessionApprovalCard extends LitElement {
       >
     </article>`;
   }
+}
+
+/** The shell command a tool call runs, when its arguments name one. */
+export function commandOf(args: unknown): string | null {
+  if (!args || typeof args !== 'object') return null;
+  const value = (args as Record<string, unknown>).command;
+  if (typeof value === 'string' && value.trim()) return value;
+  if (Array.isArray(value) && value.every((part) => typeof part === 'string')) {
+    return value.join(' ') || null;
+  }
+  return null;
+}
+
+/** One-line outcome of a decided request, or null while undecided. */
+export function resolvedLine(status: unknown, scope: unknown): string | null {
+  const scopes: Record<string, string> = {
+    once: 'once',
+    session: 'for this session',
+    always: 'always',
+  };
+  const suffix =
+    typeof scope === 'string' && scopes[scope] ? ` ${scopes[scope]}` : '';
+  if (status === 'approved') return `Approved${suffix}`;
+  if (status === 'denied' || status === 'declined') return 'Denied';
+  return null;
 }

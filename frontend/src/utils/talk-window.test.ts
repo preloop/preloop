@@ -85,63 +85,32 @@ describe('talk-window', () => {
     );
   });
 
-  it('opens a named popup with the saved geometry', () => {
-    saveTalkWindowGeometry('agent-1', {
-      width: 600,
-      height: 700,
-      left: 20,
-      top: 30,
-    });
-    const fakeWindow = { closed: false, focus: sinon.spy() };
-    openStub.returns(fakeWindow);
+  it('continues in place instead of opening a popup', async () => {
+    const router = await import('../router');
+    const goStub = sinon.stub(router.Router, 'go');
 
-    const result = openTalkWindow(agent, { id: 'sess-2' });
-
-    expect(result.outcome).to.equal('window');
-    expect(openStub.calledOnce).to.be.true;
-    const [url, name, features] = openStub.firstCall.args;
-    expect(url).to.equal(
-      '/console/agents/agent-1/talk?session=sess-2&window=1'
+    const result = openTalkWindow(
+      agent,
+      { id: 'sess-2' },
+      {
+        sourceContext: 'sessions-list',
+      }
     );
-    expect(name).to.equal('preloop-talk-agent-1');
-    expect(features).to.contain('width=600');
-    expect(features).to.contain('height=700');
-    expect(features).to.contain('left=20');
-    expect(features).to.contain('top=30');
-    expect(fakeWindow.focus.calledOnce).to.be.true;
+
+    expect(result.outcome).to.equal('navigated');
+    expect(openStub.called, 'no popup').to.be.false;
+    expect(goStub.firstCall.args[0]).to.equal(
+      '/console/agents/agent-1/talk?session=sess-2&source=sessions-list'
+    );
   });
 
-  it('focuses the window a second click instead of opening another', () => {
-    const fakeWindow = { closed: false, focus: sinon.spy() };
-    openStub.returns(fakeWindow);
-
-    openTalkWindow(agent);
-    const second = openTalkWindow(agent);
-
-    expect(second.outcome).to.equal('focused');
-    expect(openStub.calledOnce).to.be.true;
-    expect(fakeWindow.focus.callCount).to.equal(2);
-  });
-
-  it('offers a new tab when the popup is blocked', () => {
-    openStub.returns(null);
-
-    const result = openTalkWindow(agent);
-
-    expect(result.outcome).to.equal('blocked');
-    const alert = document.querySelector('sl-alert');
-    expect(alert, 'a toast explains the block').to.exist;
-    expect(alert!.textContent).to.contain('Your browser blocked the window');
-    const action = alert!.querySelector('[data-toast-action]');
-    expect(action, 'the toast carries the fallback').to.exist;
-    expect(action!.textContent!.trim()).to.equal('Open in a new tab');
-
-    openStub.resetHistory();
-    openStub.returns({ closed: false, focus: () => {} });
-    action!.dispatchEvent(new Event('click'));
-    expect(openStub.firstCall.args[0]).to.equal('/console/agents/agent-1/talk');
-    expect(openStub.firstCall.args[1]).to.equal('_blank');
-    alert!.remove();
+  it('leaves navigation to a caller that defers it', async () => {
+    const router = await import('../router');
+    const goStub = sinon.stub(router.Router, 'go');
+    const result = openTalkWindow(agent, null, { deferNavigation: true });
+    expect(result.outcome).to.equal('deferred');
+    expect(goStub.called).to.be.false;
+    expect(openStub.called).to.be.false;
   });
 
   it('carries the entry point into the url', () => {
@@ -154,50 +123,8 @@ describe('talk-window', () => {
     ).to.equal(
       '/console/agents/agent-1/talk?session=sess-2&source=agents-list'
     );
-    expect(
-      talkWindowUrl('agent-1', undefined, {
-        sourceContext: 'dashboard-active-agents',
-      })
-    ).to.equal(
-      '/console/agents/agent-1/talk?source=dashboard-active-agents&window=1'
-    );
-    // No entry point, no parameter: the window falls back to its own shape.
     expect(talkWindowUrl('agent-1', undefined, {})).to.equal(
       '/console/agents/agent-1/talk?window=1'
-    );
-
-    const fakeWindow = { closed: false, focus: sinon.spy() };
-    openStub.returns(fakeWindow);
-    openTalkWindow(agent, undefined, { sourceContext: 'agent-detail-view' });
-    expect(openStub.firstCall.args[0]).to.equal(
-      '/console/agents/agent-1/talk?source=agent-detail-view&window=1'
-    );
-  });
-
-  it('treats the entry point as attribution, not as a second window', () => {
-    const fakeWindow = { closed: false, focus: sinon.spy() };
-    openStub.returns(fakeWindow);
-
-    openTalkWindow(agent, undefined, { sourceContext: 'agents-list' });
-    // The header chip re-opens the same conversation without a source; that
-    // must focus the live window rather than reload it at a new url.
-    const second = openTalkWindow(agent);
-
-    expect(second.outcome).to.equal('focused');
-    expect(openStub.calledOnce).to.be.true;
-  });
-
-  it('navigates instead of opening a window on a phone', async () => {
-    const router = await import('../router');
-    const goStub = sinon.stub(router.Router, 'go');
-    sinon.stub(window, 'innerWidth').value(390);
-
-    const result = openTalkWindow(agent, 'sess-9');
-
-    expect(result.outcome).to.equal('navigated');
-    expect(openStub.called).to.be.false;
-    expect(goStub.firstCall.args[0]).to.equal(
-      '/console/agents/agent-1/talk?session=sess-9'
     );
   });
 });
