@@ -19,6 +19,7 @@ MIGRATION_PATH = (
 #: first and back up last so this round trip runs on a head database.
 DEVICE_MIGRATION_PATH = MIGRATION_PATH.with_name("20270126_claude_org_device.py")
 POLICY_MIGRATION_PATH = MIGRATION_PATH.with_name("20270127_claude_org_policy.py")
+RUNNER_SOURCE_MIGRATION_PATH = MIGRATION_PATH.with_name("20270127_runner_org_source.py")
 
 
 def _load_migration(path: Path = MIGRATION_PATH):
@@ -33,11 +34,13 @@ def test_downgrade_then_upgrade_restores_the_model_shape(db_session):
     connection = db_session.connection()
     devices = _load_migration(DEVICE_MIGRATION_PATH)
     policy = _load_migration(POLICY_MIGRATION_PATH)
+    runner_source = _load_migration(RUNNER_SOURCE_MIGRATION_PATH)
     seats = _load_migration(
         MIGRATION_PATH.with_name("20270128_claude_seat_ownership.py")
     )
     with Operations.context(MigrationContext.configure(connection)):
         seats.downgrade()
+        runner_source.downgrade()
         policy.downgrade()
         devices.downgrade()
         migration.downgrade()
@@ -45,6 +48,7 @@ def test_downgrade_then_upgrade_restores_the_model_shape(db_session):
         migration.upgrade()
         devices.upgrade()
         policy.upgrade()
+        runner_source.upgrade()
         seats.upgrade()
 
     inspector = inspect(connection)

@@ -45,10 +45,16 @@ function fakeDaemon({ threads = { [TUI]: { ephemeral: false }, [HELPER]: { ephem
       switch (method) {
         case "initialize":
           return reply(id, { userAgent: `codex-tui/${version} (Mac OS; arm64) test` });
+        case "model/list":
+          return reply(id, params.cursor
+            ? { data: [{ model: "next" }], nextCursor: null }
+            : { data: [{ model: "fast", displayName: "Fast", isDefault: true }], nextCursor: "next" });
         case "thread/loaded/list":
           return reply(id, { data: Object.keys(threads), nextCursor: null });
         case "thread/read":
           return reply(id, { thread: { id: params.threadId, ephemeral: threads[params.threadId]?.ephemeral ?? true } });
+        case "thread/start":
+          return reply(id, { thread: { id: "owned-thread", status: { type: "idle" } } });
         case "thread/resume":
           return reply(id, { thread: { id: params.threadId, status: { type: threads[params.threadId]?.active ? "active" : "idle" } } });
         case "thread/turns/list": {
@@ -320,4 +326,46 @@ test("a dropped daemon connection forgets the active turn", async () => {
   close("daemon restarted");
   assert.equal(driver.activeTurnId(TUI), undefined);
   driver.stop();
+});
+
+test("model discovery launches a stdio app-server without a shared socket", async () => {
+  const daemon = fakeDaemon();
+  const fallback = fakeDaemon();
+  const { driver } = makeDriver(daemon, {
+    socketExists: () => false,
+    modelTransportFactory: fallback.factory,
+  });
+  try {
+    assert.deepEqual(await driver.listModels(), {
+      models: [{ id: "fast", label: "Fast" }, { id: "next", label: "next" }],
+      defaultModel: "fast",
+    });
+    assert.ok(fallback.peer.calls.some((request) => request.method === "initialize"));
+    assert.equal(fallback.peer.closed, true);
+    assert.deepEqual(daemon.peer.calls, []);
+  } finally { driver.stop(); }
+});
+
+test("an owned stdio thread emits a token before completion and returns it on Stop", async () => {
+  const daemon = fakeDaemon();
+  const driver = new AppServerDriver({ transportFactory: daemon.factory, owned: true });
+  const events = [];
+  const controller = new AbortController();
+  const thread = driver.startThread({ workingDirectory: "/workspace", sandboxMode: "workspace-write" });
+  try {
+    const turn = thread.run("tell a long story", {
+      signal: controller.signal,
+      onSessionStarted: async (id) => assert.equal(id, "owned-thread"),
+      onProgress: (id, event) => events.push({ id, ...event }),
+    });
+    await until(() => daemon.peer.calls.some((request) => request.method === "turn/start"));
+    daemon.peer.notify("turn/started", { threadId: "owned-thread", turn: { id: "turn-1" } });
+    daemon.peer.notify("item/agentMessage/delta", { threadId: "owned-thread", turnId: "turn-1", itemId: "message", delta: "Partial" });
+    await until(() => events.some((event) => event.kind === "assistant_delta"));
+    controller.abort();
+    await until(() => daemon.peer.calls.some((request) => request.method === "turn/interrupt"));
+    daemon.peer.notify("turn/completed", { threadId: "owned-thread", turn: { id: "turn-1", status: "interrupted" } });
+    assert.deepEqual(await turn, { finalResponse: "Partial", usage: null, interrupted: true });
+    assert.equal(events.at(-1).status, "interrupted");
+  } finally { driver.stop(); }
 });

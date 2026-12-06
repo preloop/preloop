@@ -93,11 +93,12 @@ def pr_path() -> str:
 
 
 def verify_current(pr: dict[str, Any], head: str, base: str) -> None:
-    """Reject closed, draft, forked or moved pull requests."""
+    """Reject closed, draft, forked, bot-authored or moved pull requests."""
     repository = os.environ["GITHUB_REPOSITORY"]
     if (
         pr.get("state") != "open"
         or pr.get("draft") is not False
+        or pr.get("user", {}).get("login") == "dependabot[bot]"
         or pr.get("head", {}).get("sha") != head
         or pr.get("base", {}).get("sha") != base
         or any(
@@ -105,7 +106,9 @@ def verify_current(pr: dict[str, Any], head: str, base: str) -> None:
             for side in ("head", "base")
         )
     ):
-        raise VerificationError("PR closed, draft, forked, or head/base changed")
+        raise VerificationError(
+            "PR closed, draft, forked, Dependabot-authored, or head/base changed"
+        )
 
 
 def gate() -> None:

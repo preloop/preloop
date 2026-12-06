@@ -35,6 +35,7 @@ def sidecar_features(db: Session, agent: Any) -> dict[str, Any]:
         ):
             continue
         return {
+            "connected": True,
             "runtime": agent.session_source_type,
             "owned_count": validation.get("talk_owned_count")
             if isinstance(validation.get("talk_owned_count"), int)
@@ -48,6 +49,9 @@ def sidecar_features(db: Session, agent: Any) -> dict[str, Any]:
             "checkouts": clean_checkouts(validation.get("talk_checkouts")),
         }
     return {
+        # A connected sidecar that has not reported is an old one; with no
+        # connection at all the features are simply unknown until it returns.
+        "connected": getattr(agent, "control_connection_id", None) is not None,
         "runtime": getattr(agent, "session_source_type", "claude_code"),
         "capabilities": {},
         "version": None,
@@ -93,7 +97,21 @@ def plugin_reports_capability(db: Session, agent: Any, capability: str) -> bool:
 
 
 def require_features(features: dict[str, Any], required: list[str]) -> None:
-    """Refuse unsupported requests before persisting or sending a command."""
+    """Refuse unsupported requests before persisting or sending a command.
+
+    Features are only known while a sidecar is connected. With none connected
+    (``connected`` is False) the prompt is queued for the next connection, so
+    an empty feature map is not read as an outdated sidecar.
+
+    Args:
+        features: The result of :func:`sidecar_features`.
+        required: Feature names the request needs.
+
+    Raises:
+        TalkCapabilityError: The connected sidecar lacks a required feature.
+    """
+    if features.get("connected") is False:
+        return
     capabilities = features.get("capabilities") or {}
     labels = {
         "start_directory": "working directories",

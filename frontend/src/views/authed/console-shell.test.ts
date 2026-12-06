@@ -927,6 +927,7 @@ describe('ConsoleShell', () => {
     expect(rows).to.deep.equal([
       'Overview',
       'Agents',
+      'Sessions',
       'Flows',
       'Models',
       'Tools',
@@ -1684,6 +1685,13 @@ describe('ConsoleShell', () => {
         auditSection(el)
       );
       expect(auditSection(el)?.hasAttribute('open')).to.be.true;
+    });
+
+    it('highlights Sessions, not Agents, on a Talk page', async () => {
+      window.history.replaceState({}, '', '/console/agents/agent-1/talk');
+      const el = await loaded();
+      const active = el.shadowRoot!.querySelector('a.sidebar-link.active');
+      expect(active?.getAttribute('href')).to.equal('/console/sessions');
     });
 
     it('groups Spend and Gateway traffic under a Cost section like Audit', async () => {

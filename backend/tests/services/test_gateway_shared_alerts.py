@@ -300,7 +300,11 @@ async def test_store_reuses_connection_and_bucket_until_disconnect() -> None:
         broker.clients[1].close.assert_awaited_once()
 
 
-def test_worker_runs_loop_while_idle_and_rejects_late_work() -> None:
+def test_worker_runs_loop_while_idle_and_rejects_late_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Allow CI scheduling time when testing loop ownership with a fake broker."""
+    monkeypatch.setattr(alerts, "_SHARED_TIMEOUT_SECONDS", 5.0)
     worker = alerts._SharedAlertWorker()
     broker = _Broker()
     heartbeat = threading.Event()

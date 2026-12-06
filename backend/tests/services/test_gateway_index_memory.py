@@ -11,6 +11,8 @@ import threading
 import tracemalloc
 from unittest.mock import patch
 
+import pytest
+
 from preloop.config import settings
 from preloop.models.models.api_usage import ApiUsage
 from preloop.services.gateway_usage_search import GatewayUsageSearchService
@@ -48,11 +50,24 @@ def _large_payloads() -> tuple[dict, dict]:
     )
 
 
-def test_indexing_allocation_is_bounded_by_the_document_not_the_payload():
+@pytest.fixture
+def indexing_service() -> GatewayUsageSearchService:
+    """Initialize ORM mappings and lazy redaction imports outside the payload probe."""
+    service = GatewayUsageSearchService()
+    with patch.object(settings, "model_gateway_auto_index_interactions", True):
+        control = service.build_index_document(
+            usage=_usage_row(), request_payload={}, response_payload={}
+        )
+    assert control is not None
+    return service
+
+
+def test_indexing_allocation_is_bounded_by_the_document_not_the_payload(
+    indexing_service: GatewayUsageSearchService,
+) -> None:
     """Building a document must not allocate another copy of the payloads."""
     usage = _usage_row()
     request_payload, response_payload = _large_payloads()
-    service = GatewayUsageSearchService()
 
     with (
         patch.object(settings, "model_gateway_auto_index_interactions", True),
@@ -60,7 +75,7 @@ def test_indexing_allocation_is_bounded_by_the_document_not_the_payload():
     ):
         tracemalloc.start()
         try:
-            document = service.build_index_document(
+            document = indexing_service.build_index_document(
                 usage=usage,
                 request_payload=request_payload,
                 response_payload=response_payload,
@@ -76,9 +91,10 @@ def test_indexing_allocation_is_bounded_by_the_document_not_the_payload():
     )
 
 
-def test_three_concurrent_large_responses_stay_within_one_document_each():
+def test_three_concurrent_large_responses_stay_within_one_document_each(
+    indexing_service: GatewayUsageSearchService,
+) -> None:
     """The target concurrency from the incident, measured in one process."""
-    service = GatewayUsageSearchService()
     payloads = [_large_payloads() for _ in range(CONCURRENT_RESPONSES)]
     documents: list[object] = []
     documents_lock = threading.Lock()
@@ -87,7 +103,7 @@ def test_three_concurrent_large_responses_stay_within_one_document_each():
     def _index(index: int) -> None:
         request_payload, response_payload = payloads[index]
         started.wait(timeout=10)
-        document = service.build_index_document(
+        document = indexing_service.build_index_document(
             usage=_usage_row(),
             request_payload=request_payload,
             response_payload=response_payload,

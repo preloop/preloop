@@ -36,6 +36,11 @@ describe('AttentionView', () => {
   let spendOutliersResponse: any[];
   let extensionItemsResponse: any[];
   let deliveryReportsResponse: any[];
+  let answeredResponse: any[] = [];
+  let declinedResponse: any[] = [];
+  /** Overrides approve/decline POSTs and single-request GETs when set. */
+  let approvalDecision: ((url: string, init?: RequestInit) => Response) | null =
+    null;
 
   const json = (data: unknown) =>
     new Response(JSON.stringify(data), {
@@ -416,6 +421,11 @@ describe('AttentionView', () => {
             : json([]);
         }
         if (url.startsWith('/api/v1/approval-requests')) {
+          if (approvalDecision && !url.includes('?')) {
+            return approvalDecision(url, init);
+          }
+          if (url.includes('status=approved')) return json(answeredResponse);
+          if (url.includes('status=declined')) return json(declinedResponse);
           return json(approvalsResponse);
         }
         if (url.startsWith('/api/v1/policies/notices/summary')) {
@@ -498,6 +508,9 @@ describe('AttentionView', () => {
 
   afterEach(() => {
     policyNoticesResponse = [];
+    answeredResponse = [];
+    declinedResponse = [];
+    approvalDecision = null;
     invalidateApiCaches();
     fetchStub.restore();
     connectStub.restore();
@@ -1985,5 +1998,298 @@ describe('AttentionView', () => {
     ) as HTMLAnchorElement;
     expect(link, 'edit price link').to.exist;
     expect(link.textContent!.trim()).to.equal('Edit price');
+  });
+
+  describe('Needs you', () => {
+    const humanItem = (
+      id: string,
+      overrides: Record<string, unknown> = {},
+      args: Record<string, unknown> = {}
+    ) => ({
+      id,
+      tool_name: 'ask_user',
+      is_question: true,
+      status: 'pending',
+      requested_at: new Date(Date.now() - 5 * 60000).toISOString(),
+      expires_at: null,
+      item_kind: 'decide',
+      urgency: 'today',
+      effective_urgency: 'today',
+      repo_key: 'github.com/example/app',
+      tool_args: {
+        question: `Question ${id}?`,
+        options: ['Postgres', 'SQLite'],
+        blocks: 'the schema migration',
+        default_option: 'Postgres',
+        continuation: { mode: 'resume', brief: 'Write the migration next.' },
+        ...args,
+      },
+      ...overrides,
+    });
+
+    const lanes = (el: AttentionView) =>
+      [...el.shadowRoot!.querySelectorAll('.needs-you-lane')].map((lane) =>
+        lane.getAttribute('data-lane')
+      );
+
+    it('draws the lanes under one "Needs you" heading with its count', async () => {
+      approvalsResponse = [
+        ...approvalsResponse,
+        humanItem('d-1'),
+        humanItem('a-1', { item_kind: 'act' }, { options: [] }),
+        humanItem('p-1', { item_kind: 'provide' }, { options: [] }),
+      ];
+      answeredResponse = [
+        humanItem('done-1', {
+          status: 'approved',
+          resolved_at: new Date().toISOString(),
+          approver_comment: 'SQLite',
+          answered_via: 'terminal',
+          picked_up_at: null,
+        }),
+      ];
+      const el = await mount();
+      const card = el.shadowRoot!.querySelector('#approvals')!;
+      expect(card.querySelector('.section-title')!.textContent).to.contain(
+        'Needs you'
+      );
+      expect(
+        card.querySelector('.section-title sl-badge')!.textContent!.trim()
+      ).to.equal('4');
+      expect(lanes(el)).to.eql(['waiting', 'decisions', 'todo', 'answered']);
+
+      // The legacy approval keeps its one-tap actions.
+      const waiting = card.querySelector('[data-lane="waiting"]')!;
+      expect(waiting.querySelector('.row-approve')).to.exist;
+      expect(waiting.textContent).to.contain('refund_order');
+
+      const decision = card.querySelector('[data-lane="decisions"]')!;
+      expect(decision.textContent).to.contain('Blocks: the schema migration');
+      expect(decision.textContent).to.contain('Repo: github.com/example/app');
+      expect(
+        [...decision.querySelectorAll('.human-option')].map((b) =>
+          b.textContent!.replace(/\s+/g, ' ').trim()
+        )
+      ).to.eql(['Postgres suggested', 'SQLite']);
+      // The suggestion is part of its option; the options row holds only
+      // options, and the apply date sits in the meta line.
+      const options = decision.querySelector('.human-options')!;
+      expect(
+        [...options.children].every((child) =>
+          child.classList.contains('human-option')
+        )
+      ).to.equal(true);
+      expect(decision.querySelector('.human-option .suggested-label')).to.exist;
+      // Human items are amber; only the legacy approval keeps its red dot.
+      expect(decision.querySelector('.severity-dot.warning')).to.exist;
+      expect(decision.querySelector('.severity-dot.critical')).to.equal(null);
+      expect(waiting.querySelector('.severity-dot.critical')).to.exist;
+      // The agent's plan is beside the question and labelled as the agent's.
+      expect(decision.querySelector('.agent-brief')!.textContent).to.contain(
+        'written by the agent'
+      );
+      expect(decision.querySelector('.agent-brief')!.textContent).to.contain(
+        'Write the migration next.'
+      );
+
+      const todo = card.querySelector('[data-lane="todo"]')!;
+      expect(todo.querySelector('.human-done')).to.exist;
+      expect(todo.querySelector('.human-skip')).to.exist;
+      expect(todo.querySelector('.human-answer-input')).to.exist;
+
+      const answered = card.querySelector('[data-lane="answered"]')!;
+      expect(answered.textContent).to.contain('SQLite');
+      expect(answered.textContent).to.contain(
+        'answered in terminal, unverified'
+      );
+    });
+
+    it('draws nothing when no one needs you', async () => {
+      approvalsResponse = [];
+      const el = await mount();
+      expect(el.shadowRoot!.querySelector('.needs-you')).to.equal(null);
+    });
+
+    it('shows five rows per lane and how many more there are', async () => {
+      approvalsResponse = Array.from({ length: 7 }, (_, index) =>
+        humanItem(`d-${index}`)
+      );
+      const el = await mount();
+      const lane = el.shadowRoot!.querySelector('[data-lane="decisions"]')!;
+      expect(lane.querySelectorAll('.attention-row')).to.have.length(5);
+      expect(lane.querySelector('.lane-more')!.textContent).to.contain(
+        '+2 more'
+      );
+    });
+
+    it('answers a decision with the option picked', async () => {
+      approvalsResponse = [humanItem('d-1')];
+      const el = await mount();
+      const option = el.shadowRoot!.querySelector(
+        '.human-option'
+      ) as HTMLElement;
+      approvalsResponse = [];
+      option.click();
+      await waitUntil(
+        () =>
+          fetchStub
+            .getCalls()
+            .some((call) =>
+              String(call.args[0]).endsWith('/approval-requests/d-1/approve')
+            ),
+        'no approve call'
+      );
+      const call = fetchStub
+        .getCalls()
+        .find((entry) =>
+          String(entry.args[0]).endsWith('/approval-requests/d-1/approve')
+        )!;
+      expect(JSON.parse(String(call.args[1].body)).selected_option).to.equal(
+        'Postgres'
+      );
+    });
+
+    it('shows the recorded answer when someone answered first', async () => {
+      approvalsResponse = [humanItem('d-1')];
+      approvalDecision = (url) => {
+        if (url.endsWith('/approve')) {
+          return new Response('{"detail":"Request already approved"}', {
+            status: 400,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return json(
+          humanItem('d-1', {
+            status: 'approved',
+            approver_comment: 'SQLite',
+            answered_via: 'slack',
+          })
+        );
+      };
+      const el = await mount();
+      (el.shadowRoot!.querySelector('.human-option') as HTMLElement).click();
+      await waitUntil(
+        () => el.shadowRoot!.querySelector('.recorded-answer'),
+        'no recorded answer'
+      );
+      const recorded = el.shadowRoot!.querySelector('.recorded-answer')!;
+      expect(recorded.textContent).to.contain('SQLite');
+      expect(recorded.textContent).to.contain('answered in slack');
+      expect(el.shadowRoot!.querySelector('.human-option')).to.equal(null);
+    });
+
+    it('names the person who answered and offers Dismiss only when stale', async () => {
+      permissions = ['manage_agents'];
+      approvalsResponse = [];
+      answeredResponse = [
+        humanItem('n-1', {
+          status: 'approved',
+          resolved_at: '2026-09-01T10:00:00Z',
+          approver_comment: 'Yes',
+          answered_via: 'console',
+          answered_by: 'Jane Doe',
+          delivery_stale: false,
+        }),
+      ];
+      const el = await mount();
+      const row = el.shadowRoot!.querySelector('[data-lane="answered"]')!;
+      expect(row.querySelector('.answer-provenance')!.textContent).to.equal(
+        'Jane Doe'
+      );
+      expect(row.querySelector('.answered-dismiss')).to.equal(null);
+    });
+
+    it('moves a skipped to-do into the answered lane', async () => {
+      approvalsResponse = [
+        humanItem('a-1', { item_kind: 'act' }, { options: [] }),
+      ];
+      const el = await mount();
+      approvalsResponse = [];
+      declinedResponse = [
+        humanItem(
+          'a-1',
+          {
+            item_kind: 'act',
+            status: 'declined',
+            resolved_at: new Date().toISOString(),
+            approver_comment: 'Skipped',
+            answered_via: 'console',
+            answered_by: 'Jane Doe',
+          },
+          { options: [] }
+        ),
+      ];
+      (el.shadowRoot!.querySelector('.human-skip') as HTMLElement).click();
+      await waitUntil(
+        () => el.shadowRoot!.querySelector('[data-lane="answered"]'),
+        'the skipped item did not reach the answered lane'
+      );
+      const lane = el.shadowRoot!.querySelector('[data-lane="answered"]')!;
+      expect(lane.textContent).to.contain('Skipped');
+      expect(lane.textContent).to.contain('Jane Doe');
+    });
+
+    it('keeps the recorded answer across a later refresh', async () => {
+      approvalsResponse = [humanItem('d-1')];
+      approvalDecision = (url) => {
+        if (url.endsWith('/approve')) {
+          return new Response('{"detail":"Request already approved"}', {
+            status: 400,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return json(
+          humanItem('d-1', {
+            status: 'approved',
+            approver_comment: 'SQLite',
+            answered_via: 'slack',
+          })
+        );
+      };
+      const el = await mount();
+      approvalsResponse = [];
+      (el.shadowRoot!.querySelector('.human-option') as HTMLElement).click();
+      await waitUntil(
+        () => el.shadowRoot!.querySelector('.recorded-answer'),
+        'no recorded answer'
+      );
+      await (el as any).fetchAll();
+      await el.updateComplete;
+      expect(
+        el.shadowRoot!.querySelector('.recorded-answer'),
+        'the recorded answer stayed after the refresh'
+      ).to.exist;
+      expect(
+        el.shadowRoot!.querySelector('.recorded-answer')!.textContent
+      ).to.contain('SQLite');
+    });
+
+    it('lets a stale answered row be dismissed', async () => {
+      permissions = ['manage_agents'];
+      approvalsResponse = [];
+      answeredResponse = [
+        humanItem('s-1', {
+          status: 'approved',
+          resolved_at: '2026-09-01T10:00:00Z',
+          approver_comment: 'Yes',
+          answered_via: 'console',
+          delivery_stale: true,
+        }),
+      ];
+      const el = await mount();
+      const dismiss = el.shadowRoot!.querySelector(
+        '.answered-dismiss'
+      ) as HTMLElement;
+      expect(dismiss, 'a Dismiss on the stale row').to.exist;
+      dismiss.click();
+      await waitUntil(
+        () => !el.shadowRoot!.querySelector('[data-lane="answered"]'),
+        'the dismissed row stayed'
+      );
+      expect(dismissalWrites[0].url).to.contain('answered%3As-1');
+      expect(dismissalWrites[0].body.fingerprint).to.equal(
+        'resolved:2026-09-01T10:00:00Z'
+      );
+    });
   });
 });

@@ -449,6 +449,7 @@ class CRUDDiscoveredExtension:
         account_id: UUID,
         fingerprint: str,
         profile_ref: str,
+        source_ref: UUID | None = None,
     ) -> int:
         """Mark every row of one device profile absent.
 
@@ -460,21 +461,29 @@ class CRUDDiscoveredExtension:
             account_id: Owning account.
             fingerprint: Workstation fingerprint.
             profile_ref: Profile reference.
+            source_ref: Restrict retirement to the last report from this source.
 
         Returns:
             Rows changed.
         """
         model = models.DiscoveredExtension
-        rows = list(
-            db.scalars(
-                select(model).where(
-                    model.account_id == account_id,
-                    model.workstation_fingerprint == fingerprint,
-                    model.profile_ref == profile_ref,
-                    model.present.is_(True),
+        query = select(model).where(
+            model.account_id == account_id,
+            model.workstation_fingerprint == fingerprint,
+            model.profile_ref == profile_ref,
+            model.present.is_(True),
+        )
+        if source_ref is not None:
+            observation = models.DiscoveryObservation
+            query = query.where(
+                model.last_observation_id.in_(
+                    select(observation.id).where(
+                        observation.account_id == account_id,
+                        observation.source_ref == source_ref,
+                    )
                 )
             )
-        )
+        rows = list(db.scalars(query))
         for row in rows:
             row.present = False
         db.flush()

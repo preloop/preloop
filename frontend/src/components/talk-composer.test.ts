@@ -622,6 +622,48 @@ describe('talk-composer per-session routing', () => {
     expect(el.pendingMessages).to.have.length(0);
   });
 
+  it('never calls a follow-up a note when the session takes prompts', async () => {
+    route({
+      ...terminalControl(),
+      mode: 'command',
+      reason_code: null,
+      delivery_preview: {
+        state: 'note',
+        description:
+          'This session runs in a terminal Preloop cannot type into; a line is a note.',
+      },
+    });
+    const el = await mountRouted();
+    await waitUntil(() =>
+      el.shadowRoot!.querySelector('[data-testid="talk-delivery-target"]')
+    );
+    await el.updateComplete;
+    const target = el.shadowRoot!.querySelector(
+      '[data-testid="talk-delivery-target"]'
+    )!.textContent!;
+    expect(target).to.not.contain('note');
+    expect(target).to.contain('prompt');
+  });
+
+  it('cancels a queued prompt for a bubble that asks (talk-cancel-queued)', async () => {
+    route({ ...terminalControl(), mode: 'command', reason_code: null });
+    const el = await mountRouted();
+    fetchStub.resetHistory();
+    await el.cancelQueuedPrompt('cmd-x');
+    const deletes = controlCalls(fetchStub).filter(
+      (call) => call.args[1]?.method === 'DELETE'
+    );
+    expect(String(deletes[0].args[0])).to.contain('/control/queue/cmd-x');
+  });
+
+  it('still takes a prompt while a turn runs (after Stop it queues, not blocks)', async () => {
+    route({ ...terminalControl(), mode: 'command', reason_code: null });
+    const el = await mountRouted();
+    el.turnRunning = true;
+    await el.updateComplete;
+    expect(textarea(el).disabled).to.equal(false);
+  });
+
   it('Stop is always visible, enabled only while a turn runs', async () => {
     route({ ...terminalControl(), mode: 'command', reason_code: null });
     const el = await mountRouted();
@@ -1632,17 +1674,61 @@ describe('talk-composer remote control parity', () => {
     expect(bodiesTo('/control/attachments')).to.have.length(0);
   });
 
-  it('shows why an offline agent is offline and that messages queue', async () => {
+  it('shows one offline state that says the message is sent on reconnect', async () => {
     const el = await mountWith({
       control_online: false,
       control_offline_reason: 'sidecar_stopped',
+      control_session_mode: 'offline',
     });
-    const reason = el.shadowRoot!.querySelector(
-      '[data-testid="composer-offline-reason"]'
+    await waitUntil(() =>
+      el.shadowRoot!.querySelector('[data-testid="composer-mode"]')
     );
-    expect(reason!.textContent).to.contain(
-      'sidecar on the host is not running'
+    const text = el.shadowRoot!.textContent ?? '';
+    // Exactly once: not again in the "To:" delivery line.
+    expect(
+      text.split('Your message is sent when Hermes reconnects.')
+    ).to.have.length(2);
+    // No second banner restating the same fact.
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="composer-offline-reason"]')
+    ).to.not.exist;
+    expect(text).to.not.contain('queued for the agent');
+  });
+
+  it('says what to do when an offline agent cannot queue', async () => {
+    const el = await mountWith({
+      control_online: false,
+      control_offline_reason: 'not_installed',
+      control_session_mode: 'offline',
+    });
+    const mode = await waitUntil(() =>
+      el.shadowRoot!.querySelector('[data-testid="composer-mode"]')
+    ).then(() =>
+      el.shadowRoot!.querySelector('[data-testid="composer-mode"]')!
     );
-    expect(reason!.textContent).to.contain('queued');
+    // One line, and no promise of delivery the agent cannot keep.
+    expect(mode.textContent).to.contain('Install the plugin');
+    const text = el.shadowRoot!.textContent ?? '';
+    expect(text).to.not.contain('reconnects');
+    expect(text.split('Install the plugin')).to.have.length(2);
+  });
+
+  it('shows a thumbnail of a picked image and revokes it on remove', async () => {
+    const revoke = sinon.spy(URL, 'revokeObjectURL');
+    const el = await mountWith({
+      control_capabilities: ['send_text_prompt', 'attachments_image'],
+    });
+    await attachOne(el);
+    const thumb = el.shadowRoot!.querySelector(
+      '[data-testid="attachment-thumb"]'
+    ) as HTMLImageElement;
+    expect(thumb).to.exist;
+    expect(thumb.alt).to.equal('shot.png');
+    expect(thumb.src).to.match(/^blob:/);
+    (
+      el.shadowRoot!.querySelector('.attachment sl-icon-button') as HTMLElement
+    ).click();
+    await el.updateComplete;
+    expect(revoke.calledWith(thumb.src)).to.equal(true);
   });
 });

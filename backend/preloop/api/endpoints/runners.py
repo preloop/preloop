@@ -87,6 +87,7 @@ from preloop.services.runner_service import (
     emit_runner_deleted,
     emit_runner_updated,
     hash_runner_token,
+    is_inventory_only_runner,
     mint_runner_token,
 )
 from preloop.services.private_publication import (
@@ -478,6 +479,13 @@ def register_runner(
         )
         if not existing:
             raise HTTPException(status_code=404, detail="Runner not found")
+        if is_inventory_only_runner(existing):
+            # The organization's runner keeps its credential; a signed-in
+            # user's runner registers as a new row and replaces it.
+            raise HTTPException(
+                status_code=409,
+                detail="This runner was enrolled by your Claude organization",
+            )
         if (
             body.flow_execution_consent is not None
             and existing.registered_by_user_id != current_user.id
@@ -734,6 +742,11 @@ def update_runner_consent(
     )
     if row is None:
         raise HTTPException(status_code=404, detail="Runner not found")
+    if is_inventory_only_runner(row):
+        raise HTTPException(
+            status_code=403,
+            detail="An organization inventory runner never runs flows",
+        )
     if row.registered_by_user_id != current_user.id:
         raise HTTPException(
             status_code=403, detail="Only the runner owner can change consent"
@@ -1006,6 +1019,27 @@ async def persist_runner_logs(
         logger.debug("runner live log broadcast timed out for %s", execution_id)
 
 
+def _org_runner_offboarding(db: Session, runner: FlowRunner) -> bool:
+    """Whether an inventory-only runner's organization device must leave.
+
+    Args:
+        db: Database session.
+        runner: A ``claude_org`` runner.
+
+    Returns:
+        True when its device is gone or offboarding, offboarded or opted out.
+    """
+    from preloop.models.crud import crud_claude_org_device
+
+    device_id = getattr(runner, "claude_org_device_id", None)
+    device = crud_claude_org_device.get(db, id=device_id) if device_id else None
+    return device is None or device.bootstrap_state in (
+        "offboarding",
+        "offboarded",
+        "opted_out",
+    )
+
+
 def _authenticate_runner(db: Session, runner_id: UUID, token: str) -> FlowRunner:
     row = crud_flow_runner.get(db, id=runner_id)
     if not row or not hmac.compare_digest(
@@ -1151,6 +1185,11 @@ async def runner_ws(
     except HTTPException:
         await websocket.send_json({"type": "error", "error": "unauthorized"})
         await websocket.close(code=1008)
+        return
+
+    if is_inventory_only_runner(runner) and _org_runner_offboarding(db, runner):
+        await websocket.send_json({"type": "offboard"})
+        await websocket.close(code=1000)
         return
 
     runner_key = str(runner.id)
@@ -1321,6 +1360,15 @@ async def runner_ws(
                     )
                 continue
 
+            if (
+                msg_type == "heartbeat"
+                and is_inventory_only_runner(runner)
+                and _org_runner_offboarding(db, runner)
+            ):
+                # Older CLIs ignore the frame; they learn through 410 and
+                # the revoked credential instead.
+                await websocket.send_json({"type": "offboard"})
+                break
             if msg_type == "heartbeat":
                 capability = raw.get("publication_capabilities")
                 ready = (

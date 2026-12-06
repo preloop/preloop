@@ -43,6 +43,32 @@ These apps are **not open source**, but they work with Preloop Cloud and with se
 *   **Apple Watch App**: Quick approvals, status checks, and scaffolded dictation for short Agent Control messages right from your wrist.
 *   **Android App**: Approval review, push notifications, and scaffolded Agent Control voice turns. Google Assistant/App Actions are invocation or deep-link handoff surfaces, not arbitrary background voice transports.
 
+## Editions
+
+Unqualified **Preloop** is the open-source edition (Apache 2.0, self-hosted). **Preloop Cloud** is the hosted service at [preloop.ai](https://preloop.ai). **Preloop Enterprise** is the commercial self-hosted edition. Cloud and Enterprise include support plans.
+
+Governance itself is open source: every model provider, flows, private runners, session search, operator notes, the audit trail, single-approver workflows and budgets scoped to the account, a flow, an API key or a managed agent. What is commercial is the organizational layer on top:
+
+| Feature | Preloop (open source) | Preloop Cloud / Preloop Enterprise |
+|---|:---:|:---:|
+| Audit collection, query API, and console | Yes | Yes |
+| Audit hash chain and verification, retention, legal holds, signed exports (Settings > Records) | Yes | Yes |
+| Multiple users, invitations, teams and team membership | Yes | Yes |
+| Membership offboarding with personal credential revocation and retained account automation | Yes | Yes |
+| Per-user devices, runners and agents; basic approvals and usage views | Yes | Yes |
+| Isolation between accounts | Yes | Yes |
+| Roles, owner protection, RBAC/ABAC, resource access rules and sharing | No | Yes |
+| Subaccounts, pooled billing, fleet findings | No | Yes |
+| Authenticator-app two-factor sign-in, recovery codes and passkeys | Yes | Yes |
+| Single sign-on (OIDC, SAML), verified domains, IdP group mapping, SSO enforcement with owner break-glass | No | Yes |
+| Governance reviews, advanced reporting | No | Yes |
+| Budgets scoped to a user or a team, budget notification routing | No | Yes |
+| Multi-approver routing, quorum, escalations | No | Yes |
+
+Preloop (open source) supports multiple users on one account, with no access controls between them: every user of an account can do everything in that account, including inviting and removing colleagues and managing teams. Accounts stay isolated from each other. Public signup, if enabled, creates a separate account. All access control (roles, owner protection, RBAC/ABAC) is in Preloop Cloud and Preloop Enterprise.
+
+On Preloop Cloud, billing owners can compare usage from the previous three completed months in Account settings before requesting a plan-change quote.
+
 ## For Contributors
 
 The main repository ships a scripted end-to-end rig at

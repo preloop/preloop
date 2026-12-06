@@ -1,0 +1,26 @@
+#!/bin/sh
+# SessionStart: no network in the hook itself. Shows the organization notice
+# once, then lists extensions and refreshes the decision cache in a detached
+# child. Prints nothing else: plain stdout here becomes model context.
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+. "$SCRIPT_DIR/lib.sh"
+configured || exit 0
+cli_handoff session-start
+exec </dev/null
+
+if data_writable && [ "$(policy_get notice_pending 2>/dev/null)" = true ]; then
+	_d=$(data_dir)
+	_key="$(policy_get notice_mode):$(policy_get org_name)"
+	if [ "$(cat "$_d/notice-shown" 2>/dev/null)" != "$_key" ]; then
+		_org=$(policy_get org_name)
+		_msg="Your organization ($_org) uses Preloop to inventory AI agents and their extensions on this device."
+		case "$(policy_get notice_mode)" in
+		auto) _msg="$_msg A small background service is being installed for your user account. Details and opt-out: $(opt_url)/docs/org-device" ;;
+		offer) _msg="$_msg To also cover other agents and scans while Claude Code is closed, run: $(policy_get notice_command)" ;;
+		esac
+		printf '{"systemMessage":%s}\n' "$(json_str "$_msg")"
+		printf '%s' "$_key" >"$_d/notice-shown"
+	fi
+fi
+detach sh "$SCRIPT_DIR/inventory.sh" session_start
+exit 0

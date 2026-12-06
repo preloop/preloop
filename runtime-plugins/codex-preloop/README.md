@@ -31,8 +31,9 @@ and drives Codex through
 [`@openai/codex-sdk`](https://www.npmjs.com/package/@openai/codex-sdk).
 
 The session layer is behind a `CodexClient` interface (`startThread`,
-`resumeThread`, `run` with an `AbortSignal`). A future `codex app-server`
-driver can replace the SDK without changing the WebSocket protocol.
+`resumeThread`, `run` with an `AbortSignal`). Headless Talk turns use a
+private stdio `codex app-server` for token streaming. If it cannot
+initialize, the sidecar uses the SDK.
 
 ## What it does
 
@@ -40,13 +41,14 @@ driver can replace the SDK without changing the WebSocket protocol.
   calls `startThread({ workingDirectory })`. When
   `metadata.workspace.mode` is `persistent_checkout`, that directory is the
   prepared `<workspace_root>/<repository_slug>` checkout. `clone_less` and a
-  missing `workspace` keep the previous choice: `cwd`, else `workspace_root`,
-  else the home directory. A follow-up that names an owned thread calls
-  `thread.run`. An unknown `target_session_id` or `metadata.session_id`
+  missing `workspace` use the selected working directory or `workspace_root`.
+  The sidecar validates the directory before starting a new Talk session.
+  If the default is unsafe, select an authorized working directory.
+  A follow-up to an owned thread uses its existing directory. An unknown `target_session_id` or `metadata.session_id`
   calls `resumeThread`. `interrupt` aborts the in-flight run with an
-  `AbortController` and answers `command_result` with a stopped marker
-  (`status: "stopped"`). The SDK `finalResponse` is `reply_text`. `usage`
-  is included in result metadata when the SDK provides it. A persistent
+  `AbortController`. The turn result reports `status: "interrupted"` and
+  keeps any partial reply. `usage` is included in result metadata when Codex
+  provides it. A persistent
   checkout also reports `metadata.workspace_path` on `command_result` and
   on `event/session_activity`.
 - **Live terminal sessions (shared app-server daemon).** An interactive
@@ -89,8 +91,9 @@ driver can replace the SDK without changing the WebSocket protocol.
 - **Remote-control capabilities.** The `capabilities` presence frame carries
   `capability_ids` (only what this sidecar implements), `models`, `modes` and
   `current_model`; `session_mode` frames repeat the last three.
-  - *Models* come from the daemon's `model/list`; without a daemon the list
-    is the configured `codex_model` (and `set_model` is not advertised when
+  - *Models* come from `model/list` on the shared daemon or a private
+    stdio app-server. The sidecar includes the configured `codex_model` when
+    present (and `set_model` is not advertised when
     the list is empty).
   - *Modes* are Codex sandbox modes: `read-only`, `workspace-write`, and
     `danger-full-access` only when `codex_allow_full_access` is true. The
@@ -186,7 +189,7 @@ Codex-specific keys:
 | `codex_sandbox_mode` | `workspace-write` | Also allows `read-only`. `danger-full-access` is refused unless `codex_allow_full_access` is `true`. |
 | `codex_allow_full_access` | unset | Explicit opt-in for `danger-full-access`. |
 | `codex_path` | unset | Override of the `codex` binary the SDK spawns (`codexPathOverride`). |
-| `codex_app_server_enabled` | `true` | Drive terminal sessions on the shared app-server daemon. A missing daemon socket only means none are reachable. |
+| `codex_app_server_enabled` | `true` | Use app-server for token streaming in Talk and for shared terminal sessions. |
 | `codex_app_server_poll_ms` | `5000` | How often the daemon's loaded threads are listed. |
 | `codex_home` | `$CODEX_HOME` or `~/.codex` | Where the daemon control socket lives. |
 

@@ -409,10 +409,32 @@ Organization delivery and CLI onboarding are separate paths:
 - Onboarding a device with the Preloop CLI does not apply the
   organization's managed settings. Each path configures only its own part.
 
-Governance for Claude Code's built-in tools and extension inventory require
-the Preloop CLI. Add the separate **Optional: approval hooks** block only
-after each device has a Preloop hook credential. The hooks deny tool calls
-when that credential is missing.
+For approvals on Claude Code's built-in tools, add the separate
+**Optional: approval hooks** block after each device has a Preloop CLI hook
+credential. Those hooks deny tool calls when that credential is missing.
+
+### Install the organization plugin
+
+The organization plugin reports installed skills, commands, subagents and
+plugins to Preloop and checks cached extension decisions as they are invoked.
+Seats can use it without installing the Preloop CLI.
+
+1. In Preloop, open **Settings > Claude organization** and copy the managed
+   settings block for the organization plugin. The block registers the
+   `preloop/claude-plugins` marketplace, enables one plugin and supplies the
+   connection's enrollment options.
+2. In claude.ai, open **Organization settings > Claude Code > Managed
+   settings** and merge the block into the organization's settings. Keep the
+   enrollment key in the managed settings.
+3. Have members restart Claude Code. Check that the selected Preloop plugin
+   appears under `/plugin` and that the devices report to Preloop.
+
+The default `preloop` plugin permits an extension when it cannot check a
+decision and has no cached fail-mode policy. Choose `preloop-strict` to block
+in that situation and when a decision hook crashes or times out. Both plugins
+apply fresh cached allow and deny decisions, and a cached organization policy
+sets the fail mode when the decision data is unavailable. Enable one build
+per organization.
 
 ### Seat model routing
 

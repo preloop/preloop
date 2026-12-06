@@ -116,7 +116,8 @@ operator can drive it remotely like `@preloop-ai/openclaw-plugin`,
   {command_id}`), and its `command_result` is sent when its own turn ends.
 - **Model and mode.** Presence carries `models` (OpenCode's provider/model
   list, ids like `example/model-a`), `modes` (OpenCode primary agents such as
-  `build` and `plan`) and `current_model`. `set_model` / `set_mode` commands
+  `build` and `plan`) and `current_model`. The active and configured models
+  and their providers appear first. `set_model` / `set_mode` commands
   apply to the session's next turn and emit `model_changed` / `mode_changed`.
 - **Attachments.** `send_message` may carry up to 5 `attachments` (10 MB
   each), downloaded with the agent bearer token. Images go to the model as
@@ -185,6 +186,10 @@ credential directory. It must also be authorized for writing in
 file it must be inside `workspace_root`. OpenCode publishes a session's
 events only on its own directory's `/event` stream. So the sidecar opens a
 stream per directory (up to 32) before it creates or prompts the session.
+It validates the default directory when starting a session and keeps that
+session in the same directory for follow-ups. The first prompt supplies the
+native session title. Remote prompts return their assistant reply after the
+turn, and follow-ups sent while it runs queue in order.
 Turns there report `session_progress` like any other: `turn_started`,
 `tool_start`/`tool_end`, `assistant_delta`, `waiting_input` and
 `turn_completed`.

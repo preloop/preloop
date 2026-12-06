@@ -142,6 +142,8 @@ func init() {
 	runnerFgCmd.Flags().StringSlice("labels", nil, "labels used to match runner pools")
 	runnerFgCmd.Flags().String("name", "", "runner display name (default: hostname)")
 	runnerFgCmd.Flags().String("device-ref", "", "stable device reference shared with discovery (hashed before reporting)")
+	runnerFgCmd.Flags().Bool("org-bootstrap", false, "run as the inventory-only runner an organization bootstrap installed")
+	_ = runnerFgCmd.Flags().MarkHidden("org-bootstrap")
 	runnerFgCmd.Flags().Bool("once", false, "exit after the first leased execution finishes")
 	runnerFgCmd.Flags().Bool(
 		"ephemeral", false,
@@ -276,6 +278,9 @@ func (m runnerWSMessage) haltedExecutions() []string {
 }
 
 func runRunnerFg(cmd *cobra.Command, args []string) error {
+	if orgMode, _ := cmd.Flags().GetBool("org-bootstrap"); orgMode {
+		return runOrgBootstrapRunner(cmd)
+	}
 	if err := prepareRunnerConsent(cmd); err != nil {
 		return err
 	}
@@ -911,6 +916,18 @@ func runRunnerSession(
 				return err
 			}
 		case msg := <-incoming:
+			if runnerInventoryOnly.Load() {
+				// Inventory only: no jobs, sessions, prompts or model
+				// traffic, whatever the server sends.
+				if msg.Type == "offboard" {
+					requestOrgOffboard("offboard")
+					return nil
+				}
+				if msg.Error != "" {
+					return &runnerFatalError{fmt.Errorf("runner server: %s", msg.Error)}
+				}
+				continue
+			}
 			if msg.Type == "herdr_prompt" {
 				command := msg.herdrPromptCommand
 				command.Text = msg.Text
@@ -1589,17 +1606,23 @@ func runRunnerEnable(cmd *cobra.Command, args []string) error {
 // loads it. Linux enable does not start the unit. Windows creates the
 // logon task and does not run it until start.
 func installRunnerService(out io.Writer) error {
+	return installRunnerServiceWithArgs(out)
+}
+
+// installRunnerServiceWithArgs installs the unit with extra runner fg
+// arguments (the organization bootstrap passes --org-bootstrap).
+func installRunnerServiceWithArgs(out io.Writer, extra ...string) error {
 	bin, err := os.Executable()
 	if err != nil {
 		return err
 	}
 	switch runtime.GOOS {
 	case "darwin":
-		return writeLaunchdPlist(bin, out)
+		return writeLaunchdPlist(bin, out, extra...)
 	case "linux":
-		return writeSystemdUserUnit(bin, out)
+		return writeSystemdUserUnit(bin, out, extra...)
 	case "windows":
-		return writeWindowsScheduledTask(bin, out)
+		return writeWindowsScheduledTask(bin, out, extra...)
 	default:
 		return fmt.Errorf("service install is not implemented on %s; use preloop runner fg", runtime.GOOS)
 	}
@@ -1874,7 +1897,7 @@ func xmlEscape(value string) string {
 // login session so the operator's local agent CLI logins stay visible.
 // launchd starts agents with a minimal PATH, so the common Homebrew and
 // local-bin locations are appended for the runner's child processes.
-func launchdPlistBody(bin, logPath, home string) string {
+func launchdPlistBody(bin, logPath, home string, extra ...string) string {
 	// The plist targets macOS, so the PATH is joined with "/" regardless of
 	// the OS this code compiles on (the unit test runs everywhere).
 	path := strings.Join([]string{
@@ -1892,7 +1915,7 @@ func launchdPlistBody(bin, logPath, home string) string {
 <dict>
   <key>Label</key><string>ai.preloop.runner</string>
   <key>ProgramArguments</key>
-  <array><string>%s</string><string>runner</string><string>fg</string></array>
+  <array><string>%s</string><string>runner</string><string>fg</string>%s</array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>StandardOutPath</key><string>%s</string>
@@ -1906,10 +1929,10 @@ func launchdPlistBody(bin, logPath, home string) string {
   </dict>
 </dict>
 </plist>
-`, xmlEscape(bin), xmlEscape(logPath), xmlEscape(logPath), xmlEscape(path), xmlEscape(home))
+`, xmlEscape(bin), launchdExtraArgs(extra), xmlEscape(logPath), xmlEscape(logPath), xmlEscape(path), xmlEscape(home))
 }
 
-func writeLaunchdPlist(bin string, out io.Writer) error {
+func writeLaunchdPlist(bin string, out io.Writer, extra ...string) error {
 	path := launchdPlistPath()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
@@ -1919,7 +1942,7 @@ func writeLaunchdPlist(bin string, out io.Writer) error {
 		return err
 	}
 	home, _ := os.UserHomeDir()
-	body := launchdPlistBody(bin, logPath, home)
+	body := launchdPlistBody(bin, logPath, home, extra...)
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		return err
 	}
@@ -1928,7 +1951,7 @@ func writeLaunchdPlist(bin string, out io.Writer) error {
 	return nil
 }
 
-func writeSystemdUserUnit(bin string, out io.Writer) error {
+func writeSystemdUserUnit(bin string, out io.Writer, extra ...string) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return fmt.Errorf("resolve home directory: %w", err)
@@ -1937,7 +1960,7 @@ func writeSystemdUserUnit(bin string, out io.Writer) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	body := systemdUserUnitBody(bin, home)
+	body := systemdUserUnitBody(bin, home, extra...)
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		return err
 	}
@@ -1950,20 +1973,20 @@ func writeSystemdUserUnit(bin string, out io.Writer) error {
 // systemdUserUnitBody renders the user unit. HOME is pinned to the
 // installing user's home so the service reads the same ~/.preloop config
 // the install used, never another profile's (#1531).
-func systemdUserUnitBody(bin, home string) string {
+func systemdUserUnitBody(bin, home string, extra ...string) string {
 	return fmt.Sprintf(`[Unit]
 Description=Preloop self-hosted runner
 After=network-online.target
 
 [Service]
 Environment=%s
-ExecStart=%s runner fg
+ExecStart=%s runner fg%s
 Restart=always
 RestartSec=5
 
 [Install]
 WantedBy=default.target
-`, strconv.Quote("HOME="+home), bin)
+`, strconv.Quote("HOME="+home), bin, systemdExtraArgs(extra))
 }
 
 // windowsRunnerTaskScriptPath is the PowerShell launcher the scheduled task
@@ -1993,13 +2016,13 @@ func windowsRunnerTaskXMLPath() (string, error) {
 // stream to the log.
 // HOME and USERPROFILE are pinned to the installing user's home so the
 // task reads the same config the install used (#1531).
-func windowsRunnerTaskScript(bin, logPath, home string) string {
+func windowsRunnerTaskScript(bin, logPath, home string, extra ...string) string {
 	quote := func(s string) string {
 		return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 	}
 	return "$env:HOME = " + quote(home) + "\n" +
 		"$env:USERPROFILE = " + quote(home) + "\n" +
-		"& " + quote(bin) + " runner fg *>> " + quote(logPath) + "\n"
+		"& " + quote(bin) + " runner fg" + windowsExtraArgs(extra, quote) + " *>> " + quote(logPath) + "\n"
 }
 
 // windowsPowerShellPath is the Windows PowerShell the task runs; the full
@@ -2044,7 +2067,7 @@ var (
 // do that without elevation, and the task runs as the user (not SYSTEM)
 // in the interactive session, so the operator's harness logins stay
 // visible to host execution and remote sessions.
-func writeWindowsScheduledTask(bin string, out io.Writer) error {
+func writeWindowsScheduledTask(bin string, out io.Writer, extra ...string) error {
 	scriptPath, err := windowsRunnerTaskScriptPath()
 	if err != nil {
 		return err
@@ -2054,7 +2077,7 @@ func writeWindowsScheduledTask(bin string, out io.Writer) error {
 		return err
 	}
 	home, _ := os.UserHomeDir()
-	script := windowsRunnerTaskScript(bin, logPath, home)
+	script := windowsRunnerTaskScript(bin, logPath, home, extra...)
 	if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
 		return err
 	}
@@ -2248,4 +2271,31 @@ func runnerServiceState() string {
 	default:
 		return "unsupported"
 	}
+}
+
+// Extra runner fg arguments for a service unit. Only fixed flags are passed
+// (the organization bootstrap passes --org-bootstrap), never user input, but
+// each is still escaped for its format.
+func launchdExtraArgs(extra []string) string {
+	var b strings.Builder
+	for _, arg := range extra {
+		b.WriteString("<string>" + xmlEscape(arg) + "</string>")
+	}
+	return b.String()
+}
+
+func systemdExtraArgs(extra []string) string {
+	var b strings.Builder
+	for _, arg := range extra {
+		b.WriteString(" " + strconv.Quote(arg))
+	}
+	return b.String()
+}
+
+func windowsExtraArgs(extra []string, quote func(string) string) string {
+	var b strings.Builder
+	for _, arg := range extra {
+		b.WriteString(" " + quote(arg))
+	}
+	return b.String()
 }

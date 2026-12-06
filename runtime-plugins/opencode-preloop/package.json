@@ -1,6 +1,6 @@
 {
   "name": "@preloop-ai/opencode-plugin",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Approve or deny your OpenCode agent's tool calls from your phone, watch, Slack or the web, and steer a running session from anywhere.",
   "license": "Apache-2.0",
   "type": "module",

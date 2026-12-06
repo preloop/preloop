@@ -178,10 +178,16 @@ p.lead {
   font-weight: 500;
 }
 
-.hero-trust-tag:not(:last-child)::after {
+/* The marker leads every tag, so a tag that wraps to a second row still
+   carries its own dot and no row ends on a dangling separator. */
+.hero-trust-tag {
+  padding-left: 0.7rem;
+}
+
+.hero-trust-tag::before {
   content: '';
   position: absolute;
-  right: -0.65rem;
+  left: 0;
   top: 50%;
   width: 3px;
   height: 3px;
@@ -220,9 +226,11 @@ p.lead {
    tab is brightened and underlined. */
 .hero-install-tabs {
   display: flex;
+  flex-wrap: wrap;
+  row-gap: 0.5rem;
   align-items: center;
-  justify-content: space-between;
-  gap: 1.25rem;
+  justify-content: flex-start;
+  gap: 1.75rem;
 }
 
 .hero-install-tab {
@@ -285,6 +293,14 @@ p.lead {
   white-space: nowrap;
   overflow-x: auto;
   padding: 0;
+}
+
+/* Two-column hero: the copy column is a fixed 520px. At the base size the
+   install one-liner is 30px wider than the room left beside the Copy button,
+   which hid the trailing "| sh". 13px leaves room for wider monospace
+   fallbacks than the one measured (SF Mono). */
+.hero-inner.has-visual .hero-install-row {
+  font-size: 0.8125rem;
 }
 
 .hero-install-cmd::-webkit-scrollbar {
@@ -350,6 +366,100 @@ p.lead {
 
 .hero-secondary-cta sl-button::part(base) {
   font-size: 0.95rem;
+}
+
+/* Optional text link after Book a Demo ("or watch ... in 100 seconds").
+   Same size as the label beside it, sentence case, so it reads as an
+   aside to the demo button and not as a third CTA. */
+.hero-demo-link {
+  font-size: 0.95rem;
+  color: rgba(161, 161, 170, 0.95);
+}
+
+.hero-demo-link a,
+.hero-install-caption-link,
+.feature-link,
+.proof-strip-link {
+  color: var(--sl-color-primary-400, #38bdf8);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  text-decoration-thickness: 1px;
+}
+
+.hero-demo-link a:hover,
+.hero-install-caption-link:hover,
+.feature-link:hover,
+.proof-strip-link:hover {
+  color: var(--sl-color-primary-300, #7dd3fc);
+}
+
+/* Optional hero eyebrow: the install-label typography (D23), above the H1. */
+.hero-install-caption-link {
+  white-space: nowrap;
+}
+
+.hero-eyebrow {
+  margin: 0 0 1rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  color: rgba(161, 161, 170, 0.95);
+}
+
+/* Optional feature bullets and link under a feature block's body. */
+.feature-bullets {
+  margin: 1.25rem 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.6rem;
+  font-size: 1.05rem;
+  line-height: 1.5;
+  color: rgb(161, 161, 170);
+}
+
+.feature-stacked-text h3 {
+  text-wrap: balance;
+}
+
+.feature-bullets li {
+  text-wrap: balance;
+  position: relative;
+  padding-left: 1.1rem;
+}
+
+.feature-bullets li::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0.65em;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: rgba(230, 237, 243, 0.55);
+}
+
+.feature-link {
+  display: inline-block;
+  margin-top: 1.25rem;
+  font-size: 1.05rem;
+  font-weight: 500;
+}
+
+/* Optional proof strip under the feature blocks: one centered line. */
+.proof-strip {
+  padding-top: 1rem;
+  padding-bottom: 3rem;
+}
+
+.proof-strip-text {
+  max-width: 68rem;
+  margin: 0 auto;
+  text-align: center;
+  font-size: 1.15rem;
+  line-height: 1.6;
+  color: rgb(161, 161, 170);
 }
 
 .hero-image {
@@ -1148,6 +1258,13 @@ summary.faq-question:hover sl-icon {
     width: 100%;
   }
 
+  .hero-eyebrow {
+    order: 1;
+    width: 100%;
+    margin: 0;
+    text-align: center;
+  }
+
   .hero-content h1 {
     order: 1;
     width: 100%;
@@ -1199,6 +1316,13 @@ summary.faq-question:hover sl-icon {
 
   .hero-install-row {
     padding: 0.5rem 0.65rem;
+  }
+
+  /* Stacked hero: tabs center like the rest of the column; three labels
+     wrap to a second row on a phone instead of running off the edge. */
+  .hero-install-tabs {
+    justify-content: center;
+    column-gap: 1.25rem;
   }
 
   .hero-install-caption {
@@ -1343,6 +1467,23 @@ summary.faq-question:hover sl-icon {
     white-space: normal;
     overflow-wrap: anywhere;
     overflow-x: visible;
+  }
+
+  /* Phone: the icon alone marks the Copy button (its aria-label names it),
+     and a smaller face fits each install URL on one line, so the command
+     wraps at its spaces instead of inside the URL. */
+  .hero-install-row,
+  .hero-inner.has-visual .hero-install-row {
+    font-size: 0.75rem;
+    padding: 0.5rem 0.5rem 0.5rem 0.75rem;
+  }
+
+  .hero-install-cmd {
+    text-align: left;
+  }
+
+  .hero-install-copy span {
+    display: none;
   }
 
   .hero-secondary-cta {

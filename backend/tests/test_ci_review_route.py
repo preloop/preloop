@@ -459,14 +459,45 @@ def test_workflow_trust_and_disabled_defaults() -> None:
     )
     events = workflow.get("on", workflow.get(True))
     assert events == {
-        "pull_request_target": {
+        "workflow_run": {
+            "workflows": ["Restricted CI review request"],
+            "types": ["requested"],
+        }
+    }
+    relay = yaml.safe_load(
+        (ROOT / ".github/workflows/preloop-ci-route-request.yml").read_text()
+    )
+    assert relay["name"] == events["workflow_run"]["workflows"][0]
+    assert relay.get("on", relay.get(True)) == {
+        "pull_request": {
             "types": ["opened", "synchronize", "reopened", "ready_for_review"],
         }
     }
+    assert relay["permissions"] == {}
+    assert relay["jobs"]["request"]["steps"] == [
+        {"run": "echo 'Restricted CI review requested.'"}
+    ]
     jobs = workflow["jobs"]
     assert "vars.PRELOOP_CI_ROUTE_ENABLED == 'enabled'" in jobs["select"]["if"]
-    assert "head.repo.full_name == github.repository" in jobs["select"]["if"]
-    assert '-n "$CI_KEY"' in jobs["select"]["steps"][0]["run"]
+    condition = jobs["select"]["if"]
+    assert "head_repository.full_name == github.repository" in condition
+    assert "workflow_run.event == 'pull_request'" in condition
+    assert "workflow_run.path == '.github/workflows/preloop-ci-route-request.yml'" in (
+        condition
+    )
+    assert (
+        "pull_requests[0].head.sha == github.event.workflow_run.head_sha" in condition
+    )
+    assert "pull_requests[0].base.repo.id == github.event.repository.id" in condition
+    assert "!github.event.workflow_run.pull_requests[1]" in condition
+    paths, config = jobs["select"]["steps"][1:]
+    assert paths["run"].endswith("python scripts/ci_review_route.py gate\n")
+    assert config["if"] == "steps.paths.outputs.eligible == 'true'"
+    assert '-n "$CI_KEY"' in config["run"]
+    assert (
+        "steps.paths.outputs.eligible == 'true' && steps.config.outputs.configured == 'true'"
+        in jobs["select"]["outputs"]["eligible"]
+    )
     assert workflow["permissions"] == {"contents": "read", "pull-requests": "read"}
     assert "always()" in jobs["publish"]["if"]
     assert "statuses" in jobs["publish"]["permissions"]
@@ -475,7 +506,7 @@ def test_workflow_trust_and_disabled_defaults() -> None:
             if step.get("uses", "").startswith("actions/checkout@"):
                 assert step["with"] == {
                     "ref": (
-                        "${{ github.event.repository.default_branch }}"
+                        "${{ github.workflow_sha }}"
                         if job is jobs["select"]
                         else "${{ needs.select.outputs.trusted_sha }}"
                     ),
@@ -485,7 +516,9 @@ def test_workflow_trust_and_disabled_defaults() -> None:
 
 
 @pytest.mark.usefixtures("environment")
-@pytest.mark.parametrize("change", ["fork", "draft", "closed", "head", "base"])
+@pytest.mark.parametrize(
+    "change", ["fork", "draft", "dependabot", "closed", "head", "base"]
+)
 def test_gate_skips_ineligible_prs(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, change: str
 ) -> None:
@@ -494,6 +527,8 @@ def test_gate_skips_ineligible_prs(
         current["head"]["repo"] = {"full_name": "example/fork"}
     elif change == "draft":
         current["draft"] = True
+    elif change == "dependabot":
+        current["user"] = {"login": "dependabot[bot]"}
     elif change == "closed":
         current["state"] = "closed"
     else:

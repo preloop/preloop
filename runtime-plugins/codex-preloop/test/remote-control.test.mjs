@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 // Remote-control parity: capabilities, set_model / set_mode, queued prompts,
 // attachments and waiting_input. Fake Codex clients and a fake daemon only.
 import assert from "node:assert/strict";
@@ -20,7 +21,7 @@ const baseConfig = {
   control_ws_url: "wss://example.com/api/v1/agents/control/ws",
   bearer_token: "agt_example",
   runtime_principal_id: "codex-1",
-  workspace_root: "/tmp/workspace",
+  workspace_root: realpathSync(os.tmpdir()),
   observer_enabled: false,
 };
 
@@ -198,7 +199,7 @@ function fakeFetch(files, seen) {
 }
 
 test("attachments: images become image input, files are written and referenced", async () => {
-  const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "preloop-attach-"));
+  const workspace = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "preloop-attach-")));
   try {
     const { sidecar, state } = makeSidecar({ config: { workspace_root: workspace } });
     const seen = [];

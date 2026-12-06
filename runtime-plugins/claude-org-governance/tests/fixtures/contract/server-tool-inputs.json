@@ -1,0 +1,134 @@
+{
+  "_comment": "Native tool calls and the extension (kinds, id) each invokes; mirrors preloop.services.extension_runtime_deny.SAMPLE_TOOL_INPUTS. A test keeps both in sync.",
+  "cases": [
+    {
+      "tool_name": "Skill",
+      "tool_input": {
+        "skill": "release-notes"
+      },
+      "expected": {
+        "kinds": [
+          "skill",
+          "command"
+        ],
+        "id": "release-notes"
+      }
+    },
+    {
+      "tool_name": "Skill",
+      "tool_input": {
+        "skill": "  pdf-tools  "
+      },
+      "expected": {
+        "kinds": [
+          "skill",
+          "command"
+        ],
+        "id": "pdf-tools"
+      }
+    },
+    {
+      "tool_name": "Skill",
+      "tool_input": {
+        "command": "/review 42"
+      },
+      "expected": {
+        "kinds": [
+          "skill",
+          "command"
+        ],
+        "id": "review"
+      }
+    },
+    {
+      "tool_name": "SlashCommand",
+      "tool_input": {
+        "command": "/deploy staging"
+      },
+      "expected": {
+        "kinds": [
+          "skill",
+          "command"
+        ],
+        "id": "deploy"
+      }
+    },
+    {
+      "tool_name": "SlashCommand",
+      "tool_input": {
+        "command": "/plugin:lint --fix"
+      },
+      "expected": {
+        "kinds": [
+          "skill",
+          "command"
+        ],
+        "id": "plugin:lint"
+      }
+    },
+    {
+      "tool_name": "Agent",
+      "tool_input": {
+        "subagent_type": "code-reviewer"
+      },
+      "expected": {
+        "kinds": [
+          "subagent"
+        ],
+        "id": "code-reviewer"
+      }
+    },
+    {
+      "tool_name": "Task",
+      "tool_input": {
+        "subagent_type": "planner",
+        "prompt": "x"
+      },
+      "expected": {
+        "kinds": [
+          "subagent"
+        ],
+        "id": "planner"
+      }
+    },
+    {
+      "tool_name": "mcp__example-db__query",
+      "tool_input": {
+        "sql": "select 1"
+      },
+      "expected": {
+        "kinds": [
+          "mcp_server"
+        ],
+        "id": "example-db"
+      }
+    },
+    {
+      "tool_name": "mcp__github__search_code",
+      "tool_input": {},
+      "expected": {
+        "kinds": [
+          "mcp_server"
+        ],
+        "id": "github"
+      }
+    },
+    {
+      "tool_name": "mcp__plugin_formatter_fmt__run",
+      "tool_input": {},
+      "expected": null
+    },
+    {
+      "tool_name": "Skill",
+      "tool_input": {},
+      "expected": null
+    },
+    {
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "ls"
+      },
+      "expected": null
+    }
+  ]
+}

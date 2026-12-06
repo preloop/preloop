@@ -1,3 +1,5 @@
+import { realpathSync } from "node:fs";
+import os from "node:os";
 // Live reply progress: stream events become numbered, merged session_progress.
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -10,7 +12,7 @@ const baseConfig = {
   control_ws_url: "wss://example.preloop.ai/api/v1/agents/control/ws",
   bearer_token: "agt_secret",
   runtime_principal_id: "claude-code-1",
-  workspace_root: "/tmp/workspace",
+  workspace_root: realpathSync(os.tmpdir()),
 };
 
 function streamingFactory(state) {

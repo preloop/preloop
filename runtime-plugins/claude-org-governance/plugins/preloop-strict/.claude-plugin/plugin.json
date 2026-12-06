@@ -1,0 +1,34 @@
+{
+  "name": "preloop-strict",
+  "version": "0.1.0",
+  "description": "Lists this device's Claude Code extensions for your organization's Preloop instance and applies its extension decisions. Fails closed: an extension call is blocked when the check cannot run.",
+  "author": {
+    "name": "Preloop",
+    "url": "https://preloop.ai"
+  },
+  "homepage": "https://github.com/preloop/preloop/tree/main/runtime-plugins/claude-org-governance",
+  "repository": "https://github.com/preloop/preloop",
+  "license": "Apache-2.0",
+  "userConfig": {
+    "url": {
+      "type": "string",
+      "title": "Preloop URL",
+      "description": "Base URL of the Preloop instance (https)."
+    },
+    "org": {
+      "type": "string",
+      "title": "Connection id",
+      "description": "Claude organization connection id in Preloop."
+    },
+    "enroll": {
+      "type": "string",
+      "title": "Enrollment key",
+      "description": "Organization enrollment key; it can only claim a device token."
+    },
+    "rev": {
+      "type": "string",
+      "title": "Policy revision",
+      "description": "Revision of the pasted organization block."
+    }
+  }
+}

@@ -29,6 +29,38 @@ if ($Case) {
   $env:USERPROFILE = Join-Path $TestRoot 'profile'
   $env:PRELOOP_TEST_EXECUTION_LOG = Join-Path $TestRoot 'executed.txt'
   $fixtureHash = (Get-FileHash -LiteralPath $Fixture -Algorithm SHA256).Hash
+  $env:PRELOOP_TEST_LOOKUP_LOG = Join-Path $TestRoot 'lookups.txt'
+  if ($Case.StartsWith('success-instance-')) {
+    # The target instance is a mock; nothing is contacted.
+    if ($Case -eq 'success-instance-account') {
+      # No PRELOOP_URL: the installed CLI's active account names the instance.
+      Remove-Item Env:PRELOOP_URL -ErrorAction SilentlyContinue
+      $env:PRELOOP_TEST_ACCOUNT_URL = 'https://preloop.example.com'
+    } else {
+      $env:PRELOOP_URL = 'https://preloop.example.com/'
+    }
+    # Only the explicit case keeps the pinned version; the others must look it up.
+    if ($Case -ne 'success-instance-explicit') { $env:PRELOOP_VERSION = '' }
+  }
+
+  function Invoke-RestMethod {
+    param([string]$Uri, [int]$TimeoutSec)
+    Add-Content -LiteralPath $env:PRELOOP_TEST_LOOKUP_LOG -Value $Uri
+    if ($Uri -eq 'https://preloop.example.com/api/v1/version') {
+      if ($Case -in @('success-instance-version', 'success-instance-account')) {
+        return [pscustomobject]@{ server_version = '1.1.0-rc.1'; max_client_version = '1.1.0-rc.1' }
+      }
+      if ($Case -eq 'success-instance-unbounded') {
+        # An instance that answers without a client bound.
+        return [pscustomobject]@{ server_version = '1.1.0-rc.1' }
+      }
+      throw 'Fixture instance is unreachable.'
+    }
+    if ($Uri -eq 'https://api.github.com/repos/example/fixture/releases/latest') {
+      return [pscustomobject]@{ tag_name = 'v1.1.0-rc.1' }
+    }
+    throw "Unexpected request: $Uri"
+  }
 
   function Invoke-WebRequest {
     param([string]$Uri, [string]$OutFile, [switch]$UseBasicParsing)
@@ -88,13 +120,17 @@ using System.IO;
 public static class InstallerFixture {
     public static int Main(string[] args) {
         File.AppendAllText(Environment.GetEnvironmentVariable("PRELOOP_TEST_EXECUTION_LOG"), string.Join(" ", args) + "\n");
+        if (string.Join(" ", args) == "accounts current") {
+            Console.WriteLine("API URL: " + Environment.GetEnvironmentVariable("PRELOOP_TEST_ACCOUNT_URL"));
+            return 0;
+        }
         Console.WriteLine("preloop installer test fixture");
         return 0;
     }
 }
 '@ -OutputAssembly $fixturePath -OutputType ConsoleApplication
   $expectedHash = (Get-FileHash -LiteralPath $fixturePath -Algorithm SHA256).Hash
-  $cases = @('success', 'success-binary', 'unavailable', 'malformed', 'missing', 'empty', 'duplicate', 'duplicate-malformed', 'mismatch', 'binary-unavailable', 'success-stdin-closed', 'success-stdin-pipe')
+  $cases = @('success', 'success-binary', 'unavailable', 'malformed', 'missing', 'empty', 'duplicate', 'duplicate-malformed', 'mismatch', 'binary-unavailable', 'success-stdin-closed', 'success-stdin-pipe', 'success-instance-version', 'success-instance-unreachable', 'success-instance-unbounded', 'success-instance-account', 'success-instance-explicit')
   foreach ($testCase in $cases) {
     $caseRoot = Join-Path $root $testCase
     $installDir = Join-Path $caseRoot 'install'
@@ -102,10 +138,17 @@ public static class InstallerFixture {
     New-Item -ItemType Directory -Path $installDir, $downloadDir -Force | Out-Null
     $target = Join-Path $installDir 'preloop.exe'
     [IO.File]::WriteAllText($target, 'previous installation must survive verification failures')
+    if ($testCase -eq 'success-instance-account') {
+      # An installed CLI configured for a self-hosted instance.
+      Copy-Item -LiteralPath $fixturePath -Destination $target -Force
+    }
     $previousHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
     $profileDir = Join-Path $caseRoot 'profile'
     $clientDir = Join-Path $profileDir '.preloop'
     New-Item -ItemType Directory -Path $clientDir -Force | Out-Null
+    if ($testCase -eq 'success-instance-account') {
+      Set-Content -LiteralPath (Join-Path $clientDir 'config.yaml') -Value "api_url: 'https://preloop.example.com'"
+    }
     Set-Content -LiteralPath (Join-Path $clientDir 'client_id') -Value 'synthetic-client-id'
     Set-Content -LiteralPath (Join-Path $profileDir 'agent-config.json') -Value '{"mcpServers":{}}'
     $before = @(Get-ChildItem -LiteralPath $profileDir -Recurse -File | ForEach-Object {
@@ -142,6 +185,32 @@ public static class InstallerFixture {
         -RedirectStandardError (Join-Path $caseRoot 'stderr.txt')
     }
     $success = $testCase.StartsWith('success')
+    if ($testCase.StartsWith('success-instance-')) {
+      $stdout = Get-Content -LiteralPath (Join-Path $caseRoot 'stdout.txt') -Raw
+      $lookupLog = Join-Path $caseRoot 'lookups.txt'
+      $lookups = if (Test-Path -LiteralPath $lookupLog) { Get-Content -LiteralPath $lookupLog -Raw } else { '' }
+      switch ($testCase) {
+        'success-instance-version' {
+          Assert-True ($stdout.Contains('Installing CLI 1.1.0-rc.1, the version https://preloop.example.com accepts.')) "$testCase did not explain the instance version."
+          Assert-True (-not $lookups.Contains('api.github.com')) "$testCase asked GitHub for the latest release."
+        }
+        'success-instance-unreachable' {
+          Assert-True ($stdout.Contains('Installing CLI 1.1.0-rc.1: https://preloop.example.com did not report the CLI version it accepts.')) "$testCase did not explain the fallback."
+        }
+        'success-instance-unbounded' {
+          Assert-True ($stdout.Contains('Installing CLI 1.1.0-rc.1: https://preloop.example.com did not report the CLI version it accepts.')) "$testCase did not keep the default version."
+          Assert-True ($lookups.Contains('api.github.com')) "$testCase did not fall back to the latest release."
+        }
+        'success-instance-account' {
+          Assert-True ($stdout.Contains('Installing CLI 1.1.0-rc.1, the version https://preloop.example.com accepts.')) "$testCase did not use the account's instance version."
+          Assert-True ($stdout.Contains('Preloop instance: https://preloop.example.com (PRELOOP_CONFIRM)')) "$testCase did not sign in to the account's instance."
+        }
+        'success-instance-explicit' {
+          Assert-True ($lookups -eq '') "$testCase looked up a version despite PRELOOP_VERSION."
+          Assert-True (-not $stdout.Contains('Installing CLI 1.1.0-rc.1')) "$testCase printed an instance version note."
+        }
+      }
+    }
     $stderr = Get-Content -LiteralPath (Join-Path $caseRoot 'stderr.txt') -Raw
     Assert-True (($process.ExitCode -eq 0) -eq $success) "$testCase unexpected exit $($process.ExitCode): $stderr"
     Assert-True (Test-Path -LiteralPath $target) "$testCase removed the installed file."
@@ -150,7 +219,8 @@ public static class InstallerFixture {
     if ($success) {
       Assert-True ($actualHash -eq $expectedHash) "$testCase did not install the verified binary."
       Assert-True (Test-Path -LiteralPath $executionLog) "$testCase did not execute the verified binary."
-      Assert-True ((Get-Content -LiteralPath $executionLog -Raw).Trim() -eq 'version') "$testCase invoked an unexpected command."
+      $expectedCalls = if ($testCase -eq 'success-instance-account') { "accounts current`nversion" } else { 'version' }
+      Assert-True (((Get-Content -LiteralPath $executionLog -Raw).Trim() -replace "`r", '') -eq $expectedCalls) "$testCase invoked an unexpected command."
       $zone = Get-Content -LiteralPath $target -Stream Zone.Identifier -Raw
       Assert-True ($zone -match 'ZoneId=3') "$testCase removed download-zone metadata."
     } else {

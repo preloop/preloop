@@ -1,6 +1,6 @@
 // Per-flow workspace, model, and turn timeout on the persistent path.
 import assert from "node:assert/strict";
-import fs from "node:fs";
+import fs, { realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -241,7 +241,7 @@ const baseConfig = {
   bearer_token: "agt_secret",
   runtime_principal_id: "claude-code-1",
   observer_enabled: false,
-  workspace_root: "/tmp/default-root",
+  workspace_root: realpathSync(os.tmpdir()),
 };
 
 function makeSidecar(config) {
@@ -297,7 +297,7 @@ test("dispatch ignores a raw metadata cwd and omits model when absent", async ()
     name: "send_message",
     payload: { text: "hi", cwd: "/etc", metadata: { cwd: "/etc" } },
   });
-  assert.equal(opened[0].cwd, "/tmp/default-root");
+  assert.equal(opened[0].cwd, realpathSync(os.tmpdir()));
   assert.equal("model" in opened[0], false);
   sidecar.stop();
 });

@@ -1,10 +1,14 @@
 package cmd
 
 import (
+	"io"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/preloop/preloop/cli/internal/testenv"
 )
 
 func specByName(t *testing.T, name string) agentSpec {
@@ -117,5 +121,27 @@ func TestVSCodeDiscoveryIncludesNativeProfiles(t *testing.T) {
 		if !containsPath(paths, filepath.Join(root, app, "User", "mcp.json")) {
 			t.Fatalf("missing %s user config: %v", app, paths)
 		}
+	}
+}
+
+func TestDiscoverOpenCodeWithOnlyNativeConfig(t *testing.T) {
+	home := testenv.SetTempHome(t)
+	path := filepath.Join(home, ".config", "opencode", "opencode.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"model":"example/small"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	discovered, err := discoverAgentsWithAuth(io.Discard, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := findDiscoveredAgent(discovered, "OpenCode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agent.ConfigPath != path {
+		t.Fatalf("OpenCode config path = %q, want %q", agent.ConfigPath, path)
 	}
 }

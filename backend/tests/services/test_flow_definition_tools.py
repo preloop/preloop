@@ -496,7 +496,9 @@ async def test_history_self_without_grant_and_foreign_execution_denied(
 def weekly_review_thresholds() -> dict[str, Any]:
     """Use the settings the shipped weekly schedule passes to the tool."""
     path = Path(__file__).resolve().parents[2] / "presets/026-weekly-flow-review.yaml"
-    return yaml.safe_load(path.read_text())["schedule_config"]["payload"]
+    payload = yaml.safe_load(path.read_text())["schedule_config"]["payload"]
+    keys = ("minimum_runs", "failure_rate_threshold", "no_action_rate_threshold")
+    return {key: payload[key] for key in keys}
 
 
 @pytest.fixture(params=[True, False], ids=["all-no-action", "healthy-acting"])
@@ -1234,3 +1236,219 @@ async def test_projectless_downgrade_explains_archive_step(
         .project_id
         is None
     )
+
+
+def _weekly_payload() -> dict[str, Any]:
+    """Return the shipped weekly review schedule payload."""
+    path = Path(__file__).resolve().parents[2] / "presets/026-weekly-flow-review.yaml"
+    return yaml.safe_load(path.read_text())["schedule_config"]["payload"]
+
+
+async def test_compact_history_and_prompt_free_inspection(
+    scope: Scenario, db_session: Session, weekly_review_thresholds: dict[str, Any]
+) -> None:
+    """Compact history counts runs without bodies; inspection can omit the prompt."""
+    now = datetime.now(UTC)
+    rows = [
+        ("SUCCEEDED", None, {"issues_created": 1}),
+        ("SUCCEEDED", None, {"early_stop": True, "actions_taken": 0}),
+        ("SUCCEEDED", None, {"summary": "Ran tools, filed nothing."}),
+        ("FAILED", "timeout", None),
+        ("FAILED", "timeout", None),
+        ("FAILED", None, None),
+        ("SKIPPED", None, None),
+    ]
+    for status, category, result in rows:
+        crud_flow_execution.create(
+            db_session,
+            schemas.FlowExecutionCreate(
+                flow_id=scope.flow.id,
+                status=status,
+                failure_category=category,
+                result=result,
+                # Logged tool calls are not a reported deliverable.
+                actions_taken_summary=[{"description": "ran a command"}],
+                start_time=now - timedelta(minutes=30),
+                end_time=now - timedelta(minutes=29),
+            ),
+        )
+    compact = await scope.call(
+        "list_flow_executions",
+        {
+            **scope.target,
+            "compact": True,
+            "review_thresholds": weekly_review_thresholds,
+        },
+    )
+    assert "executions" not in compact and "next_before" not in compact
+    # The fixture's own earlier run counts too.
+    assert compact["by_status"] == {"FAILED": 3, "SKIPPED": 1, "SUCCEEDED": 4}
+    # Storage names a failure recorded without a category execution_error.
+    assert compact["failure_categories"] == {"timeout": 2, "execution_error": 1}
+    assert compact["successful_runs"] == 4
+    assert compact["successful_runs_with_recorded_action"] == 1
+    assert compact["aggregates"]["failed_runs"] == 3
+    assert compact["review_signals"] == []
+
+    scope.flow.prompt_template = "Report usage. " * 200
+    db_session.flush()
+    full = await scope.call("inspect_flows", scope.target)
+    short = await scope.call("inspect_flows", {**scope.target, "include_prompt": False})
+    assert "prompt_template" not in short
+    assert short["prompt_chars"] == len(full["prompt_template"])
+    assert {k: v for k, v in full.items() if k != "prompt_template"} == {
+        k: v for k, v in short.items() if k != "prompt_chars"
+    }
+
+
+async def test_weekly_review_of_twenty_flows_stays_within_budget(
+    scope: Scenario, db_session: Session, test_user: models.User
+) -> None:
+    """Follow the shipped preset's plan on a 20 flow account and bound its output.
+
+    The account has 20 targets with long prompts: three without runs, two
+    that breach a threshold and fifteen healthy ones with 30 runs each. The
+    preset screens all of them compactly and reads run pages and prompts only
+    for flagged flows. Model calls re-send the conversation, so the token
+    estimate charges each call the whole transcript so far.
+    """
+    payload = _weekly_payload()
+    thresholds = {
+        key: payload[key]
+        for key in (
+            "minimum_runs",
+            "failure_rate_threshold",
+            "no_action_rate_threshold",
+        )
+    }
+    thresholds["no_action_rate_threshold"] = 0.5
+    now = datetime.now(UTC)
+    prompt = "Review the repository and file one issue per finding. " * 300
+    project = [scope.project]
+    targets = [scope.flow]
+    for index in range(19):
+        flow = models.Flow(
+            name=f"Target {index}",
+            account_id=test_user.account_id,
+            trigger_project_ids=project,
+            trigger_event_source="schedule",
+            schedule_config={"type": "interval", "every": 1, "unit": "hours"},
+            prompt_template=prompt,
+            agent_type="codex",
+            agent_config={},
+        )
+        db_session.add(flow)
+        targets.append(flow)
+    scope.flow.prompt_template = prompt
+    db_session.flush()
+    for index, flow in enumerate(targets):
+        if index < 3:
+            continue
+        for hour in range(30):
+            failing = index == 3 and hour % 2 == 0
+            command_only = index == 4 and hour % 2 == 0
+            crud_flow_execution.create(
+                db_session,
+                schemas.FlowExecutionCreate(
+                    flow_id=flow.id,
+                    status="FAILED" if failing else "SUCCEEDED",
+                    failure_category="timeout" if failing else None,
+                    start_time=now - timedelta(hours=hour + 3),
+                    end_time=now - timedelta(hours=hour + 3) + timedelta(minutes=5),
+                    actions_taken_summary=[{"description": "ran a command"}],
+                    result={
+                        "summary": "Reviewed the repository. " * 15,
+                        "issues_created": 0 if command_only else 1,
+                    },
+                ),
+            )
+    # The fixture's own sample run predates the history window here.
+    db_session.query(models.FlowExecution).filter(
+        models.FlowExecution.flow_id == scope.flow.id,
+        models.FlowExecution.result.is_(None),
+    ).update({"start_time": now - timedelta(days=60)})
+    db_session.flush()
+
+    transcript = 0
+    tokens = 0
+    # A generous allowance for system, tool definitions and the preset prompt.
+    base_tokens = 20_000
+
+    async def call(name: str, request: dict[str, Any]) -> dict[str, Any]:
+        nonlocal transcript, tokens
+        result = await scope.call(name, request)
+        transcript += len(json.dumps(result, default=str).encode())
+        tokens += base_tokens + transcript // 4
+        return result
+
+    await call("list_flow_change_decisions", {})
+    listed: list[dict[str, Any]] = []
+    after = None
+    while True:
+        page = await call(
+            "inspect_flows",
+            {"project_id": scope.project, **({"after": after} if after else {})},
+        )
+        listed.extend(page["flows"])
+        after = page["next_after"]
+        if not after:
+            break
+    ids = {str(flow.id) for flow in targets}
+    reviewed = [item for item in listed if item["flow_id"] in ids]
+    assert len(reviewed) == 20 <= payload["max_flows_per_run"]
+
+    flagged = []
+    no_runs = []
+    for item in reviewed:
+        target = {"project_id": scope.project, "flow_id": item["flow_id"]}
+        screen = await call(
+            "list_flow_executions",
+            {
+                **target,
+                "compact": True,
+                "days": payload["window_days"],
+                "review_thresholds": thresholds,
+            },
+        )
+        if target["flow_id"] == str(targets[4].id):
+            assert screen["review_signals"] == []
+            assert screen["successful_runs_with_recorded_action"] == 15
+        if screen["aggregates"]["runs"] == 0:
+            no_runs.append(item["flow_id"])
+        elif screen["review_signals"] or (
+            screen["successful_runs"] >= thresholds["minimum_runs"]
+            and 1
+            - screen["successful_runs_with_recorded_action"] / screen["successful_runs"]
+            >= thresholds["no_action_rate_threshold"]
+        ):
+            flagged.append(target)
+    assert len(no_runs) == 3
+    assert {t["flow_id"] for t in flagged} == {
+        str(targets[3].id),
+        str(targets[4].id),
+    }
+
+    for target in flagged:
+        before = None
+        for _ in range(payload["max_pages_per_flow"]):
+            page = await call(
+                "list_flow_executions",
+                {
+                    **target,
+                    "days": payload["window_days"],
+                    "limit": 10,
+                    "review_thresholds": thresholds,
+                    **({"before": before} if before else {}),
+                },
+            )
+            assert len(page["executions"]) == 10
+            before = page["next_before"]
+            if not before:
+                break
+        await call("inspect_flows", {**target, "include_prompt": False})
+        await call("inspect_flows", target)
+
+    # Before this change the same account cost about 1.3 MB of tool output
+    # (every flow's full prompt and 25-run pages for all of them).
+    assert transcript < 100_000, transcript
+    assert tokens < 1_000_000, tokens

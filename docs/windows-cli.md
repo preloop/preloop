@@ -15,12 +15,13 @@ use `https://preloop.ai`. For a self-hosted instance, use its own URL.
 
 ```powershell
 $env:PRELOOP_URL = 'https://preloop.example.com'
-irm "$env:PRELOOP_URL/install/cli.ps1" | iex
+irm https://preloop.ai/install/cli.ps1 | iex
 ```
 
-The installer selects a compatible CLI by default. To pin a published release,
-append `?version=1.2.3` to the installer URL. An explicit `PRELOOP_VERSION`
-takes precedence.
+The installer asks the instance in `PRELOOP_URL` which CLI version it accepts
+and installs that version. To pin a published release, set
+`$env:PRELOOP_VERSION = '1.2.3'`; an explicit `PRELOOP_VERSION` takes
+precedence.
 
 The script verifies the downloaded binary against the release's `SHA256SUMS`,
 installs to `%LOCALAPPDATA%\Preloop\bin\preloop.exe`, and adds that directory to
@@ -33,12 +34,13 @@ not change Microsoft Defender settings. A matching checksum establishes that
 the download matches the release manifest; it is not a malware verdict or a
 publisher signature.
 
-If an older instance lacks the installer route, read its supported version
-and fetch the installer from that release.
+If the instance does not report a supported version (older releases), the
+installer says so and installs its default. Pin the version your instance
+runs instead:
 
 ```powershell
-$version = (irm "$env:PRELOOP_URL/api/v1/version").max_client_version
-irm "https://github.com/preloop/preloop/releases/download/v$version/install-cli.ps1" | iex
+$env:PRELOOP_VERSION = '1.2.3'
+irm https://preloop.ai/install/cli.ps1 | iex
 ```
 
 ## Build from source
@@ -67,8 +69,7 @@ enabled when testing either build.
 Set the same console URL in your Bash shell.
 
 ```sh
-export PRELOOP_URL='https://preloop.example.com'
-curl -fsSL "$PRELOOP_URL/install/cli" | sh
+curl -fsSL https://preloop.ai/install/cli | PRELOOP_URL='https://preloop.example.com' sh
 ```
 
 The Bash installer works on Windows when `PROCESSOR_ARCHITECTURE` / `PROCESSOR_ARCHITEW6432`

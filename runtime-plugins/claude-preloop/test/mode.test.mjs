@@ -1,5 +1,6 @@
 // Takeover / release commands and local-to-remote switch.
 import assert from "node:assert/strict";
+import os from "node:os";
 import { test } from "node:test";
 
 import { PreloopClaudeSidecar } from "../dist/index.js";
@@ -12,6 +13,7 @@ const baseConfig = {
   bearer_token: "agt_secret",
   runtime_principal_id: "claude-code-1",
   observer_enabled: false,
+  workspace_root: os.tmpdir(),
 };
 
 function makeEchoFactory(state) {
