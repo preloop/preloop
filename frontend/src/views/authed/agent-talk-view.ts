@@ -39,6 +39,9 @@ import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import '../../components/session-chat-view';
 import '../../components/talk-composer';
+import '../../components/talk-diff-view';
+import { getRuntimeSessionProgress } from '../../api';
+import { SessionSeqTracker, approvalScopes } from '../../utils/talk-control';
 import '../../components/talk-session-picker';
 import '../../components/talk-status-line';
 import {
@@ -404,13 +407,29 @@ export class AgentTalkView extends LitElement {
   @state() private liveReply = '';
   private liveItemId: string | null = null;
   private liveTurnEnded = false;
-  /** Last `seq` seen for the open session; a jump means a missed event. */
-  private lastProgressSeq: number | null = null;
+  /**
+   * Last `seq` seen per session; a jump or a reconnect resumes from it
+   * (`GET /runtime-sessions/{id}/progress?after_seq=`).
+   */
+  private progressSeq = new SessionSeqTracker();
+  private resuming = false;
+  /** Edits the agent made in the open turn, as unified diffs. */
+  @state() private liveEdits: { key: string; path: string; diff: string }[] =
+    [];
+  /** A turn is running in the open session (between start and end). */
+  @state() private liveTurnRunning = false;
   private geometryTimer: number | null = null;
 
   static styles = [
     unsafeCSS(consoleStyles),
     css`
+      .live-edits {
+        max-height: 40dvh;
+        overflow-y: auto;
+        padding: 0 var(--sl-spacing-medium);
+        border-top: 1px solid
+          var(--console-hairline, var(--sl-color-neutral-200));
+      }
       :host {
         display: flex;
         flex-direction: column;
@@ -1088,8 +1107,14 @@ export class AgentTalkView extends LitElement {
         if (reconnected) {
           // Deltas (or the turn end) may have been missed while down: the
           // stored thread is the authority, not a half-streamed bubble.
-          this.resetLiveReply();
-          this.lastProgressSeq = null;
+          // Resume from the last seq when the server still has the events;
+          // otherwise the stored thread is the authority.
+          if (
+            this.sessionId &&
+            this.progressSeq.lastSeq(this.sessionId) !== null
+          )
+            void this.resumeProgress(this.sessionId);
+          else this.resetLiveReply();
           void this.load();
         }
       }
@@ -1150,21 +1175,41 @@ export class AgentTalkView extends LitElement {
     if (!sessionId || sessionId !== this.sessionId) return;
     if (message.managed_agent_id && message.managed_agent_id !== this.agentId)
       return;
-    const seq = typeof payload.seq === 'number' ? payload.seq : null;
-    if (seq !== null) {
-      const gap =
-        this.lastProgressSeq !== null && seq !== this.lastProgressSeq + 1;
-      this.lastProgressSeq = seq;
-      if (gap) {
-        // Text is missing in the middle: the stored thread is the truth.
-        this.resetLiveReply();
-        this.scheduleReload();
-        return;
-      }
+    if (this.resuming) return;
+    const verdict = this.progressSeq.observe(sessionId, payload.seq);
+    if (verdict === 'stale') return;
+    if (verdict === 'gap') {
+      // Events are missing in the middle: replay them from the server.
+      void this.resumeProgress(sessionId);
+      return;
     }
+    this.applyProgress(payload);
+  }
+
+  /** Apply one in-order `session_progress` payload to the open turn. */
+  private applyProgress(payload: Record<string, unknown>): void {
     switch (payload.kind) {
       case 'turn_started':
         this.resetLiveReply();
+        this.liveEdits = [];
+        this.liveTurnRunning = true;
+        return;
+      case 'file_edit': {
+        const diff = typeof payload.diff === 'string' ? payload.diff : '';
+        if (!diff) return;
+        const path = typeof payload.path === 'string' ? payload.path : '';
+        const key = `${payload.seq ?? this.liveEdits.length}:${path}`;
+        this.liveEdits = [...this.liveEdits, { key, path, diff }].slice(-20);
+        this.noteAgentTurn();
+        return;
+      }
+      case 'prompt_queued':
+      case 'prompt_dequeued':
+        void this.composer?.refreshQueue();
+        return;
+      case 'waiting_input':
+        this.liveTurnRunning = false;
+        this.scheduleReload();
         return;
       case 'assistant_delta': {
         const delta = typeof payload.delta === 'string' ? payload.delta : '';
@@ -1181,11 +1226,47 @@ export class AgentTalkView extends LitElement {
       }
       case 'turn_completed':
         this.liveTurnEnded = true;
+        this.liveTurnRunning = false;
+        void this.composer?.refreshQueue();
         this.scheduleReload();
         return;
       default:
         // Tools, titles and usage drive the status line, not the thread.
         return;
+    }
+  }
+
+  /**
+   * Replay the events after the last seen seq. A `reset` (the gap is older
+   * than the replay window) or a failure re-reads the stored thread.
+   */
+  private async resumeProgress(sessionId: string): Promise<void> {
+    const after = this.progressSeq.lastSeq(sessionId);
+    if (after === null || this.resuming) return;
+    this.resuming = true;
+    try {
+      const replay = await getRuntimeSessionProgress(sessionId, after);
+      if (sessionId !== this.sessionId) return;
+      if (replay.reset || !Array.isArray(replay.events)) {
+        this.progressSeq.reset(sessionId);
+        this.resetLiveReply();
+        this.scheduleReload();
+        return;
+      }
+      for (const event of replay.events) {
+        const seq = typeof event.seq === 'number' ? event.seq : null;
+        if (seq !== null && seq <= after) continue;
+        this.applyProgress(event);
+        if (seq !== null) this.progressSeq.advance(sessionId, seq);
+      }
+      if (typeof replay.latest_seq === 'number')
+        this.progressSeq.advance(sessionId, replay.latest_seq);
+    } catch {
+      this.progressSeq.reset(sessionId);
+      this.resetLiveReply();
+      this.scheduleReload();
+    } finally {
+      this.resuming = false;
     }
   }
 
@@ -1309,7 +1390,9 @@ export class AgentTalkView extends LitElement {
     this.activity = [];
     this.pendingApprovals = [];
     this.resetLiveReply();
-    this.lastProgressSeq = null;
+    this.liveEdits = [];
+    this.liveTurnRunning = false;
+    if (sessionId) this.progressSeq.reset(sessionId);
     this.hasMoreEvents = false;
     this.nextEventPage = null;
     this.loadingEvents = false;
@@ -1486,6 +1569,7 @@ export class AgentTalkView extends LitElement {
         .pendingApprovals=${this.pendingApprovals}
         .connected=${this.realtimeConnected ?? true}
         .pending=${this.pending}
+        .approvalScopes=${approvalScopes(this.agent)}
         .liveReply=${this.liveReply}
         .loading=${this.loadingEvents && !this.events.length}
         .hasMoreEvents=${this.hasMoreEvents}
@@ -1497,6 +1581,23 @@ export class AgentTalkView extends LitElement {
         }
         @session-events-page-requested=${() => void this.loadMoreEvents()}
       ></session-chat-view>
+      ${
+        this.liveEdits.length
+          ? html`<section
+              class="live-edits"
+              aria-label="Edits in this turn"
+              data-testid="talk-live-edits"
+            >
+              ${this.liveEdits.map(
+                (edit) =>
+                  html`<talk-diff-view
+                    .diff=${edit.diff}
+                    .path=${edit.path}
+                  ></talk-diff-view>`
+              )}
+            </section>`
+          : nothing
+      }
       ${
         this.sessionId && this.browserStepViewerIndex >= 0
           ? html`<artifact-image-viewer
@@ -1525,6 +1626,17 @@ export class AgentTalkView extends LitElement {
         )}
         .sessionLoadFailed=${Boolean(this.sessionId && this.sessionLoadFailed)}
         .liveAlternative=${this.liveAlternative}
+        .turnRunning=${
+          this.liveTurnRunning ||
+          ['working', 'waiting_for_approval'].includes(
+            String(
+              (
+                this.currentSession as unknown as
+                  Record<string, unknown> | undefined
+              )?.turn_state ?? ''
+            )
+          )
+        }
         sourceContext=${this.composerSourceContext}
       ></talk-composer>
       <talk-status-line

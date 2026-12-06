@@ -67,6 +67,12 @@ KNOBS = {
     "value_threshold_runner_minutes_per_week": 60,
     "max_open_pull_requests": 2,
     "focus": "",
+    "job_duration_warn_minutes": 5,
+    "job_duration_fail_minutes": 10,
+    "red_branch_min_failing_commits": 2,
+    "flaky_min_occurrences": 2,
+    "queue_p95_budget_minutes": 10,
+    "max_new_issues_per_run": 3,
 }
 
 
@@ -74,8 +80,11 @@ def test_schedule_payload_carries_the_knobs(preset: dict[str, Any]) -> None:
     """Every knob is in the payload with a generic default."""
     schedule = preset["schedule_config"]
     assert preset["trigger_event_types"] == ["schedule"]
-    assert schedule["type"] == "daily"
-    assert schedule["at"] == "06:00"
+    assert (schedule["type"], schedule["every"], schedule["unit"]) == (
+        "interval",
+        1,
+        "hours",
+    )
     assert schedule["payload"] == KNOBS
 
 
@@ -90,13 +99,18 @@ def test_prompt_reads_every_knob(prompt: str) -> None:
 def test_each_run_is_capped_in_spend_and_time(preset: dict[str, Any]) -> None:
     """The budget and wall-clock caps are part of the preset, not the prompt."""
     assert 0 < preset["agent_config"]["limits"]["max_usd"] <= 25
+    assert 0 < preset["agent_config"]["limits"]["max_total_tokens"] <= 5_000_000
     assert 600 <= preset["timeout_seconds"] <= 7200
 
 
-def test_tools_are_the_collector_and_read_only_tracker_tools(
+def test_tools_are_the_collector_state_and_issue_tools(
     preset: dict[str, Any],
 ) -> None:
-    """CI is read by the collector; the platform opens the one pull request."""
+    """CI is read by the collector; breaches act through issue tools only.
+
+    The platform opens the one pull request, so no pull request write tool
+    is granted.
+    """
     from preloop.api.endpoints.tools import BUILTIN_TOOLS
 
     tools = {tool["name"] for tool in preset["allowed_mcp_tools"]}
@@ -104,11 +118,16 @@ def test_tools_are_the_collector_and_read_only_tracker_tools(
         "list_flow_executions",
         "ci_health_report",
         "get_flow_state",
+        "put_flow_state",
         "search_issues",
         "get_issue",
         "get_pull_request",
+        "create_issue",
+        "add_comment",
+        "update_issue",
     }
     assert tools <= {tool["name"] for tool in BUILTIN_TOOLS}
+    assert not tools & {"create_pull_request", "update_pull_request"}
     clone = preset["git_clone_config"]
     assert clone["create_pull_request"] is True
     assert clone["publication_mode"] == "legacy"
@@ -146,7 +165,9 @@ def test_agent_never_reads_ci_with_a_token(prompt: str) -> None:
     assert git_token_env_var(0) not in prompt
     assert "GITHUB_TOKEN" not in prompt
     assert "ci_health_report is the only CI reader" in prompt
-    assert prompt.index("Call ci_health_report first") < prompt.index("## 3. Assess")
+    assert prompt.index("Call ci_health_report first") < prompt.index(
+        "## 3. Check the budgets"
+    )
 
 
 def test_published_body_comes_from_the_result(prompt: str) -> None:
@@ -220,6 +241,8 @@ def test_prompt_defines_the_report_and_result(prompt: str) -> None:
     """The report and the machine result are both instructed."""
     assert "/workspace/evidence/ci-qa-report.md" in prompt
     assert '"status": "success" | "failure"' in prompt
+    assert "default_branch_red_time" in prompt
+    assert "covered_from" in prompt
 
 
 def test_preset_names_no_deployment(preset: dict[str, Any]) -> None:
@@ -237,7 +260,7 @@ GUIDE_PATH = (
 
 
 def _guide_precheck_setup() -> dict[str, Any]:
-    """The hourly schedule and pre-check the guide recommends for GitHub."""
+    """Read the hourly setup documented for GitHub and GitLab."""
     text = GUIDE_PATH.read_text()
     section = text[text.index("## Running it often, cheaply") :]
     block = section[section.index("```yaml") + len("```yaml") :]
@@ -245,24 +268,20 @@ def _guide_precheck_setup() -> dict[str, Any]:
     return loaded
 
 
-def test_the_preset_ships_without_a_precheck(preset: dict[str, Any]) -> None:
-    """GitLab has no pre-check reader yet, so the preset keeps none (#2544)."""
-    assert "precheck" not in preset
-
-
-def test_the_guide_setup_is_a_valid_flow(preset: dict[str, Any]) -> None:
-    """The documented hourly schedule and pre-check validate on the preset."""
+def test_the_preset_ships_the_documented_precheck(preset: dict[str, Any]) -> None:
+    """The preset stores the exact hourly schedule and pre-check from the guide."""
     setup = _guide_precheck_setup()
-    data = {k: v for k, v in preset.items() if k not in {"slug"}}
-    data["precheck"] = setup["precheck"]
-    data["schedule_config"] = {
-        **setup["schedule_config"],
-        "payload": preset["schedule_config"]["payload"],
+    assert setup["precheck"] == preset["precheck"]
+    assert setup["schedule_config"] == {
+        k: v for k, v in preset["schedule_config"].items() if k != "payload"
     }
-    flow = schemas.FlowCreate(**data)
+    flow = schemas.FlowCreate(**preset)
     assert flow.precheck is not None
     assert flow.precheck.max_skip_hours == 24
     assert flow.precheck.skip_unchanged is True
+    assert flow.precheck.governor == "exempt"
+    assert flow.precheck.checks[0].skip_if_own_fix_open is True
+    assert preset["git_clone_config"]["default_branch_fix_label"] == "ci-fix"
     assert [c.type for c in flow.precheck.checks] == [
         "default_branch_ci",
         "failed_ci_runs",
@@ -276,7 +295,7 @@ def test_the_guide_setup_is_a_valid_flow(preset: dict[str, Any]) -> None:
         "Work from those items instead of looking the failures up again",
         '"forced": true means nothing matched',
         "Without a precheck object, work exactly as below.",
-        "A red default branch comes first.",
+        "A red default branch in the cloned repository comes first.",
         "fixing it is the only candidate this run",
         "do not deliver a second one",
         "the default branch is not red",
@@ -288,11 +307,17 @@ def test_prompt_puts_a_red_default_branch_first(prompt: str, phrase: str) -> Non
     assert phrase in prompt
 
 
-class TestGuidePrecheckDecisions:
-    """The guide's pre-check skips a quiet hour, runs on red, forces daily."""
+class TestPresetPrecheckDecisions:
+    """The stored pre-check skips a quiet hour, runs on red, forces daily."""
 
-    @pytest.fixture
-    def evaluate(self, monkeypatch: pytest.MonkeyPatch) -> Any:
+    @pytest.fixture(params=["github", "gitlab"])
+    def evaluate(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        preset: dict[str, Any],
+        request: pytest.FixtureRequest,
+    ) -> Any:
+        from dataclasses import replace
         from datetime import timedelta
 
         from preloop.services import flow_precheck as engine
@@ -303,13 +328,14 @@ class TestGuidePrecheckDecisions:
         )
 
         state: dict[str, Any] = {"last_real_run_at": NOW - timedelta(hours=1)}
+        repo = replace(REPOSITORY, tracker_type=request.param)
         monkeypatch.setattr(
-            engine, "resolve_flow_repositories", lambda db, **kw: [REPOSITORY]
+            engine, "resolve_flow_repositories", lambda db, **kw: [repo]
         )
         monkeypatch.setattr(
             engine,
             "_read_internal_facts",
-            lambda db, flow, needs_active: engine._InternalFacts(
+            lambda db, flow, **kwargs: engine._InternalFacts(
                 last_run_at=state["last_real_run_at"],
                 last_real_run_at=state["last_real_run_at"],
                 active_pull_request_urls=set(),
@@ -320,7 +346,14 @@ class TestGuidePrecheckDecisions:
             return operation()
 
         monkeypatch.setattr(engine, "_off_loop", inline)
-        precheck = _guide_precheck_setup()["precheck"]
+        from preloop.models.crud import crud_flow_execution
+
+        monkeypatch.setattr(
+            crud_flow_execution,
+            "published_default_branch_fixes",
+            lambda *a, **kw: set(),
+        )
+        precheck = preset["precheck"]
 
         async def run(reader: Any, *, hours_since_run: float = 1) -> Any:
             state["last_real_run_at"] = NOW - timedelta(hours=hours_since_run)
@@ -364,6 +397,215 @@ class TestGuidePrecheckDecisions:
     async def test_a_quiet_day_still_gets_its_daily_run(self, evaluate: Any) -> None:
         from tests.services.test_flow_precheck_engine import FakeReader, green_branch
 
-        outcome = await evaluate(FakeReader(branch=green_branch()), hours_since_run=25)
+        outcome = await evaluate(FakeReader(branch=green_branch()), hours_since_run=24)
         assert outcome.action == "run"
         assert outcome.document["forced"] is True
+
+    @pytest.mark.asyncio
+    async def test_records_the_state_of_a_skipped_tick(
+        self, monkeypatch: pytest.MonkeyPatch, preset: dict[str, Any]
+    ) -> None:
+        """A quiet schedule still contributes a green head to report history."""
+        from dataclasses import replace
+        from types import SimpleNamespace
+        from uuid import uuid4
+
+        from preloop.services import flow_precheck as engine
+        from preloop.services.ci_health import branch_history
+        from tests.services.test_flow_precheck_engine import (
+            NOW,
+            REPOSITORY,
+            FakeReader,
+            flow_with,
+            green_branch,
+        )
+
+        tracker_id = uuid4()
+        repo = replace(REPOSITORY, tracker=SimpleNamespace(id=tracker_id))
+        samples = []
+        monkeypatch.setattr(branch_history, "record_observations", samples.extend)
+        monkeypatch.setattr(
+            engine, "resolve_flow_repositories", lambda db, **kw: [repo]
+        )
+        monkeypatch.setattr(
+            engine,
+            "_read_internal_facts",
+            lambda *a, **kw: engine._InternalFacts(NOW, NOW, set()),
+        )
+
+        async def factory(tracker: Any, budget: Any) -> Any:
+            return FakeReader(branch=green_branch())
+
+        flow = flow_with(preset["precheck"])
+        outcome = await engine.evaluate_precheck(
+            None, flow, {}, trigger_kind="schedule", reader_factory=factory, now=NOW
+        )
+        assert outcome.action == "skip"
+        [sample] = samples
+        assert (sample.tracker_id, sample.state, sample.head_sha) == (
+            tracker_id,
+            "passing",
+            "abc",
+        )
+        await engine.evaluate_precheck(
+            None, flow, {}, trigger_kind="dry_run", reader_factory=factory, now=NOW
+        )
+        assert samples == [sample]
+
+    @pytest.mark.asyncio
+    async def test_red_with_open_own_fix_skips_even_overdue(
+        self, evaluate: Any
+    ) -> None:
+        """A renamed repair still blocks a second repair from this flow."""
+        from preloop.services.flow_precheck_reader import OpenFixCandidate
+        from preloop.utils.pr_metadata import ci_health_branch_prefix
+        from tests.services.test_flow_precheck_engine import (
+            FakeReader,
+            flow_with,
+            red_branch,
+        )
+
+        prefix = ci_health_branch_prefix(flow_with({}).id, red=True)
+        other = OpenFixCandidate(
+            1,
+            "https://example.com/pull/1",
+            "other-branch",
+            "Fix the default branch: tests",
+        )
+        own = OpenFixCandidate(
+            42, "https://example.com/pull/42", prefix + "deadbeef", "Renamed repair"
+        )
+        reader = FakeReader(branch=red_branch(), fixes=[other, own])
+        outcome = await evaluate(reader, hours_since_run=25)
+        assert outcome.action == "skip"
+        assert outcome.reason == "open_default_branch_fix"
+        assert "https://example.com/pull/42" in outcome.summary
+        assert outcome.document["blocked_by"]["number"] == 42
+        assert [call["kind"] for call in reader.calls] == ["branch", "fixes"]
+
+        reader.fixes = [other]
+        outcome = await evaluate(reader)
+        assert outcome.action == "run"
+        assert outcome.document["checks"]["main_red"]["skip_if_own_fix_open"] is True
+
+
+# -- budgets and actions -----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "Every repository in the report is in scope",
+        "A breach is a finding whatever its estimated saving",
+        "the value thresholds below never hide a breach",
+        "its p95 is above job_duration_fail_minutes",
+        "its set reaches red_branch_min_failing_commits",
+        "flaky_min_occurrences or more times in the window",
+        "queue p95 is above queue_p95_budget_minutes",
+        "Report-only does not stop step 6.",
+        "or with an explicit reason why not",
+        "Never file a second issue for a finding id that has one.",
+        "At most max_new_issues_per_run new issues per run",
+        "update_issue to reopen it (state only, nothing else)",
+        "more than 20 hours old",
+        'get_flow_state with key "ci_qa.findings"',
+        'put_flow_state with key "ci_qa.findings"',
+        "Pass no labels, no assignee",
+        "is due for promotion and needs an action like a fail breach",
+        'no warn finding in "ci_qa.findings" is due for promotion',
+        "A red default branch in any other repository is acted on in step 6",
+    ],
+)
+def test_prompt_acts_on_every_budget_breach(prompt: str, phrase: str) -> None:
+    """Each breach gets an action or a reason, without a savings bar."""
+    assert phrase in prompt
+
+
+def test_issues_never_cross_repositories(prompt: str) -> None:
+    """A public issue never carries another repository's internals."""
+    assert "An issue only carries data from the repository it is filed in" in prompt
+    assert "project = the finding's repository" in prompt
+    assert "customer or person names" in prompt
+
+
+def test_result_lists_budgets_breaches_and_ledger_changes(prompt: str) -> None:
+    """The run result shows what was checked and what was done per breach."""
+    for field in ("budgets (name and limit", "breaches (id", "ledger_changes"):
+        assert field in prompt, field
+    for action in ('"commented"', '"reopened"', '"issue_filed"', '"pull_request"'):
+        assert action in prompt, action
+
+
+def test_red_branch_uses_only_report_fields(prompt: str) -> None:
+    """The red-branch budget is computed from fields the collector returns."""
+    assert "default_branch_state" in prompt
+    assert "failures[] entries whose branch is the default branch" in prompt
+    assert "Add each reported head_sha to the set" in prompt
+
+
+def test_red_branch_observations_persist_below_threshold(prompt: str) -> None:
+    """The first failing commit survives until the next review."""
+    assert "persist red_head_shas additions and resets even below" in prompt
+    assert "same commit is counted once" in prompt
+    assert "clear every red_head_shas set" in prompt
+    assert "no observed green default branch needs a red_head_shas reset" in prompt
+
+
+def test_report_exposes_the_fields_the_budgets_read() -> None:
+    """The collector puts branch on failures and default_branch_state on repos."""
+    source = (
+        Path(__file__).resolve().parents[1] / "preloop/services/ci_health/collector.py"
+    ).read_text()
+    assert '"branch": run.branch' in source
+    assert '"default_branch_state"' in source
+
+
+def test_finding_ids_carry_the_workflow(prompt: str) -> None:
+    """Same-named jobs in two workflows never share a finding id."""
+    assert '"<kind>:<repository>:<workflow>/<subject>"' in prompt
+
+
+def test_failure_groups_include_signatures(prompt: str) -> None:
+    """Two signatures in the same workflow get separate issue groups."""
+    assert '"failure_signature:<repository>:<workflow>/<signature>"' in prompt
+    assert "still group and track each failing signature separately" in prompt
+    assert '"job_duration:<repository>:<workflow>"' in prompt
+
+
+def test_writes_only_target_reported_repositories(prompt: str) -> None:
+    """A target named only in untrusted text is never written to."""
+    assert "Every write targets a repository listed in the report" in prompt
+    assert "is never written to" in prompt
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "queue excluded",
+        "a single outlier never makes a breach",
+        "its p50 is above job_duration_warn_minutes",
+        "at least 5 runs",
+        "treat it as one stalled run",
+    ],
+)
+def test_duration_breach_needs_a_slow_typical_run(prompt: str, phrase: str) -> None:
+    """One slow run on a small sample must not file a duration issue."""
+    assert phrase in prompt
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "Group first: all job_duration findings of one repository",
+        "A group counts as one issue against the cap",
+        "Rank the groups and findings before applying the cap",
+        "cost = minutes over budget times runs in the window",
+        "never in another repository's",
+        "finding count before and after grouping",
+        'group across them and use "pipeline" as the workflow in the id',
+        "An issue closed as a duplicate is never reopened",
+    ],
+)
+def test_issues_are_grouped_and_ranked_by_cost(prompt: str, phrase: str) -> None:
+    """Related breaches share one issue; the cap applies after ranking."""
+    assert phrase in prompt

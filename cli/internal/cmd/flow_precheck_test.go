@@ -61,6 +61,7 @@ func TestFlowPrecheckRunExitsZeroAndListsItems(t *testing.T) {
 		"summary": "1 open pull request needs attention",
 		"document": map[string]any{
 			"decision": "run",
+			"governor": "exempt",
 			"checks": map[string]any{
 				"stale_prs": map[string]any{
 					"matched": true, "count": 1, "truncated": false,
@@ -82,6 +83,7 @@ func TestFlowPrecheckRunExitsZeroAndListsItems(t *testing.T) {
 	for _, want := range []string{
 		"Decision: run",
 		"Summary: 1 open pull request needs attention",
+		"Governor: exempt",
 		"stale_prs (matched, 1 found)",
 		"#101  Fix login redirect  [failing_checks]  https://example.com/acme/app/pull/101",
 		"main_red (no match, 0 found)",

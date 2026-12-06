@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any, Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 AgentControlEnvelopeType = Literal["command", "event", "presence", "ack", "error"]
@@ -51,13 +51,46 @@ class AgentControlSendMessageRequest(BaseModel):
     voice: dict[str, Any] = Field(default_factory=dict)
     spawn_worktree: bool = False
     interrupt: bool = False
+    #: Uploaded attachment ids sent with this prompt.
+    attachment_ids: list[str] = Field(default_factory=list, max_length=5)
+
+    #: Alias of ``target_session_id`` used by the remote control contract.
+    runtime_session_id: Optional[UUID] = None
 
     @model_validator(mode="after")
     def validate_session_target(self) -> "AgentControlSendMessageRequest":
+        if self.runtime_session_id is not None:
+            if (
+                self.target_session_id is not None
+                and self.target_session_id != self.runtime_session_id
+            ):
+                raise ValueError(
+                    "runtime_session_id and target_session_id name different sessions"
+                )
+            self.target_session_id = self.runtime_session_id
         if self.start_new_session and self.target_session_id is not None:
             raise ValueError(
                 "Use either start_new_session or target_session_id, not both"
             )
+        return self
+
+
+class AgentControlSessionSettingRequest(BaseModel):
+    """Change the model or mode of a session; applied before the next turn."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["set_model", "set_mode"]
+    runtime_session_id: Optional[UUID] = None
+    model: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    mode: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_value(self) -> "AgentControlSessionSettingRequest":
+        field = "model" if self.type == "set_model" else "mode"
+        if not getattr(self, field):
+            raise ValueError(f"{self.type} needs {field}")
         return self
 
 
@@ -112,6 +145,13 @@ class AgentControlCommandResponse(BaseModel):
     expires_at: Optional[datetime] = None
     command_ttl_seconds: Optional[int] = None
     command_envelope: AgentControlEnvelope
+    #: ``immediate`` when the prompt starts a turn now; ``queued`` when it
+    #: runs after the current turn or after the agent reconnects.
+    delivery: Literal["immediate", "queued"] = "immediate"
+    #: 1-based place among this session's queued prompts, when queued.
+    queue_position: Optional[int] = None
+    #: Why the agent is offline, when the prompt waits for a reconnect.
+    control_offline_reason: Optional[str] = None
 
 
 AgentControlDeliveryState = Literal[
@@ -146,7 +186,9 @@ class AgentControlCommandStatusResponse(BaseModel):
 class DeliveryPreview(BaseModel):
     """Describe how the next line will reach the selected session."""
 
-    state: Literal["delivered_now", "next_step", "resumes_session", "unavailable"]
+    state: Literal[
+        "delivered_now", "next_step", "resumes_session", "queued", "unavailable"
+    ]
     description: str
 
 

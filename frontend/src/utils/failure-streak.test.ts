@@ -43,4 +43,19 @@ describe('failureStreak', () => {
     ).to.equal(null);
     expect(failureStreak([])).to.equal(null);
   });
+
+  it('neither extends nor ends a streak with a skipped tick (#2541)', () => {
+    const streak = failureStreak([
+      { status: 'SKIPPED' },
+      { status: 'FAILED', start_time: '2026-01-02T00:00:00Z' },
+      { status: 'SKIPPED' },
+      { status: 'FAILED', start_time: '2026-01-01T00:00:00Z' },
+      { status: 'SUCCEEDED' },
+    ]);
+    expect(streak?.count).to.equal(2);
+    expect(streak?.since).to.equal('2026-01-01T00:00:00Z');
+    expect(
+      failureStreak([{ status: 'SKIPPED' }, { status: 'SUCCEEDED' }])
+    ).to.equal(null);
+  });
 });

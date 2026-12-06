@@ -362,8 +362,16 @@ def test_managed_agent_control_fields_enable_codex_with_sidecar_flags():
     assert connected["control_enabled"] is True
     assert connected["control_online"] is True
     assert connected["control_state"] == "plugin_connected"
-    assert "send_text_prompt" in connected["control_capabilities"]
-    assert "start_new_session" in connected["control_capabilities"]
+    # No capability ids reported: the minimal set, plus the approval scopes
+    # the server remembers for every agent whose approvals go through it.
+    assert connected["control_capabilities"] == [
+        "send_text_prompt",
+        "target_existing_session",
+        "queue_prompt",
+        "approval_scope_session",
+        "approval_scope_always",
+    ]
+    assert connected["control_offline_reason"] is None
     assert connected["supports_new_session"] is True
 
     no_plugin = _managed_agent_control_fields(

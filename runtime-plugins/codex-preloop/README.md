@@ -78,6 +78,38 @@ driver can replace the SDK without changing the WebSocket protocol.
   anything. Auth and model routing are inherited from `~/.codex/config.toml`
   and `~/.codex/auth.json` written by enrollment. This package does not
   read or write either file.
+- **No remote turn without an active hook.** Codex runs a hook only after
+  you trust it (`/hooks` in Codex). Headless Codex (`codex exec` and the
+  app-server) runs with approval policy `never` and skips an untrusted hook
+  without a warning. So before each remote turn the sidecar asks Codex
+  (`hooks/list`) whether the Preloop `PreToolUse` hook is trusted and
+  enabled for the turn's directory. If the hook is in `hooks.json` but not
+  active, the prompt is refused with `codex_approval_hook_inactive`. The
+  sidecar never computes or writes a trust hash.
+- **Remote-control capabilities.** The `capabilities` presence frame carries
+  `capability_ids` (only what this sidecar implements), `models`, `modes` and
+  `current_model`; `session_mode` frames repeat the last three.
+  - *Models* come from the daemon's `model/list`; without a daemon the list
+    is the configured `codex_model` (and `set_model` is not advertised when
+    the list is empty).
+  - *Modes* are Codex sandbox modes: `read-only`, `workspace-write`, and
+    `danger-full-access` only when `codex_allow_full_access` is true. The
+    approval policy is never changed.
+  - `set_model` / `set_mode` apply from the next turn (a running turn keeps
+    its settings) and emit `model_changed` / `mode_changed` progress events.
+    A daemon thread gets them as `turn/start` overrides; an owned SDK thread
+    is resumed by id with the new thread options.
+  - *Prompts during a turn* are never rejected. A daemon thread gets them
+    steered into the running turn; an owned SDK thread queues them FIFO and
+    emits `prompt_queued {command_id, position}` and `prompt_dequeued`.
+  - *Attachments* (at most 5, 10 MB each) are downloaded with the agent
+    bearer token into `<workspace>/.preloop/attachments/<id>-<name>`. Images
+    are also sent as image input; every saved path is listed in the prompt.
+  - *Waiting for the user:* a daemon approval request or question emits
+    `waiting_input {reason: "permission" | "question", text}`. The sidecar
+    still does not answer it.
+  - `approval_scope_session` / `approval_scope_always` are advertised because
+    approvals go through Preloop (the hook) and the server enforces scope.
 
 ## Honest limitations
 

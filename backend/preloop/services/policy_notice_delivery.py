@@ -249,6 +249,8 @@ def send_push_to_owners(
     body: str,
     data: Dict[str, Any],
     thread_id: Optional[str] = None,
+    category: Optional[str] = None,
+    respect_notify_when_needed: bool = True,
 ) -> int:
     """Push one message to every owner device with mobile push on.
 
@@ -265,6 +267,10 @@ def send_push_to_owners(
             because it does not go through this helper.
         data: Custom payload data.
         thread_id: Optional APNs thread id that groups related pushes.
+        category: Optional notification category, set as the APNs
+            ``category`` and as ``data.category`` for FCM.
+        respect_notify_when_needed: Skip owners who turned off "notify when
+            needed". False for pushes gated by their own preference.
 
     Returns:
         The number of successful deliveries.
@@ -285,7 +291,10 @@ def send_push_to_owners(
         prefs = notification_preferences.get_by_user(db, owner.id)
         if prefs is None or not prefs.enable_mobile_push:
             continue
-        if getattr(prefs, "notify_when_needed", True) is False:
+        if (
+            respect_notify_when_needed
+            and getattr(prefs, "notify_when_needed", True) is False
+        ):
             continue
         for platform in ("ios", "android"):
             for token, apns_env in prefs.get_device_entries(platform=platform):
@@ -295,6 +304,8 @@ def send_push_to_owners(
         return 0
 
     body = body[:PUSH_BODY_LIMIT]
+    if category:
+        data = {**data, "category": category}
     apns = get_apns_service()
     fcm_available = is_fcm_configured()
     use_proxy = apns is None and is_push_proxy_configured()
@@ -303,6 +314,7 @@ def send_push_to_owners(
             "alert": {"title": title, "body": body},
             "sound": "default",
             **({"thread-id": thread_id} if thread_id else {}),
+            **({"category": category} if category else {}),
         },
         "data": data,
     }

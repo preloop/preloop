@@ -39,6 +39,8 @@ async def evaluate_failed_ci_runs(
             repo.slug,
             since=start,
             branches=check.branches,
+            default_branch_and_pull_requests=check.scope
+            == "default_branch_and_pull_requests",
             # Scan a full page: the workflow filter below runs after the
             # read, and max_items caps only what is passed to the run.
             limit=FAILED_RUNS_SCAN,

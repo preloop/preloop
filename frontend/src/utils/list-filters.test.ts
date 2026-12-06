@@ -11,6 +11,7 @@ import {
   saveFlowExecutionFilters,
   sanitizeFlowExecutionFilters,
   FLOW_EXECUTION_STATUS_LABELS,
+  flowExecutionExcludeQuery,
   flowExecutionStatusQuery,
 } from './list-filters';
 
@@ -19,6 +20,7 @@ const stored = {
   flow: 'flow-1',
   range: 'week',
   q: 'nightly',
+  hideSkipped: true,
 };
 
 describe('list-filters', () => {
@@ -45,6 +47,43 @@ describe('list-filters', () => {
       'TIMEOUT',
       'TIMED_OUT',
     ]);
+  });
+
+  it('offers Skipped and hides skips unless asked for them (#2541)', () => {
+    expect(FLOW_EXECUTION_STATUS_LABELS.SKIPPED).to.equal('Skipped');
+    expect(
+      sanitizeFlowExecutionFilters({ status: 'SKIPPED' })?.status
+    ).to.equal('SKIPPED');
+    expect(
+      flowExecutionExcludeQuery({ status: 'all', hideSkipped: true })
+    ).to.deep.equal(['SKIPPED']);
+    expect(
+      flowExecutionExcludeQuery({ status: 'SKIPPED', hideSkipped: true })
+    ).to.equal(undefined);
+    expect(
+      flowExecutionExcludeQuery({ status: 'all', hideSkipped: false })
+    ).to.equal(undefined);
+  });
+
+  it('reads a filter set stored before the toggle existed as hiding skips', () => {
+    const legacy = { status: 'FAILED', flow: null, range: 'week', q: '' };
+    localStorage.setItem(FLOW_EXECUTION_FILTERS_KEY, JSON.stringify(legacy));
+    expect(loadFlowExecutionFilters()?.hideSkipped).to.equal(true);
+    // Not rewritten: the missing key already means the default.
+    expect(
+      JSON.parse(localStorage.getItem(FLOW_EXECUTION_FILTERS_KEY) || '{}')
+    ).to.deep.equal(legacy);
+  });
+
+  it('persists showing skipped runs, which is off the default', () => {
+    saveFlowExecutionFilters({
+      ...DEFAULT_FLOW_EXECUTION_FILTERS,
+      hideSkipped: false,
+    });
+    expect(
+      JSON.parse(localStorage.getItem(FLOW_EXECUTION_FILTERS_KEY) || '{}')
+        .hideSkipped
+    ).to.equal(false);
   });
 
   it('returns null when nothing is stored', () => {
@@ -106,6 +145,7 @@ describe('list-filters', () => {
       flow: 'flow-9',
       range: 'month',
       q: '',
+      hideSkipped: true,
     });
     const rewritten = JSON.parse(
       localStorage.getItem(FLOW_EXECUTION_FILTERS_KEY) || '{}'

@@ -8,7 +8,7 @@ gains ``repo_key`` and the ``answer`` kind, so an item's answer can be
 offered to the sessions of one repository.
 
 Revision ID: 20270125_human_items
-Revises: 20270124_local_model_keep_warm
+Revises: 20270125_default_branch_ci
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "20270125_human_items"
-down_revision = "20270124_local_model_keep_warm"
+down_revision = "20270125_default_branch_ci"
 branch_labels = None
 depends_on = None
 

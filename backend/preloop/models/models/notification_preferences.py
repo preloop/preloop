@@ -103,6 +103,14 @@ class NotificationPreferences(Base):
         comment="Push when the agent needs the operator (approvals, ask_user)",
     )
 
+    notify_talk_turn_finished: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default="true",
+        comment="Push when a turn sent from a remote Talk client finishes",
+    )
+
     # Timestamps
     created_at: Mapped[DateTime] = mapped_column(
         DateTime(timezone=True),

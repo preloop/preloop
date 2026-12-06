@@ -1028,6 +1028,9 @@ def _register_control_plane_routes(
     from preloop.api.endpoints import (
         account,
         agent_control,
+        agent_control_attachments,
+        agent_control_queue,
+        agent_sessions,
         desktop,
         agent_deployments,
         agent_discovery,
@@ -1577,6 +1580,24 @@ def _register_control_plane_routes(
         agent_control.router,
         prefix="/api/v1",
         tags=["Agent Control"],
+    )
+    # Upload and grant routes authenticate the user per route; the plugin's
+    # attachment download authenticates with its runtime bearer instead.
+    app.include_router(
+        agent_control_attachments.router,
+        prefix="/api/v1",
+        tags=["Agent Control"],
+    )
+    app.include_router(
+        agent_control_queue.router,
+        prefix="/api/v1",
+        tags=["Agent Control"],
+    )
+    app.include_router(
+        agent_sessions.router,
+        prefix="/api/v1",
+        tags=["Agent Control"],
+        dependencies=[Depends(get_current_active_user)],
     )
     app.include_router(
         desktop.router,

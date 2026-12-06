@@ -38,6 +38,8 @@ from preloop.models.crud.approval_request import (
     get_approval_request_async,
     get_approval_request_for_update_async,
 )
+from preloop.models.crud.approval_scope_grant import find_scope_grant_async
+from preloop.services.approval_rule_context import asked_by_argument_rule
 from preloop.models.crud.approval_bypass import (
     get_active_bypass_async,
     record_bypass_use_async,
@@ -1702,6 +1704,7 @@ class ApprovalService:
         channel: Optional[str] = None,
         structured_answer: Optional[dict] = None,
         result: Optional[Dict[str, Any]] = None,
+        scope: str = "once",
     ) -> Optional[ApprovalRequest]:
         """Approve an approval request.
 
@@ -1721,6 +1724,9 @@ class ApprovalService:
             structured_answer: The validated form answer for a request that
                 carried an input_schema. Stored as data next to the comment,
                 which stays the sentence a human reads on the timeline.
+            result: Optional external result fields.
+            scope: ``once``, ``session`` or ``always``. Stored on the
+                request so the agent's hook reads it with the decision.
 
         Returns:
             Updated approval request or None if not found
@@ -1795,6 +1801,7 @@ class ApprovalService:
                     **result_fields,
                     structured_answer=structured_answer,
                     resolved_at=datetime.utcnow(),
+                    approval_scope=scope,
                 )
                 updated_request = await self.update_approval_request(request_id, update)
                 if updated_request:
@@ -1862,6 +1869,7 @@ class ApprovalService:
                 **result_fields,
                 structured_answer=structured_answer,
                 resolved_at=datetime.utcnow(),
+                approval_scope=scope,
             )
             # Update responses in the database
             approval_request.responses = responses
@@ -2281,6 +2289,58 @@ class ApprovalService:
                 winning = bypass
 
         return winning
+
+    async def _auto_approve_via_scope_grant(
+        self,
+        approval_request: ApprovalRequest,
+        *,
+        managed_agent_id: Optional[uuid.UUID],
+        runtime_session_id: Optional[uuid.UUID],
+        tool_name: str,
+    ) -> Optional[ApprovalRequest]:
+        """Approve a request an earlier ``session``/``always`` approval covers.
+
+        Fails closed: an error looking up grants enforces approval.
+
+        Args:
+            approval_request: The pending request.
+            managed_agent_id: Agent raising it.
+            runtime_session_id: Session it came from.
+            tool_name: Tool it is for.
+
+        Returns:
+            The approved request, or None when no grant covers it.
+        """
+        if asked_by_argument_rule(getattr(approval_request, "rule_context", None)):
+            # The rule decided on these arguments; a tool-wide grant must not
+            # wave through a call the rule singled out.
+            return None
+        try:
+            grant = await find_scope_grant_async(
+                self.db,
+                account_id=approval_request.account_id,
+                managed_agent_id=managed_agent_id,
+                runtime_session_id=runtime_session_id,
+                tool_name=tool_name,
+            )
+        except Exception as grant_error:  # pragma: no cover - defensive
+            logger.error(
+                "Scope grant lookup failed for %s: %s; enforcing approval",
+                approval_request.id,
+                type(grant_error).__name__,
+            )
+            return None
+        if grant is None:
+            return None
+        where = "for this session" if grant.scope == "session" else "always"
+        return await self._auto_approve_without_review(
+            approval_request,
+            reason_code=AutoApprovedReason.APPROVAL_SCOPE,
+            reason=(
+                f"{tool_name} was allowed {where} for this agent by an earlier "
+                f"approval (grant {grant.id})"
+            ),
+        )
 
     async def _auto_approve_via_bypass(
         self,
@@ -3076,6 +3136,17 @@ class ApprovalService:
                     "switched off for this agent in Preloop's governance settings"
                 ),
             )
+
+        # Remembered decision: an approver chose "allow for this session" or
+        # "always allow" for this tool on this agent.
+        remembered = await self._auto_approve_via_scope_grant(
+            approval_request,
+            managed_agent_id=managed_agent_id,
+            runtime_session_id=runtime_session_id,
+            tool_name=tool_name,
+        )
+        if remembered is not None:
+            return remembered
 
         # Time-boxed bypass check. Runs BEFORE the AI branch: the operator has
         # made an explicit, expiring, recorded decision to stop being asked, and
