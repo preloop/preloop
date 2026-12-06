@@ -1,0 +1,13 @@
+[Unit]
+Description=Check and repair the configured GitHub Actions runners
+
+[Service]
+Type=oneshot
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PRELOOP_DISABLE_TELEMETRY=true
+RuntimeDirectory=ci-runner-watchdog
+RuntimeDirectoryPreserve=yes
+StateDirectory=ci-runner-watchdog
+ExecStart=/usr/bin/python3 /etc/ci-runner-watchdog/watchdog.py /etc/ci-runner-watchdog/config.json
+TimeoutStartSec=5min
+Nice=10

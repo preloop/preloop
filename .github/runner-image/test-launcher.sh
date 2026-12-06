@@ -32,6 +32,7 @@ case "$1" in
         [[ $registration == fixture-registration ]]
         [[ $* == *'--env PRELOOP_RUNNER_REPO=preloop/preloop'* ]]
         [[ $* == *'--env PRELOOP_RUNNER_REPLACE=true'* ]]
+        [[ $* == *"--env PRELOOP_RUNNER_LABELS=${UNIFORM_LABELS:-preloop-ci-uniform}"* ]]
         touch "$TEST_SCRATCH/runner-started"
         ;;
     container)
@@ -80,11 +81,14 @@ expect_failure() {
 expect_failure "$launcher" serve other-runner
 expect_failure env RUNNER_IMAGE=ghcr.io/preloop/ci-runner:latest "$launcher" serve "$name"
 expect_failure env UNIFORM_REPOSITORY=wrong/repo/shape "$launcher" serve "$name"
+expect_failure env UNIFORM_LABELS=preloop-ci-uniform,ubuntu-24.04 "$launcher" serve "$name"
 expect_failure env TEST_DOCKER_DRIVER=none "$launcher" serve "$name"
 [[ ! -e "$scratch/credential-checked" && ! -e "$scratch/runner-started" ]]
 
 "$launcher" serve "$name"
 [[ -f "$scratch/credential-checked" && -f "$scratch/runner-started" ]]
+RUNNER_IMAGE="$TEST_IMAGE_ID" UNIFORM_LABELS=preloop-ci-uniform,preloop-ci-local \
+    "$launcher" serve "$name"
 "$launcher" stop "$name"
 [[ ! -e "$scratch/runner-stopped" ]]
 TEST_CONTAINER_LABEL=true "$launcher" stop "$name"

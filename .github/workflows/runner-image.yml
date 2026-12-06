@@ -13,13 +13,23 @@ on:
   schedule:
     - cron: '23 5 * * 2'
   workflow_dispatch:
+    inputs:
+      capacity_test:
+        description: Compare CI jobs on uniform local and GitHub-hosted runners
+        type: boolean
+        default: false
+      slots:
+        description: Number of local slots under test
+        type: choice
+        options: ['6', '7']
+        default: '6'
 
 permissions:
   contents: read
 
 jobs:
   validate:
-    if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
+    if: (github.event_name == 'pull_request' || github.ref != 'refs/heads/main') && !inputs.capacity_test
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -27,7 +37,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Test launcher validation and credential handoff
-        run: .github/runner-image/test-launcher.sh
+        run: |
+          .github/runner-image/test-launcher.sh
+          .github/runner-image/test-watchdog.sh
       - name: Build and verify two isolated runner daemons
         env:
           PRELOOP_DISABLE_TELEMETRY: 'true'
@@ -36,7 +48,7 @@ jobs:
           .github/runner-image/smoke-host.sh preloop-uniform:check
 
   publish:
-    if: github.repository == 'preloop/preloop' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.repository == 'preloop/preloop' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.capacity_test
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -49,7 +61,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Test launcher validation and credential handoff
-        run: .github/runner-image/test-launcher.sh
+        run: |
+          .github/runner-image/test-launcher.sh
+          .github/runner-image/test-watchdog.sh
       - name: Build the release image
         env:
           PRELOOP_DISABLE_TELEMETRY: 'true'
@@ -75,3 +89,85 @@ jobs:
           # shellcheck disable=SC2016 # Markdown backticks are literal.
           printf 'Image `%s@%s`\n\nDocker-reported image size %s bytes\n' \
             "$RUNNER_IMAGE" "$digest" "$bytes" >> "$GITHUB_STEP_SUMMARY"
+
+  capacity-backend:
+    if: github.repository == 'preloop/preloop' && github.event_name == 'workflow_dispatch' && inputs.capacity_test
+    name: Capacity backend group ${{ matrix.group }} (${{ matrix.pool }})
+    runs-on: ${{ fromJSON(matrix.pool == 'uniform' && '["self-hosted","Linux","X64","preloop-ci-uniform","preloop-ci-local","preloop-ci-postgres"]' || '"ubuntu-24.04"') }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        pool: [hosted, uniform]
+        group: ${{ fromJSON(inputs.slots == '7' && '[1,2,3,4,5]' || '[1,2,3,4]') }}
+    env:
+      PRELOOP_DISABLE_TELEMETRY: 'true'
+      OPENAI_API_KEY: mock_key
+      ANTHROPIC_API_KEY: mock_key
+      PGPASSWORD: test_password
+      PRELOOP_CI_SHARD: ${{ matrix.group }}
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      NUMEXPR_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-ci-python
+        id: python
+        with:
+          python-version: '3.11'
+      - uses: $/.github/actions/install-ci-python-deps
+      - name: Prepare Postgres and backend plan
+        run: |
+          python scripts/ci_postgres.py prepare
+          python scripts/init_db.py --force
+          python scripts/run_backend_shard.py plan --budget \
+            --durations .github/backend-shard-durations.json --out backend-shard-plan.json
+      - name: Run backend shard with the normal per-runner CPU limit
+        run: |
+          cpus=$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)
+          workers=$((cpus < 4 ? cpus : 4))
+          python scripts/run_backend_shard.py run --plan backend-shard-plan.json \
+            --group "$PRELOOP_CI_SHARD" --workers "$workers" -- \
+            -m 'not integration' --cov=preloop --cov-report=
+      - name: Drop fixture database
+        if: always() && steps.python.outcome == 'success'
+        run: python scripts/ci_postgres.py drop
+
+  capacity-light:
+    if: github.repository == 'preloop/preloop' && github.event_name == 'workflow_dispatch' && inputs.capacity_test
+    name: Capacity CLI Fast (${{ matrix.pool }})
+    runs-on: ${{ fromJSON(matrix.pool == 'uniform' && '["self-hosted","Linux","X64","preloop-ci-uniform","preloop-ci-local"]' || '"ubuntu-24.04"') }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        pool: [hosted, uniform]
+    env:
+      PRELOOP_DISABLE_TELEMETRY: 'true'
+      XDG_CONFIG_HOME: ''
+      XDG_CACHE_HOME: ''
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: cli/go.mod
+          cache-dependency-path: cli/go.sum
+      - name: Build, vet and short unit tests
+        working-directory: cli
+        run: go build ./... && go vet ./... && go test -short ./...
+
+  capacity-browser:
+    if: github.repository == 'preloop/preloop' && github.event_name == 'workflow_dispatch' && inputs.capacity_test
+    name: Capacity browser fixture (${{ matrix.pool }})
+    strategy:
+      fail-fast: false
+      matrix:
+        pool: [hosted, uniform]
+    uses: $/.github/workflows/browser-fixture.yml
+    with:
+      runner: ${{ matrix.pool == 'uniform' && '["self-hosted","Linux","X64","preloop-ci-uniform","preloop-ci-local","preloop-ci-browser"]' || '"ubuntu-24.04"' }}

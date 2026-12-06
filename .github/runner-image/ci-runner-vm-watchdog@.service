@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the Incus runner VM %i
+
+[Service]
+Type=oneshot
+Environment=PYTHONDONTWRITEBYTECODE=1
+StateDirectory=ci-runner-vm-watchdog-%i
+ExecStart=%h/.local/lib/ci-runner-watchdog/incus-watchdog.py default %i %S/ci-runner-vm-watchdog-%i
+TimeoutStartSec=10min
+Nice=10
