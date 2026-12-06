@@ -60,7 +60,12 @@ class CRUDClaudeOrgDevice(CRUDBase[ClaudeOrgDevice]):
         return db.execute(query).scalar_one_or_none()
 
     def get_in_connection(
-        self, db: Session, *, device_id: Any, connection_id: Any
+        self,
+        db: Session,
+        *,
+        device_id: Any,
+        connection_id: Any,
+        for_update: bool = False,
     ) -> Optional[ClaudeOrgDevice]:
         """Return one device when it belongs to ``connection_id``.
 
@@ -68,16 +73,18 @@ class CRUDClaudeOrgDevice(CRUDBase[ClaudeOrgDevice]):
             db: Database session.
             device_id: Device id.
             connection_id: Connection id.
+            for_update: Lock the row for the rest of the transaction.
 
         Returns:
             The device, or ``None``.
         """
-        return db.execute(
-            select(ClaudeOrgDevice).where(
-                ClaudeOrgDevice.id == device_id,
-                ClaudeOrgDevice.connection_id == connection_id,
-            )
-        ).scalar_one_or_none()
+        query = select(ClaudeOrgDevice).where(
+            ClaudeOrgDevice.id == device_id,
+            ClaudeOrgDevice.connection_id == connection_id,
+        )
+        if for_update:
+            query = query.with_for_update()
+        return db.execute(query).scalar_one_or_none()
 
     def get_by_api_key(
         self, db: Session, *, api_key_id: Any
@@ -244,6 +251,25 @@ class CRUDClaudeOrgDevice(CRUDBase[ClaudeOrgDevice]):
         db.flush()
         return device
 
+    @staticmethod
+    def can_request_offboard(device: ClaudeOrgDevice, *, reason: Optional[str]) -> bool:
+        """Check whether an offboard request would change the device.
+
+        Args:
+            device: Device to offboard.
+            reason: Bootstrap reason (``None`` for an explicit admin request).
+
+        Returns:
+            Whether the device can start offboarding or the admin can take over
+            an offboard started by connection retirement.
+        """
+        if device.bootstrap_state == "offboarding":
+            return (
+                reason is None
+                and device.bootstrap_reason == OFFBOARD_CONNECTION_RETIRED
+            )
+        return device.bootstrap_state != "offboarded"
+
     def request_offboard(
         self,
         db: Session,
@@ -265,11 +291,12 @@ class CRUDClaudeOrgDevice(CRUDBase[ClaudeOrgDevice]):
         """
         changed = 0
         for device in devices:
-            if device.bootstrap_state in ("offboarding", "offboarded"):
+            if not self.can_request_offboard(device, reason=reason):
                 continue
-            device.bootstrap_state = "offboarding"
+            if device.bootstrap_state != "offboarding":
+                device.bootstrap_state = "offboarding"
+                device.offboard_requested_at = now
             device.bootstrap_reason = reason
-            device.offboard_requested_at = now
             db.add(device)
             changed += 1
         db.flush()
@@ -362,24 +389,24 @@ class CRUDClaudeOrgDevice(CRUDBase[ClaudeOrgDevice]):
         return rows, total
 
     def all_for_connection(
-        self, db: Session, *, connection_id: Any
+        self, db: Session, *, connection_id: Any, for_update: bool = False
     ) -> list[ClaudeOrgDevice]:
-        """Every device of a connection (for cascades).
+        """Return every device of a connection.
 
         Args:
             db: Database session.
             connection_id: Connection id.
+            for_update: Lock the rows for the rest of the transaction.
 
         Returns:
             All rows.
         """
-        return list(
-            db.execute(
-                select(ClaudeOrgDevice).where(
-                    ClaudeOrgDevice.connection_id == connection_id
-                )
-            ).scalars()
+        query = select(ClaudeOrgDevice).where(
+            ClaudeOrgDevice.connection_id == connection_id
         )
+        if for_update:
+            query = query.order_by(ClaudeOrgDevice.id).with_for_update()
+        return list(db.execute(query).scalars())
 
     def find_claimed_by_session(
         self, db: Session, *, connection_id: Any, session_id: str
