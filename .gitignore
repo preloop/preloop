@@ -98,3 +98,4 @@ cli/cmd/preloop/rsrc_windows_*.syso
 
 cli/internal/cmd/runtime-packages/*.tgz
 runtime-plugins/*-preloop/src/maintenance.generated.ts
+!/runtime-plugins/claude-org-governance/build/

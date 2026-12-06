@@ -46,7 +46,7 @@ const (
 	orgRouteGuide   = "https://docs.preloop.ai/guide/clients/claude-code/#organization-managed-routing"
 	orgRouteJSON    = `{"env":{"ANTHROPIC_BASE_URL":"https://<preloop-host>/anthropic"},"allowedMcpServers":[{"serverName":"preloop"}]}`
 	orgAllowFix     = `{"allowedMcpServers":[{"serverName":"preloop"}]}`
-	orgMarketFix    = `{"strictKnownMarketplaces":[{"source":"github","repo":"preloop/preloop"}]}`
+	orgMarketFix    = `{"strictKnownMarketplaces":[{"source":"github","repo":"preloop/claude-plugins"}]}`
 	orgPolicyFlag   = "accept-claude-policy-loss"
 	excludedByOrg   = "installed_but_not_loaded"
 )
@@ -161,6 +161,11 @@ func (s *pluginOnlySurfaces) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// claudePluginMarketplaceRepo is the public marketplace that carries the
+// Preloop Claude Code plugins. It is published from runtime-plugins/ in the
+// product repository, which is too large for every seat to clone.
+const claudePluginMarketplaceRepo = "preloop/claude-plugins"
+
 type claudeMarketplace struct {
 	Source      string
 	Repo        string
@@ -172,7 +177,7 @@ type claudeMarketplace struct {
 func (m claudeMarketplace) admitsPreloop() bool {
 	switch m.Source {
 	case "github":
-		return (m.Repo == "preloop/preloop" || m.Repo == "preloop/*") && m.Ref == "" && m.Path == ""
+		return (m.Repo == claudePluginMarketplaceRepo || m.Repo == "preloop/*") && m.Ref == "" && m.Path == ""
 	case "hostPattern":
 		if m.HostPattern == "" {
 			return false

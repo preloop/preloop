@@ -409,6 +409,29 @@ command to run** is selected. A self-hosted operator can set
 to preselect automatic CLI installation for that organization. The admin can
 change the choice before copying the block.
 
+### Install the organization plugin
+
+The organization plugin reports installed skills, commands, subagents and
+plugins to Preloop and checks cached extension decisions as they are invoked.
+Seats can use it without installing the Preloop CLI.
+
+1. In Preloop, open **Settings > Claude organization** and copy the managed
+   settings block for the organization plugin. The block registers the
+   `preloop/claude-plugins` marketplace, enables one plugin and supplies the
+   connection's enrollment options.
+2. In claude.ai, open **Organization settings > Claude Code > Managed
+   settings** and merge the block into the organization's settings. Keep the
+   enrollment key in the managed settings.
+3. Have members restart Claude Code. Check that the selected Preloop plugin
+   appears under `/plugin` and that the devices report to Preloop.
+
+The default `preloop` plugin permits an extension when it cannot check a
+decision and has no cached fail-mode policy. Choose `preloop-strict` to block
+in that situation and when a decision hook crashes or times out. Both plugins
+apply fresh cached allow and deny decisions, and a cached organization policy
+sets the fail mode when the decision data is unavailable. Enable one build
+per organization.
+
 ### Seat model routing
 
 The routing block adds `ANTHROPIC_BASE_URL` and an

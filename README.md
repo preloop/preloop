@@ -196,6 +196,8 @@ Governance itself is open source: the firewall, the gateway, every model provide
 | Help, feedback and the founder's build log | [Discord](https://discord.gg/P6nWSee4jv) |
 | To report a vulnerability | [SECURITY.md](SECURITY.md) |
 
+For private CI runner setup, see the [GitHub Actions runner guide](.github/self-hosted-runners.md).
+
 ## License
 
 [Apache License 2.0](LICENSE). Copyright (c) 2026 Spacecode AI Inc.
