@@ -1282,6 +1282,117 @@ export class LandingView extends LitElement {
     }`;
   }
 
+  private _renderHeroVisual() {
+    return this._heroVideoEmbedUrl
+      ? html`<div
+          class="hero-visual hero-visual--video ${
+            this._heroVideoActive ? 'is-playing' : ''
+          }"
+          @click=${this._playHeroVideo}
+        >
+          ${this._renderScreenshot(
+            this._heroImage,
+            this._heroImageAlt,
+            '(max-width: 1150px) calc(100vw - 32px), (max-width: 1232px) calc(100vw - 600px), 632px'
+          )}
+          ${
+            this._heroVideoActive
+              ? html`
+                  <iframe
+                    class="hero-video-frame"
+                    src=${this._heroVideoEmbedUrl}
+                    title="${getBrandConfig().name || 'Preloop'} product tour video"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                    referrerpolicy="strict-origin-when-cross-origin"
+                    allowfullscreen
+                  ></iframe>
+                  <button
+                    type="button"
+                    class="hero-video-close"
+                    aria-label="Close the video and show the product screenshot"
+                    @click=${this._closeHeroVideo}
+                  >
+                    &times;
+                  </button>
+                `
+              : html`
+                  <button
+                    type="button"
+                    class="hero-video-play"
+                    aria-label="Play the Preloop product tour video"
+                  >
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      width="22"
+                      height="22"
+                      fill="currentColor"
+                      viewBox="0 0 16 16"
+                      aria-hidden="true"
+                    >
+                      <path
+                        d="M4.5 2.7a.7.7 0 0 1 1.05-.61l8.1 4.68a.7.7 0 0 1 0 1.21l-8.1 4.68a.7.7 0 0 1-1.05-.6V2.7z"
+                      />
+                    </svg>
+                  </button>
+                `
+          }
+        </div>`
+      : html`<a
+          class="hero-visual"
+          href=${this._heroImage}
+          title="Click to enlarge"
+          @click=${(event: MouseEvent) => this._openScreenshot(event, this._heroImage)}
+        >
+          ${this._renderScreenshot(
+            this._heroImage,
+            this._heroImageAlt,
+            '(max-width: 1150px) calc(100vw - 32px), (max-width: 1232px) calc(100vw - 600px), 632px'
+          )}
+        </a>`;
+  }
+
+  private _renderHeroDemo() {
+    if (!this._heroInstall || !this._ctaSecondary) return '';
+    return html`<div class="section-container hero-secondary-cta">
+      <span class="hero-secondary-text">Want a guided tour first?</span>
+      <sl-button
+        variant="default"
+        size="large"
+        href=${this._ctaSecondaryUrl}
+        target=${this._ctaSecondaryUrl.startsWith('http') ? '_blank' : '_self'}
+        @click=${this._handleSecondaryCta}
+        data-track="cta_demo_hero"
+        >${this._ctaSecondary}</sl-button
+      >
+      ${
+        this._heroDemoLink
+          ? html`<span class="hero-demo-link"
+              >${
+                this._heroDemoLink.before
+                  ? html`${this._heroDemoLink.before} `
+                  : ''
+              }<a
+                href=${this._heroDemoLink.url}
+                target=${ifDefined(
+                  isExternal(this._heroDemoLink.url) ? '_blank' : undefined
+                )}
+                rel=${ifDefined(
+                  isExternal(this._heroDemoLink.url)
+                    ? 'noopener noreferrer'
+                    : undefined
+                )}
+                @click=${() =>
+                  trackGoal('Hero Video Link', {
+                    location: 'landing',
+                  })}
+                >${this._heroDemoLink.text}</a
+              ></span
+            >`
+          : ''
+      }
+    </div>`;
+  }
+
   render() {
     return html`
       <app-header></app-header>
@@ -1496,126 +1607,14 @@ export class LandingView extends LitElement {
               </div>
             </div>
             ${
-              this._heroImage && this._heroVideoEmbedUrl
-                ? html`<div
-                    class="hero-visual hero-visual--video ${
-                      this._heroVideoActive ? 'is-playing' : ''
-                    }"
-                    @click=${this._playHeroVideo}
-                  >
-                    ${this._renderScreenshot(
-                      this._heroImage,
-                      this._heroImageAlt,
-                      '(max-width: 1150px) calc(100vw - 32px), (max-width: 1232px) calc(100vw - 600px), 632px'
-                    )}
-                    ${
-                      this._heroVideoActive
-                        ? html`
-                            <iframe
-                              class="hero-video-frame"
-                              src=${this._heroVideoEmbedUrl}
-                              title="${getBrandConfig().name || 'Preloop'} product tour video"
-                              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                              referrerpolicy="strict-origin-when-cross-origin"
-                              allowfullscreen
-                            ></iframe>
-                            <button
-                              type="button"
-                              class="hero-video-close"
-                              aria-label="Close the video and show the product screenshot"
-                              @click=${this._closeHeroVideo}
-                            >
-                              &times;
-                            </button>
-                          `
-                        : html`
-                            <button
-                              type="button"
-                              class="hero-video-play"
-                              aria-label="Play the Preloop product tour video"
-                            >
-                              <svg
-                                xmlns="http://www.w3.org/2000/svg"
-                                width="22"
-                                height="22"
-                                fill="currentColor"
-                                viewBox="0 0 16 16"
-                                aria-hidden="true"
-                              >
-                                <path
-                                  d="M4.5 2.7a.7.7 0 0 1 1.05-.61l8.1 4.68a.7.7 0 0 1 0 1.21l-8.1 4.68a.7.7 0 0 1-1.05-.6V2.7z"
-                                />
-                              </svg>
-                            </button>
-                          `
-                    }
+              this._heroImage
+                ? html`<div class="hero-media-column">
+                    ${this._renderHeroVisual()} ${this._renderHeroDemo()}
                   </div>`
-                : this._heroImage
-                  ? html`<a
-                      class="hero-visual"
-                      href=${this._heroImage}
-                      title="Click to enlarge"
-                      @click=${(event: MouseEvent) => this._openScreenshot(event, this._heroImage)}
-                    >
-                      ${this._renderScreenshot(
-                        this._heroImage,
-                        this._heroImageAlt,
-                        '(max-width: 1150px) calc(100vw - 32px), (max-width: 1232px) calc(100vw - 600px), 632px'
-                      )}
-                    </a>`
-                  : ''
+                : ''
             }
           </div>
-          ${
-            this._heroInstall && this._ctaSecondary
-              ? html`<div class="section-container hero-secondary-cta">
-                  <span class="hero-secondary-text"
-                    >Want a guided tour first?</span
-                  >
-                  <sl-button
-                    variant="default"
-                    size="large"
-                    href=${this._ctaSecondaryUrl}
-                    target=${
-                      this._ctaSecondaryUrl.startsWith('http')
-                        ? '_blank'
-                        : '_self'
-                    }
-                    @click=${this._handleSecondaryCta}
-                    data-track="cta_demo_hero"
-                    >${this._ctaSecondary}</sl-button
-                  >
-                  ${
-                    this._heroDemoLink
-                      ? html`<span class="hero-demo-link"
-                          >${
-                            this._heroDemoLink.before
-                              ? html`${this._heroDemoLink.before} `
-                              : ''
-                          }<a
-                            href=${this._heroDemoLink.url}
-                            target=${ifDefined(
-                              isExternal(this._heroDemoLink.url)
-                                ? '_blank'
-                                : undefined
-                            )}
-                            rel=${ifDefined(
-                              isExternal(this._heroDemoLink.url)
-                                ? 'noopener noreferrer'
-                                : undefined
-                            )}
-                            @click=${() =>
-                              trackGoal('Hero Video Link', {
-                                location: 'landing',
-                              })}
-                            >${this._heroDemoLink.text}</a
-                          ></span
-                        >`
-                      : ''
-                  }
-                </div>`
-              : ''
-          }
+          ${!this._heroImage ? this._renderHeroDemo() : ''}
         </section>
 
         <section
