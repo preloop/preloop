@@ -330,7 +330,14 @@ def _load_durations(path: Path) -> dict[str, float]:
     return {str(k): float(v) for k, v in loaded.items()}
 
 
-def budget_plan(files: list[str], durations: dict[str, float], root: Path) -> dict:
+def budget_plan(
+    files: list[str],
+    durations: dict[str, float],
+    root: Path,
+    *,
+    private_rate: float = PRIVATE_RATE,
+    private_overhead: float = PRIVATE_OVERHEAD,
+) -> dict:
     """Pack every selected file into jobs with a five-minute predicted wall time."""
     weights, nodes = file_weights(files, durations, root)
     shards: list[dict] = []
@@ -380,9 +387,9 @@ def budget_plan(files: list[str], durations: dict[str, float], root: Path) -> di
             paths = sorted({items[key][0] for key in keys})
             owned: dict[str, list[list[str]]] = {}
             for key in keys:
-                path, group, _ = items[key]
-                if group is not None:
-                    owned.setdefault(path, []).append(group)
+                path, node_slice, _ = items[key]
+                if node_slice is not None:
+                    owned.setdefault(path, []).append(node_slice)
             shards.append(
                 {
                     "files": paths,
@@ -390,9 +397,7 @@ def budget_plan(files: list[str], durations: dict[str, float], root: Path) -> di
                     "seconds": round(seconds, 3),
                     "serial": serial,
                     "hosted_seconds": round(overhead + seconds / rate, 2),
-                    "private_seconds": round(
-                        PRIVATE_OVERHEAD + seconds / PRIVATE_RATE, 2
-                    ),
+                    "private_seconds": private_overhead + seconds / private_rate,
                 }
             )
     # Run the compatibility test on a shard with enough room for both versions.
@@ -408,6 +413,23 @@ def budget_plan(files: list[str], durations: dict[str, float], root: Path) -> di
     }
 
 
+def _private_setting(name: str, default: float, minimum: float) -> float:
+    """Read a finite private timing override or warn and retain its default."""
+    raw = os.environ.get(name)
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if math.isfinite(value) and value >= minimum:
+        return value
+    print(
+        f"::warning::{name} must be a finite number >= {minimum:g}. Using {default:g}."
+    )
+    return default
+
+
 def command_plan(args: argparse.Namespace, root: Path) -> int:
     """Write a plan, print predicted seconds, and enforce the balance ratio."""
     files = discover_files(root)
@@ -420,24 +442,43 @@ def command_plan(args: argparse.Namespace, root: Path) -> int:
             return 2
     durations = _load_durations(args.durations)
     if getattr(args, "budget", False):
-        plan = budget_plan(files, durations, root)
-        args.out.write_text(json.dumps(plan, indent=1) + "\n")
-        lines = ["Predicted hosted job seconds (300s budget):"]
+        private_rate = _private_setting("CI_PRIVATE_SHARD_RATE", PRIVATE_RATE, 0.01)
+        private_overhead = _private_setting(
+            "CI_PRIVATE_SHARD_OVERHEAD", PRIVATE_OVERHEAD, 0
+        )
+        planned = budget_plan(
+            files,
+            durations,
+            root,
+            private_rate=private_rate,
+            private_overhead=private_overhead,
+        )
+        args.out.write_text(json.dumps(planned, indent=1) + "\n")
+        lines = [f"Predicted job seconds ({JOB_BUDGET}s budget):"]
         private_groups = []
-        for group, shard in enumerate(plan["shards"], 1):
-            lines.append(f"- shard {group}: {shard['hosted_seconds']:.1f}s")
+        for group, shard in enumerate(planned["shards"], 1):
+            lines.append(
+                f"- shard {group}: {shard['hosted_seconds']:.1f}s hosted, "
+                f"{shard['private_seconds']:.1f}s private"
+            )
             if shard["private_seconds"] <= JOB_BUDGET:
                 private_groups.append(group)
+        count = len(planned["shards"])
+        lines.append(
+            f"Backend private eligibility: {len(private_groups)}/{count} groups fit "
+            f"the {JOB_BUDGET}s job budget. {count - len(private_groups)} exceed it "
+            f"(rate {private_rate:g}, overhead {private_overhead:g}s)."
+        )
         print("\n".join(lines))
         if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(summary, "a", encoding="utf-8") as handle:
                 handle.write("\n".join(lines) + "\n")
         if output := os.environ.get("GITHUB_OUTPUT"):
-            groups = list(range(1, len(plan["shards"]) + 1))
+            groups = list(range(1, count + 1))
             with open(output, "a", encoding="utf-8") as handle:
-                handle.write(f"count={len(groups)}\ngroups={json.dumps(groups)}\n")
+                handle.write(f"count={count}\ngroups={json.dumps(groups)}\n")
                 handle.write(f"private_groups={json.dumps(private_groups)}\n")
-                handle.write(f"compatibility_group={plan['compatibility_group']}\n")
+                handle.write(f"compatibility_group={planned['compatibility_group']}\n")
         return 0
     serial = sorted(SERIAL_FILES.intersection(files))
     regular = [path for path in files if path not in SERIAL_FILES]

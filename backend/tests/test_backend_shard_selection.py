@@ -281,12 +281,58 @@ def test_committed_durations_plan_within_wall_time_budget() -> None:
     assert len(plan["shards"]) < 40
 
 
-def test_private_prediction_uses_historical_slow_runner_rate(tmp_path: Path) -> None:
-    """Even a light hosted shard can take over five minutes on private capacity."""
+@pytest.mark.parametrize(
+    ("rate", "overhead", "eligible", "warns"),
+    [
+        ("0.3", "88", True, False),
+        ("0.3", "88.001", False, False),
+        ("2", "290", False, False),
+        ("0", "-1", None, True),
+        ("NaN", "inf", None, True),
+        ("invalid", "invalid", None, True),
+    ],
+)
+def test_private_prediction_uses_validated_overrides(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    rate: str,
+    overhead: str,
+    eligible: bool | None,
+    warns: bool,
+) -> None:
+    """Only groups whose full private estimate fits the job budget are eligible."""
     (file,) = _files(tmp_path, 1)
-    (shard,) = sharding.budget_plan([file], {file: 60}, tmp_path)["shards"]
-    assert shard["hosted_seconds"] < 300 < shard["private_seconds"]
-    assert shard["private_seconds"] == 362
+    monkeypatch.setattr(sharding, "discover_files", lambda root: [file])
+    durations = tmp_path / "durations.json"
+    durations.write_text(json.dumps({file: 60}))
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setenv("CI_PRIVATE_SHARD_RATE", rate)
+    monkeypatch.setenv("CI_PRIVATE_SHARD_OVERHEAD", overhead)
+    args = argparse.Namespace(
+        budget=True, durations=durations, out=tmp_path / "plan.json"
+    )
+
+    assert sharding.command_plan(args, tmp_path) == 0
+    (shard,) = json.loads(args.out.read_text())["shards"]
+    assert shard["hosted_seconds"] < sharding.JOB_BUDGET
+    if eligible is None:
+        default_seconds = (
+            sharding.PRIVATE_OVERHEAD
+            + 60 / sharding.PRIVATE_RATE
+            + sharding.SQLALCHEMY_CHECK
+        )
+        assert shard["private_seconds"] == default_seconds
+        eligible = default_seconds <= sharding.JOB_BUDGET
+    assert (shard["private_seconds"] <= sharding.JOB_BUDGET) == eligible
+    assert (
+        "private_groups=[1]" if eligible else "private_groups=[]"
+    ) in output.read_text()
+    assert f"{int(eligible)}/1 groups fit the 300s job budget." in summary.read_text()
+    assert ("::warning::" in capsys.readouterr().out) == warns
 
 
 def test_oversize_file_with_no_node_history_fails_the_budget(tmp_path: Path) -> None:
