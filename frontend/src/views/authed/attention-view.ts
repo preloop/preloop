@@ -833,9 +833,7 @@ export class AttentionView extends AuthedElement {
         onApprovalsLoaded: (approvals) => {
           if (generation !== this.refreshGeneration || !this.isConnected)
             return;
-          this.approvals = approvals.filter(
-            (approval) => !this.resolvedApprovalIds.has(approval.id)
-          );
+          this.approvals = this.withRecordedAnswers(approvals);
           this.approvalsReady = true;
         },
       }),
@@ -846,17 +844,9 @@ export class AttentionView extends AuthedElement {
     if (generation !== this.refreshGeneration || !this.isConnected) return;
     // A row answered elsewhere keeps showing the recorded answer until the
     // page is left, instead of vanishing under the person reading it.
-    const fresh = ((inputs.approvals || []) as AttentionApproval[]).filter(
-      (approval) => !this.resolvedApprovalIds.has(approval.id)
+    this.approvals = this.withRecordedAnswers(
+      (inputs.approvals || []) as AttentionApproval[]
     );
-    const freshIds = new Set(fresh.map((approval) => approval.id));
-    this.approvals = [
-      ...fresh,
-      ...this.approvals.filter(
-        (approval) =>
-          this.recordedAnswers.has(approval.id) && !freshIds.has(approval.id)
-      ),
-    ];
     this.answeredItems = inputs.answeredItems || [];
     this.agents = inputs.agents || [];
     this.sessions = inputs.sessions || [];
@@ -1175,6 +1165,27 @@ export class AttentionView extends AuthedElement {
     string,
     { answer: string; provenance: string }
   >();
+  /**
+   * Rows answered elsewhere while their form was open stay on the page,
+   * showing the recorded answer, until it is left. Both refresh paths (the
+   * early approvals callback and the full load) go through here.
+   */
+  private withRecordedAnswers(
+    approvals: AttentionApproval[]
+  ): AttentionApproval[] {
+    const fresh = approvals.filter(
+      (approval) => !this.resolvedApprovalIds.has(approval.id)
+    );
+    const freshIds = new Set(fresh.map((approval) => approval.id));
+    const held = [...this.recordedRows.values()].filter(
+      (approval) => !freshIds.has(approval.id)
+    );
+    return [...fresh, ...held];
+  }
+
+  /** The pending rows behind `recordedAnswers`, kept across refreshes. */
+  private recordedRows = new Map<string, AttentionApproval>();
+
   /** Typed but not yet sent answers, by approval id. */
   private humanDrafts = new Map<string, string>();
 
@@ -1213,6 +1224,8 @@ export class AttentionView extends AuthedElement {
       const recorded = await this.recordedAnswerOf(approval.id);
       if (recorded) {
         this.humanDrafts.delete(approval.id);
+        const row = this.approvals.find((entry) => entry.id === approval.id);
+        if (row) this.recordedRows.set(approval.id, row);
         this.recordedAnswers = new Map(this.recordedAnswers).set(
           approval.id,
           recorded

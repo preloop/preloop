@@ -37,6 +37,7 @@ describe('AttentionView', () => {
   let extensionItemsResponse: any[];
   let deliveryReportsResponse: any[];
   let answeredResponse: any[] = [];
+  let declinedResponse: any[] = [];
   /** Overrides approve/decline POSTs and single-request GETs when set. */
   let approvalDecision: ((url: string, init?: RequestInit) => Response) | null =
     null;
@@ -424,6 +425,7 @@ describe('AttentionView', () => {
             return approvalDecision(url, init);
           }
           if (url.includes('status=approved')) return json(answeredResponse);
+          if (url.includes('status=declined')) return json(declinedResponse);
           return json(approvalsResponse);
         }
         if (url.startsWith('/api/v1/policies/notices/summary')) {
@@ -507,6 +509,7 @@ describe('AttentionView', () => {
   afterEach(() => {
     policyNoticesResponse = [];
     answeredResponse = [];
+    declinedResponse = [];
     approvalDecision = null;
     invalidateApiCaches();
     fetchStub.restore();
@@ -2194,6 +2197,71 @@ describe('AttentionView', () => {
         'Jane Doe'
       );
       expect(row.querySelector('.answered-dismiss')).to.equal(null);
+    });
+
+    it('moves a skipped to-do into the answered lane', async () => {
+      approvalsResponse = [
+        humanItem('a-1', { item_kind: 'act' }, { options: [] }),
+      ];
+      const el = await mount();
+      approvalsResponse = [];
+      declinedResponse = [
+        humanItem(
+          'a-1',
+          {
+            item_kind: 'act',
+            status: 'declined',
+            resolved_at: new Date().toISOString(),
+            approver_comment: 'Skipped',
+            answered_via: 'console',
+            answered_by: 'Jane Doe',
+          },
+          { options: [] }
+        ),
+      ];
+      (el.shadowRoot!.querySelector('.human-skip') as HTMLElement).click();
+      await waitUntil(
+        () => el.shadowRoot!.querySelector('[data-lane="answered"]'),
+        'the skipped item did not reach the answered lane'
+      );
+      const lane = el.shadowRoot!.querySelector('[data-lane="answered"]')!;
+      expect(lane.textContent).to.contain('Skipped');
+      expect(lane.textContent).to.contain('Jane Doe');
+    });
+
+    it('keeps the recorded answer across a later refresh', async () => {
+      approvalsResponse = [humanItem('d-1')];
+      approvalDecision = (url) => {
+        if (url.endsWith('/approve')) {
+          return new Response('{"detail":"Request already approved"}', {
+            status: 400,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return json(
+          humanItem('d-1', {
+            status: 'approved',
+            approver_comment: 'SQLite',
+            answered_via: 'slack',
+          })
+        );
+      };
+      const el = await mount();
+      approvalsResponse = [];
+      (el.shadowRoot!.querySelector('.human-option') as HTMLElement).click();
+      await waitUntil(
+        () => el.shadowRoot!.querySelector('.recorded-answer'),
+        'no recorded answer'
+      );
+      await (el as any).fetchAll();
+      await el.updateComplete;
+      expect(
+        el.shadowRoot!.querySelector('.recorded-answer'),
+        'the recorded answer stayed after the refresh'
+      ).to.exist;
+      expect(
+        el.shadowRoot!.querySelector('.recorded-answer')!.textContent
+      ).to.contain('SQLite');
     });
 
     it('lets a stale answered row be dismissed', async () => {

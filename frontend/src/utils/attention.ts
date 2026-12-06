@@ -313,6 +313,10 @@ export interface AttentionApproval {
   delivery_stale?: boolean | null;
   resolved_at?: string | null;
   approver_comment?: string | null;
+  /** `caller_stopped_at` says the waiting caller is gone. */
+  rule_context?: Record<string, unknown> | null;
+  /** Set once the CLI bridge showed the question in a dialog. */
+  dialog_shown?: boolean | null;
 }
 
 export interface AttentionFlowExecution {
@@ -689,7 +693,9 @@ function answeredItemFingerprint(approval: AttentionApproval): string {
 
 /** Who or what answered, in the words the row shows. */
 export function answerProvenance(approval: AttentionApproval): string {
-  if (approval.defaulted_at || approval.answered_via === 'default') {
+  // defaulted_at stays set when a person overrules the default, so only
+  // answered_via says whether the default is still the answer.
+  if (approval.answered_via === 'default') {
     const at = approval.defaulted_at || approval.resolved_at;
     // The date only: the row is about which answer, not when to the second.
     return at ? `default applied ${at.slice(0, 10)}` : 'default applied';
@@ -703,11 +709,35 @@ export function answerProvenance(approval: AttentionApproval): string {
     : 'answered';
 }
 
+/**
+ * Whether the backend delivers this answer to a later session, mirroring
+ * `answer_is_owed` in the backend: a `resume` item, every applied default
+ * (and a correction to one), and a `waiting` item whose caller is gone or
+ * that the CLI bridge showed in a dialog. A `record` item is only recorded.
+ */
+export function answerIsOwed(
+  approval: AttentionApproval,
+  human: HumanItemRef
+): boolean {
+  if (approval.status !== 'approved' && approval.status !== 'declined') {
+    return false;
+  }
+  if (approval.defaulted_at) return true;
+  if (human.continuationMode === 'resume') return true;
+  if (human.continuationMode !== 'waiting') return false;
+  const ruleContext = recordOf(approval.rule_context);
+  return (
+    Boolean(ruleContext.caller_stopped_at) ||
+    (approval.dialog_shown !== null && approval.dialog_shown !== undefined)
+  );
+}
+
 function answerText(approval: AttentionApproval): string {
   if (approval.approver_comment) return approval.approver_comment;
   const structured = (approval as { structured_answer?: unknown })
     .structured_answer;
-  return structured ? JSON.stringify(structured) : '';
+  if (structured) return JSON.stringify(structured);
+  return approval.status === 'declined' ? 'Skipped' : '';
 }
 
 function lane<T>(key: NeedsYouLaneKey, all: T[]): NeedsYouLane<T> {
@@ -755,8 +785,7 @@ export function deriveNeedsYou(
   for (const approval of answeredItems) {
     const human = humanItemRef(approval);
     if (!human || approval.picked_up_at) continue;
-    if (!approval.status || approval.status === 'pending') continue;
-    if (human.continuationMode === 'waiting') continue;
+    if (!answerIsOwed(approval, human)) continue;
     const id = answeredItemId(approval.id);
     const fingerprint = answeredItemFingerprint(approval);
     const dismissal = dismissedIds.get(id);

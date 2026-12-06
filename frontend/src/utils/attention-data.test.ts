@@ -332,6 +332,14 @@ describe('loadAttentionInputs', () => {
           url.includes('status=approved')
       )
     ).to.be.true;
+    // A skipped to-do is declined, and is an answer too.
+    expect(
+      requestedUrls().some(
+        (url) =>
+          url.startsWith('/api/v1/approval-requests') &&
+          url.includes('status=declined')
+      )
+    ).to.be.true;
   });
 
   it('does not fetch an input the caller passed', async () => {

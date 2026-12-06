@@ -227,10 +227,16 @@ export async function loadAttentionInputs(
     getSpendOutliers(),
     options.includeAnsweredItems === false
       ? Promise.resolve([] as AttentionApproval[])
-      : listApprovalRequests({
-          status: 'approved',
-          limit: ATTENTION_QUERY.approvalsLimit,
-        }),
+      : // Approved and declined are both answers (a skipped to-do is a
+        // decline); the backend delivers either to the asking agent.
+        Promise.all(
+          (['approved', 'declined'] as const).map((status) =>
+            listApprovalRequests({
+              status,
+              limit: ATTENTION_QUERY.approvalsLimit,
+            })
+          )
+        ).then((lists) => lists.flat()),
   ]);
 
   const dismissalList =

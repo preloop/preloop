@@ -2087,6 +2087,56 @@ describe('Needs you lanes', () => {
       expect(section.count).to.equal(0);
     });
 
+    it('lists a waiting item once its caller is gone or a dialog showed it', () => {
+      const section = needsYou({
+        answeredItems: [
+          answered(
+            'stopped',
+            { rule_context: { caller_stopped_at: minutesAgo(5) } },
+            'waiting'
+          ),
+          answered('dialog', { dialog_shown: false }, 'waiting'),
+          answered('still-there', {}, 'waiting'),
+          answered('recorded', {}, 'record'),
+          answered('defaulted', { defaulted_at: minutesAgo(5) }, 'record'),
+        ],
+      });
+      expect(section.answered!.rows.map((row) => row.id)).to.have.members([
+        'stopped',
+        'dialog',
+        'defaulted',
+      ]);
+    });
+
+    it('lists a skipped item as an answer', () => {
+      const section = needsYou({
+        answeredItems: [
+          answered('skip', { status: 'declined', approver_comment: null }),
+        ],
+      });
+      expect(section.answered!.rows[0].answer).to.equal('Skipped');
+    });
+
+    it('names the person who overruled a default', () => {
+      expect(
+        answerProvenance(
+          answered('o', {
+            defaulted_at: minutesAgo(60),
+            answered_via: 'console',
+            answered_by: 'Jane Doe',
+          })
+        )
+      ).to.equal('Jane Doe');
+      expect(
+        answerProvenance(
+          answered('d', {
+            defaulted_at: '2026-09-01T10:00:00Z',
+            answered_via: 'default',
+          })
+        )
+      ).to.equal('default applied 2026-09-01');
+    });
+
     it('leaves out picked up, waiting, pending and legacy rows', () => {
       const section = needsYou({
         answeredItems: [
