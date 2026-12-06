@@ -45,7 +45,7 @@ permissions:
 
 jobs:
   test:
-    uses: ./.github/workflows/claude-org-plugin.yml
+    uses: $/.github/workflows/claude-org-plugin.yml
 
   publish:
     name: Push to preloop/claude-plugins
