@@ -48,6 +48,7 @@ type ItemState struct {
 	Answer           *string        `json:"answer"`
 	StructuredAnswer map[string]any `json:"structured_answer,omitempty"`
 	AnsweredVia      string         `json:"answered_via,omitempty"`
+	Outcome          string         `json:"outcome,omitempty"`
 	AnsweredBy       string         `json:"answered_by,omitempty"`
 	Unverified       bool           `json:"unverified,omitempty"`
 	PickedUpAt       string         `json:"picked_up_at,omitempty"`
@@ -71,14 +72,22 @@ func (s ItemState) Decided() bool {
 	return s.Answered() || s.Status == "approved" || s.Status == "declined"
 }
 
-// AnswerText renders the answer for a tool result.
+// AnswerText renders the answer for a tool result. A decided item with no
+// answer text (a bare approve) is described by its outcome instead.
 func (s ItemState) AnswerText() string {
-	if s.Answer != nil {
+	if s.Answer != nil && *s.Answer != "" {
 		return *s.Answer
 	}
 	if s.StructuredAnswer != nil {
 		raw, _ := json.Marshal(s.StructuredAnswer)
 		return string(raw)
+	}
+	if s.Status == "approved" {
+		switch s.Outcome {
+		case "done", "skipped", "dismissed":
+			return fmt.Sprintf("The question was marked %s in Preloop without an answer.", s.Outcome)
+		}
+		return "The question was approved in Preloop without an answer."
 	}
 	return ""
 }

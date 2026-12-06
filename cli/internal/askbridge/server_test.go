@@ -319,6 +319,30 @@ func TestRemoteDeclineWithoutAnswerClosesDialog(t *testing.T) {
 	}
 }
 
+func TestRemoteApproveWithoutAnswerSaysSo(t *testing.T) {
+	for _, tc := range []struct{ outcome, want string }{
+		{"", "approved in Preloop without an answer"},
+		{"done", "marked done in Preloop without an answer"},
+		{"skipped", "marked skipped in Preloop without an answer"},
+	} {
+		t.Run(tc.outcome, func(t *testing.T) {
+			backend := newBackend()
+			c := startBridge(t, backend, Options{})
+			c.handshake(true)
+			c.send(callLine(7, `{"question":"Ship it?"}`))
+			c.next() // elicitation id 1
+			backend.mu.Lock()
+			backend.state = ItemState{ID: backend.filed.ID, Status: "approved", Outcome: tc.outcome, AnsweredVia: "console", AnsweredBy: "Jane Doe"}
+			backend.mu.Unlock()
+			c.next() // cancel
+			text := resultText(t, c.next())
+			if !strings.HasPrefix(text, "The question was "+strings.SplitN(tc.want, " in", 2)[0]) || !strings.Contains(text, tc.want) {
+				t.Fatalf("result: %q", text)
+			}
+		})
+	}
+}
+
 func TestFastDismissMeansNoTerminalAndKeepsPolling(t *testing.T) {
 	backend := newBackend()
 	c := startBridge(t, backend, Options{NoTerminalWindow: time.Hour})
