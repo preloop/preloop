@@ -116,7 +116,13 @@ function Get-InstanceClientVersion {
   } catch {
     return $null
   }
-  $accepted = [string]$info.max_client_version
+  # Under StrictMode a missing property throws, so read it through PSObject:
+  # an instance that reports no bound keeps the default version.
+  $accepted = ''
+  if ($null -ne $info) {
+    $bound = $info.PSObject.Properties['max_client_version']
+    if ($bound) { $accepted = [string]$bound.Value }
+  }
   if ($accepted -match '^v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$') {
     return $accepted.TrimStart('v')
   }

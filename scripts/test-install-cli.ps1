@@ -34,11 +34,13 @@ if ($Case) {
     # The target instance is a mock; nothing is contacted.
     if ($Case -eq 'success-instance-account') {
       # No PRELOOP_URL: the installed CLI's active account names the instance.
+      Remove-Item Env:PRELOOP_URL -ErrorAction SilentlyContinue
       $env:PRELOOP_TEST_ACCOUNT_URL = 'https://preloop.example.com'
     } else {
       $env:PRELOOP_URL = 'https://preloop.example.com/'
     }
-    if ($Case -ne 'success-instance-explicit', 'success-instance-account') { $env:PRELOOP_VERSION = '' }
+    # Only the explicit case keeps the pinned version; the others must look it up.
+    if ($Case -ne 'success-instance-explicit') { $env:PRELOOP_VERSION = '' }
   }
 
   function Invoke-RestMethod {
@@ -47,6 +49,10 @@ if ($Case) {
     if ($Uri -eq 'https://preloop.example.com/api/v1/version') {
       if ($Case -in @('success-instance-version', 'success-instance-account')) {
         return [pscustomobject]@{ server_version = '1.1.0-rc.1'; max_client_version = '1.1.0-rc.1' }
+      }
+      if ($Case -eq 'success-instance-unbounded') {
+        # An instance that answers without a client bound.
+        return [pscustomobject]@{ server_version = '1.1.0-rc.1' }
       }
       throw 'Fixture instance is unreachable.'
     }
@@ -124,7 +130,7 @@ public static class InstallerFixture {
 }
 '@ -OutputAssembly $fixturePath -OutputType ConsoleApplication
   $expectedHash = (Get-FileHash -LiteralPath $fixturePath -Algorithm SHA256).Hash
-  $cases = @('success', 'success-binary', 'unavailable', 'malformed', 'missing', 'empty', 'duplicate', 'duplicate-malformed', 'mismatch', 'binary-unavailable', 'success-stdin-closed', 'success-stdin-pipe', 'success-instance-version', 'success-instance-unreachable', 'success-instance-explicit')
+  $cases = @('success', 'success-binary', 'unavailable', 'malformed', 'missing', 'empty', 'duplicate', 'duplicate-malformed', 'mismatch', 'binary-unavailable', 'success-stdin-closed', 'success-stdin-pipe', 'success-instance-version', 'success-instance-unreachable', 'success-instance-unbounded', 'success-instance-account', 'success-instance-explicit')
   foreach ($testCase in $cases) {
     $caseRoot = Join-Path $root $testCase
     $installDir = Join-Path $caseRoot 'install'
@@ -190,6 +196,10 @@ public static class InstallerFixture {
         }
         'success-instance-unreachable' {
           Assert-True ($stdout.Contains('Installing CLI 1.1.0-rc.1: https://preloop.example.com did not report the CLI version it accepts.')) "$testCase did not explain the fallback."
+        }
+        'success-instance-unbounded' {
+          Assert-True ($stdout.Contains('Installing CLI 1.1.0-rc.1: https://preloop.example.com did not report the CLI version it accepts.')) "$testCase did not keep the default version."
+          Assert-True ($lookups.Contains('api.github.com')) "$testCase did not fall back to the latest release."
         }
         'success-instance-account' {
           Assert-True ($stdout.Contains('Installing CLI 1.1.0-rc.1, the version https://preloop.example.com accepts.')) "$testCase did not use the account's instance version."
