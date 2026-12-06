@@ -162,14 +162,15 @@ $installDir = if ([string]::IsNullOrWhiteSpace($env:INSTALL_DIR)) {
 # A CLI only works with an instance whose client range includes it. When the
 # CLI will talk to a particular instance, install the version that instance
 # accepts. An explicit PRELOOP_VERSION always wins.
+# The same target is the sign-in default below, so the CLI installed for an
+# existing account's instance also signs in there rather than to Cloud.
+$instanceTarget = Get-TargetInstanceUrl -InstallDir $installDir
+if ($instanceTarget) { $instanceTarget = $instanceTarget.TrimEnd('/') }
 $instanceVersion = $null
 $versionTarget = $null
-if ([string]::IsNullOrWhiteSpace($env:PRELOOP_VERSION)) {
-  $versionTarget = Get-TargetInstanceUrl -InstallDir $installDir
-  if ($versionTarget) {
-    $versionTarget = $versionTarget.TrimEnd('/')
-    $instanceVersion = Get-InstanceClientVersion -InstanceUrl $versionTarget
-  }
+if ([string]::IsNullOrWhiteSpace($env:PRELOOP_VERSION) -and $instanceTarget) {
+  $versionTarget = $instanceTarget
+  $instanceVersion = Get-InstanceClientVersion -InstanceUrl $versionTarget
 }
 $version = if ($instanceVersion) { $instanceVersion } elseif ([string]::IsNullOrWhiteSpace($env:PRELOOP_VERSION)) { Get-LatestPreloopVersion -Repo $repo } else { $env:PRELOOP_VERSION.Trim().TrimStart('v') }
 if ($instanceVersion) {
@@ -249,7 +250,7 @@ Write-Host "Details: https://github.com/preloop/preloop/blob/main/docs/windows-c
 & $target version
 
 $cloudUrl = 'https://preloop.ai'
-$targetUrl = if ([string]::IsNullOrWhiteSpace($env:PRELOOP_URL)) { $cloudUrl } else { $env:PRELOOP_URL.Trim() }
+$targetUrl = if (-not [string]::IsNullOrWhiteSpace($env:PRELOOP_URL)) { $env:PRELOOP_URL.Trim() } elseif ($instanceTarget) { $instanceTarget } else { $cloudUrl }
 $env:PRELOOP_URL = $targetUrl
 
 if (Test-PreloopConfirm) {

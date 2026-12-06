@@ -63,11 +63,17 @@ version, building from source, and Defender guidance.
 
 ### Inside WSL {#inside-wsl-recommended}
 
-Use the standard installer. It is an ordinary Linux install. For a
-self-hosted instance, add `PRELOOP_URL='<your console URL>'` before `sh`:
+Use the standard installer. It is an ordinary Linux install:
 
 ```bash
 curl -fsSL https://preloop.ai/install/cli | sh
+```
+
+For a self-hosted instance, set `PRELOOP_URL` to your console URL. The
+installer asks that instance which CLI version it accepts and installs it:
+
+```bash
+curl -fsSL https://preloop.ai/install/cli | PRELOOP_URL='http://localhost:3000' sh
 ```
 
 !!! info "Agents installed on the Windows side"
