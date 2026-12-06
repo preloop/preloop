@@ -4763,6 +4763,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/InvitationEmailDelivery'
+        '400':
+          description: A member or a pending invitation already uses the email
+        '402':
+          description: The seat limit or plan does not permit the invitation
+        '403':
+          description: The admin, selected role or email domain is not allowed
+        '404':
+          description: The connection or observed seat was not found
+        '409':
+          description: The connection or seat is ineligible or already invited
+        '429':
+          description: The hourly seat invitation limit was reached
         '422':
           description: Validation Error
           content:
@@ -4771,8 +4783,6 @@ paths:
                 $ref: '#/components/schemas/HTTPValidationError'
         '401':
           description: Invalid or expired credential
-        '403':
-          description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny

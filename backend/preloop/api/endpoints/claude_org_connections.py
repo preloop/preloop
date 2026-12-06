@@ -387,7 +387,16 @@ def list_claude_org_seats(
 
 
 @router.post(
-    "/{connection_id}/seat-invitations", response_model=InvitationEmailDelivery
+    "/{connection_id}/seat-invitations",
+    response_model=InvitationEmailDelivery,
+    responses={
+        400: {"description": "A member or a pending invitation already uses the email"},
+        402: {"description": "The seat limit or plan does not permit the invitation"},
+        403: {"description": "The admin, selected role or email domain is not allowed"},
+        404: {"description": "The connection or observed seat was not found"},
+        409: {"description": "The connection or seat is ineligible or already invited"},
+        429: {"description": "The hourly seat invitation limit was reached"},
+    },
 )
 def invite_claude_org_seat(
     connection_id: UUID,

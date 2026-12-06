@@ -1,6 +1,7 @@
 """Seat ownership and invitation decisions through the Claude organization API."""
 
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -8,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud import crud_user
 from tests.endpoints.test_claude_org_devices import (  # noqa: F401
     API,
     _claim,
@@ -126,7 +128,11 @@ def test_invitation_guards_and_revoke(
     )
     crud_account_verified_domain.record_check(db_session, claim=claim, verified=True)
     db_session.commit()
-    assert client.post(invites, json={"email": "seat@example.org"}).status_code == 403
+    with patch.object(claude_seat_invitations.billing, "lock_account") as lock:
+        assert (
+            client.post(invites, json={"email": "seat@example.org"}).status_code == 403
+        )
+        lock.assert_not_called()
     assert (
         client.post(invites, json={"email": "unknown@example.com"}).status_code == 404
     )
@@ -145,7 +151,11 @@ def test_invitation_guards_and_revoke(
         org["id"], seat_email="next@example.com", plugin_device_ref=_ref("third")
     )
     assert _claim(client, org["key"], body).is_success
-    assert client.post(invites, json={"email": "next@example.com"}).status_code == 429
+    with patch.object(claude_seat_invitations.billing, "lock_account") as lock:
+        assert (
+            client.post(invites, json={"email": "next@example.com"}).status_code == 429
+        )
+        lock.assert_not_called()
     assert sent == ["seat@example.com"]
     events = db_session.scalars(
         select(models.AuditLog).where(
@@ -163,6 +173,8 @@ def test_manual_invitation_validates_claim_and_role(
     """Manual invitations need an observed identity and a grantable role."""
     from uuid import uuid4
 
+    from preloop.services.claude_seat_invitations import INVITATIONS_PER_HOUR
+
     path = f"{API}/{org['id']}"
     assert (
         client.patch(path, json={"seat_invitation_role_id": str(uuid4())}).status_code
@@ -175,12 +187,58 @@ def test_manual_invitation_validates_claim_and_role(
     request = {"email": "jane@example.com"}
     assert client.post(path + "/seat-invitations", json=request).status_code == 409
     assert client.patch(path, json={"invite_claimed": True}).is_success
+    # Another invitation consumes the last slot while waiting for the account lock.
+    with patch(
+        "preloop.models.crud.claude_org_seat.invitations_since",
+        side_effect=[INVITATIONS_PER_HOUR - 1, INVITATIONS_PER_HOUR],
+    ):
+        assert client.post(path + "/seat-invitations", json=request).status_code == 429
+    assert client.get(path + "/seat-invitations").json() == []
     monkeypatch.setattr(
         "preloop.api.endpoints.invitations.send_invitation_email", lambda **kw: False
     )
     response = client.post(path + "/seat-invitations", json=request)
     assert response.is_success and response.json()["email_sent"] is False
     assert len(client.get(path + "/seat-invitations").json()) == 1
+
+
+def test_reassigned_seat_follows_reactivated_member(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    org: dict[str, Any],  # noqa: F811
+) -> None:
+    """Reactivating the new holder of an address transfers existing seat inventory."""
+    email = test_user.email
+    claim = _claim(client, org["key"], _claim_body(org["id"], seat_email=email)).json()
+    assert client.post(
+        REPORT,
+        headers={"Authorization": f"Bearer {claim['token']}"},
+        json=_report([_ext("skill", "example")]),
+    ).is_success
+    report = db_session.scalars(select(models.DiscoveryObservation)).one()
+    assert report.owner_user_id == test_user.id
+    crud_user.update(
+        db_session, db_obj=test_user, obj_in={"email": "other@example.com"}
+    )
+    member = crud_user.create(
+        db_session,
+        obj_in={
+            "username": "returning-member",
+            "email": email,
+            "account_id": test_user.account_id,
+            "is_active": False,
+        },
+    )
+    crud_user.update(db_session, db_obj=member, obj_in={"is_active": True})
+    db_session.refresh(report)
+    assert report.owner_user_id == member.id
+    assert db_session.scalar(select(models.ManagedAgent.owner_user_id)) == member.id
+    assert db_session.scalar(select(models.ClaudeOrgDevice.member_user_id)) == member.id
+    assert (
+        db_session.scalar(select(models.DiscoveryDevice.reported_by_user_id))
+        == member.id
+    )
 
 
 def test_existing_plugin_inventory_is_backfilled(

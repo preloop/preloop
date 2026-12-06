@@ -42,20 +42,16 @@ def validate_inviter(db: Session, actor: models.User, role_id: UUID | None) -> N
     validate_invitation_roles(db, actor, [role_id] if role_id else [])
 
 
-def invite_seat(
+def _prepare_invitation(
     db: Session,
     connection: models.ClaudeOrgConnection,
     email: str,
     *,
     actor: models.User | None = None,
-) -> InvitationEmailDelivery:
-    """Re-check eligibility under the same account lock as ordinary invitations."""
-    from preloop.api.endpoints.invitations import issue_invitation
+) -> tuple[models.User, InvitationCreate]:
+    """Validate the observed seat, inviter, role and hourly invitation allowance."""
     from preloop.api.auth.router import _is_account_admin
 
-    email = normalize_email(email)
-    billing.lock_account(db, str(connection.account_id))
-    db.refresh(connection)
     if not connection.enabled:
         raise HTTPException(409, "This connection is disabled")
     if actor is None:
@@ -110,7 +106,25 @@ def invite_seat(
         raise HTTPException(422, "Seat email is invalid") from None
     if len(data.email) > 255:
         raise HTTPException(422, "Seat email is too long")
-    created = issue_invitation(db, actor, data, connection_id=connection.id)
+    return actor, data
+
+
+def invite_seat(
+    db: Session,
+    connection: models.ClaudeOrgConnection,
+    email: str,
+    *,
+    actor: models.User | None = None,
+) -> InvitationEmailDelivery:
+    """Skip ineligible seats before locking, then validate against concurrent writes."""
+    from preloop.api.endpoints.invitations import issue_invitation
+
+    email = normalize_email(email)
+    _prepare_invitation(db, connection, email, actor=actor)
+    billing.lock_account(db, str(connection.account_id))
+    db.refresh(connection)
+    inviter, data = _prepare_invitation(db, connection, email, actor=actor)
+    created = issue_invitation(db, inviter, data, connection_id=connection.id)
     return InvitationEmailDelivery(
         email_sent=created.email_sent, email_error=created.email_error
     )

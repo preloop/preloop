@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -17,12 +18,14 @@ from preloop.services.gateway_claude_seat_auth import SeatProfile
 from tests.endpoints.test_anthropic_gateway_claude_seat import (  # noqa: F401
     ORG,
     SEAT_TOKEN,
+    StubProfiles,
     _call,
     _connect,
     account_admin,
     profiles,
 )
 from tests.endpoints.test_claude_org_devices import _claim, _claim_body, _status
+from tests.endpoints.test_claude_org_plugin_reports import REPORT, _ext, _report
 
 API = "/api/v1/account/claude-org-connections"
 SESSION = "5f0c2a8e-0000-4000-8000-000000000001"
@@ -65,19 +68,30 @@ def test_same_session_and_email_verifies_via_gateway(
 
 
 def test_same_session_other_email_rejects_and_kills_token(
-    client,
-    db_session,
-    test_user,
-    profiles,  # noqa: F811 (imported fixture)
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    profiles: StubProfiles,  # noqa: F811 (imported fixture)
 ) -> None:
     """protects=criterion 7: the same session id with a different seat email
     sets rejected and the device token stops working, while the model request
     itself is served; fails_when=the contradiction verifies or is ignored;
     no_claim=Anthropic's real profile endpoint (stubbed)."""
-    connection, claimed = _enrolled(
-        client, db_session, test_user, "someone-else@example.com"
+    connection, claimed = _enrolled(client, db_session, test_user, test_user.email)
+    assert client.post(
+        REPORT,
+        headers={"Authorization": f"Bearer {claimed['token']}"},
+        json=_report([_ext("skill", "example")]),
+    ).is_success
+    owners = (
+        models.ManagedAgent.owner_user_id,
+        models.DiscoveryObservation.owner_user_id,
+        models.DiscoveryDevice.reported_by_user_id,
     )
-    profiles.profiles[SEAT_TOKEN] = SeatProfile("acct-1", test_user.email, ORG)
+    assert all(
+        db_session.scalars(select(field)).one() == test_user.id for field in owners
+    )
+    profiles.profiles[SEAT_TOKEN] = SeatProfile("acct-1", "other@example.com", ORG)
     response, _, _ = _call(
         client, connection=connection, **{"X-Claude-Code-Session-Id": SESSION}
     )
@@ -85,6 +99,8 @@ def test_same_session_other_email_rejects_and_kills_token(
     device = crud_claude_org_device.get(db_session, id=claimed["device_id"])
     db_session.refresh(device)
     assert device.identity_state == "rejected"
+    assert device.member_user_id is None
+    assert all(db_session.scalars(select(field)).one() is None for field in owners)
     assert _status(client, claimed["token"], "running").status_code == 401
     old = crud_api_key.get_by_key(db_session, key=claimed["token"])
     db_session.refresh(old)

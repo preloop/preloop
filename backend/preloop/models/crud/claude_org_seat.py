@@ -141,9 +141,7 @@ def attribute_member(db: Session, member: models.User) -> None:
         func.lower(device.seat_email) == email,
         device.identity_state != "rejected",
     )
-    from . import crud_gateway_subject
-
-    from . import crud_expected_device
+    from . import crud_expected_device, crud_gateway_subject
 
     crud_expected_device.lock_account(db, account_id=account)
     member_id = crud_gateway_subject.find_member_by_email(
@@ -169,7 +167,6 @@ def attribute_member(db: Session, member: models.User) -> None:
         .where(
             models.DiscoveryObservation.account_id == account,
             models.DiscoveryObservation.seat_email == email,
-            models.DiscoveryObservation.owner_user_id.is_(None),
             models.DiscoveryObservation.source_ref.in_(
                 select(device.id).where(
                     device.account_id == account, device.identity_state != "rejected"
