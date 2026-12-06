@@ -8,6 +8,9 @@ connection starts ``pgvector/pgvector:pg16`` bound to 127.0.0.1:5432, and
 the drop command removes that container. A server that answers and then
 rejects ``test_user`` is left alone.
 
+The disposable container keeps PGDATA on the image's disk-backed volume.
+Bulk fixtures and the WAL from all worker databases can exceed a tmpfs cap.
+
 The runner setup and the manual check are documented in
 ``.github/self-hosted-runners.md``.
 """

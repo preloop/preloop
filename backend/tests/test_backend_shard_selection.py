@@ -3,6 +3,8 @@
 import argparse
 import importlib.util
 import json
+import os
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -259,6 +261,84 @@ def test_committed_durations_plan_within_the_balance_gate() -> None:
     plan = sharding.plan_shards(sharding.discover_files(ROOT), durations, 6, ROOT)
     peak, mean = sharding.spread(plan)
     assert peak <= sharding.DEFAULT_MAX_RATIO * mean
+
+
+def test_committed_durations_plan_within_wall_time_budget() -> None:
+    """New files and removed timings require neither a plan edit nor a reshard."""
+    durations = json.loads((ROOT / ".github/backend-shard-durations.json").read_text())
+    inventory = sharding.discover_files(ROOT)
+    plan = sharding.budget_plan(inventory, durations, ROOT)
+    assert set(_covered(plan)) == set(inventory)
+    assert all(0 < shard["hosted_seconds"] <= 300 for shard in plan["shards"])
+    split_nodes = [
+        node
+        for shard in plan["shards"]
+        for slices in shard["nodes"].values()
+        for nodes in slices
+        for node in nodes
+    ]
+    assert len(set(split_nodes)) == len(split_nodes)
+    assert len(plan["shards"]) < 40
+
+
+def test_private_prediction_uses_historical_slow_runner_rate(tmp_path: Path) -> None:
+    """Even a light hosted shard can take over five minutes on private capacity."""
+    (file,) = _files(tmp_path, 1)
+    (shard,) = sharding.budget_plan([file], {file: 60}, tmp_path)["shards"]
+    assert shard["hosted_seconds"] < 300 < shard["private_seconds"]
+    assert shard["private_seconds"] == 362
+
+
+def test_oversize_file_with_no_node_history_fails_the_budget(tmp_path: Path) -> None:
+    """The budget guard rejects a file that cannot yet be partitioned."""
+    (file,) = _files(tmp_path, 1)
+    with pytest.raises(ValueError, match="exceeds the 300s shard budget"):
+        sharding.budget_plan([file], {file: 900}, tmp_path)
+
+
+def test_split_file_runs_all_current_nodes_once(tmp_path: Path) -> None:
+    """A new test and a retained test sharing a prefix both execute once."""
+    file = tmp_path / "test_split.py"
+    new = [f"test_new_{index}" for index in range(200)]
+    file.write_text(
+        "".join(f"def {name}(): pass\n" for name in ["test_get", "test_get_all", *new])
+    )
+    durations = {
+        "test_split.py::test_get": 5.0,
+        "test_split.py::test_get_all": 5.0,
+    }
+    plan = sharding.budget_plan([file.name], durations, tmp_path)
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(plan))
+    collected = []
+    for group in range(1, len(plan["shards"]) + 1):
+        output = subprocess.check_output(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-p",
+                "ci_backend_partition",
+                "--collect-only",
+                "-q",
+                file.name,
+            ],
+            cwd=tmp_path,
+            env={
+                **os.environ,
+                "PYTHONPATH": str(ROOT / "scripts"),
+                "PRELOOP_DISABLE_TELEMETRY": "true",
+                "PRELOOP_CI_PARTITION": json.dumps({"plan": str(path), "group": group}),
+            },
+            text=True,
+        )
+        collected.extend(
+            line for line in output.splitlines() if line.startswith("test_split.py::")
+        )
+    assert sorted(collected) == sorted(
+        [*durations, *(f"test_split.py::{n}" for n in new)]
+    )
+    assert len(plan["shards"]) == 2
 
 
 def test_plan_command_packs_only_selected_files(

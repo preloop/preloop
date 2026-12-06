@@ -168,15 +168,14 @@ def test_codeql_keeps_candidate_changes_and_full_label_triggers() -> None:
 
 
 def test_frontend_browser_cache_keys_include_linux_distribution() -> None:
-    """Local and AWS can both be self-hosted with different browser builds."""
+    """Hosted shell archives include architecture, distribution and version."""
     frontend = workflow("ci.yml")["jobs"]["test-frontend"]
     platform = next(s for s in frontend["steps"] if s.get("id") == "playwright")
-    cache = next(
-        s for s in frontend["steps"] if s.get("name") == "Cache Playwright browsers"
-    )
+    cache = next(s for s in frontend["steps"] if s.get("id") == "browser-cache")
     assert "/etc/os-release" in platform["run"]
-    assert '"$ID" "$VERSION_ID"' in platform["run"]
-    assert "steps.playwright.outputs.platform" in cache["with"]["key"]
+    assert '"$RUNNER_ARCH" "$ID" "$VERSION_ID" "$version"' in platform["run"]
+    assert "steps.playwright.outputs.key" in cache["with"]["key"]
+    assert cache["if"] == "runner.environment == 'github-hosted'"
 
 
 def test_secret_scanner_download_stays_bounded_and_digest_checked() -> None:

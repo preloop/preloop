@@ -164,6 +164,33 @@ no-issues conclusion. Directory listings and revision queries are not a review.
 )
 
 
+def codex_flow_write_approvals(server: str) -> str:
+    """Render per-tool approvals for a flow's own writes under read-only.
+
+    The read-only sandbox runs Codex with ``approval_policy = "never"``.
+    Codex then refuses any MCP tool whose annotations call for approval
+    (``destructiveHint: true``, or neither read-only nor closed-world)
+    before the call reaches Preloop. ``approval_mode = "approve"`` on a
+    ``[mcp_servers.<server>.tools.<tool>]`` table skips that client-side
+    prompt for one tool, so a flow can still save its own state and file a
+    proposal. Every other tool keeps Codex's default (``auto``) and the
+    shell stays disabled. Preloop's server-side approval policy still
+    applies to these calls.
+
+    Args:
+        server: Name of the Preloop MCP server in the Codex config.
+
+    Returns:
+        TOML tables to append after the server's own table.
+    """
+    from preloop.tools.builtin_defs import READ_ONLY_SANDBOX_FLOW_WRITES
+
+    return "".join(
+        f'[mcp_servers.{server}.tools.{tool}]\napproval_mode = "approve"\n'
+        for tool in READ_ONLY_SANDBOX_FLOW_WRITES
+    )
+
+
 class CodexAgent(ContainerAgentExecutor):
     """
     OpenAI Codex CLI agent executor.
@@ -1678,6 +1705,8 @@ sys.exit(0 if inspected else 1)
             if attach_mcp
             else ""
         )
+        if attach_mcp and shell_locked:
+            mcp_server += codex_flow_write_approvals("preloop")
 
         if is_custom:
             catalog = custom_model_catalog(model, limits, cli_version=cli_version)

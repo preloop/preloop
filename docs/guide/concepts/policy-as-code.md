@@ -250,6 +250,8 @@ A server-scoped `sensitive_data` CEL allowlist remains useful when only one
 server should be restricted, or a tool delegates to other tools by name. See the
 [read-only production access example](../examples/production-access/README.md#why-the-policy-is-an-allowlist).
 
+In the console, **Test this rule** and **Simulate** check a sample call against a rule or a policy before you save it.
+
 ---
 
 ## CLI Commands

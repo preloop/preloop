@@ -867,7 +867,9 @@ describe('Compliance view', () => {
     const panel = shadow.querySelector('[data-testid="nothing-reported"]')!;
     expect(
       panel.querySelector('sl-copy-button')!.getAttribute('value')
-    ).to.contain('/install/cli');
+    ).to.contain(
+      `https://preloop.ai/install/cli | PRELOOP_URL='${window.location.origin}' sh`
+    );
     expect(
       panel.querySelector('a[href="/console/settings/claude-organization"]')
     ).to.exist;

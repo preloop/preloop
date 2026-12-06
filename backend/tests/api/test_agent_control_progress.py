@@ -408,7 +408,9 @@ async def test_new_session_command_delta_reaches_the_tracking_session() -> None:
     event = emit.call_args.args[0]
     assert event["account_id"] == account_id
     assert event["runtime_session_id"] == str(tracking)
-    assert "command_id" not in event["payload"]
+    # The running command is relayed so a client can match it to the line it
+    # sent (or queued) and mark that line as running.
+    assert event["payload"]["command_id"] == "cmd-1"
 
 
 @pytest.mark.asyncio

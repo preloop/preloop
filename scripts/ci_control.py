@@ -9,9 +9,12 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 from typing import Any
 import threading
+import urllib.error
+import urllib.request
 import zipfile
 
 
@@ -30,6 +33,8 @@ class GitHub:
         self, path: str, data: dict[str, Any] | None = None, *, method: str = "GET"
     ) -> Any:
         """Read or mutate a repository resource using structured input."""
+        if shutil.which("gh") is None:
+            return self._http(path, data, method)
         args = ["gh", "api", f"repos/{self.repository}/{path}", "--method", method]
         if data is not None:
             args += ["--input", "-"]
@@ -44,8 +49,51 @@ class GitHub:
         if result.returncode:
             status = re.search(r"HTTP (\d{3})", result.stderr)
             code = status.group(1) if status else f"exit {result.returncode}"
+            if code in {"502", "503", "504"}:
+                raise RuntimeError(
+                    f"GitHub API unavailable: {method} {path} returned HTTP {code}"
+                )
             raise RuntimeError(f"GitHub {method} {path} failed ({code})")
         return json.loads(result.stdout) if result.stdout.strip() else None
+
+    def _http(self, path: str, data: dict[str, Any] | None, method: str) -> Any:
+        """Make the same request over HTTPS on a runner without the gh CLI.
+
+        Args:
+            path: Path below ``repos/<repository>/``.
+            data: JSON body, if any.
+            method: HTTP method.
+
+        Returns:
+            The decoded JSON response, or None for an empty body.
+
+        Raises:
+            RuntimeError: The request failed; the message carries the status.
+        """
+        token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN", "")
+        base = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+        request = urllib.request.Request(
+            f"{base}/repos/{self.repository}/{path}",
+            data=json.dumps(data).encode() if data is not None else None,
+            method=method,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=45) as response:
+                body = response.read().decode()
+        except urllib.error.HTTPError as exc:
+            if exc.code in {502, 503, 504}:
+                raise RuntimeError(
+                    f"GitHub API unavailable: {method} {path} returned HTTP {exc.code}"
+                ) from exc
+            raise RuntimeError(f"GitHub {method} {path} failed ({exc.code})") from exc
+        except (urllib.error.URLError, TimeoutError) as exc:
+            raise RuntimeError(f"GitHub {method} {path} failed ({exc})") from exc
+        return json.loads(body) if body.strip() else None
 
     def pages(self, path: str, key: str = "") -> list[dict[str, Any]]:
         """Read every page, failing closed at the explicit bound."""
@@ -155,12 +203,12 @@ def approve_full(api: GitHub, number: int) -> str:
     run = max(eligible, key=lambda r: r["id"])
     if run["status"] != "completed":
         return "full validation follows completion of the current PR run"
+    if run["conclusion"] != "success":
+        return "current CI is not green"
     jobs = api.pages(f"actions/runs/{run['id']}/jobs", "jobs")
     if not any(j["name"] == "CI Fast" and j["conclusion"] == "success" for j in jobs):
         return "fast tier is not green"
-    if run["conclusion"] != "success" or not any(
-        j["name"] == "CI" and j["conclusion"] == "success" for j in jobs
-    ):
+    if not any(j["name"] == "CI" and j["conclusion"] == "success" for j in jobs):
         return "current CI is not green"
     selection = read_selection(api, run["id"])
     if (

@@ -10,7 +10,11 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.models import models
-from preloop.models.crud import crud_runtime_session
+from preloop.models.crud import (
+    crud_managed_agent,
+    crud_runtime_session,
+    crud_runtime_session_activity,
+)
 from preloop.models.db.session import get_db_session
 from preloop.schemas.agent_sessions import (
     AgentSessionItem,
@@ -30,15 +34,43 @@ router = APIRouter()
 _MAX_LIMIT = 100
 
 
+#: Kinds whose ended session the server resumes on the next prompt (see
+#: ``resolve_session_control_mode``). Their harness process exiting, for
+#: example when the sidecar restarts, does not end the conversation.
+_RESUMABLE_SOURCE_TYPES = frozenset({"claude_code", "codex"})
+
+#: Longest title derived from a session's first prompt.
+_PROMPT_TITLE_LEN = 120
+
+
 def _session_status(session: Any) -> AgentSessionStatus:
-    """Map a runtime session's turn state to the list status."""
+    """Map a runtime session's turn state to the list status.
+
+    ``ended`` means the session cannot take another prompt. A Claude Code or
+    Codex session whose process exited is resumed by the next prompt, so it
+    is ``idle``.
+    """
     if session.ended_at is not None or session.turn_state == "ended":
+        if session.session_source_type in _RESUMABLE_SOURCE_TYPES:
+            return "idle"
         return "ended"
     if session.turn_state == "working":
         return "running"
     if session.turn_state == "waiting_for_approval":
         return "waiting_input"
     return "idle"
+
+
+def _prompt_title(prompt: Optional[str]) -> Optional[str]:
+    """First line of a prompt, shortened to a list title."""
+    line = next(
+        (part.strip() for part in (prompt or "").splitlines() if part.strip()), ""
+    )
+    if not line:
+        return None
+    if len(line) <= _PROMPT_TITLE_LEN:
+        return line
+    return line[: _PROMPT_TITLE_LEN - 1].rstrip() + "…"
 
 
 def _decode_cursor(cursor: Optional[str]) -> int:
@@ -63,6 +95,7 @@ def list_agent_sessions(
     session_status: Literal["live", "recent", "all"] = Query("all", alias="status"),
     limit: int = Query(50, ge=1, le=_MAX_LIMIT),
     cursor: Optional[str] = Query(None),
+    managed_agent_id: Optional[uuid.UUID] = Query(None),
     current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> AgentSessionListResponse:
@@ -76,20 +109,43 @@ def list_agent_sessions(
         session_status: ``live``, ``recent`` or ``all``.
         limit: Page size.
         cursor: ``next_cursor`` from the previous page.
+        managed_agent_id: Only this agent's sessions; ``all`` then reaches
+            past the recent window, so ``limit=1`` is its latest conversation.
         current_user: Caller.
         db: Database session.
 
     Returns:
         One page of sessions.
+
+    Raises:
+        HTTPException: 404 when ``managed_agent_id`` is not the caller's.
     """
     account_id = str(current_user.account_id)
     offset = _decode_cursor(cursor)
+    agent_source: Optional[tuple[str, str]] = None
+    if managed_agent_id is not None:
+        filter_agent = crud_managed_agent.get_for_account(
+            db, account_id=account_id, agent_id=str(managed_agent_id)
+        )
+        if filter_agent is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found"
+            )
+        agent_source = (
+            str(filter_agent.session_source_type),
+            str(filter_agent.session_source_id),
+        )
     rows = crud_runtime_session.list_agent_sessions_page(
         db,
         account_id=account_id,
         status=session_status,
         limit=limit,
         offset=offset,
+        agent_source=agent_source,
+    )
+    untitled = [session.id for session, _, _ in rows if not session.title]
+    prompts = crud_runtime_session_activity.first_prompts(
+        db, account_id=account_id, runtime_session_ids=untitled
     )
     agents: dict[tuple[str, str], Any] = {}
     reasons: dict[str, Optional[str]] = {}
@@ -119,7 +175,7 @@ def list_agent_sessions(
                     or session.session_source_type
                 ),
                 agent_name=agent.display_name if agent is not None else None,
-                title=session.title,
+                title=session.title or _prompt_title(prompts.get(str(session.id))),
                 status=_session_status(session),
                 live=live,
                 last_activity_at=session.last_activity_at or session.started_at,

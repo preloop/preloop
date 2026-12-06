@@ -544,7 +544,7 @@ test("send_message falls back to blocking session.prompt with the same payload",
   });
 
   assert.deepEqual(prompts, [{ id: "ses_live", text: "run the checks" }]);
-  assert.equal(result.info.role, "assistant");
+  assert.equal(result.reply_text, "");
 });
 
 test("a hanging session.prompt rejects after turn_timeout_ms", async () => {
@@ -700,7 +700,7 @@ function makeSocket() {
 /** Yield so handleFrame's async result/ack chain can settle. */
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-test("handleFrame emits one completed ack per command in order", async () => {
+test("handleFrame acknowledges delivery before each command result", async () => {
   const socket = makeSocket();
   let chatCount = 0;
   const plugin = makePlugin(undefined, { session_reference: "ses_default" });
@@ -734,15 +734,16 @@ test("handleFrame emits one completed ack per command in order", async () => {
   );
   await flush();
 
-  assert.equal(socket.frames.length, 2);
   assert.deepEqual(
-    socket.frames.map((frame) => [frame.name, frame.message_id]),
+    socket.frames.map((frame) => [frame.name, frame.payload.command_id]),
     [
+      ["command_ack", "ws-1"],
       ["command_result", "ws-1"],
+      ["command_ack", "ws-2"],
       ["command_result", "ws-2"],
     ],
   );
-  assert.deepEqual(socket.frames[0].payload, {
+  assert.deepEqual(socket.frames[1].payload, {
     command_id: "ws-1",
     status: "completed",
     result: { reply_text: "ack 1" },
@@ -759,7 +760,7 @@ test("handleFrame acknowledges a replayed message_id without re-executing", asyn
     session: {
       chat: async () => {
         chatCount += 1;
-        return {};
+        return { reply_text: "retained reply" };
       },
     },
   });
@@ -776,14 +777,16 @@ test("handleFrame acknowledges a replayed message_id without re-executing", asyn
   await flush();
 
   assert.equal(chatCount, 1);
-  assert.equal(socket.frames.length, 2);
-  assert.deepEqual(socket.frames[1], {
+  assert.equal(socket.frames.length, 4);
+  assert.deepEqual(socket.frames[3], {
     type: "status",
     name: "command_result",
     message_id: "ws-dup",
     payload: {
       command_id: "ws-dup",
       status: "completed",
+      result: { reply_text: "retained reply" },
+      reply_text: "retained reply",
       duplicate: true,
     },
   });
@@ -811,7 +814,8 @@ test("handleFrame reports failures as command_error with the command id", async 
   );
   await flush();
 
-  assert.deepEqual(socket.frames, [
+  assert.equal(socket.frames[0].name, "command_ack");
+  assert.deepEqual(socket.frames.slice(1), [
     {
       type: "status",
       name: "command_error",
@@ -848,12 +852,13 @@ test("handleFrame rejects empty turns and malformed JSON", async () => {
   assert.deepEqual(
     socket.frames.map((frame) => [frame.name, frame.payload.status]),
     [
+      ["command_ack", undefined],
       ["command_error", "failed"],
       ["command_error", "failed"],
     ],
   );
-  assert.match(socket.frames[0].payload.error, /requires non-empty text/);
-  assert.match(socket.frames[1].payload.error, /^invalid_json:/);
+  assert.match(socket.frames[1].payload.error, /requires non-empty text/);
+  assert.match(socket.frames[2].payload.error, /^invalid_json:/);
 });
 
 // ---------------------------------------------------------------------------

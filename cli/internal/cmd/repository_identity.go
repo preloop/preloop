@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/url"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +25,26 @@ type repositoryIdentity struct {
 	Source       string `json:"source"`
 	// NoRemote is true when the work tree exists but has no `origin` remote.
 	NoRemote bool `json:"no_remote,omitempty"`
+}
+
+// repoKey is the key the backend files and matches human items under. It
+// mirrors repo_key_for in backend/preloop/services/human_items.py: the
+// normalised remote when there is one, otherwise "local:" plus the first 32
+// hex characters of the SHA-256 of the work-tree root, so two checkouts
+// without a remote do not share items and the path itself is not sent.
+func (r *repositoryIdentity) repoKey() string {
+	if r == nil {
+		return ""
+	}
+	if remote := strings.TrimSpace(r.Remote); remote != "" && !r.NoRemote {
+		return remote
+	}
+	toplevel := strings.TrimSpace(r.Toplevel)
+	if toplevel == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(toplevel))
+	return "local:" + hex.EncodeToString(sum[:])[:32]
 }
 
 const (

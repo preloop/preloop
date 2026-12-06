@@ -1,0 +1,22 @@
+name: Restricted CI review request
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+jobs:
+  request:
+    if: >-
+      vars.PRELOOP_CI_ROUTE_ENABLED == 'enabled' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      # The trusted listener uses the Actions run metadata and the GitHub API.
+      # This job has no checkout, secrets, outputs, or artifacts.
+      - run: echo 'Restricted CI review requested.'

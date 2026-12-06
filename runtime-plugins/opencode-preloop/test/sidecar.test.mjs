@@ -28,11 +28,13 @@ const distDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "d
 function mockOpenCode(port = 0) {
   const requests = [];
   const streams = new Set();
+  const prompts = [];
   const server = http.createServer((req, res) => {
     let body = "";
     req.on("data", (chunk) => (body += chunk));
     req.on("end", () => {
-      requests.push({ method: req.method, url: req.url, body: body ? JSON.parse(body) : undefined });
+      const route = new URL(req.url, "http://localhost").pathname;
+      requests.push({ method: req.method, url: route, body: body ? JSON.parse(body) : undefined });
       const json = (value) => {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify(value));
@@ -52,10 +54,10 @@ function mockOpenCode(port = 0) {
         });
       }
       if (req.url === "/agent") return json([{ name: "build", mode: "primary" }, { name: "plan", mode: "primary" }]);
-      if (req.url === "/session" && req.method === "POST") return json({ id: "ses_created" });
-      if (/\/prompt_async$/.test(req.url)) {
-        res.writeHead(204);
-        return res.end();
+      if (route === "/session" && req.method === "POST") return json({ id: "ses_created" });
+      if (/\/message$/.test(route)) {
+        prompts.push((text) => json({ parts: [{ type: "text", text }] }));
+        return;
       }
       if (/\/abort$/.test(req.url)) return json(true);
       res.writeHead(404);
@@ -68,6 +70,7 @@ function mockOpenCode(port = 0) {
         url: `http://127.0.0.1:${server.address().port}`,
         port: server.address().port,
         requests,
+        finishPrompt: (text) => prompts.shift()(text),
         emit(event) {
           for (const res of streams) res.write(`data: ${JSON.stringify(event)}\n\n`);
         },
@@ -155,9 +158,9 @@ test("sidecar attaches to opencode serve, announces capabilities and runs a new-
     control.sockets[0].ws.send(JSON.stringify({
       type: "command", name: "send_message", message_id: "cmd-1", payload: { text: "hello" },
     }));
-    await waitFor(() => control.frames.some((f) => f.name === "command_result"));
+    await waitFor(() => opencode.requests.some((r) => r.url === "/session/ses_created/message"));
     assert.ok(opencode.requests.some((r) => r.method === "POST" && r.url === "/session"));
-    const prompt = opencode.requests.find((r) => r.url === "/session/ses_created/prompt_async");
+    const prompt = opencode.requests.find((r) => r.url === "/session/ses_created/message");
     assert.deepEqual(prompt.body.parts, [{ type: "text", text: "hello" }]);
 
     // Events from the stream drive busy/idle: a follow-up queues, idle completes.
@@ -171,6 +174,9 @@ test("sidecar attaches to opencode serve, announces capabilities and runs a new-
     }));
     await waitFor(() => control.frames.some((f) => f.payload?.kind === "prompt_queued"));
     opencode.emit({ type: "session.idle", properties: { sessionID: "ses_created" } });
+    opencode.finishPrompt("hi there");
+    await waitFor(() => opencode.requests.filter((r) => r.url === "/session/ses_created/message").length === 2);
+    opencode.finishPrompt("second reply");
     await waitFor(() => control.frames.some((f) => f.payload?.kind === "prompt_dequeued"));
     const completed = control.frames.find((f) => f.payload?.kind === "turn_completed");
     assert.equal(completed.payload.final_text, "hi there");

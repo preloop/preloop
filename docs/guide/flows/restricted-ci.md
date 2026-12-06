@@ -2776,16 +2776,17 @@ same-repository PRs. The existing reviewer remains independent.
 This route is inert until the operator supplies its own configuration; merging
 the workflow does not create a flow, identity, key or model registration.
 
-**Trust boundary.** The workflow uses `pull_request_target`, rejects forks,
-drafts and Dependabot before loading the CI key, and checks out only
-the trusted default branch, then pins completion and publication to that exact
-checkout SHA. Never change that
+**Trust boundary.** A permissionless `pull_request` workflow signals the
+trusted default-branch listener through `workflow_run`. The listener verifies
+the originating workflow and live PR, rejects forks, drafts and Dependabot
+before loading the CI key, and pins selection, completion and publication to
+the trusted workflow commit. Never change that
 checkout to a PR head or merge ref, run a PR-supplied installer, or evaluate
 captured command text. Only the publisher has `statuses: write` and
 `pull-requests: write`; selection and completion have read-only GitHub tokens.
 The publisher refetches authenticated server documents, so no PR artifact can
-supply its result. A `workflow_run` or callback receiver is unnecessary here:
-completion is polled inside the trusted workflow. The callback example above
+supply its result. Completion is polled inside the trusted workflow.
+The callback example above
 remains an alternative for installations using signed dispatch subscriptions.
 
 The selector retrieves **every** PR file page, checks the count against

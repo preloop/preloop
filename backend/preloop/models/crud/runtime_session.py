@@ -2331,6 +2331,13 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         )
 
     #: Source types an Agent Control agent can drive from Talk.
+    #: Activity rows that make a session a conversation worth listing.
+    CONVERSATION_ACTIVITY_TYPES = (
+        "agent_control_message",
+        "user_prompt",
+        "transcript_message",
+    )
+
     CONTROLLABLE_SOURCE_TYPES = (
         "claude_code",
         "codex",
@@ -2353,6 +2360,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         limit: int,
         offset: int,
         now: Optional[datetime] = None,
+        agent_source: Optional[tuple[str, str]] = None,
     ) -> list[tuple[RuntimeSession, bool, int]]:
         """One page of agent sessions, live first, then most recent.
 
@@ -2365,6 +2373,10 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             limit: Page size.
             offset: Rows to skip.
             now: Override for tests.
+            agent_source: ``(session_source_type, session_source_id)`` of one
+                managed agent: only that agent's sessions, and ``all`` then
+                reaches past :attr:`RECENT_WINDOW` so the agent's latest
+                conversation is found however old it is.
 
         Returns:
             ``(session, is_live, queued_prompt_count)`` tuples. Sub-agent
@@ -2387,15 +2399,51 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             .scalar_subquery()
         )
         is_live = case((live, True), else_=False)
+        activity_model = models.RuntimeSessionActivity
+        # A session nobody talked in (the agent's onboarding or presence
+        # session, a harness that started and exited) is not a conversation.
+        has_conversation = (
+            select(activity_model.id)
+            .where(
+                activity_model.runtime_session_id == self.model.id,
+                activity_model.activity_type.in_(self.CONVERSATION_ACTIVITY_TYPES),
+            )
+            .correlate(self.model)
+            .exists()
+        )
         query = db.query(self.model, is_live, queued).filter(
             self.model.account_id == account_id,
             self.model.session_source_type.in_(self.CONTROLLABLE_SOURCE_TYPES),
             self.model.parent_session_id.is_(None),
+            has_conversation,
         )
+        if agent_source is not None:
+            # Same two identities as ``session_managed_agent``: the session's
+            # own source, then its runtime principal (ids may carry ":suffix").
+            source_type, source_id = agent_source
+            query = query.filter(
+                or_(
+                    and_(
+                        self.model.session_source_type == source_type,
+                        or_(
+                            self.model.session_source_id == source_id,
+                            self.model.session_source_id.startswith(f"{source_id}:"),
+                        ),
+                    ),
+                    and_(
+                        self.model.runtime_principal_type == source_type,
+                        or_(
+                            self.model.runtime_principal_id == source_id,
+                            self.model.runtime_principal_id.startswith(f"{source_id}:"),
+                        ),
+                    ),
+                )
+            )
         if status == "live":
             query = query.filter(live)
         else:
-            query = query.filter(activity >= now - self.RECENT_WINDOW)
+            if status == "recent" or agent_source is None:
+                query = query.filter(activity >= now - self.RECENT_WINDOW)
             if status == "recent":
                 query = query.filter(~live)
         rows = (

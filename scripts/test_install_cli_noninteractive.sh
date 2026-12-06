@@ -85,7 +85,8 @@ assert "Onboarding skipped" in result.stdout, result.stdout
 assert not result.stderr, result.stderr
 PYTEST
 # An installer served for a self-hosted instance seeds login before returning.
-sed "s|^installer_instance_url=''$|installer_instance_url='https://example.com:8443'|" "$TEST_ROOT/post-install.sh" > "$TEST_ROOT/served.sh"
+# The served origin is stamped near the top of the script, above this block.
+{ printf '%s\n' "installer_instance_url='https://example.com:8443'"; cat "$TEST_ROOT/post-install.sh"; } > "$TEST_ROOT/served.sh"
 mv "$TEST_ROOT/served.sh" "$TEST_ROOT/post-install.sh"
 sh "$TEST_ROOT/run.sh" "$TEST_ROOT" < /dev/null > "$TEST_ROOT/output"
 grep -Fxq "api_url: 'https://example.com:8443'" "$HOME/.preloop/config.yaml"

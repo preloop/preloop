@@ -306,6 +306,58 @@ def download_agent_control_attachment(
     )
 
 
+def attachment_preview_path(agent_id: Any, attachment_id: Any) -> str:
+    """Path a signed-in client loads an attached image's thumbnail from."""
+    return f"/api/v1/agents/{agent_id}/control/attachments/{attachment_id}/preview"
+
+
+@router.get(
+    "/agents/{agent_id}/control/attachments/{attachment_id}/preview",
+    response_class=Response,
+    responses={
+        200: {"content": {kind: {} for kind in sorted(IMAGE_CONTENT_TYPES)}},
+        404: {"description": "Unknown, expired, non-image or another account's"},
+    },
+)
+@require_permission("view_runtime_sessions")
+def preview_agent_control_attachment(
+    agent_id: str,
+    attachment_id: UUID,
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> Response:
+    """Serve an attached image to a signed-in viewer of the agent's sessions.
+
+    Used for the thumbnail under a sent prompt. Only images are served, and
+    only until the attachment expires; clients fall back to the filename.
+
+    Raises:
+        HTTPException: 404 for an unknown agent, an expired or unknown
+            attachment, or one that is not an image.
+    """
+    ensure_permission_in_oss(db, current_user, "view_runtime_sessions")
+    agent = _agent_or_404(db, current_user, agent_id)
+    rows = crud_agent_control_attachment.get_live(
+        db,
+        account_id=current_user.account_id,
+        managed_agent_id=agent.id,
+        ids=[attachment_id],
+        now=_now(),
+        with_data=True,
+    )
+    if not rows or rows[0].content_type not in IMAGE_CONTENT_TYPES:
+        raise HTTPException(status_code=404, detail="Attachment not found")
+    row = rows[0]
+    return Response(
+        content=row.data,
+        media_type=row.content_type,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, max-age=3600",
+        },
+    )
+
+
 @router.get(
     "/agents/{agent_id}/approval-grants",
     response_model=list[ApprovalScopeGrantOut],

@@ -4,6 +4,7 @@ import {
   recordingEventActivity,
   recordingToolActivity,
 } from '../utils/recording-cue';
+import { fetchWithAuth } from '../api';
 import { parseUTCDate } from '../utils/date';
 import {
   renderSessionApproval,
@@ -166,6 +167,11 @@ export class SessionChatView extends LitElement {
       this.approvalScopes
     );
   }
+  /**
+   * Whether the host handles `talk-cancel-queued`. Only then does a queued
+   * prompt get a Cancel button; elsewhere it would do nothing.
+   */
+  @property({ type: Boolean }) canCancelQueued = false;
   /** Approval scopes beyond `once` the agent supports (session, always). */
   @property({ attribute: false }) approvalScopes: Array<'session' | 'always'> =
     [];
@@ -609,6 +615,31 @@ export class SessionChatView extends LitElement {
       border: 1px solid var(--sl-color-neutral-200);
     }
 
+    .queue-cancel {
+      font: inherit;
+      font-size: var(--console-text-meta, 13px);
+      color: var(--console-link-color, var(--sl-color-primary-600));
+      background: none;
+      border: none;
+      padding: 0;
+      cursor: pointer;
+    }
+    .bubble-thumb-name {
+      font-size: var(--console-text-meta, 13px);
+      color: var(--console-meta-color);
+    }
+    .bubble-attachments {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--sl-spacing-x-small);
+      margin-top: var(--sl-spacing-x-small);
+    }
+    .bubble-thumb {
+      max-width: 160px;
+      max-height: 160px;
+      border-radius: var(--sl-border-radius-medium);
+      object-fit: cover;
+    }
     .bubble.operator {
       align-self: flex-end;
       background: var(--sl-color-success-100, #e6f6ec);
@@ -952,6 +983,10 @@ export class SessionChatView extends LitElement {
   }
 
   disconnectedCallback(): void {
+    for (const src of this.thumbnails.values()) {
+      if (src) URL.revokeObjectURL(src);
+    }
+    this.thumbnails.clear();
     if (this.focusTimer !== null) window.clearTimeout(this.focusTimer);
     this.removeEventListener('keydown', this.markGesture);
     window.removeEventListener('pointerup', this.handlePointerUp);
@@ -1242,6 +1277,21 @@ export class SessionChatView extends LitElement {
                 : nothing
           }
           ${
+            this.canCancelQueued &&
+            item.kind === 'operator' &&
+            item.commandId &&
+            (item.queued || item.promptDelivery === 'queued')
+              ? html`<button
+                  class="queue-cancel"
+                  type="button"
+                  data-testid="cancel-queued"
+                  @click=${() => this.cancelQueued(item.commandId as string)}
+                >
+                  Cancel
+                </button>`
+              : nothing
+          }
+          ${
             item.redacted
               ? html`<sl-badge variant="warning" pill>Redacted</sl-badge>`
               : nothing
@@ -1264,8 +1314,61 @@ export class SessionChatView extends LitElement {
           this.expandedMessageKeys.has(item.key),
           'bubble-text'
         )}
+        ${
+          item.attachments?.some((a) => a.contentType.startsWith('image/'))
+            ? html`<div class="bubble-attachments">
+                ${item.attachments
+                  .filter((a) => a.contentType.startsWith('image/'))
+                  .map((a) =>
+                    this.thumbnailSrc(a.url)
+                      ? html`<img
+                          class="bubble-thumb"
+                          src=${this.thumbnailSrc(a.url)}
+                          alt=${a.filename}
+                        />`
+                      : html`<span class="bubble-thumb-name"
+                          >${a.filename}</span
+                        >`
+                  )}
+              </div>`
+            : nothing
+        }
       </div>
     `;
+  }
+
+  /** Object URLs of loaded thumbnails; `''` while loading or after a miss. */
+  private thumbnails = new Map<string, string>();
+
+  /**
+   * The image source for an attachment thumbnail. The preview route needs the
+   * viewer's credentials, which an `<img>` cannot send, so the bytes are
+   * fetched once and shown from an object URL. An expired attachment falls
+   * back to its filename.
+   */
+  private thumbnailSrc(url: string): string {
+    const known = this.thumbnails.get(url);
+    if (known !== undefined) return known;
+    this.thumbnails.set(url, '');
+    void fetchWithAuth(url, { passive: true })
+      .then(async (response) => {
+        if (!response.ok) return;
+        this.thumbnails.set(url, URL.createObjectURL(await response.blob()));
+        this.requestUpdate();
+      })
+      .catch(() => undefined);
+    return '';
+  }
+
+  /** Ask the Talk view to take a queued prompt back out of the queue. */
+  private cancelQueued(commandId: string): void {
+    this.dispatchEvent(
+      new CustomEvent('talk-cancel-queued', {
+        detail: { commandId },
+        bubbles: true,
+        composed: true,
+      })
+    );
   }
 
   private describeSteps(steps: TranscriptStep[]): string {
@@ -1730,6 +1833,7 @@ ${item.text}</pre>`
       .turn=${this.turn}
       .state=${this.liveState}
       .now=${this.now || Date.now()}
+      .inlineApprovals=${true}
     ></session-live-activity>`;
   }
 
