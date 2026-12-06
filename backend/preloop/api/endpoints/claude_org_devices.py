@@ -172,7 +172,9 @@ def current_device(
     api_key = _authenticate(db, request, token, CLAUDE_ORG_DEVICE_SCOPE)
     rate_limit.enforce(rate_limit.CLAUDE_ORG_DEVICE, str(api_key.id))
     try:
-        return devices.authorize_device_token(db, api_key=api_key)
+        return devices.authorize_device_token(
+            db, api_key=api_key, for_update=request.method == "POST"
+        )
     except devices.DeviceRefusedError as exc:
         raise _refused(exc) from None
 

@@ -19,6 +19,14 @@ class InspectFlows(ClosedModel):
     project_id: UUID | None = None
     flow_id: UUID | None = None
     after: UUID | None = None
+    include_prompt: bool = Field(
+        default=True,
+        description=(
+            "With flow_id: false omits prompt_template (its length is still "
+            "returned as prompt_chars), for screening a flow's settings "
+            "before reading its prompt."
+        ),
+    )
 
     @model_validator(mode="after")
     def one_operation(self) -> "InspectFlows":
@@ -82,6 +90,14 @@ class FlowHistory(ClosedModel):
     limit: int = Field(default=10, ge=1, le=25)
     before: HistoryCursor | None = None
     review_thresholds: FlowReviewThresholds | None = None
+    compact: bool = Field(
+        default=False,
+        description=(
+            "Return only the window's aggregates, run counts by status, "
+            "failure counts by category and review_signals, without per-run "
+            "bodies. limit and before are ignored."
+        ),
+    )
 
 
 class ExecutionSummary(ClosedModel):

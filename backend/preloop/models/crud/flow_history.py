@@ -163,6 +163,88 @@ def window_aggregates(
     ]
 
 
+def breakdown(
+    db: Session,
+    *,
+    account_id: UUID,
+    flow_id: UUID,
+    project_id: UUID | None,
+    start: datetime,
+    end: datetime,
+) -> dict[str, Any]:
+    """Count the window's runs by status and failed runs by failure category.
+
+    Bounded by the number of distinct statuses and categories, not by the
+    number of runs, so a review can screen a busy flow without reading run
+    bodies.
+
+    Args:
+        db: Database session.
+        account_id: Account that owns the flow.
+        flow_id: Flow to count.
+        project_id: Project filter, as for :func:`aggregates`.
+        start: Inclusive window start.
+        end: Exclusive window end.
+
+    Returns:
+        ``by_status`` maps each status to its run count.
+        ``failure_categories`` maps each category of a failed run to its
+        count; ``uncategorized`` counts failures without a category.
+        ``successful_runs`` counts finished successful runs and
+        ``successful_runs_with_recorded_action`` those whose result reports at
+        least one action, issue or pull request. Logged commands and tool
+        calls do not count.
+    """
+    from preloop.services.flow_failure_category import FAILURE_STATUSES
+
+    run = models.FlowExecution
+    query = _scoped(
+        select(run.status, run.failure_category, func.count().label("runs")),
+        account_id,
+        flow_id,
+        project_id,
+    ).where(run.start_time >= start, run.start_time < end)
+    query = query.group_by(run.status, run.failure_category)
+    by_status: dict[str, int] = {}
+    categories: dict[str, int] = {}
+    for status, category, count in db.execute(query).all():
+        by_status[status] = by_status.get(status, 0) + count
+        if status in FAILURE_STATUSES:
+            key = category or "uncategorized"
+            categories[key] = categories.get(key, 0) + count
+    # Reported deliverables only: actions_taken_summary logs every command
+    # and tool call, which alone does not show that the deliverable happened.
+    acted = or_(
+        func.coalesce(_reported_count(run.result["actions_taken"]), 0) > 0,
+        func.coalesce(
+            _reported_count(run.result["issues_created"]),
+            _reported_count(run.result["issues_filed"]),
+            0,
+        )
+        > 0,
+        func.coalesce(_reported_count(run.result["pull_requests_created"]), 0) > 0,
+    )
+    succeeded = and_(run.status == "SUCCEEDED", run.end_time.is_not(None))
+    output = _scoped(
+        select(
+            func.count().filter(succeeded),
+            func.count().filter(and_(succeeded, acted)),
+        ),
+        account_id,
+        flow_id,
+        project_id,
+    ).where(run.start_time >= start, run.start_time < end)
+    successful, with_action = db.execute(output).one()
+    return {
+        "by_status": dict(sorted(by_status.items())),
+        "successful_runs": successful,
+        "successful_runs_with_recorded_action": with_action,
+        "failure_categories": dict(
+            sorted(categories.items(), key=lambda item: (-item[1], item[0]))
+        ),
+    }
+
+
 def _window_values(values: dict[str, Any], window: AggregateWindow) -> dict[str, Any]:
     """Normalize SQL numeric types and compute the rate over the full interval."""
     values.pop("window_index")

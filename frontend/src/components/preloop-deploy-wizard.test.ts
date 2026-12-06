@@ -271,7 +271,9 @@ describe('PreloopDeployWizard custom agent path', () => {
     cliCard!.click();
     await el.updateComplete;
     expect((el as any).onboardingPath).to.equal('cli');
-    expect(el.shadowRoot?.textContent).to.contain('/install/cli');
+    expect(el.shadowRoot?.textContent).to.contain(
+      `https://preloop.ai/install/cli | PRELOOP_URL='${window.location.origin}' sh`
+    );
   });
 
   it('restores the CLI step on remount and keeps one installer command', async () => {
@@ -297,7 +299,9 @@ describe('PreloopDeployWizard custom agent path', () => {
       ).to.have.length(1);
       expect(
         restored.shadowRoot!.querySelector('.command-row')?.textContent
-      ).to.include('/install/cli');
+      ).to.include(
+        `https://preloop.ai/install/cli | PRELOOP_URL='${window.location.origin}' sh`
+      );
       expect(restored.shadowRoot!.textContent).to.include('Full onboarding');
     } finally {
       history.replaceState(history.state, '', url);
@@ -329,7 +333,9 @@ describe('PreloopDeployWizard custom agent path', () => {
     )) as PreloopDeployWizard;
     await cliEl.updateComplete;
     expect((cliEl as any).onboardingPath).to.equal('cli');
-    expect(cliEl.shadowRoot?.textContent).to.contain('/install/cli');
+    expect(cliEl.shadowRoot?.textContent).to.contain(
+      `https://preloop.ai/install/cli | PRELOOP_URL='${window.location.origin}' sh`
+    );
 
     const customEl = (await fixture(
       html`<preloop-deploy-wizard

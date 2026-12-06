@@ -19,6 +19,7 @@ import { runSidecar } from "../dist/sidecar.js";
 function mockOpenCode() {
   const requests = [];
   const streams = new Map();
+  let pendingPrompt;
   const server = http.createServer((req, res) => {
     let body = "";
     req.on("data", (chunk) => (body += chunk));
@@ -43,9 +44,9 @@ function mockOpenCode() {
       if (url.pathname === "/config/providers") return json({ providers: [], default: {} });
       if (url.pathname === "/agent") return json([{ name: "build", mode: "primary" }]);
       if (url.pathname === "/session" && req.method === "POST") return json({ id: "ses_dir", directory });
-      if (/\/prompt_async$/.test(url.pathname)) {
-        res.writeHead(204);
-        return res.end();
+      if (/\/message$/.test(url.pathname)) {
+        pendingPrompt = (text) => json({ parts: [{ type: "text", text }] });
+        return;
       }
       if (/\/abort$/.test(url.pathname)) return json(true);
       res.writeHead(404);
@@ -56,6 +57,7 @@ function mockOpenCode() {
     server.listen(0, "127.0.0.1", () => resolve({
       url: `http://127.0.0.1:${server.address().port}`,
       requests,
+      complete: (text) => pendingPrompt(text),
       emit(directory, type, properties) {
         for (const res of streams.get(directory) ?? []) res.write(`data: ${JSON.stringify({ type, properties })}\n\n`);
       },
@@ -122,7 +124,7 @@ async function setup() {
   });
   await waitFor(() => control.frames.some((f) => f.type === "presence"));
   return {
-    root, project, other, opencode, control, handle,
+    root, project, other, runnerConfig, opencode, control, handle,
     async close() {
       handle.stop();
       await control.close();
@@ -139,7 +141,7 @@ test("a remote turn runs in its working directory and streams that directory's p
   try {
     t.control.send({ type: "command", name: "send_message", message_id: "cmd-1",
       payload: { text: "list files", start_new_session: true, working_directory: t.project } });
-    await waitFor(() => t.control.frames.some((f) => f.name === "command_result"));
+    await waitFor(() => t.opencode.requests.some((r) => r.path === "/session/ses_dir/message"));
     const events = t.opencode.requests.findIndex((r) => r.path === "/event" && r.directory === t.project);
     const create = t.opencode.requests.findIndex((r) => r.path === "/session" && r.method === "POST");
     assert.ok(events >= 0, "the project's event stream is opened");
@@ -148,7 +150,7 @@ test("a remote turn runs in its working directory and streams that directory's p
     // The command is bound to the session it runs in before its turn streams.
     const bound = t.control.frames.find((f) => f.name === "command_session");
     assert.deepEqual(bound?.payload, { command_id: "cmd-1", native_session_id: "ses_dir", working_directory: t.project });
-    const prompt = t.opencode.requests.find((r) => r.path === "/session/ses_dir/prompt_async");
+    const prompt = t.opencode.requests.find((r) => r.path === "/session/ses_dir/message");
     assert.equal(prompt.directory, t.project);
 
     const P = t.project;
@@ -168,7 +170,10 @@ test("a remote turn runs in its working directory and streams that directory's p
       sessionID: "ses_dir", messageID: "msg_a" } });
     t.opencode.emit(P, "session.status", { sessionID: "ses_dir", status: { type: "idle" } });
     t.opencode.emit(P, "session.idle", { sessionID: "ses_dir" });
-    await waitFor(() => progress(t.control.frames).some((p) => p.kind === "turn_completed"));
+    await waitFor(() => progress(t.control.frames).filter((p) => p.kind === "assistant_delta").length === 2);
+    t.opencode.complete("two files");
+    await waitFor(() => t.control.frames.some((f) => f.name === "command_result"));
+    assert.equal(t.control.frames.find((f) => f.name === "command_result").payload.reply_text, "two files");
 
     const events2 = progress(t.control.frames).filter((p) => p.session_source_id === "ses_dir");
     assert.deepEqual(events2.map((p) => p.kind),
@@ -184,6 +189,14 @@ test("a remote turn runs in its working directory and streams that directory's p
     assert.equal(events2.at(-1).final_text, "two files");
     const seqs = events2.map((p) => p.seq);
     assert.deepEqual(seqs, [...seqs].sort((a, b) => a - b));
+
+    // A follow-up keeps the session's cwd even if its authorization changed.
+    fs.writeFileSync(t.runnerConfig, JSON.stringify({ authorized_directories: [] }));
+    t.control.send({ type: "command", name: "send_message", message_id: "follow-up",
+      payload: { text: "continue", session_source_id: "ses_dir", working_directory: t.project } });
+    await waitFor(() => t.opencode.requests.filter((r) => r.path === "/session/ses_dir/message").length === 2);
+    t.opencode.complete("continued");
+    await waitFor(() => t.control.frames.some((f) => f.name === "command_result" && f.message_id === "follow-up"));
 
     // Interrupt and approvals address the same directory's instance.
     t.control.send({ type: "command", name: "send_message", message_id: "cmd-2",
@@ -207,4 +220,15 @@ test("an unauthorized working directory is refused before any session exists", a
   } finally {
     await t.close();
   }
+});
+
+test("a new OpenCode session validates the default directory before creation", async () => {
+  const t = await setup();
+  try {
+    t.control.send({ type: "command", name: "send_message", message_id: "invalid-default",
+      payload: { text: "hello", start_new_session: true } });
+    await waitFor(() => t.control.frames.some((f) => f.name === "command_error"));
+    assert.match(t.control.frames.find((f) => f.name === "command_error").payload.error, /not authorized/);
+    assert.ok(!t.opencode.requests.some((r) => r.method === "POST"));
+  } finally { await t.close(); }
 });

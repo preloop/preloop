@@ -1353,6 +1353,42 @@ def _sanitize_agent_control_result_payload(payload: dict[str, Any]) -> dict[str,
     )
 
 
+def _timeline_attachments(agent_id: Any, attachments: Any) -> list[dict[str, Any]]:
+    """Attachment entries stored on a prompt's timeline row.
+
+    Args:
+        agent_id: Agent the prompt went to.
+        attachments: The envelope entries from ``resolve_attachments``.
+
+    Returns:
+        ``{attachment_id, filename, content_type, kind, preview_url}`` per
+        attachment; ``preview_url`` is set for images only.
+    """
+    from preloop.api.endpoints.agent_control_attachments import (
+        IMAGE_CONTENT_TYPES,
+        attachment_preview_path,
+    )
+
+    entries: list[dict[str, Any]] = []
+    for item in attachments if isinstance(attachments, list) else []:
+        if not isinstance(item, dict) or not item.get("attachment_id"):
+            continue
+        content_type = str(item.get("content_type") or "")
+        image = content_type in IMAGE_CONTENT_TYPES
+        entries.append(
+            {
+                "attachment_id": str(item["attachment_id"]),
+                "filename": str(item.get("filename") or "attachment"),
+                "content_type": content_type,
+                "kind": "image" if image else "file",
+                "preview_url": attachment_preview_path(agent_id, item["attachment_id"])
+                if image
+                else None,
+            }
+        )
+    return entries
+
+
 def _persist_agent_control_result(
     db: Session,
     context: AgentControlConnectionContext,
@@ -1405,6 +1441,20 @@ def _persist_agent_control_result(
         message = reply_text.strip()
     elif isinstance(error_text, str) and error_text.strip():
         message = error_text.strip()
+
+    command_payload = (
+        command.envelope.get("payload") if isinstance(command.envelope, dict) else None
+    )
+    if (
+        isinstance(command_payload, dict)
+        and command_payload.get("interrupt")
+        and isinstance(message, str)
+        and message.rstrip(".").strip().lower() == "interrupted"
+    ):
+        # The runtime's "interrupted" acknowledgement is the outcome of the
+        # interrupt event already on the timeline, not an agent reply. A
+        # partial answer is a reply and is kept.
+        message = None
 
     sanitized = _sanitize_agent_control_payload(inbound.payload)
     result_account_id = command.consuming_account_id or context.account_id
@@ -1958,6 +2008,9 @@ async def _emit_session_progress(
     if target is None:
         return
     account_id, runtime_session_id = target
+    if command_id:
+        # Clients match the running command to the line they sent or queued.
+        payload["command_id"] = command_id
     if payload[
         "kind"
     ] in _SESSION_PROGRESS_THROTTLED_KINDS and not _allow_session_progress_delta(
@@ -2172,7 +2225,15 @@ def _bind_command_session(
             runtime_session_id=session.id,
             message=command.envelope.get("payload", {}).get("text", ""),
             status="delivered",
-            metadata={"kind": "operator_command", "command_id": command_id},
+            metadata={
+                "kind": "operator_command",
+                "command_id": command_id,
+                # Same thumbnails as a prompt row written at send time.
+                "attachments": _timeline_attachments(
+                    connection.managed_agent_id,
+                    command.envelope.get("payload", {}).get("attachments"),
+                ),
+            },
             timestamp=command.created_at,
             commit=False,
         )
@@ -2992,7 +3053,9 @@ async def _route_managed_agent_prompt(
             message=request.message,
             status="delivered" if local_delivery else "queued",
             metadata={
-                "kind": "operator_command",
+                # An interrupt is a session event, not a prompt: clients show
+                # one "Interrupted" divider for it, never a chat bubble.
+                "kind": "interrupt" if request.interrupt else "operator_command",
                 "delivery_route": "herdr_pane" if herdr_target else "agent_control",
                 # Not "author_*": the activity redactor masks any key that
                 # contains "auth".
@@ -3006,6 +3069,11 @@ async def _route_managed_agent_prompt(
                 if request.target_session_id
                 else None,
                 "start_new_session": request.start_new_session,
+                # What the prompt carried, for thumbnails under the bubble.
+                # ``preview_url`` takes the viewer's own credentials.
+                "attachments": _timeline_attachments(
+                    agent.id, identity.get("attachments")
+                ),
                 "source_metadata": request.metadata,
                 "local_delivery": local_delivery,
                 "published": subject is not None,

@@ -124,17 +124,12 @@ export class TalkingIndicator extends LitElement {
     if (this.registry.clearUnread(entry.agentId)) {
       this.entries = this.registry.entries;
     }
-    // The console may not have opened this window itself (another tab did),
-    // in which case `openTalkWindow` re-opens it by name and the browser
-    // hands back the existing one.
-    const result = openTalkWindow(
+    // Talk now continues in place, so the chip opens the conversation in
+    // this tab; a popup an older console opened keeps its own window.
+    openTalkWindow(
       { id: entry.agentId, display_name: entry.agentName },
       entry.sessionId
     );
-    if (result.outcome === 'blocked') {
-      this.registry.drop(entry.agentId);
-      this.entries = this.registry.entries;
-    }
   }
 
   render() {

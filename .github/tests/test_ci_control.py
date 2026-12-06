@@ -176,6 +176,41 @@ def test_approval_requires_green_ci_in_the_original_pr_scope(
     assert not forge.dispatches
 
 
+def test_follow_up_needs_no_jobs_api_for_known_red_ci() -> None:
+    """The completed run already rules out full admission."""
+
+    class FailedRunForge(Forge):
+        def pages(self, path: str, key: str = "") -> list[dict]:
+            """Fail if the controller fetches irrelevant job details."""
+            assert not path.endswith("/jobs")
+            return super().pages(path, key)
+
+    forge = FailedRunForge()
+    forge.conclusion = "failure"
+    assert approve_full(forge, 1) == "current CI is not green"
+    assert not forge.dispatches
+
+
+def test_follow_up_reports_unavailable_github_api(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Availability failures stay explicit and stop approval admission."""
+    from subprocess import CompletedProcess
+
+    from ci_control import GitHub
+
+    # Exercise the gh path even on a runner without the gh CLI.
+    monkeypatch.setattr("ci_control.shutil.which", lambda name: "/usr/bin/gh")
+    monkeypatch.setattr(
+        "ci_control.subprocess.run",
+        lambda *args, **kwargs: CompletedProcess(
+            args, 1, "", "gh: Bad Gateway (HTTP 502)"
+        ),
+    )
+    with pytest.raises(RuntimeError, match=r"GitHub API unavailable: .* HTTP 502"):
+        GitHub("example/project").pages("actions/runs/2/jobs", "jobs")
+
+
 @pytest.mark.parametrize("fast", ["failure", "skipped", "cancelled", None])
 def test_non_green_fast_never_dispatches(fast: str | None) -> None:
     """Missing, skipped, cancelled and failed gates remain closed."""
@@ -317,3 +352,53 @@ def test_nightly_upserts_one_issue_per_job_without_default_flow_labels(
     monkeypatch.setenv("CI_NIGHTLY_ISSUE_LABEL", "synthetic-flow-entry")
     follow_up_nightly(forge, 2)
     assert forge.labels == [{"labels": ["synthetic-flow-entry"]}]
+
+
+def test_github_client_uses_https_without_the_gh_cli(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The CI aggregator can run on a private runner that has no gh CLI."""
+    import io
+    import json
+    import urllib.error
+
+    import ci_control
+
+    calls: list[tuple[str, str, bytes | None, str | None]] = []
+
+    def urlopen(request, timeout):  # noqa: ANN001, ANN202 - urllib signature
+        calls.append(
+            (
+                request.full_url,
+                request.get_method(),
+                request.data,
+                request.get_header("Authorization"),
+            )
+        )
+        if request.full_url.endswith(("/missing", "/down")):
+            code = 404 if request.full_url.endswith("/missing") else 502
+            raise urllib.error.HTTPError(
+                request.full_url, code, "error", {}, io.BytesIO(b"")
+            )
+        body = b'{"jobs": []}' if request.get_method() == "GET" else b""
+        return io.BytesIO(body)
+
+    monkeypatch.setattr(ci_control.shutil, "which", lambda name: None)
+    monkeypatch.setattr(ci_control.urllib.request, "urlopen", urlopen)
+    monkeypatch.setenv("GH_TOKEN", "synthetic-token")
+    monkeypatch.setenv("GITHUB_API_URL", "https://api.example.test")
+    api = ci_control.GitHub("example/repository")
+
+    assert api.request("actions/runs/1/jobs") == {"jobs": []}
+    assert api.request("actions/runs/1/cancel", {"a": 1}, method="POST") is None
+    with pytest.raises(RuntimeError, match=r"failed \(404\)"):
+        api.request("missing")
+    with pytest.raises(RuntimeError, match=r"GitHub API unavailable: .* HTTP 502"):
+        api.request("down")
+    assert calls[0] == (
+        "https://api.example.test/repos/example/repository/actions/runs/1/jobs",
+        "GET",
+        None,
+        "Bearer synthetic-token",
+    )
+    assert calls[1][1:3] == ("POST", json.dumps({"a": 1}).encode())

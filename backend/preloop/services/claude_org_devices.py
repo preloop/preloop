@@ -435,13 +435,14 @@ def claim_device(
 
 
 def authorize_device_token(
-    db: Session, *, api_key: models.ApiKey
+    db: Session, *, api_key: models.ApiKey, for_update: bool = False
 ) -> models.ClaudeOrgDevice:
     """Resolve a device token to its device, applying the device rules.
 
     Args:
         db: Database session.
         api_key: An authenticated key whose scopes are exactly the device scope.
+        for_update: Hold the device lock until the write request commits.
 
     Returns:
         The device row.
@@ -451,7 +452,9 @@ def authorize_device_token(
             the device's 30-day offboarding ran out; 403 ``member_inactive``
             when the linked member was deactivated.
     """
-    device = crud_claude_org_device.get_by_api_key(db, api_key_id=api_key.id)
+    device = crud_claude_org_device.get_by_api_key(
+        db, api_key_id=api_key.id, for_update=for_update
+    )
     if device is None or str(device.account_id) != str(api_key.account_id):
         raise DeviceRefusedError(401, "invalid_token")
     if device.bootstrap_state == "offboarding" and device.offboard_requested_at:

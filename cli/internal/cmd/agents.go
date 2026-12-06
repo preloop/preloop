@@ -157,7 +157,7 @@ var agentSpecs = []agentSpec{
 	},
 	{
 		Name:                "OpenCode",
-		ConfigPaths:         []string{".config/opencode/config.json"},
+		ConfigPaths:         []string{".config/opencode/config.json", ".config/opencode/opencode.json"},
 		DetectionPaths:      []string{".local/share/opencode/auth.json", ".config/opencode/package.json"},
 		BootstrapConfigPath: ".config/opencode/config.json",
 		Parser:              parseGenericMCP,
@@ -1064,6 +1064,7 @@ func registerOnboardSelectionFlags(cmd *cobra.Command) {
 	flags.Bool("allow-model-fallback", false, "with --level spend, set up agents without model spend when their model login is unavailable")
 	flags.Bool("agent-control", false, "enable prompts from the console (on by default except at --level native; needs Node.js 20+ and npm for the plugin; --no-agent-control opts out)")
 	flags.Bool("approvals", false, "select --level native and install native action gates for central policy and mobile/watch approvals (Claude Code, Cursor, Codex CLI, Copilot CLI, Devin, OpenCode, Pi, DeepSeek Harness)")
+	flags.Bool("human-items", false, "with --approvals, Claude Code only: ask for the ask_user bridge (\"Needs you\": a question shows in the terminal and in Preloop at once). It is installed whenever the account has human items enabled; this flag reports why when it is not")
 	flags.String("model", "", "choose a model and use --level spend")
 	flags.Bool("explain", false, "print the full credential custody and plan text before the confirmation, and the detailed result after it")
 	flags.StringSlice("agents", nil, "agents to onboard, by id (for example claude-code,codex-cli,cursor); default: every onboardable agent found")
@@ -1434,6 +1435,7 @@ func runAgentsEnroll(cmd *cobra.Command, args []string) error {
 	skipLiveValidate, _ := cmd.Flags().GetBool("skip-live-validate")
 	tagsInput, _ := cmd.Flags().GetStringSlice("tags")
 	approvals, _ := cmd.Flags().GetBool("approvals")
+	humanItems, _ := cmd.Flags().GetBool("human-items")
 	noUsageHooks, _ := cmd.Flags().GetBool("no-usage-hooks")
 	noSidecar, _ := cmd.Flags().GetBool("no-sidecar")
 	storeTranscript, _ := cmd.Flags().GetBool("store-transcript")
@@ -1474,6 +1476,7 @@ func runAgentsEnroll(cmd *cobra.Command, args []string) error {
 		LiveValidate:           liveValidate,
 		SkipLiveValidate:       skipLiveValidate,
 		Approvals:              approvals,
+		HumanItems:             humanItems,
 		NoUsageHooks:           noUsageHooks,
 		NoSidecar:              noSidecar,
 		StoreTranscript:        storeTranscript,

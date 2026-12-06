@@ -78,6 +78,31 @@ def test_offline_prompt_is_queued_listed_and_cancelled(
     assert again.status_code == 409
 
 
+def test_prompt_to_a_disconnected_agent_queues_instead_of_409(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A stopped sidecar holds no live session; the prompt still queues."""
+    agent, session = native_session(client, db_session, test_user)
+    agent.control_last_heartbeat_at = datetime.now(UTC) - timedelta(hours=1)
+    agent.runtime_session_id = None
+    agent.control_connection_id = None
+    db_session.commit()
+    with (
+        patch(_SEND, new_callable=AsyncMock, return_value=False),
+        patch(_PUBLISH, new_callable=AsyncMock, return_value=None),
+        patch("preloop.services.session_progress_log.publish"),
+    ):
+        response = _prompt(client, agent, session)
+    assert response.status_code == 202, response.text
+    body = response.json()
+    assert body["delivery"] == "queued"
+    record = crud_agent_control_command.get_by_command_id(
+        db_session, account_id=test_user.account_id, command_id=body["command_id"]
+    )
+    assert record.status == "pending"
+    assert str(record.runtime_session_id) == str(session.id)
+
+
 def test_queue_of_unknown_prompt_is_404(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:

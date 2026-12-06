@@ -2471,6 +2471,15 @@ class ApplyPresetRequest(BaseModel):
         default=False,
         description="Validate and return the diff without saving anything.",
     )
+    apply_schedule: bool = Field(
+        default=False,
+        description=(
+            "Also adopt the preset's schedule timing (type, interval or cron "
+            "expression, timezone). The flow's own schedule payload is kept. "
+            "Without it the flow's schedule is never changed; the preset's is "
+            "returned as preset_schedule for review."
+        ),
+    )
 
 
 class AppliedFieldChange(BaseModel):
@@ -2492,6 +2501,22 @@ class ApplyPresetResponse(BaseModel):
         description=(
             "The preset's agent_config.limits, which were not applied: the "
             "flow keeps its own run limits. Null when the preset has none."
+        ),
+    )
+    preset_schedule: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description=(
+            "The schedule timing the preset pairs with its content (a "
+            "pre-check, for example, may rely on an hourly schedule). Applied "
+            "only with apply_schedule. Null when the preset has no schedule."
+        ),
+    )
+    not_applied_fields: List[str] = Field(
+        default_factory=list,
+        description=(
+            "Preset execution and trigger settings that differ and were kept "
+            "from the flow, such as timeout, enabled state, or schedule timing "
+            "without apply_schedule. Webhook differences use public settings."
         ),
     )
     flow: Optional["FlowResponse"] = Field(

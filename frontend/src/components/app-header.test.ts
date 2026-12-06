@@ -79,3 +79,48 @@ describe('AppHeader event lifecycle', () => {
     expect(update.callCount).to.equal(1);
   });
 });
+
+describe('AppHeader signup label', () => {
+  afterEach(() => {
+    fixtureCleanup();
+    sinon.restore();
+    delete (window as Window & { BRAND_CONFIG?: unknown }).BRAND_CONFIG;
+    localStorage.clear();
+  });
+
+  const signupLabel = async (extra: Record<string, unknown>) => {
+    (window as Window & { BRAND_CONFIG?: unknown }).BRAND_CONFIG = {
+      name: 'Synthetic',
+      edition: 'saas',
+      branding: {
+        logo_light: '/public/images/flow.svg',
+        logo_dark: '/public/images/flow.svg',
+      },
+      ...extra,
+    };
+    localStorage.clear();
+    sinon.stub(window, 'fetch').resolves(
+      new Response(JSON.stringify({ features: { registration: true } }), {
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    const header = await fixture<AppHeader>(html`<app-header></app-header>`);
+    await header.checkBillingEnabled();
+    header.requestUpdate();
+    await header.updateComplete;
+    const button = header.shadowRoot?.querySelector(
+      'sl-button[data-track="cta_get_started_header"]'
+    );
+    return button?.textContent?.trim();
+  };
+
+  it('says "Sign Up" when the brand sets no label', async () => {
+    expect(await signupLabel({})).to.equal('Sign Up');
+  });
+
+  it('uses the brand header_signup_label when set', async () => {
+    expect(await signupLabel({ header_signup_label: 'Start free' })).to.equal(
+      'Start free'
+    );
+  });
+});

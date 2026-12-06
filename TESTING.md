@@ -93,27 +93,30 @@ Significant progress has been made in increasing unit test coverage for the back
 ### CI/CD Integration
 
 GitHub Actions (`.github/workflows/ci.yml`) runs backend unit tests
-(`pytest -m "not integration"`) in up to six jobs, each running
-[pytest-xdist](https://pypi.org/project/pytest-xdist/) with
-`--dist worksteal`. On pull requests and `main` pushes,
-`scripts/ci_select.py` first selects only the test files the diff can
-affect (static import graph, `scripts/ci_import_graph.py`) and sizes the
-matrix to them, from one to six shards. Shared roots (models, CRUD and
-migrations, `config.py`, any `conftest.py`, packaging and lock files,
-`.github/**`), version tags, the `ci:full` label, full reruns, the nightly
-schedule and manual runs select the whole suite in six shards. The
-`ci-selection` artifact records which files ran and why.
-`scripts/run_backend_shard.py` packs the selected files heaviest first from
-the newest whole-suite main durations (cached by CI, with
-`.github/backend-shard-durations.json` as the fallback). For whole-suite
-plans it fails when the predicted largest shard exceeds 1.15x the mean. A
-shard reuses a Postgres already listening on `127.0.0.1:5432` and creates
-one database for the job plus one clone per xdist worker; otherwise it
-starts `pgvector/pgvector:pg16`. Self-hosted setup and the selection rules
-are in [`.github/self-hosted-runners.md`](.github/self-hosted-runners.md).
-Coverage data is combined in a follow-up **Backend Coverage** job, which
-applies the 60% floor to whole-suite runs only; a selective run or a single
-shard exercises only part of the tree.
+(`pytest -m "not integration"`) in a generated matrix. On pull requests and
+`main` pushes, `scripts/ci_select.py` selects test files the diff can affect
+with the static import graph in `scripts/ci_import_graph.py`. Shared roots
+(models, CRUD and migrations, `config.py`, any `conftest.py`, packaging and
+lock files, `.github/**`), version tags, the `ci:full` label, full reruns,
+stacked pull requests, the merge queue, the nightly schedule and manual
+runs select the whole suite. The `ci-selection` artifact records the files
+and reason.
+
+`scripts/run_backend_shard.py plan --budget` packs those files using the latest
+whole-suite JUnit times from main, with `.github/backend-shard-durations.json`
+as the fallback. It enforces a 300-second predicted job budget including setup.
+The full fallback inventory currently yields 27 groups. Most files run whole.
+If a file needs several groups, each collected test runs in one of them.
+Regular groups run [pytest-xdist](https://pypi.org/project/pytest-xdist/) with
+`--dist worksteal`. They create a fresh database for the job and one clone per
+worker. GitHub-hosted shards start a disposable pgvector container when
+Postgres is unavailable. See the [self-hosted runner guide](.github/self-hosted-runners.md).
+The **CI** job combines coverage and applies the 60% floor to whole-suite runs.
+
+The frontend uses recorded session timings to generate Web Test Runner
+shards. **Frontend Tests** keeps formatting, type checks, the production build,
+config and fleet-map tests, and the CSP sweep. The **CI** result covers all
+frontend groups.
 Pull requests skip backend, frontend, CLI, plugin, and Helm jobs when
 those trees did not change; `main` pushes run every job, with backend tests
 selected from the diff against the last green `main` commit. The required
