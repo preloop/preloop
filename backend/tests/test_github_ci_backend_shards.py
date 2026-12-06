@@ -39,12 +39,12 @@ def test_backend_shards_partition_before_collection() -> None:
     """Each matrix group must match the pre-collection file partition."""
     backend = load_ci_jobs()["test-backend"]
     groups = backend["strategy"]["matrix"]["group"]
-    # The selection sizes the matrix: BACKEND_TEST_SPLITS for the whole suite.
-    assert groups == "${{ fromJSON(needs.changes.outputs.backend_groups) }}"
+    assert groups == "${{ fromJSON(needs.backend-plan.outputs.groups) }}"
     assert backend["name"] == (
-        "Backend Tests (${{ matrix.group }}/${{ needs.changes.outputs.backend_jobs }})"
+        "Backend Tests (${{ matrix.group }}/${{ needs.backend-plan.outputs.count }})"
     )
     assert backend["strategy"]["fail-fast"] is False
+    assert backend["strategy"]["max-parallel"] == 14
 
     script = step_script(backend, "Run tests")
     assert "scripts/run_backend_shard.py run --plan backend-shard-plan.json" in script
@@ -104,7 +104,7 @@ def test_backend_coverage_job_combines_shards_before_floor() -> None:
         if s.get("name") == "Combine coverage and enforce floor"
     )
     assert step["env"] == {
-        "SHARDS": "${{ needs.changes.outputs.backend_jobs }}",
+        "SHARDS": "${{ needs.backend-plan.outputs.count }}",
         "BACKEND_FULL": "${{ needs.changes.outputs.backend_full }}",
     }
     assert "coverage-data.*" in script
@@ -218,10 +218,10 @@ def test_ci_aggregator_fails_when_changes_fails() -> None:
     assert aggregator["needs"][0] == "changes"
     assert "changes" in aggregator["needs"]
     script = step_script(
-        aggregator, "Require every suite to have passed or been skipped"
+        aggregator, "Enforce exact expected results and record candidate timings"
     )
-    assert "check changes" in script
-    assert "needs.changes.result" in str(aggregator)
+    assert "python3 scripts/ci_receipt.py" in script
+    assert "toJSON(needs)" in str(aggregator)
 
 
 def test_browser_profile_does_not_require_sudo_on_self_hosted() -> None:
@@ -248,7 +248,10 @@ def test_subscription_compatibility_installs_a_verified_lock() -> None:
         for step in backend["steps"]
         if step.get("name") == "Check subscription aggregates with current SQLAlchemy"
     )
-    assert step["if"] == "matrix.group == 1"
+    assert (
+        step["if"]
+        == "matrix.group == fromJSON(needs.backend-plan.outputs.compatibility_group)"
+    )
     install = step["run"]
     assert "--require-hashes -r .github/requirements/sqlalchemy-21.txt" in install
     assert "test_subscription_columns_drivers.py" in install
@@ -261,28 +264,18 @@ def test_subscription_compatibility_installs_a_verified_lock() -> None:
     assert ".github/requirements/sqlalchemy-21.txt" in paths
 
 
-def test_backend_plan_job_checks_predicted_balance() -> None:
-    """One plan per run, from the newest main durations, gated at 1.15x."""
+def test_backend_plan_job_enforces_wall_time_budget() -> None:
+    """The matrix is generated once from recorded durations and selected tests."""
     plan = load_ci_jobs()["backend-plan"]
     restore = next(s for s in plan["steps"] if s.get("id") == "durations")
     assert restore["uses"].startswith("actions/cache/restore@")
     assert restore["with"]["restore-keys"] == "pytest-durations-"
-    script = step_script(plan, "Plan shards and check predicted balance")
-    assert '--shards "$SHARDS"' in script
+    name = "Plan shards within the wall-time budget"
+    script = step_script(plan, name)
+    assert "plan --budget" in script
     assert "--selection ci-selection.json" in script
-    assert "ratio=1.15" in script
-    assert '--max-ratio "$ratio"' in script
-    step = next(
-        s
-        for s in plan["steps"]
-        if s.get("name") == "Plan shards and check predicted balance"
-    )
-    assert step["env"]["SHARDS"] == "${{ needs.changes.outputs.backend_shards }}"
-    assert step["env"]["BACKEND_FULL"] == ("${{ needs.changes.outputs.backend_full }}")
     names = [s.get("name") for s in plan["steps"]]
-    assert names.index("Download test selection") < names.index(
-        "Plan shards and check predicted balance"
-    )
+    assert names.index("Download test selection") < names.index(name)
     assert ".github/backend-shard-durations.json" in script
 
 
@@ -299,7 +292,7 @@ def test_main_runs_refresh_durations_for_pull_requests() -> None:
     convert = next(
         s for s in job["steps"] if s.get("name", "").startswith("Convert JUnit")
     )
-    assert convert["env"]["SHARDS"] == "${{ needs.changes.outputs.backend_jobs }}"
+    assert convert["env"]["SHARDS"] == "${{ needs.backend-plan.outputs.count }}"
     save = next(
         s for s in job["steps"] if s.get("name") == "Save durations for pull requests"
     )
@@ -316,7 +309,7 @@ def test_coverage_job_summarises_actual_shard_durations() -> None:
         for s in coverage["steps"]
         if s.get("name") == "Summarise actual shard durations"
     )
-    assert step["env"]["SHARDS"] == "${{ needs.changes.outputs.backend_jobs }}"
+    assert step["env"]["SHARDS"] == "${{ needs.backend-plan.outputs.count }}"
 
 
 def _load_refresh_durations() -> ModuleType:

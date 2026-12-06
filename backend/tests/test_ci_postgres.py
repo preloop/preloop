@@ -352,3 +352,19 @@ def test_worker_clones_come_from_the_job_database_and_are_dropped(
 def test_stale_sweep_matches_worker_clones() -> None:
     assert ci_postgres._CI_DATABASE_NAME.fullmatch("preloop_ci_1_1_2_gw11")
     assert not ci_postgres._CI_DATABASE_NAME.fullmatch("preloop_ci_1_1_2_x")
+
+
+def test_ephemeral_postgres_uses_disk_for_bulk_test_data(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Use the image's disk-backed PGDATA volume for bulk fixtures and WAL."""
+    calls: list[list[str]] = []
+    monkeypatch.setenv("PRELOOP_CI_POSTGRES_TMPFS", "true")
+    monkeypatch.setattr(
+        ci_postgres.subprocess, "run", lambda args, **_: calls.append(args)
+    )
+    ci_postgres._start_ephemeral_server(
+        "test_user", "test_password", 15433, "preloop-ci-1-1-1"
+    )
+    assert "--tmpfs" not in calls[1]
+    assert "127.0.0.1:15433:5432" in calls[1]

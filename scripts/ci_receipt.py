@@ -16,6 +16,7 @@ JOB_PATHS = {
     "helm-lint": "helm",
     "requirements-resolve": "requirements",
     "test-backend": "backend",
+    "backend-plan": "backend",
     "test-backend-coverage": "backend",
     "test-frontend": "frontend",
     "test-runtime-plugins": "plugins",

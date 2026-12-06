@@ -149,8 +149,11 @@ case "${1:-}" in
     # Routes are keyed by the exact GitHub matrix group, starting at one.
     splits="${BACKEND_SHARDS:-0}"
     [[ "$splits" =~ ^[1-9][0-9]?$ && "${BACKEND_REQUIRED:-false}" == true ]] || splits=0
+    private_groups="${PRIVATE_BACKEND_GROUPS:-[]}"
+    private_group_ids=$(jq -er 'if type == "array" then map(numbers) | join(" ") else error("invalid groups") end' \
+      <<< "$private_groups" 2>/dev/null) || private_group_ids=""
     aws_limit=0
-    if [[ "$trusted_attempt" == true && "${AWS_RUNNERS:-}" == true &&
+    if [[ "$trusted_attempt" == true && -n "$private_group_ids" && "${AWS_RUNNERS:-}" == true &&
           "${AWS_BACKEND_RECOVERABLE:-false}" == true ]]; then
       cap="${AWS_MAX_SHARDS:-1}"
       [[ "$cap" =~ ^(0|[1-9][0-9]?)$ ]] || cap=1
@@ -169,17 +172,19 @@ case "${1:-}" in
     aws_shards=0
     for ((group=1; group<=splits; group++)); do
       runner="$HOSTED"
-      if (( local_idle > 0 && local_postgres > 0 )); then
-        runner="$LOCAL_POSTGRES"
-        local_idle=$((local_idle - 1))
-        local_postgres=$((local_postgres - 1))
-        local_browser=$((local_browser - 1))
-        local_shards=$((local_shards + 1))
-      elif (( aws_shards < aws_limit )); then
-        runner="$AWS_BACKEND"
-        aws_browser=$((aws_browser - 1))
-        aws_idle=$((aws_idle - 1))
-        aws_shards=$((aws_shards + 1))
+      if [[ " $private_group_ids " == *" $group "* ]]; then
+        if (( local_idle > 0 && local_postgres > 0 )); then
+          runner="$LOCAL_POSTGRES"
+          local_idle=$((local_idle - 1))
+          local_postgres=$((local_postgres - 1))
+          local_browser=$((local_browser - 1))
+          local_shards=$((local_shards + 1))
+        elif (( aws_shards < aws_limit )); then
+          runner="$AWS_BACKEND"
+          aws_browser=$((aws_browser - 1))
+          aws_idle=$((aws_idle - 1))
+          aws_shards=$((aws_shards + 1))
+        fi
       fi
       routes+="\"$group\":$runner,"
     done

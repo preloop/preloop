@@ -62,10 +62,15 @@ def test_gate_inventory_matches_the_workflow() -> None:
     )
     assert validator["env"]["COVERAGE_RESULT"] == "${{ steps.coverage.outcome }}"
     assert coverage in validator["run"]
-    early_jobs = {"test-backend", "test-frontend", "requirements-resolve"}
+    early_jobs = {
+        "backend-plan",
+        "test-backend",
+        "test-frontend",
+        "requirements-resolve",
+    }
     for job in set(JOB_PATHS) - {coverage}:
         assert ("fast" in jobs[job]["needs"]) == (job not in early_jobs)
-    assert jobs["pick-runner"]["needs"] == "changes"
+    assert jobs["pick-runner"]["needs"] == ["changes", "backend-plan"]
     assert "fast" in jobs["ci"]["needs"]
     assert "fast" in jobs["review"]["needs"]
 
