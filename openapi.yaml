@@ -25170,16 +25170,18 @@ paths:
       summary: Apply Preset To Flow
       description: "Apply a preset's content to an existing flow.\n\nCopies the preset's\
         \ prompt, description, icon, harness, agent settings,\nMCP server and tool\
-        \ allowlists and result schema onto the flow. The\nflow's identity, triggers,\
-        \ schedule, webhook credentials, model binding,\nrepository config, callable\
-        \ flows, custom commands, review grant and\nenabled state are kept. ``agent_config``\
-        \ is merged, preset keys winning.\n\nThe change goes through the same validation\
-        \ as ``PUT /flows/{id}``, so it\ncannot grant anything a normal edit by the\
-        \ caller could not, bumps the\nflow revision and is recorded in the audit\
-        \ log as ``preset_applied``.\nWith ``dry_run`` the update is validated and\
-        \ the diff returned, and\nnothing is saved. ``If-Match`` makes the apply conditional.\n\
-        \nRaises:\n    HTTPException: 404 if the flow or preset is not visible, 412\
-        \ on a\n        stale ``If-Match``, 4xx when the result fails flow validation."
+        \ allowlists, result schema and pre-check onto the\nflow. With ``apply_schedule``\
+        \ the preset's schedule timing is adopted\ntoo, keeping the flow's schedule\
+        \ payload. The response lists the\npreset's schedule and differences in execution\
+        \ and trigger settings\nkept from the flow, such as its timeout and enabled\
+        \ state.\n``agent_config`` is merged, with preset keys winning except for\
+        \ run limits.\n\nThe change goes through the same validation as ``PUT /flows/{id}``,\
+        \ so it\ncannot grant anything a normal edit by the caller could not, bumps\
+        \ the\nflow revision and is recorded in the audit log as ``preset_applied``.\n\
+        With ``dry_run`` the update is validated and the diff returned, and\nnothing\
+        \ is saved. ``If-Match`` makes the apply conditional.\n\nRaises:\n    HTTPException:\
+        \ 404 if the flow or preset is not visible, 412 on a\n        stale ``If-Match``,\
+        \ 4xx when the result fails flow validation."
       operationId: apply_preset_to_flow_api_v1_flows__flow_id__apply_preset_post
       security:
       - bearerAuth: []
@@ -37862,6 +37864,14 @@ components:
           title: Dry Run
           description: Validate and return the diff without saving anything.
           default: false
+        apply_schedule:
+          type: boolean
+          title: Apply Schedule
+          description: Also adopt the preset's schedule timing (type, interval or
+            cron expression, timezone). The flow's own schedule payload is kept. Without
+            it the flow's schedule is never changed; the preset's is returned as preset_schedule
+            for review.
+          default: false
       type: object
       required:
       - preset_id
@@ -37893,6 +37903,23 @@ components:
           title: Ignored Preset Limits
           description: 'The preset''s agent_config.limits, which were not applied:
             the flow keeps its own run limits. Null when the preset has none.'
+        preset_schedule:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Preset Schedule
+          description: The schedule timing the preset pairs with its content (a pre-check,
+            for example, may rely on an hourly schedule). Applied only with apply_schedule.
+            Null when the preset has no schedule.
+        not_applied_fields:
+          items:
+            type: string
+          type: array
+          title: Not Applied Fields
+          description: Preset execution and trigger settings that differ and were
+            kept from the flow, such as timeout, enabled state, or schedule timing
+            without apply_schedule. Webhook differences use public settings.
         flow:
           anyOf:
           - $ref: '#/components/schemas/FlowResponse'
