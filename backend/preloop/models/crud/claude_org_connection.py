@@ -19,6 +19,10 @@ UPDATABLE_FIELDS = frozenset(
         "enabled",
         "discovery_enabled",
         "max_devices",
+        "bootstrap_mode",
+        "hook_fail_mode",
+        "allow_device_opt_out",
+        "decision_max_age_seconds",
     }
 )
 

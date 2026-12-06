@@ -175,6 +175,12 @@ class ClaudeOrgDevice(Base):
     offboard_requested_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    #: When ``bootstrap_state`` last changed; starts the retry window.
+    bootstrap_changed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    #: Decision set revision last served to the device.
+    decision_revision: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     first_seen_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )

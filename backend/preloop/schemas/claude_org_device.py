@@ -197,3 +197,161 @@ class ClaudeOrgEnrollmentKeyRevoked(BaseModel):
     """How many keys a revoke deactivated."""
 
     revoked: int
+
+
+# --------------------------------------------------------------------------
+# Plugin reports and decisions (issue #2865)
+# --------------------------------------------------------------------------
+
+_HASH = r"^sha256:[0-9a-f]{64}$"
+_ID = r"^[^\x00-\x1f\x7f/\\]{1,128}$"
+_EXT_VERSION = r"^[A-Za-z0-9][A-Za-z0-9.+_\-]{0,63}$"
+_APP_VERSION = r"^[0-9A-Za-z][0-9A-Za-z.+_\-]{0,63}$"
+
+PluginKind = Literal["plugin", "skill", "hook", "command", "mcp_server", "subagent"]
+Completeness = Literal["complete", "partial", "failed"]
+
+
+class PluginReportExtension(BaseModel):
+    """One extension as the plugin lists it. No content, paths or commands.
+
+    Hooks are not listed by the plugin layer (their rows need the event and
+    command count, which takes a JSON parser); report them as ``failed`` in
+    ``kind_completeness``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["plugin", "skill", "command", "mcp_server", "subagent"]
+    id: str = Field(pattern=_ID)
+    scope: Literal["user", "project"]
+    project_ref: Optional[str] = Field(default=None, pattern=_HEX64)
+    version: Optional[str] = Field(default=None, pattern=_EXT_VERSION)
+    content_hash: Optional[str] = Field(default=None, pattern=_HASH)
+    content_hash_status: Literal["ok", "too_large", "unreadable"] = "ok"
+
+    @field_validator("id")
+    @classmethod
+    def _id_bytes(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > 128:
+            raise ValueError("id longer than 128 bytes")
+        return value
+
+
+class PluginReportBootstrap(BaseModel):
+    """The plugin's local view of the bootstrap; informational."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    state: Literal[
+        "none",
+        "offered",
+        "running",
+        "enrolled",
+        "failed",
+        "skipped",
+        "opted_out",
+        "offboarding",
+        "offboarded",
+    ] = "none"
+    reason: Optional[str] = Field(default=None, max_length=64)
+    cli_version: Optional[str] = Field(default=None, max_length=64)
+
+    _cli = field_validator("cli_version")(_printable)
+
+
+class PluginReport(BaseModel):
+    """Body of ``POST /claude-org/devices/report``."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    schema_name: Literal["preloop.plugin-report.v1"] = Field(alias="schema")
+    session_id: Optional[str] = Field(default=None, max_length=64)
+    rev: Optional[str] = Field(default=None, max_length=80)
+    plugin_version: Optional[str] = Field(default=None, max_length=32)
+    claude_code_version: Optional[str] = Field(default=None, pattern=_APP_VERSION)
+    trigger: Literal["session_start", "config_change"]
+    kind_completeness: dict[PluginKind, Completeness] = Field(
+        default_factory=dict, max_length=6
+    )
+    extensions: list[PluginReportExtension] = Field(
+        default_factory=list, max_length=200
+    )
+    bootstrap: Optional[PluginReportBootstrap] = None
+
+    _text = field_validator("session_id", "rev", "plugin_version")(_printable)
+
+
+class PluginNotice(BaseModel):
+    """The one-line notice the plugin shows once."""
+
+    pending: bool
+    org_name: str
+    mode: str
+
+
+class PluginPolicy(BaseModel):
+    """How the plugin behaves; always fetched, never baked in."""
+
+    discovery: bool
+    fail_mode: str
+    decision_max_age_s: int
+    unknown_policy: str
+    allow_opt_out: bool
+    notice: PluginNotice
+
+
+class PluginDecisionsRef(BaseModel):
+    """The current decision set revision and whether the device lacks it."""
+
+    revision: str
+    changed: bool
+
+
+class PluginBootstrapInstruction(BaseModel):
+    """What the plugin's bootstrap starter should do."""
+
+    action: Literal["start", "none", "remove"]
+    mode: str
+
+
+class PluginBlockRef(BaseModel):
+    """Whether the seat's pasted block is behind the connection's policy."""
+
+    current_rev: str
+    stale: bool
+
+
+class PluginReportResult(BaseModel):
+    """Response of ``POST /claude-org/devices/report``."""
+
+    policy: PluginPolicy
+    decisions: PluginDecisionsRef
+    bootstrap: PluginBootstrapInstruction
+    block: PluginBlockRef
+
+
+class DecisionEntry(BaseModel):
+    """One decision line (JSON form)."""
+
+    kind: str
+    id: str
+    decision: Literal["allow", "deny"]
+    reason: str
+    pins: list[str] = Field(default_factory=list)
+    content_scope: Optional[str] = None
+
+
+class DecisionSetJson(BaseModel):
+    """``GET /claude-org/devices/decisions`` with ``Accept: application/json``."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    schema_name: Literal["preloop.decisions.v1"] = Field(
+        default="preloop.decisions.v1", alias="schema"
+    )
+    revision: str
+    unknown: str
+    generated: datetime
+    truncated: bool
+    entries: list[DecisionEntry]

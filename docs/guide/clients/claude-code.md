@@ -466,6 +466,27 @@ device token, and marks devices `offboarding`. If the connection is enabled
 again, devices offboarding because of the connection can claim again with
 the new key and start over. A pending admin offboard still applies.
 
+### Organization plugin policy
+
+With discovery on, the Preloop plugin on each seat reports the device's
+skills, commands, plugins and MCP servers to
+`POST /api/v1/claude-org/devices/report`. The rows appear in Compliance
+next to the ones the CLI reports. It reads its allow and deny decisions from
+`GET /api/v1/claude-org/devices/decisions`. Four connection fields control
+the plugin. Until the Settings page shows them, set them with
+`PATCH /api/v1/account/claude-org-connections/{id}`:
+
+| Field | Values (default) | Effect |
+|---|---|---|
+| `bootstrap_mode` | `off`, `offer`, `auto` (`auto`) | Whether the plugin installs the Preloop CLI on a seat that has none |
+| `hook_fail_mode` | `open`, `closed` (`open`) | What the plugin's hooks do when no fresh decision is available |
+| `allow_device_opt_out` | `true`, `false` (`true`) | Whether a member can opt a device out of the CLI install |
+| `decision_max_age_seconds` | 300 to 604800 (86400) | How long a device may use cached decisions |
+
+The decisions are empty unless the account denies unapproved extensions at
+runtime. A set longer than 2,000 lines keeps its deny lines first and is
+marked `truncated=1`.
+
 ---
 
 ## Related

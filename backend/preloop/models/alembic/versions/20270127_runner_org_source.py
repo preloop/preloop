@@ -1,7 +1,7 @@
 """Inventory-only runners enrolled by a Claude organization bootstrap.
 
 Revision ID: 20270127_runner_org_source
-Revises: 20270126_claude_org_device
+Revises: 20270127_claude_org_policy
 
 Rollback: the downgrade deletes every ``claude_org`` runner first, so their
 credentials stop working and the devices remove themselves at their next
@@ -13,7 +13,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "20270127_runner_org_source"
-down_revision = "20270126_claude_org_device"
+down_revision = "20270127_claude_org_policy"
 branch_labels = None
 depends_on = None
 

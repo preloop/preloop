@@ -114,6 +114,10 @@ def _summary(connection: models.ClaudeOrgConnection) -> dict[str, Any]:
         "enabled": connection.enabled,
         "discovery_enabled": connection.discovery_enabled,
         "max_devices": connection.max_devices,
+        "bootstrap_mode": connection.bootstrap_mode,
+        "hook_fail_mode": connection.hook_fail_mode,
+        "allow_device_opt_out": connection.allow_device_opt_out,
+        "decision_max_age_seconds": connection.decision_max_age_seconds,
     }
 
 
