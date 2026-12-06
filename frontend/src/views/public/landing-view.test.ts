@@ -462,35 +462,109 @@ describe('LandingView hero CTA row and footer disclaimer', () => {
     );
   });
 
-  it('shows the whole install one-liner in the two-column hero', async () => {
-    const { setViewport } = await import('@web/test-runner-commands');
-    await setViewport({ width: 1440, height: 900 });
-    try {
-      fetchStub = stubFetch({
-        ...HERO_WITH_INSTALL_AND_LEGAL,
-        hero: {
-          ...HERO_WITH_INSTALL_AND_LEGAL.hero,
-          // The real one-liner: 46 characters beside the Copy button.
-          install_command: 'curl -fsSL https://preloop.ai/install/cli | sh',
-        },
-      });
-      const el = (await fixture(
-        html`<landing-view></landing-view>`
-      )) as LandingView;
-      await tick();
-      await el.updateComplete;
+  // The real Cloud tabs: every command must show whole beside Copy, in the
+  // 520px copy column at 1440 and in the stacked hero at 390.
+  const REAL_TABS = [
+    {
+      label: 'Install the CLI',
+      command: 'curl -fsSL https://preloop.ai/install/cli | sh',
+      caption: 'Finds the agents on this machine.',
+      link_text: 'What does this script do?',
+      link_url: 'https://docs.example.com/cli/#install',
+    },
+    {
+      label: 'Windows',
+      command: 'irm https://preloop.ai/install/cli.ps1 | iex',
+      prompt: 'PS>',
+      caption: 'Run it in PowerShell.',
+    },
+    {
+      label: 'Self-host the stack',
+      command: 'curl -fsSL https://preloop.ai/install/oss | sh',
+      caption: 'Run the open-source stack with Docker.',
+    },
+  ];
 
-      const cmd = el.shadowRoot?.querySelector(
-        '.hero-install-cmd'
-      ) as HTMLElement;
-      expect(cmd, 'install command renders').to.exist;
-      expect(
-        cmd.scrollWidth,
-        'the trailing "| sh" is not scrolled out of view'
-      ).to.be.at.most(cmd.clientWidth);
-    } finally {
-      await setViewport({ width: 800, height: 600 });
-    }
+  for (const viewport of [
+    { width: 1440, height: 900 },
+    { width: 390, height: 844 },
+  ]) {
+    it(`shows every install tab's whole command at ${viewport.width} wide`, async () => {
+      const { setViewport } = await import('@web/test-runner-commands');
+      await setViewport(viewport);
+      try {
+        fetchStub = stubFetch({
+          ...HERO_WITH_INSTALL_AND_LEGAL,
+          hero: { ...HERO_WITH_INSTALL_AND_LEGAL.hero, install_tabs: REAL_TABS },
+        });
+        const el = (await fixture(
+          html`<landing-view></landing-view>`
+        )) as LandingView;
+        await tick();
+        await el.updateComplete;
+
+        const tabs = Array.from(
+          el.shadowRoot?.querySelectorAll('.hero-install-tab') || []
+        ) as HTMLButtonElement[];
+        expect(tabs.map((t) => t.textContent?.trim())).to.deep.equal(
+          REAL_TABS.map((t) => t.label)
+        );
+        const install = el.shadowRoot?.querySelector(
+          '.hero-install'
+        ) as HTMLElement;
+        const tabList = el.shadowRoot?.querySelector(
+          '.hero-install-tabs'
+        ) as HTMLElement;
+        for (const [index, tab] of tabs.entries()) {
+          tab.click();
+          await el.updateComplete;
+          const cmd = el.shadowRoot?.querySelector(
+            '.hero-install-cmd'
+          ) as HTMLElement;
+          expect(cmd.textContent?.trim()).to.equal(REAL_TABS[index].command);
+          expect(
+            cmd.scrollWidth,
+            `"${REAL_TABS[index].label}" command is not clipped`
+          ).to.be.at.most(cmd.clientWidth);
+          // Every tab label stays inside the widget.
+          const t = tab.getBoundingClientRect();
+          const box = install.getBoundingClientRect();
+          expect(t.right).to.be.at.most(box.right + 0.5);
+        }
+        expect(tabList.scrollWidth).to.be.at.most(tabList.clientWidth + 0.5);
+      } finally {
+        await setViewport({ width: 800, height: 600 });
+      }
+    });
+  }
+
+  it('draws the tab prompt and caption link, with "$" and no link by default', async () => {
+    fetchStub = stubFetch({
+      ...HERO_WITH_INSTALL_AND_LEGAL,
+      hero: { ...HERO_WITH_INSTALL_AND_LEGAL.hero, install_tabs: REAL_TABS },
+    });
+    const el = (await fixture(
+      html`<landing-view></landing-view>`
+    )) as LandingView;
+    await tick();
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    const prompt = () =>
+      root.querySelector('.hero-install-prompt')?.textContent?.trim();
+    const linkEl = () =>
+      root.querySelector('.hero-install-caption a.hero-install-link');
+
+    expect(prompt()).to.equal('$');
+    expect(linkEl()?.textContent?.trim()).to.equal('What does this script do?');
+    expect(linkEl()?.getAttribute('href')).to.equal(
+      'https://docs.example.com/cli/#install'
+    );
+
+    const tabs = root.querySelectorAll('.hero-install-tab');
+    (tabs[1] as HTMLButtonElement).click();
+    await el.updateComplete;
+    expect(prompt()).to.equal('PS>');
+    expect(linkEl()).to.not.exist;
   });
 
   it('gives every trust tag its own leading marker so a wrapped row has no dangling dot', async () => {
@@ -692,5 +766,209 @@ describe('LandingView responsive screenshots', () => {
     expect(image.getAttribute('src')).to.equal('/custom.png');
     expect(image.hasAttribute('srcset')).to.be.false;
     expect(image.hasAttribute('sizes')).to.be.false;
+  });
+});
+
+describe('LandingView optional brand knobs', () => {
+  let fetchStub: sinon.SinonStub;
+
+  const BASE = {
+    hero: {
+      title: 'Hero',
+      lead: 'Lead',
+      install_command: 'curl -fsSL https://example.com/install | sh',
+      cta_secondary: 'Book a Demo',
+      cta_secondary_url: '/request-demo',
+      image: '/img.png',
+      image_alt: 'Product screenshot',
+    },
+    extended_description: 'Extended description.',
+    features: [{ title: 'Feature One', text: 'Does things.' }],
+    faqs: [{ q: 'Question?', a: 'Answer.' }],
+  };
+
+  const KNOBS = {
+    ...BASE,
+    hero: {
+      ...BASE.hero,
+      video_link_text: 'watch it in 100 seconds',
+      video_link_url: 'https://www.youtube.com/watch?v=AK2OMIHdjow',
+    },
+    features: [
+      {
+        title: 'Feature One',
+        text: 'Does things.',
+        bullets: ['First bullet', 'Second bullet'],
+        link_text: 'Watch the loop',
+        link_url: 'https://www.youtube.com/watch?v=SsoNWnH__ZQ',
+      },
+    ],
+    marquee_label: 'works with',
+    signup_label: 'Start free',
+    final_cta: { title: 'Ship it.', secondary: 'Book a Demo' },
+    proof: {
+      text: 'We run it on itself.',
+      link_text: 'See recent pull requests',
+      link_url: 'https://example.com/pulls',
+    },
+    diagram_carousel: false,
+  };
+
+  const mount = async (content: unknown) => {
+    fetchStub = stubFetch(content);
+    const el = (await fixture(
+      html`<landing-view></landing-view>`
+    )) as LandingView;
+    await tick();
+    await el.updateComplete;
+    return el;
+  };
+
+  const text = (el: LandingView, selector: string) =>
+    el.shadowRoot?.querySelector(selector)?.textContent?.replace(/\s+/g, ' ')
+      .trim();
+
+  beforeEach(() => {
+    (window as any).BRAND_CONFIG = BRAND_CONFIG;
+  });
+
+  afterEach(() => {
+    fetchStub.restore();
+    delete (window as any).BRAND_CONFIG;
+  });
+
+  it('renders today\'s strings when no knob is set', async () => {
+    const el = await mount(BASE);
+    expect(text(el, '.agent-marquee-item')).to.equal('secure any agent');
+    expect(text(el, '.final-cta h2')).to.equal(
+      'Move fast. Stay safe. Stay on budget.'
+    );
+    const buttons = el.shadowRoot?.querySelectorAll('.final-cta sl-button');
+    expect(buttons?.[0].textContent?.trim()).to.equal('Get Started for Free');
+    expect(buttons?.[1].textContent?.trim()).to.equal('Request a Demo');
+    expect(el.shadowRoot?.querySelector('.hero-video-link')).to.not.exist;
+    expect(el.shadowRoot?.querySelector('.proof-strip')).to.not.exist;
+    expect(el.shadowRoot?.querySelector('.feature-bullets')).to.not.exist;
+    expect(el.shadowRoot?.querySelector('.feature-link')).to.not.exist;
+    expect(el.shadowRoot?.querySelector('#svg-carousel')).to.exist;
+  });
+
+  it('renders every knob when it is set', async () => {
+    const el = await mount(KNOBS);
+    expect(text(el, '.agent-marquee-item')).to.equal('works with');
+    expect(text(el, '.final-cta h2')).to.equal('Ship it.');
+    const buttons = el.shadowRoot?.querySelectorAll('.final-cta sl-button');
+    // signup_label is the one label for every signup door.
+    expect(buttons?.[0].textContent?.trim()).to.equal('Start free');
+    expect(buttons?.[1].textContent?.trim()).to.equal('Book a Demo');
+
+    const videoLink = el.shadowRoot?.querySelector(
+      '.hero-secondary-cta .hero-video-link a'
+    );
+    expect(videoLink?.textContent?.trim()).to.equal('watch it in 100 seconds');
+    expect(videoLink?.getAttribute('href')).to.equal(
+      'https://www.youtube.com/watch?v=AK2OMIHdjow'
+    );
+
+    expect(text(el, '.proof-strip p')).to.equal(
+      'We run it on itself. See recent pull requests'
+    );
+    expect(
+      el.shadowRoot?.querySelector('.proof-strip a')?.getAttribute('href')
+    ).to.equal('https://example.com/pulls');
+
+    const bullets = Array.from(
+      el.shadowRoot?.querySelectorAll('.feature-bullets li') || []
+    ).map((li) => li.textContent?.trim());
+    expect(bullets).to.deep.equal(['First bullet', 'Second bullet']);
+    expect(
+      el.shadowRoot?.querySelector('a.feature-link')?.getAttribute('href')
+    ).to.equal('https://www.youtube.com/watch?v=SsoNWnH__ZQ');
+
+    expect(el.shadowRoot?.querySelector('#svg-carousel')).to.not.exist;
+  });
+
+  it('reads the knobs from the prerendered slots on first load', async () => {
+    fetchStub = stubFetch(BASE);
+    const { generateLandingKnobSlots, renderFeatureExtras } = await import(
+      '../../landing-ssr'
+    );
+    const el = document.createElement('landing-view') as LandingView;
+    el.innerHTML = `
+      <h1 slot="hero-title">Hero</h1>
+      <p slot="hero-lead">Lead</p>
+      <span slot="cta-secondary">Book a Demo</span>
+      <span slot="cta-secondary-url">/request-demo</span>
+      <code slot="cta-install">curl -fsSL https://example.com/install | sh</code>
+      <div slot="feature-0" data-title="Feature One" data-text="Does things.">
+        <h3>Feature One</h3><p>Does things.</p>
+        ${renderFeatureExtras(KNOBS.features[0] as any)}
+      </div>
+      <div slot="faq-0" data-q="Question?" data-a="Answer."></div>
+      ${generateLandingKnobSlots({ landing: KNOBS } as any)}`;
+    document.body.appendChild(el);
+    try {
+      await tick();
+      await el.updateComplete;
+      expect(text(el, '.agent-marquee-item')).to.equal('works with');
+      expect(text(el, '.final-cta h2')).to.equal('Ship it.');
+      expect(
+        el.shadowRoot?.querySelector('.final-cta sl-button')?.textContent?.trim()
+      ).to.equal('Start free');
+      expect(text(el, '.hero-video-link a')).to.equal('watch it in 100 seconds');
+      expect(text(el, '.proof-strip a')).to.equal('See recent pull requests');
+      expect(
+        el.shadowRoot?.querySelectorAll('.feature-bullets li').length
+      ).to.equal(2);
+      expect(text(el, 'a.feature-link')).to.contain('Watch the loop');
+      // The light-DOM copies stay in the document for crawlers, hidden.
+      const proof = el.querySelector('[slot="proof"]') as HTMLElement;
+      expect(proof.textContent).to.contain('We run it on itself.');
+      expect(proof.style.display).to.equal('none');
+    } finally {
+      el.remove();
+    }
+  });
+
+  it('keeps each sentence of the lead together so the break falls between them', async () => {
+    const el = await mount({
+      ...BASE,
+      hero: {
+        ...BASE.hero,
+        lead: 'See them, govern them, cut their cost. Then put them to work.',
+      },
+    });
+    const parts = Array.from(
+      el.shadowRoot?.querySelectorAll('.lead .lead-sentence') || []
+    );
+    expect(parts.map((p) => p.textContent?.trim())).to.deep.equal([
+      'See them, govern them, cut their cost.',
+      'Then put them to work.',
+    ]);
+    expect(getComputedStyle(parts[1]).display).to.equal('inline-block');
+    expect(text(el, '.lead')).to.equal(
+      'See them, govern them, cut their cost. Then put them to work.'
+    );
+  });
+
+  it('plays a single video (no playlist) from video_playlist_url', async () => {
+    const el = await mount({
+      ...BASE,
+      hero: {
+        ...BASE.hero,
+        video_playlist_url: 'https://www.youtube.com/watch?v=AK2OMIHdjow',
+      },
+    });
+    (
+      el.shadowRoot?.querySelector('.hero-video-play') as HTMLButtonElement
+    ).click();
+    await el.updateComplete;
+    expect(
+      el.shadowRoot
+        ?.querySelector('iframe.hero-video-frame')
+        ?.getAttribute('src')
+    ).to.equal(
+      'https://www.youtube-nocookie.com/embed/AK2OMIHdjow?autoplay=1'
+    );
   });
 });

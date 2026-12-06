@@ -2,7 +2,7 @@ import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { Router, LOCATION_CHANGED } from '../router';
 import { getUserProfile, getFeatures, signOut } from '../api';
-import { getBrandConfig, isSaaS } from '../brand-config';
+import { getBrandConfig, isSaaS, LANDING_DEFAULTS } from '../brand-config';
 import { trackGoal } from '../services/web-analytics';
 
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -132,6 +132,18 @@ export class AppHeader extends LitElement {
     }
   }
 
+  /** Signup button label: the brand's `signup_label`, else "Sign Up". */
+  private get _signupLabel(): string {
+    try {
+      return (
+        (getBrandConfig().signup_label || '').trim() ||
+        LANDING_DEFAULTS.signup_label
+      );
+    } catch {
+      return LANDING_DEFAULTS.signup_label;
+    }
+  }
+
   handleSignup(e: Event) {
     e.preventDefault();
     this.isMenuOpen = false; // Close mobile menu
@@ -251,7 +263,7 @@ export class AppHeader extends LitElement {
                               variant="primary"
                               @click=${this.handleSignup}
                               data-track="cta_get_started_header"
-                              >Sign Up</sl-button
+                              >${this._signupLabel}</sl-button
                             >
                           `
                         : ''

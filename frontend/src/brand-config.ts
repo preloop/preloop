@@ -52,14 +52,20 @@ export interface BrandHero {
   // widget renders a tab per option and swaps the command/caption on click
   // (e.g. "Install the CLI" vs "Install the full stack"). The first entry is
   // the default. Takes precedence over install_command/install_caption.
-  install_tabs?: Array<{ label: string; command: string; caption?: string }>;
+  install_tabs?: BrandInstallTab[];
   // Optional short credibility tags shown under the hero CTAs.
   trust_tags?: string[];
+  // Optional text link appended to the "Want a guided tour first?" row after
+  // the secondary CTA, e.g. a short product video. Both keys must be set;
+  // absent (the default) leaves the row as it is today.
+  video_link_text?: string;
+  video_link_url?: string;
   // Optional static product shot filling the right half of the hero.
   image?: string;
   image_alt?: string;
-  // Optional YouTube video/playlist URL (watch?v=...&list=... or a bare
-  // playlist URL). When set together with `image`, the hero screenshot gets a
+  // Optional YouTube URL: a single video (watch?v=ID, youtu.be/ID), a video
+  // inside a playlist (watch?v=ID&list=LIST) or a bare playlist
+  // (playlist?list=LIST). When set together with `image`, the hero screenshot gets a
   // play-button overlay; clicking swaps the image in place for a
   // youtube-nocookie.com embed. Click-to-load: no YouTube network activity
   // happens until the visitor clicks. Absent/empty (the default) leaves the
@@ -67,12 +73,55 @@ export interface BrandHero {
   video_playlist_url?: string;
 }
 
+/** One tab of the hero install widget. */
+export interface BrandInstallTab {
+  label: string;
+  command: string;
+  caption?: string;
+  // Prompt glyph drawn before the command. Defaults to "$"; a PowerShell
+  // tab can set "PS>".
+  prompt?: string;
+  // Optional link printed after the caption (for example "What does this
+  // script do?" pointing at the docs). Both keys must be set.
+  link_text?: string;
+  link_url?: string;
+}
+
 export interface BrandFeature {
   title: string;
   text: string;
   videoUrl: string;
   placeholderImg: string;
+  // Optional short bullet list under the text (light DOM and prerender).
+  bullets?: string[];
+  // Optional text link under the text, e.g. a video on YouTube. Both keys
+  // must be set.
+  link_text?: string;
+  link_url?: string;
 }
+
+/** Optional text-only proof strip under the feature blocks. */
+export interface BrandProof {
+  text: string;
+  link_text?: string;
+  link_url?: string;
+}
+
+/** Final call-to-action band. Every key defaults to today's string. */
+export interface BrandFinalCta {
+  title?: string;
+  primary?: string;
+  secondary?: string;
+}
+
+/** Defaults for the strings the landing page hardcoded before they became knobs. */
+export const LANDING_DEFAULTS = {
+  marquee_label: 'secure any agent',
+  final_cta_title: 'Move fast. Stay safe. Stay on budget.',
+  final_cta_primary: 'Get Started for Free',
+  final_cta_secondary: 'Request a Demo',
+  signup_label: 'Sign Up',
+} as const;
 
 export interface BrandFAQ {
   q: string;
@@ -240,6 +289,16 @@ export interface BrandLanding {
   legal_disclaimer?: string;
   get_started: BrandGetStarted;
   pricing?: PricingConfig;
+  // Label at the start of the agent marquee. Defaults to "secure any agent".
+  marquee_label?: string;
+  // Header and final-CTA signup label. Defaults to "Sign Up" in the header
+  // and "Get Started for Free" in the final CTA; set once to use one label.
+  signup_label?: string;
+  final_cta?: BrandFinalCta;
+  proof?: BrandProof;
+  // The animated diagram carousel under the features (SaaS only). Defaults
+  // to true; set false to drop it.
+  diagram_carousel?: boolean;
 }
 
 /**
@@ -300,6 +359,8 @@ export interface BrandRuntimeConfig {
    * footer renders it above the copyright row when this is set.
    */
   legal_disclaimer?: string;
+  /** Header signup button label from `landing.signup_label`; "Sign Up" when unset. */
+  signup_label?: string;
 }
 
 // Full config - used at build time only (includes landing content)

@@ -3,7 +3,11 @@ import { LitElement, html, css, unsafeCSS, type TemplateResult } from 'lit';
 import { ifDefined } from 'lit/directives/if-defined.js';
 import { landingImageSources } from '../../brand-landing-assets';
 import { unsafeHTML } from 'lit/directives/unsafe-html.js';
-import { getBrandConfig } from '../../brand-config';
+import {
+  getBrandConfig,
+  LANDING_DEFAULTS,
+  type BrandInstallTab,
+} from '../../brand-config';
 import { customElement, state, query } from 'lit/decorators.js';
 import landingStyles from '../../styles/landing.css?inline';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
@@ -23,6 +27,9 @@ interface FeatureSlide {
   text: string;
   videoUrl: string;
   placeholderImg: string;
+  bullets?: string[];
+  linkText?: string;
+  linkUrl?: string;
 }
 
 /** Parsed target of the hero `video_playlist_url` brand knob. */
@@ -133,17 +140,28 @@ export class LandingView extends LitElement {
   @state() private _heroInstall = '';
   @state() private _heroInstallCaption = '';
   @state() private _heroInstallCopied = false;
-  @state() private _heroInstallTabs: Array<{
-    label: string;
-    command: string;
-    caption?: string;
-  }> = [];
+  @state() private _heroInstallTabs: BrandInstallTab[] = [];
   @state() private _heroInstallActiveTab = 0;
   @state() private _heroTrustTags: string[] = [];
   @state() private _heroImage = '';
   @state() private _heroImageAlt = '';
   @state() private _heroVideoUrl = '';
   @state() private _heroVideoActive = false;
+  @state() private _heroVideoLinkText = '';
+  @state() private _heroVideoLinkUrl = '';
+  @state() private _marqueeLabel = '';
+  @state() private _signupLabel = '';
+  @state() private _finalCta: {
+    title?: string;
+    primary?: string;
+    secondary?: string;
+  } | null = null;
+  @state() private _proof: {
+    text: string;
+    link_text?: string;
+    link_url?: string;
+  } | null = null;
+  @state() private _diagramCarousel = true;
   @state() private _getStartedTitle = '';
   @state() private _getStartedLinkText = '';
   @state() private _getStartedLinkUrl = '';
@@ -538,14 +556,12 @@ export class LandingView extends LitElement {
     if (ctaInstallTabs) {
       try {
         const tabs = JSON.parse(ctaInstallTabs.textContent || '[]');
-        const tabArray = (Array.isArray(tabs) ? tabs : []) as Array<{
-          label?: string;
-          command?: string;
-          caption?: string;
-        }>;
+        const tabArray = (Array.isArray(tabs) ? tabs : []) as Array<
+          Partial<BrandInstallTab>
+        >;
         this._heroInstallTabs = tabArray.filter((tab) =>
           Boolean(tab && tab.label && tab.command)
-        ) as Array<{ label: string; command: string; caption?: string }>;
+        ) as BrandInstallTab[];
         if (this._heroInstallTabs.length > 0) {
           this._heroInstallActiveTab = 0;
           this._heroInstall = this._heroInstallTabs[0].command.trim();
@@ -584,6 +600,42 @@ export class LandingView extends LitElement {
       this._heroVideoUrl = (heroVideo.getAttribute('data-url') || '').trim();
     }
 
+    const videoLink = children.find(
+      (el) => el.getAttribute('slot') === 'hero-video-link'
+    ) as HTMLElement | undefined;
+    if (videoLink) {
+      this._heroVideoLinkText = (videoLink.textContent || '').trim();
+      this._heroVideoLinkUrl = (videoLink.getAttribute('href') || '').trim();
+    }
+    const slotText = (name: string): string =>
+      (
+        children.find((el) => el.getAttribute('slot') === name)?.textContent ||
+        ''
+      ).trim();
+    this._marqueeLabel = slotText('marquee-label');
+    this._signupLabel = slotText('signup-label');
+    this._diagramCarousel = slotText('diagram-carousel') !== 'false';
+    const proofSlot = children.find(
+      (el) => el.getAttribute('slot') === 'proof'
+    );
+    if (proofSlot?.getAttribute('data-text')) {
+      this._proof = {
+        text: proofSlot.getAttribute('data-text') || '',
+        link_text: proofSlot.getAttribute('data-link-text') || '',
+        link_url: proofSlot.getAttribute('data-link-url') || '',
+      };
+    }
+    const finalCtaSlot = children.find(
+      (el) => el.getAttribute('slot') === 'final-cta'
+    );
+    if (finalCtaSlot) {
+      this._finalCta = {
+        title: finalCtaSlot.getAttribute('data-title') || '',
+        primary: finalCtaSlot.getAttribute('data-primary') || '',
+        secondary: finalCtaSlot.getAttribute('data-secondary') || '',
+      };
+    }
+
     // Read extended description from light DOM slot
     const extendedDescription = children.find(
       (el) => el.getAttribute('slot') === 'extended-description'
@@ -616,8 +668,25 @@ export class LandingView extends LitElement {
         const videoUrl = featureWrapper.getAttribute('data-video') || '';
         const placeholderImg = featureWrapper.getAttribute('data-img') || '';
 
+        const bullets = Array.from(
+          featureWrapper.querySelectorAll('.feature-bullets li')
+        )
+          .map((li) => (li.textContent || '').trim())
+          .filter(Boolean);
+        const linkEl = featureWrapper.querySelector('a.feature-link');
+        const linkText = (linkEl?.textContent || '').trim();
+        const linkUrl = linkEl?.getAttribute('href') || '';
+
         if (title && text) {
-          features.push({ title, text, videoUrl, placeholderImg });
+          features.push({
+            title,
+            text,
+            videoUrl,
+            placeholderImg,
+            bullets,
+            linkText,
+            linkUrl,
+          });
         }
       } else {
         break;
@@ -779,6 +848,11 @@ export class LandingView extends LitElement {
           slot === 'mcp-setup-title' ||
           slot === 'product-hunt' ||
           slot === 'featured-video' ||
+          slot === 'marquee-label' ||
+          slot === 'signup-label' ||
+          slot === 'diagram-carousel' ||
+          slot === 'proof' ||
+          slot === 'final-cta' ||
           slot.startsWith('cli-setup-'))
       ) {
         (el as HTMLElement).style.display = 'none';
@@ -826,6 +900,13 @@ export class LandingView extends LitElement {
     this._heroImage = hero.image || '';
     this._heroImageAlt = hero.image_alt || '';
     this._heroVideoUrl = (hero.video_playlist_url || '').trim();
+    this._heroVideoLinkText = (hero.video_link_text || '').trim();
+    this._heroVideoLinkUrl = (hero.video_link_url || '').trim();
+    this._marqueeLabel = (content.marquee_label || '').trim();
+    this._signupLabel = (content.signup_label || '').trim();
+    this._finalCta = content.final_cta || null;
+    this._proof = content.proof?.text ? content.proof : null;
+    this._diagramCarousel = content.diagram_carousel !== false;
     this._extendedDescription = content.extended_description || '';
     this._featuresLayout = content.features_layout || 'grid';
 
@@ -846,6 +927,9 @@ export class LandingView extends LitElement {
       text: f.text || '',
       videoUrl: f.videoUrl || '',
       placeholderImg: f.placeholderImg || '',
+      bullets: Array.isArray(f.bullets) ? f.bullets.filter(Boolean) : [],
+      linkText: f.link_text || '',
+      linkUrl: f.link_url || '',
     }));
     this._showVideo = new Array(this._featureSlides.length).fill(false);
 
@@ -937,6 +1021,31 @@ export class LandingView extends LitElement {
    */
   private get _heroVideoEmbedUrl(): string | null {
     return buildHeroVideoEmbedUrl(parseHeroVideoUrl(this._heroVideoUrl));
+  }
+
+  /**
+   * The hero lead split into sentences. Each renders as an inline-block so a
+   * two-sentence lead breaks between the sentences, not inside the second
+   * one; a sentence wider than the column still wraps inside itself.
+   */
+  private get _heroLeadSentences(): string[] {
+    return this._heroLead
+      .split(/(?<=[.!?])\s+/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+  }
+
+  /** Prompt glyph for the active install tab; "$" unless the tab sets one. */
+  private get _heroInstallPrompt(): string {
+    const tab = this._heroInstallTabs[this._heroInstallActiveTab];
+    return (tab?.prompt || '').trim() || '$';
+  }
+
+  /** Optional caption link of the active install tab. */
+  private get _heroInstallLink(): { text: string; url: string } | null {
+    const tab = this._heroInstallTabs[this._heroInstallActiveTab];
+    if (!tab?.link_text || !tab?.link_url) return null;
+    return { text: tab.link_text, url: tab.link_url };
   }
 
   private _playHeroVideo() {
@@ -1096,7 +1205,14 @@ export class LandingView extends LitElement {
                   : ''
               }
               <h1 class="fw-bold">${unsafeHTML(this._heroTitle)}</h1>
-              <p class="lead">${this._heroLead}</p>
+              <p class="lead">
+                ${this._heroLeadSentences.map(
+                  (sentence, i) =>
+                    html`${i ? ' ' : ''}<span class="lead-sentence"
+                        >${sentence}</span
+                      >`
+                )}
+              </p>
 
               ${
                 !this._heroInstall
@@ -1185,7 +1301,7 @@ export class LandingView extends LitElement {
                         }
                         <div class="hero-install-row">
                           <span class="hero-install-prompt" aria-hidden="true"
-                            >$</span
+                            >${this._heroInstallPrompt}</span
                           >
                           <code class="hero-install-cmd"
                             >${this._heroInstall}</code
@@ -1242,7 +1358,17 @@ export class LandingView extends LitElement {
                         ${
                           this._heroInstallCaption
                             ? html`<p class="hero-install-caption">
-                                ${this._heroInstallCaption}
+                                ${this._heroInstallCaption}${
+                                  this._heroInstallLink
+                                    ? html` <a
+                                        class="hero-install-link"
+                                        href=${this._heroInstallLink.url}
+                                        target="_blank"
+                                        rel="noopener"
+                                        >${this._heroInstallLink.text}</a
+                                      >`
+                                    : ''
+                                }
                               </p>`
                             : ''
                         }
@@ -1350,6 +1476,23 @@ export class LandingView extends LitElement {
                     data-track="cta_demo_hero"
                     >${this._ctaSecondary}</sl-button
                   >
+                  ${
+                    this._heroVideoLinkText && this._heroVideoLinkUrl
+                      ? html`<span class="hero-video-link"
+                          >or
+                          <a
+                            href=${this._heroVideoLinkUrl}
+                            target="_blank"
+                            rel="noopener"
+                            @click=${() =>
+                              trackGoal('Hero Video Link Click', {
+                                location: 'landing',
+                              })}
+                            >${this._heroVideoLinkText}</a
+                          ></span
+                        >`
+                      : ''
+                  }
                 </div>`
               : ''
           }
@@ -1367,7 +1510,7 @@ export class LandingView extends LitElement {
                   class="agent-marquee-item"
                   style="color: rgb(161, 161, 170); font-weight: 600; font-size: 1.1rem; margin-right: 2rem; letter-spacing: 0.5px; text-transform: uppercase;"
                 >
-                  secure any agent
+                  ${this._marqueeLabel || LANDING_DEFAULTS.marquee_label}
                 </div>
                 <div class="agent-marquee-item">
                   <img
@@ -1445,7 +1588,7 @@ export class LandingView extends LitElement {
                   class="agent-marquee-item"
                   style="color: rgb(161, 161, 170); font-weight: 600; font-size: 1.1rem; margin-right: 2rem; letter-spacing: 0.5px; text-transform: uppercase;"
                 >
-                  secure any agent
+                  ${this._marqueeLabel || LANDING_DEFAULTS.marquee_label}
                 </div>
                 <div class="agent-marquee-item">
                   <img
@@ -1701,6 +1844,27 @@ export class LandingView extends LitElement {
                                 ${slide.text}
                               </p>
                               ${
+                                slide.bullets?.length
+                                  ? html`<ul class="feature-bullets">
+                                      ${slide.bullets.map(
+                                        (b) => html`<li>${b}</li>`
+                                      )}
+                                    </ul>`
+                                  : ''
+                              }
+                              ${
+                                slide.linkText && slide.linkUrl
+                                  ? html`<a
+                                      class="feature-link"
+                                      href=${slide.linkUrl}
+                                      target="_blank"
+                                      rel="noopener"
+                                      >${slide.linkText}
+                                      <span aria-hidden="true">&rarr;</span></a
+                                    >`
+                                  : ''
+                              }
+                              ${
                                 !this._showVideo[index] && slide.videoUrl
                                   ? html`
                                       <a
@@ -1754,7 +1918,30 @@ export class LandingView extends LitElement {
               : ''
         }
         ${
-          this._extendedDescription && getBrandConfig().edition === 'saas'
+          this._proof?.text
+            ? html`<section class="proof-strip">
+                <div class="section-container">
+                  <p>
+                    ${this._proof.text}
+                    ${
+                      this._proof.link_text && this._proof.link_url
+                        ? html`<a
+                            href=${this._proof.link_url}
+                            target="_blank"
+                            rel="noopener"
+                            >${this._proof.link_text}</a
+                          >`
+                        : ''
+                    }
+                  </p>
+                </div>
+              </section>`
+            : ''
+        }
+        ${
+          this._extendedDescription &&
+          this._diagramCarousel &&
+          getBrandConfig().edition === 'saas'
             ? html`
                 <section
                   class="extended-description-section main-section"
@@ -1893,14 +2080,23 @@ export class LandingView extends LitElement {
             ? html`
                 <section class="final-cta main-section special-cta">
                   <div class="section-container">
-                    <h2>Move fast. Stay safe. Stay on budget.</h2>
+                    <h2>
+                      ${
+                        this._finalCta?.title ||
+                        LANDING_DEFAULTS.final_cta_title
+                      }
+                    </h2>
                     <div class="hero-buttons">
                       <sl-button
                         variant="primary"
                         size="large"
                         @click=${this._handleSignup}
                         data-track="cta_get_started_footer"
-                        >Get Started for Free</sl-button
+                        >${
+                          this._finalCta?.primary ||
+                          this._signupLabel ||
+                          LANDING_DEFAULTS.final_cta_primary
+                        }</sl-button
                       >
                       <sl-button
                         variant="text"
@@ -1908,7 +2104,10 @@ export class LandingView extends LitElement {
                         href=${this._ctaSecondaryUrl || '/request-demo'}
                         @click=${this._handleSecondaryCta}
                         data-track="cta_demo_footer"
-                        >Request a Demo</sl-button
+                        >${
+                          this._finalCta?.secondary ||
+                          LANDING_DEFAULTS.final_cta_secondary
+                        }</sl-button
                       >
                     </div>
                   </div>

@@ -1,5 +1,9 @@
 import { applyPricingCatalog } from './src/pricing-catalog';
 import { generatePricingSlottedContent } from './src/pricing-ssr';
+import {
+  generateLandingKnobSlots,
+  renderFeatureExtras,
+} from './src/landing-ssr';
 import { Plugin } from 'vite';
 import * as yaml from 'js-yaml';
 import * as fs from 'fs';
@@ -491,6 +495,12 @@ export function brandPlugin(
         product_hunt: (brandConfig.landing as any).product_hunt || null,
         featured_video: (brandConfig.landing as any).featured_video || null,
         pricing: brandConfig.landing.pricing || null,
+        // Optional knobs; absent keys keep today's strings in landing-view.
+        marquee_label: brandConfig.landing.marquee_label || '',
+        signup_label: brandConfig.landing.signup_label || '',
+        final_cta: brandConfig.landing.final_cta || null,
+        proof: brandConfig.landing.proof || null,
+        diagram_carousel: brandConfig.landing.diagram_carousel !== false,
       };
       const regulationSlugs = loadRegulationSlugs();
       // Competitor comparison pages (/vs/<slug>) are SaaS-only.
@@ -989,6 +999,7 @@ export function brandPlugin(
         legal_disclaimer:
           (brandConfig.landing as { legal_disclaimer?: string })
             .legal_disclaimer || '',
+        signup_label: brandConfig.landing?.signup_label || '',
       };
 
       // A JSON data block plus a static loader, not an inline script: the
@@ -1085,6 +1096,10 @@ async function generateSlottedContentForRoute(
     ${hero.image ? `<div slot="hero-image" data-src="${escapeAttr(hero.image)}" data-alt="${escapeAttr(hero.image_alt || '')}"></div>` : ''}
     ${hero.image && (hero as any).video_playlist_url ? `<div slot="hero-video" data-url="${escapeAttr((hero as any).video_playlist_url)}"></div>` : ''}
 
+    <!-- Optional landing knobs (install tabs text, video link, marquee
+         label, signup label, proof strip, final CTA) -->
+    ${generateLandingKnobSlots(config)}
+
     <!-- Extended description slot (only if exists) -->
     ${meta.extended_description ? `<p slot="extended-description">${escapeHtml(meta.extended_description)}</p>` : ''}
 
@@ -1098,6 +1113,7 @@ async function generateSlottedContentForRoute(
     <div slot="feature-${idx}" data-title="${escapeAttr(feature.title || '')}" data-text="${escapeAttr(feature.text || '')}" data-video="${escapeAttr(feature.videoUrl || '')}" data-img="${escapeAttr(feature.placeholderImg || '')}">
       <h3>${escapeHtml(feature.title || '')}</h3>
       <p>${escapeHtml(feature.text || '')}</p>
+      ${renderFeatureExtras(feature)}
     </div>`
       )
       .join('\n')}
