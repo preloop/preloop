@@ -15,10 +15,14 @@ MIGRATION_PATH = (
 )
 
 
-def _load_migration():
-    spec = importlib.util.spec_from_file_location(
-        "claude_org_connection_migration", MIGRATION_PATH
-    )
+#: A later migration whose table references this one; it is stepped down
+#: first and back up last so this round trip runs on a head database.
+DEVICE_MIGRATION_PATH = MIGRATION_PATH.with_name("20270126_claude_org_device.py")
+POLICY_MIGRATION_PATH = MIGRATION_PATH.with_name("20270127_claude_org_policy.py")
+
+
+def _load_migration(path: Path = MIGRATION_PATH):
+    spec = importlib.util.spec_from_file_location(f"mig_{path.stem}", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -27,10 +31,16 @@ def _load_migration():
 def test_downgrade_then_upgrade_restores_the_model_shape(db_session):
     migration = _load_migration()
     connection = db_session.connection()
+    devices = _load_migration(DEVICE_MIGRATION_PATH)
+    policy = _load_migration(POLICY_MIGRATION_PATH)
     with Operations.context(MigrationContext.configure(connection)):
+        policy.downgrade()
+        devices.downgrade()
         migration.downgrade()
         assert "claude_org_connection" not in inspect(connection).get_table_names()
         migration.upgrade()
+        devices.upgrade()
+        policy.upgrade()
 
     inspector = inspect(connection)
     columns = {c["name"] for c in inspector.get_columns("claude_org_connection")}

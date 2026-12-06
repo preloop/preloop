@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -46,6 +46,14 @@ class ClaudeOrgConnectionUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=255)
     allowed_email_domains: Optional[list[str]] = Field(default=None, max_length=50)
     enabled: Optional[bool] = None
+    #: Let seats claim device tokens with the org enrollment key. Turning it
+    #: on the first time mints that key; the response carries it once.
+    discovery_enabled: Optional[bool] = None
+    max_devices: Optional[int] = Field(default=None, ge=1, le=100_000)
+    bootstrap_mode: Optional[Literal["off", "offer", "auto"]] = None
+    hook_fail_mode: Optional[Literal["open", "closed"]] = None
+    allow_device_opt_out: Optional[bool] = None
+    decision_max_age_seconds: Optional[int] = Field(default=None, ge=300, le=7 * 86400)
 
     @field_validator("allowed_email_domains")
     @classmethod
@@ -78,6 +86,15 @@ class ClaudeOrgConnectionRead(BaseModel):
     last_error_transient: bool | None = None
     seat_count: int = 0
     last_seat_at: datetime | None = None
+    discovery_enabled: bool = False
+    max_devices: int = 1000
+    bootstrap_mode: str = "auto"
+    hook_fail_mode: str = "open"
+    allow_device_opt_out: bool = True
+    decision_max_age_seconds: int = 86400
+    #: The org enrollment key, only in the response that minted it. It is
+    #: stored hashed, so it cannot be shown again; rotate for a new one.
+    enrollment_key: str | None = None
 
 
 class ClaudeOrgSeat(BaseModel):

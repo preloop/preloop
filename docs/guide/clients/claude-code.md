@@ -426,6 +426,67 @@ requests**. Reload **Settings > Claude organization** to see how many routing
 failures are in the retained audit history, the latest error, and when it
 occurred.
 
+### Organization devices
+
+Turning on discovery for a connection
+(`PATCH /api/v1/account/claude-org-connections/{id}` with
+`"discovery_enabled": true`) creates an org enrollment key (`enro_`). The
+key is shown once, in that response. It goes into the managed settings
+block, and the Preloop plugin on each seat trades it for a device token of
+its own. The key can only claim devices.
+
+Each device has an identity state:
+
+- `claimed`: enrolled, identity not confirmed yet.
+- `verified`: a routed model request from the same Claude Code session
+  carried the same seat email, or an admin verified it.
+- `rejected`: the same session showed a different email, or an admin
+  rejected it. Its token stops working and it cannot claim again.
+
+A seat email may be missing when the plugin could not read it. Such a
+device can be verified by an admin. If it later claims with a seat email,
+it keeps that verification and records the email.
+
+Limits: five devices per seat email and `max_devices` per connection
+(1,000 by default, set on the connection).
+
+The admin routes live under
+`/api/v1/account/claude-org-connections/{id}`:
+
+| Route | Effect |
+|---|---|
+| `GET devices` | List devices with seat, member and states; filter by state |
+| `POST devices/{device}/verify`, `POST devices/{device}/reject` | Confirm or refuse a device |
+| `POST devices/{device}/offboard`, `POST devices/offboard-all` | Ask devices to remove the plugin's bootstrap; a device that has not confirmed after 30 days is offboarded anyway |
+| `POST enrollment-key/rotate` | Issue a new key; the previous one keeps working for seven days |
+| `POST enrollment-key/revoke` | Stop both keys at once; device tokens keep working |
+
+Disabling or deleting the connection stops the enrollment keys and every
+device token, and marks devices `offboarding`. If the connection is enabled
+again, devices offboarding because of the connection can claim again with
+the new key and start over. A pending admin offboard still applies.
+
+### Organization plugin policy
+
+With discovery on, the Preloop plugin on each seat reports the device's
+skills, commands, plugins and MCP servers to
+`POST /api/v1/claude-org/devices/report`. The rows appear in Compliance
+next to the ones the CLI reports. It reads its allow and deny decisions from
+`GET /api/v1/claude-org/devices/decisions`. Four connection fields control
+the plugin. Until the Settings page shows them, set them with
+`PATCH /api/v1/account/claude-org-connections/{id}`:
+
+| Field | Values (default) | Effect |
+|---|---|---|
+| `bootstrap_mode` | `off`, `offer`, `auto` (`auto`) | Whether the plugin installs the Preloop CLI on a seat that has none |
+| `hook_fail_mode` | `open`, `closed` (`open`) | What the plugin's hooks do when no fresh decision is available |
+| `allow_device_opt_out` | `true`, `false` (`true`) | Whether a member can opt a device out of the CLI install |
+| `decision_max_age_seconds` | 300 to 604800 (86400) | How long a device may use cached decisions |
+
+The decisions are empty unless the account denies unapproved extensions at
+runtime. A set longer than 2,000 lines keeps its deny lines first and is
+marked `truncated=1`.
+
 ---
 
 ## Related

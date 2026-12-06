@@ -134,6 +134,12 @@ AUTH_MFA_CONSUMED = Rule("auth.mfa.consumed", 1, 300)
 # Verification resend and forgot-password mail, one budget per client address
 # and one per target address.
 AUTH_EMAIL_SEND = Rule("auth.email_send", 3, 900)
+# Claude organization device claims (issue #2864): per org enrollment key,
+# and per client address so one host cannot spend a whole org's budget.
+CLAUDE_ORG_CLAIM_KEY = Rule("claude_org.claim", 30, 60)
+CLAUDE_ORG_CLAIM_IP = Rule("claude_org.claim.ip", 10, 60)
+# Calls with a Claude organization device token, per token.
+CLAUDE_ORG_DEVICE = Rule("claude_org.device", 120, 60)
 # OTLP telemetry ingest per API key.
 TELEMETRY_OTLP_INGEST = Rule("telemetry.otlp_ingest", 600, 60)
 # Admin test push notifications per user.

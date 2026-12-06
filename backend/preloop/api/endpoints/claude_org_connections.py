@@ -12,10 +12,10 @@ update and delete write audit rows.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, List
+from typing import Any, List, Literal, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -27,6 +27,7 @@ from preloop.models.crud import (
     crud_api_key,
     crud_audit_log,
     crud_claude_org_connection,
+    crud_claude_org_device,
     crud_gateway_subject,
     crud_user,
 )
@@ -38,7 +39,14 @@ from preloop.schemas.claude_org_connection import (
     ClaudeOrgConnectionUpdate,
     ClaudeOrgManagedSettings,
 )
-from preloop.services import gateway_claude_seat_auth
+from preloop.schemas.claude_org_device import (
+    ClaudeOrgDevicePage,
+    ClaudeOrgDeviceRead,
+    ClaudeOrgEnrollmentKey,
+    ClaudeOrgEnrollmentKeyRevoked,
+    ClaudeOrgOffboardResult,
+)
+from preloop.services import claude_org_devices, gateway_claude_seat_auth
 from preloop.services.claude_org_settings import (
     NOTES,
     build_org_hooks_block,
@@ -104,7 +112,19 @@ def _summary(connection: models.ClaudeOrgConnection) -> dict[str, Any]:
         "claude_organization_uuid": connection.claude_organization_uuid,
         "allowed_email_domains": list(connection.allowed_email_domains or []),
         "enabled": connection.enabled,
+        "discovery_enabled": connection.discovery_enabled,
+        "max_devices": connection.max_devices,
+        "bootstrap_mode": connection.bootstrap_mode,
+        "hook_fail_mode": connection.hook_fail_mode,
+        "allow_device_opt_out": connection.allow_device_opt_out,
+        "decision_max_age_seconds": connection.decision_max_age_seconds,
     }
+
+
+def _no_store(response: Response) -> None:
+    """Keep a response carrying a key out of every cache."""
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
 
 
 def _utc(value: datetime) -> datetime:
@@ -225,17 +245,42 @@ def create_claude_org_connection(
 def update_claude_org_connection(
     connection_id: UUID,
     payload: ClaudeOrgConnectionUpdate,
+    response: Response,
     current_user: models.User = Depends(require_account_admin),
     db: Session = Depends(get_db_session),
 ) -> ClaudeOrgConnectionRead:
-    """Rename, change allowed domains, or enable and disable a connection."""
+    """Rename, change domains or policy, or enable and disable a connection.
+
+    Turning ``discovery_enabled`` on (or re-enabling a connection that has
+    it on) when there is no active org enrollment key mints one; the
+    response carries it once. Disabling the
+    connection revokes its enrollment keys and every device token, and asks
+    its devices to offboard.
+    """
     connection = _get_owned(db, current_user.account_id, connection_id)
     changes = {k: v for k, v in payload.model_dump(exclude_unset=True).items()}
     if any(value is None for value in changes.values()):
         raise HTTPException(status_code=422, detail="Fields cannot be null")
+    was_enabled = connection.enabled
     crud_claude_org_connection.update_connection(
         db, connection=connection, fields=changes, commit=False
     )
+    enrollment_key = None
+    if was_enabled and not connection.enabled:
+        claude_org_devices.retire_connection_credentials(
+            db, connection=connection, actor_id=current_user.id
+        )
+    elif (
+        connection.enabled
+        and connection.discovery_enabled
+        and (changes.get("discovery_enabled") is True or not was_enabled)
+    ):
+        enrollment_key = claude_org_devices.ensure_enrollment_key(
+            db,
+            connection=connection,
+            owner_id=_binding_key_owner(db, current_user),
+            actor_id=current_user.id,
+        )
     _audit(db, current_user, AUDIT_UPDATED, connection.id, _summary(connection))
     db.commit()
     db.refresh(connection)
@@ -243,11 +288,15 @@ def update_claude_org_connection(
         db, account_id=current_user.account_id, api_key_ids=[connection.api_key_id]
     )
     seats = _seat_summaries(db, current_user.account_id, [connection])
-    return _read_connection(
+    result = _read_connection(
         connection,
         failures.get(str(connection.api_key_id)),
         seats.get(str(connection.api_key_id)),
     )
+    if enrollment_key is not None:
+        result.enrollment_key = enrollment_key
+        _no_store(response)
+    return result
 
 
 @router.delete("/{connection_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -264,6 +313,9 @@ def delete_claude_org_connection(
     connection = _get_owned(db, current_user.account_id, connection_id)
     api_key = crud_api_key.get(db, id=connection.api_key_id)
     summary = _summary(connection)
+    claude_org_devices.retire_connection_credentials(
+        db, connection=connection, actor_id=current_user.id
+    )
     crud_claude_org_connection.delete_connection(
         db, connection=connection, commit=False
     )
@@ -322,3 +374,199 @@ def get_claude_org_managed_settings(
         hooks_block=build_org_hooks_block(),
         notes=list(NOTES),
     )
+
+
+# --------------------------------------------------------------------------
+# Devices enrolled through the Preloop plugin (issue #2864)
+# --------------------------------------------------------------------------
+
+
+def _get_device(
+    db: Session,
+    connection: models.ClaudeOrgConnection,
+    device_id: UUID,
+    *,
+    for_update: bool = False,
+) -> models.ClaudeOrgDevice:
+    device = crud_claude_org_device.get_in_connection(
+        db, device_id=device_id, connection_id=connection.id, for_update=for_update
+    )
+    if device is None:
+        raise HTTPException(status_code=404, detail="Device not found")
+    return device
+
+
+def _device_read(device: models.ClaudeOrgDevice) -> ClaudeOrgDeviceRead:
+    result = ClaudeOrgDeviceRead.model_validate(device)
+    result.member = device.member_user_id is not None
+    result.has_runner = device.runner_id is not None
+    return result
+
+
+def _device_refused(exc: claude_org_devices.DeviceRefusedError) -> HTTPException:
+    return HTTPException(status_code=exc.status_code, detail={"code": exc.code})
+
+
+@router.get("/{connection_id}/devices", response_model=ClaudeOrgDevicePage)
+def list_claude_org_devices(
+    connection_id: UUID,
+    identity_state: Optional[Literal["claimed", "verified", "rejected"]] = None,
+    bootstrap_state: Optional[str] = Query(default=None, max_length=24),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    current_user: models.User = Depends(require_account_admin),
+    db: Session = Depends(get_db_session),
+) -> ClaudeOrgDevicePage:
+    """Devices that claimed a token through this connection, last seen first.
+
+    Devices asked to offboard more than 30 days ago are completed first.
+    """
+    connection = _get_owned(db, current_user.account_id, connection_id)
+    if claude_org_devices.force_stale_offboards(db, connection_id=connection.id):
+        db.commit()
+    rows, total = crud_claude_org_device.list_for_connection(
+        db,
+        connection_id=connection.id,
+        identity_state=identity_state,
+        bootstrap_state=bootstrap_state,
+        limit=limit,
+        offset=offset,
+    )
+    return ClaudeOrgDevicePage(
+        items=[_device_read(row) for row in rows],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.post(
+    "/{connection_id}/devices/{device_id}/verify", response_model=ClaudeOrgDeviceRead
+)
+def verify_claude_org_device(
+    connection_id: UUID,
+    device_id: UUID,
+    current_user: models.User = Depends(require_account_admin),
+    db: Session = Depends(get_db_session),
+) -> ClaudeOrgDeviceRead:
+    """Confirm a claimed device's seat."""
+    connection = _get_owned(db, current_user.account_id, connection_id)
+    device = _get_device(db, connection, device_id)
+    try:
+        claude_org_devices.verify_by_admin(db, device=device, actor_id=current_user.id)
+    except claude_org_devices.DeviceRefusedError as exc:
+        raise _device_refused(exc) from None
+    db.commit()
+    db.refresh(device)
+    return _device_read(device)
+
+
+@router.post(
+    "/{connection_id}/devices/{device_id}/reject", response_model=ClaudeOrgDeviceRead
+)
+def reject_claude_org_device(
+    connection_id: UUID,
+    device_id: UUID,
+    current_user: models.User = Depends(require_account_admin),
+    db: Session = Depends(get_db_session),
+) -> ClaudeOrgDeviceRead:
+    """Reject a device: its token stops working and it cannot claim again."""
+    connection = _get_owned(db, current_user.account_id, connection_id)
+    device = _get_device(db, connection, device_id)
+    claude_org_devices.reject_device(db, device=device, actor_id=current_user.id)
+    db.commit()
+    db.refresh(device)
+    return _device_read(device)
+
+
+@router.post(
+    "/{connection_id}/devices/offboard-all", response_model=ClaudeOrgOffboardResult
+)
+def offboard_all_claude_org_devices(
+    connection_id: UUID,
+    current_user: models.User = Depends(require_account_admin),
+    db: Session = Depends(get_db_session),
+) -> ClaudeOrgOffboardResult:
+    """Ask every device of the connection to remove itself."""
+    connection = _get_owned(db, current_user.account_id, connection_id)
+    rows = crud_claude_org_device.all_for_connection(
+        db, connection_id=connection.id, for_update=True
+    )
+    changed = claude_org_devices.request_offboard(
+        db, devices=rows, actor_id=current_user.id
+    )
+    db.commit()
+    return ClaudeOrgOffboardResult(offboarding=changed)
+
+
+@router.post(
+    "/{connection_id}/devices/{device_id}/offboard",
+    response_model=ClaudeOrgDeviceRead,
+)
+def offboard_claude_org_device(
+    connection_id: UUID,
+    device_id: UUID,
+    current_user: models.User = Depends(require_account_admin),
+    db: Session = Depends(get_db_session),
+) -> ClaudeOrgDeviceRead:
+    """Ask one device to remove itself at its next contact.
+
+    It confirms with a status post of ``offboarded``; a device that never
+    confirms is completed after 30 days.
+    """
+    connection = _get_owned(db, current_user.account_id, connection_id)
+    device = _get_device(db, connection, device_id, for_update=True)
+    claude_org_devices.request_offboard(db, devices=[device], actor_id=current_user.id)
+    db.commit()
+    db.refresh(device)
+    return _device_read(device)
+
+
+@router.post(
+    "/{connection_id}/enrollment-key/rotate", response_model=ClaudeOrgEnrollmentKey
+)
+def rotate_claude_org_enrollment_key(
+    connection_id: UUID,
+    response: Response,
+    current_user: models.User = Depends(require_account_admin),
+    db: Session = Depends(get_db_session),
+) -> ClaudeOrgEnrollmentKey:
+    """Mint a new org enrollment key; the replaced key works for 7 more days.
+
+    The key is stored hashed, so this response is the only time it is shown.
+    """
+    connection = _get_owned(db, current_user.account_id, connection_id)
+    if not connection.enabled:
+        raise HTTPException(status_code=409, detail="Connection is disabled")
+    secret, previous_expires_at = claude_org_devices.rotate_enrollment_key(
+        db,
+        connection=connection,
+        owner_id=_binding_key_owner(db, current_user),
+        actor_id=current_user.id,
+    )
+    db.commit()
+    _no_store(response)
+    return ClaudeOrgEnrollmentKey(
+        enrollment_key=secret, previous_expires_at=previous_expires_at
+    )
+
+
+@router.post(
+    "/{connection_id}/enrollment-key/revoke",
+    response_model=ClaudeOrgEnrollmentKeyRevoked,
+)
+def revoke_claude_org_enrollment_key(
+    connection_id: UUID,
+    current_user: models.User = Depends(require_account_admin),
+    db: Session = Depends(get_db_session),
+) -> ClaudeOrgEnrollmentKeyRevoked:
+    """Deactivate the current and the previous org enrollment key at once.
+
+    Devices that already hold a token keep it; new devices cannot claim.
+    """
+    connection = _get_owned(db, current_user.account_id, connection_id)
+    revoked = claude_org_devices.revoke_enrollment_keys(
+        db, connection=connection, actor_id=current_user.id
+    )
+    db.commit()
+    return ClaudeOrgEnrollmentKeyRevoked(revoked=revoked)

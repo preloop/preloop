@@ -433,6 +433,7 @@ async def authenticate_seat_bearer(
     *,
     endpoint: str = "/anthropic/v1/messages",
     cache: Optional[SeatProfileCache] = None,
+    session_id: Optional[str] = None,
 ) -> Optional[ModelGatewayAuthContext]:
     """Authenticate a Claude seat token, or return ``None`` when not one.
 
@@ -449,6 +450,8 @@ async def authenticate_seat_bearer(
         connection_header: Value of :data:`CONNECTION_HEADER`, if sent.
         endpoint: Request path for the audit timeline.
         cache: Profile cache; the process default when omitted.
+        session_id: ``X-Claude-Code-Session-Id`` of the request; verifies or
+            rejects a plugin-claimed device with that session (#2864).
 
     Returns:
         A ``ModelGatewayAuthContext`` for the binding key with the gateway
@@ -486,7 +489,14 @@ async def authenticate_seat_bearer(
         domains = connection["allowed_email_domains"]
         if domains and profile.email.rpartition("@")[2] not in domains:
             raise seat_auth_error("email_domain_not_allowed")
-        return await _build_context(token, profile, connection, db)
+        context = await _build_context(token, profile, connection, db)
+        if session_id:
+            await run_db_off_loop(
+                lambda: _verify_device_session(
+                    db, connection["id"], session_id, profile.email
+                )
+            )
+        return context
     except ModelGatewayAPIError as exc:
         await run_db_off_loop(
             lambda: audit_seat_rejection(
@@ -498,6 +508,36 @@ async def authenticate_seat_bearer(
             )
         )
         raise
+
+
+def _verify_device_session(
+    db: Any, connection_id: uuid.UUID, session_id: str, email: Optional[str]
+) -> None:
+    """Verify or reject the plugin-claimed device of this Claude Code session.
+
+    Runs in its own short session so the request's session stays untouched.
+    A failure here is logged and never fails the model request.
+    """
+    from sqlalchemy.orm import Session
+
+    from preloop.models.db.gateway_session import release_gateway_session
+    from preloop.services.claude_org_devices import verify_from_gateway
+
+    try:
+        with Session(bind=db.get_bind(), expire_on_commit=False) as session:
+            try:
+                verify_from_gateway(
+                    session,
+                    connection_id=connection_id,
+                    session_id=session_id,
+                    email=email,
+                )
+            finally:
+                release_gateway_session(session)
+    except Exception as exc:
+        logger.warning(
+            "Could not check a Claude org device session: %s", type(exc).__name__
+        )
 
 
 def _load_connection(db: Any, connection_id: uuid.UUID) -> Optional[dict[str, Any]]:

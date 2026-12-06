@@ -21,7 +21,14 @@ Two invariants are enforced by the database:
 
 import uuid
 
-from sqlalchemy import Boolean, ForeignKey, String, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    ForeignKey,
+    Integer,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -40,6 +47,15 @@ class ClaudeOrgConnection(Base):
             gateway subjects the seats' requests use.
         allowed_email_domains: Lowercase domains; empty means any.
         enabled: Disabled connections are ignored (seat tokens get 401).
+        discovery_enabled: Seats may claim device tokens with the org
+            enrollment key and report through the plugin (issue #2864).
+        max_devices: Cap on enrolled devices for the connection.
+        bootstrap_mode: ``auto`` installs the CLI layer in the background,
+            ``offer`` only tells the developer how, ``off`` does neither.
+        hook_fail_mode: What the plugin's PreToolUse hook does when it
+            cannot evaluate a call: ``open`` allows, ``closed`` denies.
+        allow_device_opt_out: Whether a developer may opt their device out.
+        decision_max_age_seconds: How old the plugin's decision cache may be.
     """
 
     __tablename__ = "claude_org_connection"
@@ -50,6 +66,14 @@ class ClaudeOrgConnection(Base):
             name="uq_claude_org_connection_account_org",
         ),
         UniqueConstraint("api_key_id", name="uq_claude_org_connection_api_key"),
+        CheckConstraint(
+            "bootstrap_mode IN ('off','offer','auto')",
+            name="ck_claude_org_connection_bootstrap_mode",
+        ),
+        CheckConstraint(
+            "hook_fail_mode IN ('open','closed')",
+            name="ck_claude_org_connection_hook_fail_mode",
+        ),
     )
 
     account_id: Mapped[uuid.UUID] = mapped_column(
@@ -69,6 +93,24 @@ class ClaudeOrgConnection(Base):
         JSONB, nullable=False, default=list
     )
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    discovery_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    max_devices: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1000, server_default="1000"
+    )
+    bootstrap_mode: Mapped[str] = mapped_column(
+        String(8), nullable=False, default="auto", server_default="auto"
+    )
+    hook_fail_mode: Mapped[str] = mapped_column(
+        String(8), nullable=False, default="open", server_default="open"
+    )
+    allow_device_opt_out: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
+    decision_max_age_seconds: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=86400, server_default="86400"
+    )
 
     def __repr__(self) -> str:
         """Return a short representation."""
