@@ -144,6 +144,9 @@ export function deliveryPreview(
       review.set(label, (review.get(label) ?? 0) + Number(count));
     }
   }
+  const routing = settings.sections?.some(
+    (s) => s.id === 'routing' && s.enabled
+  );
   const overlay = settings.sections?.find((s) => s.id === 'overlay');
   const discovery = settings.sections?.some(
     (s) => s.id === 'discovery' && s.enabled
@@ -155,6 +158,7 @@ export function deliveryPreview(
     2
   );
   return html` ${overlay?.enabled && overlay.keys.length ? html`<p class="meta">Approval keys: ${overlay.keys.join(', ')}</p>` : nothing}
+    ${routing ? settings.notes.map((note) => html`<p class="warning">${note}</p>`) : nothing}
     ${settings.warnings?.map((w) => html`<p class="warning">${w}</p>`)}
     ${
       stale

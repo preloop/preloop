@@ -179,6 +179,23 @@ describe('Claude organization settings', () => {
     );
   });
 
+  // protects=routing credential guidance accompanies the copied header;
+  // fails_when=the composer drops the server note; no_claim=vendor delivery.
+  it('shows the signed header note when model routing is selected', async () => {
+    composerFixture();
+    const note = 'Treat the signed routing header value like a credential.';
+    rows = [{ ...rows[0], block_sections: ['tools', 'routing'] }];
+    block = {
+      ...block,
+      composed_settings: managed.managed_settings,
+      sections: [
+        { id: 'routing', enabled: true, keys: ['env'], review_items: [] },
+      ],
+      notes: [note],
+    };
+    expect((await view()).shadowRoot!.textContent).to.include(note);
+  });
+
   // protects=one paste target even without discovery; fails_when=legacy hooks compete with the main Copy button; no_claim=hook execution.
   it('keeps credentialed hooks available separately when discovery is off', async () => {
     composerFixture();

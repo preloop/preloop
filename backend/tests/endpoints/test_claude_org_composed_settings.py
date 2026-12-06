@@ -6,6 +6,7 @@ wrong result it rejects) and ``no_claim`` (what green does not prove).
 
 from __future__ import annotations
 
+from importlib.util import find_spec
 from typing import Any
 
 import pytest
@@ -24,6 +25,7 @@ from tests.endpoints.test_claude_org_devices import (
 from tests.endpoints.test_claude_org_plugin_reports import (
     REPORT,
     _decide,
+    _ext,
     _report,
 )
 
@@ -207,20 +209,20 @@ def test_block_requires_account_admin(
     assert org["key"] not in response.text
 
 
+@pytest.mark.parametrize("verified", [False, True], ids=["claimed", "verified"])
 def test_org_report_limits_file_delivery_evidence(
-    client: TestClient, org: dict, db_session: Session, test_user: models.User
+    client: TestClient, org: dict, verified: bool
 ) -> None:
-    """protects=verified org devices with a reported block are not counted as enforced by a file alone;
-    fails_when=an org report is ignored or an unverified claim changes the count;
+    """protects=file-only deliveries lose current status for verified linked seats;
+    fails_when=a plugin claim is treated as a CLI link or a linked report is ignored;
     no_claim=vendor precedence on the device."""
     from tests.test_extension_enforcement_delivery import URL, _unapprove
-    from preloop.models.crud import crud_claude_org_device
 
     fingerprint = "b" * 64
-    claim = _claim(client, org["key"], _claim_body(org["id"])).json()
-    device = crud_claude_org_device.get(db_session, id=claim["device_id"])
-    device.workstation_fingerprint = fingerprint
-    db_session.commit()
+    # A plugin reference alone cannot establish that the CLI delivered to this seat.
+    body = _claim_body(org["id"], plugin_device_ref=fingerprint)
+    claim = _claim(client, org["key"], body).json()
+    auth = {"Authorization": "Bearer " + claim["token"]}
     _unapprove(client, "plugin", "formatter@example-market")
     saved = client.put(
         URL,
@@ -244,17 +246,50 @@ def test_org_report_limits_file_delivery_evidence(
     report = client.post(
         REPORT,
         json=_report([], rev="sha256:" + "1" * 64),
-        headers={"Authorization": "Bearer " + claim["token"]},
+        headers=auth,
     )
     assert report.status_code == 200
     assert client.get(URL + "/deliveries").json()["delivered_current"] == 1
-    assert (
-        client.post(f"{API}/{org['id']}/devices/{device.id}/verify").status_code == 200
+    if verified:
+        result = client.post(f"{API}/{org['id']}/devices/{claim['device_id']}/verify")
+        assert result.status_code == 200
+    unlinked = client.get(URL + "/deliveries").json()
+    assert unlinked["delivered_current"] == 1
+    assert unlinked["organization_source_unverified"] == 0
+    assert not unlinked["devices"][0]["organization_block_reported"]
+
+    # The CLI exchange is supplied by #2866. Exercise both supported installations.
+    exchange = client.post(
+        "/api/v1/claude-org/devices/bootstrap",
+        json={
+            "workstation_fingerprint": fingerprint,
+            "user_ref": body["user_ref"],
+            "cli_version": "1.1.0",
+            "os": "darwin",
+            "arch": "arm64",
+        },
+        headers=auth,
     )
+    if find_spec("preloop.api.endpoints.claude_org_device_bootstrap") is None:
+        assert exchange.status_code == 404
+        assert client.get(URL + "/deliveries").json() == unlinked
+        return
+
+    assert exchange.status_code == 200
+    assert exchange.json()["runner_id"]
+    label = client.put(
+        f"/api/v1/agents/discovery-devices/{fingerprint}/label",
+        json={"label": "Linked Mac"},
+    )
+    assert label.status_code == 200
+    linked = client.get(f"{API}/{org['id']}/devices").json()["items"][0]
+    assert linked["device_label"] == "Linked Mac"
+    assert linked["workstation_fingerprint"] == fingerprint
     summary = client.get(URL + "/deliveries").json()
-    assert summary["organization_source_unverified"] == 1
-    assert summary["delivered_current"] == summary["stale"] == 0
-    assert summary["devices"][0]["organization_block_reported"]
+    assert summary["organization_source_unverified"] == int(verified)
+    assert summary["delivered_current"] == int(not verified)
+    assert summary["stale"] == 0
+    assert summary["devices"][0]["organization_block_reported"] is verified
 
 
 def test_migrated_hash_only_key_requires_explicit_rotation(
@@ -280,26 +315,24 @@ def test_migrated_hash_only_key_requires_explicit_rotation(
     assert _claim(client, org["key"], _claim_body(org["id"])).status_code == 200
 
 
-def test_device_page_uses_linked_fleet_label(
-    client: TestClient, org: dict, db_session: Session, test_user: models.User
-) -> None:
-    """protects=the listed device links its own account's labeled workstation;
-    fails_when=the fingerprint or its label is missing from the device page;
-    no_claim=the CLI exchange (a linked fingerprint is seeded)."""
-    from preloop.models.crud import crud_claude_org_device, crud_discovery_device
-
-    claim = _claim(client, org["key"], _claim_body(org["id"])).json()
-    device = crud_claude_org_device.get(db_session, id=claim["device_id"])
-    device.workstation_fingerprint = "e" * 64
-    crud_discovery_device.set_label(
-        db_session,
-        account_id=test_user.account_id,
-        fingerprint=device.workstation_fingerprint,
-        label="Build Mac",
-        user_id=test_user.id,
+def test_device_page_uses_plugin_inventory_label(client: TestClient, org: dict) -> None:
+    """protects=an admin can label a reporting plugin device before CLI enrollment;
+    fails_when=its inventory label is missing or treated as a CLI workstation link;
+    no_claim=vendor delivery on a physical device."""
+    body = _claim_body(org["id"])
+    claim = _claim(client, org["key"], body).json()
+    report = client.post(
+        REPORT,
+        json=_report([_ext("skill", "formatter")]),
+        headers={"Authorization": "Bearer " + claim["token"]},
     )
-    db_session.commit()
+    assert report.status_code == 200
+    label = client.put(
+        f"/api/v1/agents/discovery-devices/{body['plugin_device_ref']}/label",
+        json={"label": "Build Mac"},
+    )
+    assert label.status_code == 200
     page = client.get(f"{API}/{org['id']}/devices").json()
     assert page["bootstrap_counts"] == {"none": 1}
     assert page["items"][0]["device_label"] == "Build Mac"
-    assert page["items"][0]["workstation_fingerprint"] == "e" * 64
+    assert page["items"][0]["workstation_fingerprint"] is None

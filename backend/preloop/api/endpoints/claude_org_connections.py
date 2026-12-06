@@ -49,7 +49,11 @@ from preloop.schemas.claude_org_device import (
     ClaudeOrgEnrollmentKeyRevoked,
     ClaudeOrgOffboardResult,
 )
-from preloop.services import claude_org_devices, gateway_claude_seat_auth
+from preloop.services import (
+    claude_org_devices,
+    extension_decision_set,
+    gateway_claude_seat_auth,
+)
 from preloop.services.extension_policy_render import RenderRefusalError
 from preloop.services.claude_org_settings import (
     NOTES,
@@ -499,16 +503,13 @@ def list_claude_org_devices(
         limit=limit,
         offset=offset,
     )
+    inventory_keys = [extension_decision_set.device_fingerprint(row) for row in rows]
     labels = crud_discovery_device.labels(
-        db,
-        account_id=current_user.account_id,
-        fingerprints=[
-            row.workstation_fingerprint for row in rows if row.workstation_fingerprint
-        ],
+        db, account_id=current_user.account_id, fingerprints=inventory_keys
     )
     items = [_device_read(row) for row in rows]
-    for item in items:
-        item.device_label = labels.get(item.workstation_fingerprint or "")
+    for item, inventory_key in zip(items, inventory_keys, strict=True):
+        item.device_label = labels.get(inventory_key)
     return ClaudeOrgDevicePage(
         items=items,
         bootstrap_counts=crud_claude_org_device.bootstrap_counts(
