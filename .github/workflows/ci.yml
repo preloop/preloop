@@ -405,7 +405,7 @@ jobs:
           go-version-file: cli/go.mod
           cache-dependency-path: cli/go.sum
       - name: Build, vet and short unit tests
-        run: go build ./... && go vet ./... && python ../scripts/ci_test_retry.py -short
+        run: go build ./... && go vet ./... && python3 ../scripts/ci_test_retry.py -short
 
   test-cli-linux:
     name: CLI Tests (Linux)
@@ -433,7 +433,7 @@ jobs:
           go-version-file: cli/go.mod
           cache-dependency-path: cli/go.sum
       - name: All Linux CLI unit tests
-        run: python ../scripts/ci_test_retry.py
+        run: python3 ../scripts/ci_test_retry.py
 
   fast:
     name: CI Fast
@@ -1253,7 +1253,7 @@ jobs:
         run: go vet ./...
 
       - name: Test
-        run: python ../../scripts/ci_test_retry.py -race
+        run: python3 ../../scripts/ci_test_retry.py -race
 
   # ==========================================================================
   # Browser profile (Playwright MCP forced through the egress proxy)

@@ -414,3 +414,17 @@ def test_backend_jobs_provision_go_for_cli_integration_fixtures() -> None:
             for index, step in enumerate(steps)
             if step.get("name") == "Prepare Postgres"
         )
+
+
+def test_go_retry_uses_the_pool_python_entry_point() -> None:
+    """Linux private runners need only the python3 command for Go retries."""
+    jobs = load_ci_jobs()
+    for name in ("cli-fast", "test-cli-linux", "test-egress-proxy"):
+        steps = jobs[name]["steps"]
+        script = next(
+            step["run"] for step in steps if "ci_test_retry.py" in step.get("run", "")
+        )
+        assert "python3 " in script
+    assert "python ../scripts/ci_test_retry.py" in step_script(
+        jobs["test-cli-windows"], "Test"
+    )
