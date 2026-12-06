@@ -30,8 +30,14 @@ changed, the decision set (`decisions.tsv`). When the server answers
 
 Every script first checks, in order: the `url` and `enroll` options are set
 (otherwise exit 0); the CLI layer is enrolled (`~/.preloop/org-bootstrap/state.json`)
-and, if so, `exec preloop agents plugin-hook <event>` with stdin passed
-through; for PreToolUse, an attended `preloop agents onboard` hook already
+and its `plugin_hook` and `binary_size` still match the binary (otherwise the
+script asks the binary with `preloop agents plugin-hook probe` and uses it only
+on the exact answer, so a rolled-back CLI without the engine falls back to the
+shell layer) and, if so, `exec preloop agents plugin-hook <event>` with stdin
+passed through. The CLI engine gives the same answers as the shell layer on
+`tests/fixtures/contract/pre-tool-use-truth-table.json`, makes no network call
+in PreToolUse, and refreshes the policy and decision set in a detached
+process from SessionStart; for PreToolUse, an attended `preloop agents onboard` hook already
 exists in settings (then it leaves the decision to it).
 
 ### Options

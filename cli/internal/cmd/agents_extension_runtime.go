@@ -81,6 +81,7 @@ func resolveClaudeDefinition(home, projectDir string, kinds []string, name strin
 	}
 	scan := newExtensionScan(home, "claude-code", "", true)
 	scan.want = name
+	scan.hashOnly = true
 	found := []inventoryExtension{}
 	plugin := strings.Contains(name, ":")
 	if root := scan.open(home); root != nil {

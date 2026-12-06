@@ -55,6 +55,10 @@ type extensionScan struct {
 	hookDetails  map[string][]extensionHookMatcher
 	hookLocal    map[string][]string
 	localDisplay bool
+	// hashOnly is set when a hook resolves one definition to hash it: the
+	// descriptive details (file lists, dates, front matter) are skipped,
+	// since only the content hash is used.
+	hashOnly bool
 	// capture is set only by the content pass of a report; see
 	// agents_extension_content.go. A plain scan reads no extension text.
 	capture     *contentCapture

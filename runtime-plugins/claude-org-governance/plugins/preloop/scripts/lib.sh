@@ -403,17 +403,29 @@ http() {
 
 # --- shim ---------------------------------------------------------------------
 
+# PLUGIN_HOOK_PROBE is what `preloop agents plugin-hook probe` prints when the
+# binary has the hook engine (#2867).
+PLUGIN_HOOK_PROBE="preloop-plugin-hook v1"
+
 # cli_handoff event: when the CLI layer is enrolled, exec it with stdin. Does
-# not return in that case.
+# not return in that case. The state file names the engine version and the
+# binary's size as the CLI last saw it; when either is missing or the size
+# differs (the binary was replaced, for example rolled back to a build without
+# the engine), the binary is asked once with `plugin-hook probe`. A binary that
+# does not answer with PLUGIN_HOOK_PROBE leaves the hook to the shell layer.
 cli_handoff() {
 	_s="$(bootstrap_dir)/state.json"
 	[ -r "$_s" ] || return 0
-	_state=$(json_get state <"$_s")
-	_bin=$(json_get binary <"$_s")
-	if [ "$_state" = enrolled ] && [ -n "$_bin" ] && [ -x "$_bin" ]; then
-		exec "$_bin" agents plugin-hook "$1"
+	_sd=$(json_dump <"$_s" 2>/dev/null)
+	_sget() { printf '%s\n' "$_sd" | awk -F '\t' -v p="$1" '$1 == p { sub(/^[^\t]*\t/, ""); print; exit }'; }
+	_state=$(_sget state)
+	_bin=$(_sget binary)
+	[ "$_state" = enrolled ] && [ -n "$_bin" ] && [ -f "$_bin" ] && [ -x "$_bin" ] || return 0
+	if [ "$(_sget plugin_hook)" != v1 ] || [ "$(file_size "$_bin")" != "$(_sget binary_size)" ]; then
+		[ "$("$_bin" agents plugin-hook probe </dev/null 2>/dev/null)" = "$PLUGIN_HOOK_PROBE" ] ||
+			return 0
 	fi
-	return 0
+	exec "$_bin" agents plugin-hook "$1"
 }
 
 # cli_hooks_present succeeds when user or managed settings already hold a hook

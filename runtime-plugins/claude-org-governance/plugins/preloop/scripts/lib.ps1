@@ -342,11 +342,19 @@ function Get-Download([string]$Url, [string]$OutFile) {
 # --- shim -----------------------------------------------------------------------
 
 # Invoke-CliHandoff: when the CLI layer is enrolled, run it with the hook's
-# stdin and exit with its code. Returns otherwise.
+# stdin and exit with its code. Returns otherwise. As in lib.sh: when the
+# state file lacks the engine version or the binary's size changed, the binary
+# is asked with `plugin-hook probe` and only an exact answer hands over.
 function Invoke-CliHandoff([string]$Event, [string]$StdinText) {
     $s = Read-Json (Join-Path (Get-BootstrapDir) 'state.json')
     if ($null -eq $s -or $s.state -ne 'enrolled' -or -not $s.binary) { return }
     if (-not (Test-Path -LiteralPath $s.binary -PathType Leaf)) { return }
+    $size = (Get-Item -LiteralPath $s.binary).Length
+    if ($s.plugin_hook -ne 'v1' -or "$size" -ne "$($s.binary_size)") {
+        $probe = $null
+        try { $probe = ('' | & $s.binary agents plugin-hook probe 2>$null) } catch { $probe = $null }
+        if ("$probe".Trim() -ne 'preloop-plugin-hook v1') { return }
+    }
     $StdinText | & $s.binary agents plugin-hook $Event
     exit $LASTEXITCODE
 }

@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import ENROLL, FIXTURES_DIR, SOURCE, Device, posix_only
+from conftest import ENROLL, FIXTURES_DIR, SOURCE, WINDOWS, Device, posix_only
 from fake_server import Route
 
 DENY_SKILL = (
@@ -293,13 +293,24 @@ def test_enrolled_cli_takes_over(device: Device) -> None:
     """protects=once the CLI layer is enrolled the shim execs
     `preloop agents plugin-hook <event>` with stdin passed through and runs no
     fallback; fails_when=the shell fallback also answers or stdin is lost;
-    no_claim=the real CLI command arrives in C5; a fake binary stands in."""
+    no_claim=a fake binary stands in; test_cli_handoff.py runs the real CLI."""
     fake = device.root / "fake-preloop"
     fake.write_text('#!/bin/sh\necho "cli $*"\ncat\n')
     fake.chmod(0o755)
     state = device.home / ".preloop/org-bootstrap/state.json"
     state.parent.mkdir(parents=True)
-    state.write_text(json.dumps({"state": "enrolled", "binary": str(fake)}))
+    state.write_text(
+        json.dumps(
+            {
+                "state": "enrolled",
+                "binary": str(fake),
+                # Engine fields as the CLI writes them (#2867); without them
+                # the shim probes first (test_cli_handoff.py).
+                "plugin_hook": "v1",
+                "binary_size": fake.stat().st_size,
+            }
+        )
+    )
     device.cache(decisions(), fail_mode="closed")
     stdin = call("PreToolUse", "release-notes")
     run = device.run_hook("PreToolUse", stdin)
@@ -621,6 +632,7 @@ def arm_bootstrap(
     rc: int = 0,
     tamper: bool = False,
     delay_s: float = 0.0,
+    signature: dict[str, str] | None = None,
 ) -> bytes:
     """Serve a manifest and a fake CLI asset; returns the asset bytes."""
     service_bin(device)
@@ -640,6 +652,7 @@ def arm_bootstrap(
                 "url": f"{device.server.url}/assets/preloop",
                 "sha256": hashlib.sha256(asset).hexdigest(),
                 "size": len(asset),
+                **({"signature": signature} if signature else {}),
             }
         },
     }
@@ -981,3 +994,23 @@ def test_marketplace_build_is_self_contained(built: Path) -> None:
         assert subprocess.run(["sh", str(check), str(built)]).returncode == 1
     finally:
         lib.write_text(original)
+
+
+def test_failed_platform_signature_refused(device: Device) -> None:
+    """protects=an asset whose manifest names a platform signature it does
+    not carry (an unsigned file) is deleted, never run, and reported failed:
+    checksum_mismatch, with codesign on macOS (sh) and
+    Get-AuthenticodeSignature on Windows (PowerShell) (#2867 criterion 12);
+    fails_when=the hash alone lets it install; no_claim=a validly signed asset
+    is not exercised (no release is signed yet, #1343); skipped where the
+    platform tool is absent."""
+    if device.shell == "sh" and not Path("/usr/bin/codesign").exists():
+        pytest.skip("codesign is macOS only")
+    if device.shell == "powershell" and not WINDOWS:
+        pytest.skip("Get-AuthenticodeSignature is Windows only")
+    kind = "apple-notarized" if device.shell == "sh" else "authenticode"
+    arm_bootstrap(device, signature={"kind": kind, "identity": "EXAMPLE1234"})
+    device.run_script("bootstrap.sh", "start")
+    assert statuses(device)[-1] == ("failed", "checksum_mismatch")
+    assert not (device.home / "cli-calls").exists()
+    assert not (device.home / ".local/bin/preloop").exists()

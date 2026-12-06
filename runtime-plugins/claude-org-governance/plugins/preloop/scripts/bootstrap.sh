@@ -139,6 +139,19 @@ if [ "$(sha256_file "$TMP")" != "$ASSET_SHA" ]; then
 	rm -f "$TMP"
 	fail checksum_mismatch verify
 fi
+# An optional platform signature (#2867): where the platform tool exists, an
+# asset that fails it is refused like a hash mismatch. codesign is macOS only;
+# an authenticode signature is checked by the PowerShell starter.
+SIG_KIND=$(mget "assets.$PLATFORM.signature.kind")
+SIG_ID=$(mget "assets.$PLATFORM.signature.identity")
+_codesign=$(command -v codesign 2>/dev/null) || _codesign=/usr/bin/codesign
+if [ "$SIG_KIND" = apple-notarized ] && [ -x "$_codesign" ]; then
+	_team=$("$_codesign" -dv --verbose=2 "$TMP" 2>&1 | sed -n 's/^TeamIdentifier=//p')
+	if ! "$_codesign" --verify --strict "$TMP" >/dev/null 2>&1 || [ -z "$SIG_ID" ] || [ "$_team" != "$SIG_ID" ]; then
+		rm -f "$TMP"
+		fail checksum_mismatch verify
+	fi
+fi
 log_jsonl verify ok ""
 
 # version_ge a b: a >= b for dotted versions (a leading v is ignored).
