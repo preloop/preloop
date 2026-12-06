@@ -21,12 +21,17 @@ def pytest_runtest_logreport(report: TestReport) -> None:
     """The controlling pytest process sees worker reports in execution order."""
     if _worker:
         return
+    nodeid = report.nodeid
     if report.outcome == "rerun":
-        _retried.add(report.nodeid)
-    elif report.when == "teardown" and report.passed and report.nodeid in _retried:
-        _retried.remove(report.nodeid)
-        if report.nodeid in _passed:
-            report_flake(report.nodeid)
-        _passed.discard(report.nodeid)
-    elif report.when == "call" and report.passed and report.nodeid in _retried:
-        _passed.add(report.nodeid)
+        _retried.add(nodeid)
+        _passed.discard(nodeid)
+    elif nodeid in _retried:
+        if report.outcome == "failed":
+            _retried.discard(nodeid)
+            _passed.discard(nodeid)
+        elif report.when == "call" and report.passed:
+            _passed.add(nodeid)
+        elif report.when == "teardown" and report.passed and nodeid in _passed:
+            _retried.discard(nodeid)
+            _passed.discard(nodeid)
+            report_flake(nodeid)

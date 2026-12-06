@@ -189,10 +189,14 @@ describe('agent-talk-view', () => {
     const el = await mount();
     const heading = el.shadowRoot!.querySelector('h1');
     expect(heading?.textContent?.trim()).to.equal('Hermes');
-    const subject = el.shadowRoot!.getElementById(
-      heading!.getAttribute('aria-describedby')!
+    const describedSubject = () =>
+      el.shadowRoot!.getElementById(heading!.getAttribute('aria-describedby')!);
+    await waitUntil(
+      () => describedSubject()?.textContent?.trim() === SESSION.title,
+      'The heading never described the loaded session',
+      { timeout: 5000 }
     );
-    expect(subject?.textContent?.trim()).to.equal(SESSION.title);
+    expect(describedSubject()?.textContent?.trim()).to.equal(SESSION.title);
     expect(
       el
         .shadowRoot!.querySelector('[data-testid="open-in-console"]')

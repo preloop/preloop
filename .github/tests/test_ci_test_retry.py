@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -113,6 +114,7 @@ def test_pytest_retries_are_reported_by_controller_only(
     assert not summary.exists()
     plugin.pytest_configure(SimpleNamespace())
     plugin.pytest_runtest_logreport(run)
+    plugin.pytest_runtest_logreport(teardown)
     plugin.pytest_runtest_logreport(passed)
     plugin.pytest_runtest_logreport(teardown)
     assert summary.read_text() == "- Passed on retry: test_example.py::test_flaky\n"
@@ -139,3 +141,44 @@ def test_go_retry_console_accepts_unicode_in_legacy_codepages(tmp_path: Path) ->
         timeout=15,
     )
     assert result.stdout == "✓\n"
+
+
+@pytest.mark.skipif(shutil.which("go") is None, reason="Go toolchain unavailable")
+def test_go_selects_two_failed_siblings_without_repeating_a_pass(
+    tmp_path: Path,
+) -> None:
+    """Go's real -run matcher splits alternation into independent subtest paths."""
+    (tmp_path / "go.mod").write_text("module example.com/ci\n\ngo 1.20\n")
+    (tmp_path / "retry_test.go").write_text(
+        """package ci
+import ("os"; "testing")
+
+func TestSiblings(t *testing.T) {
+    for _, name := range []string{"a", "b", "already-passed"} {
+        t.Run(name, func(t *testing.T) {
+            _, err := os.Stat(name)
+            if err == nil {
+                if name == "already-passed" { t.Fatal("passing sibling was repeated") }
+                return
+            }
+            if err := os.WriteFile(name, nil, 0600); err != nil { t.Fatal(err) }
+            if name != "already-passed" { t.Fatal("synthetic first failure") }
+        })
+    }
+}
+"""
+    )
+    summary = tmp_path / "summary"
+    subprocess.run(
+        [sys.executable, str(SCRIPTS / "ci_test_retry.py")],
+        cwd=tmp_path,
+        env={**os.environ, "GITHUB_STEP_SUMMARY": str(summary)},
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=120,
+    )
+    assert summary.read_text().splitlines() == [
+        "- Passed on retry: example.com/ci: TestSiblings/a",
+        "- Passed on retry: example.com/ci: TestSiblings/b",
+    ]

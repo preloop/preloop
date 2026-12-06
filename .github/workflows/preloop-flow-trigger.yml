@@ -169,7 +169,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Ensure GitHub CLI is available
-        if: vars.PRELOOP_PROD_REVIEW == 'enabled'
+        id: gh
+        if: vars.PRELOOP_PROD_REVIEW == 'enabled' || github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           set -euo pipefail
@@ -188,10 +189,11 @@ jobs:
               sha256sum --check
             tar -xf gh.tar.gz --strip-components=2 "$gh_dist/bin/gh"
           )
-          echo "$tool_dir" >> "$GITHUB_PATH"
+          printf 'path=%s/gh\n' "$tool_dir" >> "$GITHUB_OUTPUT"
       - name: Gate (rollout switch, state, label, fork author)
         id: gate
         env:
+          GH_BIN: ${{ steps.gh.outputs.path }}
           GH_TOKEN: ${{ github.token }}
           # No checkout has happened yet, so gh needs the repository.
           GH_REPO: ${{ github.repository }}
@@ -208,7 +210,7 @@ jobs:
           if [ "$EVENT_NAME" != "workflow_dispatch" ] && [ "${PROD_REVIEW}" != "enabled" ]; then
             skip "PR #${PR_NUMBER}: repository variable PRELOOP_PROD_REVIEW is not 'enabled', so the prod reviewer is not called."
           fi
-          meta=$(gh api "repos/$GH_REPO/pulls/$PR_NUMBER")
+          meta=$("${GH_BIN:-gh}" api "repos/$GH_REPO/pulls/$PR_NUMBER")
           state=$(jq -r .state <<< "$meta")
           label=$(jq -r '[.labels[].name] | index("preloop-skip-review") != null' <<< "$meta")
           optin=$(jq -r '[.labels[].name] | index("preloop-review") != null' <<< "$meta")
@@ -236,6 +238,7 @@ jobs:
         id: fast-admission
         if: steps.gate.outputs.skip != 'true'
         env:
+          GH_BIN: ${{ steps.gh.outputs.path }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr || needs.fork.outputs.pr }}
@@ -248,20 +251,20 @@ jobs:
           # Label and manual requests may arrive before the CI Fast result.
           deadline=$(( $(date +%s) + 20 * 60 ))
           while :; do
-            pr=$(gh api "repos/$GH_REPO/pulls/$PR_NUMBER")
+            pr=$("${GH_BIN:-gh}" api "repos/$GH_REPO/pulls/$PR_NUMBER")
             head=$(jq -r .head.sha <<< "$pr")
             test "$(jq -r .state <<< "$pr")" = open
             test -z "$EXPECTED_HEAD" || test "$head" = "$EXPECTED_HEAD"
             run_id="$CI_RUN_ID"
             if [ -z "$run_id" ]; then
-              run_id=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$head&per_page=100" --jq '.workflow_runs | sort_by(.created_at) | last | .id // empty')
+              run_id=$("${GH_BIN:-gh}" api "repos/$GH_REPO/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$head&per_page=100" --jq '.workflow_runs | sort_by(.created_at) | last | .id // empty')
             fi
             if [ -n "$run_id" ]; then
-              metadata=$(gh api "repos/$GH_REPO/actions/runs/$run_id")
+              metadata=$("${GH_BIN:-gh}" api "repos/$GH_REPO/actions/runs/$run_id")
               test "$(jq -r .head_sha <<< "$metadata")" = "$head"
               test "$(jq -r .event <<< "$metadata")" = pull_request
               test "$(jq -r .path <<< "$metadata")" = .github/workflows/ci.yml
-              state=$(gh api "repos/$GH_REPO/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "CI Fast")] | last | .conclusion // "pending"')
+              state=$("${GH_BIN:-gh}" api "repos/$GH_REPO/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "CI Fast")] | last | .conclusion // "pending"')
               if [ "$state" = success ]; then break; fi
               case "$state" in failure|cancelled|timed_out|skipped) exit 1 ;; esac
             fi
@@ -278,7 +281,7 @@ jobs:
           # Inline replies also create COMMENTED reviews under the bot identity,
           # but with an empty body. Those are discussion, not a review verdict.
           # Only this bot counts.
-          reviewed_heads=$(gh api --paginate "repos/$GH_REPO/pulls/$PR_NUMBER/reviews" --jq '
+          reviewed_heads=$("${GH_BIN:-gh}" api --paginate "repos/$GH_REPO/pulls/$PR_NUMBER/reviews" --jq '
             .[] | select(
               .user.login == "preloop[bot]" and
               (.state == "APPROVED" or .state == "CHANGES_REQUESTED" or
@@ -340,6 +343,7 @@ jobs:
         id: trigger
         if: steps.gate.outputs.skip != 'true' && steps.fast-admission.outputs.reviewed != 'true'
         env:
+          GH_BIN: ${{ steps.gh.outputs.path }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           PRELOOP_DISABLE_TELEMETRY: "true"
@@ -377,7 +381,7 @@ jobs:
             type=pull_request_review_requested
           fi
           pr_json="${RUNNER_TEMP}/pr.json"
-          gh api "repos/${GH_REPO}/pulls/${PR_NUMBER}" > "$pr_json"
+          "${GH_BIN:-gh}" api "repos/${GH_REPO}/pulls/${PR_NUMBER}" > "$pr_json"
           # Re-fetch immediately before triggering: an old workflow must never
           # review a new head using stale readiness or approval evidence.
           test "$(jq -r .state "$pr_json")" = open

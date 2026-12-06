@@ -123,3 +123,21 @@ test('only browser startup failures before assertions qualify for a session retr
     errors: [{ message: 'Browser tests did not finish within 120000ms.' }],
   }), 'failed');
 });
+
+test('the CI fleet-map runner enables its retry reporter under test options', () => {
+  const script = `
+    import assert from 'node:assert/strict';
+    import { loadConfigFromFile } from 'vite';
+    const { config } = await loadConfigFromFile({ command: 'serve', mode: 'test' }, 'vitest.config.ts');
+    assert.equal(config.test.retry, 1);
+    assert.equal(typeof config.test.reporters[1].onTestCaseResult, 'function');
+    assert.equal(config.optimizeDeps.retry, undefined);
+  `;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
+    env: { ...process.env, PRELOOP_CI_TEST_RETRY: '1' },
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  assert.equal(result.status, 0, result.stderr || String(result.error));
+});

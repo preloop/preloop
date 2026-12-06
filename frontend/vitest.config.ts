@@ -9,6 +9,14 @@ const retryTests = process.env.PRELOOP_CI_TEST_RETRY === '1';
 export default defineConfig({
   define: { 'import.meta.env.DEV': 'false' },
   optimizeDeps: {
+    include: [
+      '@shoelace-style/shoelace/dist/components/**/*.js',
+      'lit',
+      'lit/directives/*.js',
+    ],
+    noDiscovery: true,
+  },
+  test: {
     retry: retryTests ? 1 : 0,
     ...(retryTests
       ? {
@@ -24,14 +32,6 @@ export default defineConfig({
           ],
         }
       : {}),
-    include: [
-      '@shoelace-style/shoelace/dist/components/**/*.js',
-      'lit',
-      'lit/directives/*.js',
-    ],
-    noDiscovery: true,
-  },
-  test: {
     include: ['tests/unit/**/*.test.ts'],
     browser: {
       enabled: true,

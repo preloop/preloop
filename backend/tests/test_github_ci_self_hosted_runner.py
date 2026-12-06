@@ -440,7 +440,10 @@ def test_review_can_use_the_image_pinned_gh_on_private_runners() -> None:
     assert gate["id"] == "gate"
     assert "command -v gh" in setup["run"]
     assert "sha256sum --check" in setup["run"]
-    assert "$GITHUB_PATH" in setup["run"]
+    assert "$GITHUB_OUTPUT" in setup["run"]
+    assert "$GITHUB_PATH" not in setup["run"]
+    assert gate["env"]["GH_BIN"] == "${{ steps.gh.outputs.path }}"
+    assert '"${GH_BIN:-gh}" api' in gate["run"]
     pin = re.search(r"\b[0-9a-f]{64}\b", setup["run"])
     assert pin
     assert (
