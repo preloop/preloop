@@ -66,39 +66,57 @@ def test_backend_shards_route_through_pick_runner_plan() -> None:
 
 
 @pytest.mark.parametrize(
-    ("configured", "expected"),
+    ("setting", "cpus", "configured", "effective"),
     [
-        ("", "4"),
-        ("1", "1"),
-        ("8", "8"),
-        ("16", "16"),
-        ("0", "4"),
-        ("17", "4"),
-        ("2.5", "4"),
-        ("auto", "4"),
+        ("", 8, 4, 4),
+        ("", 2, 4, 2),
+        ("1", 4, 1, 1),
+        ("4", 4, 4, 4),
+        ("8", 4, 8, 4),
+        ("16", 20, 16, 16),
+        ("0", 8, 4, 4),
+        ("17", 8, 4, 4),
+        ("2.5", 8, 4, 4),
+        ("auto", 1, 4, 1),
     ],
 )
 def test_self_hosted_shard_worker_count(
-    tmp_path: Path, configured: str, expected: str
+    tmp_path: Path, setting: str, cpus: int, configured: int, effective: int
 ) -> None:
-    """Use a valid private worker count or fall back to four."""
+    """Cap validated worker counts at the runner's available CPUs."""
     backend = load_ci_jobs()["test-backend"]
     step = next(s for s in backend["steps"] if s.get("id") == "shard-workers")
     assert step["if"] == "runner.environment == 'self-hosted'"
     assert step["env"]["CI_LOCAL_SHARD_WORKERS"] == "${{ vars.CI_LOCAL_SHARD_WORKERS }}"
 
+    nproc = tmp_path / "nproc"
+    nproc.write_text(
+        "#!/bin/sh\n"
+        'test -z "${OMP_NUM_THREADS+x}${OMP_THREAD_LIMIT+x}" || exit 1\n'
+        f"echo {cpus}\n"
+    )
+    nproc.chmod(0o755)
     output = tmp_path / "output"
-    subprocess.run(
+    result = subprocess.run(
         [step["shell"], "-eo", "pipefail", "-c", step["run"]],
         env=dict(
             os.environ,
-            CI_LOCAL_SHARD_WORKERS=configured,
+            PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            OMP_NUM_THREADS=backend["env"]["OMP_NUM_THREADS"],
+            OMP_THREAD_LIMIT="1",
+            CI_LOCAL_SHARD_WORKERS=setting,
             GITHUB_OUTPUT=str(output),
         ),
+        capture_output=True,
+        text=True,
         check=True,
         timeout=15,
     )
-    assert output.read_text() == f"count={expected}\n"
+    assert output.read_text() == f"count={effective}\n"
+    assert result.stdout == (
+        f"Backend shard workers: configured={configured}, effective={effective} "
+        f"(available CPUs: {cpus})\n"
+    )
 
 
 def test_aws_canary_is_manual_on_main_and_runs_the_backend_shard() -> None:

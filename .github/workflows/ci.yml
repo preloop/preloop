@@ -774,8 +774,6 @@ jobs:
         with:
           name: backend-shard-plan
 
-      # Self-hosted slots share CPUs. Accept 1 to 16 workers from the repo
-      # variable and default to 4. Hosted runners use their available CPUs.
       - name: Select self-hosted shard workers
         id: shard-workers
         if: runner.environment == 'self-hosted'
@@ -784,9 +782,17 @@ jobs:
           CI_LOCAL_SHARD_WORKERS: ${{ vars.CI_LOCAL_SHARD_WORKERS }}
         run: |
           case "$CI_LOCAL_SHARD_WORKERS" in
-            [1-9]|1[0-6]) workers="$CI_LOCAL_SHARD_WORKERS" ;;
-            *) workers=4 ;;
+            [1-9]|1[0-6]) configured="$CI_LOCAL_SHARD_WORKERS" ;;
+            *) configured=4 ;;
           esac
+          # GNU nproc respects OpenMP limits, which this job sets for tests.
+          cpus=$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)
+          workers=$configured
+          if (( workers > cpus )); then
+            workers=$cpus
+          fi
+          printf 'Backend shard workers: configured=%s, effective=%s (available CPUs: %s)\n' \
+            "$configured" "$workers" "$cpus"
           printf 'count=%s\n' "$workers" >> "$GITHUB_OUTPUT"
 
       - name: Run tests
