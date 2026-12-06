@@ -136,8 +136,12 @@ def _no_store(response: Response) -> None:
 
 
 def _utc(value: datetime) -> datetime:
-    """Treat a naive database timestamp as UTC."""
-    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    """Normalize database timestamps to UTC, including timezone-aware values."""
+    return (
+        value.astimezone(timezone.utc)
+        if value.tzinfo
+        else value.replace(tzinfo=timezone.utc)
+    )
 
 
 def _read_connection(
