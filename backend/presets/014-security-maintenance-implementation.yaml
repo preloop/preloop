@@ -42,6 +42,12 @@ prompt_template: |
 
   After you exit, the flow verifies the exact commit and publishes only
   when the trusted profile allows it.
+
+  If ask_user lists kind and urgency (human items are on for the account),
+  set kind to decide for a choice, act when a person has to do something,
+  or provide when they have to supply information, and set urgency to now
+  only while you are blocked waiting for the answer (today otherwise).
+  Leave both out when ask_user does not list them.
 agent_type: codex
 agent_config:
   sandbox_type: exec

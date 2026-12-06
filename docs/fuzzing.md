@@ -34,8 +34,10 @@ substitutes for the other or proves the absence of vulnerabilities.
   build/setup overhead. GitHub Actions billing depends on repository/runner
   eligibility; there is no model inference cost.
 
-All actions are pinned to commit SHAs. Go comes from the checked-in module and
-toolchain versions, and module contents are checked against `go.sum`. Jobs have
+All actions are pinned to commit SHAs. The workflow pins Go 1.27.4 for the
+[fuzz coordinator deadline fix](https://github.com/golang/go/issues/75804).
+Dependencies come from the checked-in CLI module and are checked against
+`go.sum`. Jobs have
 only `contents: read`, checkout does not retain credentials, and no secrets are
 passed to fuzz commands. The workflow uses `pull_request`, never
 `pull_request_target`. Maintainer approval for fork workflows still follows the
@@ -48,11 +50,12 @@ corpus works independently of cache availability or eviction.
 
 ## Run and reproduce locally
 
-From the repository root, use the Go version selected by `cli/go.mod`:
+From the repository root, use the same Go toolchain as the fuzz workflow:
 
 ```bash
 cd cli
 export PRELOOP_DISABLE_TELEMETRY=true
+export GOTOOLCHAIN=go1.27.4
 export GOMAXPROCS=2
 export GOMEMLIMIT=512MiB
 # Runs ordinary tests and every checked-in fuzz seed deterministically.

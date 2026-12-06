@@ -89,6 +89,9 @@ type sessionStartRequest struct {
 	ParentSessionID string `json:"parent_session_id,omitempty"`
 	FirstPrompt     string `json:"first_prompt,omitempty"`
 	Alias           string `json:"alias,omitempty"`
+	// Repository is the repository identity observed from cwd, so answers
+	// to questions asked in this repository can be delivered here.
+	Repository *repositoryIdentity `json:"repository,omitempty"`
 }
 
 type sessionStartResponse struct {
@@ -96,6 +99,10 @@ type sessionStartResponse struct {
 	ParentSessionID  string `json:"parent_session_id"`
 	StartedAt        string `json:"started_at"`
 	Alias            string `json:"alias"`
+	// HumanItemAnswers is the rendered text of the answers to this user's
+	// questions from this repository that no session picked up yet. The
+	// backend sends it only when there are some.
+	HumanItemAnswers string `json:"human_item_answers"`
 }
 
 // sessionHandoffFile is ~/.preloop/sessions/<external_session_id>.json.
@@ -306,7 +313,9 @@ func runAgentsSessionHook(cmd *cobra.Command, _ []string) error {
 	if credErr != nil {
 		return nil
 	}
+	sessionRepo := sessionRepository(event.Cwd, isPrompt)
 	registered := false
+	itemAnswers := ""
 	if needsRegistration {
 		req := sessionStartRequest{
 			ControlOwned:    os.Getenv("PRELOOP_CONTROL_OWNED") == "1",
@@ -315,6 +324,7 @@ func runAgentsSessionHook(cmd *cobra.Command, _ []string) error {
 			Cwd:             strings.TrimSpace(event.Cwd),
 			ParentSessionID: strings.TrimSpace(os.Getenv(parentSessionEnvVar)),
 			Alias:           strings.TrimSpace(os.Getenv(sessionAliasEnvVar)),
+			Repository:      sessionRepo,
 		}
 		if isPrompt {
 			req.FirstPrompt = event.Prompt
@@ -327,6 +337,7 @@ func runAgentsSessionHook(cmd *cobra.Command, _ []string) error {
 			fmt.Fprintf(errOut, "preloop session hook: could not register the session: %v\n", err)
 		} else {
 			registered = true
+			itemAnswers = resp.HumanItemAnswers
 			file := sessionHandoffFile{
 				RuntimeSessionID:  resp.RuntimeSessionID,
 				ExternalSessionID: externalID,
@@ -367,9 +378,70 @@ func runAgentsSessionHook(cmd *cobra.Command, _ []string) error {
 		if isPrompt {
 			noteEvent = noteEventUserPromptSubmit
 		}
-		additionalContext = claimNotesForHook(cred, externalID, noteEvent)
+		additionalContext = claimNotesForHookInRepo(cred, externalID, noteEvent, sessionRepo)
+	}
+	// Answers to this user's questions ride the registration response. They
+	// reach the model the way notes do; the notes pull may carry the same
+	// answers, and each is shown once.
+	if carriesNotes {
+		additionalContext = mergeHumanItemAnswers(additionalContext, itemAnswers)
+	}
+	if !isPrompt && source == permissionSourceClaudeCode && !sessionHookRegisterOnly(cmd) {
+		if warning := askBridgeSessionWarning(); warning != "" {
+			fmt.Fprintln(errOut, warning) //nolint:errcheck
+			if compatibilityNotice == "" {
+				// Shown to the person, not the model.
+				compatibilityNotice = warning
+			}
+		}
 	}
 	return nil
+}
+
+var humanItemAnswerBlock = regexp.MustCompile(`(?s)<preloop-answer\b.*?</preloop-answer>`)
+
+// humanItemAckHint is added when an answer text does not already say how to
+// acknowledge it. The backend's text names the item id itself.
+const humanItemAckHint = "When you have taken an answer into account, run `preloop needs ack <id>` " +
+	"with the item id from that answer (`preloop needs` lists them)."
+
+// mergeHumanItemAnswers appends the session-start answers to the notes
+// context, leaving out every answer the notes text already carries.
+func mergeHumanItemAnswers(notes, answers string) string {
+	answers = strings.TrimSpace(answers)
+	if answers == "" {
+		return notes
+	}
+	blocks := humanItemAnswerBlock.FindAllString(answers, -1)
+	if len(blocks) == 0 {
+		blocks = []string{answers}
+	}
+	fresh := make([]string, 0, len(blocks))
+	for _, block := range blocks {
+		if !strings.Contains(notes, block) {
+			fresh = append(fresh, block)
+		}
+	}
+	if len(fresh) == 0 {
+		return notes
+	}
+	text := strings.Join(fresh, "\n\n")
+	if !strings.Contains(text, "preloop needs ack") {
+		text += "\n\n" + humanItemAckHint
+	}
+	if notes == "" {
+		return text
+	}
+	return notes + "\n\n" + text
+}
+
+// sessionRepository resolves the repository only at session start; a prompt
+// must not pay for a git call.
+func sessionRepository(cwd string, isPrompt bool) *repositoryIdentity {
+	if isPrompt {
+		return nil
+	}
+	return resolveRepositoryIdentity(cwd)
 }
 
 func sessionHookRegisterOnly(cmd *cobra.Command) bool {
