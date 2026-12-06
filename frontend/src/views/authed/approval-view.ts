@@ -814,6 +814,7 @@ export class ApprovalView extends AuthedElement {
   private async loadApprovalRequest() {
     const generation = ++this.requestGeneration;
     const requestId = this.requestId;
+    const linkedAction = new URLSearchParams(location.search).get('action');
     this.history = [];
     this.reconciliationRequired = false;
     this.reconciling = false;
@@ -911,6 +912,19 @@ export class ApprovalView extends AuthedElement {
       ) {
         this.loading = false;
         this.startTicking();
+        if (linkedAction === 'approve' || linkedAction === 'decline') {
+          await this.updateComplete;
+          if (
+            this.isConnected &&
+            generation === this.requestGeneration &&
+            !this.publicOnly &&
+            this.canDecide
+          ) {
+            const selector =
+              linkedAction === 'decline' ? '.decision-comment' : '.approve';
+            this.renderRoot.querySelector<HTMLElement>(selector)?.focus();
+          }
+        }
       }
     }
   }

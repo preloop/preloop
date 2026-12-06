@@ -204,7 +204,7 @@ async def _personal_approval_due(
 def _approval_prompt(
     connection: models.ChatConnection, request_id: UUID, data: dict[str, Any]
 ) -> str:
-    """Format the authorized approval for a provider that uses text commands."""
+    """Format the authorized approval or question for private chat."""
     from preloop.services.chat_questions import question_lines
     from preloop.services.slack_approvals import console_url
 
@@ -234,10 +234,18 @@ def _approval_prompt(
         return (
             f"Preloop approval {request_id} needs your review. Open in Preloop: {link}"
         )
-    approve = command("approve")
-    deny = command("deny")
     notice = data.get("timeout_approval_notice")
     deadline = f"{notice}\n" if notice else ""
+    if connection.provider == "mattermost":
+        # Use the email review page. A private chat link needs the signed-in
+        # approver's credentials, so omit the email's public fallback token.
+        return (
+            f"Preloop approval needs your review.\n{deadline}"
+            f"[Approve]({link}?action=approve) · [Decline]({link}?action=decline) · "
+            f"[Review details]({link})"
+        )
+    approve = command("approve")
+    deny = command("deny")
     return (
         f"Preloop approval {request_id} needs your review.\n"
         f"{deadline}Approve: {approve}\nDecline: {deny}\nReview details: {link}"
