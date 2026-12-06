@@ -225,6 +225,12 @@ SAMPLE_TOOL_INPUTS: tuple[
     ),
     ("Agent", {"subagent_type": "code-reviewer"}, (("subagent",), "code-reviewer")),
     ("Task", {"subagent_type": "planner", "prompt": "x"}, (("subagent",), "planner")),
+    (
+        "Agent",
+        {"subagent_type": " approved helper "},
+        (("subagent",), "approved helper"),
+    ),
+    ("Task", {"subagent_type": " /planner "}, (("subagent",), "/planner")),
     ("mcp__example-db__query", {"sql": "select 1"}, (("mcp_server",), "example-db")),
     ("mcp__github__search_code", {}, (("mcp_server",), "github")),
     ("mcp__plugin_formatter_fmt__run", {}, None),

@@ -50,7 +50,7 @@ if ($event -eq 'UserPromptExpansion') {
         $id = Get-InvokedName $id
         $kinds = @('skill', 'command')
     } elseif ($tool -eq 'Agent' -or $tool -eq 'Task') {
-        $id = Get-InvokedName (Get-Field $input_ 'subagent_type')
+        $id = ([string](Get-Field $input_ 'subagent_type')).Trim()
         $kinds = @('subagent')
     } elseif ($tool.StartsWith('mcp__')) {
         $id = ($tool.Substring(5) -split '__', 2)[0]

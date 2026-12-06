@@ -16,10 +16,15 @@ field() { printf '%s\n' "$dump" | awk -F '\t' -v p="$1" '$1 == p { sub(/^[^\t]*\
 event=$(field hook_event_name)
 kinds="" id=""
 
-# name_of value: the invoked name as the server's call_target reads it:
+# trim_name removes surrounding whitespace from an extension ID.
+trim_name() {
+	printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+}
+
+# name_of value: the invoked skill or command as the server reads it:
 # surrounding whitespace trimmed, leading slashes dropped, first word only.
 name_of() {
-	_n=$(printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+	_n=$(trim_name "$1")
 	_n=${_n#"${_n%%[!/]*}"}
 	printf '%s' "${_n%%[[:space:]]*}"
 }
@@ -39,7 +44,7 @@ PreToolUse)
 		kinds="skill command"
 		;;
 	Agent | Task)
-		id=$(name_of "$(field tool_input.subagent_type)")
+		id=$(trim_name "$(field tool_input.subagent_type)")
 		kinds="subagent"
 		;;
 	mcp__*)

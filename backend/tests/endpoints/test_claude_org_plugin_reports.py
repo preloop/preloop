@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -233,16 +235,39 @@ def test_report_body_rejected(client: TestClient, device: dict, mutate: Any) -> 
 
 
 def test_report_over_size_limit_is_413(client: TestClient, device: dict) -> None:
-    """protects=bodies over 256 KiB are refused before parsing;
-    fails_when=an oversized body is processed; no_claim=chunked bodies without
-    a length (the 200-extension cap bounds them)."""
-    body = json.dumps(_report([_ext("skill", "x")], rev="r" * 80)) + " " * 300_000
+    """Reject oversized requests even when their JSON is malformed."""
+    body = b"[" + b" " * (256 * 1024)
     response = client.post(
         REPORT,
         content=body,
         headers={**device["auth"], "Content-Type": "application/json"},
     )
     assert response.status_code == 413
+    assert response.json() == {"detail": {"code": "report_too_large"}}
+
+
+@pytest.mark.asyncio
+async def test_report_over_size_limit_stops_reading_chunked_body(
+    client: TestClient, device: dict
+) -> None:
+    """Stop receiving once the actual body exceeds the cap."""
+
+    async def chunks() -> AsyncIterator[bytes]:
+        yield b"[" + b" " * (128 * 1024 - 1)
+        yield b" " * (128 * 1024 + 1)
+        pytest.fail("the oversized report body was read past the limit")
+
+    async with AsyncClient(
+        transport=ASGITransport(app=client.app), base_url="http://testserver"
+    ) as async_client:
+        response = await async_client.post(
+            REPORT,
+            content=chunks(),
+            headers={**device["auth"], "Content-Type": "application/json"},
+        )
+    assert "content-length" not in response.request.headers
+    assert response.status_code == 413
+    assert response.json() == {"detail": {"code": "report_too_large"}}
 
 
 def test_report_response_policy_notice_and_block(
@@ -416,41 +441,57 @@ def test_unapproved_skill_is_the_only_deny_line(
     assert "internal note text" not in response.text
 
 
+@pytest.mark.parametrize(
+    ("kind", "ident"),
+    [
+        ("skill", "release-notes"),
+        ("plugin", "formatter@example-market"),
+        ("mcp_server", "example-db"),
+    ],
+)
 def test_pinned_approval_follows_reported_hash(
-    client: TestClient, db_session: Session, test_user: models.User, device: dict
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    device: dict,
+    kind: str,
+    ident: str,
 ) -> None:
     """protects=criterion 5: reported h1 with pin h1 is allow; after the device
-    reports h2 the line is deny with the content-changed reason and the
-    revision differs; the JSON form carries the pin and allow;
+    reports h2 both formats deny with the content-changed reason and the
+    revision differs; the JSON form also carries the pin;
     fails_when=the pin is ignored or the revision does not move;
     no_claim=hashing on the device (#2863)."""
     _runtime_deny(db_session, test_user)
-    _post(client, device, _report([_ext("skill", "release-notes", H1)]))
     _decide(
         db_session,
         test_user,
-        "skill",
-        "release-notes",
+        kind,
+        ident,
         "approved",
         pin=ExtensionPinCreate(content_hash=H1),
     )
+    reason = "Content changed since approval by Example Team"
+    missing = client.get(DECISIONS, headers=device["auth"]).json()["entries"][0]
+    assert (missing["decision"], missing["reason"]) == ("deny", reason)
+    assert _post(client, device, _report([_ext(kind, ident, H1)])).status_code == 200
     first = client.get(DECISIONS, headers={**device["auth"], **TSV})
-    assert _tsv_lines(first.text) == ["skill\trelease-notes\tallow\t"]
-    _post(client, device, _report([_ext("skill", "release-notes", H2)]))
+    assert _tsv_lines(first.text) == [f"{kind}\t{ident}\tallow\t"]
+    approved = client.get(DECISIONS, headers=device["auth"]).json()["entries"][0]
+    assert (approved["decision"], approved["reason"]) == ("allow", "")
+    assert _post(client, device, _report([_ext(kind, ident, H2)])).status_code == 200
     second = client.get(DECISIONS, headers={**device["auth"], **TSV})
-    assert _tsv_lines(second.text) == [
-        "skill\trelease-notes\tdeny\tContent changed since approval by Example Team"
-    ]
+    assert _tsv_lines(second.text) == [f"{kind}\t{ident}\tdeny\t{reason}"]
     assert second.headers["etag"] != first.headers["etag"]
     as_json = client.get(
         DECISIONS, headers={**device["auth"], "Accept": "application/json"}
     ).json()
     assert as_json["entries"] == [
         {
-            "kind": "skill",
-            "id": "release-notes",
-            "decision": "allow",
-            "reason": "",
+            "kind": kind,
+            "id": ident,
+            "decision": "deny",
+            "reason": reason,
             "pins": [H1],
             "content_scope": "exact",
         }
@@ -674,14 +715,13 @@ def test_device_token_cannot_read_other_devices_decisions_by_header(
 
 
 def test_tool_input_fixture_matches_call_target() -> None:
-    """protects=the 12 sample tool inputs resolve to the same (kinds, id) in
+    """protects=the sample tool inputs resolve to the same (kinds, id) in
     call_target, in the exported table and in the published fixture the plugin
     and CLI test against; fails_when=any of the three drifts;
     no_claim=the plugin's sed extraction itself (#2863)."""
     published = json.loads((FIXTURES / "tool_inputs.json").read_text())["cases"]
-    assert len(published) == len(extension_runtime_deny.SAMPLE_TOOL_INPUTS) == 12
     for case, (tool, tool_input, expected) in zip(
-        published, extension_runtime_deny.SAMPLE_TOOL_INPUTS, strict=False
+        published, extension_runtime_deny.SAMPLE_TOOL_INPUTS, strict=True
     ):
         assert (case["tool_name"], case["tool_input"]) == (tool, tool_input)
         target = extension_runtime_deny.call_target(tool, tool_input)

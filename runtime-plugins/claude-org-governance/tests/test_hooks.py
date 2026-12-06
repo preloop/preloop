@@ -217,7 +217,7 @@ def test_closed_mode_never_touches_bash(device: Device) -> None:
 
 
 def tool_inputs() -> list[tuple[str, str, str, str]]:
-    """The server's 12 sample tool inputs (server-tool-inputs.json, exported
+    """The server's sample tool inputs (server-tool-inputs.json, exported
     from extension_runtime_deny) plus typed slash commands, which reach the
     hook as UserPromptExpansion and are not in the server's table."""
     cases = json.loads((FIXTURES_DIR / "server-tool-inputs.json").read_text())
@@ -272,6 +272,35 @@ def test_tool_input_resolves_to_kind_and_id(
 
 
 # --- shim rules ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("url", "allowed"),
+    [
+        ("https://preloop.example.com/base", True),
+        ("http://localhost", True),
+        ("http://localhost:8000/base", True),
+        ("http://127.0.0.1:8000", True),
+        ("http://[::1]:8000", True),
+        ("http://localhost.example.com", False),
+        ("http://127.0.0.1.example.com", False),
+        ("http://127.0.0.1@other.example.com", False),
+        ("http://localhost:80@other.example.com", False),
+        ("http://localhost:65536", False),
+        ("http://localhost:abc", False),
+        ("https://user@preloop.example.com", False),
+        ("https:///preloop.example.com", False),
+    ],
+)
+def test_hook_requires_https_or_exact_loopback(
+    device: Device, url: str, allowed: bool
+) -> None:
+    """Only a permitted instance URL lets the hook use the cached policy."""
+    device.env["CLAUDE_PLUGIN_OPTION_URL"] = url
+    device.cache(decisions())
+    run = device.run_hook("PreToolUse", call("PreToolUse", "release-notes"))
+    assert run.code == 0
+    assert verdict("PreToolUse", run.stdout)[0] == ("deny" if allowed else "allow")
 
 
 def test_unconfigured_plugin_does_nothing(device: Device) -> None:
@@ -633,6 +662,7 @@ def arm_bootstrap(
     tamper: bool = False,
     delay_s: float = 0.0,
     signature: dict[str, str] | None = None,
+    asset_url: str | None = None,
 ) -> bytes:
     """Serve a manifest and a fake CLI asset; returns the asset bytes."""
     service_bin(device)
@@ -649,7 +679,7 @@ def arm_bootstrap(
         "min_version": "1.1.0",
         "assets": {
             platform_key(): {
-                "url": f"{device.server.url}/assets/preloop",
+                "url": asset_url or f"{device.server.url}/assets/preloop",
                 "sha256": hashlib.sha256(asset).hexdigest(),
                 "size": len(asset),
                 **({"signature": signature} if signature else {}),
@@ -667,6 +697,15 @@ def statuses(device: Device) -> list[tuple[str, str | None]]:
         boot = json.loads(req.body)["bootstrap"]
         out.append((boot["state"], boot["reason"]))
     return out
+
+
+def test_bootstrap_refuses_asset_url_with_userinfo(device: Device) -> None:
+    """Refuse an invalid asset URL before contacting its host."""
+    host = device.server.url.removeprefix("http://")
+    arm_bootstrap(device, asset_url=f"http://127.0.0.1@{host}/assets/preloop")
+    assert device.run_script("bootstrap.sh", "start").code == 0
+    assert statuses(device) == [("skipped", "unsupported_platform")]
+    assert not device.server.calls("GET /assets/preloop")
 
 
 @posix_only

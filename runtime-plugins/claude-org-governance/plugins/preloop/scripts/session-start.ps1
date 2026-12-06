@@ -11,8 +11,6 @@ if (Test-DataWritable) {
             $msg = "Your organization ($($p.org_name)) uses Preloop to inventory AI agents and their extensions on this device."
             if ($p.notice_mode -eq 'auto') {
                 $msg += " A small background service is being installed for your user account. Details and opt-out: $(Get-Opt 'URL')/docs/org-device"
-            } elseif ($p.notice_mode -eq 'offer') {
-                $msg += " To also cover other agents and scans while Claude Code is closed, run: $($p.notice_command)"
             }
             [Console]::Out.Write('{"systemMessage":' + (ConvertTo-JsonString $msg) + "}`n")
             [IO.File]::WriteAllText((Join-Path $d 'notice-shown'), $key)

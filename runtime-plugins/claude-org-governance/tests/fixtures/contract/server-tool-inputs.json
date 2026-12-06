@@ -92,6 +92,30 @@
       }
     },
     {
+      "tool_name": "Agent",
+      "tool_input": {
+        "subagent_type": " approved helper "
+      },
+      "expected": {
+        "kinds": [
+          "subagent"
+        ],
+        "id": "approved helper"
+      }
+    },
+    {
+      "tool_name": "Task",
+      "tool_input": {
+        "subagent_type": " /planner "
+      },
+      "expected": {
+        "kinds": [
+          "subagent"
+        ],
+        "id": "/planner"
+      }
+    },
+    {
       "tool_name": "mcp__example-db__query",
       "tool_input": {
         "sql": "select 1"

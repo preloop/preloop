@@ -82,7 +82,6 @@ type pluginHookPolicy struct {
 		Pending bool   `json:"pending"`
 		OrgName string `json:"org_name"`
 		Mode    string `json:"mode"`
-		Command string `json:"command,omitempty"`
 	} `json:"notice"`
 	FetchedAt time.Time `json:"fetched_at"`
 }
@@ -318,7 +317,7 @@ func pluginHookTarget(call pluginHookCall) ([]string, string) {
 				return []string{"skill", "command"}, id
 			}
 		case tool == "Agent" || tool == "Task":
-			if id := pluginHookName(stringField(call.ToolInput, "subagent_type")); id != "" {
+			if id := strings.TrimSpace(stringField(call.ToolInput, "subagent_type")); id != "" {
 				return []string{"subagent"}, id
 			}
 		case strings.HasPrefix(tool, "mcp__"):
@@ -422,8 +421,8 @@ func evaluatePluginHookCall(env pluginHookEnv, deps pluginHookDeps, call pluginH
 // pluginHookPinCheck hashes the definition an allowed, pinned entry names and
 // compares it with the pins. Entries without a content condition pass. MCP
 // servers and plugins have no single definition to hash at call time; their
-// pins were checked by the server against the last report, which the
-// tab-separated form carries and this layer does not re-derive.
+// pins were checked by the server against the last report, and both
+// decision set formats carry that verdict.
 func pluginHookPinCheck(env pluginHookEnv, deps pluginHookDeps, call pluginHookCall, entry pluginHookEntry, policy *pluginHookPolicy) (string, bool) {
 	exact := entry.ContentScope != nil && *entry.ContentScope == "exact"
 	if len(entry.Pins) == 0 && !exact {
@@ -499,11 +498,15 @@ func pluginHookFailMode(env pluginHookEnv, policy *pluginHookPolicy) string {
 // pluginHookAttendedHooksPresent mirrors the shell layer's cli_hooks_present:
 // user or managed settings already hold an `agents permission-hook` hook.
 func pluginHookAttendedHooksPresent(home string) bool {
-	for _, path := range []string{
+	paths := []string{
 		filepath.Join(claudeStatusDir(home), "settings.json"),
 		"/Library/Application Support/ClaudeCode/managed-settings.json",
 		"/etc/claude-code/managed-settings.json",
-	} {
+	}
+	if programFiles := os.Getenv("ProgramFiles"); programFiles != "" {
+		paths = append(paths, filepath.Join(programFiles, "ClaudeCode", "managed-settings.json"))
+	}
+	for _, path := range paths {
 		data, err := os.ReadFile(path) //nolint:gosec
 		if err == nil && bytes.Contains(data, []byte("agents permission-hook")) {
 			return true
@@ -533,7 +536,6 @@ func loadPluginHookPolicy(env pluginHookEnv) *pluginHookPolicy {
 		NoticePending   bool   `json:"notice_pending"`
 		OrgName         string `json:"org_name"`
 		NoticeMode      string `json:"notice_mode"`
-		NoticeCommand   string `json:"notice_command"`
 		DecisionsAt     int64  `json:"decisions_at"`
 	}
 	if readPluginHookJSON(filepath.Join(env.PluginData, "policy.json"), &flat) != nil {
@@ -541,7 +543,7 @@ func loadPluginHookPolicy(env pluginHookEnv) *pluginHookPolicy {
 	}
 	policy = pluginHookPolicy{Discovery: flat.Discovery, FailMode: flat.FailMode, DecisionMaxAgeS: flat.DecisionMaxAgeS, UnknownPolicy: flat.UnknownPolicy}
 	policy.Notice.Pending, policy.Notice.OrgName = flat.NoticePending, flat.OrgName
-	policy.Notice.Mode, policy.Notice.Command = flat.NoticeMode, flat.NoticeCommand
+	policy.Notice.Mode = flat.NoticeMode
 	if flat.DecisionsAt > 0 {
 		policy.FetchedAt = time.Unix(flat.DecisionsAt, 0)
 	}
@@ -683,11 +685,8 @@ func writePluginHookNotice(env pluginHookEnv, policy *pluginHookPolicy, out io.W
 		}
 	}
 	message := "Your organization (" + policy.Notice.OrgName + ") uses Preloop to inventory AI agents and their extensions on this device."
-	switch policy.Notice.Mode {
-	case "auto":
+	if policy.Notice.Mode == "auto" {
 		message += " A small background service is being installed for your user account. Details and opt-out: " + url + "/docs/org-device"
-	case "offer":
-		message += " To also cover other agents and scans while Claude Code is closed, run: " + policy.Notice.Command
 	}
 	if os.WriteFile(marker, []byte(key), 0o600) != nil {
 		return

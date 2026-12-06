@@ -112,7 +112,7 @@ MIN_VERSION=$(mget min_version)
 if [ -z "$ASSET_URL" ] || [ "${#ASSET_SHA}" -ne 64 ]; then
   skip unsupported_platform
 fi
-case "$ASSET_URL" in https://* | http://127.0.0.1* | http://localhost*) ;; *) skip unsupported_platform ;; esac
+allowed_url "$ASSET_URL" || skip unsupported_platform
 
 # --- step 2: lock ------------------------------------------------------------
 mkdir -p "$B" 2>/dev/null || skip read_only

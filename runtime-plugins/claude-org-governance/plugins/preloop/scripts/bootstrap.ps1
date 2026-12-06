@@ -110,7 +110,7 @@ $assetUrl = [string](Get-Field $asset 'url')
 $assetSha = ([string](Get-Field $asset 'sha256')).ToLowerInvariant()
 $minVersion = [string]$manifest.min_version
 if (-not $assetUrl -or $assetSha.Length -ne 64) { Skip 'unsupported_platform' }
-if (-not ($assetUrl.StartsWith('https://') -or $assetUrl.StartsWith('http://127.0.0.1') -or $assetUrl.StartsWith('http://localhost'))) {
+if (-not (Test-AllowedUrl $assetUrl)) {
     Skip 'unsupported_platform'
 }
 

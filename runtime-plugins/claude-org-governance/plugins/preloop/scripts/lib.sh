@@ -18,16 +18,50 @@ opt_org() { printf '%s' "${CLAUDE_PLUGIN_OPTION_ORG:-}"; }
 opt_enroll() { printf '%s' "${CLAUDE_PLUGIN_OPTION_ENROLL:-}"; }
 opt_rev() { printf '%s' "${CLAUDE_PLUGIN_OPTION_REV:-}"; }
 
-# configured succeeds when the block delivered an https URL and a key.
-configured() {
-	_u=$(opt_url)
-	[ -n "$_u" ] && [ -n "$(opt_enroll)" ] || return 1
-	case "$_u" in
-	https://*) return 0 ;;
-	# Plain http only for loopback, which the local stack and tests use.
-	http://127.0.0.1* | http://localhost*) return 0 ;;
+# Accept HTTPS URLs and the exact loopback hosts used by the local stack.
+# Parse the authority before checking the host, without running a URL tool.
+allowed_url() {
+	case "$1" in
+	*[[:space:][:cntrl:]]* | *\\*) return 1 ;;
+	https://* | http://*) ;;
+	*) return 1 ;;
 	esac
-	return 1
+	_url_authority=${1#*://}
+	_url_authority=${_url_authority%%[/?#]*}
+	case "$_url_authority" in
+	'' | *@*) return 1 ;;
+	\[*\]*)
+		_url_host=${_url_authority%%]*}']'
+		_url_suffix=${_url_authority#*]}
+		_url_ipv6=${_url_host#[}
+		_url_ipv6=${_url_ipv6%]}
+		case "$_url_ipv6" in '' | *[!0-9A-Fa-f:.]*) return 1 ;; esac
+		;;
+	*)
+		_url_host=${_url_authority%%:*}
+		_url_suffix=${_url_authority#"$_url_host"}
+		case "$_url_host" in '' | *[!A-Za-z0-9._-]*) return 1 ;; esac
+		;;
+	esac
+	case "$_url_suffix" in
+	'') ;;
+	:*)
+		_url_port=${_url_suffix#:}
+		case "$_url_port" in '' | *[!0-9]* | ??????*) return 1 ;; esac
+		[ "$_url_port" -le 65535 ] || return 1
+		;;
+	*) return 1 ;;
+	esac
+	case "$1" in https://*) return 0 ;; esac
+	case "$_url_host" in
+	localhost | 127.0.0.1 | '[::1]') return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
+# configured succeeds when the block delivered a permitted URL and a key.
+configured() {
+	[ -n "$(opt_enroll)" ] && allowed_url "$(opt_url)"
 }
 
 data_dir() { printf '%s' "${CLAUDE_PLUGIN_DATA:-}"; }

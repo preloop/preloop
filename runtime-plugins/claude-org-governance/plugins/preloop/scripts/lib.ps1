@@ -24,11 +24,18 @@ function Get-Opt([string]$Name) {
     return $v
 }
 
+function Test-AllowedUrl([string]$Url) {
+    # Check the literal authority before .NET can normalize the hostname.
+    if ($Url -cmatch '[\s\\\x00-\x1f\x7f]' -or
+        -not ($Url -cmatch '^https?://(?<host>\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(?::[0-9]{1,5})?(?:[/?#]|$)')) { return $false }
+    $hostname = $Matches['host']
+    $uri = $null
+    if (-not [Uri]::TryCreate($Url, [UriKind]::Absolute, [ref]$uri) -or $uri.UserInfo) { return $false }
+    return ($uri.Scheme -eq 'https' -or $hostname -cin @('localhost', '127.0.0.1', '[::1]'))
+}
+
 function Test-Configured {
-    $u = Get-Opt 'URL'
-    if (-not $u -or -not (Get-Opt 'ENROLL')) { return $false }
-    if ($u.StartsWith('https://')) { return $true }
-    return ($u.StartsWith('http://127.0.0.1') -or $u.StartsWith('http://localhost'))
+    return ((Get-Opt 'ENROLL') -and (Test-AllowedUrl (Get-Opt 'URL')))
 }
 
 function Get-HomeDir {

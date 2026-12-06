@@ -111,6 +111,22 @@ def test_contract_responses_drive_the_cache(device: Device) -> None:
     )
 
 
+def test_offer_notice_shows_inventory_message(device: Device) -> None:
+    """Show the offer-mode report notice once using its published fields."""
+    response = json.loads(json.dumps(CONTRACT["report"]["response_200"]))
+    response["policy"]["notice"]["mode"] = "offer"
+    response["bootstrap"] = {"mode": "offer", "action": "none"}
+    device.server.set_json("POST /api/v1/claude-org/devices/report", response)
+    first_session(device)
+    run = device.run_hook("SessionStart")
+    assert run.code == 0
+    assert json.loads(run.stdout) == {
+        "systemMessage": "Your organization (Example Org) uses Preloop to inventory "
+        "AI agents and their extensions on this device."
+    }
+    assert device.run_hook("SessionStart").stdout == ""
+
+
 @pytest.mark.parametrize("route", ["report", "status"])
 def test_unauthorized_token_is_forgotten(device: Device, route: str) -> None:
     """protects=a 401 on a device route (token replaced, rejected or
