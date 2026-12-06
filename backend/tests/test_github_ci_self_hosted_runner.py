@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -427,4 +428,21 @@ def test_go_retry_uses_the_pool_python_entry_point() -> None:
         assert "python3 " in script
     assert "python ../scripts/ci_test_retry.py" in step_script(
         jobs["test-cli-windows"], "Test"
+    )
+
+
+def test_review_can_use_the_image_pinned_gh_on_private_runners() -> None:
+    """The review gate can run even when a native slot lacks GitHub CLI."""
+    workflow = yaml.safe_load(
+        (REPO_ROOT / ".github/workflows/preloop-flow-trigger.yml").read_text()
+    )
+    setup, gate = workflow["jobs"]["trigger"]["steps"][:2]
+    assert gate["id"] == "gate"
+    assert "command -v gh" in setup["run"]
+    assert "sha256sum --check" in setup["run"]
+    assert "$GITHUB_PATH" in setup["run"]
+    pin = re.search(r"\b[0-9a-f]{64}\b", setup["run"])
+    assert pin
+    assert (
+        pin.group() in (REPO_ROOT / ".github/runner-image/install-tools.sh").read_text()
     )

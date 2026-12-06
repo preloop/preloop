@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -114,3 +117,25 @@ def test_pytest_retries_are_reported_by_controller_only(
     plugin.pytest_runtest_logreport(teardown)
     assert summary.read_text() == "- Passed on retry: test_example.py::test_flaky\n"
     assert capsys.readouterr().out.count("::warning::Passed on retry:") == 1
+
+
+def test_go_retry_console_accepts_unicode_in_legacy_codepages(tmp_path: Path) -> None:
+    """A forwarded Go log line cannot crash the test command on Windows."""
+    go = tmp_path / "go"
+    event = json.dumps({"Action": "output", "Output": "✓\n"})
+    go.write_text(f"#!/bin/sh\nprintf '%s\\n' '{event}'\n")
+    go.chmod(0o755)
+    result = subprocess.run(
+        [sys.executable, str(SCRIPTS / "ci_test_retry.py")],
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "PYTHONIOENCODING": "cp1252",
+        },
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+        timeout=15,
+    )
+    assert result.stdout == "✓\n"

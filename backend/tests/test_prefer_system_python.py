@@ -24,7 +24,6 @@ COMPOSITE = REPO_ROOT / ".github" / "actions" / "setup-ci-python" / "action.yml"
 SETUP_PYTHON_PIN = "actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97"
 COMPOSITE_USES = "./.github/actions/setup-ci-python"
 PYTHON_JOBS = (
-    "requirements-resolve",
     "lint",
     "test-backend",
     "ci",

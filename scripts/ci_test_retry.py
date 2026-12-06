@@ -86,4 +86,9 @@ def go_retry(args: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    # Windows Actions can redirect Python through a legacy code page while
+    # Go's JSON log still contains Unicode test output.
+    sys.stdout.reconfigure(
+        encoding="utf-8", errors="backslashreplace", line_buffering=True
+    )
     raise SystemExit(go_retry(sys.argv[1:]))

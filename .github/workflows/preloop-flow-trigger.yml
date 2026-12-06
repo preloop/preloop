@@ -168,6 +168,27 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runner || '"ubuntu-24.04"') }}
     timeout-minutes: 45
     steps:
+      - name: Ensure GitHub CLI is available
+        if: vars.PRELOOP_PROD_REVIEW == 'enabled'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v gh >/dev/null 2>&1; then
+            exit 0
+          fi
+          # Match the pinned executable in the uniform runner image.
+          tool_dir=$(mktemp -d "$RUNNER_TEMP/preloop-gh.XXXXXX")
+          gh_dist=gh_2.106.1_linux_amd64
+          curl --fail --silent --show-error --location --retry 2 \
+            "https://github.com/cli/cli/releases/download/v2.106.1/$gh_dist.tar.gz" \
+            -o "$tool_dir/gh.tar.gz"
+          (
+            cd "$tool_dir"
+            echo '1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d  gh.tar.gz' |
+              sha256sum --check
+            tar -xf gh.tar.gz --strip-components=2 "$gh_dist/bin/gh"
+          )
+          echo "$tool_dir" >> "$GITHUB_PATH"
       - name: Gate (rollout switch, state, label, fork author)
         id: gate
         env:
