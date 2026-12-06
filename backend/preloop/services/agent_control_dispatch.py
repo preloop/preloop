@@ -404,9 +404,12 @@ def build_operator_envelope(
         Envelope ready to persist and deliver.
 
     Raises:
-        AgentControlDispatchError: When the agent has no live runtime session.
+        AgentControlDispatchError: When the agent has no live runtime session
+            and the command is not a prompt. A prompt (``send_message``) to an
+            offline agent is built anyway: it is stored pending and delivered
+            in order when the agent reconnects (remote-control API, section 2).
     """
-    if agent.runtime_session_id is None:
+    if agent.runtime_session_id is None and name != "send_message":
         raise AgentControlDispatchError(
             "Managed agent is not online",
             status_code=409,
