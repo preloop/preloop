@@ -338,9 +338,14 @@ one run's assignments; the next run's count sees those queued jobs. Jobs not
 created yet (for example leaves that wait for CI Fast in another run) are not
 counted until they exist.
 
-Only trusted first attempts use private runners: pushes, the main nightly
-schedule and same-repository pull requests not opened by Dependabot. Fork and
-Dependabot pull requests, reruns, merge-queue and manual runs stay hosted.
+Private routing is available to trusted sources: pushes, the main nightly
+schedule and same-repository pull requests opened by anyone other than
+Dependabot. Fork and Dependabot pull requests, merge-queue and manual runs
+stay hosted. On a trusted rerun, Detect changed paths starts hosted. The
+pickers can route downstream jobs to private runners if the previous attempt
+had zero failed, timed-out or cancelled jobs assigned to private runners.
+If the previous attempt's jobs are unavailable, the pickers use hosted.
+Jobs reusing a picker output from an earlier attempt also use hosted.
 Windows and macOS jobs and the reusable leaves without a `runner` input
 (docs, parity, Windows, TOTP, flow review, release validation, upgrade,
 Claude) always use hosted runners.
@@ -354,11 +359,14 @@ Repository variables (all optional):
 | `CI_LIGHT_RUNNERS` | `hosted`: light jobs never go private; `local`: local only; `aws`: AWS only. |
 | `CI_LOCAL_RUNNERS=false` | No local routing. |
 | `CI_LOCAL_PARALLELISM` | Busy plus newly assigned local slots allowed (default 3). |
+| `CI_PRIVATE_SHARD_RATE` | Private throughput in timed test case-seconds per wall second (finite, at least 0.01, default 0.25). |
+| `CI_PRIVATE_SHARD_OVERHEAD` | Fixed seconds reserved for private shard setup and teardown (finite, nonnegative, default 110). |
+| `CI_RERUN_RUNNERS=hosted` | Force all rerun jobs to hosted runners. |
 | `CI_AWS_RUNNERS`, `CI_AWS_MAX_SHARDS` | [AWS Spot pool](#aws-spot-pool-preloop-ci-aws). |
 
 If the general pool goes offline while a run's Detect changed paths is queued
 on it, that job waits for a runner. Set `CI_CONTROL_RUNNERS=hosted`, cancel
-the run and rerun it; reruns always use hosted runners.
+the run and rerun it.
 
 ### Legacy private pools
 
@@ -381,8 +389,8 @@ different servers; neither the workflow nor the picker assumes a port.
 #### AWS Spot pool (`preloop-ci-aws`)
 
 The pool is **off** by default. The repository variable `CI_AWS_RUNNERS=true`
-turns it on for trusted sources on their first attempt; forks, Dependabot and
-reruns stay hosted like for the local pool. When on:
+turns it on for trusted sources under the same rerun policy as the local
+pool. Backend spillover is available only on first attempts. When on:
 
 - with `CI_LIGHT_RUNNERS=aws`, light jobs that find hosted full take an idle
   aws runner instead of a local or general one;
@@ -447,6 +455,8 @@ across those groups. Regular shards run pytest-xdist with
 `--dist worksteal` and a database clone per worker. Subprocess-heavy files run
 in separate serial groups. Every shard still contributes to combined coverage.
 The `backend-shard-plan` artifact records assignments and predictions.
+The plan and picker summaries report how many groups fit the private budget.
+The picker warns when zero groups fit despite idle Postgres-capable runners.
 
 Discovery honors static `collect_ignore` and `collect_ignore_glob` declarations
 in in-scope `conftest.py` files, path-qualified `norecursedirs`, and virtualenv
