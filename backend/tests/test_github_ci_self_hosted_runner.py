@@ -79,7 +79,11 @@ def test_backend_shards_route_through_pick_runner_plan() -> None:
     """Every matrix group reads its own runner assignment."""
     backend = load_ci_jobs()["test-backend"]
     assert "format('{0}', matrix.group)" in backend["runs-on"]
-    assert "github.run_attempt > 1 && 'ubuntu-24.04'" in backend["runs-on"]
+    assert (
+        "needs.pick-runner.outputs.routing_attempt == github.run_attempt"
+        in backend["runs-on"]
+    )
+    assert backend["runs-on"].endswith("|| 'ubuntu-24.04' }}")
     assert "fromJSON(needs.pick-runner.outputs.backend_runner)" in backend["runs-on"]
     assert "pick-runner" in backend["needs"]
     assert "container" not in backend
@@ -223,14 +227,14 @@ def test_aws_canary_reports_available_timings(tmp_path: Path, result: str) -> No
     assert ("::warning::" in proc.stdout) == (result == "api error")
 
 
-def test_late_light_jobs_read_the_picker_and_rerun_hosted() -> None:
-    """Jobs after CI Fast take the late picker's choice on first attempts."""
+def test_late_light_jobs_require_a_current_picker_output() -> None:
+    """Jobs after CI Fast use the late picker's choice for the current attempt."""
     jobs = load_ci_jobs()
     for name, output in LATE_LIGHT_JOBS.items():
         job = jobs[name]
         assert "pick-runner" in job["needs"], name
         assert job["runs-on"] == (
-            "${{ fromJSON(github.run_attempt == 1 && "
+            "${{ fromJSON(needs.pick-runner.outputs.routing_attempt == github.run_attempt && "
             f"needs.pick-runner.outputs.{output} || '\"ubuntu-24.04\"') }}}}"
         ), name
         # A failed picker skips the job; the CI aggregator then fails.
@@ -332,17 +336,20 @@ def test_changes_runner_expression_splits_trusted_and_untrusted(
     assert json.loads(eval(python)) == expected  # noqa: S307 - fixed workflow text
 
 
-def test_control_jobs_follow_the_snapshot_and_rerun_hosted() -> None:
+def test_control_jobs_require_a_current_picker_output() -> None:
     """Everything after Detect changed paths reads its inventory snapshot."""
     jobs = load_ci_jobs()
     changes = jobs["changes"]
     assert changes["outputs"]["control_runner"] == (
         "${{ steps.light.outputs.control_runner }}"
     )
-    assert _pick_step("changes")["if"] == "github.run_attempt == 1"
+    assert "if" not in _pick_step("changes")
+    assert changes["outputs"]["routing_attempt"] == (
+        "${{ steps.light.outputs.routing_attempt }}"
+    )
     for name in CONTROL_JOBS:
         assert jobs[name]["runs-on"] == (
-            "${{ fromJSON(github.run_attempt == 1 && "
+            "${{ fromJSON(needs.changes.outputs.routing_attempt == github.run_attempt && "
             "needs.changes.outputs.control_runner || '\"ubuntu-24.04\"') }}"
         ), name
         assert "changes" in jobs[name]["needs"], name
@@ -358,17 +365,24 @@ def test_control_jobs_follow_the_snapshot_and_rerun_hosted() -> None:
         ("backend-fast", "backend_fast_runner"),
     ):
         assert jobs[name]["runs-on"] == (
-            "${{ fromJSON(github.run_attempt == 1 && "
+            "${{ fromJSON(needs.changes.outputs.routing_attempt == github.run_attempt && "
             f"needs.changes.outputs.{output} || '\"ubuntu-24.04\"') }}}}"
         ), name
     assert "pick-light" not in jobs
     for name in ("lint", "cli-fast"):
         assert jobs[name]["needs"] == "changes", name
         assert jobs[name]["runs-on"].endswith("|| 'ubuntu-24.04' }}"), name
-        assert "github.run_attempt == 1 &&" in jobs[name]["runs-on"], name
+        assert (
+            "needs.changes.outputs.routing_attempt == github.run_attempt"
+            in jobs[name]["runs-on"]
+        ), name
     pick = jobs["pick-runner"]
     assert (
         pick["outputs"]["backend_runner"] == "${{ steps.pick.outputs.backend_runner }}"
+    )
+    assert (
+        pick["outputs"]["routing_attempt"]
+        == "${{ steps.pick.outputs.routing_attempt }}"
     )
     assert "timeout-minutes" in pick
 
@@ -387,6 +401,8 @@ def test_private_picker_keeps_the_pr_trust_checks() -> None:
         assert env["LIGHT_RUNNERS"] == "${{ vars.CI_LIGHT_RUNNERS }}"
         assert env["CONTROL_RUNNERS"] == "${{ vars.CI_CONTROL_RUNNERS }}"
         assert env["LOCAL_PARALLELISM"] == "${{ vars.CI_LOCAL_PARALLELISM }}"
+        assert env["RUN_ATTEMPT"] == "${{ github.run_attempt }}"
+        assert env["RERUN_RUNNERS"] == "${{ vars.CI_RERUN_RUNNERS }}"
     late = _pick_step("pick-runner")["env"]
     assert late["AWS_MAX_SHARDS"] == "${{ vars.CI_AWS_MAX_SHARDS }}"
     assert late["GH_TOKEN"] == "${{ github.token }}"
@@ -503,6 +519,7 @@ def _pick(
     *,
     active: dict[int, list[dict] | None] | None = None,
     hosted_used: int = 20,
+    previous_jobs: list[dict] | None = None,
     **env: str,
 ) -> dict[str, str]:
     """Run the picker script against a fake ``gh`` and return its outputs.
@@ -514,6 +531,7 @@ def _pick(
         active: Jobs of each active run by run id; None for a failed page.
             Defaults to one run with ``hosted_used`` hosted jobs in progress.
         hosted_used: Hosted jobs in the default active run.
+        previous_jobs: Jobs from attempt one of this run, or None for an API error.
         **env: Overrides for the picker environment.
 
     Returns:
@@ -540,6 +558,16 @@ def _pick(
         responses[f"{actions}/runs/{run_id}/jobs?per_page=100&filter=latest"] = (
             None if jobs is None else json.dumps({"jobs": jobs})
         )
+    if previous_jobs is not None:
+        for offset in range(0, len(previous_jobs), 100):
+            page = offset // 100 + 1
+            endpoint = f"{actions}/runs/123/attempts/1/jobs?per_page=100&page={page}"
+            responses[endpoint] = json.dumps(
+                {
+                    "total_count": len(previous_jobs),
+                    "jobs": previous_jobs[offset : offset + 100],
+                }
+            )
     gh = tmp_path / "gh"
     gh.write_text(
         "#!/usr/bin/env python3\nimport os\nimport sys\n"
@@ -583,6 +611,7 @@ def _pick(
         timeout=30,
     )
     assert result.returncode == 0, result.stderr
+    print(result.stdout, end="")
     return dict(line.split("=", 1) for line in output.read_text().splitlines())
 
 
@@ -612,6 +641,25 @@ def test_private_pool_only_receives_jobs_that_fit_its_budget(
         "2": eligible_route,
         "3": HOSTED,
     }
+
+
+@pytest.mark.parametrize("idle", [True, False])
+def test_zero_private_eligible_shards_warn_only_with_idle_postgres(
+    tmp_path: Path, idle: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Make an unusable plan visible when there is idle Postgres capacity."""
+    outputs = _pick(
+        tmp_path,
+        "late",
+        [_runner(LOCAL_POSTGRES, busy=not idle)],
+        BACKEND_SHARDS="3",
+        PRIVATE_BACKEND_GROUPS="[]",
+    )
+    assert _routes(outputs) == [HOSTED] * 3
+    summary = (tmp_path / "summary").read_text()
+    assert "0/3 groups fit the job budget. 3 exceed it." in summary
+    warning = "::warning title=No backend shards eligible for private runners"
+    assert (warning in capsys.readouterr().out) == idle
 
 
 @pytest.mark.parametrize(
@@ -773,7 +821,7 @@ def test_busy_local_slots_count_towards_measured_parallelism(
 def test_hosted_for_disabled_untrusted_or_repeated_runs(
     tmp_path: Path, env: dict[str, str]
 ) -> None:
-    """Forks, bots and reruns stay hosted even with hosted full."""
+    """Unavailable inventory or rerun history and untrusted runs stay hosted."""
     runners = [_runner(LOCAL_BROWSER), _runner(LOCAL_POSTGRES)] + [
         _runner(GENERAL_GCP)
     ] * 4
@@ -799,6 +847,44 @@ def test_hosted_for_disabled_untrusted_or_repeated_runs(
                 assert set(json.loads(value).values()) == {HOSTED}
             elif key.endswith("_runner"):
                 assert json.loads(value) == HOSTED, (mode, key)
+
+
+@pytest.mark.parametrize(
+    ("labels", "runner_name", "conclusion", "force_hosted", "expected"),
+    [
+        ([HOSTED], "GitHub Actions 1", "failure", "", LOCAL_POSTGRES),
+        (LOCAL_POSTGRES, "example-runner", "success", "", LOCAL_POSTGRES),
+        (LOCAL_POSTGRES, None, "cancelled", "", LOCAL_POSTGRES),
+        (LOCAL_POSTGRES, "example-runner", "failure", "", HOSTED),
+        (LOCAL_POSTGRES, "example-runner", "timed_out", "", HOSTED),
+        (LOCAL_POSTGRES, "example-runner", "cancelled", "", HOSTED),
+        ([HOSTED], "GitHub Actions 1", "failure", "hosted", HOSTED),
+    ],
+)
+def test_rerun_checks_the_previous_attempt_for_assigned_private_failures(
+    tmp_path: Path,
+    labels: list[str],
+    runner_name: str | None,
+    conclusion: str,
+    force_hosted: str,
+    expected: str | list[str],
+) -> None:
+    """Identify assigned private failures even on the second jobs page."""
+    hosted_success = dict(_job([HOSTED], "completed"), conclusion="success")
+    previous = dict(
+        _job(labels, "completed"), runner_name=runner_name, conclusion=conclusion
+    )
+    outputs = _pick(
+        tmp_path,
+        "late",
+        [_runner(LOCAL_POSTGRES)],
+        previous_jobs=[hosted_success] * 100 + [previous],
+        RUN_ATTEMPT="2",
+        RERUN_RUNNERS=force_hosted,
+        BACKEND_SHARDS="2",
+    )
+    assert outputs["routing_attempt"] == "2"
+    assert _routes(outputs) == [expected, HOSTED]
 
 
 def test_hosted_light_setting_keeps_only_light_jobs_hosted(tmp_path: Path) -> None:
@@ -1108,7 +1194,7 @@ def test_leaf_workflows_accept_the_picked_runner() -> None:
         job = jobs[leaf]
         assert "pick-runner" in job["needs"], leaf
         assert job["with"]["runner"] == (
-            "${{ github.run_attempt == 1 && "
+            "${{ needs.pick-runner.outputs.routing_attempt == github.run_attempt && "
             f"needs.pick-runner.outputs.{output} || '\"ubuntu-24.04\"' }}}}"
         )
         text = (root / f".github/workflows/{workflow}.yml").read_text()
@@ -1163,7 +1249,8 @@ def test_frontend_browser_shards_stay_hosted() -> None:
     """Only the checks leg can consume the frontend picker output."""
     frontend = load_ci_jobs()["test-frontend"]
     assert frontend["runs-on"] == (
-        "${{ fromJSON(matrix.kind == 'checks' && github.run_attempt == 1 && "
+        "${{ fromJSON(matrix.kind == 'checks' && "
+        "needs.pick-runner.outputs.routing_attempt == github.run_attempt && "
         """needs.pick-runner.outputs.frontend_runner || '"ubuntu-24.04"') }}"""
     )
 
