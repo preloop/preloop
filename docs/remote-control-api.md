@@ -125,7 +125,8 @@ Account WebSocket topic `session_progress`, payload per event:
   `tool_start`, `tool_end`, `usage`, *new* `waiting_input`, `prompt_queued`,
   `prompt_dequeued`, `model_changed`, `mode_changed`, `file_edit` (carries
   `path` and a unified `diff`, capped at 64 KB); `diff_truncated: true` when cut).
-- Client-facing fields: `turn_completed` carries `final_text`;
+- Client-facing fields: `tool_start` and `tool_end` carry `call_id` (pair
+  them by it), `tool_name` and `status`; `turn_completed` carries `final_text`;
   `waiting_input` carries `reason` and `text`; `prompt_queued` and
   `prompt_dequeued` carry `queued_command_id` and `position` (`prompt_dequeued`
   adds `reason: sent|cancelled`). A top-level `command_id` on an event always
@@ -164,7 +165,9 @@ Users can switch each category off in notification preferences.
 ```
 
 Live sessions first, then recent ones (last 7 days) by `last_activity_at`
-descending. Only conversations are listed: a session with no prompt, reply
+descending. `managed_agent_id` is `null` when the session's agent no longer
+exists (its `control_offline_reason` is then `not_installed`); clients must
+accept that row rather than fail the page. Only conversations are listed: a session with no prompt, reply
 or transcript row (an agent's onboarding or presence session) is left out.
 `title` is the session title, or, when it has none, the first line of the
 first prompt (at most 120 characters). `status` is `ended` only when the

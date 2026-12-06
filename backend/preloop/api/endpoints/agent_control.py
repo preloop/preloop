@@ -2002,6 +2002,9 @@ async def _emit_session_progress(
     if target is None:
         return
     account_id, runtime_session_id = target
+    if command_id:
+        # Clients match the running command to the line they sent or queued.
+        payload["command_id"] = command_id
     if payload[
         "kind"
     ] in _SESSION_PROGRESS_THROTTLED_KINDS and not _allow_session_progress_delta(
