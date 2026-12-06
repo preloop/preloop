@@ -455,7 +455,8 @@ Each device has an identity state:
   rejected it. Its token stops working and it cannot claim again.
 
 A seat email may be missing when the plugin could not read it. Such a
-device stays `claimed` until an admin verifies it.
+device can be verified by an admin. If it later claims with a seat email,
+it keeps that verification and records the email.
 
 Limits: five devices per seat email and `max_devices` per connection
 (1,000 by default, set on the connection).
@@ -473,7 +474,8 @@ The admin routes live under
 
 Disabling or deleting the connection stops the enrollment keys and every
 device token, and marks devices `offboarding`. If the connection is enabled
-again, each device claims again with the new key and starts over.
+again, devices offboarding because of the connection can claim again with
+the new key and start over. A pending admin offboard still applies.
 
 ### Organization plugin policy
 
