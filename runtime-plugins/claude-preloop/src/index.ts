@@ -616,7 +616,7 @@ export class PreloopClaudeSidecar {
         }
       }
     }
-    if (!cwd && !nativeTarget && payload.metadata?.source !== "flow_execution") {
+    if (!cwd && !nativeTarget) {
       cwd = await resolveWorkingDirectory(config, config.workspace_root ?? os.homedir());
     }
     const preparedCheckout = workspacePath !== undefined;

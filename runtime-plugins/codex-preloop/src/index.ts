@@ -839,7 +839,7 @@ export class PreloopCodexSidecar {
         "the Codex sidecar does not create git worktrees",
       );
     }
-    if (!cwd && !nativeTarget && payload.metadata?.source !== "flow_execution") {
+    if (!cwd && !nativeTarget) {
       cwd = await resolveWorkingDirectory(config, config.workspace_root ?? os.homedir());
     }
     await this.requireApprovalHook(cwd ?? config.workspace_root ?? os.homedir());

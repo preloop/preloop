@@ -831,9 +831,12 @@ test("Codex validates the default for new Talk sessions and preserves an owned c
   const { sidecar, state } = makeSidecar();
   try {
     sidecar.configure({ ...baseConfig, workspace_root: os.homedir() });
-    await assert.rejects(sidecar.dispatch({
-      type: "command", name: "send_message", payload: { start_new_session: true, text: "hello" },
-    }), /home directory/);
+    for (const metadata of [undefined, { source: "flow_execution" }]) {
+      await assert.rejects(sidecar.dispatch({
+        type: "command", name: "send_message",
+        payload: { start_new_session: true, text: "hello", metadata },
+      }), /home directory/);
+    }
     assert.deepEqual(state.starts, []);
     sidecar.sessions.restored.set("legacy-thread", os.homedir());
     const response = await sidecar.dispatch({

@@ -520,9 +520,14 @@ test("a follow-up to an owned session is not refused over the session's own dire
 test("a new session still refuses the home directory", async () => {
   const { sidecar } = makeSidecar();
   sidecar.configure({ ...baseConfig, workspace_root: os.homedir() });
-  await assert.rejects(
-    sidecar.dispatch({ type: "command", name: "send_message", payload: { text: "x", start_new_session: true } }),
-    /home directory/,
-  );
+  for (const metadata of [undefined, { source: "flow_execution" }]) {
+    await assert.rejects(
+      sidecar.dispatch({
+        type: "command", name: "send_message",
+        payload: { text: "x", start_new_session: true, metadata },
+      }),
+      /home directory/,
+    );
+  }
   sidecar.stop();
 });
