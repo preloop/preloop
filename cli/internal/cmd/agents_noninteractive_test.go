@@ -151,6 +151,17 @@ func TestShellInstallerNoninteractive(t *testing.T) {
 	}
 }
 
+func TestShellInstallerInstanceVersion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX installer; Windows has a PowerShell installer suite")
+	}
+	command := exec.Command("sh", "../../../scripts/test_install_cli_instance_version.sh")
+	command.Env = append(os.Environ(), "PRELOOP_DISABLE_TELEMETRY=true")
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("installer instance version regressions: %v\n%s", err, output)
+	}
+}
+
 func TestOnboardNoninteractiveExplicitConfirm(t *testing.T) {
 	for _, kind := range []string{"closed", "null", "pipe"} {
 		t.Run(kind, func(t *testing.T) {

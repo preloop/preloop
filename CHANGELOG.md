@@ -78,6 +78,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Enforcement is not wired yet: rules that use a classifier treat it as
   unavailable and follow `on_detector_timeout` (deny by default).
 
+### Changed
+
+- The CLI installs from preloop.ai for every instance. On a self-hosted
+  instance the console's install command is now
+  `curl -fsSL https://preloop.ai/install/cli | PRELOOP_URL='<instance>' sh`.
+  Given a `PRELOOP_URL` (or an already configured CLI account) on another
+  instance, `install-cli.sh` and `install-cli.ps1` ask that instance's
+  `/api/v1/version` for `max_client_version` and install that version; an
+  explicit `PRELOOP_VERSION` still wins, and an instance that does not answer
+  keeps the default with a one-line note. The CLI's "outside this instance's
+  supported range" error prints the same preloop.ai command. The instance
+  routes `/install/cli` and `/install/cli.ps1` are unchanged.
+
 ## [1.1.0-rc.11] - 2026-12-04
 
 ### Fixed
