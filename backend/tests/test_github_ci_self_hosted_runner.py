@@ -88,10 +88,10 @@ def test_private_canary_is_manual_on_main_and_runs_the_backend_shard() -> None:
     )
     assert canary["runs-on"] == ["self-hosted", "preloop-ci"]
     steps = {step.get("name"): step for step in canary["steps"]}
-    assert steps["Set up Python"]["uses"] == "./.github/actions/setup-ci-python"
+    assert steps["Set up Python"]["uses"] == "$/.github/actions/setup-ci-python"
     assert (
         steps["Install dependencies"]["uses"]
-        == "./.github/actions/install-ci-python-deps"
+        == "$/.github/actions/install-ci-python-deps"
     )
     assert "plan --budget" in step_script(canary, "Plan backend shards")
     run_tests = next(s for s in canary["steps"] if s.get("name") == "Run tests")

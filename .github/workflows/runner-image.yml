@@ -114,11 +114,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-ci-python
+      - uses: $/.github/actions/setup-ci-python
         id: python
         with:
           python-version: '3.11'
-      - uses: ./.github/actions/install-ci-python-deps
+      - uses: $/.github/actions/install-ci-python-deps
       - name: Prepare Postgres and backend plan
         run: |
           python scripts/ci_postgres.py prepare
@@ -168,6 +168,6 @@ jobs:
       fail-fast: false
       matrix:
         runner_type: [hosted, private]
-    uses: ./.github/workflows/browser-fixture.yml
+    uses: $/.github/workflows/browser-fixture.yml
     with:
       runner: ${{ matrix.runner_type == 'private' && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"' }}
