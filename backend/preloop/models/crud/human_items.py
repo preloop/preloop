@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional, Sequence
 from uuid import UUID
 
-from sqlalchemy import String, and_, cast, exists, func, or_, select, update
+from sqlalchemy import String, and_, cast, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from preloop.models.models.agent_control_command import AgentControlCommand
@@ -170,21 +170,6 @@ def list_for_user(
     return list(db.execute(query).scalars())
 
 
-def count_open_for_session(db: Session, *, runtime_session_id: Any) -> int:
-    """Open items one session has filed (a future per-session cap reads this)."""
-    return int(
-        db.execute(
-            select(func.count())
-            .select_from(ApprovalRequest)
-            .where(
-                ApprovalRequest.runtime_session_id == runtime_session_id,
-                ApprovalRequest.item_kind.isnot(None),
-                ApprovalRequest.status == "pending",
-            )
-        ).scalar_one()
-    )
-
-
 def due_for_user(
     db: Session, *, account_id: Any, user_id: Any, now: datetime
 ) -> Sequence[ApprovalRequest]:
@@ -319,17 +304,3 @@ def _mark_stale(
         answer.status = "expired"
         answer.expired_at = _aware(now)
     db.commit()
-
-
-def has_answer_row(db: Session, *, row: ApprovalRequest) -> bool:
-    """True when an answer row exists for this item."""
-    return bool(
-        db.execute(
-            select(
-                exists().where(
-                    AgentControlCommand.account_id == row.account_id,
-                    AgentControlCommand.command_id == answer_command_id(row.id),
-                )
-            )
-        ).scalar()
-    )
