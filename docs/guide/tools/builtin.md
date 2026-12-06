@@ -126,6 +126,36 @@ trail as approvals.
 - The agent needs a decision *between options*, not just allow/deny
 - The agent needs a value from the human (a name, an id, a short instruction)
 
+**Human items (opt-in per account):** when an administrator sets
+`human_items_enabled` in the account settings, `ask_user` also takes:
+
+- `kind`: `decide` (default), `act` (the person has to do something) or
+  `provide` (the person has to supply information)
+- `urgency`: `now`, `today` or `whenever`. What people see as `now` is derived
+  from whether the agent is actually waiting, not from this field
+- `due`: ISO 8601 date-time the answer is needed by
+- `default_option` and `apply_default_at_due` (decide only, `due` at least 24
+  hours out): apply the default at the due date unless a person switched
+  auto-defaults off for the account
+- `blocks` and `source`: what the answer unblocks and where the question
+  came from
+- `continuation`: `{mode, brief}`. `waiting` (default) blocks for the answer as
+  before; `resume` files the question and returns at once, and the answer
+  together with the brief (at most 1,500 characters) reaches a later session of
+  the same user in the same repository; `record` only records the answer.
+  `resume` and `record` need `blocks` or a brief
+
+A person answers an `act` item with Done or Skip, and a `provide` item with
+the value (it cannot be answered without one). A skipped item is not a declined
+approval: the agent is told "The person skipped this", with the person's note
+if they left one.
+
+A question filed by the CLI's terminal bridge passes the same sensitive-data
+rules and access rules as an `ask_user` call over MCP. A call a rule denies is
+not filed.
+
+Accounts without the flag see the tool exactly as described above.
+
 ---
 
 ### `get_approval_status`

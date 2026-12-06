@@ -201,6 +201,15 @@ class OperatorNotePendingRequest(BaseModel):
             "own runtime principal registered, to claim notes for that run."
         ),
     )
+    repository: Optional[dict[str, Any]] = Field(
+        None,
+        description=(
+            "Repository identity the hook observed from its cwd, the same "
+            "shape /agents/permission-check takes. With human items enabled, "
+            "answers to this user's questions from this repository ride the "
+            "response until a session acknowledges them."
+        ),
+    )
 
 
 class OperatorNotePendingResponse(BaseModel):

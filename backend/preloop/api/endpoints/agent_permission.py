@@ -784,14 +784,14 @@ class AgentPermissionCheckResponse(BaseModel):
     """Allow/deny decision for the agent's native tool call."""
 
     native_hook_released: bool = Field(
-        False,
+        default=False,
         description="Operator released this local hook; defer to host permissions.",
     )
     decision: str = Field(..., description="'allow' or 'deny'")
     reason: str = ""
     request_id: Optional[str] = None
     operator_note: Optional[str] = Field(
-        None,
+        default=None,
         description=(
             "A pending operator note, rendered for the model, to surface as "
             "additional context alongside this decision. Null when there is "
@@ -801,7 +801,7 @@ class AgentPermissionCheckResponse(BaseModel):
         ),
     )
     decided_by: Optional[str] = Field(
-        None,
+        default=None,
         description=(
             "Approval attribution shown by the hook. A person's display label "
             "(full name, username, or email), 'AI review', or 'policy' for an "
@@ -810,10 +810,10 @@ class AgentPermissionCheckResponse(BaseModel):
         ),
     )
     approval_outcome: ApprovalOutcome | None = Field(
-        None, exclude_if=lambda outcome: outcome is None
+        default=None, exclude_if=lambda outcome: outcome is None
     )
     timed_out: bool = Field(
-        False,
+        default=False,
         description=(
             "True when the deny is only the expiry of an unanswered approval "
             "request, not a human decision. It remains a denial; adapters must "
@@ -830,7 +830,7 @@ class AgentPermissionCheckResponse(BaseModel):
         ),
     )
     parked: bool = Field(
-        False,
+        default=False,
         description=(
             "True when the call needed a human and the unattended flow "
             "execution behind this credential is being paused on approval "
@@ -1090,6 +1090,28 @@ def _with_pins(
     return [pinned.get(row.id, row) for row in decisions]
 
 
+def _self_answer_denial(
+    identity: PermissionIdentity, tool_name: str, tool_input: Any
+) -> Optional[AgentPermissionCheckResponse]:
+    """Deny an agent answering a human item itself (human items accounts).
+
+    Pattern based and best effort (see ``human_items.self_answer_violation``):
+    it stops the direct forms, a shell command or a web fetch, not every
+    obfuscation. The server-side rules on the item routes do not rely on it.
+    """
+    from preloop.services import human_items
+
+    if not human_items.self_answer_violation(tool_name, tool_input):
+        return None
+    if not human_items.human_items_enabled(
+        human_items.account_meta(identity.account_id)
+    ):
+        return None
+    return AgentPermissionCheckResponse(
+        decision="deny", reason=human_items.SELF_ANSWER_DENIAL
+    )
+
+
 async def _agent_permission_check(
     payload: AgentPermissionCheckRequest, authorization: Optional[str]
 ) -> AgentPermissionCheckResponse:
@@ -1145,6 +1167,15 @@ async def _agent_permission_check(
         )
         if agent_session_id is not None:
             identity = replace(identity, runtime_session_id=agent_session_id)
+    from preloop.services.human_items import self_answer_violation
+
+    # Pattern first, in memory: the account read only happens for a match.
+    if self_answer_violation(payload.tool_name, payload.tool_input):
+        denial = await run_db_off_loop(
+            lambda: _self_answer_denial(identity, payload.tool_name, payload.tool_input)
+        )
+        if denial is not None:
+            return denial
     started = time.monotonic()
 
     tool_input = dict(payload.tool_input or {})
@@ -1556,6 +1587,14 @@ class AgentSessionStartRequest(BaseModel):
             "beforeSubmitPrompt) records the time of a prompt, never its text."
         ),
     )
+    repository: Optional[AgentPermissionRepository] = Field(
+        None,
+        description=(
+            "Repository identity the hook observed from its cwd. With human "
+            "items enabled, answers to this user's questions from this "
+            "repository come back in human_item_answers."
+        ),
+    )
 
 
 class AgentSessionStartResponse(BaseModel):
@@ -1566,6 +1605,14 @@ class AgentSessionStartResponse(BaseModel):
     started_at: str
     created: bool
     alias: Optional[str] = None
+    human_item_answers: Optional[str] = Field(
+        default=None,
+        description=(
+            "Answers to the user's human items from this repository that no "
+            "session picked up yet, as text for the session's context. Only "
+            "present when there are some (human items accounts)."
+        ),
+    )
 
 
 def _register_session_start(
@@ -1616,6 +1663,7 @@ def _register_session_start(
 @router.post(
     "/agents/session-start",
     response_model=AgentSessionStartResponse,
+    response_model_exclude_unset=True,
     tags=["Agent Permissions"],
 )
 async def agent_session_start(
@@ -1653,13 +1701,44 @@ async def agent_session_start(
                 "runtime principal to key the session on."
             ),
         )
-    return AgentSessionStartResponse(
+    response = AgentSessionStartResponse(
         runtime_session_id=result.runtime_session_id,
         parent_session_id=result.parent_session_id,
         started_at=result.started_at.isoformat(),
         created=result.created,
         alias=result.alias,
     )
+    answers = await run_db_off_loop(
+        lambda: _session_start_item_answers(identity, payload.repository)
+    )
+    if answers:
+        response.human_item_answers = answers
+    return response
+
+
+def _session_start_item_answers(
+    identity: PermissionIdentity, repository: Optional[AgentPermissionRepository]
+) -> Optional[str]:
+    """Pending human-item answers for a starting session; never raises."""
+    from preloop.services import human_items
+
+    if identity.user_id is None:
+        return None
+    try:
+        if not human_items.human_items_enabled(
+            human_items.account_meta(identity.account_id)
+        ):
+            return None
+        with get_session_factory()() as db:
+            return human_items.pending_answers_text(
+                db,
+                account_id=identity.account_id,
+                user_id=identity.user_id,
+                repo_key=human_items.repo_key_for(repository),
+            )
+    except Exception as exc:  # noqa: BLE001 - session start must not fail
+        logger.warning("Session-start item answers unavailable: %s", type(exc).__name__)
+        return None
 
 
 class AgentSessionEventRequest(BaseModel):
