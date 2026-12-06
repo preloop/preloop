@@ -1414,8 +1414,7 @@ async def test_weekly_review_of_twenty_flows_stays_within_budget(
         elif screen["review_signals"] or (
             screen["successful_runs"] >= thresholds["minimum_runs"]
             and 1
-            - screen["successful_runs_with_recorded_action"]
-            / screen["successful_runs"]
+            - screen["successful_runs_with_recorded_action"] / screen["successful_runs"]
             >= thresholds["no_action_rate_threshold"]
         ):
             flagged.append(target)
