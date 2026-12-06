@@ -105,6 +105,8 @@ The request arrives where you are. If nobody answers within ten minutes, the cal
 
 A software factory, as we mean it: agents wired to your tracker and your CI, doing bounded work that people sign off.
 
+Each step in it is a loop: something starts an agent, its work is checked, and it retries or stops. Designing those loops is what people now call loop engineering. Loop engineering is the practice, the software factory is what you get when the loops are connected, and Preloop runs both: every loop gets a trigger, a budget, a tool policy and a record.
+
 1. An issue or pull request event arrives from GitHub, GitLab, Bitbucket, Jira or Azure DevOps. A webhook, a schedule or a CI job works too.
 2. A flow starts an agent on your own runner, or in a container the server starts.
 3. Every tool call passes the same firewall and approvals as your own agents. Every model call counts against the flow's budget.
