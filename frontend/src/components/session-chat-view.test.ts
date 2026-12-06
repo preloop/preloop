@@ -74,6 +74,142 @@ async function waitForStableScroll(thread: HTMLElement): Promise<void> {
 }
 
 describe('session-chat-view', () => {
+  it('marks a queued prompt, offers Cancel and shows its image', async () => {
+    // The preview route needs the viewer's credentials, so the view fetches
+    // the bytes itself and shows them from an object URL.
+    const realFetch = window.fetch;
+    localStorage.setItem('accessToken', 'example-token');
+    const fetched: string[] = [];
+    window.fetch = (async (input: RequestInfo | URL) => {
+      fetched.push(String(input));
+      return new Response(new Blob([new Uint8Array([137, 80, 78, 71])]), {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      });
+    }) as typeof window.fetch;
+    const element = await fixture<SessionChatView>(
+      html` <session-chat-view
+        canCancelQueued
+        .activity=${[
+          activityItem({
+            activity_type: 'agent_control_message',
+            timestamp: '2026-12-06T10:00:00Z',
+            title: 'Operator message',
+            summary: 'Then run the linter',
+            status: 'queued',
+            metadata: {
+              command_id: 'command-queued',
+              prompt_delivery: 'queued',
+              attachments: [
+                {
+                  filename: 'shot.png',
+                  content_type: 'image/png',
+                  preview_url: '/api/v1/agents/a/control/attachments/b/preview',
+                },
+              ],
+            },
+          }),
+          activityItem({
+            activity_type: 'agent_control_message',
+            timestamp: '2026-12-06T10:01:00Z',
+            title: 'Assistant message',
+            summary: 'Done.',
+            metadata: { role: 'assistant', source: 'agent_control_result' },
+          }),
+        ]}
+      ></session-chat-view>`
+    );
+    await element.updateComplete;
+    const root = element.shadowRoot!;
+    expect(root.querySelector('.queue-chip')?.textContent).to.contain('Queued');
+    await waitUntil(() => root.querySelector('.bubble-thumb'), 'thumbnail');
+    window.fetch = realFetch;
+    localStorage.removeItem('accessToken');
+    expect(fetched.some((url) => url.endsWith('/attachments/b/preview'))).to.be
+      .true;
+    const thumb = root.querySelector<HTMLImageElement>('.bubble-thumb')!;
+    expect(thumb.alt).to.equal('shot.png');
+    expect(thumb.src).to.match(/^blob:/);
+    expect(root.querySelector('.bubble.agent')?.textContent).to.contain(
+      'Done.'
+    );
+    let cancelled = '';
+    element.addEventListener('talk-cancel-queued', ((event: CustomEvent) => {
+      cancelled = event.detail.commandId;
+    }) as EventListener);
+    root
+      .querySelector<HTMLButtonElement>('[data-testid="cancel-queued"]')!
+      .click();
+    expect(cancelled).to.equal('command-queued');
+  });
+
+  it('offers Cancel on a queued prompt only where the host can cancel', async () => {
+    const element = await fixture<SessionChatView>(
+      html` <session-chat-view
+        .activity=${[
+          activityItem({
+            activity_type: 'agent_control_message',
+            timestamp: '2026-12-06T10:00:00Z',
+            title: 'Operator message',
+            summary: 'Then run the linter',
+            status: 'queued',
+            metadata: {
+              command_id: 'command-queued',
+              prompt_delivery: 'queued',
+            },
+          }),
+        ]}
+      ></session-chat-view>`
+    );
+    await element.updateComplete;
+    const root = element.shadowRoot!;
+    expect(root.querySelector('.queue-chip')?.textContent).to.contain('Queued');
+    expect(root.querySelector('[data-testid="cancel-queued"]') === null).to.be
+      .true;
+  });
+
+  it('loads thumbnails only from this server, never a stored absolute url', async () => {
+    const fetched: string[] = [];
+    const realFetch = window.fetch;
+    localStorage.setItem('accessToken', 'example-token');
+    window.fetch = (async (input: RequestInfo | URL) => {
+      fetched.push(String(input));
+      return new Response('', { status: 404 });
+    }) as typeof window.fetch;
+    const element = await fixture<SessionChatView>(
+      html` <session-chat-view
+        .activity=${[
+          activityItem({
+            activity_type: 'agent_control_message',
+            timestamp: '2026-12-06T10:00:00Z',
+            title: 'Operator message',
+            summary: 'Look at these',
+            metadata: {
+              command_id: 'command-images',
+              attachments: [
+                {
+                  filename: 'remote.png',
+                  content_type: 'image/png',
+                  url: 'https://attacker.example.com/collect',
+                },
+                {
+                  filename: 'other.png',
+                  content_type: 'image/png',
+                  preview_url: '//attacker.example.com/collect',
+                },
+              ],
+            },
+          }),
+        ]}
+      ></session-chat-view>`
+    );
+    await element.updateComplete;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    window.fetch = realFetch;
+    localStorage.removeItem('accessToken');
+    expect(fetched.filter((url) => url.includes('attacker'))).to.deep.equal([]);
+  });
+
   it('marks and scrolls to a focused pushed turn (#2423)', async () => {
     const element = await fixture<SessionChatView>(
       html` <session-chat-view

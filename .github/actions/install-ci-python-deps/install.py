@@ -14,16 +14,23 @@ def install(root: Path, temporary: Path, requirements: str, editable: bool) -> P
     if not lock.is_file():
         raise FileNotFoundError(lock)
     environment = temporary / "preloop-deps"
-    executable = environment / (
-        "Scripts/python.exe" if os.name == "nt" else "bin/python"
-    )
-    subprocess.run(
-        ["uv", "venv", "--clear", "--python", sys.executable, str(environment)],
-        check=True,
-    )
-    # Match setup-ci-python's pip version for tests that invoke pip themselves.
+    # setup-ci-python already created a clean venv with pinned pip when it
+    # found a matching system interpreter. Reuse it within this job.
+    system_venv = Path(sys.prefix) == temporary / "preloop-python"
+    if system_venv:
+        executable = Path(sys.executable)
+    else:
+        executable = environment / (
+            "Scripts/python.exe" if os.name == "nt" else "bin/python"
+        )
+        subprocess.run(
+            ["uv", "venv", "--clear", "--python", sys.executable, str(environment)],
+            check=True,
+        )
     prefix = ["uv", "pip", "install", "--python", str(executable)]
-    subprocess.run([*prefix, "pip==25.2"], check=True)
+    if not system_venv:
+        # Match setup-ci-python for tests that invoke pip themselves.
+        subprocess.run([*prefix, "pip==25.2"], check=True)
     subprocess.run([*prefix, "--require-hashes", "-r", str(lock)], check=True)
     if editable:
         subprocess.run([*prefix, "--no-deps", "-e", str(root)], check=True)

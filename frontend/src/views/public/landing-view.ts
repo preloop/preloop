@@ -304,19 +304,20 @@ export class LandingView extends LitElement {
       }
 
       /* Hero video (click-to-load YouTube embed over the product screenshot).
-         The wrapper is a fixed 16:9 box in both states so swapping the
-         screenshot for the iframe never shifts layout — mobile included. */
+         The poster keeps its own aspect ratio (the bundled shot is 3200x1900,
+         taller than 16:9), so the console header and the canvas legend are
+         not cropped. The poster stays in the flow while the video plays and
+         the iframe covers it, so swapping never shifts layout; a 16:9 video
+         is letterboxed by the player inside the slightly taller box. */
       .hero-visual--video {
         position: relative;
-        aspect-ratio: 16 / 9;
         overflow: hidden;
         border-radius: 14px;
       }
 
       .hero-visual--video img {
         width: 100%;
-        height: 100%;
-        object-fit: cover;
+        height: auto;
         border-radius: 14px;
       }
 

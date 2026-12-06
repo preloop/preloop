@@ -25170,16 +25170,18 @@ paths:
       summary: Apply Preset To Flow
       description: "Apply a preset's content to an existing flow.\n\nCopies the preset's\
         \ prompt, description, icon, harness, agent settings,\nMCP server and tool\
-        \ allowlists and result schema onto the flow. The\nflow's identity, triggers,\
-        \ schedule, webhook credentials, model binding,\nrepository config, callable\
-        \ flows, custom commands, review grant and\nenabled state are kept. ``agent_config``\
-        \ is merged, preset keys winning.\n\nThe change goes through the same validation\
-        \ as ``PUT /flows/{id}``, so it\ncannot grant anything a normal edit by the\
-        \ caller could not, bumps the\nflow revision and is recorded in the audit\
-        \ log as ``preset_applied``.\nWith ``dry_run`` the update is validated and\
-        \ the diff returned, and\nnothing is saved. ``If-Match`` makes the apply conditional.\n\
-        \nRaises:\n    HTTPException: 404 if the flow or preset is not visible, 412\
-        \ on a\n        stale ``If-Match``, 4xx when the result fails flow validation."
+        \ allowlists, result schema and pre-check onto the\nflow. With ``apply_schedule``\
+        \ the preset's schedule timing is adopted\ntoo, keeping the flow's schedule\
+        \ payload. The response lists the\npreset's schedule and differences in execution\
+        \ and trigger settings\nkept from the flow, such as its timeout and enabled\
+        \ state.\n``agent_config`` is merged, with preset keys winning except for\
+        \ run limits.\n\nThe change goes through the same validation as ``PUT /flows/{id}``,\
+        \ so it\ncannot grant anything a normal edit by the caller could not, bumps\
+        \ the\nflow revision and is recorded in the audit log as ``preset_applied``.\n\
+        With ``dry_run`` the update is validated and the diff returned, and\nnothing\
+        \ is saved. ``If-Match`` makes the apply conditional.\n\nRaises:\n    HTTPException:\
+        \ 404 if the flow or preset is not visible, 412 on a\n        stale ``If-Match``,\
+        \ 4xx when the result fails flow validation."
       operationId: apply_preset_to_flow_api_v1_flows__flow_id__apply_preset_post
       security:
       - bearerAuth: []
@@ -28234,6 +28236,56 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/agents/{agent_id}/control/attachments/{attachment_id}/preview:
+    get:
+      tags:
+      - Agent Control
+      summary: Preview Agent Control Attachment
+      description: "Serve an attached image to a signed-in viewer of the agent's sessions.\n\
+        \nUsed for the thumbnail under a sent prompt. Only images are served, and\n\
+        only until the attachment expires; clients fall back to the filename.\n\n\
+        Raises:\n    HTTPException: 404 for an unknown agent, an expired or unknown\n\
+        \        attachment, or one that is not an image."
+      operationId: preview_agent_control_attachment_api_v1_agents__agent_id__control_attachments__attachment_id__preview_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Agent Id
+      - name: attachment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Attachment Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            image/gif: {}
+            image/jpeg: {}
+            image/png: {}
+            image/webp: {}
+        '404':
+          description: Unknown, expired, non-image or another account's
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/agents/{agent_id}/approval-grants:
     get:
       tags:
@@ -28418,8 +28470,11 @@ paths:
         \ come first, then the rest by last activity. A sync handler:\nFastAPI runs\
         \ it in the threadpool, off the event loop.\n\nArgs:\n    session_status:\
         \ ``live``, ``recent`` or ``all``.\n    limit: Page size.\n    cursor: ``next_cursor``\
-        \ from the previous page.\n    current_user: Caller.\n    db: Database session.\n\
-        \nReturns:\n    One page of sessions."
+        \ from the previous page.\n    managed_agent_id: Only this agent's sessions;\
+        \ ``all`` then reaches\n        past the recent window, so ``limit=1`` is\
+        \ its latest conversation.\n    current_user: Caller.\n    db: Database session.\n\
+        \nReturns:\n    One page of sessions.\n\nRaises:\n    HTTPException: 404 when\
+        \ ``managed_agent_id`` is not the caller's."
       operationId: list_agent_sessions_api_v1_agent_sessions_get
       security:
       - bearerAuth: []
@@ -28452,6 +28507,15 @@ paths:
           - type: string
           - type: 'null'
           title: Cursor
+      - name: managed_agent_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Managed Agent Id
       responses:
         '200':
           description: Successful Response
@@ -37862,6 +37926,14 @@ components:
           title: Dry Run
           description: Validate and return the diff without saving anything.
           default: false
+        apply_schedule:
+          type: boolean
+          title: Apply Schedule
+          description: Also adopt the preset's schedule timing (type, interval or
+            cron expression, timezone). The flow's own schedule payload is kept. Without
+            it the flow's schedule is never changed; the preset's is returned as preset_schedule
+            for review.
+          default: false
       type: object
       required:
       - preset_id
@@ -37893,6 +37965,23 @@ components:
           title: Ignored Preset Limits
           description: 'The preset''s agent_config.limits, which were not applied:
             the flow keeps its own run limits. Null when the preset has none.'
+        preset_schedule:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Preset Schedule
+          description: The schedule timing the preset pairs with its content (a pre-check,
+            for example, may rely on an hourly schedule). Applied only with apply_schedule.
+            Null when the preset has no schedule.
+        not_applied_fields:
+          items:
+            type: string
+          type: array
+          title: Not Applied Fields
+          description: Preset execution and trigger settings that differ and were
+            kept from the flow, such as timeout, enabled state, or schedule timing
+            without apply_schedule. Webhook differences use public settings.
         flow:
           anyOf:
           - $ref: '#/components/schemas/FlowResponse'

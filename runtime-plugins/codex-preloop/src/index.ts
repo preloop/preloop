@@ -173,6 +173,7 @@ export class PreloopCodexSidecar {
   private progressSeq = new Map<string, number>();
   private stopped = false;
   private reconnectAttempts = 0;
+  private advertisedReachable?: string;
   private reconnectTimer?: ReturnType<typeof setTimeout>;
   private heartbeatTimer?: ReturnType<typeof setInterval>;
   private commandOutcomes = new Map<string, StoredCommandOutcome>();
@@ -713,7 +714,8 @@ export class PreloopCodexSidecar {
       return await this.runCommand(command);
     } finally {
       this.maintenance.active--;
-      if (this.reachableSessionIds().join("\n") !== before) {
+      const after = this.reachableSessionIds().join("\n");
+      if (after !== before && after !== this.advertisedReachable) {
         this.publishPresence();
       }
     }
@@ -752,7 +754,7 @@ export class PreloopCodexSidecar {
         throw new Error("Existing-session interrupt requires an owned command or session");
       }
       const liveThread = this.appServerThread(targetSessionId, resumeSessionId);
-      if (liveThread && typeof targetCommandId !== "string") {
+      if (liveThread) {
         await this.appServer!.interrupt(liveThread);
         return "interrupted";
       }
@@ -794,11 +796,12 @@ export class PreloopCodexSidecar {
         reply_text: turn.finalResponse,
         session_id: liveThread,
         usage: turn.usage,
+        ...(turn.interrupted ? { stopped: true } : {}),
         ...(turn.steered ? { steered: true } : {}),
       } satisfies TurnOutcome;
     }
 
-    const nativeTarget = resumeSessionId ?? targetSessionId;
+    const nativeTarget = payload.start_new_session === true ? undefined : resumeSessionId ?? targetSessionId;
     if (this.launcher.mode === "local" && payload.start_new_session !== true &&
         !(nativeTarget && this.sessions.ownedSessionIds().includes(nativeTarget))) {
       await this.takeOver(nativeTarget);
@@ -813,7 +816,12 @@ export class PreloopCodexSidecar {
     const spawnWorktree = Boolean(
       payload.spawn_worktree ?? payload.metadata?.["spawn_worktree"],
     );
-    let cwd = await resolveWorkingDirectory(this.verify(), payload.working_directory);
+    const config = this.verify();
+    const sessionCwd = nativeTarget ? this.sessions.sessionCwd(nativeTarget) : undefined;
+    let cwd = await resolveWorkingDirectory(config, payload.working_directory, sessionCwd);
+    if (sessionCwd && cwd !== sessionCwd) {
+      throw new Error("A Codex session keeps its original working directory");
+    }
     if (workspace && typeof workspace === "object") {
       const spec = workspace as WorkspaceSpec;
       if (spec.mode === "persistent_checkout") {
@@ -831,7 +839,9 @@ export class PreloopCodexSidecar {
         "the Codex sidecar does not create git worktrees",
       );
     }
-    const config = this.verify();
+    if (!cwd && !nativeTarget) {
+      cwd = await resolveWorkingDirectory(config, config.workspace_root ?? os.homedir());
+    }
     await this.requireApprovalHook(cwd ?? config.workspace_root ?? os.homedir());
     const prepared = await prepareAttachments(payload.attachments, text,
       cwd ?? config.workspace_root ?? os.homedir(), config.bearer_token,
@@ -846,7 +856,10 @@ export class PreloopCodexSidecar {
         text,
         onDelivery: state => this.sendEnvelope({ type: "event", name: "prompt_delivery", payload: { command_id: command.message_id, state } }),
         commandId: command.message_id,
-        onSessionStarted: (id, directory) => this.sendEnvelope({ type: "event", name: "command_session", payload: { command_id: command.message_id, native_session_id: id, working_directory: directory } }),
+        onSessionStarted: (id, directory) => {
+          this.sendEnvelope({ type: "event", name: "command_session", payload: { command_id: command.message_id, native_session_id: id, working_directory: directory } });
+          this.publishPresence(id);
+        },
         targetSessionId,
         resumeSessionId,
         metadata: payload.metadata,
@@ -1069,6 +1082,7 @@ export class PreloopCodexSidecar {
 
   /** Send the session_mode presence frame, with the reachable list. */
   private publishPresence(sessionId?: string): void {
+    this.advertisedReachable = this.reachableSessionIds().join("\n");
     this.sendEnvelope({
       type: "presence",
       name: "session_mode",
@@ -1202,7 +1216,7 @@ function commandResultPayload(
   if (isTurnOutcome(result)) {
     const payload: Record<string, unknown> = {
       command_id: messageId,
-      status: result.stopped ? "stopped" : "completed",
+      status: result.stopped ? "interrupted" : "completed",
       result: result.reply_text,
       reply_text: result.reply_text,
       session_id: result.session_id,

@@ -995,3 +995,34 @@ describe('shared session approval controller', () => {
     expect(form.answer.note).to.equal('Example retained input');
   });
 });
+
+describe('session-live-activity inline approvals', () => {
+  it('drops "Next pending approval" when the thread shows the card', async () => {
+    const request = {
+      id: 'request-1',
+      status: 'pending',
+      requested_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 600_000).toISOString(),
+    };
+    const render = async (inline: boolean): Promise<string> => {
+      const el = await fixture<SessionLiveActivity>(
+        html`<session-live-activity
+          .inlineApprovals=${inline}
+          .activity=${[
+            {
+              activity_type: 'tool_call',
+              timestamp: new Date().toISOString(),
+              title: 'Bash',
+            },
+          ]}
+        ></session-live-activity>`
+      );
+      (el as unknown as { requests: unknown[] }).requests = [request];
+      el.requestUpdate();
+      await el.updateComplete;
+      return el.shadowRoot!.textContent || '';
+    };
+    expect(await render(false)).to.contain('Next pending approval');
+    expect(await render(true)).not.to.contain('Next pending approval');
+  });
+});

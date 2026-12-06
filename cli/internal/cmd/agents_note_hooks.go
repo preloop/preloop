@@ -335,6 +335,12 @@ func init() {
 }
 
 func runAgentsSessionEndHook(cmd *cobra.Command, _ []string) error {
+	// A sidecar-owned Codex thread runs one exec process per turn. Its
+	// child's SessionEnd fires even though the thread can still be resumed.
+	if normalizePermissionSource(mustFlagString(cmd, "source")) == permissionSourceCodexCLI &&
+		os.Getenv("PRELOOP_CONTROL_OWNED") == "1" {
+		return nil
+	}
 	raw, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), 1<<20))
 	if err != nil {
 		return nil

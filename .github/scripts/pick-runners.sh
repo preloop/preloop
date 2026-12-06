@@ -206,6 +206,7 @@ note "Free: hosted $hosted_free; idle general $general_idle of $general_online o
 #   fixture   any local slot, then AWS Chromium (browser-fixture leaf)
 #   fuzz      FUZZ_SLOTS local slots, then AWS
 #   ubuntu    general only: needs Python 3.11.5+ (Debian 12 has 3.11.2)
+#   hosted    hosted only, regardless of available private slots
 # Sets picked (the runner) and overflow (true when hosted was full and no
 # private runner fitted). Updates the counters.
 route() {
@@ -309,8 +310,11 @@ case "${1:-}" in
     # Routes are keyed by the exact GitHub matrix group, starting at one.
     splits="${BACKEND_SHARDS:-0}"
     [[ "$splits" =~ ^[1-9][0-9]?$ && "${BACKEND_REQUIRED:-false}" == true ]] || splits=0
+    private_groups="${PRIVATE_BACKEND_GROUPS:-[]}"
+    private_group_ids=$(jq -er 'if type == "array" then map(numbers) | join(" ") else error("invalid groups") end' \
+      <<< "$private_groups" 2>/dev/null) || private_group_ids=""
     aws_limit=0
-    if [[ "$trusted_attempt" == true && "${AWS_RUNNERS:-}" == true &&
+    if [[ "$trusted_attempt" == true && -n "$private_group_ids" && "${AWS_RUNNERS:-}" == true &&
           "${AWS_BACKEND_RECOVERABLE:-false}" == true ]]; then
       aws_limit="${AWS_MAX_SHARDS:-1}"
       [[ "$aws_limit" =~ ^(0|[1-9][0-9]?)$ ]] || aws_limit=1
@@ -320,11 +324,15 @@ case "${1:-}" in
     local_shards=0
     aws_shards=0
     for ((group=1; group<=splits; group++)); do
-      route postgres
-      if [[ "$overflow" == true ]] && (( aws_shards < aws_limit )); then
-        # AWS starts a VM on demand, so it needs no idle registration.
-        picked="$AWS_BACKEND"
-        aws_idle=$((aws_idle - 1)); aws_browser=$((aws_browser - 1))
+      if [[ " $private_group_ids " == *" $group "* ]]; then
+        route postgres
+        if [[ "$overflow" == true ]] && (( aws_shards < aws_limit )); then
+          # AWS starts a VM on demand, so it needs no idle registration.
+          picked="$AWS_BACKEND"
+          aws_idle=$((aws_idle - 1)); aws_browser=$((aws_browser - 1))
+        fi
+      else
+        route hosted
       fi
       case "$picked" in
         "$LOCAL_POSTGRES") local_shards=$((local_shards + 1)) ;;

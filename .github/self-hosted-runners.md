@@ -28,7 +28,8 @@ decides up front, per job, from one snapshot. It is covered by
 3. **Then an idle private runner with the capability.** Idle online
    registrations, minus jobs already queued on that pool in any active run:
    - Postgres jobs (backend shards, Backend Fast): a local slot with
-     `preloop-ci-postgres`;
+     `preloop-ci-postgres`. Only shards whose private-runner estimate fits
+     the five-minute job budget can use local or AWS slots;
    - Chromium jobs (browser profile): a local slot with
      `preloop-ci-browser`; the browser-fixture leaf takes any local slot.
      Frontend Tests stays hosted: its timing-sensitive Web Test Runner suite
@@ -80,6 +81,14 @@ Repository variables (all optional):
 If the general pool goes offline while a run's Detect changed paths is queued
 on it, that job waits for a runner. Set `CI_CONTROL_RUNNERS=hosted`, cancel
 the run and rerun it; reruns always use hosted runners.
+
+In `ci.yml`, the `CI_LOCAL_SHARD_WORKERS` repository variable configures the
+xdist worker count for each self-hosted backend shard. Set it to an integer
+from `1` to `16`. An unset or invalid value uses `4`. Each shard caps its
+worker count at the runner's available CPUs (`nproc`) and logs both counts.
+Slots on the same host can still share CPUs, so tune the setting using shard
+timings and host load. GitHub-hosted shards use `auto`. The separate AWS canary
+uses a fixed two-worker baseline for its rollout check.
 
 Reserve hosted-image labels for GitHub-hosted capacity: never attach
 `ubuntu-latest` or `ubuntu-24.04` to a private runner. Label matching can route a
@@ -399,16 +408,14 @@ executions keep priority. The picker never counts or targets them.
 
 ## Backend collection and CPU budgets
 
-`scripts/run_backend_shard.py` discovers test files from the pytest configuration
-without importing them, then packs them into shards greedily, heaviest first, so
-groups are not contiguous. A file heavier than a third of a shard is split at
-test-node level: each owning shard runs the file and deselects the recorded
-nodes of the other slices. Tests without history run, weighed at the median test
-duration. The duration file is a balancing hint, not an allowlist. Each shard
-runs pytest-xdist with `--dist worksteal`, one cloned database per worker
-(`scripts/ci_postgres.py` makes `<job db>_gwN` from the initialised job
-database and drops the clones afterwards). Coverage remains enabled on all
-shards; the combined job enforces the coverage floor on whole-suite runs.
+`scripts/run_backend_shard.py plan --budget` discovers test files from the
+pytest configuration and packs them longest first. The plan includes a
+five-minute predicted wall-time cap with allowances for setup, collection and
+cleanup. Most files run whole. When a file exceeds the budget, the planner
+assigns its recorded test nodes to groups and distributes unseen nodes
+across those groups. Regular shards run pytest-xdist with
+`--dist worksteal` and a database clone per worker. Subprocess-heavy files run
+in separate serial groups. Every shard still contributes to combined coverage.
 
 On pull requests and `main` pushes, `scripts/ci_select.py` first narrows the
 inventory to the files the diff can affect. `scripts/ci_import_graph.py` parses
@@ -417,12 +424,10 @@ imported) and a test file is selected when it loads a changed module through
 module-level imports, crossing at most one function-local import. Changed test
 files and the smoke set always run. Shared roots (models, CRUD and migrations,
 `config.py`, any `conftest.py`, packaging and lock files, `.github/**`,
-`scripts/ci_*.py`) select everything. The selection decides the shard count:
-enough shards to keep each about as long as a whole-suite shard, from 1 to 6.
-`plan --selection ci-selection.json` packs only those files. Version tags, the
-`ci:full` label, a full rerun, stacked PRs, the merge queue, the nightly
-schedule and manual runs use all 6 shards. The `ci-selection` artifact
-records the files, the reason and the count.
+`scripts/ci_*.py`) select everything. Version tags, the `ci:full` label, a full
+rerun, stacked PRs, the merge queue, the nightly schedule and manual runs
+also select the whole suite. The `ci-selection` artifact records the files and
+reason. The `backend-shard-plan` artifact records assignments and predictions.
 Discovery honors static `collect_ignore` and `collect_ignore_glob` declarations in
 in-scope `conftest.py` files, path-qualified `norecursedirs`, and virtualenv
 directories. Dynamic `pytest_ignore_collect` hooks or computed ignore lists are
@@ -432,7 +437,7 @@ conftest code before sharding.
 Inspect a shard without running tests:
 
 ```bash
-python scripts/run_backend_shard.py plan --shards 6 \
+PRELOOP_DISABLE_TELEMETRY=true python scripts/run_backend_shard.py plan --budget \
   --durations .github/backend-shard-durations.json --out plan.json
 ```
 
@@ -495,13 +500,19 @@ loss. Shared tool and uv caches, Docker images, volumes and other runner slots
 are untouched. This bounds temporary environment retention; cache/image growth
 still requires host maintenance with an exclusive maintenance window.
 
-The duration hints are refreshed by the `backend-durations` job: every green
-main-branch run converts its six JUnit reports to node durations with
-`scripts/ci_refresh_durations.py` and saves them to the Actions cache. The
-`backend-plan` job restores the newest entry (falling back to the committed,
-file-level `.github/backend-shard-durations.json`, regenerated with
-`--per-file`), packs files longest first, and fails
-when the predicted largest shard exceeds 1.15x the mean. The Backend Coverage
-job summarises the actual per-shard pytest seconds. Backend shards all run on
-one runner class: self-hosted only when one idle general runner is available
-per shard, otherwise hosted. Setup and queue time remain separate from test-time weights.
+The `backend-durations` job converts JUnit reports from successful whole-suite
+runs on main and saves node times. The planner uses the newest cache entry or
+the committed `.github/backend-shard-durations.json` fallback. The CI summary
+shows actual pytest wall time for each group. GitHub-hosted shards use a
+disk-backed Docker volume for the disposable Postgres container. It holds the
+bulk test fixtures, worker databases and their write-ahead logs. The
+persistent local server uses its existing storage.
+
+The frontend planner uses `.github/frontend-browser-durations.json` to balance
+the current Web Test Runner inventory across two-page browser jobs. Inspect
+the plan with `python3 scripts/ci_frontend_shards.py plan`. Each browser job
+publishes a `frontend-browser-timings-*` artifact with measured session
+seconds. The `Frontend Tests` job runs the build, static checks, fleet map and
+CSP sweep. Hosted jobs cache the Chromium headless shell for each Playwright
+version, distribution and architecture. Private jobs use the runner user's
+persistent npm and browser caches.

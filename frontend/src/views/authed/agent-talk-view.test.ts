@@ -74,26 +74,29 @@ function setAttention(state: { hidden: boolean; focused: boolean }): void {
 
 describe('agent-talk-view', () => {
   let fetchStub: sinon.SinonStub;
+  let defaultFetch: (input: RequestInfo | URL) => Promise<Response>;
 
   beforeEach(() => {
     localStorage.setItem('accessToken', 'test-token');
     fetchStub = sinon.stub(window, 'fetch');
-    fetchStub.callsFake(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('/gateway-events')) {
-        return jsonResponse({ logs: [], pagination: { has_more: false } });
-      }
-      if (url.includes('/activity')) return jsonResponse({ items: [] });
-      if (url.includes('/approval-requests')) {
-        return jsonResponse(
-          url.includes('runtime_session_id') ? [] : [{ id: 'req-other' }]
-        );
-      }
-      if (url.includes('/api/v1/agents/agent-1')) {
-        return jsonResponse({ agent: AGENT, sessions: [SESSION] });
-      }
-      return new Response('{}', { status: 200 });
-    });
+    fetchStub.callsFake(
+      (defaultFetch = async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/gateway-events')) {
+          return jsonResponse({ logs: [], pagination: { has_more: false } });
+        }
+        if (url.includes('/activity')) return jsonResponse({ items: [] });
+        if (url.includes('/approval-requests')) {
+          return jsonResponse(
+            url.includes('runtime_session_id') ? [] : [{ id: 'req-other' }]
+          );
+        }
+        if (url.includes('/api/v1/agents/agent-1')) {
+          return jsonResponse({ agent: AGENT, sessions: [SESSION] });
+        }
+        return new Response('{}', { status: 200 });
+      })
+    );
   });
 
   afterEach(() => {
@@ -497,6 +500,104 @@ describe('agent-talk-view', () => {
     el.remove();
   });
 
+  it('lands on the latest real conversation, not a leftover setup session', async () => {
+    const original = defaultFetch;
+    fetchStub.callsFake(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/v1/agent-sessions')) {
+        return jsonResponse({
+          items: [
+            {
+              runtime_session_id: 'sess-other-agent',
+              managed_agent_id: 'agent-2',
+            },
+            { runtime_session_id: 'sess-talked', managed_agent_id: 'agent-1' },
+          ],
+          next_cursor: null,
+        });
+      }
+      return original(input);
+    });
+    const el = await mount();
+    await waitUntil(() => (el as any).sessionId === 'sess-talked');
+    // It is not on the agent's recent page, so its row is read to name the
+    // header and the composer instead of "No session yet" and a bare id.
+    await waitUntil(() =>
+      fetchStub
+        .getCalls()
+        .some((call) => String(call.args[0]).includes('sess-talked'))
+    );
+    el.remove();
+  });
+
+  it('opens a fresh start when the agent has no conversation yet', async () => {
+    const original = defaultFetch;
+    fetchStub.callsFake(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/api/v1/agent-sessions')) {
+        return jsonResponse({ items: [], next_cursor: null });
+      }
+      return original(input);
+    });
+    const el = await mount();
+    await waitUntil(() => (el as any).sessionResolved === true);
+    expect((el as any).sessionId).to.equal(null);
+    expect((el as any).awaitingNewSession).to.equal(true);
+    el.remove();
+  });
+
+  it("hands a queued bubble's cancel to the composer", async () => {
+    const el = await mount('?session=sess-1');
+    const composer = el.shadowRoot!.querySelector('talk-composer') as any;
+    const cancel = sinon.stub(composer, 'cancelQueuedPrompt').resolves();
+    el.shadowRoot!.querySelector('session-chat-view')!.dispatchEvent(
+      new CustomEvent('talk-cancel-queued', {
+        detail: { commandId: 'cmd-queued' },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    expect(cancel.calledOnceWith('cmd-queued')).to.equal(true);
+    el.remove();
+  });
+
+  it('calls an exited Claude Code session idle, not ended', async () => {
+    const el = await mount('?session=sess-1');
+    const ended = {
+      id: 'sess-1',
+      ended_at: '2026-12-06T10:00:00Z',
+      turn_state: 'ended',
+    };
+    (el as any).sessions = [ended];
+    const chip = (agent: object) => (el as any).headerChip(agent)?.label;
+    expect(chip({ ...AGENT, session_source_type: 'claude_code' })).to.equal(
+      'Idle'
+    );
+    expect(chip({ ...AGENT, session_source_type: 'hermes' })).to.equal('Ended');
+    el.remove();
+  });
+
+  it('does not say MCP only while remote control is connected', async () => {
+    const el = await mount('?session=sess-1');
+    (el as any).agent = {
+      ...AGENT,
+      onboarding_state: 'mcp_proxy_only',
+      control_online: true,
+    };
+    await el.updateComplete;
+    const header = el.shadowRoot!.querySelector('.talk-header')!;
+    expect(header.textContent).to.not.contain('MCP only');
+    (el as any).agent = {
+      ...AGENT,
+      onboarding_state: 'mcp_proxy_only',
+      control_online: false,
+      is_active_now: false,
+      activity_status: 'idle',
+    };
+    await el.updateComplete;
+    expect(header.textContent).to.contain('MCP only');
+    el.remove();
+  });
+
   it('flags an agent turn that arrives while the window is not focused', async () => {
     setAttention({ hidden: true, focused: false });
     const listener = listenOnTalkChannel();
@@ -896,6 +997,24 @@ describe('agent-talk-view session integrity', () => {
     ).click();
     await waitUntil(() => chat(el).sessionId === 'sess-2');
     await waitUntil(() => chat(el).events[0]?.id === 'sess-2-e1');
+    el.remove();
+  });
+
+  it("drops a stale new-session notice once the operator's own session starts", async () => {
+    const el = await mount('?session=sess-1');
+    (el as any).awaitingNewSession = true;
+    (el as any).sessionId = null;
+    el.receiveActivity({
+      payload: { managed_agent_id: 'agent-1', runtime_session_id: 'sess-2' },
+    });
+    await waitUntil(() => (el as any).noticeSessionId === 'sess-2');
+    el.dispatchEvent(
+      new CustomEvent(TALK_MESSAGE_SENT_EVENT, {
+        bubbles: true,
+        detail: { response: { target_session_id: 'sess-3' } },
+      })
+    );
+    expect((el as any).noticeSessionId).to.equal(null);
     el.remove();
   });
 

@@ -88,6 +88,60 @@ def test_backend_shards_route_through_pick_runner_plan() -> None:
     assert "matrix.group - 1" not in str(backend)
 
 
+@pytest.mark.parametrize(
+    ("setting", "cpus", "configured", "effective"),
+    [
+        ("", 8, 4, 4),
+        ("", 2, 4, 2),
+        ("1", 4, 1, 1),
+        ("4", 4, 4, 4),
+        ("8", 4, 8, 4),
+        ("16", 20, 16, 16),
+        ("0", 8, 4, 4),
+        ("17", 8, 4, 4),
+        ("2.5", 8, 4, 4),
+        ("auto", 1, 4, 1),
+    ],
+)
+def test_self_hosted_shard_worker_count(
+    tmp_path: Path, setting: str, cpus: int, configured: int, effective: int
+) -> None:
+    """Cap validated worker counts at the runner's available CPUs."""
+    backend = load_ci_jobs()["test-backend"]
+    step = next(s for s in backend["steps"] if s.get("id") == "shard-workers")
+    assert step["if"] == "runner.environment == 'self-hosted'"
+    assert step["env"]["CI_LOCAL_SHARD_WORKERS"] == "${{ vars.CI_LOCAL_SHARD_WORKERS }}"
+
+    nproc = tmp_path / "nproc"
+    nproc.write_text(
+        "#!/bin/sh\n"
+        'test -z "${OMP_NUM_THREADS+x}${OMP_THREAD_LIMIT+x}" || exit 1\n'
+        f"echo {cpus}\n"
+    )
+    nproc.chmod(0o755)
+    output = tmp_path / "output"
+    result = subprocess.run(
+        [step["shell"], "-eo", "pipefail", "-c", step["run"]],
+        env=dict(
+            os.environ,
+            PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            OMP_NUM_THREADS=backend["env"]["OMP_NUM_THREADS"],
+            OMP_THREAD_LIMIT="1",
+            CI_LOCAL_SHARD_WORKERS=setting,
+            GITHUB_OUTPUT=str(output),
+        ),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=15,
+    )
+    assert output.read_text() == f"count={effective}\n"
+    assert result.stdout == (
+        f"Backend shard workers: configured={configured}, effective={effective} "
+        f"(available CPUs: {cpus})\n"
+    )
+
+
 def test_aws_canary_is_manual_on_main_and_runs_the_backend_shard() -> None:
     workflow = yaml.safe_load(CANARY.read_text())
     assert set(workflow.get("on", workflow.get(True))) == {"workflow_dispatch"}
@@ -98,6 +152,14 @@ def test_aws_canary_is_manual_on_main_and_runs_the_backend_shard() -> None:
     )
     assert canary["runs-on"] == AWS_BACKEND
     steps = {step.get("name"): step for step in canary["steps"]}
+    assert steps["Set up Python"]["uses"] == "$/.github/actions/setup-ci-python"
+    assert (
+        steps["Install dependencies"]["uses"]
+        == "$/.github/actions/install-ci-python-deps"
+    )
+    assert "plan --budget" in step_script(canary, "Plan backend shards")
+    run_tests = next(s for s in canary["steps"] if s.get("name") == "Run tests")
+    assert run_tests["env"]["SHARD_GROUP"] == "${{ steps.plan.outputs.canary_group }}"
     for name in (
         "Prepare Postgres",
         "Initialize database",
@@ -334,12 +396,9 @@ def test_ci_aggregator_fails_when_pick_runner_fails() -> None:
     """A crashed pick must not read as a path-filter skip on the required check."""
     aggregator = load_ci_jobs()["ci"]
     assert "pick-runner" in aggregator["needs"]
-    for step in aggregator["steps"]:
-        if step.get("name") == "Require every suite to have passed or been skipped":
-            assert "check pick-runner" in step["run"]
-            assert step["env"]["PICKRUNNER"] == "${{ needs.pick-runner.result }}"
-            return
-    raise AssertionError("ci aggregator has no result-check step")
+    step = next(s for s in aggregator["steps"] if "CI_NEEDS" in s.get("env", {}))
+    assert step["env"]["CI_NEEDS"] == "${{ toJSON(needs) }}"
+    assert "python3 scripts/ci_receipt.py" in step["run"]
 
 
 RECLAIM_STEP = "Reclaim self-hosted workspace ownership"
@@ -380,9 +439,10 @@ def test_root_only_steps_are_gated_to_the_github_image() -> None:
             if step.get("name") == RECLAIM_STEP:
                 continue
             if "sudo" in script or "apt-get" in script:
-                assert step.get("if") == "runner.environment == 'github-hosted'", (
-                    f"{name}: step {step.get('name')!r} needs root but is not gated"
-                )
+                assert (
+                    step.get("if", "").split(" && ")[0]
+                    == "runner.environment == 'github-hosted'"
+                ), f"{name}: step {step.get('name')!r} needs root but is not gated"
 
 
 def test_test_jobs_are_bounded_and_start_clean() -> None:
@@ -499,6 +559,7 @@ def _pick(
         PATH=f"{tmp_path}:{os.environ['PATH']}",
         BACKEND_REQUIRED="true",
         BACKEND_SHARDS="7",
+        PRIVATE_BACKEND_GROUPS="[1,2,3,4,5,6,7]",
         TRUSTED_SOURCE="true",
         RUN_ATTEMPT="1",
         RUNNER_READ_TOKEN="inventory-token",
@@ -528,6 +589,29 @@ def _pick(
 def _routes(outputs: dict[str, str]) -> list[object]:
     """Return the backend shard routes in group order."""
     return list(json.loads(outputs["backend_runner"]).values())
+
+
+@pytest.mark.parametrize(
+    ("hosted_used", "eligible_route"),
+    [(18, HOSTED), (19, LOCAL_POSTGRES), (20, LOCAL_POSTGRES)],
+)
+def test_private_pool_only_receives_jobs_that_fit_its_budget(
+    tmp_path: Path, hosted_used: int, eligible_route: str | list[str]
+) -> None:
+    """Hosted-only shards use capacity but cannot claim an idle private slot."""
+    outputs = _pick(
+        tmp_path,
+        "late",
+        [_runner(LOCAL_POSTGRES)] * 2,
+        hosted_used=hosted_used,
+        BACKEND_SHARDS="3",
+        PRIVATE_BACKEND_GROUPS="[2]",
+    )
+    assert json.loads(outputs["backend_runner"]) == {
+        "1": HOSTED,
+        "2": eligible_route,
+        "3": HOSTED,
+    }
 
 
 @pytest.mark.parametrize(
@@ -1075,36 +1159,13 @@ def test_requirements_resolve_needs_an_ubuntu_runner(
     assert json.loads(outputs["requirements_runner"]) == expected
 
 
-@pytest.mark.parametrize(
-    ("environment", "preset", "expected"),
-    [
-        ("self-hosted", None, "4"),
-        ("self-hosted", "2", "2"),
-        ("github-hosted", None, "runner default"),
-    ],
-)
-def test_private_frontend_bounds_browser_concurrency(
-    tmp_path: Path, environment: str, preset: str | None, expected: str
-) -> None:
-    """A shared VM must not open one browser page per host CPU."""
-    script = step_script(load_ci_jobs()["test-frontend"], "Run tests")
-    npm = tmp_path / "npm"
-    npm.write_text('#!/bin/sh\necho "npm saw ${PRELOOP_TEST_CONCURRENCY:-unset}"\n')
-    npm.chmod(0o755)
-    env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "RUNNER_ENVIRONMENT": environment}
-    if preset is not None:
-        env["PRELOOP_TEST_CONCURRENCY"] = preset
-    result = subprocess.run(
-        ["bash", "-e", "-c", script],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=True,
+def test_frontend_browser_shards_stay_hosted() -> None:
+    """Only the checks leg can consume the frontend picker output."""
+    frontend = load_ci_jobs()["test-frontend"]
+    assert frontend["runs-on"] == (
+        "${{ fromJSON(matrix.kind == 'checks' && github.run_attempt == 1 && "
+        """needs.pick-runner.outputs.frontend_runner || '"ubuntu-24.04"') }}"""
     )
-    assert f"browser test concurrency: {expected}" in result.stdout
-    seen = "unset" if expected == "runner default" else expected
-    assert f"npm saw {seen}" in result.stdout
 
 
 def test_too_many_active_runs_count_as_a_full_hosted_pool(tmp_path: Path) -> None:

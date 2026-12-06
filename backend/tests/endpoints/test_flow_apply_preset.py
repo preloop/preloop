@@ -133,6 +133,28 @@ def test_apply_updates_content_and_preserves_identity(
     assert stored.is_preset is False
 
 
+@pytest.mark.parametrize("supersede_on_update", [False, True])
+def test_preview_compares_webhook_settings_without_credentials(
+    client: TestClient,
+    flow: Any,
+    preset: Any,
+    supersede_on_update: bool,
+) -> None:
+    """Report a public webhook setting difference without comparing secrets."""
+    preset.webhook_config = {
+        "webhook_secret": "example-preset-secret",
+        "supersede_on_update": supersede_on_update,
+    }
+    resp = client.post(
+        f"{FLOWS}/{flow.id}/apply-preset",
+        json={"preset_id": str(preset.id), "dry_run": True},
+    )
+    assert resp.status_code == 200, resp.text
+    assert (
+        "webhook_config" in resp.json()["not_applied_fields"]
+    ) is supersede_on_update
+
+
 def test_stale_revision_is_refused(client: TestClient, flow: Any, preset: Any) -> None:
     resp = client.post(
         f"{FLOWS}/{flow.id}/apply-preset",
@@ -205,3 +227,154 @@ def test_preset_limits_never_replace_the_flows(
     stored = crud_flow.get(db_session, id=flow.id)
     assert stored.agent_config["limits"] == {"max_turns": 40}
     assert stored.agent_config["reasoning_effort"] == "high"
+
+
+PRECHECK = {
+    "version": 1,
+    "governor": "exempt",
+    "applies_to": ["schedule"],
+    "run_if": "any",
+    "max_skip_hours": 24,
+    "skip_unchanged": True,
+    "checks": [
+        {
+            "id": "main_red",
+            "type": "default_branch_ci",
+            "state": "failing",
+            "required_only": True,
+        }
+    ],
+}
+
+
+@pytest.fixture
+def scheduled_flow(db_session: Session, test_user: Any) -> Any:
+    """A daily review the user scheduled themselves, without a pre-check."""
+    return _flow(
+        db_session,
+        test_user.account_id,
+        "Daily review",
+        trigger_event_source="schedule",
+        trigger_event_types=["schedule"],
+        schedule_config={
+            "type": "cron",
+            "expr": "0 6 * * *",
+            "timezone": "UTC",
+            "payload": {"ci_window_hours": 48},
+        },
+    )
+
+
+@pytest.fixture
+def precheck_preset(db_session: Session, test_user: Any) -> Any:
+    """A preset whose pre-check relies on an hourly schedule."""
+    row = _flow(
+        db_session,
+        test_user.account_id,
+        "CI review preset",
+        prompt_template="Review CI {{trigger_event.payload}}",
+        trigger_event_source="schedule",
+        trigger_event_types=["schedule"],
+        schedule_config={
+            "type": "interval",
+            "every": 1,
+            "unit": "hours",
+            "payload": {"ci_window_hours": 24},
+        },
+        precheck=PRECHECK,
+        timeout_seconds=5400,
+        approval_window_seconds=900,
+        is_enabled=False,
+    )
+    row.is_preset = True
+    db_session.flush()
+    return row
+
+
+def test_apply_copies_precheck_and_previews_the_paired_schedule(
+    client: TestClient,
+    db_session: Session,
+    scheduled_flow: Any,
+    precheck_preset: Any,
+) -> None:
+    """The pre-check is applied; the user's schedule is kept and the preset's shown."""
+    url = f"{FLOWS}/{scheduled_flow.id}/apply-preset"
+    preview = client.post(
+        url, json={"preset_id": str(precheck_preset.id), "dry_run": True}
+    )
+    assert preview.status_code == 200, preview.text
+    body = preview.json()
+    assert body["changed_fields"]["precheck"]["before"] is None
+    assert body["changed_fields"]["precheck"]["after"]["checks"][0]["id"] == (
+        "main_red"
+    )
+    assert body["preset_schedule"] == {
+        "type": "interval",
+        "every": 1,
+        "unit": "hours",
+        "timezone": "UTC",
+    }
+    assert set(body["not_applied_fields"]) == {
+        "approval_window_seconds",
+        "is_enabled",
+        "schedule_config",
+        "timeout_seconds",
+    }
+    assert "schedule_config" not in body["changed_fields"]
+
+    applied = client.post(url, json={"preset_id": str(precheck_preset.id)})
+    assert applied.status_code == 200, applied.text
+    db_session.expire_all()
+    stored = crud_flow.get(db_session, id=scheduled_flow.id)
+    assert stored.precheck["checks"][0]["id"] == "main_red"
+    assert stored.schedule_config["expr"] == "0 6 * * *"
+    assert stored.timeout_seconds is None
+    assert stored.approval_window_seconds is None
+    assert stored.is_enabled is True
+
+
+def test_apply_schedule_adopts_timing_and_keeps_the_payload(
+    client: TestClient,
+    db_session: Session,
+    scheduled_flow: Any,
+    precheck_preset: Any,
+) -> None:
+    """Asked for, the preset's timing replaces the user's; their payload stays."""
+    url = f"{FLOWS}/{scheduled_flow.id}/apply-preset"
+    request = {"preset_id": str(precheck_preset.id), "apply_schedule": True}
+    preview = client.post(url, json={**request, "dry_run": True})
+    assert preview.status_code == 200, preview.text
+    change = preview.json()["changed_fields"]["schedule_config"]
+    assert change["after"] == {
+        "type": "interval",
+        "every": 1,
+        "unit": "hours",
+        "timezone": "UTC",
+        "payload": {"ci_window_hours": 48},
+    }
+    assert "schedule_config" not in preview.json()["not_applied_fields"]
+
+    assert client.post(url, json=request).status_code == 200
+    db_session.expire_all()
+    stored = crud_flow.get(db_session, id=scheduled_flow.id)
+    assert stored.schedule_config["type"] == "interval"
+    assert stored.schedule_config["payload"] == {"ci_window_hours": 48}
+    assert stored.precheck is not None
+
+
+def test_apply_schedule_refuses_a_flow_without_a_schedule_trigger(
+    client: TestClient, flow: Any, precheck_preset: Any
+) -> None:
+    """A webhook flow is not silently turned into a scheduled one."""
+    resp = client.post(
+        f"{FLOWS}/{flow.id}/apply-preset",
+        json={"preset_id": str(precheck_preset.id), "apply_schedule": True},
+    )
+    assert resp.status_code == 422
+    preview = client.post(
+        f"{FLOWS}/{flow.id}/apply-preset",
+        json={"preset_id": str(precheck_preset.id), "dry_run": True},
+    )
+    assert {"trigger_event_source", "schedule_config"} <= set(
+        preview.json()["not_applied_fields"]
+    )

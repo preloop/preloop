@@ -1,6 +1,8 @@
 import { expect, fixture, html } from '@open-wc/testing';
 import sinon from 'sinon';
 
+import { Router } from '../router';
+
 import './talk-button';
 import type { TalkButton } from './talk-button';
 import type { ManagedAgentSummary } from '../types';
@@ -25,10 +27,8 @@ describe('talk-button', () => {
     resetTalkWindowsForTests();
   });
 
-  it('opens the talk window for the agent', async () => {
-    const openStub = sinon
-      .stub(window, 'open')
-      .returns({ closed: false, focus: () => {} } as unknown as Window);
+  it('continues the conversation in place for the agent', async () => {
+    const openStub = sinon.stub(Router, 'go');
     const el = await fixture<TalkButton>(
       html`<talk-button .agent=${agent()}></talk-button>`
     );
@@ -36,16 +36,11 @@ describe('talk-button', () => {
 
     (el.querySelector('sl-button') as HTMLElement).click();
 
-    expect(openStub.firstCall.args[0]).to.equal(
-      '/console/agents/agent-1/talk?window=1'
-    );
-    expect(openStub.firstCall.args[1]).to.equal('preloop-talk-agent-1');
+    expect(openStub.firstCall.args[0]).to.equal('/console/agents/agent-1/talk');
   });
 
   it('opens the window on the session being read', async () => {
-    const openStub = sinon
-      .stub(window, 'open')
-      .returns({ closed: false, focus: () => {} } as unknown as Window);
+    const openStub = sinon.stub(Router, 'go');
     const el = await fixture<TalkButton>(
       html`<talk-button
         .agent=${agent()}
@@ -56,14 +51,12 @@ describe('talk-button', () => {
 
     (el.querySelector('sl-button') as HTMLElement).click();
     expect(openStub.firstCall.args[0]).to.equal(
-      '/console/agents/agent-1/talk?session=sess-7&window=1'
+      '/console/agents/agent-1/talk?session=sess-7'
     );
   });
 
   it('tells the window which entry point opened it', async () => {
-    const openStub = sinon
-      .stub(window, 'open')
-      .returns({ closed: false, focus: () => {} } as unknown as Window);
+    const openStub = sinon.stub(Router, 'go');
     const el = await fixture<TalkButton>(
       html`<talk-button
         .agent=${agent()}
@@ -75,7 +68,7 @@ describe('talk-button', () => {
     (el.querySelector('sl-button') as HTMLElement).click();
 
     expect(openStub.firstCall.args[0]).to.equal(
-      '/console/agents/agent-1/talk?source=dashboard-active-agents&window=1'
+      '/console/agents/agent-1/talk?source=dashboard-active-agents'
     );
   });
 

@@ -35,6 +35,42 @@ def test_start_directory_is_refused_before_delivery_to_old_sidecar() -> None:
         )
 
 
+def test_offline_sidecar_is_not_reported_as_outdated() -> None:
+    """With no sidecar connected the prompt queues; it is not an update error."""
+    agent = SimpleNamespace(
+        id="agent",
+        account_id="account",
+        control_connection_id=None,
+        session_source_type="claude_code",
+    )
+    with patch.object(
+        talk.crud_managed_agent_enrollment,
+        "get_latest_for_agent_by_type",
+        return_value=None,
+    ):
+        features = talk.sidecar_features(MagicMock(), agent)
+    assert features["connected"] is False
+    talk.require_features(features, ["start_directory", "followup_prompts"])
+
+
+def test_connected_sidecar_without_report_is_still_outdated() -> None:
+    """A connected sidecar that never reported features must update."""
+    agent = SimpleNamespace(
+        id="agent",
+        account_id="account",
+        control_connection_id="live",
+        session_source_type="claude_code",
+    )
+    with patch.object(
+        talk.crud_managed_agent_enrollment,
+        "get_latest_for_agent_by_type",
+        return_value=None,
+    ):
+        features = talk.sidecar_features(MagicMock(), agent)
+    with pytest.raises(talk.TalkCapabilityError, match="working directories"):
+        talk.require_features(features, ["start_directory"])
+
+
 @pytest.mark.parametrize(
     "directory",
     ["/work/example", "C:/work/example", r"C:\work\example", r"\\host\share\example"],

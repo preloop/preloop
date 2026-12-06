@@ -19,7 +19,7 @@ agent:
 | `control_capabilities` | `string[]` | Built from what the agent's plugin reports in its `hello`/`capabilities` event, intersected with what the server supports. No hardcoded list. |
 | `control_online` | `bool` | A control channel is connected now. |
 | `control_offline_reason` | `string \| null` | *new*. `null` when online. Otherwise one of `agent_inactive`, `not_installed`, `never_connected`, `sidecar_stopped`, `disconnected` (OpenCode reports `sidecar_stopped` only when neither an OpenCode window nor its headless sidecar is connected). Clients must show unknown values as-is. Clients show it next to the agent and in Talk. |
-| `control_models` | `{id, label}[]` | *new*. Models the plugin reports as selectable. Empty when `set_model` is not a capability. |
+| `control_models` | `{id, label}[]` | *new*. Models the plugin reports as selectable, at most 50. The current model is always included and listed first, even when the plugin reports it past the 50th entry. Empty when `set_model` is not a capability. |
 | `control_modes` | `{id, label}[]` | *new*. Modes (for example `default`, `plan`, `accept_edits`, `full_auto`) the plugin reports. |
 | `control_current_model` | `string \| null` | *new*. Model the plugin reports as active. |
 | `control_current_mode` | `string \| null` | *new*. Mode the plugin reports as active (presence key `current_mode`). `null` until the plugin reports one; clients then rely on `mode_changed`. |
@@ -49,7 +49,11 @@ Response (202) adds *new* `delivery: "immediate" | "queued"`:
 - `queued`: a turn is running, or the agent is offline. The prompt is stored
   and delivered in order when the turn ends or the agent reconnects.
   `queue_position` (*new*, 1-based) and, when offline,
-  `control_offline_reason` are set.
+  `control_offline_reason` are set. While no sidecar is connected the server
+  does not know its features, so an offline agent never answers "the
+  sidecar needs an update"; that 409 only comes from a connected sidecar that
+  lacks a feature. Clients show one offline state ("Offline. Your message
+  is sent when the agent reconnects"), not one banner per reason.
 
 `note_id` is always `null` from this endpoint. A follow-up typed into Talk is
 never converted into a note. The only errors are 4xx for an agent that cannot
@@ -86,6 +90,14 @@ file, 5 files per prompt. Returns
 `file`). Pass the ids in
 `attachment_ids` on the prompt. Unused attachments expire after 24 hours.
 
+`GET /api/v1/agents/{agent_id}/control/attachments/{attachment_id}/preview`
+*new* serves an attached image to a signed-in viewer of the agent's sessions
+(the viewer's own bearer token, permission `view_runtime_sessions`), for the
+thumbnail under a sent prompt. Images only, with the stored `content_type`
+(`image/png`, `image/jpeg`, `image/gif` or `image/webp`). It returns 404 for a
+file that is not an image, an unknown or another account's attachment, or one
+that has expired (24 hours after upload); clients then show the filename.
+
 ## 5. Approvals with scope
 
 `POST /api/v1/approval-requests/{request_id}/approve` accepts *new*
@@ -121,7 +133,8 @@ Account WebSocket topic `session_progress`, payload per event:
   `tool_start`, `tool_end`, `usage`, *new* `waiting_input`, `prompt_queued`,
   `prompt_dequeued`, `model_changed`, `mode_changed`, `file_edit` (carries
   `path` and a unified `diff`, capped at 64 KB); `diff_truncated: true` when cut).
-- Client-facing fields: `turn_completed` carries `final_text`;
+- Client-facing fields: `tool_start` and `tool_end` carry `call_id` (pair
+  them by it), `tool_name` and `status`; `turn_completed` carries `final_text`;
   `waiting_input` carries `reason` and `text`; `prompt_queued` and
   `prompt_dequeued` carry `queued_command_id` and `position` (`prompt_dequeued`
   adds `reason: sent|cancelled`). A top-level `command_id` on an event always
@@ -160,10 +173,48 @@ Users can switch each category off in notification preferences.
 ```
 
 Live sessions first, then recent ones (last 7 days) by `last_activity_at`
-descending. `cursor` is the opaque `next_cursor` from the previous page. This is the
+descending. `managed_agent_id` is `null` when the session's agent no longer
+exists (its `control_offline_reason` is then `not_installed`); clients must
+accept that row rather than fail the page. Only conversations are listed: a session with no prompt, reply
+or transcript row (an agent's onboarding or presence session) is left out.
+`title` is the session title, or, when it has none, the first line of the
+first prompt (at most 120 characters). `status` is `ended` only when the
+session cannot take another prompt: a Claude Code or Codex session whose
+process exited (for example because its sidecar restarted) is resumed by the
+next prompt and is listed as `idle`. `cursor` is the opaque `next_cursor` from the previous page.
+`managed_agent_id=` limits the list to one agent (404 when it is not the
+caller's); with it, `status=all` also reaches past the 7-day window, so
+`status=all&limit=1&managed_agent_id=…` is that agent's latest conversation. This is the
 sessions-first home for mobile and web.
 
-## 9. Plugin wire (server <-> claude/codex/opencode plugins)
+## 9. Session timeline rows
+
+Clients render the thread from the session's activity rows
+(`activity_type: "agent_control_message"`, `items[]` of the session detail).
+Render by `metadata.role` and `metadata.kind`, never by `title` alone:
+
+| Row | `metadata` | `title` | Render as |
+| --- | --- | --- | --- |
+| Prompt typed in Talk | `kind: "operator_command"`, no `role` | `Operator message` | User bubble. `status` `queued`/`pending` or `prompt_delivery: "queued"` means it waits behind the running turn. |
+| Agent reply | `role: "assistant"`, `source: "agent_control_result"` | `Assistant message` | Assistant message. Stored once per turn. |
+| Text the agent wrote between tool calls | `role: "assistant"`, `source: "agent_control_progress"` | `Assistant message` | Assistant message. |
+| Interrupt | `kind: "interrupt"` | `Interrupted` | One "Interrupted" divider, never a bubble. |
+
+A prompt row that carried files has
+`metadata.attachments: [{attachment_id, filename, content_type, kind, preview_url}]`.
+`kind` is `image` or `file`; `preview_url` is the relative preview path above
+for images and `null` for files. Load it from the same origin with the
+viewer's token and show the filename when it fails.
+
+Not stored any more: the streamed copy of the final reply (the server drops
+progress rows that repeat the reply when the result arrives), the
+turn-summary line ("Turn completed in N ms; tokens: N"; still broadcast to
+live viewers as a `command_progress` of kind `summary`), and the runtime's
+"interrupted" acknowledgement of an interrupt (a partial reply returned on
+interrupt is kept as an agent reply). Sessions recorded before this
+change may still hold such rows.
+
+## 10. Plugin wire (server <-> claude/codex/opencode plugins)
 
 - Presence `capabilities` frame (and the `session_mode` frame when the values
   change) carries `capability_ids: string[]` (section 1 ids the plugin

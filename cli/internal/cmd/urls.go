@@ -39,10 +39,26 @@ func checkInstanceCompatibility(origin string) error {
 	if info.Accepts(version.Version) {
 		return nil
 	}
-	installer := strings.TrimRight(origin, "/") + "/install/cli"
-	command := "curl -fsSL " + shellQuoteArg(installer) + " | sh"
-	if runtime.GOOS == "windows" {
-		command = "irm '" + strings.ReplaceAll(installer+".ps1", "'", "''") + "' | iex"
+	return fmt.Errorf("CLI %s is outside this instance's supported range (%s to %s), so run %s", version.Version, info.MinClientVersion, info.MaxClientVersion, instanceInstallCommand(origin, runtime.GOOS))
+}
+
+// cloudOrigin hosts the CLI installer for every instance.
+const cloudOrigin = "https://preloop.ai"
+
+// instanceInstallCommand is the command that installs the CLI version the
+// instance at origin accepts. The installer always comes from preloop.ai;
+// PRELOOP_URL makes it ask that instance which version to install.
+func instanceInstallCommand(origin, goos string) string {
+	origin = strings.TrimRight(origin, "/")
+	if goos == "windows" {
+		command := "irm " + cloudOrigin + "/install/cli.ps1 | iex"
+		if origin == cloudOrigin {
+			return command
+		}
+		return "$env:PRELOOP_URL = '" + strings.ReplaceAll(origin, "'", "''") + "'; " + command
 	}
-	return fmt.Errorf("CLI %s is outside this instance's supported range (%s to %s), so run %s", version.Version, info.MinClientVersion, info.MaxClientVersion, command)
+	if origin == cloudOrigin {
+		return "curl -fsSL " + cloudOrigin + "/install/cli | sh"
+	}
+	return "curl -fsSL " + cloudOrigin + "/install/cli | PRELOOP_URL=" + shellQuoteArg(origin) + " sh"
 }

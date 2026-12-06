@@ -1,19 +1,13 @@
 /**
- * One browser window per chat.
+ * Talk routes.
  *
- * A chat must own its viewport: bottom-anchored, its own scroll, an input
- * pinned under it. A tab inside a document-scrolled console page cannot do
- * that, and a modal takes the page hostage while you talk. So Talk opens the
- * talk route in its own small window, the way GCP opens SSH-in-browser, and
- * the OS handles moving, resizing and alt-tabbing it for free.
- *
- * Every Talk entry point goes through `openTalkWindow` so that a second click
- * anywhere focuses the window that is already open for that agent instead of
- * opening a second one.
+ * Talk continues a conversation in place, inside the console, the way the
+ * sessions list opens it. Every Talk entry point goes through
+ * `openTalkWindow` so they all land on the same route. The `?window=1` form
+ * (console chrome off) is kept for popups an older console opened.
  */
 import { Router } from '../router';
 
-import { showToast } from '../components/confirm-dialog';
 import type { ManagedAgentSummary, RuntimeSessionSummary } from '../types';
 
 /** Default window size: a phone-shaped column, wide enough for a paragraph. */
@@ -166,69 +160,33 @@ export function isPhoneViewport(): boolean {
   );
 }
 
-/** Windows this tab opened, so a second click focuses instead of reopening. */
-const openWindows = new Map<string, { win: Window; key: string }>();
-
-/** Test seam: forget the windows this tab believes it opened. */
-export function resetTalkWindowsForTests(): void {
-  openWindows.clear();
-}
+/** Test seam kept for older tests; no popups are tracked any more. */
+export function resetTalkWindowsForTests(): void {}
 
 export interface OpenTalkWindowResult {
-  /** 'window' opened or focused a popup, 'navigated' is the phone form. */
-  outcome: 'window' | 'focused' | 'navigated' | 'blocked';
-  win: Window | null;
+  /**
+   * 'navigated': the console moved to the Talk route in this tab.
+   * 'deferred': the caller asked to navigate itself once its request lands.
+   */
+  outcome: 'navigated' | 'deferred';
+  win: null;
 }
 
 /**
- * Must be called synchronously from a click handler: a `window.open` after an
- * await has lost the user gesture and every browser blocks it.
+ * Continue a conversation in place: Talk is a console page, like the
+ * sessions list it is opened from, so the back button returns there. The
+ * `?window=1` route still renders for a popup opened by an older console, but
+ * nothing opens a new popup.
  */
 export function openTalkWindow(
   agent: AgentLike | string,
   session?: SessionLike | RuntimeSessionSummary,
   options: TalkWindowOptions = {}
 ): OpenTalkWindowResult {
+  if (options.deferNavigation) return { outcome: 'deferred', win: null };
   const agentId = typeof agent === 'string' ? agent : agent.id;
-  const url = talkWindowUrl(agentId, session, options);
-  // The entry point is attribution, not identity: a window opened from the
-  // dashboard and clicked again from the header chip is the same conversation
-  // and must be focused, not reloaded with a different `source`.
-  const key = talkWindowUrl(agentId, session);
-
-  if (isPhoneViewport()) {
-    Router.go(talkRoutePath(agentId, session, options));
-    return { outcome: 'navigated', win: null };
-  }
-
-  const existing = openWindows.get(agentId);
-  if (existing && !existing.win.closed) {
-    if (existing.key === key) {
-      existing.win.focus();
-      return { outcome: 'focused', win: existing.win };
-    }
-    openWindows.delete(agentId);
-  }
-
-  const geometry = readTalkWindowGeometry(agentId);
-  const win = window.open(
-    options.deferNavigation ? 'about:blank' : url,
-    talkWindowName(agentId),
-    talkWindowFeatures(geometry)
-  );
-
-  if (!win) {
-    showToast('Your browser blocked the window', 'warning', {
-      label: 'Open in a new tab',
-      onClick: () =>
-        window.open(talkRoutePath(agentId, session, options), '_blank'),
-    });
-    return { outcome: 'blocked', win: null };
-  }
-
-  openWindows.set(agentId, { win, key });
-  win.focus();
-  return { outcome: 'window', win };
+  Router.go(talkRoutePath(agentId, session, options));
+  return { outcome: 'navigated', win: null };
 }
 
 /** Longest subject a window title carries before it is cut. */
