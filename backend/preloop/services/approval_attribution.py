@@ -31,8 +31,10 @@ from __future__ import annotations
 
 import logging
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,6 +44,7 @@ from preloop.models.models.api_key import ApiKey
 from preloop.models.crud import crud_flow_execution
 from preloop.models.models.managed_agent import ManagedAgent
 from preloop.models.models.runtime_session import RuntimeSession
+from preloop.models.models.user import User
 from preloop.models.schemas.approval_request import (
     ApprovalAgentSummary,
     ApprovalApiKeySummary,
@@ -107,6 +110,25 @@ def attribution_from_user_context(user_context: Any) -> CallerAttribution:
     )
 
 
+#: Attribution of a non-MCP caller that authenticated itself (the CLI
+#: bridge's /agents/items routes). Consulted before the MCP user context.
+_attribution_override: ContextVar[Optional[CallerAttribution]] = ContextVar(
+    "approval_caller_attribution_override", default=None
+)
+
+
+@contextmanager
+def caller_attribution_override(
+    attribution: CallerAttribution,
+) -> Iterator[None]:
+    """Attribute approvals created inside the block to ``attribution``."""
+    token = _attribution_override.set(attribution)
+    try:
+        yield
+    finally:
+        _attribution_override.reset(token)
+
+
 def current_caller_attribution() -> CallerAttribution:
     """Attribution for the MCP request being served, if there is one.
 
@@ -114,6 +136,9 @@ def current_caller_attribution() -> CallerAttribution:
     than raising: an approval must still be creatable when we cannot say who
     asked, it just shows fewer links.
     """
+    override = _attribution_override.get()
+    if override is not None:
+        return override
     try:
         from preloop.services.dynamic_fastmcp_http import get_current_user_context
 
@@ -289,6 +314,43 @@ async def _load_runs_async(
         return {}
 
 
+def _decider_id(request: Any) -> Optional[uuid.UUID]:
+    """The user who decided a human item, or None when nobody is named.
+
+    Only rows with ``item_kind`` carry an answerer. A terminal answer is
+    unverified and an applied default has no person behind it, so both read
+    as None, like any item that is still open.
+    """
+    if getattr(request, "item_kind", None) is None:
+        return None
+    if getattr(request, "status", None) not in ("approved", "declined"):
+        return None
+    if getattr(request, "answered_via", None) in ("terminal", "default"):
+        return None
+    votes = getattr(request, "responses", None)
+    for vote in reversed(votes if isinstance(votes, list) else []):
+        user_id = vote.get("user_id") if isinstance(vote, dict) else None
+        if user_id and user_id != "anonymous":
+            return _as_uuid(user_id)
+    return None
+
+
+def _user_display_name(user: Any) -> Optional[str]:
+    """A person's name as surfaces show it: full name, else username, else email."""
+    for attribute in ("full_name", "username", "email"):
+        value = getattr(user, attribute, None)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _apply_answered_by(rows: Sequence[Any], deciders: Dict[Any, Any]) -> None:
+    """Set ``answered_by`` on each row from the loaded deciding users."""
+    for request in rows:
+        user = deciders.get(_decider_id(request))
+        request.answered_by = _user_display_name(user) if user is not None else None
+
+
 def _apply_attribution(
     rows: Sequence[Any],
     agents: Dict[Any, Any],
@@ -364,8 +426,10 @@ def attach_attribution(db: Session, requests: Sequence[Any]) -> List[Any]:
         db, RuntimeSession, (r.runtime_session_id for r in rows), accounts
     )
     runs = _load_runs(db, (_as_uuid(r.execution_id) for r in rows), accounts)
+    deciders = _load_by_id(db, User, (_decider_id(r) for r in rows), accounts)
 
     _apply_attribution(rows, agents, api_keys, sessions, runs)
+    _apply_answered_by(rows, deciders)
     return list(requests)
 
 
@@ -395,8 +459,12 @@ async def attach_attribution_async(
     runs = await _load_runs_async(
         db, (_as_uuid(r.execution_id) for r in rows), accounts
     )
+    deciders = await _load_by_id_async(
+        db, User, (_decider_id(r) for r in rows), accounts
+    )
 
     _apply_attribution(rows, agents, api_keys, sessions, runs)
+    _apply_answered_by(rows, deciders)
     return list(requests)
 
 

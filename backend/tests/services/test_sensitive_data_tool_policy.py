@@ -925,3 +925,106 @@ async def test_tool_predicate_uses_live_dispatch(
         else:
             notice.assert_called_once()
             assert approval.call_args.kwargs.get("workflow_id") is None
+
+
+# ---------------------------------------------------------------------------
+# ask_user's human-item parameters reach the rules on the MCP path
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def ask_user_mcp(proxied, monkeypatch, user_context):
+    """The ``proxied`` harness plus a builtin ``ask_user`` stand-in."""
+    from preloop.services import human_items
+
+    mcp, _client, evaluate, _approval = proxied
+    calls: list[dict] = []
+
+    async def ask_user(question: str) -> str:
+        calls.append(
+            {"question": question, "items": human_items.ask_user_item_args.get()}
+        )
+        return "asked"
+
+    mcp.tool()(ask_user)
+    monkeypatch.setattr(
+        mcp,
+        "list_tools",
+        AsyncMock(
+            return_value=[
+                Tool(name="save_note", description="Save", parameters={}),
+                Tool(name="ask_user", description="Ask", parameters={}),
+            ]
+        ),
+    )
+    user_context.enabled_default_tools = ["ask_user"]
+    token = human_items.ask_user_item_args.set(None)
+    yield mcp, evaluate, calls
+    human_items.ask_user_item_args.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_a_deny_rule_sees_ask_user_item_parameters(
+    ask_user_mcp, monkeypatch, mocker
+) -> None:
+    """Same refusal as the /agents/items route: sensitive data in ``blocks``."""
+    mcp, _evaluate, calls = ask_user_mcp
+    mocker.patch.object(policy_evaluator, "_log_policy_decision_async")
+    _install_policy(monkeypatch, _config(_rule()))
+    result = await mcp.call_tool(
+        "ask_user", {"question": "Which card?", "blocks": f"charge {CARD}"}
+    )
+    assert result.is_error
+    assert "block-cards" in result.content[0].text
+    assert "4111" not in result.content[0].text
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_access_rules_see_ask_user_item_parameters(
+    ask_user_mcp, monkeypatch
+) -> None:
+    mcp, evaluate, calls = ask_user_mcp
+    _install_policy(monkeypatch, None)
+    await mcp.call_tool(
+        "ask_user", {"question": "Which region?", "blocks": "release", "kind": "act"}
+    )
+    tool_args = evaluate.call_args.kwargs["tool_args"]
+    assert tool_args["blocks"] == "release" and tool_args["kind"] == "act"
+    assert calls and calls[0]["items"] == {"blocks": "release", "kind": "act"}
+
+
+@pytest.mark.asyncio
+async def test_a_redacting_rule_redacts_ask_user_item_parameters(
+    ask_user_mcp, monkeypatch, mocker
+) -> None:
+    """The tool reads redacted item values; the raw address never reaches it."""
+    mcp, _evaluate, calls = ask_user_mcp
+    mocker.patch.object(policy_evaluator, "_log_policy_decision_async")
+    mocker.patch.object(tool_policy, "schedule_policy_notice")
+    _install_policy(
+        monkeypatch,
+        _config(
+            _rule(
+                id="redact-email",
+                types=["email"],
+                action="redact",
+                redact_upstream=True,
+            )
+        ),
+    )
+    result = await mcp.call_tool(
+        "ask_user",
+        {
+            "question": "Which region?",
+            "blocks": "mail jane.doe@example.com",
+            "kind": "act",
+        },
+    )
+    assert not result.is_error
+    assert len(calls) == 1
+    items = calls[0]["items"]
+    assert set(items) == {"blocks", "kind"} and items["kind"] == "act"
+    assert "jane.doe@example.com" not in items["blocks"]
+    assert items["blocks"].startswith("mail ")
+    assert calls[0]["question"] == "Which region?"

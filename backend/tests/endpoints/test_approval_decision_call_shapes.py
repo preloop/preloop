@@ -145,6 +145,120 @@ def test_authenticated_decline_shapes(
     assert service.decline_request.await_args.args[1] == (body or {}).get("comment")
 
 
+# Human items: the bodies the console's "Needs you" rows send. They mirror
+# buildApprovalDecisionBody in the frontend, which always sends ``approved``
+# and ``comment`` and adds ``selected_option`` / ``answer_text`` when set.
+
+
+def _item(db_session, test_user, kind: str) -> ApprovalRequest:
+    row = _pending(db_session, test_user)
+    row.tool_name = "ask_user"
+    row.tool_args = {"is_question": True, "question": "Rotate the key?"}
+    row.item_kind = kind
+    db_session.flush()
+    return row
+
+
+def test_act_item_done_is_an_approve_with_the_done_option(
+    client: TestClient, db_session, test_user, service
+):
+    row = _item(db_session, test_user, "act")
+    service.get_approval_request.return_value = row
+    service.approve_request.side_effect = lambda *a, **k: _row_as(row, "approved")
+    response = client.post(
+        f"/api/v1/approval-requests/{row.id}/approve",
+        json={"approved": True, "comment": None, "selected_option": "Done"},
+    )
+    assert response.status_code == 200, response.text
+    assert service.approve_request.await_args.args[1] == "Done"
+    assert response.json()["item_kind"] == "act"
+
+
+def test_act_item_skip_is_a_decline_with_the_skipped_comment(
+    client: TestClient, db_session, test_user, service
+):
+    row = _item(db_session, test_user, "act")
+    service.get_approval_request.return_value = row
+    service.decline_request.side_effect = lambda *a, **k: _row_as(row, "declined")
+    response = client.post(
+        f"/api/v1/approval-requests/{row.id}/decline",
+        json={"approved": False, "comment": "Skipped"},
+    )
+    assert response.status_code == 200, response.text
+    assert service.decline_request.await_args.args[1] == "Skipped"
+
+
+def test_provide_item_takes_a_free_text_answer(
+    client: TestClient, db_session, test_user, service
+):
+    row = _item(db_session, test_user, "provide")
+    service.get_approval_request.return_value = row
+    service.approve_request.side_effect = lambda *a, **k: _row_as(row, "approved")
+    response = client.post(
+        f"/api/v1/approval-requests/{row.id}/approve",
+        json={"approved": True, "comment": None, "answer_text": "sk-test-value"},
+    )
+    assert response.status_code == 200, response.text
+    assert service.approve_request.await_args.args[1] == "sk-test-value"
+
+
+@pytest.mark.parametrize("route", ["approve", "decide"])
+@pytest.mark.parametrize(
+    "body",
+    [{"approved": True, "comment": None}, {"approved": True, "answer_text": "  "}],
+    ids=["bare-approve", "blank-answer"],
+)
+def test_provide_item_without_a_value_is_refused(
+    client: TestClient, db_session, test_user, service, route, body
+):
+    row = _item(db_session, test_user, "provide")
+    service.get_approval_request.return_value = row
+    response = client.post(f"/api/v1/approval-requests/{row.id}/{route}", json=body)
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"]["code"] == "item_value_required"
+    service.approve_request.assert_not_called()
+
+
+def test_provide_item_can_still_be_skipped(
+    client: TestClient, db_session, test_user, service
+):
+    row = _item(db_session, test_user, "provide")
+    service.get_approval_request.return_value = row
+    service.decline_request.side_effect = lambda *a, **k: _row_as(row, "declined")
+    response = client.post(
+        f"/api/v1/approval-requests/{row.id}/decline",
+        json={"approved": False, "comment": "Skipped"},
+    )
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize("kind", ["act", "decide"])
+def test_bare_approve_stays_valid_for_act_and_decide_items(
+    client: TestClient, db_session, test_user, service, kind
+):
+    row = _item(db_session, test_user, kind)
+    service.get_approval_request.return_value = row
+    service.approve_request.side_effect = lambda *a, **k: _row_as(row, "approved")
+    response = client.post(f"/api/v1/approval-requests/{row.id}/approve")
+    assert response.status_code == 200, response.text
+
+
+def test_batch_approve_leaves_a_provide_item_for_its_own_answer(
+    client: TestClient, db_session, test_user, service
+):
+    row = _item(db_session, test_user, "provide")
+    service.get_approval_request.return_value = row
+    response = client.post(
+        "/api/v1/approval-requests/decide-batch",
+        json={"ids": [str(row.id)], "approved": True},
+    )
+    assert response.status_code == 200, response.text
+    (result,) = response.json()["results"]
+    assert result["ok"] is False
+    assert result["error"] == "This item asks for a value; open it to answer"
+    service.approve_request.assert_not_called()
+
+
 def test_cli_reason_body_is_accepted_and_stored(client, db_session, test_user, service):
     row = _pending(db_session, test_user)
     service.get_approval_request.return_value = row
