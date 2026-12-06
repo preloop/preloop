@@ -225,3 +225,12 @@ def test_snapshot_exposes_reported_ids_models_and_modes() -> None:
     assert snapshot["modes"] == [{"id": "plan", "label": "Plan"}]
     assert snapshot["current_model"] == "model-a"
     assert snapshot["current_mode"] == "plan"
+
+
+def test_reported_choices_keep_the_current_model_past_the_cap() -> None:
+    """A large catalog must not push the active model out of the picker."""
+    catalog = [{"id": f"provider/model-{n}"} for n in range(60)]
+    catalog.append({"id": "stub/stub-model", "label": "Stub"})
+    choices = reported_choices(catalog, current="stub/stub-model")
+    assert len(choices) == 50
+    assert choices[0] == {"id": "stub/stub-model", "label": "Stub"}

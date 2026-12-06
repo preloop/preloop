@@ -732,6 +732,9 @@ func removeApprovalHooks(agent AgentConfig, out io.Writer) error {
 			}
 		}
 	case permissionSourceClaudeCode:
+		if err := removeHumanItems(); err != nil {
+			return err
+		}
 		// settings.json holds unrelated user settings, so never delete the file.
 		for _, event := range []string{"PreToolUse", claudePromptExpansionEvent} {
 			if err := removeNestedCommandHook(configPath, event, false); err != nil {

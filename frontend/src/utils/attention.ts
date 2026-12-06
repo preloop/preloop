@@ -215,6 +215,28 @@ export interface AttentionApprovalRef {
    * the row has to say who is asking as precisely as the detail page does.
    */
   attribution?: AttributionSource;
+  /** Set on human items ("Needs you"); absent on approvals and legacy rows. */
+  humanItem?: HumanItemRef;
+}
+
+export type HumanItemKind = 'decide' | 'act' | 'provide';
+
+/** What a "Needs you" row shows and answers with, read from the API row. */
+export interface HumanItemRef {
+  kind: HumanItemKind;
+  question: string;
+  options: string[];
+  allowFreeText: boolean;
+  /** `now` only while the asking agent is still at its terminal. */
+  effectiveUrgency: string | null;
+  dueAt: string | null;
+  repoKey: string | null;
+  blocks: string | null;
+  source: string | null;
+  defaultOption: string | null;
+  continuationMode: string;
+  /** Written by the asking agent, never by a person. */
+  brief: string | null;
 }
 
 /** The shape of a stored dismissal the rules need; the API type is assignable. */
@@ -238,6 +260,8 @@ export interface AttentionResult {
   items: AttentionItem[];
   /** Hidden by a dismissal that still matches; listed at the foot of the page. */
   dismissed: DismissedAttentionItem[];
+  /** The "Needs you" lanes, from the same items. */
+  needsYou: NeedsYouSection;
 }
 
 /**
@@ -272,6 +296,27 @@ export interface AttentionApproval {
   runtime_session_id?: string | null;
   execution_id?: string | null;
   tool_args?: Record<string, unknown> | null;
+  /** Human item columns; null on approvals and legacy questions. */
+  item_kind?: string | null;
+  urgency?: string | null;
+  effective_urgency?: string | null;
+  due_at?: string | null;
+  repo_key?: string | null;
+  last_polled_at?: string | null;
+  answered_via?: string | null;
+  /** Name of the person who answered; null for defaults and terminals. */
+  answered_by?: string | null;
+  picked_up_at?: string | null;
+  defaulted_at?: string | null;
+  held_at?: string | null;
+  /** The answer was not collected in time; the row can be dismissed. */
+  delivery_stale?: boolean | null;
+  resolved_at?: string | null;
+  approver_comment?: string | null;
+  /** `caller_stopped_at` says the waiting caller is gone. */
+  rule_context?: Record<string, unknown> | null;
+  /** Set once the CLI bridge showed the question in a dialog. */
+  dialog_shown?: boolean | null;
 }
 
 export interface AttentionFlowExecution {
@@ -313,6 +358,11 @@ export interface AttentionInputs {
   /** Classifiers with requests blocked as unavailable in the last hour. */
   classifierStatus?: AttentionClassifierStatus[];
   mcpFindings?: MCPFinding[];
+  /**
+   * Resolved requests, for the "Answered, not picked up" lane. Only human
+   * items with a non-waiting continuation are read from it.
+   */
+  answeredItems?: AttentionApproval[];
   /** A report permalink can open its resolved evidence without adding alerts. */
   focusedItemId?: string;
   extensionItems?: PreparedExtensionAttentionItem[];
@@ -468,11 +518,14 @@ function approvalItems(
           ? 'just requested'
           : `pending ${elapsed}`;
       const detail = joinReasons([requester, waiting]);
+      const humanItem = humanItemRef(approval);
       return {
         id: `approval:${approval.id}`,
         kind: 'approval' as const,
-        severity: 'critical' as const,
-        title,
+        title: humanItem ? humanItem.question : title,
+        // Approvals keep their red dot; a human item is amber: it needs a
+        // person, it is not a failure.
+        severity: humanItem ? ('warning' as const) : ('critical' as const),
         detail,
         href: `/console/approval/${approval.id}`,
         at: approval.requested_at || null,
@@ -498,9 +551,270 @@ function approvalItems(
             execution_id: approval.execution_id,
             tool_args: approval.tool_args,
           },
+          ...(humanItem ? { humanItem } : {}),
         },
       };
     });
+}
+
+function stringOrNull(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() !== '' ? value : null;
+}
+
+function recordOf(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+/**
+ * The human-item part of an API row, or undefined for an approval or a
+ * question filed without a kind. Those rows render exactly as before.
+ */
+export function humanItemRef(
+  approval: AttentionApproval
+): HumanItemRef | undefined {
+  const kind = approval.item_kind;
+  if (kind !== 'decide' && kind !== 'act' && kind !== 'provide') {
+    return undefined;
+  }
+  const args = recordOf(approval.tool_args);
+  const continuation = recordOf(args.continuation);
+  const options = Array.isArray(args.options)
+    ? args.options.filter(
+        (option): option is string => typeof option === 'string'
+      )
+    : [];
+  return {
+    kind,
+    question:
+      stringOrNull(args.question) ||
+      approval.question ||
+      approval.summary ||
+      approval.tool_name ||
+      'Question',
+    options,
+    allowFreeText: args.allow_free_text !== false,
+    effectiveUrgency: approval.effective_urgency || null,
+    dueAt: approval.due_at || null,
+    repoKey: approval.repo_key || null,
+    blocks: stringOrNull(args.blocks),
+    source: stringOrNull(args.source),
+    defaultOption: stringOrNull(args.default_option),
+    continuationMode: stringOrNull(continuation.mode) || 'waiting',
+    brief: stringOrNull(continuation.brief),
+  };
+}
+
+export type NeedsYouLaneKey = 'waiting' | 'decisions' | 'todo' | 'answered';
+
+/** Rows drawn per lane; the rest are a count. */
+export const NEEDS_YOU_LANE_LIMIT = 5;
+
+export const NEEDS_YOU_LANE_TITLES: Record<NeedsYouLaneKey, string> = {
+  waiting: 'Waiting now',
+  decisions: 'Decisions',
+  todo: 'To do',
+  answered: 'Answered, not picked up',
+};
+
+/** An answered human item the asking agent has not collected yet. */
+export interface NeedsYouAnsweredRow {
+  id: string;
+  /** Dismissal fingerprint: a new answer brings the row back. */
+  fingerprint: string;
+  question: string;
+  answer: string;
+  /** "answered in terminal, unverified", "default applied …", or a name. */
+  provenance: string;
+  brief: string | null;
+  blocks: string | null;
+  repoKey: string | null;
+  resolvedAt: string | null;
+  /** The API flagged the delivery as stale; the row can be dismissed. */
+  stale: boolean;
+}
+
+export interface NeedsYouLane<T> {
+  key: NeedsYouLaneKey;
+  title: string;
+  /** At most NEEDS_YOU_LANE_LIMIT rows. */
+  rows: T[];
+  total: number;
+  /** Rows not drawn: `total - rows.length`. */
+  more: number;
+}
+
+export interface NeedsYouSection {
+  /** Non-empty open lanes in order: waiting, decisions, to do. */
+  open: NeedsYouLane<AttentionItem>[];
+  /** The answered lane, or null when it is empty. */
+  answered: NeedsYouLane<NeedsYouAnsweredRow> | null;
+  /** Items a person has something to do with (the open lanes). */
+  count: number;
+}
+
+/** Which open lane an attention item belongs to; null for non-approvals. */
+export function needsYouLaneOf(item: AttentionItem): NeedsYouLaneKey | null {
+  if (item.kind !== 'approval' || !item.approval) return null;
+  const human = item.approval.humanItem;
+  if (!human || human.effectiveUrgency === 'now') return 'waiting';
+  return human.kind === 'decide' ? 'decisions' : 'todo';
+}
+
+/** Earliest due date first, undated last, then items that block something. */
+function compareByDueThenBlocks(
+  left: AttentionItem,
+  right: AttentionItem
+): number {
+  const l = left.approval?.humanItem;
+  const r = right.approval?.humanItem;
+  const lDue = l?.dueAt ? timestampOf(l.dueAt) : null;
+  const rDue = r?.dueAt ? timestampOf(r.dueAt) : null;
+  if (lDue !== rDue) {
+    if (lDue === null) return 1;
+    if (rDue === null) return -1;
+    return lDue - rDue;
+  }
+  const lBlocks = l?.blocks || '';
+  const rBlocks = r?.blocks || '';
+  if (!lBlocks !== !rBlocks) return lBlocks ? -1 : 1;
+  return lBlocks.localeCompare(rBlocks);
+}
+
+/** Dismissal id of an answered row; never collides with `approval:<id>`. */
+export function answeredItemId(approvalId: string): string {
+  return `answered:${approvalId}`;
+}
+
+function answeredItemFingerprint(approval: AttentionApproval): string {
+  return `resolved:${approval.resolved_at || ''}`;
+}
+
+/** Who or what answered, in the words the row shows. */
+export function answerProvenance(approval: AttentionApproval): string {
+  // defaulted_at stays set when a person overrules the default, so only
+  // answered_via says whether the default is still the answer.
+  if (approval.answered_via === 'default') {
+    const at = approval.defaulted_at || approval.resolved_at;
+    // The date only: the row is about which answer, not when to the second.
+    return at ? `default applied ${at.slice(0, 10)}` : 'default applied';
+  }
+  if (approval.answered_via === 'terminal') {
+    return 'answered in terminal, unverified';
+  }
+  if (approval.answered_by) return approval.answered_by;
+  return approval.answered_via
+    ? `answered in ${approval.answered_via}`
+    : 'answered';
+}
+
+/**
+ * Whether the backend delivers this answer to a later session, mirroring
+ * `answer_is_owed` in the backend: a `resume` item, every applied default
+ * (and a correction to one), and a `waiting` item whose caller is gone or
+ * that the CLI bridge showed in a dialog. A `record` item is only recorded.
+ */
+export function answerIsOwed(
+  approval: AttentionApproval,
+  human: HumanItemRef
+): boolean {
+  if (approval.status !== 'approved' && approval.status !== 'declined') {
+    return false;
+  }
+  if (approval.defaulted_at) return true;
+  if (human.continuationMode === 'resume') return true;
+  if (human.continuationMode !== 'waiting') return false;
+  const ruleContext = recordOf(approval.rule_context);
+  return (
+    Boolean(ruleContext.caller_stopped_at) ||
+    (approval.dialog_shown !== null && approval.dialog_shown !== undefined)
+  );
+}
+
+function answerText(approval: AttentionApproval): string {
+  if (approval.approver_comment) return approval.approver_comment;
+  const structured = (approval as { structured_answer?: unknown })
+    .structured_answer;
+  if (structured) return JSON.stringify(structured);
+  return approval.status === 'declined' ? 'Skipped' : '';
+}
+
+function lane<T>(key: NeedsYouLaneKey, all: T[]): NeedsYouLane<T> {
+  const rows = all.slice(0, NEEDS_YOU_LANE_LIMIT);
+  return {
+    key,
+    title: NEEDS_YOU_LANE_TITLES[key],
+    rows,
+    total: all.length,
+    more: all.length - rows.length,
+  };
+}
+
+/**
+ * The "Needs you" lanes. The open lanes are cut from the same attention items
+ * the Overview strip counts, so the two cannot disagree. Answered items are
+ * shown but not counted: nobody has anything left to do with them.
+ */
+export function deriveNeedsYou(
+  items: AttentionItem[],
+  answeredItems: AttentionApproval[],
+  dismissals: AttentionDismissalRecord[] = [],
+  now: Date = new Date()
+): NeedsYouSection {
+  const dismissedIds = new Map(
+    dismissals.map((dismissal) => [dismissal.item_id, dismissal])
+  );
+  const byLane: Record<'waiting' | 'decisions' | 'todo', AttentionItem[]> = {
+    waiting: [],
+    decisions: [],
+    todo: [],
+  };
+  for (const item of items) {
+    const key = needsYouLaneOf(item);
+    if (key && key !== 'answered') byLane[key].push(item);
+  }
+  // Waiting keeps the expiry order sortAttentionItems already gave it.
+  byLane.decisions.sort(compareByDueThenBlocks);
+  byLane.todo.sort(compareByDueThenBlocks);
+  const open = (['waiting', 'decisions', 'todo'] as const)
+    .filter((key) => byLane[key].length > 0)
+    .map((key) => lane(key, byLane[key]));
+
+  const answered: NeedsYouAnsweredRow[] = [];
+  for (const approval of answeredItems) {
+    const human = humanItemRef(approval);
+    if (!human || approval.picked_up_at) continue;
+    if (!answerIsOwed(approval, human)) continue;
+    const id = answeredItemId(approval.id);
+    const fingerprint = answeredItemFingerprint(approval);
+    const dismissal = dismissedIds.get(id);
+    if (dismissal && dismissalHidesFingerprint(dismissal, fingerprint, now)) {
+      continue;
+    }
+    answered.push({
+      id: approval.id,
+      fingerprint,
+      question: human.question,
+      answer: answerText(approval),
+      provenance: answerProvenance(approval),
+      brief: human.brief,
+      blocks: human.blocks,
+      repoKey: human.repoKey,
+      resolvedAt: approval.resolved_at || null,
+      stale: approval.delivery_stale === true,
+    });
+  }
+  answered.sort(
+    (left, right) =>
+      timestampOf(right.resolvedAt) - timestampOf(left.resolvedAt)
+  );
+
+  return {
+    open,
+    answered: answered.length > 0 ? lane('answered', answered) : null,
+    count: open.reduce((sum, entry) => sum + entry.total, 0),
+  };
 }
 
 function latestSessionForAgent(
@@ -1526,8 +1840,15 @@ export function deriveAttentionItems(inputs: AttentionInputs): AttentionResult {
     items.push(item);
   }
 
+  const sorted = sortAttentionItems(items);
   return {
-    items: sortAttentionItems(items),
+    items: sorted,
+    needsYou: deriveNeedsYou(
+      sorted,
+      inputs.answeredItems || [],
+      dismissals,
+      now
+    ),
     dismissed: dismissed.sort(
       (left, right) =>
         timestampOf(right.dismissal.created_at) -

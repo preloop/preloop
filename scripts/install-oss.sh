@@ -1175,7 +1175,7 @@ EOF
     echo "  1. Open ${PRELOOP_URL} and create the first user"
   fi
   echo "  2. Install the CLI (if you haven't):"
-  echo "       curl -fsSL ${PRELOOP_URL%/}/install/cli | sh"
+  echo "       curl -fsSL https://preloop.ai/install/cli | PRELOOP_URL='${PRELOOP_URL%/}' sh"
   echo "  3. Connect the CLI to THIS instance (not preloop.ai):"
   echo "       preloop login --url ${PRELOOP_URL}"
   echo "  4. Onboard your local agents:"

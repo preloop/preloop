@@ -364,3 +364,27 @@ func TestUserPromptSubmitClaimsNotesOnEveryPrompt(t *testing.T) {
 		t.Fatalf("expected a pull at start and on every prompt, got %v", events)
 	}
 }
+
+func TestCodexSessionEndKeepsSidecarThreadsResumable(t *testing.T) {
+	home := testenv.SetTempHome(t)
+	stub := &noteHookStub{}
+	server := httptest.NewServer(stub.handler())
+	defer server.Close()
+	writeTestPermissionCredential(t, home, "agent-codex", permissionHookCredential{
+		BaseURL: server.URL, Token: "agt_synthetic", Source: permissionSourceCodexCLI,
+	})
+	for _, owned := range []string{"1", ""} {
+		t.Setenv("PRELOOP_CONTROL_OWNED", owned)
+		cmd := &cobra.Command{}
+		cmd.Flags().String("source", permissionSourceCodexCLI, "")
+		cmd.SetIn(strings.NewReader(`{"session_id":"codex-thread","hook_event_name":"SessionEnd","reason":"exit"}`))
+		if err := runAgentsSessionEndHook(cmd, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stub.mu.Lock()
+	defer stub.mu.Unlock()
+	if len(stub.sessionEnd) != 1 {
+		t.Fatalf("want only the local Codex end event, got %#v", stub.sessionEnd)
+	}
+}

@@ -4196,6 +4196,7 @@ export class DashboardView extends AuthedElement {
     try {
       this.attentionInputs = await loadAttentionInputs({
         now: this.overviewLoadTime,
+        includeAnsweredItems: false,
         prefetched: {
           approvals: this.pendingApprovals as AttentionApproval[],
           agents: this.managedAgents,

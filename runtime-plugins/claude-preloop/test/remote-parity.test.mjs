@@ -312,3 +312,21 @@ test("send_message with attachments sends image blocks and file paths", async ()
   assert.equal(await pending, "done");
   sidecar.stop();
 });
+
+test("Talk settings address the native session when the target is a Preloop UUID", async () => {
+  const state = makeState();
+  const sidecar = new PreloopClaudeSidecar(undefined, gatedFactory(state));
+  sidecar.configure(baseConfig);
+  try {
+    const turn = sidecar.dispatch({
+      type: "command", name: "send_message", payload: { text: "hello" },
+    });
+    await until(() => state.prompts.length === 1);
+    state.finish();
+    await turn;
+    const target = { target_session_id: "preloop-uuid", session_source_id: "s-1" };
+    await sidecar.dispatch({ type: "command", name: "set_model", payload: { ...target, model: "sonnet" } });
+    await sidecar.dispatch({ type: "command", name: "set_mode", payload: { ...target, mode: "plan" } });
+    assert.deepEqual(state.calls, [["setModel", "sonnet"], ["setPermissionMode", "plan"]]);
+  } finally { sidecar.stop(); }
+});

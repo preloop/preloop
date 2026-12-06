@@ -49,12 +49,12 @@ From here, follow [Install the open-source stack](installation.md). Nothing else
 irm https://preloop.ai/install/cli.ps1 | iex
 ```
 
-For a self-hosted instance, download the installer from your console URL
-instead so you get the version your instance accepts:
+For a self-hosted instance, set `PRELOOP_URL` to your console URL first. The
+installer asks that instance which CLI version it accepts and installs it:
 
 ```powershell
 $env:PRELOOP_URL = 'http://localhost:3000'   # your console URL
-irm "$env:PRELOOP_URL/install/cli.ps1" | iex
+irm https://preloop.ai/install/cli.ps1 | iex
 ```
 
 The installer verifies the binary against the release checksums and adds it to
@@ -63,10 +63,17 @@ version, building from source, and Defender guidance.
 
 ### Inside WSL {#inside-wsl-recommended}
 
-Use the standard installer. It is an ordinary Linux install (use your console URL in place of `https://preloop.ai` for a self-hosted instance):
+Use the standard installer. It is an ordinary Linux install:
 
 ```bash
 curl -fsSL https://preloop.ai/install/cli | sh
+```
+
+For a self-hosted instance, set `PRELOOP_URL` to your console URL. The
+installer asks that instance which CLI version it accepts and installs it:
+
+```bash
+curl -fsSL https://preloop.ai/install/cli | PRELOOP_URL='http://localhost:3000' sh
 ```
 
 !!! info "Agents installed on the Windows side"

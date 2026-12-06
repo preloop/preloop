@@ -30,6 +30,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 
 import { pluginVersion } from "./maintenance.generated.js";
 import { appServerSandboxPolicy } from "./mode.js";
@@ -67,6 +68,7 @@ export type AppServerEvent =
       turn_id: string;
       status: string;
       duration_ms: number | null;
+      final_text?: string;
     }
   | { kind: "assistant_delta"; turn_id: string; item_id: string; delta: string }
   | { kind: "status_title"; turn_id: string; delta: string }
@@ -354,6 +356,40 @@ export function proxyTransportFactory(
     });
 }
 
+/** Start a private JSONL app-server without using the shared control socket. */
+export function stdioTransportFactory(
+  codexPath = "codex",
+  codexHome?: string,
+  cwd?: string,
+  owned = false,
+): AppServerTransportFactory {
+  return async () => {
+    const env = {
+      ...process.env,
+      ...(codexHome ? { CODEX_HOME: codexHome } : {}),
+      ...(owned ? { PRELOOP_CONTROL_OWNED: "1" } : {}),
+    };
+    const child = spawn(codexPath, ["app-server", "--listen", "stdio://"], {
+      cwd, env, stdio: ["pipe", "pipe", "ignore"],
+    });
+    const output = createInterface({ input: child.stdout });
+    return {
+      send(text) { child.stdin.write(text + "\n"); },
+      onMessage(listener) { output.on("line", listener); },
+      onClose(listener) {
+        child.on("error", (error) => listener(error.message));
+        child.stdin.on("error", (error) => listener(error.message));
+        child.on("exit", (code) => listener(`codex app-server exited (${String(code)})`));
+      },
+      close() {
+        output.close();
+        child.stdin.end();
+        child.kill();
+      },
+    };
+  };
+}
+
 export function encodeClientFrame(text: string): Buffer {
   const payload = Buffer.from(text, "utf8");
   const mask = randomBytes(4);
@@ -427,13 +463,19 @@ type ThreadState = {
   /** Working directory reported by `thread/read`. */
   cwd?: string;
   /** Reply text and usage seen per turn, so a fast turn is never lost. */
-  turns: Map<string, { text: string; usage: CodexUsage | null; done: boolean }>;
+  turns: Map<string, {
+    text: string; partial: Map<string, string>; usage: CodexUsage | null;
+    done: boolean; interrupted?: true; error?: string;
+  }>;
 };
 
 const MAX_REMEMBERED_TURNS = 20;
 
 export type AppServerDriverOptions = {
   transportFactory?: AppServerTransportFactory;
+  modelTransportFactory?: AppServerTransportFactory;
+  /** A private app-server has no terminal client to answer native requests. */
+  owned?: boolean;
   socketExists?: () => boolean;
   codexPath?: string;
   codexHome?: string;
@@ -489,6 +531,25 @@ export class AppServerDriver implements CodexClient {
    * daemon's default model id. Throws when the daemon is unreachable.
    */
   async listModels(): Promise<{ models: ControlOption[]; defaultModel?: string }> {
+    if (this.socketExists()) {
+      try {
+        return await this.readModels();
+      } catch (error) {
+        this.options.log?.(`shared app-server model/list unavailable: ${errorText(error)}`);
+      }
+    }
+    const driver = new AppServerDriver({
+      transportFactory: this.options.modelTransportFactory
+        ?? stdioTransportFactory(this.options.codexPath, this.options.codexHome),
+    });
+    try {
+      return await driver.readModels();
+    } finally {
+      driver.stop();
+    }
+  }
+
+  private async readModels(): Promise<{ models: ControlOption[]; defaultModel?: string }> {
     const models: ControlOption[] = [];
     let defaultModel: string | undefined;
     let cursor: string | null = null;
@@ -579,6 +640,7 @@ export class AppServerDriver implements CodexClient {
   }
 
   private async connection(): Promise<AppServerTransport> {
+    if (this.connecting) return this.connecting;
     if (this.transport) return this.transport;
     this.connecting ??= (async () => {
       const transport = await this.transportFactory();
@@ -672,6 +734,16 @@ export class AppServerDriver implements CodexClient {
       if (request && this.threads.get(request.threadId)?.subscribed) {
         this.options.onEvent?.(request.threadId, request.event);
       }
+      if (this.options.owned) {
+        // Headless exec cannot answer native approval prompts. Keep the
+        // installed approval hooks in force and deny requests to this client.
+        const result = method.endsWith("/requestApproval") ? { decision: "decline" }
+          : method === "item/tool/requestUserInput" ? { answers: {} } : undefined;
+        this.transport?.send(JSON.stringify({
+          jsonrpc: "2.0", id: message.id,
+          ...(result ? { result } : { error: { code: -32601, message: "No interactive client" } }),
+        }));
+      }
       return;
     }
     this.trackTurns(method, message.params);
@@ -691,8 +763,11 @@ export class AppServerDriver implements CodexClient {
     if (method === "turn/started") {
       state.activeTurnId = asString(asObject(p?.turn)?.id);
     } else if (method === "turn/completed") {
-      const completed = asString(asObject(p?.turn)?.id);
-      if (completed) this.turnRecord(state, completed).done = true;
+      const turn = asObject(p?.turn);
+      const completed = asString(turn?.id);
+      if (completed && turn?.status === "failed") {
+        this.turnRecord(state, completed).error = asString(asObject(turn.error)?.message) ?? "Codex turn failed";
+      }
       if (!completed || state.activeTurnId === completed) state.activeTurnId = undefined;
     } else if (method === "item/completed") {
       const item = asObject(p?.item);
@@ -706,7 +781,7 @@ export class AppServerDriver implements CodexClient {
   private turnRecord(state: ThreadState, turnId: string) {
     let record = state.turns.get(turnId);
     if (!record) {
-      record = { text: "", usage: null, done: false };
+      record = { text: "", partial: new Map(), usage: null, done: false };
       state.turns.set(turnId, record);
       while (state.turns.size > MAX_REMEMBERED_TURNS) {
         state.turns.delete(state.turns.keys().next().value as string);
@@ -717,22 +792,35 @@ export class AppServerDriver implements CodexClient {
 
   private collect(threadId: string, event: AppServerEvent): void {
     const state = this.threads.get(threadId);
-    if (!state) return;
+    if (!state || !("turn_id" in event)) return;
     if (event.kind === "usage") {
       this.turnRecord(state, event.turn_id).usage = event.usage;
+    } else if (event.kind === "assistant_delta") {
+      const { partial } = this.turnRecord(state, event.turn_id);
+      partial.set(event.item_id, (partial.get(event.item_id) ?? "") + event.delta);
     } else if (event.kind === "turn_completed") {
       const record = this.turnRecord(state, event.turn_id);
       record.done = true;
+      if (event.status === "interrupted") {
+        record.interrupted = true;
+        record.text = [...record.partial.values()].join("\n") || record.text;
+      }
+      if (record.text) event.final_text = record.text;
       const done = state.waiters.filter((waiter) => waiter.turnId === event.turn_id);
       state.waiters = state.waiters.filter((waiter) => waiter.turnId !== event.turn_id);
       for (const waiter of done) {
-        waiter.resolve({ finalResponse: record.text, usage: record.usage });
+        if (record.error) waiter.reject(new Error(record.error));
+        else waiter.resolve({
+          finalResponse: record.text, usage: record.usage,
+          ...(record.interrupted ? { interrupted: true } : {}),
+        });
       }
     }
   }
 
   /** Subscribe to a loaded thread once (`thread/resume` of a running thread). */
   async subscribe(threadId: string): Promise<void> {
+    if (this.threads.get(threadId)?.subscribed) return;
     if (!this.isReachable(threadId)) {
       throw new Error(
         `Codex thread ${threadId} is not loaded on the shared app-server daemon`,
@@ -820,17 +908,15 @@ export class AppServerDriver implements CodexClient {
     const turn = await new Promise<CodexTurn>((resolve, reject) => {
       const seen = state.turns.get(turnId);
       if (seen?.done) {
-        resolve({ finalResponse: seen.text, usage: seen.usage });
+        if (seen.error) reject(new Error(seen.error));
+        else resolve({ finalResponse: seen.text, usage: seen.usage,
+          ...(seen.interrupted ? { interrupted: true } : {}) });
         return;
       }
       state.waiters.push({ turnId, resolve, reject });
-      signal?.addEventListener(
-        "abort",
-        () => {
-          void this.interrupt(threadId).catch(() => undefined);
-        },
-        { once: true },
-      );
+      const interrupt = () => { void this.interrupt(threadId).catch(() => undefined); };
+      if (signal?.aborted) interrupt();
+      else signal?.addEventListener("abort", interrupt, { once: true });
     });
     return { ...turn, turnId, steered };
   }
@@ -843,20 +929,68 @@ export class AppServerDriver implements CodexClient {
     await this.request("turn/interrupt", { threadId, turnId });
   }
 
-  startThread(_options: CodexThreadOptions): CodexThread {
-    throw new Error("the app-server driver only drives running TUI threads");
+  /** Verify app-server support before selecting it over the SDK. */
+  async ready(): Promise<void> {
+    await this.connection();
   }
 
-  resumeThread(id: string, _options: CodexThreadOptions): CodexThread {
+  startThread(options: CodexThreadOptions): CodexThread {
+    if (!this.options.owned) throw new Error("the shared app-server only drives running TUI threads");
+    return this.ownedThread(options);
+  }
+
+  resumeThread(id: string, options: CodexThreadOptions): CodexThread {
+    if (this.options.owned) return this.ownedThread(options, id);
     return {
       id,
-      run: async (input: CodexInput, runOptions?: CodexRunOptions) => {
-        const parts = typeof input === "string" ? [{ type: "text" as const, text: input }] : input;
-        const text = parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n\n");
-        const images = parts.flatMap((part) => (part.type === "local_image" ? [part.path] : []));
-        const turn = await this.sendTurn(id, text, runOptions?.signal, { images });
-        return { finalResponse: turn.finalResponse, usage: turn.usage };
+      run: async (input: CodexInput, runOptions?: CodexRunOptions) =>
+        this.runInput(id, input, runOptions),
+    };
+  }
+
+  private ownedThread(options: CodexThreadOptions, resumeId?: string): CodexThread {
+    let id = resumeId ?? null;
+    return {
+      get id() { return id; },
+      run: async (input, runOptions) => {
+        this.options.onEvent = (threadId, event) => {
+          if (threadId === id) runOptions?.onProgress?.(threadId, event);
+        };
+        try {
+          const method = id ? "thread/resume" : "thread/start";
+          const reply = asObject(await this.request(method, {
+            ...(id ? { threadId: id } : {}),
+            cwd: options.workingDirectory,
+            model: options.model,
+            sandbox: options.sandboxMode,
+            approvalPolicy: "never",
+          }));
+          id = asString(asObject(reply?.thread)?.id) ?? null;
+          if (!id) throw new Error(`${method} returned no thread id`);
+          this.threads.set(id, { subscribed: true, turns: new Map(), waiters: [] });
+          await runOptions?.onSessionStarted?.(id);
+          return await this.runInput(id, input, runOptions, options);
+        } finally {
+          if (id) this.threads.delete(id);
+          this.options.onEvent = undefined;
+          this.stop();
+        }
       },
+    };
+  }
+
+  private async runInput(
+    id: string, input: CodexInput, runOptions?: CodexRunOptions, options?: CodexThreadOptions,
+  ): Promise<CodexTurn> {
+    const parts = typeof input === "string" ? [{ type: "text" as const, text: input }] : input;
+    const text = parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n\n");
+    const images = parts.flatMap((part) => (part.type === "local_image" ? [part.path] : []));
+    const turn = await this.sendTurn(id, text, runOptions?.signal, {
+      images, model: options?.model, sandboxMode: options?.sandboxMode,
+    });
+    return {
+      finalResponse: turn.finalResponse, usage: turn.usage,
+      ...(turn.interrupted ? { interrupted: true } : {}),
     };
   }
 }

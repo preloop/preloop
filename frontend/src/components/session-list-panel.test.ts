@@ -553,11 +553,10 @@ describe('session selection tree', () => {
     expect(root.querySelectorAll('.session-select').length).to.equal(2);
     expect(root.textContent).to.contain('Subagent');
   });
-  it('opens Talk with the row session and agent as the target', async () => {
+  it('continues Talk in place with the row session and agent as the target', async () => {
     await setViewport({ width: 1024, height: 768 });
-    const opened = sinon
-      .stub(window, 'open')
-      .returns({ focus() {}, location: { href: '' } } as unknown as Window);
+    const { Router } = await import('../router');
+    const opened = sinon.stub(Router, 'go');
     const panel = await renderPanel([
       makeSession({ id: 'session-target', agentId: 'agent-target' }),
     ]);
