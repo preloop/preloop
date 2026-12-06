@@ -19,6 +19,7 @@ BACKEND_JOB = re.compile(r"Backend Tests \(\d+/\d+\)\Z")
 GENERAL_LABELS = {"self-hosted", "Linux", "X64", "preloop-ci-general"}
 LOCAL_LABELS = {"self-hosted", "Linux", "X64", "preloop-ci-local"}
 AWS_LABELS = {"self-hosted", "preloop-ci-aws"}
+UNIFORM_LABELS = {"self-hosted", "preloop-ci"}
 
 
 class ApiError(RuntimeError):
@@ -77,11 +78,10 @@ class GitHub:
 
 
 def current_trusted_run(api: GitHub, run: dict) -> bool:
-    """Require the current head of a trusted PR or a main push, first attempt."""
+    """Require the current head of a trusted PR or a main push."""
     if (
         run.get("name") != "CI"
         or run.get("path") != ".github/workflows/ci.yml"
-        or run.get("run_attempt") != 1
         or (run.get("head_repository") or {}).get("full_name") != api.repository
         or (run.get("actor") or {}).get("login") == "dependabot[bot]"
     ):
@@ -103,11 +103,14 @@ def current_trusted_run(api: GitHub, run: dict) -> bool:
 
 
 def self_hosted_backend(job: dict) -> bool:
-    """Select only the CI matrix's backend jobs on general, local or aws runners."""
+    """Select only the CI matrix's backend jobs assigned to private runners."""
     labels = set(job.get("labels") or [])
     return bool(
         BACKEND_JOB.fullmatch(job.get("name", ""))
-        and any(c <= labels for c in (GENERAL_LABELS, LOCAL_LABELS, AWS_LABELS))
+        and any(
+            c <= labels
+            for c in (UNIFORM_LABELS, GENERAL_LABELS, LOCAL_LABELS, AWS_LABELS)
+        )
         and "gce-tests-only" not in labels
     )
 
@@ -132,50 +135,64 @@ def offline_is_loss_evidence(job: dict) -> bool:
     An aws runner is always offline once its job completes, so for that class
     only a completed job whose tests never concluded (lost mid-run) counts.
     """
-    if not ephemeral(job) or job.get("status") == "in_progress":
+    labels = set(job.get("labels") or [])
+    if job.get("status") == "in_progress" or (
+        not ephemeral(job) and not UNIFORM_LABELS <= labels
+    ):
         return True
     return not tests_concluded(job)
 
 
 def queue_grace_expired(job: dict, now: datetime) -> bool:
     """Allow three minutes from job creation for runner startup."""
+    # Queuing is normal when the new pools are saturated. Leave those
+    # jobs available to the matching pool and to the generic-queue scaler.
+    if UNIFORM_LABELS <= set(job.get("labels") or []):
+        return False
     if job.get("status") != "queued" or (job.get("runner_id") and not ephemeral(job)):
         return False
     created = datetime.fromisoformat(job["created_at"].replace("Z", "+00:00"))
     return (now - created).total_seconds() >= QUEUE_GRACE_SECONDS
 
 
-def needs_recovery(jobs: list[dict], runners: list[dict] | None, now: datetime) -> bool:
-    """Detect long unassigned queues or an interrupted assigned runner.
-
-    Offline inventory is evidence of infrastructure loss, not proof a failed
-    test was caused by it. A single hosted retry still has to pass every check.
-    Unknown inventory never justifies retrying a completed test failure.
-    """
-    online = (
-        {runner["id"] for runner in runners if runner.get("status") == "online"}
-        if runners is not None
-        else None
+def infrastructure_failure(job: dict, online: set[int] | None) -> bool:
+    """Identify runner and service failures using Actions' own job metadata."""
+    steps = job.get("steps") or []
+    failed_steps = {
+        step.get("name") for step in steps if step.get("conclusion") == "failure"
+    }
+    infra_steps = {"Set up job", "Initialize containers", "Start service containers"}
+    if job.get("conclusion") in {"failure", "timed_out"}:
+        if disk_preflight_failed(job) or (failed_steps and failed_steps <= infra_steps):
+            return True
+        if failed_steps or tests_concluded(job):
+            return False
+    elif job.get("status") != "in_progress":
+        return False
+    return bool(
+        online is not None
+        and job.get("runner_id")
+        and job["runner_id"] not in online
+        and "self-hosted" in (job.get("labels") or [])
+        and offline_is_loss_evidence(job)
     )
-    for job in jobs:
-        if not self_hosted_backend(job):
-            continue
-        if disk_preflight_failed(job):
-            return True
-        if queue_grace_expired(job, now):
-            return True
-        if (
-            online is not None
-            and job.get("runner_id")
-            and job["runner_id"] not in online
-            and (
-                job.get("status") == "in_progress"
-                or job.get("conclusion") in {"failure", "timed_out"}
-            )
-            and offline_is_loss_evidence(job)
-        ):
-            return True
-    return False
+
+
+def online_runner_ids(runners: list[dict] | None) -> set[int] | None:
+    """Return online registration IDs when authenticated inventory is available."""
+    if runners is None:
+        return None
+    return {runner["id"] for runner in runners if runner.get("status") == "online"}
+
+
+def needs_recovery(jobs: list[dict], runners: list[dict] | None, now: datetime) -> bool:
+    """Detect verified infrastructure failures or a legacy stalled assignment."""
+    online = online_runner_ids(runners)
+    return any(
+        infrastructure_failure(job, online)
+        or (self_hosted_backend(job) and queue_grace_expired(job, now))
+        for job in jobs
+    )
 
 
 def disk_preflight_failed(job: dict) -> bool:
@@ -196,12 +213,14 @@ def disk_preflight_failed(job: dict) -> bool:
     )
 
 
-def recovery_snapshot(api: GitHub, path: str) -> tuple[list[dict], list[dict] | None]:
+def recovery_snapshot(
+    api: GitHub, path: str, attempt: int
+) -> tuple[list[dict], list[dict] | None]:
     """Read current jobs and inventory only when assigned private jobs need it."""
-    jobs = api.pages(f"{path}/attempts/1/jobs", "jobs")
+    jobs = api.pages(f"{path}/attempts/{attempt}/jobs", "jobs")
     runners = None
     if any(
-        self_hosted_backend(job)
+        "self-hosted" in (job.get("labels") or [])
         and job.get("runner_id")
         and (
             job.get("status") == "in_progress"
@@ -218,29 +237,13 @@ def recovery_snapshot(api: GitHub, path: str) -> tuple[list[dict], list[dict] | 
 
 def unrelated_failure(jobs: list[dict], runners: list[dict] | None) -> bool:
     """Do not use a capacity retry to retry an unrelated completed failure."""
-    online = (
-        {runner["id"] for runner in runners if runner.get("status") == "online"}
-        if runners is not None
-        else None
+    online = online_runner_ids(runners)
+    return any(
+        job.get("conclusion") in {"failure", "timed_out"}
+        and job.get("name") != "CI"
+        and not infrastructure_failure(job, online)
+        for job in jobs
     )
-    for job in jobs:
-        if job.get("conclusion") not in {"failure", "timed_out"}:
-            continue
-        # CI is the dependent aggregate check; the failing source jobs below
-        # establish whether the failure is eligible for recovery.
-        if job.get("name") == "CI":
-            continue
-        if disk_preflight_failed(job):
-            continue
-        if not (
-            self_hosted_backend(job)
-            and online is not None
-            and job.get("runner_id")
-            and job["runner_id"] not in online
-            and offline_is_loss_evidence(job)
-        ):
-            return True
-    return False
 
 
 def backend_matrix(jobs: list[dict]) -> list[dict] | None:
@@ -286,17 +289,27 @@ def queued_aws_shards(jobs: list[dict]) -> list[dict]:
     ]
 
 
-def recover(api: GitHub, run_id: int) -> str:
-    """Watch one run, cancel only a current active run, then retry once hosted."""
+def recover(api: GitHub, run_id: int, job_id: int | None = None) -> str:
+    """Watch one run, cancel only a current active run, then retry once."""
     path = f"actions/runs/{run_id}"
     deadline = time.monotonic() + WATCH_SECONDS
     while time.monotonic() < deadline:
         run = api.request(path)
         if not current_trusted_run(api, run):
-            return "not a current trusted first attempt"
+            return "not a current trusted run"
+        attempt = run["run_attempt"]
+        if attempt != 1:
+            return "automatic capacity retry budget exhausted"
         if run.get("conclusion") in {"cancelled", "success", "skipped", "neutral"}:
             return "run already finished or was canceled"
-        jobs, runners = recovery_snapshot(api, path)
+        jobs, runners = recovery_snapshot(api, path, attempt)
+        if job_id is not None and not any(
+            job.get("id") == job_id
+            and job.get("status") == "completed"
+            and infrastructure_failure(job, online_runner_ids(runners))
+            for job in jobs
+        ):
+            return "event does not identify a failed infrastructure job in this attempt"
         failed = unrelated_failure(jobs, runners)
         now = datetime.now(timezone.utc)
         if failed:
@@ -308,15 +321,21 @@ def recover(api: GitHub, run_id: int) -> str:
             if not any(queue_grace_expired(job, now) for job in queued_aws):
                 time.sleep(POLL_SECONDS)
                 continue
-        if optional_capacity_finished(jobs):
+        if (
+            job_id is None
+            and optional_capacity_finished(jobs)
+            and not needs_recovery(jobs, runners, now)
+        ):
             return "all optional runner work finished or routed hosted"
         if needs_recovery(jobs, runners, now):
             # Recheck immediately before every mutation: a new PR push or a
             # user cancellation must not be undone by an old watchdog.
             fresh = api.request(path)
-            if not current_trusted_run(api, fresh):
+            if fresh.get("run_attempt") != attempt or not current_trusted_run(
+                api, fresh
+            ):
                 return "run superseded before recovery"
-            latest_jobs, latest_runners = recovery_snapshot(api, path)
+            latest_jobs, latest_runners = recovery_snapshot(api, path, attempt)
             failed = failed or unrelated_failure(latest_jobs, latest_runners)
             now = datetime.now(timezone.utc)
             if failed:
@@ -335,7 +354,9 @@ def recover(api: GitHub, run_id: int) -> str:
                 cancel_deadline = time.monotonic() + CANCEL_SECONDS
                 while time.monotonic() < cancel_deadline:
                     fresh = api.request(path)
-                    if not current_trusted_run(api, fresh):
+                    if fresh.get("run_attempt") != attempt or not current_trusted_run(
+                        api, fresh
+                    ):
                         return "run superseded during cancellation"
                     if fresh.get("status") == "completed":
                         break
@@ -348,17 +369,18 @@ def recover(api: GitHub, run_id: int) -> str:
                     return "canceled stalled AWS capacity; a completed failure needs investigation"
             fresh = api.request(path)
             if (
-                not current_trusted_run(api, fresh)
+                fresh.get("run_attempt") != attempt
+                or not current_trusted_run(api, fresh)
                 or fresh.get("status") != "completed"
             ):
                 return "run changed before retry"
             if fresh.get("conclusion") not in {"cancelled", "failure", "timed_out"}:
                 return "run no longer needs retry"
-            latest_jobs, latest_runners = recovery_snapshot(api, path)
+            latest_jobs, latest_runners = recovery_snapshot(api, path, attempt)
             if unrelated_failure(latest_jobs, latest_runners):
                 return "completed failure appeared during cancellation; no retry"
             api.request(f"{path}/rerun-failed-jobs", method="POST")
-            return "requested one hosted retry of failed/canceled jobs"
+            return "requested one retry of failed/canceled jobs"
         if run.get("status") == "completed":
             return "completed without evidence of unavailable runners"
         time.sleep(POLL_SECONDS)
@@ -368,9 +390,12 @@ def recover(api: GitHub, run_id: int) -> str:
 def main() -> None:
     """Entrypoint used only by the trusted default-branch watchdog workflow."""
     api = GitHub(os.environ["GITHUB_REPOSITORY"])
-    run_id = int(os.environ["CI_RUN_ID"])
     try:
-        outcome = recover(api, run_id)
+        run_id = int(os.environ["CI_RUN_ID"])
+        job_id = int(os.environ["CI_JOB_ID"]) if os.environ.get("CI_JOB_ID") else None
+        if run_id <= 0 or (job_id is not None and job_id <= 0):
+            raise ValueError("Invalid run or job ID")
+        outcome = recover(api, run_id, job_id)
     except (ApiError, KeyError, TypeError, ValueError) as exc:
         # No raw API output, logs, tokens or PR-controlled text in logs.
         print(f"Recovery stopped safely ({type(exc).__name__}); no further action")

@@ -1,0 +1,116 @@
+"""Exercise retry selection, outcome and flake annotations without live services."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock, call
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+
+
+def load_script(name: str) -> ModuleType:
+    """Load a CI helper from the repository."""
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_go_retry_targets_failed_cases_and_keeps_other_failures(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A fixed test is reported and an independently failed package stays red."""
+    retry = load_script("ci_test_retry")
+    runner = Mock(
+        side_effect=[
+            (
+                1,
+                {"example.com/cli": {"TestTree", "TestTree/flake", "TestOther"}},
+                {},
+                {"example.com/cli", "example.com/broken"},
+            ),
+            (
+                0,
+                {},
+                {"example.com/cli": {"TestTree", "TestTree/flake", "TestOther"}},
+                set(),
+            ),
+        ]
+    )
+    monkeypatch.setattr(retry, "go_test", runner)
+    summary = tmp_path / "summary"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    assert retry.go_retry(["-short"]) == 1
+    assert runner.call_args_list == [
+        call(["-short"], ["./..."]),
+        call(
+            ["-short", "-count=1", "-run", "^TestOther$|^TestTree$/^flake$"],
+            ["example.com/cli"],
+        ),
+    ]
+    assert "Passed on retry: example.com/cli: TestTree/flake" in summary.read_text()
+    assert (
+        "::warning::Passed on retry: example.com/cli: TestOther"
+        in capsys.readouterr().out
+    )
+
+
+@pytest.mark.parametrize(
+    ("retry_code", "pass_on_retry"), [(0, True), (1, False), (0, False)]
+)
+def test_retry_must_observe_the_case_pass(
+    monkeypatch: pytest.MonkeyPatch,
+    retry_code: int,
+    pass_on_retry: bool,
+) -> None:
+    """An empty or persistently failed rerun cannot hide the original failure."""
+    retry = load_script("ci_test_retry")
+    package = "example.com/project"
+    outcomes = [
+        (1, {package: {"TestFlaky"}}, {}, {package}),
+        (retry_code, {}, {package: {"TestFlaky"} if pass_on_retry else set()}, set()),
+    ]
+    monkeypatch.setattr(retry, "go_test", Mock(side_effect=outcomes))
+    monkeypatch.setattr(retry, "report_flake", Mock())
+    assert retry.go_retry([]) == int(not pass_on_retry)
+    assert retry.report_flake.call_count == int(pass_on_retry)
+
+
+def test_pytest_retries_are_reported_by_controller_only(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A successful retry yields one warning and worker reports stay silent."""
+    monkeypatch.setitem(sys.modules, "ci_test_retry", load_script("ci_test_retry"))
+    plugin = load_script("ci_pytest_retry")
+    summary = tmp_path / "summary"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    run = SimpleNamespace(
+        nodeid="test_example.py::test_flaky", when="call", outcome="rerun", passed=False
+    )
+    passed = SimpleNamespace(
+        nodeid=run.nodeid, when="call", outcome="passed", passed=True
+    )
+    teardown = SimpleNamespace(
+        nodeid=run.nodeid, when="teardown", outcome="passed", passed=True
+    )
+    plugin.pytest_configure(SimpleNamespace(workerinput={}))
+    plugin.pytest_runtest_logreport(run)
+    plugin.pytest_runtest_logreport(passed)
+    plugin.pytest_runtest_logreport(teardown)
+    assert not summary.exists()
+    plugin.pytest_configure(SimpleNamespace())
+    plugin.pytest_runtest_logreport(run)
+    plugin.pytest_runtest_logreport(passed)
+    plugin.pytest_runtest_logreport(teardown)
+    assert summary.read_text() == "- Passed on retry: test_example.py::test_flaky\n"
+    assert capsys.readouterr().out.count("::warning::Passed on retry:") == 1

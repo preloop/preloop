@@ -78,6 +78,7 @@ def main() -> None:
     if output := os.environ.get("GITHUB_OUTPUT"):
         with Path(output).open("a") as handle:
             handle.write(f"groups={json.dumps(groups)}\n")
+            handle.write(f"count={len(groups)}\n")
 
 
 if __name__ == "__main__":

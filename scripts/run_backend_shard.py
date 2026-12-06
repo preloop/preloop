@@ -161,11 +161,6 @@ _PARAMS = re.compile(r"\[.*\]$")
 JOB_BUDGET = 300
 HOSTED_RATE = 3.3
 HOSTED_OVERHEAD = 95
-# The previous private pool took up to 15 minutes or more for a serial
-# group with about 233 hosted case-seconds. Discount further until a
-# representative private run provides new timings.
-PRIVATE_RATE = 0.25
-PRIVATE_OVERHEAD = 110
 SQLALCHEMY_CHECK = 12
 
 
@@ -334,9 +329,6 @@ def budget_plan(
     files: list[str],
     durations: dict[str, float],
     root: Path,
-    *,
-    private_rate: float = PRIVATE_RATE,
-    private_overhead: float = PRIVATE_OVERHEAD,
 ) -> dict:
     """Pack every selected file into jobs with a five-minute predicted wall time."""
     weights, nodes = file_weights(files, durations, root)
@@ -397,37 +389,16 @@ def budget_plan(
                     "seconds": round(seconds, 3),
                     "serial": serial,
                     "hosted_seconds": round(overhead + seconds / rate, 2),
-                    "private_seconds": private_overhead + seconds / private_rate,
                 }
             )
     # Run the compatibility test on a shard with enough room for both versions.
     compatibility = min(shards, key=lambda shard: shard["hosted_seconds"])
     compatibility["hosted_seconds"] += SQLALCHEMY_CHECK
-    compatibility["private_seconds"] += SQLALCHEMY_CHECK
-    if len(shards) > 99:
-        raise ValueError("Backend plan exceeds the routing limit of 99 groups")
     return {
         "shards": shards,
         "split_files": split_files,
         "compatibility_group": shards.index(compatibility) + 1,
     }
-
-
-def _private_setting(name: str, default: float, minimum: float) -> float:
-    """Read a finite private timing override or warn and retain its default."""
-    raw = os.environ.get(name)
-    if not raw:
-        return default
-    try:
-        value = float(raw)
-    except ValueError:
-        value = math.nan
-    if math.isfinite(value) and value >= minimum:
-        return value
-    print(
-        f"::warning::{name} must be a finite number >= {minimum:g}. Using {default:g}."
-    )
-    return default
 
 
 def command_plan(args: argparse.Namespace, root: Path) -> int:
@@ -442,33 +413,12 @@ def command_plan(args: argparse.Namespace, root: Path) -> int:
             return 2
     durations = _load_durations(args.durations)
     if getattr(args, "budget", False):
-        private_rate = _private_setting("CI_PRIVATE_SHARD_RATE", PRIVATE_RATE, 0.01)
-        private_overhead = _private_setting(
-            "CI_PRIVATE_SHARD_OVERHEAD", PRIVATE_OVERHEAD, 0
-        )
-        planned = budget_plan(
-            files,
-            durations,
-            root,
-            private_rate=private_rate,
-            private_overhead=private_overhead,
-        )
+        planned = budget_plan(files, durations, root)
         args.out.write_text(json.dumps(planned, indent=1) + "\n")
-        lines = [f"Predicted job seconds ({JOB_BUDGET}s budget):"]
-        private_groups = []
-        for group, shard in enumerate(planned["shards"], 1):
-            lines.append(
-                f"- shard {group}: {shard['hosted_seconds']:.1f}s hosted, "
-                f"{shard['private_seconds']:.1f}s private"
-            )
-            if shard["private_seconds"] <= JOB_BUDGET:
-                private_groups.append(group)
         count = len(planned["shards"])
-        lines.append(
-            f"Backend private eligibility: {len(private_groups)}/{count} groups fit "
-            f"the {JOB_BUDGET}s job budget. {count - len(private_groups)} exceed it "
-            f"(rate {private_rate:g}, overhead {private_overhead:g}s)."
-        )
+        lines = [f"Predicted job seconds ({JOB_BUDGET}s budget):"]
+        for group, shard in enumerate(planned["shards"], 1):
+            lines.append(f"- shard {group}: {shard['hosted_seconds']:.1f}s")
         print("\n".join(lines))
         if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(summary, "a", encoding="utf-8") as handle:
@@ -477,7 +427,6 @@ def command_plan(args: argparse.Namespace, root: Path) -> int:
             groups = list(range(1, count + 1))
             with open(output, "a", encoding="utf-8") as handle:
                 handle.write(f"count={count}\ngroups={json.dumps(groups)}\n")
-                handle.write(f"private_groups={json.dumps(private_groups)}\n")
                 handle.write(f"compatibility_group={planned['compatibility_group']}\n")
         return 0
     serial = sorted(SERIAL_FILES.intersection(files))

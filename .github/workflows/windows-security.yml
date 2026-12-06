@@ -3,6 +3,14 @@ name: Windows Security Validation Tests
 on:
   workflow_call:
     inputs:
+      runner_routes:
+        description: JSON array of runs-on values supplied by CI
+        type: string
+        default: '[]'
+      runner:
+        description: JSON runs-on value supplied by CI
+        type: string
+        default: '"ubuntu-24.04"'
       full:
         type: boolean
         default: false
@@ -24,7 +32,7 @@ jobs:
       contents: read
       pull-requests: read
     name: Detect Windows paths
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (fromJSON(inputs.runner_routes || '[]')[0] || fromJSON(inputs.runner || '"ubuntu-24.04"')) }}
     outputs:
       windows: ${{ inputs.full || github.event_name != 'pull_request' || steps.paths.outputs.windows == 'true' }}
     steps:
@@ -106,7 +114,7 @@ jobs:
     permissions:
       contents: read
     name: Windows security script tests
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (fromJSON(inputs.runner_routes || '[]')[1] || fromJSON(inputs.runner || '"ubuntu-24.04"')) }}
     needs: [changes, windows-first, windows-retry]
     if: always() && !cancelled()
     steps:

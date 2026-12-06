@@ -3,6 +3,10 @@ name: Continuous fuzzing
 on:
   workflow_call:
     inputs:
+      runner_routes:
+        description: JSON array of runs-on values supplied by CI
+        type: string
+        default: '[]'
       runner:
         description: JSON runs-on value chosen by the CI picker
         type: string
@@ -35,7 +39,7 @@ jobs:
     permissions:
       contents: read
     name: Fuzz ${{ matrix.target }}
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.execution_host_tests && 'gce-tests-only' || fromJSON(inputs.runner || '"ubuntu-24.04"') }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.execution_host_tests && 'gce-tests-only' || (fromJSON(inputs.runner_routes || '[]')[strategy.job-index] || fromJSON(inputs.runner || '"ubuntu-24.04"')) }}
     timeout-minutes: 20
     strategy:
       fail-fast: false

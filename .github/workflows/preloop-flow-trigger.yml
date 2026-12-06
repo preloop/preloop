@@ -48,6 +48,10 @@ name: Preloop flow trigger
 on:
   workflow_call:
     inputs:
+      runner:
+        description: JSON runs-on value supplied by CI
+        type: string
+        default: '"ubuntu-24.04"'
       pr:
         type: number
         required: true
@@ -161,8 +165,7 @@ jobs:
     concurrency:
       group: preloop-flow-${{ github.event.pull_request.number || inputs.pr || needs.fork.outputs.pr }}
       cancel-in-progress: true
-    # Avoid legacy private ubuntu-latest aliases; keep this label hosted-only.
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(inputs.runner || '"ubuntu-24.04"') }}
     timeout-minutes: 45
     steps:
       - name: Gate (rollout switch, state, label, fork author)

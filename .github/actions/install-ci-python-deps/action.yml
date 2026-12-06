@@ -7,6 +7,9 @@ inputs:
   install-project:
     description: Install this repository editable without resolving dependencies.
     default: 'true'
+  retry-tests:
+    description: Install the pinned pytest retry plugin into the test environment.
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -26,3 +29,9 @@ runs:
         REQUIREMENTS_PATH: ${{ inputs.requirements }}
         INSTALL_PROJECT: ${{ inputs.install-project }}
       run: python "${GITHUB_WORKSPACE}/.github/actions/install-ci-python-deps/install.py"
+    - name: Install pytest retry plugin
+      if: inputs.retry-tests == 'true'
+      shell: bash
+      run: |
+        uv pip install --python "$(command -v python)" --no-deps --require-hashes \
+          -r "${GITHUB_ACTION_PATH}/pytest-retry.txt"

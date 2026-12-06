@@ -3,11 +3,13 @@ import { esbuildPlugin } from '@web/dev-server-esbuild';
 import { defaultReporter, SESSION_STATUS } from '@web/test-runner';
 import fs from 'fs/promises';
 import path from 'path';
+import { reportFlake } from './scripts/ci-flake-report.mjs';
 import { testConcurrency } from './scripts/test-concurrency.mjs';
 import { desktopMockServerPlugin } from './scripts/desktop-mock-server.mjs';
 
 const headed = process.env.HEADED === 'true';
 const concurrency = testConcurrency();
+const retryTests = process.env.PRELOOP_CI_TEST_RETRY === '1';
 
 function timingReporter(output) {
   const started = new Map();
@@ -84,6 +86,7 @@ export default {
   testFramework: {
     config: {
       timeout: '240000',
+      retries: retryTests ? 1 : 0,
     },
   },
   // Invalidate short-TTL API caches between tests (features/profile caches
@@ -92,11 +95,25 @@ export default {
 <!DOCTYPE html>
 <html>
   <body>
-    <script type="module" src="${testFramework}"></script>
+    ${retryTests ? `<script type="module">
+      import ${JSON.stringify(testFramework)};
+      window.mocha.suite.afterEach(function () {
+        const test = this.currentTest;
+        if (test.state === 'passed' && test.currentRetry() > 0) {
+          console.log('PRELOOP_CI_FLAKE', test.fullTitle());
+        }
+      });
+    </script>` : `<script type="module" src="${testFramework}"></script>`}
     <script type="module" src="/src/test-setup.ts"></script>
   </body>
 </html>
 `,
-  filterBrowserLogs: () => true,
+  filterBrowserLogs: ({ args }, session) => {
+    if (retryTests && args[0] === 'PRELOOP_CI_FLAKE' && typeof args[1] === 'string') {
+      reportFlake(`${session?.testFile || 'Browser'}: ${args[1]}`);
+      return false;
+    }
+    return true;
+  },
   nodeResolve: true,
 };

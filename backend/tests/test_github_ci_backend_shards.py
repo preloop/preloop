@@ -44,7 +44,7 @@ def test_backend_shards_partition_before_collection() -> None:
         "Backend Tests (${{ matrix.group }}/${{ needs.backend-plan.outputs.count }})"
     )
     assert backend["strategy"]["fail-fast"] is False
-    assert backend["strategy"]["max-parallel"] == 14
+    assert "max-parallel" not in backend["strategy"]
 
     script = step_script(backend, "Run tests")
     assert "scripts/run_backend_shard.py run --plan backend-shard-plan.json" in script
@@ -85,7 +85,7 @@ def test_backend_coverage_job_combines_shards_before_floor() -> None:
     jobs = load_ci_jobs()
     coverage = jobs["ci"]
     assert "test-backend-coverage" not in jobs
-    assert "control_runner" in coverage["runs-on"]
+    assert '["self-hosted","preloop-ci"]' in coverage["runs-on"]
     assert "changes" in coverage["needs"]
     assert "test-backend" in coverage["needs"]
 

@@ -9,6 +9,10 @@ name: Claude Code e2e
 on:
   workflow_call:
     inputs:
+      runner:
+        description: JSON runs-on value supplied by CI
+        type: string
+        default: '"ubuntu-24.04"'
       full:
         type: boolean
         default: false
@@ -35,7 +39,7 @@ jobs:
     permissions:
       contents: read
     name: Latest Claude Agent SDK
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runner || '"ubuntu-24.04"') }}
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
