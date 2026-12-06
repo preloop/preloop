@@ -196,8 +196,14 @@ def record_discovery_report(
     current_user: models.User,
     *,
     source_ref: Optional[UUID] = None,
+    reported_by_user_id: Optional[UUID] = None,
 ) -> DiscoveryReportResponse:
-    """Ingest manual and runner reports with identical events and first-seen rules."""
+    """Ingest manual and runner reports with identical events and first-seen rules.
+
+    ``reported_by_user_id`` names the person behind a sourced report (a
+    Claude organization device's linked member); runner reports leave it
+    unset and name nobody.
+    """
     manager = get_plugin_manager()
     authorizer = manager.get_service("discovery_report_authorizer")
     key = getattr(current_user, "_auth_api_key", None)
@@ -281,7 +287,9 @@ def record_discovery_report(
         cli_version=payload.cli_version,
         # Runner reports carry the runner as their source and name nobody.
         reported_by_user_id=(
-            None if source_ref is not None else getattr(current_user, "id", None)
+            reported_by_user_id
+            if source_ref is not None
+            else getattr(current_user, "id", None)
         ),
     )
     restricted = isinstance(context, dict) and "device_report" in context

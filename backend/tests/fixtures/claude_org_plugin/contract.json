@@ -65,7 +65,7 @@
     "method": "POST",
     "path": "/api/v1/claude-org/devices/report",
     "auth": "Authorization: Bearer cod_<device token>",
-    "limits": "at most 200 extensions, 256 KiB body, ids at most 128 bytes without control characters, content_hash ^sha256:[0-9a-f]{64}$ or null, unknown fields rejected with 422",
+    "limits": "at most 200 extensions, 256 KiB body (413 above), project_ref ^[0-9a-f]{64}$ or null, ids at most 128 bytes without control characters, content_hash ^sha256:[0-9a-f]{64}$ or null, unknown fields rejected with 422",
     "request": {
       "schema": "preloop.plugin-report.v1",
       "session_id": "5f0c2a8e-0000-4000-8000-000000000001",
@@ -82,10 +82,11 @@
     },
     "enums": {
       "trigger": ["session_start", "config_change"],
-      "kind": ["skill", "command", "subagent", "plugin", "hook", "mcp_server"],
-      "scope": ["user", "project", "local", "managed"],
+      "kind": ["skill", "command", "subagent", "plugin", "mcp_server"],
+      "kind_completeness_keys": ["skill", "command", "subagent", "plugin", "hook", "mcp_server"],
+      "scope": ["user", "project"],
       "kind_completeness": ["complete", "partial", "failed"],
-      "content_hash_status": ["ok", "too_large", "unreadable", "not_applicable"]
+      "content_hash_status": ["ok", "too_large", "unreadable"]
     },
     "response_200": {
       "policy": {"discovery": true, "fail_mode": "open", "decision_max_age_s": 86400, "unknown_policy": "allow", "allow_opt_out": true,
@@ -101,7 +102,7 @@
       "bootstrap": {"action": "none", "mode": "auto"},
       "block": {"current_rev": "sha256:<current>", "stale": false}
     },
-    "notes": "decisions.changed compares with the revision the device last fetched. bootstrap.action is one of start, none, remove. Report errors follow the status route."
+    "notes": "Nothing from extensions is stored when discovery is off or once the device has a runner (the CLI layer reports). kind_completeness for subagent is accepted but only plugin, skill, hook, command and mcp_server prove removals. block.current_rev is the value the composed block (#2868) puts in the rev option. decisions.changed compares with the revision the device last fetched. bootstrap.action is one of start, none, remove. Report errors follow the status route."
   },
   "decisions": {
     "issue": "#2865",
