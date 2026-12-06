@@ -15,6 +15,7 @@ from preloop.api.endpoints.agent_discovery import _runner_report_context
 from preloop.models import models
 from preloop.models.crud import crud_bundle_revision, crud_extension_approval
 from preloop.models.crud import extension_enforcement_policy as policies
+from preloop.models.crud import crud_claude_org_device
 from preloop.models.crud import extension_policy_delivery as deliveries
 from preloop.models.db.session import get_db_session
 from preloop.schemas.extension_policy import (
@@ -329,13 +330,19 @@ def _delivered_current(
 ) -> tuple[list[DeviceDelivery], set[str]]:
     """Return every device report and the fingerprints holding today's bytes."""
     hashes = _current_hashes(db, account, policy)
+    org_devices = crud_claude_org_device.verified_block_fingerprints(
+        db, account_id=account.id
+    )
     devices = []
     for row in deliveries.list_for_account(
         db, account_id=account.id, agent_kind="claude_code"
     ):
         item = DeviceDelivery.model_validate(row)
+        item.organization_block_reported = row.workstation_fingerprint in org_devices
         item.current = (
-            row.state == "delivered"
+            not item.organization_block_reported
+            and hashes.get(row.platform) is not None
+            and row.state == "delivered"
             and row.policy_revision_hash == hashes.get(row.platform)
         )
         devices.append(item)
@@ -362,7 +369,15 @@ def delivery_summary(
         devices=devices,
         delivered_current=sum(d.current for d in devices),
         not_delivered=sum(d.state == "not_delivered" for d in devices),
-        stale=sum(d.state == "delivered" and not d.current for d in devices),
+        stale=sum(
+            d.state == "delivered"
+            and not d.current
+            and not d.organization_block_reported
+            for d in devices
+        ),
+        organization_source_unverified=sum(
+            d.state == "delivered" and d.organization_block_reported for d in devices
+        ),
         governed_devices=len(governed),
     )
 

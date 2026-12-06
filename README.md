@@ -60,7 +60,7 @@ curl -fsSL https://preloop.ai/install/cli | PRELOOP_URL=http://localhost:3000 sh
 
 The console is at `http://localhost:3000`. For TLS, SMTP, upgrades and Kubernetes see [Install the OSS stack](https://docs.preloop.ai/self-hosting/installation/), the Helm chart in [`helm/preloop`](helm/preloop) and the [compatibility policy](docs/compatibility.md).
 
-More ways in: [CLI quickstart](docs/guide/quickstart-cli.md) · [scripted and unattended onboarding](docs/guide/cli.md#agents) · [Claude Code on a subscription login](docs/guide/clients/claude-code.md) · [rollout through Claude managed settings or MDM](docs/operations/mdm-recipes.md)
+More ways in: [CLI quickstart](docs/guide/quickstart-cli.md) · [scripted and unattended onboarding](docs/guide/cli.md#agents) · [Claude Code on a subscription login](docs/guide/clients/claude-code.md) · [Claude organization settings](docs/guide/clients/claude-code.md#deliver-through-claude-organization-managed-settings) · [rollout through MDM](docs/operations/mdm-recipes.md)
 
 ## Three things to try first
 

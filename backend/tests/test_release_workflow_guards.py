@@ -173,10 +173,16 @@ def test_images_publish_only_on_version_tags() -> None:
 
 
 def test_other_publishing_jobs_never_run_on_rehearsals() -> None:
-    """Only the image, SBOM and audit jobs run for a PR or a manual run."""
+    """Only the image, SBOM and audit jobs run for a PR or a manual run.
+
+    cli-manifest (#2867) also starts on a rehearsal because build-backend
+    needs it, but every step is gated on RENDER, which is true only for a
+    tag that is not a manual run: on a rehearsal it downloads, renders and
+    uploads nothing (test_cli_manifest_job_is_inert_on_rehearsals).
+    """
     jobs = _workflow()["jobs"]
     for job_id, job in jobs.items():
-        if job_id in (*IMAGE_JOBS, "release-audit", "sbom"):
+        if job_id in (*IMAGE_JOBS, "release-audit", "sbom", "cli-manifest"):
             continue
         condition = job["if"]
         assert "startsWith(github.ref, 'refs/tags/v')" in condition, job_id
@@ -385,3 +391,35 @@ def test_artifact_uploads_replace_earlier_attempts() -> None:
     assert steps
     for step in steps:
         assert step["with"].get("overwrite") is True, step.get("name")
+
+
+def test_cli_manifest_job_is_inert_on_rehearsals() -> None:
+    """protects=the CLI manifest job does nothing on a PR or manual run and
+    renders, for a tag, before the backend image is built; create-release
+    checks the baked manifest against SHA256SUMS (#2867);
+    fails_when=a step runs ungated, RENDER admits a rehearsal, build-backend
+    stops waiting for the manifest, or the SHA256SUMS check disappears;
+    no_claim=GitHub's evaluation of the expressions is not run here."""
+    jobs = _workflow()["jobs"]
+    job = jobs["cli-manifest"]
+    assert job["permissions"] == {"contents": "read"}
+    assert job["env"]["RENDER"] == (
+        "${{ startsWith(github.ref, 'refs/tags/v') && "
+        "github.event_name != 'workflow_dispatch' }}"
+    )
+    assert set(job["needs"]) == {"build-cli", "sign-windows-cli"}
+    for step in job["steps"]:
+        assert step.get("if") == "env.RENDER == 'true'", step
+    assert "cli-manifest" in jobs["build-backend"]["needs"]
+    downloads = [
+        s
+        for s in jobs["build-backend"]["steps"]
+        if s.get("name") == "Download the CLI manifest"
+    ]
+    assert downloads[0]["if"] == "needs.cli-manifest.outputs.rendered == 'true'"
+    check = next(
+        s
+        for s in jobs["create-release"]["steps"]
+        if s.get("name") == "Check the image's CLI manifest against SHA256SUMS"
+    )
+    assert "render-cli-manifest.sh --check" in check["run"]

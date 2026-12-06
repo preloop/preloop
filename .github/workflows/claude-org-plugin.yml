@@ -9,6 +9,9 @@
 # - windows: the hash corpus and the hook decision tests in Windows
 #   PowerShell 5.1 (the shell Claude Code uses when Git Bash is missing).
 #
+# The posix job also builds the CLI: test_cli_handoff.py runs the CLI hook
+# engine and the shell layer on one truth table (#2867).
+#
 # The cross-implementation hash corpus expectations are written by the Go test
 # cli/internal/cmd/agents_inventory_extension_hash_corpus_test.go, which runs
 # in ci.yml with the rest of the CLI tests.
@@ -20,12 +23,14 @@ on:
     paths:
       - 'runtime-plugins/claude-org-governance/**'
       - 'cli/internal/cmd/agents_inventory_extension_hash*'
+      - 'cli/internal/cmd/agents_plugin_hook*'
       - '.github/workflows/claude-org-plugin.yml'
   push:
     branches: [main]
     paths:
       - 'runtime-plugins/claude-org-governance/**'
       - 'cli/internal/cmd/agents_inventory_extension_hash*'
+      - 'cli/internal/cmd/agents_plugin_hook*'
       - '.github/workflows/claude-org-plugin.yml'
   workflow_call:
   workflow_dispatch:
@@ -57,6 +62,14 @@ jobs:
 
       - name: Install pytest (hash-pinned)
         run: python -m pip install --require-hashes -r .github/requirements/runtime-test.txt
+
+      # test_cli_handoff.py builds the CLI to check its hook engine against
+      # the shell layer on the shared truth table (#2867).
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: cli/go.mod
+          cache-dependency-path: cli/go.sum
 
       - name: shellcheck
         run: shellcheck -s sh -x -P SCRIPTDIR runtime-plugins/claude-org-governance/plugins/preloop/scripts/*.sh runtime-plugins/claude-org-governance/build/*.sh runtime-plugins/claude-org-governance/tests/hash-corpus/*.sh
@@ -92,7 +105,9 @@ jobs:
   windows:
     name: Hooks in Windows PowerShell 5.1
     runs-on: windows-2022
-    timeout-minutes: 30
+    # The suite took 27 to 30 minutes on windows-latest before #2867 added
+    # cases; 30 cancelled a run whose tests had all passed.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

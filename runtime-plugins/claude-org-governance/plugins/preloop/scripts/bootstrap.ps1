@@ -118,7 +118,7 @@ $assetUrl = [string](Get-Field $asset 'url')
 $assetSha = ([string](Get-Field $asset 'sha256')).ToLowerInvariant()
 $minVersion = [string]$manifest.min_version
 if (-not $assetUrl -or $assetSha.Length -ne 64) { Skip 'unsupported_platform' }
-if (-not ($assetUrl.StartsWith('https://') -or $assetUrl.StartsWith('http://127.0.0.1') -or $assetUrl.StartsWith('http://localhost'))) {
+if (-not (Test-AllowedUrl $assetUrl)) {
     Skip 'unsupported_platform'
 }
 
@@ -171,6 +171,18 @@ if (-not (Get-Download $assetUrl $tmp)) {
 if ((Get-FileSha256 $tmp) -ne $assetSha) {
     Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
     Fail 'checksum_mismatch' 'verify'
+}
+# An optional platform signature (#2867): an authenticode signature is
+# checked where Get-AuthenticodeSignature exists, and a failure is refused
+# like a hash mismatch. apple-notarized is checked by the POSIX starter.
+$signature = Get-Field $asset 'signature'
+if ($signature -and [string]$signature.kind -eq 'authenticode' -and (Get-Command Get-AuthenticodeSignature -ErrorAction SilentlyContinue)) {
+    $sig = Get-AuthenticodeSignature -LiteralPath $tmp
+    $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '' }
+    if ($sig.Status -ne 'Valid' -or -not ([string]$signature.identity) -or $subject -ne [string]$signature.identity) {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        Fail 'checksum_mismatch' 'verify'
+    }
 }
 Write-BootstrapLog 'verify' 'ok' ''
 

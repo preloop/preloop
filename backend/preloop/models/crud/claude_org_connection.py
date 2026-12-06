@@ -7,8 +7,11 @@ from typing import Any, Optional
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..models.claude_org_connection import ClaudeOrgConnection
+from preloop.models import models
+
 from .base import CRUDBase
+
+ClaudeOrgConnection = models.ClaudeOrgConnection
 
 #: Fields an update may set directly on the connection row.
 UPDATABLE_FIELDS = frozenset(
@@ -28,6 +31,8 @@ UPDATABLE_FIELDS = frozenset(
         "hook_fail_mode",
         "allow_device_opt_out",
         "decision_max_age_seconds",
+        "block_sections",
+        "block_copied_revision",
     }
 )
 
@@ -56,7 +61,12 @@ class CRUDClaudeOrgConnection(CRUDBase[ClaudeOrgConnection]):
         )
 
     def get_in_account(
-        self, db: Session, *, connection_id: Any, account_id: Any
+        self,
+        db: Session,
+        *,
+        connection_id: Any,
+        account_id: Any,
+        for_update: bool = False,
     ) -> Optional[ClaudeOrgConnection]:
         """Return one connection when it belongs to ``account_id``.
 
@@ -68,12 +78,13 @@ class CRUDClaudeOrgConnection(CRUDBase[ClaudeOrgConnection]):
         Returns:
             The connection, or ``None``.
         """
-        return db.execute(
-            select(ClaudeOrgConnection).where(
-                ClaudeOrgConnection.id == connection_id,
-                ClaudeOrgConnection.account_id == account_id,
-            )
-        ).scalar_one_or_none()
+        query = select(ClaudeOrgConnection).where(
+            ClaudeOrgConnection.id == connection_id,
+            ClaudeOrgConnection.account_id == account_id,
+        )
+        if for_update:
+            query = query.with_for_update()
+        return db.execute(query).scalar_one_or_none()
 
     def get_for_account_org(
         self, db: Session, *, account_id: Any, claude_organization_uuid: str
@@ -161,6 +172,13 @@ class CRUDClaudeOrgConnection(CRUDBase[ClaudeOrgConnection]):
             db.commit()
             db.refresh(connection)
         return connection
+
+    def store_enrollment_key(
+        self, db: Session, connection: ClaudeOrgConnection, key: str | None
+    ) -> None:
+        """Stage the encrypted composer copy in the issuing or revoking transaction."""
+        connection.enrollment_key_sealed = key
+        db.add(connection)
 
     def delete_connection(
         self, db: Session, *, connection: ClaudeOrgConnection, commit: bool = True

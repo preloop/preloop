@@ -9,6 +9,8 @@ from typing import Any, Literal, Optional
 
 from pydantic import EmailStr, BaseModel, ConfigDict, Field, field_validator
 
+_REVISION = r"^sha256:[0-9a-f]{64}$"
+BlockSection = Literal["tools", "routing", "discovery", "overlay"]
 _DOMAIN = re.compile(r"^(?=.{1,253}$)([a-z0-9-]{1,63}\.)+[a-z]{2,63}$")
 
 
@@ -58,6 +60,15 @@ class ClaudeOrgConnectionUpdate(BaseModel):
     hook_fail_mode: Optional[Literal["open", "closed"]] = None
     allow_device_opt_out: Optional[bool] = None
     decision_max_age_seconds: Optional[int] = Field(default=None, ge=300, le=7 * 86400)
+    #: Sections of the composed block the admin chose (#2868).
+    block_sections: Optional[list[BlockSection]] = Field(default=None, max_length=4)
+    #: Revision of the block the admin just copied; seats are compared to it.
+    block_copied_revision: Optional[str] = Field(default=None, pattern=_REVISION)
+
+    @field_validator("block_sections")
+    @classmethod
+    def _sections(cls, values: Optional[list[str]]) -> Optional[list[str]]:
+        return None if values is None else sorted(set(values))
 
     @field_validator("allowed_email_domains", "seat_invitation_domains")
     @classmethod
@@ -100,8 +111,9 @@ class ClaudeOrgConnectionRead(BaseModel):
     hook_fail_mode: str = "open"
     allow_device_opt_out: bool = True
     decision_max_age_seconds: int = 86400
-    #: The org enrollment key, only in the response that minted it. It is
-    #: stored hashed, so it cannot be shown again; rotate for a new one.
+    block_sections: list[str] = Field(default_factory=lambda: ["tools"])
+    block_copied_revision: str | None = None
+    #: Returned directly on mint and inside the admin-only composed block.
     enrollment_key: str | None = None
 
 
@@ -154,3 +166,62 @@ class ClaudeOrgManagedSettings(BaseModel):
     managed_settings: dict[str, Any]
     hooks_block: dict[str, Any]
     notes: list[str]
+
+
+class ClaudeOrgBlockSection(BaseModel):
+    """One section of the composed block.
+
+    Attributes:
+        id: ``tools``, ``routing``, ``discovery`` or ``overlay``.
+        enabled: Whether it contributed to ``composed_settings``.
+        keys: Dotted settings keys it wrote.
+        review_items: What claude.ai's save dialog lists for it.
+    """
+
+    id: str
+    enabled: bool
+    keys: list[str]
+    review_items: list[str]
+
+
+class ClaudeOrgSeatsOnRevision(BaseModel):
+    """Live devices by the block revision they last reported.
+
+    Attributes:
+        current: On the current ``revision``.
+        older: On another revision.
+        unknown: No revision reported yet.
+    """
+
+    current: int = 0
+    older: int = 0
+    unknown: int = 0
+
+
+class ClaudeOrgComposedSettings(ClaudeOrgManagedSettings):
+    """The managed settings response with the one composed block (#2868).
+
+    The fields of :class:`ClaudeOrgManagedSettings` stay for one release so
+    an older console keeps working.
+
+    Attributes:
+        composed_settings: The one block to paste; ``rev`` included.
+        revision: ``sha256:`` of the canonical block without ``rev``.
+        sections: Every section, enabled or not.
+        warnings: Why something was left out.
+        seats_on_revision: Live devices by reported block revision.
+        block_copied_revision: Revision the admin last copied.
+        enrollment_key_created_at: When the current enrollment key was
+            minted, if there is one.
+        review_items_as_of: Date the review item wording was observed.
+    """
+
+    composed_settings: dict[str, Any]
+    revision: str
+    sections: list[ClaudeOrgBlockSection]
+    warnings: list[str]
+    seats_on_revision: ClaudeOrgSeatsOnRevision
+    block_copied_revision: str | None = None
+    enrollment_key_created_at: datetime | None = None
+    review_items_as_of: str
+    initial_bootstrap_mode: Literal["offer", "auto"] = "offer"

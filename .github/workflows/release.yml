@@ -68,6 +68,11 @@ jobs:
   build-backend:
     name: Build Backend
     runs-on: ubuntu-latest
+    # The image pins the CLI hashes of this release (#2867), so it waits for
+    # cli-manifest. On a pull request or a manual rehearsal that job renders
+    # nothing and the image is built without a manifest, as a development
+    # build is; a failed cli-manifest stops the release.
+    needs: [cli-manifest]
     # A version tag, from pushing the tag or publishing the release. A push
     # to main does not match. create-release uses GITHUB_TOKEN, which does
     # not start another run, so the tag-push path does not build twice.
@@ -86,6 +91,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # The CLI manifest rendered from this release's final binaries; the
+      # instance serves it at /install/cli-manifest.json (#2867).
+      - name: Download the CLI manifest
+        if: needs.cli-manifest.outputs.rendered == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: instance-cli-manifest
+          path: backend/preloop/static/installers/
+
+      - name: Check the CLI manifest is in the build context
+        if: needs.cli-manifest.outputs.rendered == 'true'
+        run: test -s backend/preloop/static/installers/cli-manifest.json
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -718,6 +736,79 @@ jobs:
           path: signed-bundle/preloop-windows-arm64.exe
           if-no-files-found: error
 
+  # ==========================================================================
+  # CLI manifest (#2867): the hashes of this release's final CLI binaries,
+  # baked into the backend image so an instance never fetches them from the
+  # host the binary comes from. create-release checks it against SHA256SUMS.
+  # ==========================================================================
+
+  # build-backend needs this job, so it runs whenever build-backend would:
+  # on a tag it renders the manifest (and fails, or is skipped when the CLI
+  # build failed, which stops the image); on a rehearsal, where no CLI is
+  # built, it renders nothing and succeeds.
+  cli-manifest:
+    name: Render CLI manifest
+    runs-on: ubuntu-latest
+    needs: [build-cli, sign-windows-cli]
+    if: ${{ !cancelled() && !failure() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') }}
+    permissions:
+      contents: read
+    env:
+      RENDER: ${{ startsWith(github.ref, 'refs/tags/v') && github.event_name != 'workflow_dispatch' }}
+    outputs:
+      rendered: ${{ steps.render.outputs.rendered }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RENDER == 'true'
+        with:
+          persist-credentials: false
+
+      - name: Download Linux and macOS CLI binaries
+        if: env.RENDER == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cli-{linux,darwin}-*
+          path: cli-assets/
+          merge-multiple: true
+
+      # The finalized Windows binaries (signed, or passed through unsigned),
+      # never the *-unsigned build outputs.
+      - name: Download Windows CLI (amd64)
+        if: env.RENDER == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cli-windows-amd64
+          path: cli-assets/
+
+      - name: Download Windows CLI (arm64)
+        if: env.RENDER == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cli-windows-arm64
+          path: cli-assets/
+
+      - name: Render the manifest (fails unless all six assets are present)
+        id: render
+        if: env.RENDER == 'true'
+        run: |
+          set -eu
+          VERSION=$(cat VERSION)
+          test "$GITHUB_REF_NAME" = "v$VERSION"
+          (cd cli-assets && sha256sum preloop-* > ../CLI-SHA256SUMS)
+          cat CLI-SHA256SUMS
+          sh scripts/render-cli-manifest.sh CLI-SHA256SUMS "$VERSION" cli-assets cli-manifest.json
+          cat cli-manifest.json
+          echo "rendered=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the manifest
+        if: env.RENDER == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          overwrite: true
+          name: instance-cli-manifest
+          path: cli-manifest.json
+          if-no-files-found: error
+
   # Scan the finalized bytes before publication, including delayed remediation.
   validate-windows-cli:
     name: Validate Windows CLI with Defender
@@ -995,6 +1086,15 @@ jobs:
           # Cover every published payload; the manifest is itself attested.
           python3 scripts/release_assets.py checksum release-assets
           ls -la release-assets/
+
+      # The manifest baked into the image must pin exactly the published
+      # bytes: re-render it from SHA256SUMS and compare (#2867).
+      - name: Check the image's CLI manifest against SHA256SUMS
+        run: |
+          set -eu
+          test -s artifacts/instance-cli-manifest/cli-manifest.json
+          sh scripts/render-cli-manifest.sh --check artifacts/instance-cli-manifest/cli-manifest.json \
+            release-assets/SHA256SUMS "${GITHUB_REF_NAME#v}" release-assets
 
       - name: Generate changelog
         id: changelog

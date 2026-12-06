@@ -194,7 +194,7 @@ else
 	[ -r "$D/decisions.tsv" ] && DEC_AT=$(now_s)
 fi
 
-printf '{"discovery":%s,"fail_mode":%s,"decision_max_age_s":%s,"unknown_policy":%s,"allow_opt_out":%s,"notice_pending":%s,"org_name":%s,"notice_mode":%s,"notice_command":%s,"revision":%s,"decisions_at":%s,"bootstrap_action":%s,"bootstrap_mode":%s}\n' \
+printf '{"discovery":%s,"fail_mode":%s,"decision_max_age_s":%s,"unknown_policy":%s,"allow_opt_out":%s,"notice_pending":%s,"org_name":%s,"notice_mode":%s,"revision":%s,"decisions_at":%s,"bootstrap_action":%s,"bootstrap_mode":%s}\n' \
 	"$(get policy.discovery | grep -x false || echo true)" \
 	"$(json_str "$(get policy.fail_mode)")" \
 	"$(get policy.decision_max_age_s | grep -x '[0-9][0-9]*' || echo 86400)" \
@@ -203,7 +203,6 @@ printf '{"discovery":%s,"fail_mode":%s,"decision_max_age_s":%s,"unknown_policy":
 	"$(get policy.notice.pending | grep -x true || echo false)" \
 	"$(json_str "$(get policy.notice.org_name)")" \
 	"$(json_str "$(get policy.notice.mode)")" \
-	"$(json_str "$(get policy.notice.command)")" \
 	"$(json_str "$REV")" "${DEC_AT:-null}" \
 	"$(json_str "$(get bootstrap.action)")" "$(json_str "$(get bootstrap.mode)")" |
 	write_atomic "$D/policy.json"

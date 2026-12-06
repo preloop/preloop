@@ -4,14 +4,14 @@
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 . "$SCRIPT_DIR/lib.sh"
 configured || exit 0
-cli_handoff pre-tool-use
+expected_event=${1:-PreToolUse}
+PRELOOP_PLUGIN_HOOK_EVENT="$expected_event" cli_handoff pre-tool-use
 discovery_off && exit 0
 # An attended `preloop agents onboard` already governs this device.
 cli_hooks_present && exit 0
 
 input=$(cat)
 dump=$(printf '%s' "$input" | json_dump fields 2>/dev/null) || dump=""
-expected_event=${1:-PreToolUse}
 field() { printf '%s\n' "$dump" | awk -F '\t' -v p="$1" '$1 == p { sub(/^[^\t]*\t/, ""); print; exit }'; }
 
 event=$(field hook_event_name)
@@ -37,10 +37,15 @@ unchecked() {
 # The hook registration supplies the event even when stdin cannot be read.
 [ "$event" = "$expected_event" ] || unchecked
 
-# name_of value: the invoked name as the server's call_target reads it:
+# trim_name removes surrounding whitespace from an extension ID.
+trim_name() {
+	printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+}
+
+# name_of value: the invoked skill or command as the server reads it:
 # surrounding whitespace trimmed, leading slashes dropped, first word only.
 name_of() {
-	_n=$(printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+	_n=$(trim_name "$1")
 	_n=${_n#"${_n%%[!/]*}"}
 	printf '%s' "${_n%%[[:space:]]*}"
 }
@@ -60,7 +65,7 @@ PreToolUse)
 		kinds="skill command"
 		;;
 	Agent | Task)
-		id=$(name_of "$(field tool_input.subagent_type)")
+		id=$(trim_name "$(field tool_input.subagent_type)")
 		kinds="subagent"
 		;;
 	mcp__*)

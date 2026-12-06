@@ -4,6 +4,7 @@ param([string]$ExpectedEvent = 'PreToolUse')
 . ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $env:CLAUDE_PLUGIN_ROOT 'scripts/lib.ps1'))))
 if (-not (Test-Configured)) { exit 0 }
 $stdinText = [Console]::In.ReadToEnd()
+$env:PRELOOP_PLUGIN_HOOK_EVENT = $ExpectedEvent
 Invoke-CliHandoff 'pre-tool-use' $stdinText
 if (Test-DiscoveryOff) { exit 0 }
 if (Test-CliHooksPresent) { exit 0 }
@@ -54,7 +55,7 @@ if ($event -eq 'UserPromptExpansion') {
         $id = Get-InvokedName $id
         $kinds = @('skill', 'command')
     } elseif ($tool -eq 'Agent' -or $tool -eq 'Task') {
-        $id = Get-InvokedName (Get-Field $input_ 'subagent_type')
+        $id = ([string](Get-Field $input_ 'subagent_type')).Trim()
         $kinds = @('subagent')
     } elseif ($tool.StartsWith('mcp__')) {
         $id = ($tool.Substring(5) -split '__', 2)[0]

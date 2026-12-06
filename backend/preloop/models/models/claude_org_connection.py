@@ -29,9 +29,12 @@ from sqlalchemy import (
     Integer,
     String,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
+
+from preloop.models.db.encrypted_types import EncryptedText
 
 from .base import Base
 
@@ -57,6 +60,11 @@ class ClaudeOrgConnection(Base):
             cannot evaluate a call: ``open`` allows, ``closed`` denies.
         allow_device_opt_out: Whether a developer may opt their device out.
         decision_max_age_seconds: How old the plugin's decision cache may be.
+        block_sections: Sections of the composed block the admin chose
+            (issue #2868): ``tools``, ``routing``, ``discovery``, ``overlay``.
+        block_copied_revision: Revision of the block the admin last copied.
+        enrollment_key_sealed: The current org enrollment key, sealed, so
+            the console can put it into the block again.
     """
 
     __tablename__ = "claude_org_connection"
@@ -111,6 +119,18 @@ class ClaudeOrgConnection(Base):
     )
     decision_max_age_seconds: Mapped[int] = mapped_column(
         Integer, nullable=False, default=86400, server_default="86400"
+    )
+    block_sections: Mapped[list[str]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=lambda: ["tools"],
+        server_default=text("'[\"tools\"]'::jsonb"),
+    )
+    block_copied_revision: Mapped[Optional[str]] = mapped_column(
+        String(80), nullable=True
+    )
+    enrollment_key_sealed: Mapped[Optional[str]] = mapped_column(
+        EncryptedText, nullable=True
     )
 
     auto_invite: Mapped[bool] = mapped_column(

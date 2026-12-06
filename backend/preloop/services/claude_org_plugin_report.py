@@ -46,6 +46,11 @@ from preloop.schemas.claude_org_device import (
     PluginReportResult,
 )
 from preloop.services import extension_decision_set
+from preloop.services.extension_policy_render import RenderRefusalError
+from preloop.services.claude_org_settings import (
+    compose_connection_block,
+    CompositionError,
+)
 
 AGENT_KIND = extension_decision_set.AGENT_KIND
 #: Kinds whose removals a complete listing proves in the discovery models.
@@ -242,6 +247,7 @@ def respond(
     discovery: bool,
     first_report: bool,
     seat_rev: Optional[str],
+    base_url: str,
     now: datetime,
 ) -> PluginReportResult:
     """The policy, decision revision and bootstrap instruction for a device.
@@ -262,7 +268,14 @@ def respond(
     decisions = extension_decision_set.build(
         db, device=device, org_name=connection.name, discovery=discovery
     )
-    current_rev = policy_revision(connection)
+    try:
+        block, _ = compose_connection_block(db, connection, base_url)
+        current_rev = block.revision
+        stale = bool(seat_rev) and seat_rev != current_rev
+    except (CompositionError, RenderRefusalError):
+        # A conflicting draft in the admin composer must not interrupt inventory.
+        current_rev = connection.block_copied_revision or policy_revision(connection)
+        stale = True
     mode = connection.bootstrap_mode
     action = bootstrap_action(connection, device, now)
     if not discovery and action == "start":
@@ -287,7 +300,7 @@ def respond(
         bootstrap=PluginBootstrapInstruction(action=action, mode=mode),
         block=PluginBlockRef(
             current_rev=current_rev,
-            stale=bool(seat_rev) and seat_rev != current_rev,
+            stale=stale,
         ),
     )
 

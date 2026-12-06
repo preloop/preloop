@@ -1,0 +1,368 @@
+import { html, nothing } from 'lit';
+import { live } from 'lit/directives/live.js';
+import type {
+  BlockSection,
+  ClaudeOrgConnection,
+  ClaudeOrgConnectionUpdate,
+  ClaudeOrgDevice,
+  ClaudeOrgDevicePage,
+  ClaudeOrgManagedSettings,
+  DeviceAction,
+  KeyAction,
+} from '../../../services/claude-org-api';
+import { deviceHref } from '../../../discovery-devices-api';
+import { relativeTime } from '../../../utils/relative-time';
+import { formatLocalDateTime } from '../../../utils/date';
+
+type Save = (changes: ClaudeOrgConnectionUpdate) => void;
+
+function radio(
+  name: 'bootstrap_mode' | 'hook_fail_mode',
+  value: string,
+  label: string,
+  checked: boolean,
+  select: () => void
+) {
+  return html`<label
+    ><input
+      type="radio"
+      name=${name}
+      value=${value}
+      .checked=${live(checked)}
+      @change=${select}
+    />${label}</label
+  >`;
+}
+
+export function deliveryOptions(
+  connection: ClaudeOrgConnection,
+  save: Save,
+  busy: boolean
+) {
+  const sections = connection.block_sections ?? ['tools'];
+  const checkbox = (section: BlockSection, label: string) =>
+    html`<label>
+      <input
+        type="checkbox"
+        name=${section}
+        .checked=${live(sections.includes(section))}
+        @change=${(event: Event) => {
+          const checked = (event.target as HTMLInputElement).checked;
+          save({
+            block_sections: checked
+              ? [...sections, section]
+              : sections.filter((s) => s !== section),
+            ...(section === 'discovery' ? { discovery_enabled: checked } : {}),
+          });
+        }}
+      />${label}</label
+    >`;
+  return html`<fieldset class="delivery-options" ?disabled=${busy}>
+    <legend class="sr-only">Managed settings sections</legend>
+    ${checkbox('tools', 'Tools')}
+    <p class="meta">Delivers the Preloop MCP server to every seat.</p>
+    ${checkbox('routing', 'Model routing')}
+    <p class="meta">
+      Routes model traffic through Preloop for usage and budgets per person.
+      Seats keep their own Claude subscription.
+    </p>
+    ${sections.includes('routing') ? html`<p class="warning" data-testid="routing-policy-warning">With routing on, Claude Code stops fetching your organization’s own policy from claude.ai. On a seat, <code>/status</code> shows “Organization policy: not fetched with a custom ANTHROPIC_BASE_URL”. Managed settings pasted here still apply.</p>` : nothing}
+    ${checkbox('discovery', 'Discovery and enforcement')}
+    <p class="meta">
+      Lists extensions on each seat’s device and applies your approvals when a
+      skill, command, subagent or MCP server is used. Your organization enables
+      a plugin from the public Preloop marketplace. Developers do not need to
+      install it.
+    </p>
+    ${
+      sections.includes('discovery')
+        ? html`<div class="discovery-options">
+            <fieldset>
+              <legend>Also install the Preloop agent on each device</legend>
+              ${radio('bootstrap_mode', 'auto', 'Install automatically, with a notice to the developer', connection.bootstrap_mode === 'auto', () => save({ bootstrap_mode: 'auto' }))}
+              ${
+                connection.bootstrap_mode === 'auto'
+                  ? html`<p class="meta">
+                        Downloads and verifies the CLI for the developer’s user
+                        account. Its background service scans daily, including
+                        while Claude Code is closed. Installation requires no
+                        administrator rights and preserves Claude settings.
+                      </p>
+                      <p class="meta">
+                        Developers see “Your organization (${connection.name})
+                        uses Preloop to inventory AI agents and their extensions
+                        on this device. A small background service is being
+                        installed for your user account. Details and opt-out:
+                        ${location.origin}/docs/org-device”
+                      </p>`
+                  : nothing
+              }
+              ${radio('bootstrap_mode', 'offer', 'Show developers a command to run', connection.bootstrap_mode === 'offer', () => save({ bootstrap_mode: 'offer' }))}
+              ${radio('bootstrap_mode', 'off', 'Plugin only', connection.bootstrap_mode === 'off', () => save({ bootstrap_mode: 'off' }))}
+            </fieldset>
+            <fieldset>
+              <legend>If Preloop cannot be reached</legend>
+              ${radio('hook_fail_mode', 'open', 'Allow', connection.hook_fail_mode === 'open', () => save({ hook_fail_mode: 'open' }))}
+              ${radio('hook_fail_mode', 'closed', 'Block extensions until it can', connection.hook_fail_mode === 'closed', () => save({ hook_fail_mode: 'closed' }))}
+            </fieldset>
+            <label
+              ><input
+                type="checkbox"
+                name="allow_device_opt_out"
+                .checked=${live(!!connection.allow_device_opt_out)}
+                @change=${(e: Event) => save({ allow_device_opt_out: (e.target as HTMLInputElement).checked })}
+              />Developers may opt a device out</label
+            >
+          </div>`
+        : nothing
+    }
+    ${checkbox('overlay', 'Apply approvals in managed settings too')}
+    <p class="meta">
+      Re-paste the block when you change approvals. This page shows when devices
+      are on an earlier version.
+    </p>
+  </fieldset>`;
+}
+
+export function deliveryPreview(
+  settings: ClaudeOrgManagedSettings,
+  showKey: boolean,
+  busy: boolean,
+  reveal: () => void,
+  copy: () => void,
+  keyAction: (action: KeyAction) => void
+) {
+  const older = settings.seats_on_revision?.older ?? 0;
+  const stale =
+    older > 0 ||
+    (settings.block_copied_revision &&
+      settings.block_copied_revision !== settings.revision);
+  const review = new Map<string, number>();
+  for (const section of settings.sections ?? []) {
+    for (const item of section.review_items) {
+      const [, label, count] = /^(.*) \((\d+)\)$/.exec(item) ?? ['', item, '1'];
+      review.set(label, (review.get(label) ?? 0) + Number(count));
+    }
+  }
+  const routing = settings.sections?.some(
+    (s) => s.id === 'routing' && s.enabled
+  );
+  const overlay = settings.sections?.find((s) => s.id === 'overlay');
+  const discovery = settings.sections?.some(
+    (s) => s.id === 'discovery' && s.enabled
+  );
+  const text = JSON.stringify(
+    settings.composed_settings,
+    (key, value) =>
+      key === 'enroll' && value && !showKey ? '••••••••' : value,
+    2
+  );
+  return html` ${overlay?.enabled && overlay.keys.length ? html`<p class="meta">Approval keys: ${overlay.keys.join(', ')}</p>` : nothing}
+    ${routing ? settings.notes.map((note) => html`<p class="warning">${note}</p>`) : nothing}
+    ${settings.warnings?.map((w) => html`<p class="warning">${w}</p>`)}
+    ${
+      stale
+        ? html`<p class="stale" data-stale role="status">
+            The block in claude.ai may be older than your current choices.
+            ${older ? `${older} ${older === 1 ? 'device is' : 'devices are'} on an earlier version.` : nothing}
+            Copy and paste the block again.
+          </p>`
+        : nothing
+    }
+    <div class="code-head">
+      <h4>Managed settings JSON</h4>
+      <div class="actions">
+        ${discovery ? html`<sl-button size="small" data-show-key @click=${reveal}>${showKey ? 'Hide' : 'Show'} enrollment key</sl-button>` : nothing}
+        <sl-button
+          size="small"
+          variant="primary"
+          data-copy-block
+          ?disabled=${busy}
+          @click=${copy}
+          >Copy</sl-button
+        >
+      </div>
+    </div>
+    <pre data-block="composed"><code>${text}</code></pre>
+    ${
+      review.size
+        ? html`<h4>What claude.ai will ask you to review</h4>
+            <ul class="notes">
+              ${[...review].map(([label, count]) => html`<li>${label} (${count})</li>`)}
+            </ul>
+            <p class="meta">
+              Review labels as of ${settings.review_items_as_of}.
+            </p>`
+        : nothing
+    }
+    ${
+      discovery || settings.enrollment_key_created_at
+        ? html`<div class="actions key-actions">
+            <span
+              >${settings.enrollment_key_created_at ? `Enrollment key created ${formatLocalDateTime(settings.enrollment_key_created_at)}` : 'No active enrollment key'}</span
+            >
+            <sl-button
+              size="small"
+              data-action="rotate"
+              ?disabled=${busy}
+              @click=${() => keyAction('rotate')}
+              >Rotate</sl-button
+            >
+            <sl-button
+              size="small"
+              data-action="revoke"
+              ?disabled=${busy || !settings.enrollment_key_created_at}
+              @click=${() => keyAction('revoke')}
+              >Revoke</sl-button
+            >
+          </div>`
+        : nothing
+    }`;
+}
+
+const coverage: Record<string, string> = {
+  none: 'Plugin',
+  offered: 'Plugin',
+  running: 'Plugin (installing agent)',
+  enrolled: 'Plugin + agent',
+  opted_out: 'Opted out',
+  offboarding: 'Offboarding',
+  offboarded: 'Offboarded',
+  failed: 'Failed',
+  skipped: 'Skipped',
+};
+const reasons: Record<string, string> = {
+  checksum_mismatch: 'download did not match its checksum',
+  container: 'container',
+  read_only: 'read-only device',
+  no_sha_tool: 'checksum tool unavailable',
+  binary_guarded: 'existing CLI is protected',
+  no_manifest: 'download manifest unavailable',
+  already_onboarded: 'agent already installed',
+  runner_forbidden: 'runner enrollment refused',
+  no_service_manager: 'user service manager unavailable',
+};
+
+export function deviceTable(
+  page: ClaudeOrgDevicePage | null,
+  revision: string | undefined,
+  busy: boolean,
+  action: (
+    action: DeviceAction | 'offboard-all',
+    device?: ClaudeOrgDevice
+  ) => void,
+  paginate: (offset: number) => void
+) {
+  if (!page) return html`<p role="status">Loading devices…</p>`;
+  if (!page.total)
+    return html`<p class="empty-state">
+      No device has reported yet. A device appears at its next Claude Code
+      session start after the block is saved.
+    </p>`;
+  const counts = new Map<string, number>();
+  for (const [state, count] of Object.entries(page.bootstrap_counts)) {
+    const label = coverage[state] ?? state;
+    counts.set(label, (counts.get(label) ?? 0) + count);
+  }
+  const button = (
+    operation: DeviceAction | 'offboard-all',
+    label: string,
+    device?: ClaudeOrgDevice
+  ) =>
+    html`<sl-button
+      size="small"
+      data-action=${operation}
+      ?disabled=${busy}
+      @click=${() => action(operation, device)}
+      >${label}</sl-button
+    >`;
+  return html`<div class="code-head">
+      <p class="meta">
+        ${[...counts].map(([label, count]) => `${label}: ${count}`).join(' · ')}
+      </p>
+      ${button('offboard-all', 'Offboard all devices')}
+    </div>
+    <div class="device-scroll">
+      <table class="styled-table" data-devices>
+        <thead>
+          <tr>
+            ${['Seat', 'Preloop member', 'Device', 'Coverage', 'Versions', 'Block', 'Last report', 'Actions'].map((label) => html`<th scope="col">${label}</th>`)}
+          </tr>
+        </thead>
+        <tbody>
+          ${page.items.map((d) => {
+            const label =
+              d.device_label ||
+              [d.os, d.arch].filter(Boolean).join(' / ') ||
+              'Device';
+            const identity =
+              d.identity_state === 'verified'
+                ? `Verified (${d.verified_via})`
+                : d.identity_state === 'rejected'
+                  ? 'Rejected'
+                  : 'Claimed';
+            const state = coverage[d.bootstrap_state] ?? d.bootstrap_state;
+            const reason =
+              d.bootstrap_reason &&
+              ['failed', 'skipped'].includes(d.bootstrap_state)
+                ? (reasons[d.bootstrap_reason] ??
+                  d.bootstrap_reason.replace(/_/g, ' '))
+                : null;
+            const stale =
+              d.last_report_at &&
+              Date.now() - Date.parse(d.last_report_at) > 7 * 86400000;
+            return html`<tr>
+              <td>
+                ${d.seat_email || 'Email not reported'}<br /><sl-badge
+                  variant="neutral"
+                  >${identity}</sl-badge
+                >
+              </td>
+              <td>
+                ${d.member_user_id ? html`<a href=${`/console/settings/users/${encodeURIComponent(d.member_user_id)}`}>Member</a>` : 'Not a member'}
+              </td>
+              <td>
+                ${d.workstation_fingerprint ? html`<a href=${deviceHref(d.workstation_fingerprint)}>${label}</a>` : label}${d.device_label ? html`<div class="meta">${[d.os, d.arch].filter(Boolean).join(' / ')}</div>` : nothing}
+              </td>
+              <td>${state}${reason ? `: ${reason}` : nothing}</td>
+              <td>
+                Plugin ${d.plugin_version ?? '—'}<br />CLI
+                ${d.cli_version ?? '—'}
+              </td>
+              <td>
+                ${!d.policy_revision ? 'Unknown' : d.policy_revision === revision ? 'Current' : 'Older'}
+              </td>
+              <td>
+                ${stale ? html`<span class="warning">No report since ${formatLocalDateTime(d.last_report_at!)}</span>` : relativeTime(d.last_report_at, 'No report yet')}
+              </td>
+              <td>
+                ${d.identity_state === 'claimed' ? button('verify', 'Verify', d) : nothing}
+                ${d.identity_state !== 'rejected' ? button('reject', 'Reject', d) : nothing}
+                ${!['offboarded', 'offboarding'].includes(d.bootstrap_state) && d.identity_state !== 'rejected' ? button('offboard', 'Offboard', d) : nothing}
+              </td>
+            </tr>`;
+          })}
+        </tbody>
+      </table>
+    </div>
+    ${
+      page.total > page.limit
+        ? html`<div class="actions">
+            <sl-button
+              size="small"
+              ?disabled=${busy || page.offset === 0}
+              @click=${() => paginate(Math.max(0, page.offset - page.limit))}
+              >Previous</sl-button
+            >
+            ${page.offset + 1}–${page.offset + page.items.length} of
+            ${page.total}
+            <sl-button
+              size="small"
+              ?disabled=${busy || page.offset + page.limit >= page.total}
+              @click=${() => paginate(page.offset + page.limit)}
+              >Next</sl-button
+            >
+          </div>`
+        : nothing
+    }`;
+}
