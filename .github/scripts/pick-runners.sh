@@ -167,14 +167,14 @@ if [[ "${TRUSTED_SOURCE:-false}" != true ]]; then
 elif [[ -z "${RUNNER_READ_TOKEN:-}" ]]; then
   note "CI_RUNNER_READ_TOKEN is unavailable; using hosted runners."
 elif [[ "$run_attempt" != 1 && "${RERUN_RUNNERS:-}" == hosted ]]; then
-  note "CI_RERUN_RUNNERS=hosted; using hosted runners for this rerun."
+  note "CI_RERUN_RUNNERS=hosted forces hosted runners for this rerun."
 elif [[ "$run_attempt" != 1 ]]; then
   previous_attempt_status=0
   previous_private_failure || previous_attempt_status=$?
   case "$previous_attempt_status" in
-    0) note "The previous attempt had a failed, timed-out, or cancelled job on a private runner; using hosted runners." ;;
+    0) note "The previous attempt had a failed, timed-out, or cancelled job on a private runner. This rerun uses hosted runners." ;;
     1) note "The previous attempt had no failed or cancelled jobs on private runners."; trusted_attempt=true ;;
-    *) note "Could not inspect the previous attempt's jobs; using hosted runners." ;;
+    *) note "Could not inspect the previous attempt's jobs. This rerun uses hosted runners." ;;
   esac
 else
   trusted_attempt=true
