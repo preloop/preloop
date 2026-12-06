@@ -18,10 +18,17 @@ catch {
 
 try {
     $ext = New-Object 'System.Collections.Generic.List[string]'
+    $completeness = [ordered]@{
+        skill = 'complete'; command = 'complete'; subagent = 'complete'; plugin = 'complete'
+        hook = 'failed'; mcp_server = 'failed'
+    }
     function Add-Ext([string]$Kind, [string]$Id, [string]$Scope, [string]$ProjectRef,
         [string]$Version, $Hash) {
-        if ($ext.Count -ge 200 -or -not $Id -or $Id -match '[\x00-\x1f\x7f]') { return }
-        if ($script:Utf8.GetByteCount($Id) -gt 128) { return }
+        if ($ext.Count -ge 200 -or -not $Id -or $Id -match '[\x00-\x1f\x7f]' -or
+            $script:Utf8.GetByteCount($Id) -gt 128) {
+            $completeness[$Kind] = 'partial'
+            return
+        }
         $ext.Add('{"kind":"' + $Kind + '","id":' + (ConvertTo-JsonString $Id) +
             ',"scope":"' + $Scope + '","project_ref":' + (ConvertTo-JsonString $ProjectRef) +
             ',"version":' + (ConvertTo-JsonString $Version) + ',"content_hash":' +
@@ -42,49 +49,90 @@ try {
         return $Fallback
     }
 
-    function Invoke-ScanConfig([string]$Dir, [string]$Scope, [string]$ProjectRef) {
-        $skills = Join-Path $Dir 'skills'
-        if (Test-Path -LiteralPath $skills -PathType Container) {
-            foreach ($e in @(Get-ChildItem -LiteralPath $skills -Force | Sort-Object Name)) {
-                if (-not (Test-Path -LiteralPath $e.FullName -PathType Container)) { continue }
-                Add-Ext 'skill' $e.Name $Scope $ProjectRef '' (Get-TreeHash $e.FullName $skills)
-            }
-        }
-        foreach ($sub in @(@('commands', 'command'), @('agents', 'subagent'))) {
+    function Invoke-ScanConfig([string]$Dir, [string]$Scope, [string]$ProjectRef, [string]$Root) {
+        foreach ($sub in @(@('skills', 'skill'), @('commands', 'command'), @('agents', 'subagent'))) {
             $p = Join-Path $Dir $sub[0]
-            if (-not (Test-Path -LiteralPath $p -PathType Container)) { continue }
-            foreach ($e in @(Get-ChildItem -LiteralPath $p -Force -File | Sort-Object Name)) {
-                if ($e.Extension -ne '.md') { continue }
-                $stem = [IO.Path]::GetFileNameWithoutExtension($e.Name)
-                if ($sub[1] -eq 'subagent') { $stem = Get-FrontName $e.FullName $stem }
-                Add-Ext $sub[1] $stem $Scope $ProjectRef '' (Get-OneFileHash $e.FullName)
+            $kind = $sub[1]
+            $dirItem = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+            if ($null -eq $dirItem) { continue }
+            if (-not $dirItem.PSIsContainer -or (Test-IsLink $dirItem)) {
+                $completeness[$kind] = 'partial'
+                continue
+            }
+            try { $entries = @(Get-ChildItem -LiteralPath $p -Force -ErrorAction Stop | Sort-Object Name) }
+            catch { $completeness[$kind] = 'partial'; continue }
+            foreach ($e in $entries) {
+                $id = $e.Name
+                if ($kind -ne 'skill') {
+                    if ($e.Extension -ne '.md') { continue }
+                    $id = [IO.Path]::GetFileNameWithoutExtension($e.Name)
+                }
+                $full = $e.FullName
+                $bound = $p
+                if (Test-IsLink $e) {
+                    if ($kind -eq 'subagent' -or -not (Test-Path -LiteralPath $full)) {
+                        $completeness[$kind] = 'partial'
+                        continue
+                    }
+                    $full = Resolve-EntryLink $full $p $Dir $Root
+                    if (-not $full) {
+                        $completeness[$kind] = 'partial'
+                        Add-Ext $kind $id $Scope $ProjectRef '' @('', 'unreadable')
+                        continue
+                    }
+                    if (-not (Get-PathBelow $full (Resolve-LinkPath $p))) { $bound = $full }
+                }
+                if ($kind -eq 'skill') {
+                    if (-not (Test-Path -LiteralPath $full -PathType Container)) { continue }
+                    $hash = Get-TreeHash $full $bound
+                } else {
+                    if ([IO.Path]::GetExtension($full) -ne '.md' -or
+                        -not (Test-Path -LiteralPath $full -PathType Leaf)) { continue }
+                    if ($kind -eq 'subagent') { $id = Get-FrontName $full $id }
+                    $hash = Get-OneFileHash $full
+                }
+                Add-Ext $kind $id $Scope $ProjectRef '' $hash
             }
         }
     }
 
     $cfg = Get-ClaudeConfigDir
-    Invoke-ScanConfig $cfg 'user' ''
+    Invoke-ScanConfig $cfg 'user' '' (Get-HomeDir)
     $proj = $env:CLAUDE_PROJECT_DIR
     if ($proj -and (Test-Path -LiteralPath (Join-Path $proj '.claude') -PathType Container)) {
         $abs = (Get-Item -LiteralPath $proj).FullName.TrimEnd('\', '/')
-        Invoke-ScanConfig (Join-Path $proj '.claude') 'project' (Get-ProjectRef $abs)
+        Invoke-ScanConfig (Join-Path $proj '.claude') 'project' (Get-ProjectRef $abs) $abs
     }
 
-    $installed = Read-Json (Join-Path $cfg 'plugins/installed_plugins.json')
-    if ($installed -and $installed.plugins) {
-        foreach ($prop in $installed.plugins.PSObject.Properties) {
-            $rec = @($prop.Value)[0]
-            if ($null -eq $rec) { continue }
-            $ver = [string]$rec.version
-            $path = [string]$rec.installPath
-            if (-not $path) { $path = [string]$rec.installLocation }
-            $hash = @('', 'unreadable')
-            if ($path -and (Test-Path -LiteralPath $path -PathType Container)) {
-                $m = Read-Json (Join-Path $path '.claude-plugin/plugin.json')
-                if ($m -and $m.version) { $ver = [string]$m.version }
-                $hash = Get-TreeHash $path $path
+    $installedPath = Join-Path $cfg 'plugins/installed_plugins.json'
+    if (Get-Item -LiteralPath $installedPath -Force -ErrorAction SilentlyContinue) {
+        $installed = $null
+        try { $installed = Read-Json $installedPath } catch { }
+        if ($installed.plugins -isnot [pscustomobject]) { $completeness.plugin = 'partial' }
+        else {
+            foreach ($prop in $installed.plugins.PSObject.Properties) {
+                if ($prop.Value -isnot [array] -or $prop.Value.Count -ne 1) {
+                    $completeness.plugin = 'partial'
+                }
+                if ($prop.Value -isnot [array] -or $prop.Value.Count -eq 0) { continue }
+                $rec = $prop.Value[0]
+                if ($rec -isnot [pscustomobject]) { $completeness.plugin = 'partial'; continue }
+                $ver = ''
+                if ($rec.version -is [string] -and $rec.version -notmatch '[\x00-\x1f\x7f]') { $ver = $rec.version }
+                $path = ''
+                foreach ($name in @('installPath', 'installLocation')) {
+                    $value = Get-Field $rec $name
+                    if ($value -is [string] -and $value -and $value -notmatch '[\x00-\x1f\x7f]') { $path = $value; break }
+                }
+                if (-not $ver -and -not $path) { $completeness.plugin = 'partial'; continue }
+                $hash = @('', 'unreadable')
+                if ($path -and (Test-Path -LiteralPath $path -PathType Container)) {
+                    $m = Read-Json (Join-Path $path '.claude-plugin/plugin.json')
+                    if ($m -and $m.version) { $ver = [string]$m.version }
+                    $hash = Get-TreeHash $path $path
+                }
+                Add-Ext 'plugin' $prop.Name 'user' '' $ver $hash
             }
-            Add-Ext 'plugin' $prop.Name 'user' '' $ver $hash
         }
     }
 
@@ -97,7 +145,7 @@ try {
     $body = '{"schema":"preloop.plugin-report.v1","session_id":' + (ConvertTo-JsonString $env:CLAUDE_CODE_SESSION_ID) +
         ',"rev":' + (ConvertTo-JsonString (Get-Opt 'REV')) + ',"plugin_version":"' + $script:PluginVersion +
         '","claude_code_version":' + (ConvertTo-JsonString $ccVersion) + ',"trigger":"' + $Trigger +
-        '","kind_completeness":{"skill":"complete","command":"complete","subagent":"complete","plugin":"complete","hook":"failed","mcp_server":"failed"},"extensions":[' +
+        '","kind_completeness":' + ($completeness | ConvertTo-Json -Compress) + ',"extensions":[' +
         ($ext -join ',') + '],"bootstrap":{"state":"' + $bootState + '","reason":' +
         (ConvertTo-JsonString (Read-Text (Join-Path $D 'bootstrap-reason'))) + ',"cli_version":null}}'
     if ($env:PRELOOP_PLUGIN_TEST_CAPTURE) { [IO.File]::WriteAllText($env:PRELOOP_PLUGIN_TEST_CAPTURE, $body) }

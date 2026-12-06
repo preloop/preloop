@@ -1,6 +1,6 @@
 # Shared functions for the Preloop organization plugin hooks (PowerShell).
 #
-# PowerShell twin of lib.sh for Windows without Git Bash. Uses only what ships
+# PowerShell twin of lib.sh for Windows. Uses only what ships
 # with Windows PowerShell 5.1 (it also runs under PowerShell 7). Never reads a
 # credential store, never writes outside CLAUDE_PLUGIN_DATA and ~/.preloop,
 # never touches Claude Code settings. The hooks load this file as a script
@@ -94,26 +94,62 @@ function Test-IsLink($Item) {
     return [bool]($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)
 }
 
-# Resolve-InBound returns the path a link resolves to when it exists and lies
-# inside Bound, else $null. Lexical, like the CLI.
-function Resolve-InBound([string]$Path, [string]$Bound) {
-    $current = $Path
-    for ($hop = 0; $hop -lt 40; $hop++) {
-        $item = Get-Item -LiteralPath $current -Force -ErrorAction SilentlyContinue
-        if ($null -eq $item) { return $null }
-        if (-not (Test-IsLink $item)) { break }
-        $target = @($item.Target)[0]
-        if (-not $target) { return $null }
-        if (-not [IO.Path]::IsPathRooted($target)) {
-            $target = Join-Path (Split-Path -Parent $current) $target
+# Resolve links in each path component before checking its final bounds.
+function Resolve-LinkPath([string]$Path) {
+    $full = [IO.Path]::GetFullPath($Path)
+    for ($hop = 0; $hop -le 8; $hop++) {
+        $current = [IO.Path]::GetPathRoot($full)
+        $parts = $full.Substring($current.Length).Split(
+            [char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar),
+            [StringSplitOptions]::RemoveEmptyEntries)
+        for ($i = 0; $i -lt $parts.Length; $i++) {
+            $current = Join-Path $current $parts[$i]
+            $item = Get-Item -LiteralPath $current -Force -ErrorAction SilentlyContinue
+            if ($null -eq $item) { return $null }
+            if (-not (Test-IsLink $item)) { continue }
+            $target = @($item.Target)[0]
+            if (-not $target) { return $null }
+            if (-not [IO.Path]::IsPathRooted($target)) {
+                $target = Join-Path (Split-Path -Parent $current) $target
+            }
+            for ($j = $i + 1; $j -lt $parts.Length; $j++) { $target = Join-Path $target $parts[$j] }
+            $full = [IO.Path]::GetFullPath($target)
+            break
         }
-        $current = [IO.Path]::GetFullPath($target)
+        if ($i -eq $parts.Length) { return $current }
     }
-    if (-not (Test-Path -LiteralPath $current)) { return $null }
-    $b = [IO.Path]::GetFullPath($Bound).TrimEnd('\', '/')
-    $full = [IO.Path]::GetFullPath($current)
-    if ($full.StartsWith($b + [IO.Path]::DirectorySeparatorChar) -or
-        $full.StartsWith($b + '/')) { return $full }
+    return $null
+}
+
+# Get-PathBelow returns the relative path of a resolved descendant.
+function Get-PathBelow([string]$Path, [string]$Bound) {
+    if (-not $Path -or -not $Bound) { return $null }
+    $comparison = [StringComparison]::Ordinal
+    if ($script:OnWindows) { $comparison = [StringComparison]::OrdinalIgnoreCase }
+    $prefix = $Bound.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+    if ($Path.StartsWith($prefix, $comparison)) { return $Path.Substring($prefix.Length) }
+    return $null
+}
+
+function Resolve-InBound([string]$Path, [string]$Bound) {
+    $resolved = Resolve-LinkPath $Path
+    if ($resolved -and (Get-PathBelow $resolved (Resolve-LinkPath $Bound))) { return $resolved }
+    return $null
+}
+
+# Top-level skills and commands can also link elsewhere inside the scan root.
+function Resolve-EntryLink([string]$Path, [string]$Base, [string]$Config, [string]$Root) {
+    $resolved = Resolve-InBound $Path $Base
+    if ($resolved) { return $resolved }
+    $resolved = Resolve-InBound $Path $Root
+    if (-not $resolved) { return $null }
+    $rel = Get-PathBelow $resolved (Resolve-LinkPath $Config)
+    if ($rel -match '^(skills|commands|agents)[\\/]' -or
+        ($rel -match '^shared[\\/]' -and (Split-Path -Leaf $Base) -eq 'skills')) {
+        return $resolved
+    }
+    $fromRoot = Get-PathBelow $resolved (Resolve-LinkPath $Root)
+    if ($fromRoot -and -not $fromRoot.StartsWith('.')) { return $resolved }
     return $null
 }
 
@@ -219,7 +255,7 @@ function ConvertTo-JsonString($Value) {
 function Read-Json([string]$Path) {
     $t = Read-Text $Path
     if (-not $t) { return $null }
-    try { return ($t | ConvertFrom-Json) } catch { return $null }
+    try { return ($t | ConvertFrom-Json -ErrorAction Stop) } catch { return $null }
 }
 
 # Get-Field walks a dotted path through ConvertFrom-Json output.

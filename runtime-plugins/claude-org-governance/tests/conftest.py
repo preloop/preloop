@@ -33,7 +33,7 @@ SOURCE = HERE.parent
 # fake that answers `auth status` and `--version`.
 ALLOWED_TOOLS = (
     "sh awk basename cat chmod curl date dirname find grep head id install "
-    "mkdir mktemp mv nohup od readlink rm sed sort tail tr uname wc"
+    "mkdir mktemp mv nohup od readlink rm sed sort stat tail tr uname wc"
 ).split()
 SHA_TOOLS = ("shasum", "sha256sum")
 
@@ -295,6 +295,8 @@ def make_device(
         # PowerShell keeps its own module cache under XDG dirs (Windows:
         # LOCALAPPDATA); keep the runtime's files out of the fixture home.
         xdg = tmp_path / "pwsh-runtime"
+        xdg.mkdir()
+        device.env["TMPDIR"] = str(xdg)
         for var in ("XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"):
             device.env[var] = str(xdg / var.lower())
     # Fixture homes are not containers or CI, whatever the test host is.

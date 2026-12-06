@@ -107,10 +107,25 @@ resolve_in_bound() {
 			return $?
 		fi
 	fi
-	case "$_r/" in
-	"$2"/*) printf '%s' "$_r" ;;
+	case "$_r" in
+	"${2%/}"/*) printf '%s' "$_r" ;;
 	*) return 1 ;;
 	esac
+}
+
+# resolve_entry_link path base config root prints a bounded top-level target.
+# Hidden directories are excluded except the extension subtrees of config.
+resolve_entry_link() {
+	_base=$(canon_dir "$2") && resolve_in_bound "$1" "$_base" && return 0
+	_root=$(canon_dir "$4") || return 1
+	_cfg=$(canon_dir "$3") || return 1
+	_target=$(resolve_in_bound "$1" "$_root") || return 1
+	case "$_target" in
+	"$_cfg"/skills/* | "$_cfg"/commands/* | "$_cfg"/agents/*) ;;
+	"$_cfg"/shared/*) [ "${2##*/}" = skills ] || return 1 ;;
+	"${_root%/}"/.*) return 1 ;;
+	esac
+	printf '%s' "$_target"
 }
 
 # _tree_walk rel dir depth: appends "path<TAB>digest" lines to $_tw_out.
@@ -201,11 +216,14 @@ file_hash() {
 
 # json_esc prints its argument as a JSON string body (no quotes).
 json_esc() {
-	printf '%s' "$1" | awk 'BEGIN { ORS = "" }
-	{
-		if (NR > 1) printf "\\n"
-		gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\t/, "\\t"); gsub(/\r/, "\\r")
-		print
+	JSON_STRING=$1 LC_ALL=C awk 'BEGIN {
+		for (i = 1; i < 32; i++) escaped[sprintf("%c", i)] = sprintf("\\u%04x", i)
+		escaped["\\"] = "\\\\"; escaped["\""] = "\\\""
+		s = ENVIRON["JSON_STRING"]
+		for (i = 1; i <= length(s); i++) {
+			c = substr(s, i, 1)
+			printf "%s", (c in escaped ? escaped[c] : c)
+		}
 	}'
 }
 
@@ -214,85 +232,135 @@ json_str() {
 	if [ -z "$1" ]; then printf 'null'; else printf '"%s"' "$(json_esc "$1")"; fi
 }
 
-# json_dump reads JSON on stdin and prints one "<path><TAB><value>" line per
-# scalar. Object keys and array indexes are joined with ".". Strings are
-# unescaped (\uXXXX above ASCII is kept as written); null prints as empty.
+# json_dump reads a JSON object and emits "<path><TAB><value>" for scalars.
+# In plugins mode it emits "<id><TAB><version><TAB><install path>" for each
+# first installation record, and a bare "partial" if it skips any records.
 json_dump() {
-	awk '
-	function emit(v) { print path_of() "\t" v }
-	function path_of(   p, i) {
-		p = ""
-		for (i = 1; i <= depth; i++) p = (p == "" ? "" : p ".") key[i]
-		return p
+	LC_ALL=C awk -v mode="${1:-}" '
+	function bad() { exit 1 }
+	function peek() {
+		while (pos <= n && index(" \t\r\n", substr(s, pos, 1))) pos++
+		return substr(s, pos, 1)
 	}
-	function str(   out, c, h) {
-		out = ""
-		pos++
-		while (pos <= n) {
-			c = substr(s, pos, 1)
-			if (c == "\"") { pos++; return out }
-			if (c == "\\") {
-				pos++; c = substr(s, pos, 1)
-				if (c == "n") out = out "\n"
-				else if (c == "t") out = out "\t"
-				else if (c == "r") out = out "\r"
-				else if (c == "b" || c == "f") out = out ""
-				else if (c == "u") {
-					h = substr(s, pos + 1, 4)
-					if (h ~ /^00[2-7][0-9a-fA-F]$/) out = out sprintf("%c", hex(h))
-					else out = out "\\u" h
-					pos += 4
-				} else out = out c
-			} else out = out c
-			pos++
-		}
-		return out
-	}
-	function hex(h,   i, v, d) {
-		v = 0
-		for (i = 1; i <= length(h); i++) {
+	function hex(   h,i,v,d) {
+		h = substr(s, pos, 4)
+		if (length(h) != 4) bad()
+		for (i = 1; i <= 4; i++) {
 			d = index("0123456789abcdef", tolower(substr(h, i, 1))) - 1
+			if (d < 0) bad()
 			v = v * 16 + d
 		}
+		pos += 4
 		return v
 	}
-	function after_value() {
-		if (depth > 0 && kind[depth] == "a") key[depth] = key[depth] + 1
+	function utf8(v) {
+		# NUL cannot be carried in a shell variable. Preserve it as a
+		# different control byte, so the receiving caller rejects the value.
+		if (!v) return "\001"
+		if (v < 128) return sprintf("%c", v)
+		if (v < 2048) return sprintf("%c%c", 192 + int(v / 64), 128 + v % 64)
+		if (v < 65536) return sprintf("%c%c%c", 224 + int(v / 4096),
+			128 + int(v / 64) % 64, 128 + v % 64)
+		return sprintf("%c%c%c%c", 240 + int(v / 262144),
+			128 + int(v / 4096) % 64, 128 + int(v / 64) % 64, 128 + v % 64)
+	}
+	function str(   out,c,v,w) {
+		pos++
+		while (pos <= n) {
+			c = substr(s, pos++, 1)
+			if (c == "\"") return out
+			if (c ~ /[[:cntrl:]]/ && c != "\177") bad()
+			if (c != "\\") { out = out c; continue }
+			c = substr(s, pos++, 1)
+			if (c == "u") {
+				v = hex()
+				if (v >= 55296 && v <= 56319 && substr(s, pos, 2) == "\\u") {
+					pos += 2; w = hex()
+					if (w < 56320 || w > 57343) bad()
+					v = 65536 + (v - 55296) * 1024 + w - 56320
+				}
+				if (v >= 55296 && v <= 57343) v = 65533
+				out = out utf8(v)
+			} else if (c in escapes) out = out escapes[c]
+			else bad()
+		}
+		bad()
+	}
+	function field(depth, path, type, value) {
+		if (mode != "plugins") {
+			if (type != "{" && type != "[" && path !~ /[[:cntrl:]]/ &&
+				value !~ /[[:cntrl:]]/) output[++lines] = path "\t" value
+			return
+		}
+		if (key[1] != "plugins") return
+		if (depth > 1 && container[1] != "{") return
+		if (depth == 1) {
+			plugins = (type == "{")
+		} else if (depth == 2) {
+			if (type != "[" || record_count == 0) partial = 1
+			record_count = 0
+		} else if (depth == 3) {
+			if (++record_count > 1 || container[2] != "[" || type != "{" ||
+				!(ver || install_path || install_location) ||
+				key[2] ~ /[[:cntrl:]]/) partial = 1
+			else output[++lines] = key[2] "\t" ver "\t" (install_path ? install_path : install_location)
+			ver = install_path = install_location = ""
+		} else if (depth == 4 && container[3] == "{" && type == "\"" && value !~ /[[:cntrl:]]/) {
+			if (key[4] == "version") ver = value
+			if (key[4] == "installPath") install_path = value
+			if (key[4] == "installLocation") install_location = value
+		}
+	}
+	function parse(depth, path,   c,k,i,v,tail) {
+		if (depth > 64) bad()
+		c = peek()
+		if (c == "{" || c == "[") {
+			container[depth] = c
+			pos++
+			if (peek() != (c == "{" ? "}" : "]")) {
+				i = 0
+				do {
+					if (c == "{") {
+						if (peek() != "\"") bad()
+						k = str()
+						if (peek() != ":") bad()
+						pos++
+					} else k = i++
+					key[depth + 1] = k
+					parse(depth + 1, (depth ? path "." : "") k)
+					if (peek() != ",") break
+					pos++
+				} while (1)
+			}
+			if (peek() != (c == "{" ? "}" : "]")) bad()
+			pos++
+		} else if (c == "\"") v = str()
+		else {
+			tail = substr(s, pos)
+			if (!match(tail, /^(true|false|null|-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?)/)) bad()
+			v = substr(tail, 1, RLENGTH); pos += RLENGTH
+			if (v == "null") v = ""
+		}
+		if (depth) field(depth, path, c, v)
 	}
 	{ s = s $0 "\n" }
 	END {
-		n = length(s); pos = 1; depth = 0; expect_key = 0
-		while (pos <= n) {
-			c = substr(s, pos, 1)
-			# index() rather than a bracket regex: BusyBox awk parses
-			# escaped brackets differently.
-			if (index(" \t\r\n,:", c)) {
-				if (c == ",") expect_key = (depth > 0 && kind[depth] == "o")
-				pos++; continue
-			}
-			if (c == "{") { depth++; kind[depth] = "o"; key[depth] = ""; expect_key = 1; pos++; continue }
-			if (c == "[") { depth++; kind[depth] = "a"; key[depth] = 0; expect_key = 0; pos++; continue }
-			if (c == "}" || c == "]") { depth--; pos++; after_value(); expect_key = 0; continue }
-			if (c == "\"") {
-				v = str()
-				if (expect_key) { key[depth] = v; expect_key = 0; continue }
-				emit(v); after_value(); continue
-			}
-			v = ""
-			while (pos <= n) {
-				c = substr(s, pos, 1)
-				if (index(" \t\r\n,:]}", c)) break
-				v = v c; pos++
-			}
-			if (v == "") { pos++; continue }
-			emit(v == "null" ? "" : v); after_value()
-		}
+		escapes["\""] = "\""; escapes["\\"] = "\\"; escapes["/"] = "/"
+		escapes["b"] = "\b"; escapes["f"] = "\f"; escapes["n"] = "\n"
+		escapes["r"] = "\r"; escapes["t"] = "\t"
+		n = length(s); pos = 1
+		if (peek() != "{") bad()
+		parse(0, "")
+		if (peek() != "") bad()
+		for (i = 1; i <= lines; i++) print output[i]
+		if (mode == "plugins" && (!plugins || partial)) print "partial"
 	}'
 }
 
 # json_get path reads JSON on stdin and prints the scalar at path.
 json_get() {
-	json_dump | awk -F '\t' -v p="$1" '$1 == p { sub(/^[^\t]*\t/, ""); print; exit }'
+	dump=$(json_dump) || return 1
+	printf '%s\n' "$dump" | awk -F '\t' -v p="$1" '$1 == p { sub(/^[^\t]*\t/, ""); print; exit }'
 }
 
 # --- identity -----------------------------------------------------------------
@@ -498,7 +566,8 @@ ensure_device() {
 # decision_lookup kinds id: prints "<decision><TAB><reason>" for the first
 # matching line (a deny wins over an allow), "unknown" when no line matches.
 decision_lookup() {
-	awk -F '\t' -v kinds=" $1 " -v id="$2" '
+	DECISION_ID=$2 awk -F '\t' -v kinds=" $1 " '
+	BEGIN { id = ENVIRON["DECISION_ID"] }
 	NR == 1 { next }
 	index(kinds, " " $1 " ") && $2 == id {
 		if ($3 == "deny") { print "deny\t" $4; found = 1; exit }

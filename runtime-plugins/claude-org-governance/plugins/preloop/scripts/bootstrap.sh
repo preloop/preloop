@@ -35,7 +35,10 @@ skip() {
 
 if [ "$ACTION" = remove ]; then
 	if [ -x "$TARGET" ]; then
-		"$TARGET" agents bootstrap --remove --quiet </dev/null >/dev/null 2>&1
+		if ! "$TARGET" agents bootstrap --remove --quiet </dev/null >/dev/null 2>&1; then
+			status failed remove_failed
+			exit 0
+		fi
 	else
 		[ -e "$B/installed-by-bootstrap" ] && rm -f "$TARGET"
 		rm -rf "$B"
@@ -118,14 +121,31 @@ case "$ASSET_URL" in https://* | http://127.0.0.1* | http://localhost*) ;; *) sk
 mkdir -p "$B" 2>/dev/null || skip read_only
 if ! mkdir "$B/lock" 2>/dev/null; then
 	_at=$(cat "$B/lock/at" 2>/dev/null)
-	case "$_at" in '' | *[!0-9]*) _at=0 ;; esac
+	_unstamped=0
+	case "$_at" in
+	'' | *[!0-9]*)
+		# A lock without a stamp may still be getting initialized.
+		_at=$(stat -f %m "$B/lock" 2>/dev/null) ||
+			_at=$(stat -c %Y "$B/lock" 2>/dev/null) || exit 0
+		_unstamped=1
+		;;
+	esac
 	[ $((_now - _at)) -gt 900 ] || exit 0
-	rm -rf "$B/lock"
+	_retired="$B/retired-locks/$_at"
+	mkdir -p "$_retired" || exit 0
+	if [ "$_unstamped" -eq 1 ]; then
+		# Keep even an uninitialized lock nonempty once retired.
+		mkdir "$B/lock/retiring" 2>/dev/null || [ -d "$B/lock/retiring" ] || exit 0
+	fi
+	# All contenders that read this stamp rename to the same destination.
+	# Keep the retired directory so a delayed contender cannot move a new lock.
+	mv "$B/lock" "$_retired/" 2>/dev/null || exit 0
 	mkdir "$B/lock" 2>/dev/null || exit 0
-	log_jsonl lock taken_over ""
+	_took_over=1
 fi
+printf '%s' "$(now_s)" >"$B/lock/at"
 printf '%s' "$$" >"$B/lock/pid"
-printf '%s' "$_now" >"$B/lock/at"
+[ "${_took_over:-0}" -eq 0 ] || log_jsonl lock taken_over ""
 status running ""
 
 # --- steps 4 to 6: download, verify, install, hand over ----------------------
@@ -178,10 +198,10 @@ fi
 "$TARGET" agents bootstrap --url "$(opt_url)" --device-token-file "$D/device.json" \
 	--quiet </dev/null >/dev/null 2>&1
 _rc=$?
-rm -rf "$B/lock"
 if [ "$_rc" -ne 0 ]; then
 	fail exchange_failed exchange
 fi
 rm -f "$D/bootstrap-failed"
 log_jsonl exchange ok ""
+rm -rf "$B/lock"
 exit 0

@@ -39,7 +39,15 @@ function Test-WritableDir([string]$Path) {
 
 if ($Action -eq 'remove') {
     if (Test-Path -LiteralPath $Target -PathType Leaf) {
-        & $Target agents bootstrap --remove --quiet *> $null
+        $removed = $false
+        try {
+            & $Target agents bootstrap --remove --quiet *> $null
+            $removed = $? -and $LASTEXITCODE -eq 0
+        } catch { }
+        if (-not $removed) {
+            Send-Status 'failed' 'remove_failed' ''
+            exit 0
+        }
     } else {
         if (Test-Path -LiteralPath (Join-Path $B 'installed-by-bootstrap')) {
             Remove-Item -LiteralPath $Target -Force -ErrorAction SilentlyContinue
@@ -117,17 +125,31 @@ if (-not ($assetUrl.StartsWith('https://') -or $assetUrl.StartsWith('http://127.
 # --- step 2: lock ---------------------------------------------------------------
 try { New-Item -ItemType Directory -Force -Path $B | Out-Null } catch { Skip 'read_only' }
 $lock = Join-Path $B 'lock'
+$tookOver = $false
 try { New-Item -ItemType Directory -Path $lock -ErrorAction Stop | Out-Null }
 catch {
     $at = Read-Text (Join-Path $lock 'at')
-    if (-not ($at -match '^\d+$')) { $at = 0 }
+    $unstamped = $at -notmatch '^\d+$'
+    if ($unstamped) {
+        $item = Get-Item -LiteralPath $lock -ErrorAction SilentlyContinue
+        if ($null -eq $item) { exit 0 }
+        $at = ([DateTimeOffset]$item.LastWriteTimeUtc).ToUnixTimeSeconds()
+    }
     if ($now - [int64]$at -le 900) { exit 0 }
-    Remove-Item -LiteralPath $lock -Recurse -Force -ErrorAction SilentlyContinue
-    try { New-Item -ItemType Directory -Path $lock -ErrorAction Stop | Out-Null } catch { exit 0 }
-    Write-BootstrapLog 'lock' 'taken_over' ''
+    $retired = Join-Path $B "retired-locks/$at"
+    try {
+        [void][IO.Directory]::CreateDirectory($retired)
+        if ($unstamped) { [void][IO.Directory]::CreateDirectory((Join-Path $lock 'retiring')) }
+        # The retired directory prevents any late contender for the same stamp
+        # from renaming the new lock.
+        [IO.Directory]::Move($lock, (Join-Path $retired 'lock'))
+        New-Item -ItemType Directory -Path $lock -ErrorAction Stop | Out-Null
+    } catch { exit 0 }
+    $tookOver = $true
 }
+[IO.File]::WriteAllText((Join-Path $lock 'at'), [string](Get-Now))
 [IO.File]::WriteAllText((Join-Path $lock 'pid'), [string]$PID)
-[IO.File]::WriteAllText((Join-Path $lock 'at'), [string]$now)
+if ($tookOver) { Write-BootstrapLog 'lock' 'taken_over' '' }
 Send-Status 'running' '' ''
 
 # --- steps 4 to 6 ---------------------------------------------------------------
@@ -198,8 +220,8 @@ if (Test-Path -LiteralPath $Target -PathType Leaf) {
 
 & $Target agents bootstrap --url (Get-Opt 'URL') --device-token-file (Join-Path $D 'device.json') --quiet *> $null
 $rc = $LASTEXITCODE
-Remove-Item -LiteralPath $lock -Recurse -Force -ErrorAction SilentlyContinue
 if ($rc -ne 0) { Fail 'exchange_failed' 'exchange' }
 Remove-Item -LiteralPath (Join-Path $D 'bootstrap-failed') -Force -ErrorAction SilentlyContinue
 Write-BootstrapLog 'exchange' 'ok' ''
+Remove-Item -LiteralPath $lock -Recurse -Force -ErrorAction SilentlyContinue
 exit 0

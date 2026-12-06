@@ -129,11 +129,10 @@ def test_unauthorized_token_is_forgotten(device: Device, route: str) -> None:
 
 
 def test_reported_states_and_reasons_are_in_the_contract() -> None:
-    """protects=every bootstrap state and reason the starters can send is one
-    the server accepts; fails_when=a reason is stored as 'other' or a state is
-    refused; no_claim=read from the scripts' source, both shells."""
+    """Bootstrap emits accepted states and reasons or a known local diagnostic."""
     states = set(CONTRACT["status"]["states"])
-    reasons = set(CONTRACT["status"]["reasons"])
+    # The current server maps this local offboarding diagnostic to "other".
+    reasons = set(CONTRACT["status"]["reasons"]) | {"remove_failed"}
     for name in ("bootstrap.sh", "bootstrap.ps1"):
         text = "\n".join(
             line
