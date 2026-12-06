@@ -933,7 +933,7 @@ describe('deriveAttentionItems', () => {
               },
               estimated_cost: 0,
               unpriced_request_count: 0,
-              zero_priced_request_count: 12,
+              zero_priced_request_count: 4,
               last_request_at: minutesAgo(20),
             },
           ],
@@ -943,8 +943,9 @@ describe('deriveAttentionItems', () => {
       expect(items).to.have.length(1);
       expect(items[0].id).to.equal('pricing:zero-priced');
       expect(items[0].severity).to.equal('low');
-      expect(items[0].title).to.equal('1 model priced at $0');
-      expect(items[0].detail).to.equal('Promo or mistake?');
+      expect(items[0].title).to.equal('1 model with $0 requests');
+      expect(items[0].detail).to.equal('Review recorded costs');
+      expect(items[0].evidence?.zeroPricedModels?.[0].requests).to.equal(4);
       expect(items[0].quickDismiss).to.deep.equal({
         label: 'Expected',
         reason: 'expected',

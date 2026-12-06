@@ -313,8 +313,8 @@ class CRUDExtensionApproval:
         account_id: UUID,
         decided_by_user_id: UUID,
         payload: BulkExtensionApproval,
-    ) -> int:
-        """Apply one state to distinct names, retaining constraints, notes and pins."""
+    ) -> dict[ExtensionIdentity, str | None]:
+        """Apply decisions and return the previous state of each updated identity."""
         crud_expected_device.lock_account(db, account_id=account_id)
         identities = dict.fromkeys(payload.extensions)
         previous = self.states_for(db, account_id=account_id, identities=identities)
@@ -329,13 +329,27 @@ class CRUDExtensionApproval:
                 for identity in identities
             ]
         )
-        db.execute(
-            statement.on_conflict_do_update(
-                constraint="uq_extension_approval",
-                set_={**decision, "updated_at": func.now()},
-            )
+        model = models.ExtensionApproval
+        changed = set(
+            db.execute(
+                statement.on_conflict_do_update(
+                    constraint="uq_extension_approval",
+                    set_={**decision, "updated_at": func.now()},
+                    where=model.approval_state == "unknown"
+                    if payload.only_undecided
+                    else None,
+                ).returning(model.agent_kind, model.extension_kind, model.extension_id)
+            ).tuples()
         )
-        for item in identities:
+        applied = {
+            item: previous.get(key)
+            for item in identities
+            if (key := (item.agent_kind, item.extension_kind, item.extension_id))
+            in changed
+        }
+        if not applied:
+            return applied
+        for item, previous_state in applied.items():
             crud_extension_decision_event.record(
                 db,
                 account_id=account_id,
@@ -344,20 +358,18 @@ class CRUDExtensionApproval:
                 extension_id=item.extension_id,
                 action="state_changed",
                 decided_by_user_id=decided_by_user_id,
-                previous_state=previous.get(
-                    (item.agent_kind, item.extension_kind, item.extension_id)
-                ),
+                previous_state=previous_state,
                 new_state=payload.approval_state,
                 content_scope="exact" if payload.approval_state == "approved" else None,
             )
         self._pin_bulk(
             db,
             account_id=account_id,
-            keys=[(i.agent_kind, i.extension_kind, i.extension_id) for i in identities],
+            keys=[(i.agent_kind, i.extension_kind, i.extension_id) for i in applied],
             approved=payload.approval_state == "approved",
             user_id=decided_by_user_id,
         )
-        return len(identities)
+        return applied
 
     def _pin_bulk(
         self,

@@ -1,3 +1,7 @@
+import {
+  setBulkExtensionApproval,
+  type ExtensionKey,
+} from '../../extension-inventory-api';
 import { inventoryLimitation } from '../../device-fleet-api';
 import type { PreparedExtensionAttentionItem } from '../../utils/attention-extension';
 import type { DeliveryReportAttention } from '../../delivery-reports-api';
@@ -129,6 +133,7 @@ export class AttentionView extends AuthedElement {
   @state() private priceOverrides: AttentionPriceOverride[] = [];
   @state() private mcpFindingsEnabled = false;
   @state() private mcpFindings: MCPFinding[] = [];
+  @state() private approvingBaselineExtensions = false;
   @state() private extensionItems: PreparedExtensionAttentionItem[] = [];
   @state() private deliveryReports: DeliveryReportAttention[] = [];
   @state() private policyNotices: AttentionPolicyNotice[] = [];
@@ -830,6 +835,7 @@ export class AttentionView extends AuthedElement {
     // page can never be computed from differently shaped data.
     const [inputs, features] = await Promise.all([
       loadAttentionInputs({
+        includeMCPFindings: this.focusedItemId?.startsWith('mcp:'),
         onApprovalsLoaded: (approvals) => {
           if (generation !== this.refreshGeneration || !this.isConnected)
             return;
@@ -870,28 +876,23 @@ export class AttentionView extends AuthedElement {
     this.loading = false;
     // The header's bell has no budget for these nine requests; it states the
     // counts this page just derived.
-    publishAttentionSummary(
-      this.items.filter(
-        (item) =>
-          !item.evidence?.mcpFinding ||
-          item.evidence.mcpFinding.state === 'open'
-      )
-    );
+    publishAttentionSummary(this.items.filter((item) => item.kind !== 'mcp'));
   }
 
-  private get derived() {
-    let focusedItemId: string | undefined;
+  private get focusedItemId(): string | undefined {
     try {
       if (window.location.hash.startsWith('#item-')) {
-        focusedItemId = decodeURIComponent(
-          window.location.hash.slice('#item-'.length)
-        );
+        return decodeURIComponent(window.location.hash.slice('#item-'.length));
       }
     } catch {
       // A malformed link must not prevent the rest of Attention from loading.
     }
+    return undefined;
+  }
+
+  private get derived() {
     return deriveAttentionItems({
-      focusedItemId,
+      focusedItemId: this.focusedItemId,
       approvals: this.approvals,
       agents: this.agents,
       sessions: this.sessions,
@@ -1911,7 +1912,9 @@ export class AttentionView extends AuthedElement {
     const catalogMissing = item.evidence?.catalogMissing === true;
     // A column of "n/a" is a column of nothing: the gateway summary only
     // carries a last-request time for some breakdowns.
-    const anyLastRequest = models.some((model) => Boolean(model.lastRequestAt));
+    const anyLastRequest =
+      !zeroPriced.length &&
+      models.some((model) => Boolean(model.lastRequestAt));
     return html`
       ${
         catalogMissing
@@ -1924,8 +1927,8 @@ export class AttentionView extends AuthedElement {
       ${
         zeroPriced.length > 0
           ? html`<div class="evidence-line">
-              These models have a price and it is $0, so their usage adds
-              nothing to spend. Promo or mistake?
+              These requests used tokens and recorded $0 in spend.
+              Subscription-covered requests are excluded.
             </div>`
           : nothing
       }
@@ -1938,8 +1941,14 @@ export class AttentionView extends AuthedElement {
                     <tr>
                       <th class="model-cell">Model</th>
                       <th class="provider-cell">Provider</th>
-                      <th class="requests-cell numeric">Requests</th>
-                      <th class="tokens-cell numeric">Tokens</th>
+                      <th class="requests-cell numeric">
+                        ${zeroPriced.length ? '$0 requests' : 'Requests'}
+                      </th>
+                      ${
+                        zeroPriced.length
+                          ? nothing
+                          : html`<th class="tokens-cell numeric">Tokens</th>`
+                      }
                       ${
                         anyLastRequest
                           ? html`<th class="last-request-cell">
@@ -1971,12 +1980,16 @@ export class AttentionView extends AuthedElement {
                           >
                             ${this.formatCount(model.requests)}
                           </td>
-                          <td
-                            class="numeric tokens-cell"
-                            title=${model.tokens.toLocaleString()}
-                          >
-                            ${this.formatCount(model.tokens)}
-                          </td>
+                          ${
+                            zeroPriced.length
+                              ? nothing
+                              : html`<td
+                                  class="numeric tokens-cell"
+                                  title=${model.tokens.toLocaleString()}
+                                >
+                                  ${this.formatCount(model.tokens)}
+                                </td>`
+                          }
                           ${
                             anyLastRequest
                               ? html`<td
@@ -2002,7 +2015,7 @@ export class AttentionView extends AuthedElement {
                                   ? `/console/ai-models/${model.aiModelId}?pricing=edit`
                                   : '/console/cost/spend?panel=pricing'
                               }
-                              >${zeroPriced.length > 0 ? 'Edit price' : 'Set price'}</a
+                              >${zeroPriced.length > 0 ? 'Review price' : 'Set price'}</a
                             >
                           </td>
                         </tr>
@@ -2403,11 +2416,112 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
     `;
   }
 
+  private baselineExtensionKeys(items: AttentionItem[]): ExtensionKey[] {
+    const keys = new Map<string, ExtensionKey>();
+    for (const item of items) {
+      const evidence = item.evidence?.fleetFinding?.evidence;
+      if (
+        evidence?.reason !== 'new_since_baseline' ||
+        typeof evidence.agent_kind !== 'string' ||
+        typeof evidence.extension_id !== 'string' ||
+        typeof evidence.kind !== 'string'
+      )
+        continue;
+      const key = {
+        agent_kind: evidence.agent_kind,
+        extension_kind: evidence.kind,
+        extension_id: evidence.extension_id,
+        approval_state: 'unknown',
+      } as ExtensionKey;
+      keys.set(
+        JSON.stringify([key.agent_kind, key.extension_kind, key.extension_id]),
+        key
+      );
+    }
+    return [...keys.values()];
+  }
+
+  private async approveBaselineExtensions(keys: ExtensionKey[]): Promise<void> {
+    if (this.approvingBaselineExtensions) return;
+    this.approvingBaselineExtensions = true;
+    try {
+      if (
+        !(await confirmDialog({
+          title: `Approve ${keys.length} new extensions?`,
+          message:
+            'Approves these extensions across the account and pins the content devices currently report. Existing decisions and version constraints are kept.',
+          confirmLabel: 'Approve',
+        }))
+      )
+        return;
+      await setBulkExtensionApproval(keys, 'approved', true);
+      showToast(
+        'Approved new extensions that were still undecided.',
+        'success'
+      );
+    } catch (error) {
+      showToast(
+        error instanceof Error
+          ? error.message
+          : 'Could not approve extensions.',
+        'danger'
+      );
+    } finally {
+      this.approvingBaselineExtensions = false;
+      await this.fetchAll();
+    }
+  }
+
+  private renderExtensionGroups(items: AttentionItem[]) {
+    const groups = [
+      {
+        title: 'Unapproved',
+        items: items.filter(
+          (item) =>
+            item.evidence?.fleetFinding?.evidence.reason === 'unapproved'
+        ),
+      },
+      {
+        title: 'Other findings',
+        items: items.filter((item) => {
+          const reason = item.evidence?.fleetFinding?.evidence.reason;
+          return reason !== 'unapproved' && reason !== 'new_since_baseline';
+        }),
+      },
+      {
+        title: 'New since baseline',
+        items: items.filter(
+          (item) =>
+            item.evidence?.fleetFinding?.evidence.reason ===
+            'new_since_baseline'
+        ),
+      },
+    ];
+    return groups
+      .filter((group) => group.items.length)
+      .map(
+        (group) => html`
+          <div class="list">
+            <h3>${group.title} (${group.items.length})</h3>
+            ${repeat(
+              group.items,
+              (item) => item.id,
+              (item) => this.renderRow(item, items.length)
+            )}
+          </div>
+        `
+      );
+  }
+
   private renderSection(kind: AttentionKind, items: AttentionItem[]) {
     if (items.length === 0) {
       return nothing;
     }
     const meta = ATTENTION_KIND_META[kind];
+    const baselineKeys =
+      kind === 'extension' && hasPermission(this.permissions, 'manage_agents')
+        ? this.baselineExtensionKeys(items)
+        : [];
     return html`
       <sl-card class="content-card" id=${this.sectionId(kind)}>
         <div slot="header" class="card-header-with-action">
@@ -2419,15 +2533,29 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
                  .chip class is the filter strip, so it is not used here. -->
             <sl-badge variant="neutral" pill>${items.length}</sl-badge>
           </div>
+          ${
+            baselineKeys.length
+              ? html`<sl-button
+                  size="small"
+                  ?loading=${this.approvingBaselineExtensions}
+                  @click=${() => void this.approveBaselineExtensions(baselineKeys)}
+                  >Approve ${baselineKeys.length} new extensions</sl-button
+                >`
+              : nothing
+          }
         </div>
         ${items.some((item) => item.evidence?.fleetFinding) ? html`<p class="row-detail">${inventoryLimitation}</p>` : nothing}
-        <div class="list">
-          ${repeat(
-            items,
-            (item) => item.id,
-            (item) => this.renderRow(item, items.length)
-          )}
-        </div>
+        ${
+          kind === 'extension'
+            ? this.renderExtensionGroups(items)
+            : html`<div class="list">
+                ${repeat(
+                  items,
+                  (item) => item.id,
+                  (item) => this.renderRow(item, items.length)
+                )}
+              </div>`
+        }
       </sl-card>
     `;
   }

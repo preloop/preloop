@@ -96,6 +96,44 @@ describe('extension inventory approve pins content', () => {
     ]);
   });
 
+  it('approves every matching extension after selecting beyond the loaded page', async () => {
+    const saved: string[][] = [];
+    const el = await fixture<ExtensionInventory>(
+      html`<extension-inventory
+        .accessLoader=${async () => ({ view: true, manage: true })}
+        .statusLoader=${async () => Promise.reject(new Error('no status'))}
+        .modeLoader=${async () => 'block'}
+        .loader=${async ({ cursor }: { cursor?: string }) => ({
+          items: [row({ extension_id: cursor ? 'second' : 'first' })],
+          next_cursor: cursor ? null : 'next',
+          completeness: 'complete',
+        })}
+        .confirmBulk=${async () => true}
+        .bulkUpdater=${async (rows: ExtensionAggregate[]) => {
+          saved.push(rows.map((item) => item.extension_id));
+        }}
+      ></extension-inventory>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.querySelector('.bulk input'));
+    root.querySelector<HTMLInputElement>('.bulk input')!.click();
+    await el.updateComplete;
+    const button = () => [
+      ...root.querySelectorAll<HTMLElement>('.bulk sl-button'),
+    ];
+    button()
+      .find((item) => item.textContent?.includes('Select all matching'))!
+      .click();
+    await waitUntil(() =>
+      root.querySelector('.bulk')?.textContent?.includes('2 selected')
+    );
+    button()
+      .find((item) => item.textContent?.includes('Approve selected'))!
+      .click();
+    await waitUntil(() => saved.length === 1);
+    expect(saved).to.deep.equal([['first', 'second']]);
+  });
+
   it('records any version with its reason, and nothing when cancelled', async () => {
     const [element, calls] = await mount(row({}), {
       scope: 'any',

@@ -90,17 +90,20 @@ describe('extension approve dialog', () => {
     });
   }
 
-  // protects=any version needs a reason; fails_when=it is accepted blank or
-  // the reason is lost; no_claim=none.
-  it('requires a reason for any version', async () => {
+  it('accepts any version without a reason', async () => {
     const [el, answer] = await open({ name: 'review', hashes: [H1] });
     el.scope = 'any';
-    await el.updateComplete;
     el.confirm();
-    await el.updateComplete;
-    expect(
-      el.shadowRoot!.querySelector('.reason')!.getAttribute('help-text')
-    ).to.equal('A reason is required.');
+    expect(await answer).to.deep.equal({
+      scope: 'any',
+      note: null,
+      keepExistingPins: false,
+    });
+  });
+
+  it('preserves an optional reason', async () => {
+    const [el, answer] = await open({ name: 'review', hashes: [H1] });
+    el.scope = 'any';
     el.reason = ' Vendor-signed ';
     el.confirm();
     expect(await answer).to.deep.equal({

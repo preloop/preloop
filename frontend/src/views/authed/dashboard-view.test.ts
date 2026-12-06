@@ -1326,7 +1326,7 @@ describe('DashboardView', () => {
     ) as HTMLElement;
     expect(strip.classList.contains('low-only')).to.be.false;
     expect(strip.textContent).to.contain('need attention');
-    expect(strip.textContent).to.not.contain('priced at $0');
+    expect(strip.textContent).to.not.contain('with $0 requests');
     // The count is what the strip shows, not what the page derived.
     expect(strip.textContent!.replace(/\s+/g, ' ')).to.contain(
       '1 need attention'
@@ -1355,7 +1355,7 @@ describe('DashboardView', () => {
     expect(strip, 'the attention strip').to.exist;
     expect(strip.classList.contains('low-only')).to.be.true;
     expect(strip.textContent).to.contain('worth a look');
-    expect(strip.textContent).to.contain('1 model priced at $0');
+    expect(strip.textContent).to.contain('1 model with $0 requests');
     expect(strip.querySelector('sl-badge')?.getAttribute('variant')).to.equal(
       'neutral'
     );

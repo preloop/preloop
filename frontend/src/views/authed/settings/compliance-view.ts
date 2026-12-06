@@ -175,7 +175,12 @@ export interface ComplianceDeps {
   ) => Promise<ApproveDialogResult | null>;
   setAgent: (kind: string, update: AgentPolicyUpdate) => Promise<unknown>;
   ignoreCandidate: (id: string) => Promise<unknown>;
-  confirm: (title: string, message: string, label: string) => Promise<boolean>;
+  confirm: (
+    title: string,
+    message: string,
+    label: string,
+    rememberKey?: string
+  ) => Promise<boolean>;
 }
 
 /**
@@ -267,8 +272,8 @@ export const defaultDeps: ComplianceDeps = {
   extensionMode: loadExtensionMode,
   setAgent: setAgentApproval,
   ignoreCandidate: (id) => updateDiscoveryCandidate(id, 'ignored'),
-  confirm: (title, message, confirmLabel) =>
-    confirmDialog({ title, message, confirmLabel }),
+  confirm: (title, message, confirmLabel, rememberKey) =>
+    confirmDialog({ title, message, confirmLabel, rememberKey }),
 };
 
 const TAB_IDS: Record<Verdict, string> = {
@@ -951,7 +956,10 @@ export class ComplianceView extends LitElement {
               )
             )}`
           : `Marks ${what} not allowed ${scope}`,
-        word
+        word,
+        action === 'approve' && items.every((item) => item.agent)
+          ? 'compliance:approve-agent-type'
+          : undefined
       ))
     )
       return;
@@ -1357,21 +1365,58 @@ export class ComplianceView extends LitElement {
     </div>`;
   }
 
-  private renderBulk(items: ComplianceItem[]) {
+  private async selectAllMatching(): Promise<void> {
+    const token = this.listToken;
+    this.busy = 'select-all';
+    try {
+      while (this.hasMore() && token === this.listToken) {
+        const previous = Object.values(this.slices).map(
+          (slice) => slice.next_cursor
+        );
+        await this.loadMore();
+        if (
+          Object.values(this.slices).every(
+            (slice, index) => slice.next_cursor === previous[index]
+          )
+        )
+          return;
+      }
+      if (token === this.listToken)
+        this.selected = new Set(this.items().map((item) => item.key));
+    } finally {
+      this.busy = '';
+    }
+  }
+
+  private renderBulk(items: ComplianceItem[], loaded: ComplianceItem[]) {
     if (!this.canManage) return nothing;
-    const chosen = items.filter((i) => this.selected.has(i.key));
-    const all = items.length > 0 && chosen.length === items.length;
+    const chosen = loaded.filter((i) => this.selected.has(i.key));
+    const all =
+      items.length > 0 && items.every((i) => this.selected.has(i.key));
     return html`<div class="bulk" data-testid="bulk">
       <sl-checkbox
         size="small"
         ?checked=${all}
         ?indeterminate=${chosen.length > 0 && !all}
-        ?disabled=${items.length === 0}
+        ?disabled=${items.length === 0 || !!this.busy || this.listLoading}
         data-testid="select-all"
         @sl-change=${() =>
           (this.selected = all ? new Set() : new Set(items.map((i) => i.key)))}
         >Select all ${items.length} shown</sl-checkbox
       >
+      ${
+        all && (this.hasMore() || chosen.length < loaded.length)
+          ? html`<sl-button
+              size="small"
+              variant="text"
+              data-testid="select-all-matching"
+              ?loading=${this.busy === 'select-all'}
+              ?disabled=${!!this.busy || this.listLoading}
+              @click=${() => void this.selectAllMatching()}
+              >Select all matching items</sl-button
+            >`
+          : nothing
+      }
       ${
         chosen.length
           ? html`${
@@ -1382,6 +1427,7 @@ export class ComplianceView extends LitElement {
                     outline
                     data-action="bulk-approve"
                     ?loading=${this.busy === 'bulk'}
+                    ?disabled=${!!this.busy || this.listLoading}
                     @click=${() => this.decide(chosen, 'approve')}
                     >Approve ${chosen.length}</sl-button
                   >`
@@ -1393,6 +1439,7 @@ export class ComplianceView extends LitElement {
                     size="small"
                     data-action="bulk-disallow"
                     ?loading=${this.busy === 'bulk'}
+                    ?disabled=${!!this.busy || this.listLoading}
                     @click=${() => this.decide(chosen, 'disallow')}
                     >Mark ${chosen.length} not allowed</sl-button
                   >`
@@ -1622,7 +1669,7 @@ export class ComplianceView extends LitElement {
             >`
         )}
       </sl-tab-group>
-      ${this.renderToolbar(all)} ${this.renderBulk(items)}
+      ${this.renderToolbar(all)} ${this.renderBulk(items, all)}
       ${
         this.failed.includes('directory')
           ? html`<sl-alert variant="warning" open data-testid="directory-error"

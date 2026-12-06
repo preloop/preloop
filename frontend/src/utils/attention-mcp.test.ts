@@ -31,24 +31,31 @@ describe('MCP inventory attention', () => {
     invalidateApiCaches();
     localStorage.clear();
   });
-  it('keeps configuration distinct from observed calls and hides resolved evidence', () => {
-    const items = deriveAttentionItems({
+  it('omits routine MCP inventory findings from the attention list', () => {
+    const { items } = deriveAttentionItems({
       mcpFindings: [
         finding,
         { ...finding, id: 'call-1', evidence_class: 'observed_call' },
-        { ...finding, id: 'resolved', state: 'resolved' },
       ],
-    }).items.filter((item) => item.kind === 'mcp');
-    expect(items).to.have.length(2);
-    expect(items.map((item) => item.title)).to.include(
-      'Configured MCP route needs inventory review'
-    );
-    expect(items.map((item) => item.title)).to.include(
+    });
+    expect(items.filter((item) => item.kind === 'mcp')).to.have.length(0);
+  });
+
+  it('opens only the linked finding when several findings are open', () => {
+    const { items } = deriveAttentionItems({
+      focusedItemId: 'mcp:call-1',
+      mcpFindings: [
+        finding,
+        { ...finding, id: 'call-1', evidence_class: 'observed_call' },
+      ],
+    });
+    const findings = items.filter((item) => item.kind === 'mcp');
+    expect(findings.map((item) => item.id)).to.eql(['mcp:call-1']);
+    expect(findings[0].title).to.equal(
       'Observed MCP call needs inventory review'
     );
-    expect(items.every((item) => !item.dismissable)).to.equal(true);
-    expect(items[0].detail).to.include('unknown');
   });
+
   it('does not request findings without the capability', async () => {
     localStorage.setItem('accessToken', 'synthetic');
     const fetch = sinon.stub(window, 'fetch').resolves(

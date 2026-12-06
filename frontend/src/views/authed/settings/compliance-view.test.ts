@@ -957,6 +957,35 @@ describe('Compliance view', () => {
     expect(rows(el)).to.deep.equal([]);
   });
 
+  it('selects and approves matching extensions beyond the first page', async () => {
+    const d = deps({
+      extensions: async (state: string, _filters: unknown, cursor?: string) => {
+        if (state !== 'unknown') return { items: [], next_cursor: null };
+        return cursor
+          ? { items: [AGG('second', 'unknown', 1)], next_cursor: null }
+          : { items: [AGG('first', 'unknown', 2)], next_cursor: 'c2' };
+      },
+    });
+    const el = await render(d);
+    const shadow = el.shadowRoot!;
+    shadow
+      .querySelector('[data-testid="select-all"]')!
+      .dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    (
+      shadow.querySelector('[data-testid="select-all-matching"]') as HTMLElement
+    ).click();
+    await waitUntil(() => rows(el).some((row) => row.includes('second')));
+    (
+      shadow.querySelector('[data-action="bulk-approve"]') as HTMLElement
+    ).click();
+    await waitUntil(() => (d.setExtensions as sinon.SinonStub).called);
+    const [extensions] = (d.setExtensions as sinon.SinonStub).firstCall.args;
+    expect(
+      extensions.map((item: { extension_id: string }) => item.extension_id)
+    ).to.have.members(['first', 'second']);
+  });
+
   it('reads every page before exporting the tab', async () => {
     // protects=the auditor export; fails_when=the CSV silently holds only the
     // first page; no_claim=download mechanics.

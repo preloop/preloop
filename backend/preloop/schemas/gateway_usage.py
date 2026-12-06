@@ -181,9 +181,8 @@ class GatewayUsageByModel(BaseModel):
     zero_priced_request_count: int = Field(
         default=0,
         description=(
-            "Requests a price was applied to and the price was exactly zero. "
-            "Free tier, a promotion, or a price entered wrongly; unlike an "
-            "unpriced request, nothing is missing from the total."
+            "Requests that consumed tokens and recorded zero cost, excluding "
+            "subscription-covered requests."
         ),
     )
     failed_request_count: int = Field(

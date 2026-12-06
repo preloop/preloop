@@ -2159,12 +2159,44 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             )
             return self._gateway_ranking(db, grouped)
 
-        query = query.group_by(
-            ApiUsage.ai_model_id, ApiUsage.model_alias, ApiUsage.provider_name
-        ).order_by(func.count(ApiUsage.id).desc())
+        model_key = (ApiUsage.ai_model_id, ApiUsage.model_alias, ApiUsage.provider_name)
+        # Keep the main aggregate covered by the customer totals indexes.
+        # Read subscription provenance from the sparse subscription index.
+        subscription_zeros = (
+            query.with_entities(
+                *model_key,
+                func.count().label("subscription_zero_count"),
+            )
+            .filter(
+                zero_priced_condition,
+                ApiUsage.cost_source == literal_column("'subscription'"),
+            )
+            .group_by(*model_key)
+            .subquery()
+        )
+        query = query.group_by(*model_key).order_by(func.count(ApiUsage.id).desc())
         if limit is not None:
             query = query.limit(limit)
-        rows = query.all()
+        totals = query.subquery()
+        rows = (
+            db.query(totals, subscription_zeros.c.subscription_zero_count)
+            .outerjoin(
+                subscription_zeros,
+                and_(
+                    totals.c.ai_model_id.is_not_distinct_from(
+                        subscription_zeros.c.ai_model_id
+                    ),
+                    totals.c.model_alias.is_not_distinct_from(
+                        subscription_zeros.c.model_alias
+                    ),
+                    totals.c.provider_name.is_not_distinct_from(
+                        subscription_zeros.c.provider_name
+                    ),
+                ),
+            )
+            .order_by(totals.c.request_count.desc())
+            .all()
+        )
         return [
             {
                 "ai_model_id": str(row.ai_model_id) if row.ai_model_id else None,
@@ -2176,7 +2208,8 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 "total_tokens": int(row.total_tokens or 0),
                 "estimated_cost": float(row.estimated_cost or 0.0),
                 "unpriced_request_count": int(row.unpriced_request_count or 0),
-                "zero_priced_request_count": int(row.zero_priced_request_count or 0),
+                "zero_priced_request_count": int(row.zero_priced_request_count or 0)
+                - int(row.subscription_zero_count or 0),
                 "failed_request_count": int(row.failed_request_count or 0),
                 "failed_request_count_since": int(row.failed_request_count_since or 0),
                 "last_request_at": row.last_request_at,
