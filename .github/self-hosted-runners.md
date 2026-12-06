@@ -26,9 +26,11 @@ decides up front, per job, from one snapshot. It is covered by
    - Chromium jobs (frontend, browser profile): a local slot with
      `preloop-ci-browser`; the browser-fixture leaf takes any local slot;
    - fuzz: two local slots;
-   - other Linux jobs (lint, CLI, requirements resolve, egress proxy,
-     runtime plugins, Helm checks, govulncheck): a local slot, then a general
-     runner. The execution hosts also run flow executions, which keep
+   - Requirements Resolve: a general runner only (the docs lock needs
+     Python 3.11.5 or later; Debian 12 has 3.11.2);
+   - other Linux jobs (lint, CLI, runtime plugins, Helm checks,
+     govulncheck): a local slot, then a general runner.
+     Egress Proxy stays hosted: its race detector needs a C compiler. The execution hosts also run flow executions, which keep
      priority, so the local pool comes first. One idle general runner is left
      for the control jobs of other runs.
 4. **Else hosted (queued).** That includes every picker failure: a failed

@@ -322,7 +322,12 @@ case "${1:-}" in
     # which every general and local runner provides.
     [[ "${BROWSER_PROFILE_REQUIRED:-false}" == true ]] && assign browser_profile browser
     [[ "${CLI_REQUIRED:-false}" == true ]] && assign cli_linux light
-    [[ "${EGRESS_REQUIRED:-false}" == true ]] && assign egress light
+    # go test -race needs cgo and a C compiler, which the private runners
+    # are not verified to have (the local pool has none).
+    if [[ "${EGRESS_REQUIRED:-false}" == true ]]; then
+      out "egress_runner=$HOSTED"
+      note "egress: $HOSTED (needs a C compiler for the race detector)"
+    fi
     [[ "${PLUGINS_REQUIRED:-false}" == true ]] && assign plugins light
     [[ "${HELM_REQUIRED:-false}" == true ]] && assign helm light
     assign cli_vuln light

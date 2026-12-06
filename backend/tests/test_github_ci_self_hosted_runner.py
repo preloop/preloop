@@ -939,10 +939,11 @@ def test_late_light_jobs_follow_the_same_order(tmp_path: Path) -> None:
     )
     assert json.loads(outputs["browser_profile_runner"]) == HOSTED
     assert json.loads(outputs["cli_linux_runner"]) == LOCAL
-    assert json.loads(outputs["egress_runner"]) == GENERAL
+    # The race detector needs a C compiler: egress never goes private.
+    assert json.loads(outputs["egress_runner"]) == HOSTED
     assert json.loads(outputs["plugins_runner"]) == GENERAL
-    for key in ("helm_runner", "cli_vuln_runner"):
-        assert json.loads(outputs[key]) == HOSTED, key
+    assert json.loads(outputs["helm_runner"]) == GENERAL
+    assert json.loads(outputs["cli_vuln_runner"]) == HOSTED
 
 
 def test_picker_uses_curl_without_the_gh_cli(tmp_path: Path) -> None:
