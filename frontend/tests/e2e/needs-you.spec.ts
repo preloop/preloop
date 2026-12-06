@@ -113,7 +113,12 @@ test('answers a decision from Needs you', async ({ page }) => {
   await expect(lane.locator('.agent-brief')).toContainText(
     'written by the agent'
   );
-  await expect(lane.locator('.suggested-chip')).toContainText('suggested');
+  await expect(
+    lane.locator('.human-option', { hasText: 'Postgres' }).locator(
+      '.suggested-label'
+    )
+  ).toContainText('suggested');
+  await expect(lane.locator('.default-note')).toContainText('Postgres applies');
 
   await lane.locator('.human-option', { hasText: 'SQLite' }).click();
   await expect.poll(() => api.decided()?.selected_option).toBe('SQLite');

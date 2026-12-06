@@ -1966,13 +1966,13 @@ describe('Needs you lanes', () => {
     expect(row.approval).to.not.have.property('humanItem');
   });
 
-  it('draws a human item amber unless somebody is waiting on it', () => {
+  it('draws every human item amber, even one somebody is waiting on', () => {
     const items = derive({
       approvals: [item('later'), item('urgent', { effective_urgency: 'now' })],
     });
     const byId = new Map(items.map((entry) => [entry.approval!.id, entry]));
     expect(byId.get('later')!.severity).to.equal('warning');
-    expect(byId.get('urgent')!.severity).to.equal('critical');
+    expect(byId.get('urgent')!.severity).to.equal('warning');
     expect(byId.get('later')!.title).to.equal('Question later?');
   });
 

@@ -304,12 +304,12 @@ export interface AttentionApproval {
   repo_key?: string | null;
   last_polled_at?: string | null;
   answered_via?: string | null;
-  /** Not on the list response yet; read when a server sends it. */
+  /** Name of the person who answered; null for defaults and terminals. */
   answered_by?: string | null;
   picked_up_at?: string | null;
   defaulted_at?: string | null;
   held_at?: string | null;
-  /** Not on the list response yet; read when a server sends it. */
+  /** The answer was not collected in time; the row can be dismissed. */
   delivery_stale?: boolean | null;
   resolved_at?: string | null;
   approver_comment?: string | null;
@@ -519,11 +519,9 @@ function approvalItems(
         id: `approval:${approval.id}`,
         kind: 'approval' as const,
         title: humanItem ? humanItem.question : title,
-        // Amber, not red, for a question nobody is waiting on right now.
-        severity:
-          humanItem && humanItem.effectiveUrgency !== 'now'
-            ? ('warning' as const)
-            : ('critical' as const),
+        // Approvals keep their red dot; a human item is amber: it needs a
+        // person, it is not a failure.
+        severity: humanItem ? ('warning' as const) : ('critical' as const),
         detail,
         href: `/console/approval/${approval.id}`,
         at: approval.requested_at || null,

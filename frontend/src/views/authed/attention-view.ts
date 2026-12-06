@@ -222,6 +222,11 @@ export class AttentionView extends AuthedElement {
           flex: 1 1 16rem;
           max-width: 28rem;
         }
+        .suggested-label {
+          color: var(--console-meta-color);
+          font-size: var(--sl-font-size-x-small);
+          margin-left: var(--sl-spacing-2x-small);
+        }
         .recorded-answer {
           font-size: var(--sl-font-size-small);
           margin-top: var(--sl-spacing-x-small);
@@ -1320,22 +1325,12 @@ export class AttentionView extends AuthedElement {
                       })}
                   >
                     ${option}
+                    ${
+                      option === human.defaultOption
+                        ? html`<span class="suggested-label">suggested</span>`
+                        : nothing
+                    }
                   </sl-button>
-                  ${
-                    option === human.defaultOption
-                      ? html`<sl-badge
-                          class="chip suggested-chip"
-                          pill
-                          variant="neutral"
-                          >suggested${
-                            human.dueAt
-                              ? html` · applies
-                                ${formatLocalDateTime(human.dueAt)}`
-                              : nothing
-                          }</sl-badge
-                        >`
-                      : nothing
-                  }
                 `
               )}
             </div>`
@@ -1394,6 +1389,24 @@ export class AttentionView extends AuthedElement {
     </sl-badge>`;
   }
 
+  /** When the suggested option applies itself; meta text, not an option. */
+  private renderDefaultNote(human: {
+    defaultOption: string | null;
+    dueAt: string | null;
+    options: string[];
+  }) {
+    if (!human.defaultOption || !human.options.includes(human.defaultOption)) {
+      return nothing;
+    }
+    return html`<span class="default-note"
+      >${
+        human.dueAt
+          ? ` · ${human.defaultOption} applies ${formatLocalDateTime(human.dueAt)}`
+          : ` · ${human.defaultOption} suggested`
+      }</span
+    >`;
+  }
+
   private renderHumanRow(item: AttentionItem) {
     const approval = item.approval!;
     const human = approval.humanItem!;
@@ -1416,7 +1429,7 @@ export class AttentionView extends AuthedElement {
               title=${item.at ? formatLocalDateTime(item.at) : nothing}
               >${item.detail}${this.renderExpiry(item)}${this.renderDueChip(
                 human.dueAt
-              )}</span
+              )}${this.renderDefaultNote(human)}</span
             >
             ${this.renderHumanContext(human)}
             ${this.renderAgentBrief(human.brief)}

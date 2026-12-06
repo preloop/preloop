@@ -2065,12 +2065,22 @@ describe('AttentionView', () => {
       expect(decision.textContent).to.contain('Repo: github.com/example/app');
       expect(
         [...decision.querySelectorAll('.human-option')].map((b) =>
-          b.textContent!.trim()
+          b.textContent!.replace(/\s+/g, ' ').trim()
         )
-      ).to.eql(['Postgres', 'SQLite']);
-      expect(decision.querySelector('.suggested-chip')!.textContent).to.contain(
-        'suggested'
-      );
+      ).to.eql(['Postgres suggested', 'SQLite']);
+      // The suggestion is part of its option; the options row holds only
+      // options, and the apply date sits in the meta line.
+      const options = decision.querySelector('.human-options')!;
+      expect(
+        [...options.children].every((child) =>
+          child.classList.contains('human-option')
+        )
+      ).to.equal(true);
+      expect(decision.querySelector('.human-option .suggested-label')).to.exist;
+      // Human items are amber; only the legacy approval keeps its red dot.
+      expect(decision.querySelector('.severity-dot.warning')).to.exist;
+      expect(decision.querySelector('.severity-dot.critical')).to.equal(null);
+      expect(waiting.querySelector('.severity-dot.critical')).to.exist;
       // The agent's plan is beside the question and labelled as the agent's.
       expect(decision.querySelector('.agent-brief')!.textContent).to.contain(
         'written by the agent'
@@ -2163,6 +2173,27 @@ describe('AttentionView', () => {
       expect(recorded.textContent).to.contain('SQLite');
       expect(recorded.textContent).to.contain('answered in slack');
       expect(el.shadowRoot!.querySelector('.human-option')).to.equal(null);
+    });
+
+    it('names the person who answered and offers Dismiss only when stale', async () => {
+      permissions = ['manage_agents'];
+      approvalsResponse = [];
+      answeredResponse = [
+        humanItem('n-1', {
+          status: 'approved',
+          resolved_at: '2026-09-01T10:00:00Z',
+          approver_comment: 'Yes',
+          answered_via: 'console',
+          answered_by: 'Jane Doe',
+          delivery_stale: false,
+        }),
+      ];
+      const el = await mount();
+      const row = el.shadowRoot!.querySelector('[data-lane="answered"]')!;
+      expect(row.querySelector('.answer-provenance')!.textContent).to.equal(
+        'Jane Doe'
+      );
+      expect(row.querySelector('.answered-dismiss')).to.equal(null);
     });
 
     it('lets a stale answered row be dismissed', async () => {
