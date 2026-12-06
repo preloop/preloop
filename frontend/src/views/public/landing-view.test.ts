@@ -937,6 +937,26 @@ describe('LandingView copy knobs', () => {
     expect(root.querySelector('.feature-link')).to.not.exist;
   });
 
+  it('shows a caption link on a tab that has no caption text', async () => {
+    const el = await render({
+      ...BASE,
+      hero: {
+        ...BASE.hero,
+        install_tabs: [
+          {
+            label: 'Install the CLI',
+            command: 'curl -fsSL https://example.com/cli | sh',
+            caption_link: { text: 'What does this script do?', url: '/docs' },
+          },
+        ],
+      },
+    });
+    const link = el.shadowRoot!.querySelector(
+      '.hero-install-caption .hero-install-caption-link'
+    );
+    expect(link?.textContent?.trim()).to.equal('What does this script do?');
+  });
+
   it('reads every knob from the prerendered slots and keeps the text in the light DOM', async () => {
     fetchStub = stubFetch({});
     const el = (await fixture(html`

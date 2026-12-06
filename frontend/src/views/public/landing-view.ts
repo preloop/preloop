@@ -1469,7 +1469,9 @@ export class LandingView extends LitElement {
                           </button>
                         </div>
                         ${
-                          this._heroInstallCaption
+                          this._heroInstallCaption ||
+                          this._heroInstallTabs[this._heroInstallActiveTab]
+                            ?.caption_link
                             ? html`<p class="hero-install-caption">
                                 ${this._heroInstallCaption}
                                 ${this._renderCaptionLink()}
