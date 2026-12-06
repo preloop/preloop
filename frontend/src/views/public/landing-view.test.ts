@@ -1,5 +1,6 @@
 import { html, fixture, expect } from '@open-wc/testing';
 import sinon from 'sinon';
+import { setViewport } from '@web/test-runner-commands';
 import './landing-view';
 import {
   LandingView,
@@ -243,6 +244,73 @@ describe('LandingView hero video', () => {
     delete (window as any).BRAND_CONFIG;
   });
 
+  describe('desktop hero geometry', () => {
+    let originalViewport: { width: number; height: number };
+
+    beforeEach(async () => {
+      originalViewport = {
+        width: window.innerWidth,
+        height: window.innerHeight,
+      };
+    });
+
+    afterEach(async () => {
+      await setViewport(originalViewport);
+    });
+
+    for (const [width, height, minGap, maxGap] of [
+      [1440, 900, 64, 80],
+      [1920, 1080, 126, 130],
+    ]) {
+      for (const [label, eyebrow] of [
+        ['absent', ''],
+        ['single-line', 'The open-source AI agent control plane'],
+        ['wrapped', 'The open-source AI agent control plane '.repeat(2)],
+      ]) {
+        it(`aligns the video at ${width}×${height} when the eyebrow is ${label}`, async () => {
+          await setViewport({ width, height });
+          fetchStub = stubFetch({
+            ...HERO_WITH_VIDEO,
+            hero: { ...HERO_WITH_VIDEO.hero, eyebrow },
+          });
+          const el = await fixture<LandingView>(
+            html`<landing-view></landing-view>`
+          );
+          await tick();
+          await el.updateComplete;
+          const root = el.shadowRoot!;
+          const title = root.querySelector('h1')!;
+          const visual = root.querySelector('.hero-visual--video')!;
+          const eyebrowElement = root.querySelector('.hero-eyebrow');
+          if (eyebrowElement) {
+            const lines =
+              eyebrowElement.getBoundingClientRect().height /
+              parseFloat(getComputedStyle(eyebrowElement).lineHeight);
+            expect(lines).to.be.closeTo(label === 'wrapped' ? 2 : 1, 0.1);
+          } else {
+            expect(label).to.equal('absent');
+          }
+          const capTop =
+            title.getBoundingClientRect().top +
+            0.12 * parseFloat(getComputedStyle(title).fontSize);
+          expect(visual.getBoundingClientRect().top).to.be.closeTo(capTop, 1);
+
+          const header = root.querySelector('app-header')!;
+          const firstContent = eyebrowElement ?? title;
+          expect(
+            firstContent.getBoundingClientRect().top -
+              header.getBoundingClientRect().bottom
+          ).to.be.within(minGap, maxGap);
+
+          const marquee = root.querySelector('.agent-marquee-track')!;
+          expect(marquee.getBoundingClientRect().bottom).to.be.at.most(
+            height - 12
+          );
+        });
+      }
+    }
+  });
+
   it('renders no play button when the knob is absent (default hero)', async () => {
     fetchStub = stubFetch({
       hero: { title: 'Hero', image: '/img.png', image_alt: 'alt' },
@@ -428,38 +496,134 @@ describe('LandingView hero CTA row and footer disclaimer', () => {
     delete (window as any).BRAND_CONFIG;
   });
 
-  it('renders the secondary CTA below the hero grid, not in the copy column', async () => {
-    fetchStub = stubFetch(HERO_WITH_INSTALL_AND_LEGAL);
-    const el = (await fixture(
-      html`<landing-view></landing-view>`
-    )) as LandingView;
-    await tick();
-    await el.updateComplete;
+  describe('hero demo row layout', () => {
+    let originalViewport: { width: number; height: number };
 
-    const hero = el.shadowRoot?.querySelector('.hero');
-    const inner = hero?.querySelector('.hero-inner');
-    const cta = hero?.querySelector('.hero-secondary-cta');
-    expect(cta, 'secondary CTA container exists').to.exist;
-    expect(
-      cta?.classList.contains('section-container'),
-      'CTA row reuses the shared section width'
-    ).to.be.true;
-    expect(hero?.contains(cta as Node)).to.be.true;
-    expect(
-      inner?.contains(cta as Node),
-      'CTA is not inside the two-column grid'
-    ).to.be.false;
-    expect(
-      inner?.nextElementSibling,
-      'CTA is the row immediately below the grid'
-    ).to.equal(cta);
-    expect(el.shadowRoot?.querySelector('.hero-content .hero-secondary-cta')).to
-      .not.exist;
-    const demoBtn = cta?.querySelector('sl-button');
-    expect(demoBtn?.getAttribute('data-track')).to.equal('cta_demo_hero');
-    expect((cta?.textContent || '').replace(/\s+/g, ' ')).to.contain(
-      'Want a guided tour first?'
-    );
+    beforeEach(() => {
+      originalViewport = {
+        width: window.innerWidth,
+        height: window.innerHeight,
+      };
+    });
+
+    afterEach(async () => {
+      await setViewport(originalViewport);
+    });
+
+    async function renderDemo(width: number, overrides = {}) {
+      await setViewport({ width, height: 900 });
+      fetchStub = stubFetch({
+        ...HERO_WITH_INSTALL_AND_LEGAL,
+        hero: {
+          ...HERO_WITH_INSTALL_AND_LEGAL.hero,
+          video_playlist_url: 'https://www.youtube.com/watch?v=AK2OMIHdjow',
+          demo_link: {
+            before: 'or',
+            text: 'watch Preloop in 100 seconds',
+            url: '/watch',
+          },
+          ...overrides,
+        },
+      });
+      const el = await fixture<LandingView>(
+        html`<landing-view></landing-view>`
+      );
+      await tick();
+      await el.updateComplete;
+      return el.shadowRoot!;
+    }
+
+    for (const width of [1151, 1200, 1280, 1366, 1440, 1920]) {
+      it(`centers the demo actions on one line beneath the video at ${width}px`, async () => {
+        const root = await renderDemo(width);
+        const row = root.querySelector('.hero-secondary-cta')!;
+        const video = root.querySelector('.hero-visual')!;
+        expect(row.parentElement === video.parentElement, 'shared media column')
+          .to.be.true;
+        const rowBox = row.getBoundingClientRect();
+        const videoBox = video.getBoundingClientRect();
+        expect(rowBox.top - videoBox.bottom).to.be.closeTo(28, 1);
+        expect(rowBox.left).to.be.closeTo(videoBox.left, 1);
+        expect(rowBox.right).to.be.closeTo(videoBox.right, 1);
+
+        const label = row.querySelector('.hero-secondary-text')!;
+        const button = row.querySelector('sl-button')!;
+        const link = row.querySelector('.hero-demo-link')!;
+        expect(label.getBoundingClientRect().width > 0).to.equal(width >= 1280);
+        const visible = width >= 1280 ? [label, button, link] : [button, link];
+        const boxes = visible.map((piece) => piece.getBoundingClientRect());
+        for (const box of boxes) {
+          expect((box.top + box.bottom) / 2).to.be.closeTo(
+            (rowBox.top + rowBox.bottom) / 2,
+            1
+          );
+        }
+        expect(boxes[0].left - rowBox.left).to.be.closeTo(
+          rowBox.right - boxes[boxes.length - 1].right,
+          1
+        );
+        for (const text of visible.filter((piece) => piece !== button)) {
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          const rects = Array.from(range.getClientRects());
+          expect(
+            Math.max(...rects.map((rect) => rect.top)) -
+              Math.min(...rects.map((rect) => rect.top))
+          ).to.be.at.most(1);
+        }
+        expect(button.getAttribute('data-track')).to.equal('cta_demo_hero');
+        expect(button.getAttribute('href')).to.equal('/request-demo');
+        expect(link.querySelector('a')?.getAttribute('href')).to.equal(
+          '/watch'
+        );
+        const actions = [
+          root.querySelector('.hero-install-copy')!,
+          video.querySelector('button')!,
+          button,
+          link.querySelector('a')!,
+        ];
+        for (const [index, action] of actions.slice(1).entries()) {
+          expect(
+            actions[index].compareDocumentPosition(action) &
+              Node.DOCUMENT_POSITION_FOLLOWING
+          ).to.equal(Node.DOCUMENT_POSITION_FOLLOWING);
+        }
+      });
+    }
+
+    for (const width of [1024, 390]) {
+      it(`keeps the stacked demo row below the trust tags at ${width}px`, async () => {
+        const root = await renderDemo(width);
+        const boxes = [
+          '.hero-visual',
+          '.hero-install',
+          '.hero-trust-tags',
+          '.hero-secondary-cta',
+        ].map((selector) =>
+          root.querySelector(selector)!.getBoundingClientRect()
+        );
+        expect(boxes[1].top).to.be.greaterThan(boxes[0].bottom);
+        expect(boxes[2].top).to.be.greaterThan(boxes[1].bottom);
+        expect(boxes[3].top - boxes[2].bottom).to.be.closeTo(24, 1);
+      });
+    }
+
+    it('keeps the standalone demo row for a hero without a visual', async () => {
+      const root = await renderDemo(1440, { image: '' });
+      expect(root.querySelector('.hero-inner')!.nextElementSibling).to.equal(
+        root.querySelector('.hero-secondary-cta')
+      );
+    });
+
+    it('leaves no row or space below the video when the brand omits the demo CTA', async () => {
+      const root = await renderDemo(1440, { cta_secondary: '' });
+      const video = root.querySelector('.hero-visual')!;
+      expect(root.querySelector('.hero-secondary-cta')).to.not.exist;
+      expect(video.parentElement!.getBoundingClientRect().bottom).to.be.closeTo(
+        video.getBoundingClientRect().bottom,
+        1
+      );
+    });
   });
 
   for (const width of [1440, 390]) {
@@ -862,7 +1026,11 @@ describe('LandingView copy knobs', () => {
       'The open-source AI agent control plane'
     );
     // Above the H1, in the copy column.
-    expect(eyebrow.nextElementSibling?.tagName).to.equal('H1');
+    const title = root.querySelector('h1')!;
+    expect(eyebrow.closest('.hero-column')?.contains(title)).to.be.true;
+    expect(
+      eyebrow.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).to.equal(Node.DOCUMENT_POSITION_FOLLOWING);
 
     const demo = root.querySelector('.hero-demo-link') as HTMLElement;
     expect(demo.closest('.hero-secondary-cta')).to.exist;
