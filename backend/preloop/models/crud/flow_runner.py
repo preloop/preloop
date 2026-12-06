@@ -9,6 +9,7 @@ from sqlalchemy import and_, exists, func, or_
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.models.flow_runner import INVENTORY_ONLY_SOURCE
 
 from .base import CRUDBase
 
@@ -81,6 +82,33 @@ class CRUDFlowRunner(CRUDBase[FlowRunner]):
                 user_id=obj_in["registered_by_user_id"],
             )
         return super().create(db, obj_in=obj_in, commit=commit)
+
+    def for_fingerprint(
+        self, db: Session, *, account_id: Any, fingerprint: str
+    ) -> List[FlowRunner]:
+        """Non-ephemeral runners of an account on one workstation.
+
+        Used by the Claude organization bootstrap exchange (#2866) to reuse
+        its own runner, or to defer to one a signed-in user registered.
+
+        Args:
+            db: Database session.
+            account_id: Account id.
+            fingerprint: Salted workstation fingerprint.
+
+        Returns:
+            Matching rows, oldest first.
+        """
+        return (
+            db.query(FlowRunner)
+            .filter(
+                FlowRunner.account_id == account_id,
+                FlowRunner.workstation_fingerprint == fingerprint,
+                FlowRunner.ephemeral.is_(False),
+            )
+            .order_by(FlowRunner.created_at)
+            .all()
+        )
 
     def get_fresh(self, db: Session, *, runner_id: UUID) -> Optional[models.FlowRunner]:
         """Reload committed runner state after a compare-and-swap update."""
@@ -488,7 +516,11 @@ class CRUDFlowRunner(CRUDBase[FlowRunner]):
         list fills the emptiest machine before doubling up on a busy one.
         """
         pool = (pool or "").strip()
-        query = db.query(FlowRunner).filter(_runner_visibility_clause(db, account_id))
+        query = db.query(FlowRunner).filter(
+            _runner_visibility_clause(db, account_id),
+            # Inventory-only runners (#2866) are never offered work.
+            FlowRunner.enrollment_source != INVENTORY_ONLY_SOURCE,
+        )
         if online_only:
             cutoff = datetime.now(timezone.utc) - ONLINE_HEARTBEAT_TTL
             query = query.filter(
