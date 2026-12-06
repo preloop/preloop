@@ -9,6 +9,10 @@ After this page you have the full Preloop control plane (API, console, MCP firew
     core features. See the [Quick Start](../guide/quickstart.md). Both paths use the
     same CLI and console.
 
+Docker Compose and Helm are the supported install surfaces; the repository does not ship Terraform modules. For Kubernetes see [Kubernetes with Helm](kubernetes-helm.md).
+
+In production `SECRET_KEY` is required: the application refuses to start without it, and the Helm chart refuses to install while `environment.jwtSecret` is empty or a placeholder. The installer below generates `SECRET_KEY` for you. The development `docker-compose.yml` in the repository ships development-only credential defaults; override them with a `.env` file (start from `.env.example`).
+
 ## Prerequisites
 
 - Docker with the Compose v2 plugin (the installer checks it and tells you what is wrong; see [Troubleshooting](../guide/troubleshooting.md#installer))
