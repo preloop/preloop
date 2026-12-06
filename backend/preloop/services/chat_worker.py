@@ -21,6 +21,7 @@ from preloop.models.db.session import end_read_transaction, get_session_factory
 from preloop.services.chat_assistant import ChatBroker, ChatReadDeferredError
 from preloop.services.chat_providers import (
     ChatProviderError,
+    DISCORD_MESSAGE_CHARS,
     ChatProviderRetryError,
     TeamsInstallRequiredError,
     TEAMS_INSTALL_ERROR,
@@ -205,6 +206,11 @@ def _approval_prompt(
     connection: models.ChatConnection, request_id: UUID, data: dict[str, Any]
 ) -> str:
     """Format the authorized approval or question for private chat."""
+    from preloop.services.chat_approval_context import (
+        approval_context,
+        escape_chat_markdown,
+        shorten,
+    )
     from preloop.services.chat_questions import question_lines
     from preloop.services.slack_approvals import console_url
 
@@ -234,22 +240,37 @@ def _approval_prompt(
         return (
             f"Preloop approval {request_id} needs your review. Open in Preloop: {link}"
         )
+    headline, rows = approval_context(
+        tool_name=data.get("tool_name"),
+        summary=data.get("summary"),
+        rule_context=data.get("rule_context"),
+        tool_args=data.get("tool_args"),
+        agent_name=data.get("managed_agent_name")
+        or (data.get("agent") or {}).get("name"),
+        api_key_name=(data.get("api_key") or {}).get("name"),
+    )
+    lines = [headline, *(f"{label}: {value}" for label, value in rows)]
+    if connection.provider in {"mattermost", "discord"}:
+        lines = [escape_chat_markdown(line) for line in lines]
     notice = data.get("timeout_approval_notice")
     deadline = f"{notice}\n" if notice else ""
     if connection.provider == "mattermost":
-        # Use the email review page. A private chat link needs the signed-in
-        # approver's credentials, so omit the email's public fallback token.
-        return (
-            f"Preloop approval needs your review.\n{deadline}"
+        lines = [line.replace("@", "@\u200b") for line in lines]
+        # Private links use the signed-in approver's credentials.
+        actions = (
             f"[Approve]({link}?action=approve) · [Decline]({link}?action=decline) · "
             f"[Review details]({link})"
         )
-    approve = command("approve")
-    deny = command("deny")
-    return (
-        f"Preloop approval {request_id} needs your review.\n"
-        f"{deadline}Approve: {approve}\nDecline: {deny}\nReview details: {link}"
-    )
+    else:
+        actions = (
+            f"Approve: {command('approve')}\nDecline: {command('deny')}\n"
+            f"Review details: {link}"
+        )
+    details = "\n".join(lines)
+    if connection.provider == "discord":
+        # Reserve space for the notice and actions before Discord's DM cap.
+        details = shorten(details, DISCORD_MESSAGE_CHARS - len(deadline + actions) - 1)
+    return f"{details}\n{deadline}{actions}"
 
 
 async def process_one(db: Session, app: Any) -> bool:

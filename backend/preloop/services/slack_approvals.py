@@ -2,16 +2,13 @@
 
 from __future__ import annotations
 
-import ast
 import hashlib
 import json
 import logging
-import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
-import celpy
 import httpx
 from fastapi import BackgroundTasks, HTTPException
 from preloop.api.auth.permissions import has_permission
@@ -26,7 +23,7 @@ from preloop.models.crud import (
     crud_chat,
 )
 from preloop.services.approval_outcome import approval_user_label
-from preloop.services.cel_programs import compile_cel_program
+from preloop.services.chat_approval_context import approval_context_for_request
 from preloop.services.chat_assistant import ChatBroker
 from preloop.services.chat_providers import (
     ChatProviderConfig,
@@ -36,7 +33,6 @@ from preloop.services.chat_providers import (
 from preloop.services.chat_questions import question_lines
 from preloop.services.chat_setup import provider_request
 from preloop.services.external_approval import agent_visible_comment, uses_external_link
-from preloop.services.mcp_catalog import amount_phrases
 from preloop.utils.redaction import omit_preloop_markers, redact_dict
 from sqlalchemy.orm import Session
 
@@ -49,68 +45,6 @@ def plain(value: str) -> dict[str, str]:
 def console_url(path: str) -> str:
     """Use the operator's canonical origin for links in Slack."""
     return str(settings.preloop_url).rstrip("/") + path
-
-
-def _cel_path(node: celpy.Expression) -> tuple[str | int, ...] | None:
-    """Read only statically named members and constant indexes rooted at args."""
-    while node.data in {"member", "primary"}:
-        node = node.children[0]
-    if node.data == "ident" and str(node.children[0]) == "args":
-        return ()
-    if node.data not in {"member_dot", "member_index"}:
-        return None
-    parent, key = node.children
-    prefix = _cel_path(parent)
-    if prefix is None:
-        return None
-    if node.data == "member_dot":
-        return (*prefix, str(key))
-    while isinstance(key, celpy.Expression) and len(key.children) == 1:
-        if key.data == "literal":
-            try:
-                index = ast.literal_eval(str(key.children[0]))
-            except (ValueError, SyntaxError):
-                return None
-            if type(index) in (str, int):
-                return (*prefix, index)
-            return None
-        if key.data not in {
-            "expr",
-            "conditionalor",
-            "conditionaland",
-            "relation",
-            "addition",
-            "multiplication",
-            "unary",
-            "member",
-            "primary",
-        }:
-            return None
-        key = key.children[0]
-    return None
-
-
-def _argument_paths(context: dict[str, Any]) -> list[tuple[str | int, ...]]:
-    """Extract argument operands without treating quoted text as a field name."""
-    expression = str(context.get("expression") or "").strip()
-    if not expression:
-        return []
-    if context.get("expression_type") != "cel":
-        # Simple rules compare one dotted field to a literal on the right.
-        match = re.match(
-            r"^(?:args\.)?(\w+(?:\.\w+)*?)(?=\s*(?:[!=<>]|\.(?:contains|matches)\s*\())",
-            expression,
-        )
-        return [tuple(match[1].split("."))] if match else []
-    try:
-        tree = compile_cel_program(expression).ast
-        paths = dict.fromkeys(
-            path for member in tree.find_data("member") if (path := _cel_path(member))
-        )
-    except (celpy.CELParseError, RecursionError):
-        return []
-    prefixes = {path[:-1] for path in paths}
-    return [path for path in paths if path not in prefixes]
 
 
 def approval_message(
@@ -145,45 +79,27 @@ def approval_message(
     )
     context = request.rule_context or {}
     args = omit_preloop_markers(redact_dict(request.tool_args or {}))
-    caller = (
-        f"API key: {api_key_name}"
-        if api_key_name and not request.managed_agent_name
-        else f"Agent: {request.managed_agent_name or 'Unidentified agent'}"
-    )
-    lines = [caller, f"Tool: {request.tool_name}"]
+    headline, rows = approval_context_for_request(request, api_key_name=api_key_name)
     question = approval_question_context(request.tool_name, args)
-    if question["is_question"] and not uses_external_link(workflow):
+    can_answer = False
+    interactive_question = question["is_question"] and not uses_external_link(workflow)
+    contextual = not (
+        question["is_question"]
+        or question["question_schema"]
+        or uses_external_link(workflow)
+    )
+    if interactive_question:
+        rows = [(label, value) for label, value in rows if label != "Arguments"]
+    lines = [f"{label}: {value}" for label, value in rows]
+    if interactive_question:
         prompt, can_answer = question_lines(question)
-        lines.extend(prompt)
-    else:
-        can_answer = False
-    for field in ("rule_name", "explanation"):
-        if context.get(field):
-            lines.append(str(context[field])[:500])
-    money = dict(amount_phrases(request.tool_name, args))
-    lines.extend(money.values())
-    for parts in _argument_paths(context):
-        value = args
-        path = ""
-        for part in parts:
-            if isinstance(part, int):
-                path += f"[{part}]"
-                value = (
-                    value[part]
-                    if isinstance(value, list) and 0 <= part < len(value)
-                    else None
-                )
-            else:
-                path += ("." if path else "") + part
-                value = value.get(part) if isinstance(value, dict) else None
-        if path in money:
-            continue
-        if isinstance(value, (dict, list)):
-            # An object reference can contain unrelated confidential arguments.
-            display = "(see details in Preloop)"
-        else:
-            display = json.dumps(value, ensure_ascii=False)[:220]
-        lines.append(f"{path}: {display}")
+        after_tool = next(
+            (index + 1 for index, (label, _) in enumerate(rows) if label == "Tool"),
+            len(rows),
+        )
+        lines[after_tool:after_tool] = prompt
+    elif contextual:
+        lines.insert(0, headline)
     votes = request.responses or []
     required = workflow.approvals_required or 1
     progress = sum(v.get("decision") == "approved" for v in votes)
@@ -262,7 +178,9 @@ def approval_message(
         }
     )
     return {
-        "text": f"{request.tool_name}: {summary}",
+        "text": f"{headline} {summary}"
+        if contextual
+        else f"{request.tool_name}: {summary}",
         "mrkdwn": False,
         "unfurl_links": False,
         "unfurl_media": False,
