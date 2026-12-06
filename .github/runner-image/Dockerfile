@@ -42,5 +42,6 @@ RUN npm exec --yes --package="playwright@${PLAYWRIGHT_FRONTEND}" -- playwright i
 COPY entrypoint.sh /usr/local/sbin/preloop-runner
 COPY preloop-ci-offline /usr/local/sbin/preloop-ci-offline
 COPY smoke.sh /usr/local/bin/preloop-runner-smoke
-ENV PRELOOP_TEST_CONCURRENCY=2
+ENV PATH=/home/runner/.local/bin:$PATH \
+    PRELOOP_TEST_CONCURRENCY=2
 ENTRYPOINT ["/usr/local/sbin/preloop-runner"]

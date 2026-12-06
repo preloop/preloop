@@ -75,11 +75,14 @@ The called workflows use the following tools and services.
 | Workflow audit | Python 3.12 and zizmor from its hashed lock. |
 
 `setup-*` actions can use the seeded toolcache or download another requested
-version into the container. `setup-ci-python` builds a venv from the bundled
+version into the container. Each container copies the seeded Helm binaries
+into its writable toolcache because `setup-helm` changes their permissions.
+`setup-ci-python` builds a venv from the bundled
 3.11 and refreshes pip to 25.2. The image includes `patchelf` for the fallback
 in that action. Jobs install locked packages in fresh environments. Image
 rebuilds use the current Ubuntu packages while explicit upstream tool versions
 and image inputs are pinned in the Dockerfile and `install-tools.sh`.
+User-installed Python scripts such as `mkdocs` are available on `PATH`.
 
 ## Install on a host
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+[[ ":$PATH:" == *":$HOME/.local/bin:"* ]]
 python3 --version
 python3.11 --version
 workdir=$(mktemp -d)
@@ -15,6 +16,8 @@ node --version
 npm --version
 gh --version
 helm version --short
+# Exercise the mode change setup-helm makes on a seeded cache hit.
+chmod 0755 "$RUNNER_TOOL_CACHE"/helm/*/x64/helm
 patchelf --version
 jq --version
 zstd --version

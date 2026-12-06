@@ -6,6 +6,9 @@ set -euo pipefail
 seed=/opt/preloop-tool-seed
 install -d -o runner -g docker "$RUNNER_TOOL_CACHE" /home/runner/.cache /home/runner/.cache/ms-playwright
 runuser -u runner -- cp -as "$seed/cache/." "$RUNNER_TOOL_CACHE/"
+# setup-helm changes the cached binary's mode, including on a cache hit.
+runuser -u runner -- cp -R --preserve=mode --remove-destination \
+    "$seed/cache/helm/." "$RUNNER_TOOL_CACHE/helm/"
 runuser -u runner -- cp -as "$seed/browsers/." /home/runner/.cache/ms-playwright/
 
 # Read the short-lived token from stdin, before any job can run. In particular
