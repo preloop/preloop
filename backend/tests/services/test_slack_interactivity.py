@@ -393,20 +393,20 @@ def test_display_only_checked_scalar_arguments() -> None:
         tool_name="review_sample",
         status="pending",
         tool_args={
-            "message": "example phrase",
+            "title": "example phrase",
             "unrelated": "unpublished note",
             "items": [{"count": 3, "note": "internal memo"}],
         },
         approval_workflow=models.ApprovalWorkflow(approval_type="standard"),
         rule_context={
-            "expression": 'args.message.contains("args.unrelated") || args.items[0]["count"] > 2',
+            "expression": 'args.title.contains("args.unrelated") || args.items[0]["count"] > 2',
             "expression_type": "cel",
-            "referenced_args": ["message", "unrelated", "items"],
+            "referenced_args": ["title", "unrelated", "items"],
         },
     )
     message, _ = approval_message(request, uuid4(), [])
     text = message["blocks"][0]["text"]["text"]
-    assert 'message: "example phrase"' in text
+    assert 'title: "example phrase"' in text
     assert "3" in text
     assert "unpublished note" not in text and "internal memo" not in text
 

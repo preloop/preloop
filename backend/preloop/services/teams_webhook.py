@@ -9,7 +9,13 @@ MAX_TEAMS_WEBHOOK_BYTES = 28 * 1024
 
 
 def approval_card(
-    headline: str, tool: str, status: str, review_url: str
+    headline: str,
+    tool: str,
+    status: str,
+    review_url: str,
+    *,
+    rows: list[tuple[str, str]] | None = None,
+    timeout_notice: str | None = None,
 ) -> dict[str, Any]:
     """Build a Workflows card with one review action within the wire limit.
 
@@ -17,16 +23,23 @@ def approval_card(
     URL that alone makes the card too large instead of queueing a broken link.
     """
 
+    facts = rows if rows is not None else [("Tool", _shorten(tool, 256))]
+    notice = (
+        [{"type": "TextBlock", "text": _shorten(timeout_notice, 1000), "wrap": True}]
+        if timeout_notice
+        else []
+    )
     return _notice_card(
         [
             {"type": "TextBlock", "text": _shorten(headline, 1000), "wrap": True},
             {
                 "type": "FactSet",
                 "facts": [
-                    {"title": "Tool", "value": _shorten(tool, 256)},
+                    *({"title": label, "value": value} for label, value in facts),
                     {"title": "Status", "value": _shorten(status.upper(), 64)},
                 ],
             },
+            *notice,
         ],
         review_url,
         "Review",

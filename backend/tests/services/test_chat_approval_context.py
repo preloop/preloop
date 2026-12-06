@@ -1,0 +1,212 @@
+"""Exercise the approval messages delivered by each chat provider."""
+
+import json
+from datetime import datetime
+from typing import Any
+from unittest.mock import AsyncMock
+from uuid import UUID
+
+import pytest
+
+from preloop.models import models
+from preloop.services.approval_service import ApprovalService
+from preloop.services.chat_worker import _approval_prompt
+from preloop.services.event_webhooks import approval_shim, outbox
+from preloop.services.runner_flow_consent_context import runner_flow_summary
+from preloop.services.slack_approvals import approval_message, settings
+from preloop.utils.encryption import encrypt_value
+
+REQUEST_ID = UUID("00000000-0000-4000-8000-000000000001")
+REVIEW_URL = f"https://app.example.com/console/approval/{REQUEST_ID}"
+RUNNER_SUMMARY = (
+    'Allow flow "Daily review" to run Claude Code (sonnet) '
+    "on laptop.example.com (macOS)? Started manually by reviewer."
+)
+RUNNER_ROWS = {
+    "Runner": "laptop.example.com · macOS",
+    "Harness and model": "Claude Code · sonnet",
+    "Flow": "Daily review",
+    "Triggered by": "Started manually by reviewer",
+    "Push and publish": "No repository publication configured",
+    "Time limit": "30m",
+}
+RUNNER_CONTEXT = {
+    "runner": {
+        "name": "laptop.example.com",
+        "device": {"hostname": "laptop.example.com", "os": "macOS"},
+    },
+    "harness": "Claude Code",
+    "model": "sonnet",
+    "flow": {"name": "Daily review"},
+    "trigger": {"kind": "manual", "label": "Started manually by reviewer"},
+    "publication": {"label": "No repository publication configured"},
+    "limits": {"timeout_seconds": 1800},
+}
+DELIVERIES = [
+    ("mattermost", "bot"),
+    ("teams", "bot"),
+    ("discord", "bot"),
+    ("slack", "bot"),
+    ("mattermost", "webhook"),
+    ("teams", "webhook"),
+    ("slack", "webhook"),
+]
+
+
+async def render(
+    provider: str,
+    delivery: str,
+    data: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> Any:
+    """Capture a bot prompt, Slack message or the queued webhook payload."""
+    monkeypatch.setattr(settings, "preloop_url", "https://app.example.com")
+    if delivery == "bot" and provider != "slack":
+        connection = models.ChatConnection(
+            provider=provider,
+            workspace_id="fixture-workspace",
+            credentials_encrypted=encrypt_value(
+                json.dumps({"bot_token": "fixture", "verification_secret": ""})
+            ),
+        )
+        return _approval_prompt(connection, REQUEST_ID, data)
+
+    workflow = models.ApprovalWorkflow(
+        approval_type="standard",
+        channel_configs={provider: {"url": "https://hooks.example.com/approvals"}},
+    )
+    request = models.ApprovalRequest(
+        id=REQUEST_ID,
+        status="pending",
+        approval_workflow=workflow,
+        requested_at=datetime(2026, 1, 1),
+        approval_token="fixture-token",
+        **data,
+    )
+    if delivery == "bot":
+        return approval_message(request, REQUEST_ID, [])[0]
+
+    enqueue = AsyncMock(return_value=outbox.EnqueueResult(REQUEST_ID, [], 1, 0))
+    monkeypatch.setattr(outbox, "enqueue_raw_delivery_async", enqueue)
+    monkeypatch.setattr(approval_shim, "sync_shim_endpoint_async", AsyncMock())
+    service = ApprovalService(AsyncMock(), "https://app.example.com")
+    assert await service.post_webhook_notification(request, workflow)
+    return enqueue.call_args.kwargs["payload"]
+
+
+def body(provider: str, delivery: str, message: Any) -> str:
+    """Read the visible headline and details in delivery order."""
+    if provider == "slack":
+        return "\n".join(
+            block["text"]["text"] for block in message["blocks"] if "text" in block
+        )
+    if (provider, delivery) == ("teams", "webhook"):
+        blocks = message["attachments"][0]["content"]["body"]
+        return (
+            blocks[0]["text"]
+            + "\n"
+            + "\n".join(
+                f"{fact['title']}: {fact['value']}" for fact in blocks[1]["facts"]
+            )
+        )
+    return message if isinstance(message, str) else message["text"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("provider", "delivery"), DELIVERIES)
+async def test_runner_approval_context(
+    provider: str, delivery: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every delivery opens with the server's ask and includes the console rows."""
+    message = await render(
+        provider,
+        delivery,
+        {
+            "summary": runner_flow_summary(RUNNER_CONTEXT),
+            "tool_name": "run_flow_on_runner",
+            "rule_context": {"runner_flow": RUNNER_CONTEXT},
+            "tool_args": {"runner_id": "internal-runner-id"},
+        },
+        monkeypatch,
+    )
+    visible = body(provider, delivery, message)
+    assert visible.splitlines()[0] == RUNNER_SUMMARY
+    for label, value in RUNNER_ROWS.items():
+        assert f"{label}: {value}" in visible
+    wire = json.dumps(message, ensure_ascii=False)
+    assert REVIEW_URL in wire
+    assert "internal-runner-id" not in wire
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("provider", "delivery"), DELIVERIES)
+async def test_tool_approval_context(
+    provider: str, delivery: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Show the requester, rule and bounded redacted operands on every path."""
+    message = await render(
+        provider,
+        delivery,
+        {
+            "managed_agent_name": "Review @agent",
+            "tool_name": "update_record",
+            "tool_args": {
+                "record": "sample-" + "x" * 8000,
+                "api_key": "fixture-secret-value",
+                "prompt": "private instructions",
+                "fileContents": "private file contents",
+                "branch": "sk-fixturecredential0123456789",
+            },
+            "rule_context": {
+                "rule_name": "Sensitive record",
+                "explanation": "Changes require a reviewer.",
+                "expression_type": "cel",
+                "expression": (
+                    'args.record != "" && args.api_key != "" && '
+                    'args.prompt != "" && args.fileContents != "" && args.branch != ""'
+                ),
+            },
+        },
+        monkeypatch,
+    )
+    visible = body(provider, delivery, message)
+    assert visible.splitlines()[0] == "Allow update_record?"
+    assert (
+        "Agent: Review @" + ("\u200b" if provider == "mattermost" else "") + "agent"
+        in visible
+    )
+    assert "Tool: update_record" in visible
+    assert "Rule: Sensitive record" in visible
+    assert "Explanation: Changes require a reviewer." in visible
+    assert "record:" in visible and "sample-" in visible and "…" in visible
+    assert "REDACTED" in visible
+    wire = json.dumps(message, ensure_ascii=False)
+    assert "fixture-secret-value" not in wire
+    assert "private instructions" not in wire
+    assert "private file contents" not in wire
+    assert "sk-fixturecredential0123456789" not in wire
+    assert "x" * 500 not in wire
+    assert REVIEW_URL in wire
+    if provider == "discord":
+        assert len(message) <= 2000
+
+
+@pytest.mark.asyncio
+async def test_bot_uses_api_key_attribution_without_a_rule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Older requests can still show the key and a short target preview."""
+    message = await render(
+        "teams",
+        "bot",
+        {
+            "tool_name": "read_record",
+            "api_key": {"name": "Automation key"},
+            "tool_args": {"record": "sample-record", "body": "private content"},
+        },
+        monkeypatch,
+    )
+    assert "API key: Automation key" in message
+    assert 'Arguments: record: "sample-record"' in message
+    assert "private content" not in message
+    assert "Rule:" not in message

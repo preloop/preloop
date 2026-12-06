@@ -81,6 +81,9 @@ def sample_approval_request():
     request.tool_name = "test_tool"
     request.tool_args = {"arg1": "value1"}
     request.agent_reasoning = "This is why I need approval"
+    request.managed_agent_name = "Review agent"
+    request.rule_context = None
+    request.api_key_id = None
     request.status = "pending"
     request.requested_at = datetime.utcnow()
     request.expires_at = datetime.utcnow() + timedelta(minutes=5)
@@ -1059,16 +1062,22 @@ class TestPostWebhookNotification:
         assert await approval_service.post_webhook_notification(
             sample_approval_request, sample_approval_workflow
         )
-        from preloop.services.teams_webhook import approval_card
-
+        card = captured["payload"]["attachments"][0]["content"]
+        assert card["body"][0]["text"] == "Allow test_tool?"
+        assert card["body"][1]["facts"] == [
+            {"title": "Agent", "value": "Review agent"},
+            {"title": "Tool", "value": "test_tool"},
+            {"title": "Arguments", "value": "arg1: (see details in Preloop)"},
+            {"title": "Status", "value": "PENDING"},
+        ]
         request = sample_approval_request
-        assert captured["payload"] == approval_card(
-            (request.summary or "").strip()
-            or f"Approval Required: {request.tool_name}",
-            request.tool_name,
-            request.status,
-            f"{approval_service.base_url}/console/approval/{request.id}?token={request.approval_token}",
-        )
+        assert card["actions"] == [
+            {
+                "type": "Action.OpenUrl",
+                "title": "Review",
+                "url": f"{approval_service.base_url}/console/approval/{request.id}?token={request.approval_token}",
+            }
+        ]
 
     async def test_post_webhook_generic_success(
         self,
@@ -1260,14 +1269,14 @@ class TestPostWebhookNotification:
             assert parts.path == f"/approval/{sample_approval_request.id}/{route}"
             assert parts.query == f"token={sample_approval_request.approval_token}"
 
-    async def test_post_webhook_with_agent_reasoning(
+    async def test_post_webhook_omits_agent_reasoning(
         self,
         monkeypatch,
         approval_service,
         sample_approval_request,
         sample_approval_workflow,
     ):
-        """Test posting webhook with agent reasoning included."""
+        """Keep free-form agent reasoning out of chat approval previews."""
         sample_approval_request.agent_reasoning = "Need to update critical issue"
         captured = self._queue(monkeypatch)
 
@@ -1277,17 +1286,7 @@ class TestPostWebhookNotification:
 
         assert result is True
         message = captured["payload"]
-        assert {
-            "type": "section",
-            "text": {
-                "type": "plain_text",
-                "text": "Reason: Need to update critical issue",
-            },
-        } in message["blocks"]
-
-
-class TestSendNotifications:
-    """Test send_notifications method."""
+        assert "Need to update critical issue" not in str(message)
 
     async def test_send_notifications_request_too_old_skipped(
         self, approval_service, sample_approval_request, sample_approval_workflow

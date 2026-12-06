@@ -40,6 +40,12 @@ keeps the provider message address for terminal updates on all four platforms.
 Notification preferences read the latest delivery and failure for the signed-in
 member. The shared Slack channel has its own receipt.
 
+Approval prompts share their display context across Mattermost, Slack, Teams,
+and Discord bot delivery and Slack, Mattermost, and Teams workflow webhooks.
+Runner-owner prompts use the stored runner snapshot. Tool-call prompts show
+caller attribution, the matched rule, and a bounded preview of redacted
+arguments. Review links open the full approval in the console.
+
 Interactive chat flows use `ChatConversationBinding` to reserve one connection
 and chat address before calling the shared conversation start API. The stable
 start request UUID is reserved before the conversation exists. Slack channel

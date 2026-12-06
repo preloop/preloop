@@ -2617,13 +2617,14 @@ class ApprovalService:
             f"/console/approval/{approval_request.id}?token={token}",
         )
 
-        # Format tool arguments for display (redact sensitive fields)
+        from preloop.models.schemas.approval_request import approval_question_context
+        from preloop.services.chat_approval_context import (
+            approval_context_for_request,
+            escape_chat_markdown,
+        )
+        from preloop.services.external_approval import uses_external_link
         from preloop.utils.redaction import omit_preloop_markers, redact_dict
 
-        tool_args_redacted = redact_dict(approval_request.tool_args or {})
-        tool_args_formatted = json.dumps(
-            omit_preloop_markers(tool_args_redacted), indent=2
-        )
         ask_text = (approval_request.summary or "").strip() or None
         headline = ask_text or f"Approval Required: {approval_request.tool_name}"
         timeout_notice = (
@@ -2632,19 +2633,54 @@ class ApprovalService:
             else None
         )
 
-        # Create message based on approval type
         channel = target[0]
-        from preloop.services.external_approval import uses_external_link
+        external = uses_external_link(approval_workflow)
+        chat_webhook = channel == "teams" or (
+            channel in {"slack", "mattermost"} and not external
+        )
+        rows = None
+        question = approval_question_context(
+            approval_request.tool_name, approval_request.tool_args
+        )
+        if (
+            chat_webhook
+            and not external
+            and not (question["is_question"] or question["question_schema"])
+        ):
+            api_key_name = None
+            if getattr(approval_request, "api_key_id", None) and not getattr(
+                approval_request, "managed_agent_name", None
+            ):
+                from preloop.models.crud import crud_api_key
+
+                api_key = await self.db.run_sync(
+                    lambda db: crud_api_key.get(
+                        db,
+                        id=approval_request.api_key_id,
+                        account_id=str(approval_request.account_id),
+                    )
+                )
+                api_key_name = api_key.name if api_key else None
+            headline, rows = approval_context_for_request(
+                approval_request, api_key_name=api_key_name
+            )
 
         if channel == "teams":
             from preloop.services.teams_webhook import approval_card
 
+            if rows is not None:
+                rows = [(label, escape_chat_markdown(value)) for label, value in rows]
+                headline = escape_chat_markdown(headline)
             try:
                 message = approval_card(
-                    f"{headline} · {timeout_notice}" if timeout_notice else headline,
+                    f"{headline} · {timeout_notice}"
+                    if timeout_notice and rows is None
+                    else headline,
                     approval_request.tool_name,
                     approval_request.status,
                     review_url,
+                    rows=rows,
+                    timeout_notice=timeout_notice if rows is not None else None,
                 )
             except ValueError:
                 await self.update_approval_request(
@@ -2654,103 +2690,73 @@ class ApprovalService:
                     ),
                 )
                 return False
-        elif channel == "slack" and not uses_external_link(approval_workflow):
-            from preloop.services.slack_approvals import plain
-
-            sections = [f"Tool: {approval_request.tool_name}"]
+        elif chat_webhook:
+            if rows is None:
+                # Keep the existing question context and review-only action.
+                args = omit_preloop_markers(
+                    redact_dict(approval_request.tool_args or {})
+                )
+                rows = [("Tool", approval_request.tool_name)]
+                if approval_request.agent_reasoning:
+                    rows.append(("Reason", approval_request.agent_reasoning))
+                rows.append(("Arguments", json.dumps(args, indent=2)))
+            sections = [f"{label}: {value}" for label, value in rows]
             if timeout_notice:
                 sections.append(timeout_notice)
-            if approval_request.agent_reasoning:
-                sections.append(f"Reason: {approval_request.agent_reasoning}")
-            sections.append(f"Arguments:\n{tool_args_formatted}")
-            notice = "Open Preloop for the current status. This webhook message will not update."
-            message = {
-                "text": "An approval needs review. " + notice,
-                "blocks": [
-                    {"type": "header", "text": plain(headline[:150])},
-                    *[
-                        {"type": "section", "text": plain(value[:3000])}
-                        for value in sections
+            if channel == "slack":
+                from preloop.services.slack_approvals import plain
+
+                notice = "Open Preloop for the current status. This webhook message will not update."
+                message = {
+                    "text": f"{headline[:500]} {notice}",
+                    "mrkdwn": False,
+                    "blocks": [
+                        {"type": "section", "text": plain(headline[:3000])},
+                        *[
+                            {"type": "section", "text": plain(value[:3000])}
+                            for value in sections
+                        ],
+                        {"type": "context", "elements": [plain(notice)]},
+                        {
+                            "type": "actions",
+                            "elements": [
+                                {
+                                    "type": "button",
+                                    "text": plain("Review"),
+                                    "url": review_url,
+                                }
+                            ],
+                        },
                     ],
-                    {"type": "context", "elements": [plain(notice)]},
-                    {
-                        "type": "actions",
-                        "elements": [
-                            {
-                                "type": "button",
-                                "text": plain("Review"),
-                                "url": review_url,
-                            }
-                        ],
-                    },
-                ],
-            }
-        elif channel == "mattermost" and not uses_external_link(approval_workflow):
-            # Build message text with all details: summary first when present
-            if ask_text:
-                message_text = f"⚠️ **{ask_text}**\n\n"
+                }
             else:
-                message_text = (
-                    f"⚠️ **Approval Required: {approval_request.tool_name}**\n\n"
+                lines = [
+                    headline,
+                    *sections,
+                    f"Status: {approval_request.status.upper()}",
+                ]
+                message_text = "\n".join(
+                    escape_chat_markdown(line).replace("@", "@\u200b") for line in lines
                 )
-            message_text += f"**Tool:** `{approval_request.tool_name}`\n"
-            message_text += f"**Status:** {approval_request.status.upper()}\n\n"
-            if timeout_notice:
-                message_text += f"{timeout_notice}\n\n"
-
-            if approval_request.agent_reasoning:
-                message_text += (
-                    f"**Agent Reasoning:**\n{approval_request.agent_reasoning}\n\n"
-                )
-
-            message_text += f"**Arguments:**\n```json\n{tool_args_formatted}\n```\n\n"
-            message_text += f"[Review this request]({review_url})\n"
-
-            # Mattermost/Slack compatible message with attachments
-            message = {
-                "text": message_text,
-                "attachments": [
-                    {
-                        "color": "#f2c744",
-                        "fallback": headline,
-                        "title": f"⚠️ {headline}",
-                        "title_link": review_url,
-                        "fields": [
-                            {
-                                "title": "Tool",
-                                "value": approval_request.tool_name,
-                                "short": True,
-                            },
-                            {
-                                "title": "Status",
-                                "value": approval_request.status.upper(),
-                                "short": True,
-                            },
-                        ],
-                        "text": f"**Arguments:**\n```json\n{tool_args_formatted}\n```",
-                        "actions": [
-                            {
-                                "type": "button",
-                                "text": "Review",
-                                "url": review_url,
-                                "style": "primary",
-                            },
-                        ],
-                    }
-                ],
-            }
-
-            # Add reasoning field if available
-            if approval_request.agent_reasoning:
-                message["attachments"][0]["fields"].insert(
-                    0,
-                    {
-                        "title": "Agent Reasoning",
-                        "value": approval_request.agent_reasoning,
-                        "short": False,
-                    },
-                )
+                message = {
+                    "text": f"{message_text}\n[Review this request]({review_url})",
+                    "attachments": [
+                        {
+                            "color": "#f2c744",
+                            "fallback": headline.replace("@", "@\u200b"),
+                            "actions": [
+                                {
+                                    "type": "button",
+                                    "text": "Review",
+                                    "url": review_url,
+                                    "style": "primary",
+                                }
+                            ],
+                        }
+                    ],
+                }
         else:
+            tool_args_redacted = redact_dict(approval_request.tool_args or {})
             # Generic webhook message (redact tool_args for external webhooks)
             message = {
                 "type": "approval_request",

@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 MAX_EVENT_BYTES = 65_536
 MAX_MESSAGE_CHARS = 8_000
+DISCORD_MESSAGE_CHARS = 2_000
 
 
 class ChatProviderError(ValueError):
@@ -569,7 +570,7 @@ async def send_private_reply(
         result = await post(
             base + f"/channels/{channel}/messages",
             {
-                "content": text[:2000],
+                "content": text[:DISCORD_MESSAGE_CHARS],
                 "allowed_mentions": {"parse": []},
                 "nonce": delivery_id.replace("-", "")[:25],
                 "enforce_nonce": True,
