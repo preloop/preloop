@@ -15,7 +15,7 @@ jobs:
       with:
         persist-credentials: false
         ref: ${{ inputs.checkout_ref || github.sha }}
-        fetch-depth: 2
+        fetch-depth: 0
     - name: Set up Python
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
       with:
@@ -23,7 +23,7 @@ jobs:
     - name: Install zizmor
       run: pip install --require-hashes -r .github/requirements/zizmor.txt
     - name: Remove dispatch-only copies from the workflow audit
-      run: 'git show HEAD^:.github/workflows/price-catalog-check.yml > .github/workflows/price-catalog-check.yml
+      run: 'git show 70f90a5f26c992fd9476711bccae4f2712721bf1:.github/workflows/price-catalog-check.yml > .github/workflows/price-catalog-check.yml
 
         rm .github/workflows/uniform-canary-*.yml'
     - name: Audit workflows

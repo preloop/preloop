@@ -278,8 +278,8 @@ jobs:
           POSTGRES_DB: postgres
         ports:
         - 5432:5432
-        options: --health-cmd "pg_isready -U test_user" --health-interval 2s --health-timeout 5s --health-retries 30 ${{ inputs.mode
-          == 'cache-recheck' && '--tmpfs /var/lib/postgresql/data:rw,nosuid,nodev,size=1g' || '' }}
+        options: --health-cmd "pg_isready -U test_user" --health-interval 2s --health-timeout 5s --health-retries 30 --tmpfs
+          /var/lib/postgresql/data:rw,nosuid,nodev,size=1g
   cli-fast:
     name: CLI Fast
     needs: changes
@@ -557,8 +557,8 @@ jobs:
           POSTGRES_DB: postgres
         ports:
         - 5432:5432
-        options: --health-cmd "pg_isready -U test_user" --health-interval 2s --health-timeout 5s --health-retries 30 ${{ inputs.mode
-          == 'cache-recheck' && '--tmpfs /var/lib/postgresql/data:rw,nosuid,nodev,size=1g' || '' }}
+        options: --health-cmd "pg_isready -U test_user" --health-interval 2s --health-timeout 5s --health-retries 30 --tmpfs
+          /var/lib/postgresql/data:rw,nosuid,nodev,size=1g
   backend-durations:
     permissions:
       contents: read
@@ -599,9 +599,9 @@ jobs:
     needs:
     - changes
     - pick-runner
-    if: ${{ github.repository == 'preloop/preloop' && github.ref == 'refs/heads/ci/uniform-runner-image' && (inputs.mode ==
-      'full' || inputs.mode == 'cache-recheck') && (!cancelled() && needs.pick-runner.result == 'success' && needs.changes.outputs.frontend
-      == 'true') }}
+    if: ${{ github.repository == 'preloop/preloop' && github.ref == 'refs/heads/ci/uniform-runner-image' && ((inputs.mode
+      == 'full' || inputs.mode == 'cache-recheck')) && inputs.include_frontend && (!cancelled() && needs.pick-runner.result
+      == 'success' && needs.changes.outputs.frontend == 'true') }}
     timeout-minutes: 45
     defaults:
       run:
@@ -1188,3 +1188,7 @@ jobs:
         type: string
         default: '[6]'
         description: JSON array of backend groups for the cache compatibility recheck
+      include_frontend:
+        type: boolean
+        default: true
+        description: Run the frontend suite in this dispatch
