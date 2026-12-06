@@ -315,7 +315,13 @@ case "${1:-}" in
     out "routing_reason=$reason"
     note "$reason"
 
-    [[ "${FRONTEND_REQUIRED:-false}" == true ]] && assign frontend browser
+    # Its timing-sensitive Web Test Runner suite failed on loaded local
+    # browser slots and passes on hosted runners. Keep it hosted until the
+    # local pool runs it reliably.
+    if [[ "${FRONTEND_REQUIRED:-false}" == true ]]; then
+      out "frontend_runner=$HOSTED"
+      note "frontend: $HOSTED (timing-sensitive browser suite)"
+    fi
     [[ "${LEAF_BROWSER_FIXTURE:-false}" == true ]] && assign browser_fixture fixture
     [[ "${LEAF_FUZZ:-false}" == true ]] && assign fuzz fuzz
     # Jobs that start after CI Fast. Helm's nginx smoke test needs Docker,

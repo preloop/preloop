@@ -736,7 +736,7 @@ def test_hosted_light_setting_keeps_only_light_jobs_hosted(tmp_path: Path) -> No
         assert json.loads(early[key]) == HOSTED, key
     late = _pick(tmp_path, "late", runners, **flags)
     assert _routes(late) == [LOCAL_POSTGRES]
-    assert json.loads(late["frontend_runner"]) == LOCAL_BROWSER
+    assert json.loads(late["frontend_runner"]) == HOSTED
     for key in ("cli_linux_runner", "cli_vuln_runner"):
         assert json.loads(late[key]) == HOSTED, key
 
@@ -842,7 +842,7 @@ def test_light_pool_setting_narrows_private_choices(
 
 
 def test_browser_jobs_need_a_chromium_ready_local_slot(tmp_path: Path) -> None:
-    """Frontend and browser profile use dip; the fixture can use any local slot."""
+    """Frontend stays hosted; the fixture can use any local slot."""
     outputs = _pick(
         tmp_path,
         "late",
@@ -853,10 +853,12 @@ def test_browser_jobs_need_a_chromium_ready_local_slot(tmp_path: Path) -> None:
         BROWSER_PROFILE_REQUIRED="true",
         LOCAL_PARALLELISM="8",
     )
-    assert json.loads(outputs["frontend_runner"]) == LOCAL_BROWSER
+    # Its timing-sensitive suite failed on loaded local browser slots.
+    assert json.loads(outputs["frontend_runner"]) == HOSTED
     assert json.loads(outputs["browser_fixture_runner"]) == LOCAL
     assert json.loads(outputs["browser_profile_runner"]) == HOSTED
-    assert json.loads(outputs["cli_vuln_runner"]) == GENERAL
+    # The slot frontend would have used goes to the next light job.
+    assert json.loads(outputs["cli_vuln_runner"]) == LOCAL
 
 
 @pytest.mark.parametrize("aws_enabled", ["", "true"])
@@ -877,10 +879,8 @@ def test_frontend_and_leaves_use_compatible_slots(
         AWS_RUNNERS=aws_enabled,
     )
     assert _routes(outputs) == [LOCAL_POSTGRES]
-    assert json.loads(outputs["frontend_runner"]) == LOCAL_BROWSER
-    assert json.loads(outputs["browser_fixture_runner"]) == (
-        AWS_BROWSER if aws_enabled else HOSTED
-    )
+    assert json.loads(outputs["frontend_runner"]) == HOSTED
+    assert json.loads(outputs["browser_fixture_runner"]) == LOCAL
     assert json.loads(outputs["fuzz_runner"]) == (AWS if aws_enabled else HOSTED)
 
 

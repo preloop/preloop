@@ -23,8 +23,11 @@ decides up front, per job, from one snapshot. It is covered by
    registrations, minus jobs already queued on that pool in any active run:
    - Postgres jobs (backend shards, Backend Fast): a local slot with
      `preloop-ci-postgres`;
-   - Chromium jobs (frontend, browser profile): a local slot with
-     `preloop-ci-browser`; the browser-fixture leaf takes any local slot;
+   - Chromium jobs (browser profile): a local slot with
+     `preloop-ci-browser`; the browser-fixture leaf takes any local slot.
+     Frontend Tests stays hosted: its timing-sensitive Web Test Runner suite
+     failed on loaded local browser slots (two of three runs, with
+     `PRELOOP_TEST_CONCURRENCY=4`) and passes on hosted runners;
    - fuzz: two local slots;
    - Requirements Resolve: a general runner only (the docs lock needs
      Python 3.11.5 or later; Debian 12 has 3.11.2);
