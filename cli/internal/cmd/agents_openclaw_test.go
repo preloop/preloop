@@ -1088,6 +1088,14 @@ func TestResolveOpenClawProviderAPIKeyFallsBackToAuthProfiles(t *testing.T) {
 	}
 }
 
+func TestResolveOpenClawProviderAPIKeyQuotesProviderInDiagnostic(t *testing.T) {
+	providerID := "example's provider"
+	value, note := resolveOpenClawProviderAPIKey(nil, providerID)
+	if value != "" || !strings.Contains(note, `provider "example's provider"`) {
+		t.Fatalf("expected missing credential diagnostic for provider, got %q", note)
+	}
+}
+
 func TestResolveOpenClawBedrockCredentialsFromEnv(t *testing.T) {
 	t.Setenv("AWS_BEARER_TOKEN_BEDROCK", "")
 	t.Setenv("AWS_ACCESS_KEY_ID", "AKIA_TEST")

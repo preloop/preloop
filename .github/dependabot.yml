@@ -221,6 +221,26 @@ updates:
   # a transitive advisory (undici, hono, fast-uri, brace-expansion) sits
   # until someone notices. Security updates stay ungrouped.
   - package-ecosystem: npm
+    directory: /.github/runner-image
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Athens
+    open-pull-requests-limit: 3
+    labels:
+      - dependencies
+      - ci
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      runner-image-npm-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: npm
     directory: /.github/tools/clawhub
     schedule:
       interval: weekly
