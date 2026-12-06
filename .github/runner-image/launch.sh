@@ -61,6 +61,7 @@ run() {
         --mount type=volume,destination=/var/lib/docker \
         --mount "type=volume,source=$volume,destination=/opt/preloop-tool-seed/cache,volume-nocopy,readonly" \
         --env ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=0 \
+        --env "PRELOOP_TEST_CONCURRENCY=${UNIFORM_BROWSER_CONCURRENCY:-2}" \
         --env "PRELOOP_RUNNER_NAME=$name" --env "PRELOOP_RUNNER_REPO=$repo" \
         --env "PRELOOP_RUNNER_REPLACE=$1" "$image_id"
 }

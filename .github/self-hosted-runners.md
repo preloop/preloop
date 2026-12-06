@@ -27,7 +27,9 @@ and PostgreSQL 16 client tools. Both
 Chromium revisions from Playwright 1.65.1 and the MCP lockfile's
 1.64.0-alpha-1789764292000 are included, along with fonts and system libraries.
 The Ubuntu package manifest is `/opt/preloop-tool-seed/ubuntu-packages.tsv`.
-`PRELOOP_TEST_CONCURRENCY=4` bounds browser concurrency. GitHub's runner
+`PRELOOP_TEST_CONCURRENCY=2` matches Web Test Runner's default on a four-CPU
+hosted runner. Higher concurrency can be configured with
+`UNIFORM_BROWSER_CONCURRENCY` when host measurements support it. GitHub's runner
 includes the Node runtime used by JavaScript actions.
 
 | Direct `ci.yml` Linux job | Image and workflow requirements |

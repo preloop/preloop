@@ -14,7 +14,6 @@ ARG PLAYWRIGHT_MCP=1.64.0-alpha-1789764292000
 ENV PATH=/opt/preloop-tool-seed/cache/Python/3.11.18/x64/bin:$PATH \
     RUNNER_TOOL_CACHE=/opt/hostedtoolcache \
     PRELOOP_DISABLE_TELEMETRY=true \
-    PRELOOP_TEST_CONCURRENCY=4 \
     PLAYWRIGHT_SKIP_BROWSER_GC=1
 
 # The image pins upstream tools and takes Ubuntu package security updates on
@@ -43,4 +42,5 @@ RUN npm exec --yes --package="playwright@${PLAYWRIGHT_FRONTEND}" -- playwright i
 COPY entrypoint.sh /usr/local/sbin/preloop-runner
 COPY preloop-ci-offline /usr/local/sbin/preloop-ci-offline
 COPY smoke.sh /usr/local/bin/preloop-runner-smoke
+ENV PRELOOP_TEST_CONCURRENCY=2
 ENTRYPOINT ["/usr/local/sbin/preloop-runner"]

@@ -278,7 +278,8 @@ jobs:
           POSTGRES_DB: postgres
         ports:
         - 5432:5432
-        options: --health-cmd "pg_isready -U test_user" --health-interval 2s --health-timeout 5s --health-retries 30
+        options: --health-cmd "pg_isready -U test_user" --health-interval 2s --health-timeout 5s --health-retries 30 ${{ inputs.mode
+          == 'cache-recheck' && '--tmpfs /var/lib/postgresql/data:rw,nosuid,nodev,size=1g' || '' }}
   cli-fast:
     name: CLI Fast
     needs: changes
@@ -446,7 +447,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: ${{ fromJSON(inputs.mode == 'cache-recheck' && '[6]' || needs.changes.outputs.backend_groups) }}
+        group: ${{ fromJSON(inputs.mode == 'cache-recheck' && inputs.groups || needs.changes.outputs.backend_groups) }}
     env:
       OPENAI_API_KEY: mock_key
       ANTHROPIC_API_KEY: mock_key
@@ -556,7 +557,8 @@ jobs:
           POSTGRES_DB: postgres
         ports:
         - 5432:5432
-        options: --health-cmd "pg_isready -U test_user" --health-interval 2s --health-timeout 5s --health-retries 30
+        options: --health-cmd "pg_isready -U test_user" --health-interval 2s --health-timeout 5s --health-retries 30 ${{ inputs.mode
+          == 'cache-recheck' && '--tmpfs /var/lib/postgresql/data:rw,nosuid,nodev,size=1g' || '' }}
   backend-durations:
     permissions:
       contents: read
@@ -1182,3 +1184,7 @@ jobs:
         - cache-recheck
         default: full
         description: Full Linux workflow, execution host or cache compatibility recheck
+      groups:
+        type: string
+        default: '[6]'
+        description: JSON array of backend groups for the cache compatibility recheck
