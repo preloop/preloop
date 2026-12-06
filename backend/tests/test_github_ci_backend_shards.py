@@ -69,7 +69,7 @@ def test_backend_shards_partition_before_collection() -> None:
     assert drop.get("if") == "always() && steps.setup-python.outcome == 'success'"
     assert any(step.get("id") == "setup-python" for step in backend["steps"])
     assert "scripts/ci_postgres.py drop" in drop["run"]
-    assert "services" not in backend
+    assert backend["services"]["postgres"]["ports"] == ["5432"]
     # A hang bound sized for the slower self-hosted pool, not a speed target.
     assert backend["timeout-minutes"] <= 25
     coverage_upload = next(

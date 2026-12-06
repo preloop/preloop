@@ -18,6 +18,19 @@ jobs:
     if: github.repository == 'preloop/preloop' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, preloop-ci]
     timeout-minutes: 25
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: test_user
+          POSTGRES_PASSWORD: test_password
+          POSTGRES_DB: postgres
+        ports: ['5432']
+        options: >-
+          --health-cmd "pg_isready -U test_user"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
     env:
       PYTHON_VERSION: '3.11'
       OPENAI_API_KEY: mock_key
@@ -30,6 +43,10 @@ jobs:
       COVERAGE_FILE: coverage-data.1
       PRELOOP_CI_SHARD: '1'
       PGPASSWORD: test_password
+      PRELOOP_CI_POSTGRES_HOST: 127.0.0.1
+      PRELOOP_CI_POSTGRES_USER: test_user
+      PRELOOP_CI_POSTGRES_PASSWORD: test_password
+      PRELOOP_CI_MAINTENANCE_DB: postgres
     steps:
       - name: Check runner disk reserve
         run: |
@@ -61,6 +78,8 @@ jobs:
           cache: false
 
       - name: Prepare Postgres
+        env:
+          PRELOOP_CI_POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
         run: python scripts/ci_postgres.py prepare
 
       - name: Initialize database

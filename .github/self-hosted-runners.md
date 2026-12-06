@@ -387,41 +387,18 @@ and keep the isolated `gce-tests-only` pool out of uniform routing.
 
 ## Postgres
 
-Add this service to `backend-fast` and `test-backend` at cutover. It runs on
-both hosted and uniform runner assignments.
+Backend CI jobs each get a disposable `pgvector/pgvector:pg16` service.
+GitHub Actions assigns a free host port and passes it to
+`scripts/ci_postgres.py prepare` through `PRELOOP_CI_POSTGRES_PORT`.
+The service health check waits for PostgreSQL, and the shared prepare and
+drop steps create and remove the job database and its pytest worker clones.
+Concurrent jobs have independent connection budgets. This works on both
+shared-Docker native runners and uniform runners with a private Docker
+daemon. Reserve enough disk space for per-job PostgreSQL fixtures.
 
-```yaml
-services:
-  postgres:
-    image: pgvector/pgvector:pg16
-    env:
-      POSTGRES_USER: test_user
-      POSTGRES_PASSWORD: test_password
-      POSTGRES_DB: postgres
-    ports: ['5432:5432']
-    options: >-
-      --health-cmd "pg_isready -U test_user"
-      --health-interval 2s
-      --health-timeout 5s
-      --health-retries 30
-```
-
-Keep `PGPASSWORD=test_password` in the job and the existing
-`scripts/ci_postgres.py prepare/drop` steps. They create and drop the job
-database and its pytest worker clones. Two uniform jobs can bind 5432
-concurrently because each has its own daemon and network namespace. GitHub
-removes the service after the job. Container removal also clears it.
-
-Where disk I/O slows fixture setup, test a 3 GiB tmpfs by adding
-`--tmpfs /var/lib/postgresql/data:rw,nosuid,nodev,size=3g` to the service
-options. Count that storage against the runner's memory limit and size the
-limit for concurrent load. A full shard filled a 1 GiB tmpfs in the canary.
-
-While the legacy fleet is still routed, `ci.yml` uses the existing Postgres
-prepare step. It reuses a listening server when present and otherwise starts
-a per-job container. Complete the service conversion together with routing
-cutover so older machines with host Postgres on 5432 do not receive the new
-service declaration.
+Legacy workflows can still use the helper with a configured listening
+server or its Docker fallback. Keep those services available through the
+rollback window.
 
 ## Current CI operations
 
@@ -533,9 +510,8 @@ floor when the selection includes the full inventory. Compare setup and
 queue time separately from pytest duration when adjusting host budgets.
 The planner uses the newest cache entry or the committed
 `.github/backend-shard-durations.json` fallback. The CI summary shows actual
-pytest wall time for each group. GitHub-hosted shards use a disk-backed Docker
-volume for disposable PostgreSQL fixtures, worker databases and write-ahead
-logs. The persistent local server uses its existing storage.
+pytest wall time for each group. Backend shards use disposable PostgreSQL services for fixtures, worker
+databases and write-ahead logs.
 
 `install-ci-python-deps` installs the hashed dependency lock into a
 job-local environment with pinned uv and installs the checkout separately

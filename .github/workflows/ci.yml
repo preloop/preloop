@@ -323,11 +323,28 @@ jobs:
     needs: changes
     if: needs.changes.outputs.backend == 'true'
     timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: test_user
+          POSTGRES_PASSWORD: test_password
+          POSTGRES_DB: postgres
+        ports: ['5432']
+        options: >-
+          --health-cmd "pg_isready -U test_user"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
     env:
       OPENAI_API_KEY: mock_key
       ANTHROPIC_API_KEY: mock_key
       PRELOOP_CI_SHARD: '0'
       PGPASSWORD: test_password
+      PRELOOP_CI_POSTGRES_HOST: 127.0.0.1
+      PRELOOP_CI_POSTGRES_USER: test_user
+      PRELOOP_CI_POSTGRES_PASSWORD: test_password
+      PRELOOP_CI_MAINTENANCE_DB: postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -355,6 +372,8 @@ jobs:
           cache: false
 
       - name: Prepare Postgres
+        env:
+          PRELOOP_CI_POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
         run: python scripts/ci_postgres.py prepare
 
       - name: Initialize database
@@ -651,12 +670,8 @@ jobs:
   # one cloned database per worker. Coverage is still collected in every
   # shard and combined before the 60% floor.
   #
-  # Postgres is not a service container. scripts/ci_postgres.py checks
-  # 127.0.0.1:5432 first. A server that accepts test_user gets one new
-  # database for this job. A refused connection starts
-  # pgvector/pgvector:pg16 and the drop step removes that container.
-  # Local Postgres and runner-user setup: .github/self-hosted-runners.md#postgres.
-  #
+  # Each shard uses its own PostgreSQL container and host-assigned port.
+  # The prepare step creates the job database and pytest clones worker copies.
   test-backend:
     permissions:
       contents: read
@@ -671,6 +686,19 @@ jobs:
       matrix:
         group: ${{ fromJSON(needs.backend-plan.outputs.groups) }}
 
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: test_user
+          POSTGRES_PASSWORD: test_password
+          POSTGRES_DB: postgres
+        ports: ['5432']
+        options: >-
+          --health-cmd "pg_isready -U test_user"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
     env:
       OPENAI_API_KEY: mock_key
       ANTHROPIC_API_KEY: mock_key
@@ -685,6 +713,10 @@ jobs:
       # Fixture role from .github/self-hosted-runners.md. The database URL
       # omits it; libpq reads PGPASSWORD. Not a production credential.
       PGPASSWORD: test_password
+      PRELOOP_CI_POSTGRES_HOST: 127.0.0.1
+      PRELOOP_CI_POSTGRES_USER: test_user
+      PRELOOP_CI_POSTGRES_PASSWORD: test_password
+      PRELOOP_CI_MAINTENANCE_DB: postgres
 
     steps:
       # Self-hosted shards once ran in a root job container (fa51a329d)
@@ -775,6 +807,8 @@ jobs:
           cache: false
 
       - name: Prepare Postgres
+        env:
+          PRELOOP_CI_POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
         run: python scripts/ci_postgres.py prepare
 
       - name: Initialize database

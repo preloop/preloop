@@ -381,13 +381,22 @@ def test_ci_uses_fresh_batches_and_keeps_platform_specific_jobs_hosted() -> None
             assert "runner" in events["workflow_call"]["inputs"]
 
 
-def test_backend_postgres_reuses_a_listening_instance() -> None:
-    """The database setup can use a runner's Postgres or start a job container."""
-    backend = load_ci_jobs()["test-backend"]
-    assert "services" not in backend
-    assert "container" not in backend
-    assert "scripts/ci_postgres.py prepare" in step_script(backend, "Prepare Postgres")
-    assert "DATABASE_URL" not in backend["env"]
+def test_backend_jobs_have_isolated_postgres_services() -> None:
+    """Every backend job uses a dynamic port so slots can run on one host."""
+    jobs = load_ci_jobs()
+    for name in ("backend-fast", "test-backend"):
+        job = jobs[name]
+        assert job["services"]["postgres"]["ports"] == ["5432"]
+        assert job["services"]["postgres"]["image"] == "pgvector/pgvector:pg16"
+        assert "container" not in job
+        prepare = next(
+            step for step in job["steps"] if step.get("name") == "Prepare Postgres"
+        )
+        assert prepare["env"]["PRELOOP_CI_POSTGRES_PORT"] == (
+            "${{ job.services.postgres.ports['5432'] }}"
+        )
+        assert "scripts/ci_postgres.py prepare" in prepare["run"]
+        assert "DATABASE_URL" not in job["env"]
 
 
 def test_requirements_and_docs_use_supported_python_range_on_all_pools() -> None:

@@ -100,11 +100,28 @@ jobs:
       matrix:
         runner_type: [hosted, private]
         group: ${{ fromJSON(inputs.slots == '7' && '[1,2,3,4,5]' || '[1,2,3,4]') }}
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: test_user
+          POSTGRES_PASSWORD: test_password
+          POSTGRES_DB: postgres
+        ports: ['5432']
+        options: >-
+          --health-cmd "pg_isready -U test_user"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
     env:
       PRELOOP_DISABLE_TELEMETRY: 'true'
       OPENAI_API_KEY: mock_key
       ANTHROPIC_API_KEY: mock_key
       PGPASSWORD: test_password
+      PRELOOP_CI_POSTGRES_HOST: 127.0.0.1
+      PRELOOP_CI_POSTGRES_USER: test_user
+      PRELOOP_CI_POSTGRES_PASSWORD: test_password
+      PRELOOP_CI_MAINTENANCE_DB: postgres
       PRELOOP_CI_SHARD: ${{ matrix.group }}
       OMP_NUM_THREADS: '1'
       OPENBLAS_NUM_THREADS: '1'
@@ -126,6 +143,8 @@ jobs:
           cache: false
 
       - name: Prepare Postgres and backend plan
+        env:
+          PRELOOP_CI_POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
         run: |
           python scripts/ci_postgres.py prepare
           python scripts/init_db.py --force
