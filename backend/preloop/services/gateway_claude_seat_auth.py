@@ -557,6 +557,7 @@ def _load_connection(db: Any, connection_id: uuid.UUID) -> Optional[dict[str, An
                 "api_key_id": row.api_key_id,
                 "claude_organization_uuid": row.claude_organization_uuid.lower(),
                 "enabled": bool(row.enabled),
+                "auto_invite": bool(row.auto_invite),
                 "allowed_email_domains": [
                     str(d).lower() for d in (row.allowed_email_domains or [])
                 ],
@@ -593,6 +594,17 @@ async def _build_context(
 
     def after_resolve(session: Any, subject: Any, created: bool) -> None:
         _check_linked_member(session, subject)
+        if (
+            connection.get("auto_invite")
+            and subject.email
+            and subject.linked_user_id is None
+        ):
+            from preloop.models.crud import crud_claude_org_connection
+            from preloop.services.claude_seat_invitations import maybe_invite
+
+            row = crud_claude_org_connection.get(session, id=connection["id"])
+            if row:
+                maybe_invite(session, row, subject.email)
 
     return await attach_gateway_subject(
         base,

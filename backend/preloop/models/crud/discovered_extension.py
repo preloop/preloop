@@ -553,6 +553,7 @@ class CRUDDiscoveredExtension:
                     select(models.DiscoveryObservation.id).where(
                         models.DiscoveryObservation.account_id == account_id,
                         or_(
+                            models.DiscoveryObservation.owner_user_id == person_id,
                             models.DiscoveryObservation.source_ref == person_id,
                             models.DiscoveryObservation.source_ref.in_(sources),
                         ),
@@ -587,7 +588,9 @@ class CRUDDiscoveredExtension:
             user = models.User
             # A person is the user behind the reporting credential: an API
             # key's owner, or the signed-in user. Runner reports name nobody.
-            reporter = func.coalesce(api_key.user_id, user.id)
+            reporter = func.coalesce(
+                observation.owner_user_id, api_key.user_id, user.id
+            )
             columns = (model.agent_kind, model.extension_kind, model.extension_id)
             # Pick the same latest matching observation for both display and
             # sorting, before paginating the grouped inventory.

@@ -60,4 +60,7 @@ class DiscoveryDevice(Base):
     reported_by_user_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("user.id", ondelete="SET NULL")
     )
+    reported_by_org_device_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("claude_org_device.id", ondelete="SET NULL")
+    )
     reported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

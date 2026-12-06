@@ -33,12 +33,18 @@ export interface ClaudeOrgConnection {
   allow_device_opt_out?: boolean;
   seat_count?: number;
   last_seat_at?: string | null;
+  auto_invite?: boolean;
+  invite_claimed?: boolean;
+  seat_invitation_domains?: string[] | null;
+  seat_invitation_role_id?: string | null;
 }
 
 /** A Claude seat the gateway has seen through a connection. */
 export interface ClaudeOrgSeat {
   email: string | null;
   linked_user_id: string | null;
+  identity_state?: 'claimed' | 'verified';
+  has_claimed_devices?: boolean;
   first_seen_at: string;
   last_seen_at: string;
 }
@@ -71,6 +77,10 @@ export interface ClaudeOrgConnectionCreate {
 }
 
 export interface ClaudeOrgConnectionUpdate {
+  auto_invite?: boolean;
+  invite_claimed?: boolean;
+  seat_invitation_domains?: string[] | null;
+  seat_invitation_role_id?: string | null;
   name?: string;
   allowed_email_domains?: string[];
   enabled?: boolean;
@@ -162,6 +172,15 @@ export const claudeOrgApi = {
     request(`/${id(connectionId)}`, 'DELETE'),
   managedSettings: (connectionId: string): Promise<ClaudeOrgManagedSettings> =>
     request(`/${id(connectionId)}/managed-settings`),
+  pendingSeatInvitations: (
+    connectionId: string
+  ): Promise<{ id: string; email: string }[]> =>
+    request(`/${id(connectionId)}/seat-invitations`),
+  inviteSeat: (
+    connectionId: string,
+    email: string
+  ): Promise<import('../types').InvitationEmailDelivery> =>
+    request(`/${id(connectionId)}/seat-invitations`, 'POST', { email }),
   devices: (connectionId: string, offset = 0): Promise<ClaudeOrgDevicePage> =>
     request(`/${id(connectionId)}/devices?limit=25&offset=${offset}`),
   deviceAction: (

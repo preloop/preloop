@@ -209,6 +209,10 @@ def claim_device(
         db.rollback()
         raise
     db.commit()
+    if result.device.member_user_id is None and result.device.seat_email:
+        from preloop.services.claude_seat_invitations import maybe_invite
+
+        maybe_invite(db, _connection(db, result.device), result.device.seat_email)
     _no_store(response)
     return ClaudeOrgDeviceClaimResult(
         device_id=result.device.id,
@@ -300,6 +304,15 @@ def post_plugin_report(
     now = datetime.now(timezone.utc)
     first_report = device.last_report_at is None
     if discovery:
+        from preloop.models.crud import crud_expected_device
+
+        token_id = device.api_key_id
+        crud_expected_device.lock_account(db, account_id=device.account_id)
+        db.refresh(device)
+        if device.api_key_id != token_id:
+            raise HTTPException(401, detail={"code": "invalid_token"})
+        if device.identity_state == "rejected":
+            raise HTTPException(403, detail={"code": "rejected"})
         plugin_report.touch_from_report(db, device=device, report=payload, now=now)
         if device.runner_id is None:
             try:
@@ -324,9 +337,18 @@ def post_plugin_report(
                 _reporter(db, device),
                 source_ref=device.id,
                 reported_by_user_id=device.member_user_id,
+                org_device=device,
             )
         else:
             db.commit()
+        if (
+            connection.auto_invite
+            and device.member_user_id is None
+            and device.seat_email
+        ):
+            from preloop.services.claude_seat_invitations import maybe_invite
+
+            maybe_invite(db, connection, device.seat_email)
     result = plugin_report.respond(
         db,
         connection=connection,

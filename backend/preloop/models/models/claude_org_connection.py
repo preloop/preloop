@@ -133,6 +133,22 @@ class ClaudeOrgConnection(Base):
         EncryptedText, nullable=True
     )
 
+    auto_invite: Mapped[bool] = mapped_column(
+        Boolean, server_default="false", default=False
+    )
+    invite_claimed: Mapped[bool] = mapped_column(
+        Boolean, server_default="false", default=False
+    )
+    seat_invitation_domains: Mapped[Optional[list[str]]] = mapped_column(
+        JSONB(none_as_null=True)
+    )
+    seat_invitation_role_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True)
+    )
+    seat_inviter_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        ForeignKey("user.id", ondelete="SET NULL")
+    )
+
     def __repr__(self) -> str:
         """Return a short representation."""
         return f"<ClaudeOrgConnection {self.id} org={self.claude_organization_uuid!r}>"

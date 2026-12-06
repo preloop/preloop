@@ -4,6 +4,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import List, Optional
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..models.user_invitation import UserInvitation, UserInvitationStatus
@@ -41,7 +42,7 @@ class CRUDUserInvitation(CRUDBase[UserInvitation]):
         return (
             db.query(UserInvitation)
             .filter(
-                UserInvitation.email == email,
+                func.lower(UserInvitation.email) == email.strip().lower(),
                 UserInvitation.account_id == account_id,
                 UserInvitation.status == UserInvitationStatus.PENDING,
             )
@@ -205,6 +206,8 @@ class CRUDUserInvitation(CRUDBase[UserInvitation]):
                     [UserInvitationStatus.EXPIRED, UserInvitationStatus.CANCELLED]
                 ),
                 UserInvitation.expires_at < cutoff_date,
+                # Keep the deduplication record while its connection exists.
+                UserInvitation.claude_org_connection_id.is_(None),
             )
             .all()
         )

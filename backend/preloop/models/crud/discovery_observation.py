@@ -34,6 +34,8 @@ class CRUDDiscoveryObservation:
         source_ref: UUID,
         evidence: dict[str, Any],
         now: datetime | None = None,
+        owner_user_id: UUID | None = None,
+        seat_email: str | None = None,
     ) -> models.DiscoveryObservation:
         """Accept Python/JSON mappings, canonicalizing validated safe evidence.
 
@@ -63,6 +65,8 @@ class CRUDDiscoveryObservation:
                 account_id=account_id,
                 workstation_fingerprint=workstation_fingerprint,
                 source_ref=source_ref,
+                owner_user_id=owner_user_id,
+                seat_email=seat_email,
                 observation_id=observation_id,
                 ended_at=datetime.fromisoformat(
                     evidence["ended_at"].replace("Z", "+00:00")

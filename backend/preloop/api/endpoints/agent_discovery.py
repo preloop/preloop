@@ -202,6 +202,7 @@ def record_discovery_report(
     *,
     source_ref: Optional[UUID] = None,
     reported_by_user_id: Optional[UUID] = None,
+    org_device: models.ClaudeOrgDevice | None = None,
 ) -> DiscoveryReportResponse:
     """Ingest manual and runner reports with identical events and first-seen rules.
 
@@ -247,6 +248,10 @@ def record_discovery_report(
                     source_ref=source_ref
                     or (key.id if key is not None else current_user.id),
                     evidence=payload.evidence.model_dump(mode="json"),
+                    owner_user_id=reported_by_user_id,
+                    seat_email=org_device.seat_email.lower()
+                    if org_device and org_device.seat_email
+                    else None,
                 )
                 crud_discovered_extension.upsert_from_report(
                     db,
@@ -284,12 +289,18 @@ def record_discovery_report(
             for item in payload.candidates
         ],
     )
+    if org_device is not None:
+        from preloop.models.crud.claude_org_seat import link_reported_agent
+
+        for outcome in outcomes:
+            link_reported_agent(db, org_device, outcome.candidate)
     crud_discovery_device.record_report(
         db,
         account_id=account.id,
         fingerprint=payload.workstation_fingerprint,
         device=payload.device.model_dump() if payload.device else None,
         cli_version=payload.cli_version,
+        reported_by_org_device_id=org_device.id if org_device else None,
         # Runner reports carry the runner as their source and name nobody.
         reported_by_user_id=(
             reported_by_user_id
