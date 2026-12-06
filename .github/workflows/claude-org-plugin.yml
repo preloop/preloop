@@ -105,7 +105,9 @@ jobs:
   windows:
     name: Hooks in Windows PowerShell 5.1
     runs-on: windows-2022
-    timeout-minutes: 30
+    # The suite took 27 to 30 minutes on windows-latest before #2867 added
+    # cases; 30 cancelled a run whose tests had all passed.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
