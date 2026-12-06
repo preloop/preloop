@@ -21,6 +21,9 @@ OFFBOARD_FORCE_AFTER = timedelta(days=30)
 
 #: Rows in these bootstrap states no longer count against a cap.
 _RETIRED = ("offboarded",)
+#: Bootstrap reason for devices offboarded because their connection was
+#: disabled or deleted; a claim on the re-enabled connection starts over.
+OFFBOARD_CONNECTION_RETIRED = "connection_retired"
 
 
 class CRUDClaudeOrgDevice(CRUDBase[ClaudeOrgDevice]):
@@ -175,8 +178,13 @@ class CRUDClaudeOrgDevice(CRUDBase[ClaudeOrgDevice]):
             if key in fields:
                 setattr(device, key, fields[key])
         device.last_seen_at = now
-        if device.bootstrap_state == "offboarded":
-            # A device an admin offboarded that claims again starts over.
+        if device.bootstrap_state == "offboarded" or (
+            device.bootstrap_state == "offboarding"
+            and device.bootstrap_reason == OFFBOARD_CONNECTION_RETIRED
+        ):
+            # A device an admin offboarded that claims again starts over, as
+            # does one whose connection was disabled and is enabled again. An
+            # admin's pending offboard still stands.
             device.bootstrap_state = "none"
             device.bootstrap_reason = None
             device.offboard_requested_at = None
@@ -237,7 +245,12 @@ class CRUDClaudeOrgDevice(CRUDBase[ClaudeOrgDevice]):
         return device
 
     def request_offboard(
-        self, db: Session, *, devices: list[ClaudeOrgDevice], now: datetime
+        self,
+        db: Session,
+        *,
+        devices: list[ClaudeOrgDevice],
+        now: datetime,
+        reason: Optional[str] = None,
     ) -> int:
         """Ask devices to remove themselves at their next contact.
 
@@ -245,6 +258,7 @@ class CRUDClaudeOrgDevice(CRUDBase[ClaudeOrgDevice]):
             db: Database session.
             devices: Devices to offboard; already offboarded ones are skipped.
             now: Current time.
+            reason: Why, stored as ``bootstrap_reason`` (``None`` for an admin).
 
         Returns:
             How many rows changed.
@@ -254,7 +268,7 @@ class CRUDClaudeOrgDevice(CRUDBase[ClaudeOrgDevice]):
             if device.bootstrap_state in ("offboarding", "offboarded"):
                 continue
             device.bootstrap_state = "offboarding"
-            device.bootstrap_reason = None
+            device.bootstrap_reason = reason
             device.offboard_requested_at = now
             db.add(device)
             changed += 1

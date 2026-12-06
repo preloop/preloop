@@ -453,6 +453,27 @@ def test_offboarded_status_revokes_runner_credential(
     assert probe.status_code == 401
 
 
+def test_inventory_routes_refuse_inactive_registrant(
+    real_client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    device_token: str,
+) -> None:
+    """protects=inventory-only runners require an active registrant;
+    fails_when=a deactivated binding-key owner can still report through a
+    runner; no_claim=the discovery policy and upload routes share the same
+    authorization dependency."""
+    result = _enrolled(real_client, device_token)
+    url = f"/api/v1/runners/{result['runner_id']}/discovery-policy"
+    headers = _auth(result["runner_token"])
+    assert real_client.get(url, headers=headers).status_code == 200
+
+    crud_user.update(db_session, db_obj=test_user, obj_in={"is_active": False})
+
+    response = real_client.get(url, headers=headers)
+    assert response.status_code == 403, response.text
+
+
 def test_user_runner_unaffected(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:

@@ -141,10 +141,11 @@ func defaultOrgBootstrapDeps() orgBootstrapDeps {
 
 // orgBootstrapOptions are the parsed flags.
 type orgBootstrapOptions struct {
-	URL             string
-	DeviceTokenFile string
-	Quiet           bool
-	JSON            bool
+	URL                  string
+	DeviceTokenFile      string
+	InstalledByBootstrap bool
+	Quiet                bool
+	JSON                 bool
 }
 
 // orgBootstrapError is a terminal result: the state written and the exit code.
@@ -202,6 +203,8 @@ state file), 1 failed.
 func init() {
 	flags := agentsBootstrapCmd.Flags()
 	flags.String("device-token-file", "", "file holding the device token the plugin claimed")
+	flags.Bool("installed-by-bootstrap", false, "record that the organization installer provisioned this CLI binary")
+	_ = flags.MarkHidden("installed-by-bootstrap")
 	flags.Bool("quiet", false, "print nothing on stdout or stderr; the exit code and state file are the result")
 	flags.Bool("json", false, "print the resulting state as JSON")
 	flags.Bool("status", false, "print the state file and the last 20 log lines")
@@ -251,6 +254,7 @@ func runAgentsBootstrap(cmd *cobra.Command, _ []string) error {
 	}
 	opts := orgBootstrapOptions{URL: FlagURL, Quiet: quiet, JSON: asJSON}
 	opts.DeviceTokenFile, _ = cmd.Flags().GetString("device-token-file")
+	opts.InstalledByBootstrap, _ = cmd.Flags().GetBool("installed-by-bootstrap")
 	if opts.DeviceTokenFile == "" {
 		return errors.New("--device-token-file is required")
 	}
@@ -423,8 +427,8 @@ func orgBootstrapOptedOut() bool {
 	if err != nil {
 		return false
 	}
-	_, err = os.Stat(filepath.Join(dir, orgBootstrapOptOutFile))
-	return err == nil
+	info, err := os.Lstat(filepath.Join(dir, orgBootstrapOptOutFile))
+	return err == nil && info.Mode().IsRegular()
 }
 
 // runOrgBootstrap runs steps 1 to 9. Every step is idempotent: a rerun
@@ -490,6 +494,7 @@ func runOrgBootstrap(opts orgBootstrapOptions, deps orgBootstrapDeps, out io.Wri
 	if previous != nil && previous.URL == opts.URL {
 		state.RunnerID, state.AccountSlug, state.Fingerprint, state.EnrolledAt =
 			previous.RunnerID, previous.AccountSlug, previous.Fingerprint, previous.EnrolledAt
+		state.State, state.CLIVersion = previous.State, previous.CLIVersion
 	}
 
 	// Step 3: policy and salt.
@@ -564,7 +569,9 @@ func runOrgBootstrap(opts orgBootstrapOptions, deps orgBootstrapDeps, out io.Wri
 		state.RunnerID, state.AccountSlug = exchange.RunnerID, exchange.AccountSlug
 		// Record progress so a failure below resumes from here.
 		state.State, state.Reason = orgStateRunning, ""
-		_ = writeOrgBootstrapState(state)
+		if err := writeOrgBootstrapState(state); err != nil {
+			return finishOrgBootstrap(opts, deviceClient, orgFailed("other"), out, state)
+		}
 		logOrgBootstrapStep("exchange", "ok", "", stepStart)
 	} else {
 		logOrgBootstrapStep("exchange", "reused", "", stepStart)
@@ -577,11 +584,25 @@ func runOrgBootstrap(opts orgBootstrapOptions, deps orgBootstrapDeps, out io.Wri
 	// Step 7: the per-user service, started now.
 	stepStart = time.Now()
 	binary, err := deps.executable()
-	if err == nil {
-		if resolved, resolveErr := filepath.EvalSymlinks(binary); resolveErr == nil {
-			binary = resolved
-		}
-		recordOrgBootstrapBinary(state, binary)
+	if err != nil {
+		return finishOrgBootstrap(opts, deviceClient, orgFailed("service_install_failed"), out)
+	}
+	if resolved, resolveErr := filepath.EvalSymlinks(binary); resolveErr == nil {
+		binary = resolved
+	}
+	recordOrgBootstrapBinary(state, binary)
+	// Removal needs this receipt even if the service or first report fails.
+	if state.BinarySHA256 == "" {
+		return finishOrgBootstrap(opts, deviceClient, orgFailed("service_install_failed"), out)
+	}
+	if err := recordOrgBootstrapInstallation(dir, state, previous, opts.InstalledByBootstrap); err != nil {
+		return finishOrgBootstrap(opts, deviceClient, orgFailed("service_install_failed"), out)
+	}
+	if state.State != orgStateEnrolled {
+		state.State, state.Reason = orgStateRunning, ""
+	}
+	if err := writeOrgBootstrapState(state); err != nil {
+		return finishOrgBootstrap(opts, deviceClient, orgFailed("service_install_failed"), out)
 	}
 	if err := deps.installService(); err != nil {
 		logOrgBootstrapStep("service", orgStateFailed, "service_install_failed", stepStart)
@@ -614,6 +635,31 @@ func runOrgBootstrap(opts orgBootstrapOptions, deps orgBootstrapDeps, out io.Wri
 	logOrgBootstrapStep("done", orgStateEnrolled, "", started)
 	fmt.Fprintln(out, "Enrolled this device as an inventory-only runner.") //nolint:errcheck
 	return state, nil
+}
+
+// recordOrgBootstrapInstallation binds the ownership marker to the executable
+// an organization installer provisioned. The starter can also leave an empty
+// marker after its first install. Running bootstrap with an existing CLI alone
+// does not transfer ownership.
+func recordOrgBootstrapInstallation(dir string, state, previous *orgBootstrapState, installed bool) error {
+	path := filepath.Join(dir, orgBootstrapMarkerFile)
+	if !installed {
+		marker, err := os.ReadFile(path) //nolint:gosec
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if named := strings.TrimSpace(string(marker)); named != "" && filepath.Clean(named) != filepath.Clean(state.Binary) {
+			return nil
+		}
+		if previous != nil && previous.Binary == state.Binary && previous.BinarySHA256 != "" && previous.BinarySHA256 != state.BinarySHA256 {
+			// A different executable appeared without an installer handoff.
+			return os.Remove(path)
+		}
+	}
+	return writeFileAtomic(path, []byte(state.Binary+"\n"), 0o600)
 }
 
 // finishOrgBootstrap records a skipped or failed result in the state file and,
@@ -691,8 +737,14 @@ func absPath(path string) string {
 func recordOrgBootstrapBinary(state *orgBootstrapState, binary string) {
 	state.Binary = binary
 	state.BinarySHA256 = fileSHA256(binary)
+	recordOrgBootstrapHookBinary(state)
+}
+
+// recordOrgBootstrapHookBinary updates the shim handshake. The installed
+// binary's hash stays tied to the receipt used by offboarding.
+func recordOrgBootstrapHookBinary(state *orgBootstrapState) {
 	state.BinarySize = 0
-	if info, err := os.Stat(binary); err == nil {
+	if info, err := os.Stat(state.Binary); err == nil {
 		state.BinarySize = info.Size()
 	}
 	state.PluginHook = pluginHookEngineVersion

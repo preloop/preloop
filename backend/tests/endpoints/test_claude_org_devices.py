@@ -728,6 +728,72 @@ def test_disabling_connection_kills_keys_and_tokens(
     assert page["items"][0]["bootstrap_state"] == "offboarding"
 
 
+def test_reenabled_connection_lets_a_device_claim_again(
+    client: TestClient, db_session: Session, org: dict
+) -> None:
+    """protects=disable, re-enable and re-claim leaves the device enrolled with
+    a working token instead of offboarding; fails_when=the device stays
+    offboarding and the fresh token is later killed; no_claim=none beyond
+    protects."""
+    _claim(client, org["key"], _claim_body(org["id"]))
+    assert (
+        client.patch(f"{API}/{org['id']}", json={"enabled": False}).status_code == 200
+    )
+    enabled = client.patch(f"{API}/{org['id']}", json={"enabled": True})
+    assert enabled.status_code == 200, enabled.text
+    key = enabled.json()["enrollment_key"]
+    again = _claim(client, key, _claim_body(org["id"]))
+    assert again.status_code == 200, again.text
+    page = client.get(f"{API}/{org['id']}/devices").json()
+    assert page["items"][0]["bootstrap_state"] == "none"
+    assert page["items"][0]["bootstrap_reason"] is None
+    running = _status(client, again.json()["token"], "running")
+    assert running.json()["bootstrap_state"] == "running"
+
+
+def test_admin_offboard_survives_a_repeat_claim(client: TestClient, org: dict) -> None:
+    """protects=an offboard an admin requested is not undone by the device
+    claiming again; fails_when=a re-claim clears the admin's offboard;
+    no_claim=none beyond protects."""
+    claimed = _claim(client, org["key"], _claim_body(org["id"])).json()
+    client.post(f"{API}/{org['id']}/devices/{claimed['device_id']}/offboard")
+    again = _claim(client, org["key"], _claim_body(org["id"]))
+    assert again.status_code == 200, again.text
+    page = client.get(f"{API}/{org['id']}/devices").json()
+    assert page["items"][0]["bootstrap_state"] == "offboarding"
+
+
+def test_repeat_claim_without_email_keeps_verified_seat(
+    client: TestClient, db_session: Session, org: dict
+) -> None:
+    """protects=a verified device whose hook could not read the email this time
+    claims again and keeps its stored email; fails_when=the claim is refused
+    as a contradiction or the email is erased; no_claim=none beyond protects."""
+    claimed = _claim(client, org["key"], _claim_body(org["id"])).json()
+    verified = client.post(f"{API}/{org['id']}/devices/{claimed['device_id']}/verify")
+    assert verified.status_code == 200, verified.text
+    again = _claim(client, org["key"], _claim_body(org["id"], seat_email=None))
+    assert again.status_code == 200, again.text
+    device = crud_claude_org_device.get(db_session, id=claimed["device_id"])
+    db_session.refresh(device)
+    assert device.seat_email == "jane@example.com"
+    assert device.identity_state == "verified"
+
+
+def test_device_token_lookup_is_indexed_and_unique(db_session: Session) -> None:
+    """protects=the per-request device lookup by api_key_id uses a unique index;
+    fails_when=the index is missing or not unique; no_claim=query plans."""
+    from sqlalchemy import inspect
+
+    indexes = {
+        ix["name"]: ix
+        for ix in inspect(db_session.bind).get_indexes("claude_org_device")
+    }
+    index = indexes["ix_claude_org_device_api_key"]
+    assert index["column_names"] == ["api_key_id"]
+    assert index["unique"] is True
+
+
 def test_deleting_connection_kills_keys_and_tokens(
     client: TestClient, db_session: Session, org: dict
 ) -> None:

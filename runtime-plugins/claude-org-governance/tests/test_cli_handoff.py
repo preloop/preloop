@@ -326,6 +326,7 @@ def test_shim_probes_a_state_written_before_the_engine(
     state = json.loads(state_path.read_text())
     for key in ("plugin_hook", "binary_size"):
         state.pop(key)
+    state["binary_sha256"] = "0" * 64
     state_path.write_text(json.dumps(state))
     stdin = hook_input({"call": "release-notes"}, "PreToolUse")
     run = device.run_hook("PreToolUse", stdin)
@@ -334,6 +335,7 @@ def test_shim_probes_a_state_written_before_the_engine(
     after = json.loads(state_path.read_text())
     assert after["plugin_hook"] == "v1"
     assert after["binary_size"] == cli_binary.stat().st_size
+    assert after["binary_sha256"] == state["binary_sha256"]
     log = (device.home / ".preloop/logs/org-bootstrap.jsonl").read_text()
     assert '"layer":"cli"' in log
 

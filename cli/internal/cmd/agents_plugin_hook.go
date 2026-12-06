@@ -266,7 +266,7 @@ func refreshPluginHookBinary() {
 	if !sameDirectory(binary, state.Binary) {
 		return
 	}
-	recordOrgBootstrapBinary(state, state.Binary)
+	recordOrgBootstrapHookBinary(state)
 	if writeOrgBootstrapState(state) == nil {
 		logPluginHook("probe", "recorded", "", time.Time{})
 	}

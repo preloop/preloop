@@ -156,7 +156,7 @@ func runOrgBootstrapRunner(cmd *cobra.Command) error {
 		return errors.New("--org-bootstrap runs with the bootstrap credential only")
 	}
 	state, err := readOrgBootstrapState()
-	if err != nil || state.State != orgStateEnrolled || state.EnrollmentSource != orgBootstrapSource {
+	if err != nil || !orgBootstrapRunnerCanStart(state) {
 		// The bootstrap was removed while the service stayed behind: clean
 		// up rather than restart forever.
 		fmt.Fprintln(out, "No organization bootstrap on this device; removing the service.") //nolint:errcheck
@@ -193,6 +193,17 @@ func runOrgBootstrapRunner(cmd *cobra.Command) error {
 		return err
 	}
 	return finishOrgRunner(out)
+}
+
+// orgBootstrapRunnerCanStart allows the service to start before the first
+// discovery report finishes, and to restart if that report fails. The binary
+// receipt is written after the credential and before installing the service.
+func orgBootstrapRunnerCanStart(state *orgBootstrapState) bool {
+	if state.EnrollmentSource != orgBootstrapSource {
+		return false
+	}
+	return state.State == orgStateEnrolled ||
+		((state.State == orgStateRunning || state.State == orgStateFailed) && state.BinarySHA256 != "")
 }
 
 // finishOrgRunner removes the bootstrap when a removal signal ended the loop.

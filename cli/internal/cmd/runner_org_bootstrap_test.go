@@ -200,6 +200,22 @@ func TestOrgRunnerWithoutStateRemovesService(t *testing.T) {
 	}
 }
 
+// protects=the service can start after the binary receipt is recorded;
+// fails_when=the runner mistakes the first report's pending or failed state
+// for removal; no_claim=no operating system service is started.
+func TestOrgRunnerCanStartWithPersistedBootstrapReceipt(t *testing.T) {
+	for _, bootstrapState := range []string{orgStateRunning, orgStateFailed} {
+		state := &orgBootstrapState{State: bootstrapState, EnrollmentSource: orgBootstrapSource}
+		if orgBootstrapRunnerCanStart(state) {
+			t.Errorf("allowed startup before service installation for %s", bootstrapState)
+		}
+		state.BinarySHA256 = "synthetic-checksum"
+		if !orgBootstrapRunnerCanStart(state) {
+			t.Errorf("rejected service startup for %s", bootstrapState)
+		}
+	}
+}
+
 func dirOf(path string) string {
 	for i := len(path) - 1; i >= 0; i-- {
 		if os.IsPathSeparator(path[i]) {
