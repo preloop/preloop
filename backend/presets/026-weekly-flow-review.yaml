@@ -72,8 +72,11 @@ prompt_template: |
      review_signals, without run bodies. A target with zero runs in the
      window gets a "no runs" row and nothing else. A target is flagged when
      review_signals is not empty, or when successful_runs is at least
-     minimum_runs and successful_runs_with_recorded_action is 0. Every
-     other target gets a "healthy" row from these numbers alone.
+     minimum_runs and the share of successful runs without a reported
+     action, 1 - successful_runs_with_recorded_action / successful_runs, is
+     at or above no_action_rate_threshold. Logged commands and tool calls
+     are not reported actions. Every other target gets a "healthy" row from
+     these numbers alone.
   2. For each flagged target only, read at most max_pages_per_flow pages of
      list_flow_executions with days = window_days, limit = 10 and
      review_thresholds, paging with next_before. Read its definition with

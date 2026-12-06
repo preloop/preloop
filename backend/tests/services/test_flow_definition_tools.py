@@ -1252,6 +1252,7 @@ async def test_compact_history_and_prompt_free_inspection(
     rows = [
         ("SUCCEEDED", None, {"issues_created": 1}),
         ("SUCCEEDED", None, {"early_stop": True, "actions_taken": 0}),
+        ("SUCCEEDED", None, {"summary": "Ran tools, filed nothing."}),
         ("FAILED", "timeout", None),
         ("FAILED", "timeout", None),
         ("FAILED", None, None),
@@ -1265,6 +1266,8 @@ async def test_compact_history_and_prompt_free_inspection(
                 status=status,
                 failure_category=category,
                 result=result,
+                # Logged tool calls are not a reported deliverable.
+                actions_taken_summary=[{"description": "ran a command"}],
                 start_time=now - timedelta(minutes=30),
                 end_time=now - timedelta(minutes=29),
             ),
@@ -1279,10 +1282,10 @@ async def test_compact_history_and_prompt_free_inspection(
     )
     assert "executions" not in compact and "next_before" not in compact
     # The fixture's own earlier run counts too.
-    assert compact["by_status"] == {"FAILED": 3, "SKIPPED": 1, "SUCCEEDED": 3}
+    assert compact["by_status"] == {"FAILED": 3, "SKIPPED": 1, "SUCCEEDED": 4}
     # Storage names a failure recorded without a category execution_error.
     assert compact["failure_categories"] == {"timeout": 2, "execution_error": 1}
-    assert compact["successful_runs"] == 3
+    assert compact["successful_runs"] == 4
     assert compact["successful_runs_with_recorded_action"] == 1
     assert compact["aggregates"]["failed_runs"] == 3
     assert compact["review_signals"] == []
@@ -1410,7 +1413,10 @@ async def test_weekly_review_of_twenty_flows_stays_within_budget(
             no_runs.append(item["flow_id"])
         elif screen["review_signals"] or (
             screen["successful_runs"] >= thresholds["minimum_runs"]
-            and screen["successful_runs_with_recorded_action"] == 0
+            and 1
+            - screen["successful_runs_with_recorded_action"]
+            / screen["successful_runs"]
+            >= thresholds["no_action_rate_threshold"]
         ):
             flagged.append(target)
     assert len(no_runs) == 3

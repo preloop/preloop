@@ -410,8 +410,10 @@ The disabled **Weekly flow review** preset runs on Mondays at 07:00 UTC.
 Choose a model, configure its scope and enable the flow to begin. It reviews
 14 days of history and reconciles previous decisions in flow state. It
 screens every flow with one compact history call and skips flows without
-runs in the window. Only flagged flows (a review signal, or enough
-successful runs with no recorded action) get run pages and a definition
+runs in the window. Only flagged flows (a review signal, or a share of
+successful runs without a reported action at or above
+`no_action_rate_threshold`; logged commands and tool calls do not count)
+get run pages and a definition
 read; for those it reads the current prompt to identify which output is due
 and checks successful runs for evidence that they delivered it. An early stop
 on a quiet trigger can be expected. A result that explicitly skipped work

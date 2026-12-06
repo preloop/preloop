@@ -5337,6 +5337,7 @@ PRESET_CONTENT_FIELDS = (
 #: the flow still lacks. ``schedule_config`` is applied with
 #: ``apply_schedule``.
 PRESET_KEPT_FIELDS = (
+    "timeout_seconds",
     "trigger_event_source",
     "trigger_event_types",
     "schedule_config",

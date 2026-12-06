@@ -260,6 +260,7 @@ def precheck_preset(db_session: Session, test_user: Any) -> Any:
             "payload": {"ci_window_hours": 24},
         },
         precheck=PRECHECK,
+        timeout_seconds=5400,
     )
     row.is_preset = True
     db_session.flush()
@@ -289,7 +290,7 @@ def test_apply_copies_precheck_and_previews_the_paired_schedule(
         "unit": "hours",
         "timezone": "UTC",
     }
-    assert "schedule_config" in body["not_applied_fields"]
+    assert {"schedule_config", "timeout_seconds"} <= set(body["not_applied_fields"])
     assert "schedule_config" not in body["changed_fields"]
 
     applied = client.post(url, json={"preset_id": str(precheck_preset.id)})

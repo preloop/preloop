@@ -191,8 +191,9 @@ def breakdown(
         ``failure_categories`` maps each category of a failed run to its
         count; ``uncategorized`` counts failures without a category.
         ``successful_runs`` counts finished successful runs and
-        ``successful_runs_with_recorded_action`` those that recorded at least
-        one action, issue or pull request.
+        ``successful_runs_with_recorded_action`` those whose result reports at
+        least one action, issue or pull request. Logged commands and tool
+        calls do not count.
     """
     from preloop.services.flow_failure_category import FAILURE_STATUSES
 
@@ -211,8 +212,9 @@ def breakdown(
         if status in FAILURE_STATUSES:
             key = category or "uncategorized"
             categories[key] = categories.get(key, 0) + count
+    # Reported deliverables only: actions_taken_summary logs every command
+    # and tool call, which alone does not show that the deliverable happened.
     acted = or_(
-        func.coalesce(_array_count(run.actions_taken_summary), 0) > 0,
         func.coalesce(_reported_count(run.result["actions_taken"]), 0) > 0,
         func.coalesce(
             _reported_count(run.result["issues_created"]),
