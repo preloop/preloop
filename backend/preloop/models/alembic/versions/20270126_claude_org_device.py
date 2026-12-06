@@ -1,7 +1,7 @@
 """Claude organization devices, org enrollment switch and device cap.
 
 Revision ID: 20270126_claude_org_device
-Revises: 20270125_default_branch_ci
+Revises: 20270125_human_items
 
 Rollback: the downgrade deactivates every org enrollment key
 (``enrollment:org_device``) and device token (``claude_org:device``) before
@@ -13,7 +13,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "20270126_claude_org_device"
-down_revision = "20270125_default_branch_ci"
+down_revision = "20270125_human_items"
 branch_labels = None
 depends_on = None
 

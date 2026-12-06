@@ -105,6 +105,12 @@ prompt_template: |
 
   5. Hand findings to people:
      a. Suggestions: one ask_user call per run, never one per suggestion.
+        If ask_user lists kind and urgency (human items are on for the
+        account), set kind to decide for a choice, act when a person has
+        to do something, or provide when they have to supply information,
+        and set urgency to now only while you are blocked waiting for the
+        answer (today otherwise). Leave both out when ask_user does not
+        list them.
         Ask one question, for example "Review the suggestions from the
         transcripts of <window from> to <window to>", and pass every
         suggestion as an item (id, title = the suggestion, description =

@@ -192,6 +192,9 @@ class UserContext:
         self.api_key_name = api_key_name
         self.managed_agent_id = managed_agent_id
         self.mcp_tools_cache = mcp_tools_cache
+        # Human items flag of the account, filled by the first tools/list
+        # that reads Account.meta_data; None until then.
+        self.human_items_enabled: Optional[bool] = None
         # Set only for a flow execution's credential; selects the per-flow
         # governance override (subject type ``flows``).
         self.flow_id = flow_id

@@ -10,7 +10,7 @@ import logging
 import os
 import uuid
 from contextvars import ContextVar
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, NamedTuple, Optional, Tuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -341,6 +341,24 @@ def agent_reasoning_for(arguments: Any = None) -> Optional[str]:
     return None
 
 
+async def _stamp_item_poll(request_id: Any) -> None:
+    """Record the server-side waiter's read of a human item. Never raises."""
+    from preloop.models.crud import human_items as crud_items
+    from preloop.models.db.session import get_async_db_session
+
+    try:
+        async with get_async_db_session() as stamp_db:
+            await stamp_db.run_sync(
+                lambda sync_db: crud_items.stamp_polled(
+                    sync_db,
+                    request_id=request_id,
+                    now=datetime.now(timezone.utc).replace(tzinfo=None),
+                )
+            )
+    except Exception as exc:  # noqa: BLE001 - the signal is advisory
+        logger.debug("Item poll stamp unavailable: %s", type(exc).__name__)
+
+
 async def require_approval(
     tool_name: str,
     tool_source: str,
@@ -356,6 +374,8 @@ async def require_approval(
     requested_timeout_seconds: Optional[int] = None,
     server_name: Optional[str] = None,
     mcp_server_id: Optional[str] = None,
+    item_columns: Optional[dict] = None,
+    file_only: bool = False,
 ) -> Tuple[bool, str]:
     """Check if tool requires approval and wait for decision with streaming.
 
@@ -389,6 +409,13 @@ async def require_approval(
                       inline path below. None means no rule was evaluated (e.g.
                       the request_approval builtin) and surfaces omit the
                       explanation rather than invent one.
+        item_columns: Human-item columns (services/human_items.py) written on
+                      the request right after it is created. None for every
+                      approval and for accounts without human items.
+        file_only: Return as soon as the request exists, with
+                      ``{"status": "filed", "request_id": ...}`` as the
+                      message, instead of waiting for a decision. Used for
+                      human items whose caller does not wait.
 
     Returns:
         Tuple of (approved: bool, error_message: str)
@@ -812,6 +839,29 @@ async def require_approval(
                 # transaction on this session.
                 approval_request_id = approval_request.id
                 waiting_request_id = approval_request_id
+                if item_columns:
+                    from preloop.models.crud import human_items as crud_items
+
+                    columns = dict(item_columns)
+                    await db.run_sync(
+                        lambda sync_db: crud_items.set_item_fields(
+                            sync_db, request_id=approval_request_id, **columns
+                        )
+                    )
+                    await db.refresh(approval_request)
+                if file_only:
+                    filed_status = approval_request.status
+                    await db.close()
+                    return (
+                        False,
+                        json.dumps(
+                            {
+                                "status": "filed",
+                                "request_id": str(approval_request_id),
+                                "request_status": filed_status,
+                            }
+                        ),
+                    )
                 approval_request_expires_at = approval_request.expires_at
                 timeout_approval = (
                     getattr(approval_request, "timeout_decision", None) == "approve"
@@ -1074,7 +1124,14 @@ async def require_approval(
                     f"escalation_team_ids={workflow_escalation_team_ids}"
                 )
 
+                # A human item's waiter is a live signal ("now" urgency):
+                # stamp it like a token-bearing read, at most every 15 s.
+                stamp_every = 15.0
+                next_stamp = 0.0
                 while True:
+                    if item_columns and elapsed >= next_stamp:
+                        next_stamp = elapsed + stamp_every
+                        await _stamp_item_poll(approval_request_id)
                     # Check approval status with fresh database session
                     from preloop.models.crud.approval_request import (
                         get_approval_request_async,

@@ -105,6 +105,15 @@ class ApprovalRequest(Base):
             "id",
             postgresql_where=text("external_handoff_state = 'notify'"),
         ),
+        # The "Needs you" list: a user's open items by kind and due date.
+        Index(
+            "ix_approval_request_human_items",
+            "account_id",
+            "status",
+            "item_kind",
+            "due_at",
+            postgresql_where=text("item_kind IS NOT NULL"),
+        ),
         # One pending security-maintenance request per work item. Concurrent
         # creators race past the advisory lock; this partial unique index is
         # the durable control. Crash/retry binds the surviving row.
@@ -413,6 +422,50 @@ class ApprovalRequest(Base):
         server_default=sa_false(),
         index=True,
         comment="True while a legal hold blocks this approval from purge",
+    )
+
+    # --- Human items ("Needs you") ----------------------------------------
+    # Set only for questions filed by an account with ``human_items_enabled``
+    # (see services/human_items.py). Approvals and legacy rows keep NULL in
+    # every column below. Model-supplied text (blocks, source, continuation,
+    # default_option, apply_default_at_due) stays in ``tool_args``.
+    item_kind: Mapped[Optional[str]] = mapped_column(
+        String(16), nullable=True, comment="decide | act | provide"
+    )
+    urgency: Mapped[Optional[str]] = mapped_column(
+        String(16), nullable=True, comment="Declared urgency: now | today | whenever"
+    )
+    due_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime, nullable=True, comment="When the asking agent needs the answer"
+    )
+    repo_key: Mapped[Optional[str]] = mapped_column(
+        String(512), nullable=True, comment="Repository the item was filed from"
+    )
+    last_polled_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime, nullable=True, comment="Last token-bearing read by the waiter"
+    )
+    answered_via: Mapped[Optional[str]] = mapped_column(
+        String(16),
+        nullable=True,
+        comment="console | mobile | slack | email | cli | terminal | default",
+    )
+    dialog_shown: Mapped[Optional[bool]] = mapped_column(
+        Boolean, nullable=True, comment="A terminal dialog showed the question"
+    )
+    picked_up_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime, nullable=True, comment="A session acknowledged the answer"
+    )
+    defaulted_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime, nullable=True, comment="The declared default was applied"
+    )
+    terminal_token_hash: Mapped[Optional[str]] = mapped_column(
+        String(64), nullable=True, comment="SHA-256 of the one-time item token"
+    )
+    held_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime, nullable=True, comment="An overdue act/provide item was held"
+    )
+    delivery_stale_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime, nullable=True, comment="Nobody picked the answer up in time"
     )
 
     # Relationships
