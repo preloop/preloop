@@ -100,9 +100,10 @@ open pull request from the same repository when automatic reviews are enabled.
 If the label is already present, remove it and add it again.
 
 Both requests start a full review even if the bot already reviewed that head.
-The PR must be open and the `preloop-skip-review` label must be absent. Labeling
-a fork PR still follows the fork opt-in and completed-review checks. Manual
-dispatch continues to support a single fork PR review.
+The PR must be open and the `preloop-skip-review` label must be absent. Fork
+reviews start when the PR's CI run completes and **CI Fast** passed. For an
+external contributor, apply `preloop-review` to opt in. If the run has already
+completed, use **Run workflow** to request a review for that head.
 
 ## Cancelled CI jobs stop the execution
 

@@ -68,7 +68,9 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: cli/go.mod
+          # Go 1.26.11 can report a failed run when fuzztime expires
+          # (golang/go#75804). This release includes the coordinator fix.
+          go-version: '1.27.4'
           # Corpus sharing is explicit below. PR jobs never save shared caches.
           cache: false
 
