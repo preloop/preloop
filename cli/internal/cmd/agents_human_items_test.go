@@ -305,3 +305,45 @@ func TestHumanItemsGateFollowsTheAccount(t *testing.T) {
 		})
 	}
 }
+
+// TestOnboardHumanItemsEndToEnd drives the onboarding step from a fake
+// approval-readiness response through the real bridge self-test to the
+// Claude Code files on disk.
+func TestOnboardHumanItemsEndToEnd(t *testing.T) {
+	const withBridge = `{"mcpServers":{"preloop":{"type":"http","url":"https://preloop.example.com/mcp/v1","headers":{}},"preloop-ask":{"type":"stdio","command":"x","args":["mcp-bridge"]}}}`
+	const plain = `{"mcpServers":{"preloop":{"type":"http","url":"https://preloop.example.com/mcp/v1","headers":{}}}}`
+	for _, tc := range []struct {
+		name      string
+		status    int
+		body      string
+		start     string
+		installed bool
+		denied    bool
+	}{
+		{"account on", 200, `{"human_items":{"enabled":true}}`, plain, true, true},
+		{"account off removes an earlier install", 200, `{"human_items":{"enabled":false}}`, withBridge, false, false},
+		{"readiness unreadable leaves things alone", 500, `not json`, withBridge, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := withHumanItemsPaths(t, inProcessSelfTest)
+			writeHIJSON(t, p.mcp, tc.start)
+			writeHIJSON(t, p.settings, `{}`)
+			client := readinessClient(t, tc.status, tc.body)
+			if err := onboardHumanItems(client, false, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			if got := bridgeRegistered(t, p.mcp); got != tc.installed {
+				t.Fatalf("bridge registered = %v, want %v", got, tc.installed)
+			}
+			preloop := readHIDoc(t, p.mcp)["mcpServers"].(map[string]interface{})["preloop"].(map[string]interface{})
+			_, header := preloop["headers"].(map[string]interface{})[askUserHeaderName]
+			if header != tc.denied {
+				t.Fatalf("ask-user header = %v, want %v", header, tc.denied)
+			}
+			perms, _ := readHIDoc(t, p.settings)["permissions"].(map[string]interface{})
+			if got := containsAnyString(asArrayValue(perms["deny"]), askUserBuiltinTool); got != tc.denied {
+				t.Fatalf("AskUserQuestion denied = %v, want %v", got, tc.denied)
+			}
+		})
+	}
+}

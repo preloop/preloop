@@ -427,3 +427,9 @@ func applyHumanItemsSetting(account humanItemsAccount, requested bool, out io.Wr
 		return removeHumanItems()
 	}
 }
+
+// onboardHumanItems is the onboarding step for Claude Code: it reads the
+// account setting from Preloop and installs or removes the bridge to match.
+func onboardHumanItems(client *api.Client, requested bool, out io.Writer) error {
+	return applyHumanItemsSetting(fetchHumanItemsAccount(client), requested, out)
+}

@@ -602,7 +602,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 			return err
 		}
 		if isClaudeCodeAgent(agent) {
-			if err := applyHumanItemsSetting(fetchHumanItemsAccount(client), opts.HumanItems, output); err != nil {
+			if err := onboardHumanItems(client, opts.HumanItems, output); err != nil {
 				return err
 			}
 		}
