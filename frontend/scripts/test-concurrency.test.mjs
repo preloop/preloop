@@ -69,3 +69,37 @@ for (const configFile of ['web-test-runner.config.mjs', 'web-test-runner.config.
     });
   }
 }
+
+test('parallel CI browser runners use the ports their servers actually bound', () => {
+  const script = `
+    import assert from 'node:assert/strict';
+    import { createServer } from 'node:net';
+    const configs = await Promise.all(['first', 'second'].map(async name =>
+      (await import('./web-test-runner.config.mjs?' + name)).default
+    ));
+    const servers = configs.map(() => createServer());
+    try {
+      await Promise.all(servers.map(server =>
+        new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+      ));
+      const ports = await Promise.all(configs.map(async (config, index) => {
+        assert.equal(config.port, 0);
+        const server = servers[index];
+        config.plugins.find(plugin => plugin.name === 'ci-dynamic-port').serverStart({ server });
+        await config.browsers[0].initialize(config, []);
+        assert.equal(config.port, server.address().port);
+        return config.port;
+      }));
+      assert.notEqual(ports[0], ports[1]);
+    } finally {
+      for (const server of servers) server.close();
+    }
+  `;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
+    env: { ...process.env, CI: 'true' },
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  assert.equal(result.status, 0, result.stderr || String(result.error));
+});

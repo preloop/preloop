@@ -51,12 +51,37 @@ const cssInlinePlugin = {
   },
 };
 
+const browser = playwrightLauncher({
+  product: 'chromium',
+  launchOptions: { headless: !headed },
+});
+
+// The default port finder releases its probe socket before WTR listens.
+// Several slots on one host can all choose the same port in that gap.
+const dynamicPort = process.env.CI === 'true';
+let boundPort;
+if (dynamicPort) {
+  const initialize = browser.initialize.bind(browser);
+  browser.initialize = (config, testFiles) => {
+    config.port = boundPort;
+    return initialize(config, testFiles);
+  };
+}
+const dynamicPortPlugin = {
+  name: 'ci-dynamic-port',
+  serverStart({ server }) {
+    boundPort = server.address().port;
+  },
+};
+
 export default {
   ...(concurrency === undefined ? {} : { concurrency }),
+  ...(dynamicPort ? { port: 0 } : {}),
   ...(process.env.PRELOOP_BROWSER_TIMINGS
     ? { reporters: [defaultReporter(), timingReporter(process.env.PRELOOP_BROWSER_TIMINGS)] }
     : {}),
   plugins: [
+    ...(dynamicPort ? [dynamicPortPlugin] : []),
     cssInlinePlugin,
     // Viewer socket of the #870 live desktop view, for desktop-view tests.
     desktopMockServerPlugin(),
@@ -79,10 +104,7 @@ export default {
       },
     }),
   ],
-  browsers: [playwrightLauncher({
-    product: 'chromium',
-    launchOptions: { headless: !headed }
-  })],
+  browsers: [browser],
   testFramework: {
     config: {
       timeout: '240000',
