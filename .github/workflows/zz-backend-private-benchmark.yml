@@ -1,0 +1,416 @@
+name: Backend private shard benchmark (temporary)
+
+on:
+  workflow_dispatch:
+  # GitHub requires a dispatch workflow on the default branch. The dedicated
+  # branch trigger lets the temporary benchmark run without changing main.
+  push:
+    branches: [ci/private-shard-eligibility]
+    paths: [.github/workflows/zz-backend-private-benchmark.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  PYTHON_VERSION: "3.11"
+  PRELOOP_DISABLE_TELEMETRY: "true"
+
+jobs:
+  three:
+    name: Benchmark (3 slots, group ${{ matrix.group }})
+    runs-on: [self-hosted, Linux, X64, preloop-ci-local, preloop-ci-postgres]
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        group: [3, 5, 9, 29, 30, 31]
+
+    env:
+      OPENAI_API_KEY: mock_key
+      ANTHROPIC_API_KEY: mock_key
+      PRELOOP_DISABLE_TELEMETRY: "true"
+      # Native numerical libraries must not multiply threads per runner slot.
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      NUMEXPR_NUM_THREADS: '1'
+      COVERAGE_FILE: coverage-data.${{ matrix.group }}
+      PRELOOP_CI_SHARD: ${{ matrix.group }}
+      # Fixture role from .github/self-hosted-runners.md. The database URL
+      # omits it; libpq reads PGPASSWORD. Not a production credential.
+      PGPASSWORD: test_password
+
+    steps:
+      - name: Record CPU pressure at start
+        run: cat /proc/pressure/cpu || true
+
+      # Self-hosted shards once ran in a root job container (fa51a329d)
+      # with the workspace bind-mounted, which left root-owned
+      # __pycache__, egg-info, and .pytest_cache in runnerN/_work. The
+      # host runner user cannot unlink them, so checkout fails with
+      # EACCES. Give the tree back to the runner user before checkout:
+      # passwordless sudo if the VM has it, otherwise a throwaway
+      # container (the runner user is in the docker group, see
+      # .github/self-hosted-runners.md). Hosted runners skip this.
+      - name: Reclaim self-hosted workspace ownership
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          set -u
+          # The whole runnerN/_work, not only the checkout: the old
+          # container also left a root-owned venv in _temp/preloop-python
+          # that setup-ci-python must delete.
+          ws=$(dirname "$RUNNER_TEMP")
+          [ -d "$ws" ] || exit 0
+          uid=$(id -u); gid=$(id -g)
+          foreign=$(find "$ws" ! -user "$uid" -print -quit 2>/dev/null || true)
+          if [ -z "$foreign" ]; then
+            echo "workspace already owned by $(id -un)"
+            exit 0
+          fi
+          echo "foreign-owned path found: $foreign"
+          if sudo -n true 2>/dev/null; then
+            sudo -n chown -R "$uid:$gid" "$ws"
+          else
+            # pgvector is already on every VM (ci_postgres.py), so no
+            # Docker Hub pull and no anonymous rate limit.
+            docker run --rm --user 0 --entrypoint chown -v "$ws:/w" \
+              pgvector/pgvector:pg16 -R "$uid:$gid" /w
+          fi
+          left=$(find "$ws" ! -user "$uid" -print -quit 2>/dev/null || true)
+          if [ -n "$left" ]; then
+            echo "::error::still not owned by runner user: $left (see .github/self-hosted-runners.md, Workspace ownership)"
+            exit 1
+          fi
+
+      # These directories belong to this runner slot, never to a shared cache.
+      - name: Remove abandoned job environments
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          set -eu
+          : "${RUNNER_TEMP:?}"
+          rm -rf -- "$RUNNER_TEMP/preloop-deps" "$RUNNER_TEMP/preloop-python"
+          df -h "$RUNNER_TEMP"
+
+      # clean: true is the default, but a self-hosted workspace is reused
+      # between runs, so say it out loud.
+      - name: Check runner disk reserve
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          set -euo pipefail
+          available=$(df -Pk "$RUNNER_TEMP" | awk 'NR == 2 {print $4}')
+          if [ "${available:-0}" -lt 3145728 ]; then
+            echo "::error::CI disk reserve below 3 GiB; retry on hosted capacity"
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          clean: true
+
+      - name: Set up Python
+        id: setup-python
+        uses: ./.github/actions/setup-ci-python
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      # App + [dev] extra hash-pinned via app-dev.txt; `--no-deps` installs
+      # only the local package.
+      - name: Install dependencies
+        uses: ./.github/actions/install-ci-python-deps
+
+      - name: Prepare Postgres
+        run: python scripts/ci_postgres.py prepare
+
+      - name: Initialize database
+        run: python scripts/init_db.py --force
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: backend-shard-plan
+          github-token: ${{ github.token }}
+          run-id: 47669263909
+
+      - name: Select self-hosted shard workers
+        id: shard-workers
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        env:
+          CI_LOCAL_SHARD_WORKERS: '4'
+        run: |
+          case "$CI_LOCAL_SHARD_WORKERS" in
+            [1-9]|1[0-6]) configured="$CI_LOCAL_SHARD_WORKERS" ;;
+            *) configured=4 ;;
+          esac
+          # GNU nproc respects OpenMP limits, which this job sets for tests.
+          cpus=$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)
+          workers=$configured
+          if (( workers > cpus )); then
+            workers=$cpus
+          fi
+          printf 'Backend shard workers: configured=%s, effective=%s (available CPUs: %s)\n' \
+            "$configured" "$workers" "$cpus"
+          printf 'count=%s\n' "$workers" >> "$GITHUB_OUTPUT"
+
+      - name: Run tests
+        env:
+          SHARD_WORKERS: ${{ steps.shard-workers.outputs.count || 'auto' }}
+          # The matrix comes from a job output; pass it as data, not code.
+          SHARD_GROUP: ${{ matrix.group }}
+        run: |
+          python scripts/run_backend_shard.py run --plan backend-shard-plan.json \
+            --group "$SHARD_GROUP" --workers "$SHARD_WORKERS" -- \
+            -m "not integration" \
+            --cov=preloop \
+            --cov-report= \
+            --junitxml="test-results.$SHARD_GROUP.xml"
+
+      # The locked backend suite uses SQLAlchemy 2.0. Exercise newer bind
+      # rendering too: 2.1 adds VARCHAR casts that exposed untyped JSON paths.
+      - name: Check subscription aggregates with current SQLAlchemy
+        if: matrix.group == 29
+        run: |
+          uv pip install --python "$(command -v python)" \
+            --require-hashes -r .github/requirements/sqlalchemy-21.txt
+          python -m pytest -q backend/tests/models/crud/test_subscription_columns_drivers.py
+
+      # Only once Python is set up: otherwise python is absent and an
+      # earlier failure is reported twice (exit 127).
+      - name: Drop CI database
+        if: always() && steps.setup-python.outcome == 'success'
+        run: python scripts/ci_postgres.py drop
+
+      - name: Upload coverage data
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          overwrite: true
+          name: benchmark-3-coverage-${{ matrix.group }}
+          path: coverage-data.${{ matrix.group }}
+          if-no-files-found: error
+
+      - name: Upload test results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          overwrite: true
+          name: benchmark-3-results-${{ matrix.group }}
+          path: test-results.${{ matrix.group }}.xml
+
+      - name: Remove completed job environments
+        if: always() && runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          set -eu
+          : "${RUNNER_TEMP:?}"
+          rm -rf -- "$RUNNER_TEMP/preloop-deps" "$RUNNER_TEMP/preloop-python"
+          df -h "$RUNNER_TEMP"
+
+      - name: Record CPU pressure at end
+        if: always()
+        run: cat /proc/pressure/cpu || true
+
+  six:
+    name: Benchmark (6 slots, group ${{ matrix.group }})
+    needs: three
+    if: ${{ !cancelled() }}
+    runs-on: [self-hosted, Linux, X64, preloop-ci-local, preloop-ci-postgres]
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        group: [3, 5, 9, 29, 30, 31]
+
+    env:
+      OPENAI_API_KEY: mock_key
+      ANTHROPIC_API_KEY: mock_key
+      PRELOOP_DISABLE_TELEMETRY: "true"
+      # Native numerical libraries must not multiply threads per runner slot.
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      NUMEXPR_NUM_THREADS: '1'
+      COVERAGE_FILE: coverage-data.${{ matrix.group }}
+      PRELOOP_CI_SHARD: ${{ matrix.group }}
+      # Fixture role from .github/self-hosted-runners.md. The database URL
+      # omits it; libpq reads PGPASSWORD. Not a production credential.
+      PGPASSWORD: test_password
+
+    steps:
+      - name: Record CPU pressure at start
+        run: cat /proc/pressure/cpu || true
+
+      # Self-hosted shards once ran in a root job container (fa51a329d)
+      # with the workspace bind-mounted, which left root-owned
+      # __pycache__, egg-info, and .pytest_cache in runnerN/_work. The
+      # host runner user cannot unlink them, so checkout fails with
+      # EACCES. Give the tree back to the runner user before checkout:
+      # passwordless sudo if the VM has it, otherwise a throwaway
+      # container (the runner user is in the docker group, see
+      # .github/self-hosted-runners.md). Hosted runners skip this.
+      - name: Reclaim self-hosted workspace ownership
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          set -u
+          # The whole runnerN/_work, not only the checkout: the old
+          # container also left a root-owned venv in _temp/preloop-python
+          # that setup-ci-python must delete.
+          ws=$(dirname "$RUNNER_TEMP")
+          [ -d "$ws" ] || exit 0
+          uid=$(id -u); gid=$(id -g)
+          foreign=$(find "$ws" ! -user "$uid" -print -quit 2>/dev/null || true)
+          if [ -z "$foreign" ]; then
+            echo "workspace already owned by $(id -un)"
+            exit 0
+          fi
+          echo "foreign-owned path found: $foreign"
+          if sudo -n true 2>/dev/null; then
+            sudo -n chown -R "$uid:$gid" "$ws"
+          else
+            # pgvector is already on every VM (ci_postgres.py), so no
+            # Docker Hub pull and no anonymous rate limit.
+            docker run --rm --user 0 --entrypoint chown -v "$ws:/w" \
+              pgvector/pgvector:pg16 -R "$uid:$gid" /w
+          fi
+          left=$(find "$ws" ! -user "$uid" -print -quit 2>/dev/null || true)
+          if [ -n "$left" ]; then
+            echo "::error::still not owned by runner user: $left (see .github/self-hosted-runners.md, Workspace ownership)"
+            exit 1
+          fi
+
+      # These directories belong to this runner slot, never to a shared cache.
+      - name: Remove abandoned job environments
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          set -eu
+          : "${RUNNER_TEMP:?}"
+          rm -rf -- "$RUNNER_TEMP/preloop-deps" "$RUNNER_TEMP/preloop-python"
+          df -h "$RUNNER_TEMP"
+
+      # clean: true is the default, but a self-hosted workspace is reused
+      # between runs, so say it out loud.
+      - name: Check runner disk reserve
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          set -euo pipefail
+          available=$(df -Pk "$RUNNER_TEMP" | awk 'NR == 2 {print $4}')
+          if [ "${available:-0}" -lt 3145728 ]; then
+            echo "::error::CI disk reserve below 3 GiB; retry on hosted capacity"
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          clean: true
+
+      - name: Set up Python
+        id: setup-python
+        uses: ./.github/actions/setup-ci-python
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      # App + [dev] extra hash-pinned via app-dev.txt; `--no-deps` installs
+      # only the local package.
+      - name: Install dependencies
+        uses: ./.github/actions/install-ci-python-deps
+
+      - name: Prepare Postgres
+        run: python scripts/ci_postgres.py prepare
+
+      - name: Initialize database
+        run: python scripts/init_db.py --force
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: backend-shard-plan
+          github-token: ${{ github.token }}
+          run-id: 47669263909
+
+      - name: Select self-hosted shard workers
+        id: shard-workers
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        env:
+          CI_LOCAL_SHARD_WORKERS: '4'
+        run: |
+          case "$CI_LOCAL_SHARD_WORKERS" in
+            [1-9]|1[0-6]) configured="$CI_LOCAL_SHARD_WORKERS" ;;
+            *) configured=4 ;;
+          esac
+          # GNU nproc respects OpenMP limits, which this job sets for tests.
+          cpus=$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)
+          workers=$configured
+          if (( workers > cpus )); then
+            workers=$cpus
+          fi
+          printf 'Backend shard workers: configured=%s, effective=%s (available CPUs: %s)\n' \
+            "$configured" "$workers" "$cpus"
+          printf 'count=%s\n' "$workers" >> "$GITHUB_OUTPUT"
+
+      - name: Run tests
+        env:
+          SHARD_WORKERS: ${{ steps.shard-workers.outputs.count || 'auto' }}
+          # The matrix comes from a job output; pass it as data, not code.
+          SHARD_GROUP: ${{ matrix.group }}
+        run: |
+          python scripts/run_backend_shard.py run --plan backend-shard-plan.json \
+            --group "$SHARD_GROUP" --workers "$SHARD_WORKERS" -- \
+            -m "not integration" \
+            --cov=preloop \
+            --cov-report= \
+            --junitxml="test-results.$SHARD_GROUP.xml"
+
+      # The locked backend suite uses SQLAlchemy 2.0. Exercise newer bind
+      # rendering too: 2.1 adds VARCHAR casts that exposed untyped JSON paths.
+      - name: Check subscription aggregates with current SQLAlchemy
+        if: matrix.group == 29
+        run: |
+          uv pip install --python "$(command -v python)" \
+            --require-hashes -r .github/requirements/sqlalchemy-21.txt
+          python -m pytest -q backend/tests/models/crud/test_subscription_columns_drivers.py
+
+      # Only once Python is set up: otherwise python is absent and an
+      # earlier failure is reported twice (exit 127).
+      - name: Drop CI database
+        if: always() && steps.setup-python.outcome == 'success'
+        run: python scripts/ci_postgres.py drop
+
+      - name: Upload coverage data
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          overwrite: true
+          name: benchmark-6-coverage-${{ matrix.group }}
+          path: coverage-data.${{ matrix.group }}
+          if-no-files-found: error
+
+      - name: Upload test results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          overwrite: true
+          name: benchmark-6-results-${{ matrix.group }}
+          path: test-results.${{ matrix.group }}.xml
+
+      - name: Remove completed job environments
+        if: always() && runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          set -eu
+          : "${RUNNER_TEMP:?}"
+          rm -rf -- "$RUNNER_TEMP/preloop-deps" "$RUNNER_TEMP/preloop-python"
+          df -h "$RUNNER_TEMP"
+
+      - name: Record CPU pressure at end
+        if: always()
+        run: cat /proc/pressure/cpu || true
