@@ -442,3 +442,14 @@ def test_backend_postgres_reuses_a_listening_instance() -> None:
     assert "container" not in backend
     assert "scripts/ci_postgres.py prepare" in step_script(backend, "Prepare Postgres")
     assert "DATABASE_URL" not in backend["env"]
+
+
+def test_requirements_and_docs_use_supported_python_range_on_all_pools() -> None:
+    """The docs lock needs 3.11.5+, and uv can choose a supported patch release."""
+    docs = yaml.safe_load((REPO_ROOT / ".github/workflows/docs.yml").read_text())[
+        "jobs"
+    ]["build"]
+    for job in (docs, load_ci_jobs()["requirements-resolve"]):
+        setup = step_script(job, "Set up Python")
+        assert "uv venv --managed-python" in setup
+        assert "--python '>=3.11.5,<3.12'" in setup
