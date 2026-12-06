@@ -122,6 +122,12 @@ prompt_template: |
   The PR is for human review. Merging a reviewed feed into the configured
   trusted publication branch permits running processes to ingest it on their
   next poll. Never perform that merge or change deployment configuration.
+
+  If ask_user lists kind and urgency (human items are on for the account),
+  set kind to decide for a choice, act when a person has to do something,
+  or provide when they have to supply information, and set urgency to now
+  only while you are blocked waiting for the answer (today otherwise).
+  Leave both out when ask_user does not list them.
 git_clone_config:
   enabled: true
   git_user_name: Preloop

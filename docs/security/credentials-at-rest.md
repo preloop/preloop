@@ -138,6 +138,7 @@ tracked as follow-up work.
 | `account_verified_domain.challenge_token` | Not a secret: published in DNS for domain verification | `20261112_enterprise_sso` |
 | `activity_rollup.prompt_tokens` | Not a secret: count, type or timestamp | `20261031_live_activity` |
 | `activity_rollup.completion_tokens` | Not a secret: count, type or timestamp | `20261031_live_activity` |
+| `agent_control_command.repo_key` | Not a secret: identifier, dedupe or lookup key | `20270125_human_items` |
 | `agent_usage_total.prompt_tokens` | Not a secret: count, type or timestamp | - |
 | `agent_usage_total.completion_tokens` | Not a secret: count, type or timestamp | - |
 | `agent_usage_total.total_tokens` | Not a secret: count, type or timestamp | - |
@@ -161,6 +162,8 @@ tracked as follow-up work.
 | `api_usage.reasoning_tokens` | Not a secret: count, type or timestamp | `20260712_add_api_usage_accuracy_columns` |
 | `approval_request.api_key_id` | Not a secret: foreign key | `20260906_approval_api_key` |
 | `approval_request.approval_token` | **Plaintext, deferred**: bearer token for approval links; looked up by equality and re-sent in reminders, so it needs a lookup hash plus a sealed copy | `20251105_initial_schema` |
+| `approval_request.repo_key` | Not a secret: identifier, dedupe or lookup key | `20270125_human_items` |
+| `approval_request.terminal_token_hash` | One-way hash (SHA-256) of the per-item terminal-answer token | `20270125_human_items` |
 | `audit_chain_checkpoint.signing_key_id` | Not a secret: identifier, dedupe or lookup key | `20260910_audit_chain_signing` |
 | `billing_operation.operation_key` | Not a secret: identifier, dedupe or lookup key | `20260912_billing_ops` |
 | `callback_key_binding.signing_key_digest` | Not a secret: identifier, dedupe or lookup key | `20261010_callback_receipt` |
@@ -170,6 +173,7 @@ tracked as follow-up work.
 | `ci_principal.credential_version` | Not a secret: metadata | `20261004_ci_principal` |
 | `classifier_segment_state.segment_key` | One-way keyed hash (HMAC-SHA256 under a key derived from the account's encrypted sensitive-data salt); not a secret, a lookup key that reveals nothing about the text | `20270122_classifier_verdict` |
 | `classifier_verdict.segment_key` | One-way keyed hash (HMAC-SHA256 under a key derived from the account's encrypted sensitive-data salt); not a secret, a lookup key that reveals nothing about the text | `20270122_classifier_verdict` |
+| `claude_org_device.api_key_id` | Not a secret: foreign key | `20270126_claude_org_device` |
 | `cli_clients.token_fingerprint` | One-way hash (fingerprint) | `20260710_add_cli_clients` |
 | `copilot_import_connection.secret_reference_id` | Reference: value lives in `secret_reference.encrypted_value` (Fernet) | `20260927_copilot_import` |
 | `copilot_import_connection.enterprise_secret_reference_id` | Reference: value lives in `secret_reference.encrypted_value` (Fernet) | `20260927_copilot_import` |

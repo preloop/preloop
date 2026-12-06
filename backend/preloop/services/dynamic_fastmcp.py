@@ -1938,7 +1938,11 @@ class DynamicFastMCP(FastMCP):
             != "restricted_runtime"
         ):
             logger.info("Returning cached tools from UserContext")
-            return user_context.mcp_tools_cache
+            # The cache has no key, so the bridge hide rule (a per-request
+            # header) is applied after reading it, never stored in it.
+            return await self._hide_ask_user_for_bridge(
+                user_context, user_context.mcp_tools_cache
+            )
 
         # Add proxied tools from external MCP servers (Phase 1B)
         # Now with dynamic registration for streaming approval support
@@ -2332,8 +2336,66 @@ class DynamicFastMCP(FastMCP):
         for tool in available_tools:
             logger.info(f"  - {tool.name}")
 
+        available_tools = self._ask_user_variant(
+            user_context, available_tools, account_meta
+        )
         user_context.mcp_tools_cache = available_tools
-        return available_tools
+        return await self._hide_ask_user_for_bridge(user_context, available_tools)
+
+    @staticmethod
+    def _ask_user_variant(
+        user_context: UserContext, tools: list[Tool], account_meta: Any
+    ) -> list[Tool]:
+        """Show ``ask_user`` with or without the human-item parameters."""
+        from preloop.services.human_items import (
+            ask_user_tool_variant,
+            human_items_enabled,
+        )
+
+        flagged = human_items_enabled(account_meta)
+        user_context.human_items_enabled = flagged
+        return [
+            ask_user_tool_variant(tool, flagged=flagged)
+            if tool.name == "ask_user"
+            else tool
+            for tool in tools
+        ]
+
+    async def _hide_ask_user_for_bridge(
+        self, user_context: UserContext, tools: list[Tool]
+    ) -> list[Tool]:
+        """Omit ``ask_user`` for the CLI bridge of a flagged account.
+
+        The bridge offers its own ``ask_user`` (a terminal dialog plus the
+        item in Preloop). Requests without the header keep the tool, and
+        ``call_tool`` is untouched.
+        """
+        if not any(tool.name == "ask_user" for tool in tools):
+            return tools
+        from fastmcp.server.dependencies import get_http_headers
+
+        from preloop.services.human_items import (
+            account_meta,
+            bridge_requested,
+            human_items_enabled,
+        )
+
+        try:
+            headers = get_http_headers()
+        except Exception:  # noqa: BLE001 - no HTTP request, no bridge
+            return tools
+        if not bridge_requested(headers):
+            return tools
+        flagged = getattr(user_context, "human_items_enabled", None)
+        if flagged is None:
+            meta = await asyncio.get_event_loop().run_in_executor(
+                None, account_meta, user_context.account_id
+            )
+            flagged = human_items_enabled(meta)
+            user_context.human_items_enabled = flagged
+        if not flagged:
+            return tools
+        return [tool for tool in tools if tool.name != "ask_user"]
 
     def _get_current_user_context(self) -> Optional[UserContext]:
         """Get the current user context for this request.
@@ -2800,6 +2862,19 @@ async def {internal_name}({params_str}):
         # of the actual tool's function signature.
         justification = arguments.pop("justification", None)
         _justification_var.set(justification)
+        if name == "ask_user":
+            # Human-item parameters ride the same way: advertised only to
+            # flagged accounts, never part of the registered signature. The
+            # tool itself refuses them for an account without the flag.
+            from preloop.services.human_items import (
+                ITEM_PARAMETERS,
+                ask_user_item_args,
+            )
+
+            ask_user_item_args.set(
+                {key: arguments.pop(key) for key in ITEM_PARAMETERS if key in arguments}
+                or None
+            )
 
         logger.info(f"!!! call_tool called for tool: {name} !!!")
 
@@ -3200,6 +3275,17 @@ async def {internal_name}({params_str}):
         # The block the load above primed, held for this call so the writers
         # in the finally block never depend on the cache TTL (long calls).
         storage_config = apply_storage_redaction_config(user_context.account_id)
+        # ask_user's human-item parameters were lifted out of ``arguments``
+        # above, but they are stored and shown to people, so the rules see
+        # them: the same call the /agents/items route evaluates.
+        policy_arguments = arguments
+        lifted_item_args: dict[str, Any] = {}
+        if name == "ask_user":
+            from preloop.services.human_items import ask_user_item_args
+
+            lifted_item_args = dict(ask_user_item_args.get() or {})
+            if lifted_item_args:
+                policy_arguments = {**arguments, **lifted_item_args}
         if sensitive_config is not None and not _bypass_approval_var.get(False):
             args_outcome = await asyncio.get_event_loop().run_in_executor(
                 None,
@@ -3207,7 +3293,7 @@ async def {internal_name}({params_str}):
                     config=sensitive_config,
                     detector_config=sensitive_detectors,
                     target="tool.args",
-                    payload=arguments,
+                    payload=policy_arguments,
                     tool_name=name,
                     server_name=scope_server_name,
                     managed_agent_id=scope_agent_id,
@@ -3231,11 +3317,21 @@ async def {internal_name}({params_str}):
                 from preloop.services.sensitive_data.redact import redact_structure
 
                 upstream_arguments = redact_structure(
-                    arguments,
+                    policy_arguments,
                     (
                         sensitive_detectors or sensitive_tool_policy.DetectorConfig()
                     ).with_types(upstream_types),
                 )[0]
+                if lifted_item_args:
+                    from preloop.services.human_items import ask_user_item_args
+
+                    ask_user_item_args.set(
+                        {
+                            key: upstream_arguments.pop(key)
+                            for key in lifted_item_args
+                            if key in upstream_arguments
+                        }
+                    )
 
         # ── Evaluate access rules (ToolAccessRule) ──────────────────────
         # This is the central enforcement point for all tool calls.
@@ -3251,7 +3347,7 @@ async def {internal_name}({params_str}):
                 _policy_decision = await evaluate_policy_async(
                     db=db,
                     tool_name=name,
-                    tool_args=arguments,
+                    tool_args=policy_arguments,
                     defer_note_scope=(
                         scope_server_name == BUILTIN_SERVER_NAME
                         and name not in self._proxied_tool_servers

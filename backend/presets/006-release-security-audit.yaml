@@ -550,6 +550,11 @@ prompt_template: |
     make EXACTLY ONE ask_user call for them all, batched, and ask for
     a STRUCTURED answer. Never one call per finding, never a second
     round, and never ask a human to type JSON into free text.
+    If ask_user lists kind and urgency (human items are on for the
+    account), set kind to decide for a choice, act when a person has to do
+    something, or provide when they have to supply information, and set
+    urgency to now only while you are blocked waiting for the answer
+    (today otherwise). Leave both out when ask_user does not list them.
     VEX-suppressed findings are not gate failures: they never appear in
     items, and a run whose only advisory is VEX-suppressed asks nothing
     at all.

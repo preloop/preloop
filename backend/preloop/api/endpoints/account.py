@@ -5790,4 +5790,7 @@ def get_native_approval_readiness(
         or defaults.get("native_tool_approvals")
         or "enforce"
     ) != "off"
+    from preloop.services.human_items import human_items_settings
+
+    result.human_items = human_items_settings(account.meta_data)
     return result
