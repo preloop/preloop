@@ -125,23 +125,42 @@ try {
 
   # Require one unambiguous checksum before replacing or executing the CLI.
   # A failed download or verification leaves any existing installation intact.
-  Invoke-WebRequest -Uri $checksumsUrl -OutFile $checksumsTmp -UseBasicParsing
-  $expectedHashes = @()
-  foreach ($line in Get-Content -LiteralPath $checksumsTmp) {
-    if ([string]::IsNullOrWhiteSpace($line)) { continue }
-    if ($line -notmatch '^\s*([0-9A-Fa-f]{64})\s+\*?(\S+)\s*$') {
-      throw "Malformed release SHA256SUMS; installation stopped."
+  # A mismatch always stops. When SHA256SUMS cannot be downloaded or has no
+  # entry for this asset, PRELOOP_INSTALL_ALLOW_UNVERIFIED=1 installs with a
+  # warning, as in install-cli.sh.
+  $allowUnverified = $env:PRELOOP_INSTALL_ALLOW_UNVERIFIED -eq '1'
+  $sumsAvailable = $true
+  try {
+    Invoke-WebRequest -Uri $checksumsUrl -OutFile $checksumsTmp -UseBasicParsing
+  } catch {
+    if (-not $allowUnverified) {
+      throw "Could not download SHA256SUMS, so the download cannot be verified. Installation stopped. Retry later, or set PRELOOP_INSTALL_ALLOW_UNVERIFIED=1 to install without verification."
     }
-    if ($Matches[2] -ceq $asset) { $expectedHashes += $Matches[1] }
+    Write-Warning "Could not download SHA256SUMS; continuing without verification (PRELOOP_INSTALL_ALLOW_UNVERIFIED=1)."
+    $sumsAvailable = $false
   }
-  if ($expectedHashes.Count -ne 1) {
-    throw "Expected exactly one SHA256 checksum for $asset; found $($expectedHashes.Count). Installation stopped."
+  if ($sumsAvailable) {
+    $expectedHashes = @()
+    foreach ($line in Get-Content -LiteralPath $checksumsTmp) {
+      if ([string]::IsNullOrWhiteSpace($line)) { continue }
+      if ($line -notmatch '^\s*([0-9A-Fa-f]{64})\s+\*?(\S+)\s*$') {
+        throw "Malformed release SHA256SUMS; installation stopped."
+      }
+      if ($Matches[2] -ceq $asset) { $expectedHashes += $Matches[1] }
+    }
+    if ($expectedHashes.Count -eq 0 -and $allowUnverified) {
+      Write-Warning "SHA256SUMS has no checksum for $asset; continuing without verification (PRELOOP_INSTALL_ALLOW_UNVERIFIED=1)."
+    } else {
+      if ($expectedHashes.Count -ne 1) {
+        throw "Expected exactly one SHA256 checksum for $asset; found $($expectedHashes.Count). Installation stopped. Set PRELOOP_INSTALL_ALLOW_UNVERIFIED=1 to install without verification."
+      }
+      $actualHash = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash
+      if (-not $actualHash.Equals($expectedHashes[0], [StringComparison]::OrdinalIgnoreCase)) {
+        throw "SHA256 verification failed for $asset; installation stopped."
+      }
+      Write-Host "  SHA256 verified"
+    }
   }
-  $actualHash = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash
-  if (-not $actualHash.Equals($expectedHashes[0], [StringComparison]::OrdinalIgnoreCase)) {
-    throw "SHA256 verification failed for $asset; installation stopped."
-  }
-  Write-Host "  SHA256 verified"
 
   # Preserve download-zone metadata and let Windows security evaluate the file.
   Move-Item -Force -LiteralPath $tmp -Destination $target

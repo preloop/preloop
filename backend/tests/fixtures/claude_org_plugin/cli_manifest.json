@@ -1,0 +1,38 @@
+{
+  "_comment": "Example of preloop.cli-manifest.v1 (#2867) with synthetic hashes. Served at GET /install/cli-manifest.json and GET /api/v1/claude-org/devices/cli-manifest; the release workflow renders the real one from SHA256SUMS (scripts/render-cli-manifest.sh).",
+  "schema": "preloop.cli-manifest.v1",
+  "version": "1.1.0",
+  "min_version": "1.1.0",
+  "assets": {
+    "darwin-arm64": {
+      "url": "https://github.com/preloop/preloop/releases/download/v1.1.0/preloop-darwin-arm64",
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "size": 41234567
+    },
+    "darwin-amd64": {
+      "url": "https://github.com/preloop/preloop/releases/download/v1.1.0/preloop-darwin-amd64",
+      "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "size": 41234568
+    },
+    "linux-amd64": {
+      "url": "https://github.com/preloop/preloop/releases/download/v1.1.0/preloop-linux-amd64",
+      "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "size": 41234569
+    },
+    "linux-arm64": {
+      "url": "https://github.com/preloop/preloop/releases/download/v1.1.0/preloop-linux-arm64",
+      "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+      "size": 41234570
+    },
+    "windows-amd64": {
+      "url": "https://github.com/preloop/preloop/releases/download/v1.1.0/preloop-windows-amd64.exe",
+      "sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "size": 41234571
+    },
+    "windows-arm64": {
+      "url": "https://github.com/preloop/preloop/releases/download/v1.1.0/preloop-windows-arm64.exe",
+      "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+      "size": 41234572
+    }
+  }
+}

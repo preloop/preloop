@@ -175,31 +175,43 @@ if ! curl -fsSL "$URL" -o "$DOWNLOAD_PATH"; then
   exit 1
 fi
 
-# SHA256SUMS verification is defense in depth. Do not block installation if
-# GitHub's checksum asset is temporarily unavailable or malformed.
+# The download is installed only when its SHA-256 matches the release's
+# SHA256SUMS. A mismatch always stops the install and deletes the file. When
+# the check cannot run (SHA256SUMS unreachable, no entry for this asset, no
+# hash tool) the install also stops, unless PRELOOP_INSTALL_ALLOW_UNVERIFIED=1
+# is set, which installs with a warning.
+unverified() {
+  if [ "${PRELOOP_INSTALL_ALLOW_UNVERIFIED:-}" = "1" ]; then
+    echo "Warning: $1; continuing without verification (PRELOOP_INSTALL_ALLOW_UNVERIFIED=1)." >&2
+    return 0
+  fi
+  rm -f "$DOWNLOAD_PATH"
+  echo "Error: $1, so the download cannot be verified. Installation stopped." >&2
+  echo "Retry later, or set PRELOOP_INSTALL_ALLOW_UNVERIFIED=1 to install without verification." >&2
+  exit 1
+}
+
 if curl -fsSL "$CHECKSUMS_URL" -o "${TMP_DIR}/SHA256SUMS"; then
-  expected_hash="$(awk -v asset="$ASSET" '$2 == asset || $2 == "*" asset { print $1; exit }' "${TMP_DIR}/SHA256SUMS")"
-  if [ -z "$expected_hash" ]; then
-    echo "Warning: could not find a SHA256 checksum for ${ASSET}; continuing without verification." >&2
-  elif command -v sha256sum >/dev/null 2>&1; then
-    actual_hash="$(sha256sum "$DOWNLOAD_PATH" | awk '{print $1}')"
-    if [ "$actual_hash" != "$expected_hash" ]; then
-      echo "Warning: SHA256 verification failed for ${ASSET}; continuing with the downloaded file." >&2
-    else
-      echo "  SHA256 verified"
-    fi
+  expected_hash="$(awk -v asset="$ASSET" '$2 == asset || $2 == "*" asset { print tolower($1); exit }' "${TMP_DIR}/SHA256SUMS")"
+  actual_hash=""
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual_hash="$(sha256sum "$DOWNLOAD_PATH" | awk '{print tolower($1)}')"
   elif command -v shasum >/dev/null 2>&1; then
-    actual_hash="$(shasum -a 256 "$DOWNLOAD_PATH" | awk '{print $1}')"
-    if [ "$actual_hash" != "$expected_hash" ]; then
-      echo "Warning: SHA256 verification failed for ${ASSET}; continuing with the downloaded file." >&2
-    else
-      echo "  SHA256 verified"
-    fi
+    actual_hash="$(shasum -a 256 "$DOWNLOAD_PATH" | awk '{print tolower($1)}')"
+  fi
+  if [ -z "$expected_hash" ]; then
+    unverified "SHA256SUMS has no checksum for ${ASSET}"
+  elif [ -z "$actual_hash" ]; then
+    unverified "no SHA-256 tool (sha256sum or shasum) is available"
+  elif [ "$actual_hash" != "$expected_hash" ]; then
+    rm -f "$DOWNLOAD_PATH"
+    echo "Error: SHA256 verification failed for ${ASSET}: the download does not match the release's SHA256SUMS. The file was deleted and nothing was installed." >&2
+    exit 1
   else
-    echo "Warning: no SHA256 tool is available; continuing without verification." >&2
+    echo "  SHA256 verified"
   fi
 else
-  echo "Warning: could not download SHA256SUMS; continuing without verification." >&2
+  unverified "could not download SHA256SUMS"
 fi
 
 chmod +x "$DOWNLOAD_PATH"

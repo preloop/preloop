@@ -8,7 +8,12 @@ from importlib.resources import files
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import (
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    Response,
+)
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -16,6 +21,7 @@ from preloop.config import MAX_CLIENT_VERSION, settings
 from preloop.installer import RELEASE_VERSION, render_installer
 from preloop.models.crud import crud_audit_log
 from preloop.models.db.session import get_db_session
+from preloop.services import cli_manifest
 from preloop.utils import get_client_ip_optional
 
 router = APIRouter(include_in_schema=False)
@@ -96,3 +102,26 @@ def get_installer(
             1,
         )
     return PlainTextResponse(content, headers=headers)
+
+
+@router.get("/install/cli-manifest.json")
+def get_cli_manifest() -> Response:
+    """The CLI manifest this instance pins: version, URLs and SHA-256 hashes.
+
+    Public, for documentation and for verifying a download by hand. Devices
+    use the same content at ``/api/v1/claude-org/devices/cli-manifest``.
+
+    Returns:
+        The manifest JSON.
+
+    Raises:
+        HTTPException: 404 when the build has no manifest (a development
+            build) or the operator's override does not validate.
+    """
+    manifest = cli_manifest.load()
+    if manifest is None:
+        raise HTTPException(404, "This instance does not pin a CLI release")
+    return JSONResponse(
+        manifest,
+        headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"},
+    )

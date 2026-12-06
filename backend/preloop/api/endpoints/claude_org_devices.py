@@ -37,6 +37,7 @@ from preloop.models.crud import (
 from preloop.models.db.session import get_db_session
 from preloop.schemas.claude_org_device import (
     ClaudeOrgDeviceClaim,
+    CliManifest,
     ClaudeOrgDeviceClaimResult,
     ClaudeOrgDeviceStatus,
     ClaudeOrgDeviceStatusResult,
@@ -45,6 +46,7 @@ from preloop.schemas.claude_org_device import (
     PluginReportResult,
 )
 from preloop.services import claude_org_devices as devices
+from preloop.services import cli_manifest
 from preloop.services import claude_org_plugin_report as plugin_report
 from preloop.services import extension_decision_set, rate_limit
 
@@ -354,3 +356,22 @@ def get_decisions(
             headers=headers,
         )
     return JSONResponse(extension_decision_set.render_json(decisions), headers=headers)
+
+
+@router.get(
+    "/cli-manifest",
+    response_model=CliManifest,
+    responses={**_REFUSALS, 404: {"description": "This build pins no CLI release"}},
+)
+def get_cli_manifest(
+    device: models.ClaudeOrgDevice = Depends(current_device),
+) -> Response:
+    """The CLI release this instance pins, with the SHA-256 of every asset.
+
+    The plugin's bootstrap starter and the inventory-only runner download
+    only an asset whose hash matches this manifest (#2867).
+    """
+    manifest = cli_manifest.load()
+    if manifest is None:
+        raise HTTPException(404, detail={"code": "no_manifest"})
+    return JSONResponse(manifest, headers={"Cache-Control": "no-cache"})

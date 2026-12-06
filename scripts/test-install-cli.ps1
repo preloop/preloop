@@ -28,6 +28,9 @@ if ($Case) {
   $env:INSTALL_DIR = Join-Path $TestRoot 'install'
   $env:USERPROFILE = Join-Path $TestRoot 'profile'
   $env:PRELOOP_TEST_EXECUTION_LOG = Join-Path $TestRoot 'executed.txt'
+  # Cases named *override* set the escape for an unverifiable download
+  # (#2867); a mismatch must still stop.
+  $env:PRELOOP_INSTALL_ALLOW_UNVERIFIED = if ($Case.Contains('override')) { '1' } else { '' }
   $fixtureHash = (Get-FileHash -LiteralPath $Fixture -Algorithm SHA256).Hash
 
   function Invoke-WebRequest {
@@ -37,7 +40,8 @@ if ($Case) {
     }
     if ($Uri.EndsWith('/SHA256SUMS')) {
       $valid = "$fixtureHash  preloop-windows-amd64.exe"
-      switch ($Case) {
+      $sumsCase = $Case -replace '^success-override-', '' -replace '-override$', ''
+      switch ($sumsCase) {
         'unavailable' {
           Set-Content -LiteralPath $OutFile -Value 'partial response' -Encoding ASCII
           throw 'Fixture checksum download failed.'
@@ -94,7 +98,8 @@ public static class InstallerFixture {
 }
 '@ -OutputAssembly $fixturePath -OutputType ConsoleApplication
   $expectedHash = (Get-FileHash -LiteralPath $fixturePath -Algorithm SHA256).Hash
-  $cases = @('success', 'success-binary', 'unavailable', 'malformed', 'missing', 'empty', 'duplicate', 'duplicate-malformed', 'mismatch', 'binary-unavailable', 'success-stdin-closed', 'success-stdin-pipe')
+  $cases = @('success', 'success-binary', 'unavailable', 'malformed', 'missing', 'empty', 'duplicate', 'duplicate-malformed', 'mismatch', 'binary-unavailable', 'success-stdin-closed', 'success-stdin-pipe',
+    'success-override-unavailable', 'success-override-missing', 'mismatch-override')
   foreach ($testCase in $cases) {
     $caseRoot = Join-Path $root $testCase
     $installDir = Join-Path $caseRoot 'install'
@@ -147,6 +152,10 @@ public static class InstallerFixture {
     Assert-True (Test-Path -LiteralPath $target) "$testCase removed the installed file."
     $actualHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
     $executionLog = Join-Path $caseRoot 'executed.txt'
+    if ($testCase.StartsWith('success-override-')) {
+      $stdoutText = Get-Content -LiteralPath (Join-Path $caseRoot 'stdout.txt') -Raw
+      Assert-True ("$stdoutText$stderr" -match 'without verification') "$testCase did not warn that the download is unverified."
+    }
     if ($success) {
       Assert-True ($actualHash -eq $expectedHash) "$testCase did not install the verified binary."
       Assert-True (Test-Path -LiteralPath $executionLog) "$testCase did not execute the verified binary."
