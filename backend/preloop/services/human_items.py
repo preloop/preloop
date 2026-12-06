@@ -1298,6 +1298,20 @@ def terminal_answer_allowed(row: Any, approvals_required: int, meta_data: Any) -
     )
 
 
+def default_applicable(row: Any) -> bool:
+    """Whether the platform may answer this item with its declared default.
+
+    Mirrors :func:`terminal_answer_allowed`: a default is one answer, so it
+    never stands in for a workflow that requires more than one approval, and
+    one option cannot fill a form question's schema. Such items stay open
+    and overdue for a person.
+    """
+    args = getattr(row, "tool_args", None)
+    workflow = getattr(row, "approval_workflow", None)
+    required = workflow.approvals_required if workflow is not None else 1
+    return required == 1 and not (isinstance(args, dict) and args.get("input_schema"))
+
+
 def terminal_answer_allowed_for(request_id: Any, *, meta: Any, db: Any = None) -> bool:
     """:func:`terminal_answer_allowed` for a stored row."""
     from preloop.models.crud import crud_approval_request
@@ -1348,6 +1362,7 @@ async def expire_due_items(
                     action = (
                         "default"
                         if default_is_permitted(row.tool_args, meta_data)
+                        and default_applicable(row)
                         else "overdue"
                     )
                 else:

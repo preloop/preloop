@@ -675,6 +675,58 @@ async def test_expire_defaults_holds_and_leaves_overdue(
     assert text is not None and "default applied on" in text
 
 
+async def test_a_default_never_answers_a_quorum_or_form_item(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    """A default is one answer: no quorum bypass, and no filling a form."""
+    due = (_utcnow() + timedelta(hours=25)).isoformat()
+    quorum = await _file(
+        api,
+        due=due,
+        default_option="eu",
+        apply_default_at_due=True,
+        approval_workflow="Quorum",
+    )
+    form = await _file(
+        api,
+        due=due,
+        default_option="eu",
+        apply_default_at_due=True,
+        input_schema={"type": "object", "properties": {"region": {"type": "string"}}},
+    )
+    with patch.object(hi, "_utcnow", return_value=_utcnow() + timedelta(hours=26)):
+        body = (await api.post(f"{BASE}/expire", headers=AUTH)).json()
+    assert body["defaulted"] == []
+    assert sorted(body["overdue"]) == sorted([quorum["id"], form["id"]])
+    for item in (quorum, form):
+        row = world.row(item["id"])
+        assert row.status == "pending" and row.defaulted_at is None
+    assert _pending_text(world, "github.com/example/app", _utcnow()) is None
+
+
+async def test_apply_item_default_refuses_a_quorum_item_under_the_lock(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    """The locked write re-checks eligibility even if a caller skips the plan."""
+    from preloop.models.db.session import get_async_db_session
+    from preloop.services.approval_service import ApprovalService
+
+    due = (_utcnow() + timedelta(hours=25)).isoformat()
+    filed = await _file(
+        api,
+        due=due,
+        default_option="eu",
+        apply_default_at_due=True,
+        approval_workflow="Quorum",
+    )
+    async with get_async_db_session() as db:
+        result = await ApprovalService(db, "http://test").apply_item_default(
+            uuid.UUID(filed["id"])
+        )
+    assert result is None
+    assert world.row(filed["id"]).status == "pending"
+
+
 async def test_auto_defaults_switched_off_leaves_the_item_overdue(
     api: httpx.AsyncClient, world: World
 ) -> None:

@@ -1352,14 +1352,17 @@ class ApprovalService:
         """Apply a due decide item's declared default under the row lock.
 
         The caller checked that the default is permitted. Returns the
-        defaulted row, or None when the item was no longer pending.
+        defaulted row, or None when the item was no longer pending, or when
+        a default cannot answer it (a quorum workflow or a form question).
         """
         approval_request = await self.get_approval_request_for_update(request_id)
         if approval_request is None or approval_request.status != "pending":
             await self.db.rollback()
             return None
+        from preloop.services.human_items import default_applicable
+
         default = (approval_request.tool_args or {}).get("default_option")
-        if not default:
+        if not default or not default_applicable(approval_request):
             await self.db.rollback()
             return None
         now = datetime.utcnow()
