@@ -419,9 +419,10 @@ still requires host maintenance with an exclusive maintenance window.
 The `backend-durations` job converts JUnit reports from successful whole-suite
 runs on main and saves node times. The planner uses the newest cache entry or
 the committed `.github/backend-shard-durations.json` fallback. The CI summary
-shows actual pytest wall time for each group. GitHub-hosted shards use tmpfs for
-their disposable Postgres container. The persistent local server uses its
-existing storage.
+shows actual pytest wall time for each group. GitHub-hosted shards use a
+disk-backed Docker volume for the disposable Postgres container. It holds the
+bulk test fixtures, worker databases and their write-ahead logs. The
+persistent local server uses its existing storage.
 
 The frontend planner uses `.github/frontend-browser-durations.json` to balance
 the current Web Test Runner inventory across two-page browser jobs. Inspect

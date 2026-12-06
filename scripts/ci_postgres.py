@@ -8,6 +8,9 @@ connection starts ``pgvector/pgvector:pg16`` bound to 127.0.0.1:5432, and
 the drop command removes that container. A server that answers and then
 rejects ``test_user`` is left alone.
 
+The disposable container keeps PGDATA on the image's disk-backed volume.
+Bulk fixtures and the WAL from all worker databases can exceed a tmpfs cap.
+
 The runner setup and the manual check are documented in
 ``.github/self-hosted-runners.md``.
 """
@@ -212,11 +215,6 @@ def _start_ephemeral_server(
         capture_output=True,
         text=True,
     )
-    storage = []
-    if os.environ.get("PRELOOP_CI_POSTGRES_TMPFS") == "true":
-        # Only the disposable container uses this path. Persistent runners'
-        # existing servers are untouched.
-        storage = ["--tmpfs", "/var/lib/postgresql/data:rw,size=1g"]
     subprocess.run(
         [
             "docker",
@@ -226,7 +224,6 @@ def _start_ephemeral_server(
             container,
             "-p",
             f"127.0.0.1:{port}:5432",
-            *storage,
             "-e",
             "POSTGRES_USER",
             "-e",

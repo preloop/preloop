@@ -354,18 +354,17 @@ def test_stale_sweep_matches_worker_clones() -> None:
     assert not ci_postgres._CI_DATABASE_NAME.fullmatch("preloop_ci_1_1_2_x")
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-def test_tmpfs_is_opt_in_for_the_ephemeral_container(
-    monkeypatch: pytest.MonkeyPatch, enabled: bool
+def test_ephemeral_postgres_uses_disk_for_bulk_test_data(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A hosted scratch database can use memory without changing persistent servers."""
-    calls = []
-    monkeypatch.setenv("PRELOOP_CI_POSTGRES_TMPFS", str(enabled).lower())
+    """Use the image's disk-backed PGDATA volume for bulk fixtures and WAL."""
+    calls: list[list[str]] = []
+    monkeypatch.setenv("PRELOOP_CI_POSTGRES_TMPFS", "true")
     monkeypatch.setattr(
         ci_postgres.subprocess, "run", lambda args, **_: calls.append(args)
     )
     ci_postgres._start_ephemeral_server(
         "test_user", "test_password", 15433, "preloop-ci-1-1-1"
     )
-    assert ("--tmpfs" in calls[1]) == enabled
+    assert "--tmpfs" not in calls[1]
     assert "127.0.0.1:15433:5432" in calls[1]

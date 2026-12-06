@@ -759,8 +759,6 @@ jobs:
         uses: ./.github/actions/install-ci-python-deps
 
       - name: Prepare Postgres
-        env:
-          PRELOOP_CI_POSTGRES_TMPFS: ${{ runner.environment == 'github-hosted' }}
         run: python scripts/ci_postgres.py prepare
 
       - name: Initialize database
