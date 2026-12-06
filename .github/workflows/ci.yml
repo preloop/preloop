@@ -774,11 +774,24 @@ jobs:
         with:
           name: backend-shard-plan
 
-      # A self-hosted slot shares its VM's CPUs with other slots, so it gets
-      # a fixed small worker count; hosted runners use every CPU they have.
+      # Self-hosted slots share CPUs. Accept 1 to 16 workers from the repo
+      # variable and default to 4. Hosted runners use their available CPUs.
+      - name: Select self-hosted shard workers
+        id: shard-workers
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        env:
+          CI_LOCAL_SHARD_WORKERS: ${{ vars.CI_LOCAL_SHARD_WORKERS }}
+        run: |
+          case "$CI_LOCAL_SHARD_WORKERS" in
+            [1-9]|1[0-6]) workers="$CI_LOCAL_SHARD_WORKERS" ;;
+            *) workers=4 ;;
+          esac
+          printf 'count=%s\n' "$workers" >> "$GITHUB_OUTPUT"
+
       - name: Run tests
         env:
-          SHARD_WORKERS: ${{ runner.environment == 'self-hosted' && '2' || 'auto' }}
+          SHARD_WORKERS: ${{ steps.shard-workers.outputs.count || 'auto' }}
           # The matrix comes from a job output; pass it as data, not code.
           SHARD_GROUP: ${{ matrix.group }}
         run: |

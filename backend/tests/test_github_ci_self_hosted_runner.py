@@ -65,6 +65,42 @@ def test_backend_shards_route_through_pick_runner_plan() -> None:
     assert "matrix.group - 1" not in str(backend)
 
 
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [
+        ("", "4"),
+        ("1", "1"),
+        ("8", "8"),
+        ("16", "16"),
+        ("0", "4"),
+        ("17", "4"),
+        ("2.5", "4"),
+        ("auto", "4"),
+    ],
+)
+def test_self_hosted_shard_worker_count(
+    tmp_path: Path, configured: str, expected: str
+) -> None:
+    """Use a valid private worker count or fall back to four."""
+    backend = load_ci_jobs()["test-backend"]
+    step = next(s for s in backend["steps"] if s.get("id") == "shard-workers")
+    assert step["if"] == "runner.environment == 'self-hosted'"
+    assert step["env"]["CI_LOCAL_SHARD_WORKERS"] == "${{ vars.CI_LOCAL_SHARD_WORKERS }}"
+
+    output = tmp_path / "output"
+    subprocess.run(
+        [step["shell"], "-eo", "pipefail", "-c", step["run"]],
+        env=dict(
+            os.environ,
+            CI_LOCAL_SHARD_WORKERS=configured,
+            GITHUB_OUTPUT=str(output),
+        ),
+        check=True,
+        timeout=15,
+    )
+    assert output.read_text() == f"count={expected}\n"
+
+
 def test_aws_canary_is_manual_on_main_and_runs_the_backend_shard() -> None:
     workflow = yaml.safe_load(CANARY.read_text())
     assert set(workflow.get("on", workflow.get(True))) == {"workflow_dispatch"}
