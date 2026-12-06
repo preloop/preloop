@@ -115,6 +115,13 @@ class ClaudeOrgDevice(Base):
             "connection_id",
             "last_session_id",
         ),
+        # Every device-token request resolves its device by api_key_id.
+        Index(
+            "ix_claude_org_device_api_key",
+            "api_key_id",
+            unique=True,
+            postgresql_where=text("api_key_id IS NOT NULL"),
+        ),
     )
 
     account_id: Mapped[uuid.UUID] = mapped_column(

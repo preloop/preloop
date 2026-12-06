@@ -426,6 +426,44 @@ requests**. Reload **Settings > Claude organization** to see how many routing
 failures are in the retained audit history, the latest error, and when it
 occurred.
 
+### Organization devices
+
+Turning on discovery for a connection
+(`PATCH /api/v1/account/claude-org-connections/{id}` with
+`"discovery_enabled": true`) creates an org enrollment key (`enro_`). The
+key is shown once, in that response. It goes into the managed settings
+block, and the Preloop plugin on each seat trades it for a device token of
+its own. The key can only claim devices.
+
+Each device has an identity state:
+
+- `claimed`: enrolled, identity not confirmed yet.
+- `verified`: a routed model request from the same Claude Code session
+  carried the same seat email, or an admin verified it.
+- `rejected`: the same session showed a different email, or an admin
+  rejected it. Its token stops working and it cannot claim again.
+
+A seat email may be missing when the plugin could not read it. Such a
+device stays `claimed` until an admin verifies it.
+
+Limits: five devices per seat email and `max_devices` per connection
+(1,000 by default, set on the connection).
+
+The admin routes live under
+`/api/v1/account/claude-org-connections/{id}`:
+
+| Route | Effect |
+|---|---|
+| `GET devices` | List devices with seat, member and states; filter by state |
+| `POST devices/{device}/verify`, `POST devices/{device}/reject` | Confirm or refuse a device |
+| `POST devices/{device}/offboard`, `POST devices/offboard-all` | Ask devices to remove the plugin's bootstrap; a device that has not confirmed after 30 days is offboarded anyway |
+| `POST enrollment-key/rotate` | Issue a new key; the previous one keeps working for seven days |
+| `POST enrollment-key/revoke` | Stop both keys at once; device tokens keep working |
+
+Disabling or deleting the connection stops the enrollment keys and every
+device token, and marks devices `offboarding`. If the connection is enabled
+again, each device claims again with the new key and starts over.
+
 ---
 
 ## Related
