@@ -3,6 +3,7 @@ import { esbuildPlugin } from '@web/dev-server-esbuild';
 import { defaultReporter, SESSION_STATUS } from '@web/test-runner';
 import fs from 'fs/promises';
 import path from 'path';
+import { sessionReporter } from './scripts/ci-browser-tests.mjs';
 import { reportFlake } from './scripts/ci-flake-report.mjs';
 import { testConcurrency } from './scripts/test-concurrency.mjs';
 import { desktopMockServerPlugin } from './scripts/desktop-mock-server.mjs';
@@ -10,6 +11,13 @@ import { desktopMockServerPlugin } from './scripts/desktop-mock-server.mjs';
 const headed = process.env.HEADED === 'true';
 const concurrency = testConcurrency();
 const retryTests = process.env.PRELOOP_CI_TEST_RETRY === '1';
+const reports = [];
+if (process.env.PRELOOP_BROWSER_TIMINGS) {
+  reports.push(timingReporter(process.env.PRELOOP_BROWSER_TIMINGS));
+}
+if (process.env.PRELOOP_BROWSER_SESSION_RESULTS) {
+  reports.push(sessionReporter(process.env.PRELOOP_BROWSER_SESSION_RESULTS));
+}
 
 function timingReporter(output) {
   const started = new Map();
@@ -77,9 +85,7 @@ const dynamicPortPlugin = {
 export default {
   ...(concurrency === undefined ? {} : { concurrency }),
   ...(dynamicPort ? { port: 0, testsStartTimeout: 60_000 } : {}),
-  ...(process.env.PRELOOP_BROWSER_TIMINGS
-    ? { reporters: [defaultReporter(), timingReporter(process.env.PRELOOP_BROWSER_TIMINGS)] }
-    : {}),
+  ...(reports.length ? { reporters: [defaultReporter(), ...reports] } : {}),
   plugins: [
     ...(dynamicPort ? [dynamicPortPlugin] : []),
     cssInlinePlugin,

@@ -92,13 +92,13 @@ jobs:
 
   capacity-backend:
     if: github.repository == 'preloop/preloop' && github.event_name == 'workflow_dispatch' && inputs.capacity_test
-    name: Capacity backend group ${{ matrix.group }} (${{ matrix.pool }})
-    runs-on: ${{ fromJSON(matrix.pool == 'uniform' && '["self-hosted","Linux","X64","preloop-ci-uniform","preloop-ci-local","preloop-ci-postgres"]' || '"ubuntu-24.04"') }}
+    name: Capacity backend group ${{ matrix.group }} (${{ matrix.runner_type }})
+    runs-on: ${{ fromJSON(matrix.runner_type == 'private' && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"') }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        pool: [hosted, uniform]
+        runner_type: [hosted, private]
         group: ${{ fromJSON(inputs.slots == '7' && '[1,2,3,4,5]' || '[1,2,3,4]') }}
     env:
       PRELOOP_DISABLE_TELEMETRY: 'true'
@@ -114,11 +114,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: $/.github/actions/setup-ci-python
+      - uses: ./.github/actions/setup-ci-python
         id: python
         with:
           python-version: '3.11'
-      - uses: $/.github/actions/install-ci-python-deps
+      - uses: ./.github/actions/install-ci-python-deps
       - name: Prepare Postgres and backend plan
         run: |
           python scripts/ci_postgres.py prepare
@@ -138,13 +138,13 @@ jobs:
 
   capacity-light:
     if: github.repository == 'preloop/preloop' && github.event_name == 'workflow_dispatch' && inputs.capacity_test
-    name: Capacity CLI Fast (${{ matrix.pool }})
-    runs-on: ${{ fromJSON(matrix.pool == 'uniform' && '["self-hosted","Linux","X64","preloop-ci-uniform","preloop-ci-local"]' || '"ubuntu-24.04"') }}
+    name: Capacity CLI Fast (${{ matrix.runner_type }})
+    runs-on: ${{ fromJSON(matrix.runner_type == 'private' && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"') }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        pool: [hosted, uniform]
+        runner_type: [hosted, private]
     env:
       PRELOOP_DISABLE_TELEMETRY: 'true'
       XDG_CONFIG_HOME: ''
@@ -163,11 +163,11 @@ jobs:
 
   capacity-browser:
     if: github.repository == 'preloop/preloop' && github.event_name == 'workflow_dispatch' && inputs.capacity_test
-    name: Capacity browser fixture (${{ matrix.pool }})
+    name: Capacity browser fixture (${{ matrix.runner_type }})
     strategy:
       fail-fast: false
       matrix:
-        pool: [hosted, uniform]
-    uses: $/.github/workflows/browser-fixture.yml
+        runner_type: [hosted, private]
+    uses: ./.github/workflows/browser-fixture.yml
     with:
-      runner: ${{ matrix.pool == 'uniform' && '["self-hosted","Linux","X64","preloop-ci-uniform","preloop-ci-local","preloop-ci-browser"]' || '"ubuntu-24.04"' }}
+      runner: ${{ matrix.runner_type == 'private' && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"' }}

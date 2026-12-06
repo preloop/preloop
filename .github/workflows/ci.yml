@@ -131,7 +131,6 @@ jobs:
         id: pick
         env:
           GH_TOKEN: ${{ github.token }}
-          RUNNER_READ_TOKEN: ${{ secrets.CI_RUNNER_READ_TOKEN }}
           CI_HOSTED_MAX: ${{ vars.CI_HOSTED_MAX }}
           TRUSTED_SOURCE: ${{ github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
           CI_BATCH: >-
@@ -170,7 +169,6 @@ jobs:
         id: pick
         env:
           GH_TOKEN: ${{ github.token }}
-          RUNNER_READ_TOKEN: ${{ secrets.CI_RUNNER_READ_TOKEN }}
           CI_HOSTED_MAX: ${{ vars.CI_HOSTED_MAX }}
           TRUSTED_SOURCE: ${{ github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
           CI_BATCH: >-
@@ -464,7 +462,6 @@ jobs:
         id: pick
         env:
           GH_TOKEN: ${{ github.token }}
-          RUNNER_READ_TOKEN: ${{ secrets.CI_RUNNER_READ_TOKEN }}
           CI_HOSTED_MAX: ${{ vars.CI_HOSTED_MAX }}
           TRUSTED_SOURCE: ${{ github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
           CI_BATCH: >-
@@ -1016,7 +1013,7 @@ jobs:
           TEST_FILES: ${{ toJSON(matrix.files) }}
         run: |
           mapfile -t files < <(jq -r '.[]' <<< "$TEST_FILES")
-          ./node_modules/.bin/web-test-runner "${files[@]}"
+          node scripts/ci-browser-tests.mjs "${files[@]}"
 
       - name: Retain browser case durations
         if: matrix.kind == 'browser'

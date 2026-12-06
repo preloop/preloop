@@ -104,3 +104,22 @@ test('parallel CI browser runners use the ports their servers actually bound', (
   });
   assert.equal(result.status, 0, result.stderr || String(result.error));
 });
+
+test('only browser startup failures before assertions qualify for a session retry', async () => {
+  const { sessionOutcome } = await import('./ci-browser-tests.mjs');
+  const startup = {
+    passed: false,
+    errors: [{ message: 'Could not import your test module. Check browser logs.' }],
+    testResults: { suites: [], tests: [] },
+  };
+  assert.equal(sessionOutcome(startup), 'retry');
+  assert.equal(sessionOutcome({ ...startup, passed: true }), 'passed');
+  assert.equal(sessionOutcome({
+    ...startup,
+    testResults: { suites: [{ suites: [], tests: [{ passed: false }] }], tests: [] },
+  }), 'failed');
+  assert.equal(sessionOutcome({
+    ...startup,
+    errors: [{ message: 'Browser tests did not finish within 120000ms.' }],
+  }), 'failed');
+});

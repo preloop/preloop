@@ -22,7 +22,7 @@ on:
   workflow_dispatch:
     inputs:
       execution_host_tests:
-        description: Run on the isolated ephemeral test runner
+        description: Run a reduced smoke on shared private CI capacity
         type: boolean
         default: false
 
@@ -39,7 +39,7 @@ jobs:
     permissions:
       contents: read
     name: Fuzz ${{ matrix.target }}
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.execution_host_tests && 'gce-tests-only' || (fromJSON(inputs.runner_routes || '[]')[strategy.job-index] || fromJSON(inputs.runner || '"ubuntu-24.04"')) }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.execution_host_tests && fromJSON('["self-hosted","preloop-ci"]') || (fromJSON(inputs.runner_routes || '[]')[strategy.job-index] || fromJSON(inputs.runner || '"ubuntu-24.04"')) }}
     timeout-minutes: 20
     strategy:
       fail-fast: false

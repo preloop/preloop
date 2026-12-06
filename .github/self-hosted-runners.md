@@ -439,28 +439,25 @@ GitHub can reuse those outputs when a retry skips a successful picker.
    includes queued and running hosted Linux, Windows and macOS jobs from all
    workflows in this repository. If other repositories share the allowance,
    set the variable to the budget available to this repository.
-2. Take an idle private registration in order: AWS execution
-   (`preloop-ci-pool-aws`), dip (`preloop-ci-pool-dip`), other local
-   (`preloop-ci-pool-local`), and then AWS autoscaling
-   (`preloop-ci-pool-asg`). Existing pool and generic queues consume idle
-   capacity before new assignments.
-3. When all observed pools are busy, request `[self-hosted, preloop-ci]`.
-   Any registered CI pool can claim the job. The resulting GitHub
-   `workflow_job: queued` event is the ASG scale-out signal. The autoscaler
-   must match the generic label pair and deduplicate by job ID. Newly
-   launched instances must register with both `preloop-ci` and
-   `preloop-ci-pool-asg`. The external controller owns the scaling policy
-   and should re-check that a job is still queued before provisioning.
+2. Queue overflow on `[self-hosted, preloop-ci]`. Any eligible private
+   runner may claim the job. The fixed AWS execution, dip and other local
+   runners are always available to claim work before the scaler adds
+   capacity. Pool labels only identify registrations for monitoring and
+   draining, including `preloop-ci-pool-asg` on newly launched instances.
 
-Every pool registration carries `preloop-ci`, `self-hosted` and exactly one
-pool label. The picker uses `CI_RUNNER_READ_TOKEN` (repository Administration
-read) for one inventory page and the workflow token (Actions read) for a
-bounded queue estimate. GitHub's REST API exposes job labels per run, so
-the estimate reads up to 16 runs' job pages once per batch. A truncated
-estimate assumes hosted is full. A failed API read or an unavailable
-inventory credential leaves dynamically routed jobs on hosted runners.
-Use the organization Actions usage view during sustained queue pressure
-to verify the default allowance.
+The shared AWS autoscaler monitors GitHub's `workflow_job: queued` events
+for the common label pair and pending GitLab jobs that match the shared
+runner tags. It adds capacity when eligible demand is waiting and no fixed
+runner can take it, then scales in idle AWS capacity. Burst instances
+register on both forges. The external controller checks that work is still
+pending before provisioning and deduplicates events by forge and job ID.
+
+The picker uses the workflow token (Actions read) for one bounded queue
+estimate. GitHub's REST API exposes job labels per run, so the estimate
+reads up to 16 runs' job pages once per batch. A truncated estimate assumes
+hosted is full. A failed API read leaves dynamically routed jobs on hosted
+runners. Use the organization Actions usage view during sustained queue
+pressure to verify the default allowance.
 
 Trusted pushes, main's scheduled CI and same-repository pull requests
 excluding Dependabot can route privately. Forks, Dependabot, merge queue
@@ -473,7 +470,8 @@ and Windows and macOS parity legs need their corresponding operating systems.
 
 Backend pytest, Go CLI and egress tests, and frontend browser suites retry
 failed test cases once. A recovered flake appears as a warning annotation and
-in the job summary. Build, lint, formatting and type-check commands execute
+in the job summary. Browser sessions that fail to load before running a test
+get one new session. Build, lint, formatting and type-check commands execute
 once. A persistent test failure keeps its failing status.
 
 For infrastructure failures before the run finishes, configure the GitHub
@@ -526,7 +524,7 @@ xdist worker count for each self-hosted backend shard. Set it to an integer
 from `1` to `16`. An unset or invalid value uses `4`. Each shard caps its
 worker count at the runner's available CPUs (`nproc`) and logs both counts.
 Slots on the same host can still share CPUs, so tune the setting using shard
-timings and host load. GitHub-hosted shards use `auto`. The separate AWS canary
+timings and host load. GitHub-hosted shards use `auto`. The separate private backend canary
 uses a fixed two-worker baseline for its rollout check.
 
 The full-suite duration job refreshes the weights from JUnit artifacts. The
@@ -573,12 +571,9 @@ allow the runner to invoke that helper through sudo. It sets both
 `PRELOOP_DISABLE_TELEMETRY` and `PRELOOP_DISCOVERY_OFFLINE`, then drops to
 the invoking UID and GID before executing the fixture.
 
-The dedicated `gce-tests-only` pool accepts the `fuzz.yml` manual dispatch
-with `execution_host_tests: true`. It runs a restricted Kubernetes pod per
-assignment, with a new workspace and a reduced fuzz budget. The CI picker
-excludes that pool, including when a registration carries other labels.
-The pool shares an execution host with general runners. Its registrations
-add no CPU capacity to the general pool.
+The `fuzz.yml` manual dispatch with `execution_host_tests: true` runs a
+reduced fuzz budget on the shared private queue. Keep isolated runner
+registrations without `preloop-ci` outside that queue.
 
 ### CI token permissions and Scorecard
 
@@ -605,7 +600,7 @@ draft and upload verified assets. VirusTotal submission uses Contents read.
    with the routing release.
 4. Observe a complete trusted CI run, including overflow, before retiring
    any legacy registration. Drain obsolete slots before stopping them.
-   Leave `gce-tests-only` outside the shared queue.
+   Leave isolated registrations outside the shared queue.
 5. For rollback, revert the router while the legacy labels and services
    are still available. For an image regression, restore the previous
    digest and restart idle uniform slots one at a time.

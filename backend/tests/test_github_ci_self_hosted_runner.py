@@ -6,7 +6,6 @@ import importlib.util
 import json
 import os
 import subprocess
-from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -79,7 +78,7 @@ def test_self_hosted_shard_worker_count(
     )
 
 
-def test_aws_canary_is_manual_on_main_and_runs_the_backend_shard() -> None:
+def test_private_canary_is_manual_on_main_and_runs_the_backend_shard() -> None:
     workflow = yaml.safe_load(CANARY.read_text())
     assert set(workflow.get("on", workflow.get(True))) == {"workflow_dispatch"}
     assert list(workflow["jobs"]) == ["backend"]
@@ -87,12 +86,12 @@ def test_aws_canary_is_manual_on_main_and_runs_the_backend_shard() -> None:
     assert canary["if"] == (
         "github.repository == 'preloop/preloop' && github.ref == 'refs/heads/main'"
     )
-    assert canary["runs-on"] == ["self-hosted", "preloop-ci-aws"]
+    assert canary["runs-on"] == ["self-hosted", "preloop-ci"]
     steps = {step.get("name"): step for step in canary["steps"]}
-    assert steps["Set up Python"]["uses"] == "$/.github/actions/setup-ci-python"
+    assert steps["Set up Python"]["uses"] == "./.github/actions/setup-ci-python"
     assert (
         steps["Install dependencies"]["uses"]
-        == "$/.github/actions/install-ci-python-deps"
+        == "./.github/actions/install-ci-python-deps"
     )
     assert "plan --budget" in step_script(canary, "Plan backend shards")
     run_tests = next(s for s in canary["steps"] if s.get("name") == "Run tests")
@@ -108,10 +107,10 @@ def test_aws_canary_is_manual_on_main_and_runs_the_backend_shard() -> None:
 
 
 @pytest.mark.parametrize("result", ["measured", "no test step", "api error"])
-def test_aws_canary_reports_available_timings(tmp_path: Path, result: str) -> None:
+def test_private_canary_reports_available_timings(tmp_path: Path, result: str) -> None:
     steps: list[dict[str, str]] = []
     run_job = {
-        "name": "AWS backend shard canary",
+        "name": "Private backend shard canary",
         "created_at": "2026-12-04T22:00:00Z",
         "started_at": "2026-12-04T22:01:00Z",
         "steps": steps,
@@ -243,85 +242,28 @@ def test_test_jobs_are_bounded_and_start_clean() -> None:
 
 
 @pytest.mark.parametrize(
-    ("hosted_free", "idle_pools", "expected"),
+    ("hosted_free", "trusted", "expected"),
     [
-        (1, ["aws", "dip", "local", "asg"], "ubuntu-24.04"),
-        (0, ["aws", "dip", "local", "asg"], "aws"),
-        (0, ["dip", "local", "asg"], "dip"),
-        (0, ["local", "asg"], "local"),
-        (0, ["asg"], "asg"),
-        (0, [], None),
+        (2, True, ["ubuntu-24.04", "ubuntu-24.04"]),
+        (1, True, ["ubuntu-24.04", ["self-hosted", "preloop-ci"]]),
+        (0, True, [["self-hosted", "preloop-ci"]] * 2),
+        (0, False, ["ubuntu-24.04", "ubuntu-24.04"]),
     ],
 )
-def test_pool_priority(
-    hosted_free: int, idle_pools: list[str], expected: str | None
+def test_routing_uses_only_hosted_and_shared_private_labels(
+    hosted_free: int,
+    trusted: bool,
+    expected: list,
 ) -> None:
-    """Routing depends only on capacity and priority, regardless of job type."""
-    idle = Counter(f"preloop-ci-pool-{pool}" for pool in idle_pools)
-    route = picker.routes({"backend": 1}, hosted_free, idle, private=True)["backend"][0]
-    if expected == "ubuntu-24.04":
-        assert route == expected
-    else:
-        labels = ["self-hosted", "preloop-ci"]
-        if expected:
-            labels.append(f"preloop-ci-pool-{expected}")
-        assert route == labels
+    """Consume hosted slots once before putting jobs on the shared queue."""
+    assert picker.routes(
+        {"backend": 1, "frontend": 1, "skipped": 0},
+        hosted_free,
+        private=trusted,
+    ) == {"backend": expected[:1], "frontend": expected[1:], "skipped": []}
 
 
-def test_batch_consumes_each_observed_slot_once() -> None:
-    """Matrix legs consume slots individually and share their batch snapshot."""
-    routes = picker.routes(
-        {"backend": 3, "frontend": 2, "skipped": 0},
-        1,
-        Counter({"preloop-ci-pool-aws": 1, "preloop-ci-pool-dip": 1}),
-        private=True,
-    )
-    assert routes == {
-        "backend": [
-            picker.HOSTED,
-            [*picker.PRIVATE, picker.POOLS[0]],
-            [*picker.PRIVATE, picker.POOLS[1]],
-        ],
-        "frontend": [picker.PRIVATE, picker.PRIVATE],
-        "skipped": [],
-    }
-
-
-def _runner(
-    pool: str,
-    *,
-    busy: bool = False,
-    status: str = "online",
-    extra: tuple[str, ...] = (),
-) -> dict:
-    """Create one synthetic registration."""
-    labels = ["self-hosted", "preloop-ci", f"preloop-ci-pool-{pool}", *extra]
-    return {
-        "labels": [{"name": label} for label in labels],
-        "busy": busy,
-        "status": status,
-    }
-
-
-def test_idle_slots_exclude_busy_offline_and_reserved_runners() -> None:
-    """Pool queues and the shared queue spend observed capacity before new work."""
-    runners = [
-        _runner("aws"),
-        _runner("aws", busy=True),
-        _runner("dip"),
-        _runner("local", status="offline"),
-        _runner("local", extra=("gce-tests-only",)),
-        _runner("asg", extra=("preloop-ci-pool-dip",)),
-        _runner("asg"),
-    ]
-    idle = picker.idle_capacity(
-        runners,
-        Counter({"preloop-ci-pool-aws": 1, "preloop-ci": 1}),
-    )
-    assert idle == Counter({"preloop-ci-pool-asg": 1})
-
-
-def test_queue_estimate_counts_all_hosted_platforms_and_private_queues(
+def test_queue_estimate_counts_all_hosted_platforms(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The snapshot charges waiting demand and reads each run only once."""
@@ -341,7 +283,7 @@ def test_queue_estimate_counts_all_hosted_platforms_and_private_queues(
                 ("waiting", ["macos-26-intel"]),
                 ("completed", ["ubuntu-latest"]),
                 ("queued", picker.PRIVATE),
-                ("queued", [*picker.PRIVATE, picker.POOLS[0]]),
+                ("queued", [*picker.PRIVATE, "preloop-ci-pool-aws"]),
                 ("in_progress", picker.PRIVATE),
                 ("queued", []),
             ]
@@ -349,16 +291,12 @@ def test_queue_estimate_counts_all_hosted_platforms_and_private_queues(
         return {"total_count": len(jobs), "jobs": jobs}
 
     monkeypatch.setattr(picker, "get", get)
-    assert picker.queue_estimate("workflow-token") == (
-        3,
-        Counter({picker.COMMON: 1, picker.POOLS[0]: 1}),
-        False,
-    )
+    assert picker.queue_estimate("workflow-token") == (3, False)
     assert len(calls) == 3
 
 
 @pytest.mark.parametrize(
-    ("trusted", "inventory_failure", "attempt", "private"),
+    ("trusted", "api_failure", "attempt", "private"),
     [
         (True, False, "1", True),
         (True, False, "2", True),
@@ -370,35 +308,28 @@ def test_picker_credentials_and_fallback(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     trusted: bool,
-    inventory_failure: bool,
+    api_failure: bool,
     attempt: str,
     private: bool,
 ) -> None:
-    """Only trusted sources can use a separate read credential for inventory."""
+    """Only trusted sources check queue pressure, using the workflow read token."""
 
-    def get(path: str, token: str) -> dict:
-        assert trusted and token == "inventory-token"
-        assert path == "runners?per_page=100"
-        if inventory_failure:
-            raise OSError("inventory unavailable")
-        return {"runners": [_runner("aws", busy=True)]}
-
-    def estimate(token: str) -> tuple[int, Counter[str], bool]:
-        assert token == "workflow-token"
-        return 2, Counter(), False
+    def estimate(token: str) -> tuple[int, bool]:
+        assert trusted and token == "workflow-token"
+        if api_failure:
+            raise OSError("queue unavailable")
+        return 2, False
 
     output = tmp_path / "output"
     for key, value in {
         "TRUSTED_SOURCE": str(trusted).lower(),
         "GITHUB_RUN_ATTEMPT": attempt,
-        "RUNNER_READ_TOKEN": "inventory-token",
         "GH_TOKEN": "workflow-token",
         "CI_BATCH": '{"backend":2}',
         "CI_HOSTED_MAX": "3",
         "GITHUB_OUTPUT": str(output),
     }.items():
         monkeypatch.setenv(key, value)
-    monkeypatch.setattr(picker, "get", get)
     monkeypatch.setattr(picker, "queue_estimate", estimate)
     picker.main()
     outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
@@ -407,6 +338,20 @@ def test_picker_credentials_and_fallback(
     }
     assert outputs["overflow"] == str(private).lower()
     assert outputs["private_backend"] == str(private).lower()
+
+
+def test_no_workflow_selects_private_pools() -> None:
+    """Private pool labels identify registrations and never constrain jobs."""
+    for workflow in (REPO_ROOT / ".github/workflows").glob("*.yml"):
+        assert not any(
+            label in workflow.read_text()
+            for label in (
+                "preloop-ci-pool-",
+                "preloop-ci-aws",
+                "preloop-ci-local",
+                "gce-tests-only",
+            )
+        ), workflow.name
 
 
 def test_ci_uses_fresh_batches_and_keeps_platform_specific_jobs_hosted() -> None:
