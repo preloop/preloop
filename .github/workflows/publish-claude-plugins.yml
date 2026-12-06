@@ -1,0 +1,101 @@
+# Publishes the Claude Code plugin marketplace to the public repository
+# preloop/claude-plugins (issue #2863).
+#
+# Claude Code clones a marketplace repository on every seat, so the plugins
+# are published to a small repository of their own instead of the product
+# repository. The source stays in runtime-plugins/claude-org-governance.
+#
+# One-time setup (repository admin):
+#   1. Create the public repository preloop/claude-plugins (empty, default
+#      branch main).
+#   2. Create an SSH deploy key with write access on it and store the private
+#      key as the secret CLAUDE_PLUGINS_DEPLOY_KEY in the `release`
+#      environment of this repository.
+# Without the secret the job builds and verifies, then stops before pushing.
+#
+# A run builds the marketplace, verifies it, and pushes one commit naming the
+# source commit. Rolling back a bad plugin release is a revert in
+# preloop/claude-plugins (seats pick it up slowly; policy stays on the server).
+
+name: Publish Claude plugins
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'runtime-plugins/claude-org-governance/marketplace.json'
+      - 'runtime-plugins/claude-org-governance/marketplace-README.md'
+      - 'runtime-plugins/claude-org-governance/plugins/**'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build and verify without pushing'
+        type: boolean
+        default: true
+
+concurrency:
+  group: publish-claude-plugins
+  cancel-in-progress: false
+
+env:
+  PRELOOP_DISABLE_TELEMETRY: "true"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/claude-org-plugin.yml
+
+  publish:
+    name: Push to preloop/claude-plugins
+    needs: test
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the marketplace
+        run: sh runtime-plugins/claude-org-governance/build/build-marketplace.sh "$RUNNER_TEMP/marketplace"
+
+      - name: Verify versions agree
+        run: sh runtime-plugins/claude-org-governance/build/check-versions.sh "$RUNNER_TEMP/marketplace"
+
+      - name: Push
+        env:
+          DEPLOY_KEY: ${{ secrets.CLAUDE_PLUGINS_DEPLOY_KEY }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "Dry run: built and verified, not pushing."
+            exit 0
+          fi
+          if [ -z "$DEPLOY_KEY" ]; then
+            echo "::warning::CLAUDE_PLUGINS_DEPLOY_KEY is not set; not publishing."
+            exit 0
+          fi
+          key="$RUNNER_TEMP/deploy_key"
+          umask 077
+          printf '%s\n' "$DEPLOY_KEY" > "$key"
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts"
+          # GitHub's published SSH host key (ed25519).
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$RUNNER_TEMP/known_hosts"
+          dest="$RUNNER_TEMP/claude-plugins"
+          git clone --depth 1 git@github.com:preloop/claude-plugins.git "$dest"
+          # Replace everything except the git metadata with the fresh build.
+          find "$dest" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -R "$RUNNER_TEMP/marketplace/." "$dest/"
+          cd "$dest"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to publish."
+            exit 0
+          fi
+          git -c user.name="preloop-release" -c user.email="release@preloop.ai" \
+            commit -q -m "Publish from preloop/preloop@${SOURCE_SHA}"
+          git push origin HEAD:main

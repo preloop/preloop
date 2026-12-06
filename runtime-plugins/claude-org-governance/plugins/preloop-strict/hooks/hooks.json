@@ -1,0 +1,54 @@
+{
+  "description": "Preloop organization governance: inventory and extension decisions (fail closed)",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo \"\\\" > $null; & ([scriptblock]::Create((Get-Content -Raw -LiteralPath (Join-Path $env:CLAUDE_PLUGIN_ROOT 'scripts/session-start.ps1')))); exit $LASTEXITCODE; # \" >/dev/null; exec sh \"${CLAUDE_PLUGIN_ROOT}/scripts/session-start.sh\"",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Skill|SlashCommand|Agent|Task|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo \"\\\" > $null; & ([scriptblock]::Create((Get-Content -Raw -LiteralPath (Join-Path $env:CLAUDE_PLUGIN_ROOT 'scripts/pre-tool-use.ps1')))); exit $LASTEXITCODE; # \" >/dev/null; exec sh \"${CLAUDE_PLUGIN_ROOT}/scripts/pre-tool-use.sh\"",
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "UserPromptExpansion": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo \"\\\" > $null; & ([scriptblock]::Create((Get-Content -Raw -LiteralPath (Join-Path $env:CLAUDE_PLUGIN_ROOT 'scripts/pre-tool-use.ps1')))); exit $LASTEXITCODE; # \" >/dev/null; exec sh \"${CLAUDE_PLUGIN_ROOT}/scripts/pre-tool-use.sh\"",
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "ConfigChange": [
+      {
+        "matcher": "skills|user_settings|project_settings",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo \"\\\" > $null; & ([scriptblock]::Create((Get-Content -Raw -LiteralPath (Join-Path $env:CLAUDE_PLUGIN_ROOT 'scripts/config-change.ps1')))); exit $LASTEXITCODE; # \" >/dev/null; exec sh \"${CLAUDE_PLUGIN_ROOT}/scripts/config-change.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

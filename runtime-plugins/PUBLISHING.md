@@ -41,6 +41,15 @@ does not publish plugins); trigger these jobs whenever plugin changes land.
 The sections below remain valid as the local/manual fallback and document the
 ClawHub steps and smoke tests.
 
+## Claude Code organization plugins
+
+`claude-org-governance` is not a package. `.github/workflows/publish-claude-plugins.yml`
+builds it into the marketplace repository `preloop/claude-plugins` and pushes
+on every change to its plugins on `main` (deploy key secret
+`CLAUDE_PLUGINS_DEPLOY_KEY`, environment `release`). Bump the version in both
+`plugin.json` files, `marketplace.json`, `lib.sh` and `lib.ps1` together; see
+[its README](claude-org-governance/README.md#publishing).
+
 ## Release Preconditions
 
 - Bump matching versions in:

@@ -1,0 +1,6 @@
+#preloop.decisions.v1	revision=sha256:1111111111111111111111111111111111111111111111111111111111111111	unknown=allow	generated=2026-12-06T10:00:00Z
+skill	release-notes	deny	Not approved by Example Org
+plugin	formatter@example-market	allow
+subagent	code-reviewer	allow
+mcp_server	example-db	deny	Not approved by Example Org
+command	deploy	deny	Not approved by Example Org

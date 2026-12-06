@@ -1,0 +1,24 @@
+{
+  "name": "preloop",
+  "owner": {
+    "name": "Preloop",
+    "url": "https://preloop.ai"
+  },
+  "metadata": {
+    "description": "Preloop plugins for Claude Code organizations."
+  },
+  "plugins": [
+    {
+      "name": "preloop",
+      "source": "./plugins/preloop",
+      "description": "Organization inventory and extension decisions (fail open).",
+      "version": "0.1.0"
+    },
+    {
+      "name": "preloop-strict",
+      "source": "./plugins/preloop-strict",
+      "description": "The same plugin, failing closed: an extension call is blocked when the check cannot run.",
+      "version": "0.1.0"
+    }
+  ]
+}
