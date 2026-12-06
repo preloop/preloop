@@ -119,12 +119,13 @@ type pluginHookRun struct {
 
 // pluginHookEnv is what a hook reads from its process environment.
 type pluginHookEnv struct {
-	Home       string
-	Dir        string // ~/.preloop/org-bootstrap
-	PluginData string // CLAUDE_PLUGIN_DATA, the shell layer's cache
-	PluginRoot string // CLAUDE_PLUGIN_ROOT, holds the strict marker
-	URL        string // the instance the block names
-	Now        time.Time
+	ExpectedEvent string // registered event passed by the shim
+	Home          string
+	Dir           string // ~/.preloop/org-bootstrap
+	PluginData    string // CLAUDE_PLUGIN_DATA, the shell layer's cache
+	PluginRoot    string // CLAUDE_PLUGIN_ROOT, holds the strict marker
+	URL           string // the instance the block names
+	Now           time.Time
 }
 
 // pluginHookDeps are the side effects tests replace.
@@ -234,12 +235,13 @@ func currentPluginHookEnv() (pluginHookEnv, error) {
 		return pluginHookEnv{}, err
 	}
 	return pluginHookEnv{
-		Home:       home,
-		Dir:        dir,
-		PluginData: os.Getenv("CLAUDE_PLUGIN_DATA"),
-		PluginRoot: os.Getenv("CLAUDE_PLUGIN_ROOT"),
-		URL:        strings.TrimRight(os.Getenv("CLAUDE_PLUGIN_OPTION_URL"), "/"),
-		Now:        time.Now(),
+		ExpectedEvent: os.Getenv("PRELOOP_PLUGIN_HOOK_EVENT"),
+		Home:          home,
+		Dir:           dir,
+		PluginData:    os.Getenv("CLAUDE_PLUGIN_DATA"),
+		PluginRoot:    os.Getenv("CLAUDE_PLUGIN_ROOT"),
+		URL:           strings.TrimRight(os.Getenv("CLAUDE_PLUGIN_OPTION_URL"), "/"),
+		Now:           time.Now(),
 	}, nil
 }
 
@@ -344,6 +346,12 @@ func runPluginHookPreToolUse(env pluginHookEnv, deps pluginHookDeps, input []byt
 	started := env.Now
 	var call pluginHookCall
 	parsed := json.Unmarshal(input, &call) == nil
+	// A strict hook must answer in its registered event's format even when
+	// stdin is malformed, missing the event, or names a different one.
+	if env.ExpectedEvent != "" {
+		parsed = parsed && call.HookEventName == env.ExpectedEvent
+		call.HookEventName = env.ExpectedEvent
+	}
 	verdict := evaluatePluginHookCall(env, deps, call, parsed)
 	if verdict.Code == "" {
 		return

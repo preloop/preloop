@@ -238,6 +238,7 @@ func TestPluginHookMatchesShellTruthTable(t *testing.T) {
 			for _, event := range row.Events {
 				t.Run(layer+"/"+row.Name+"/"+event, func(t *testing.T) {
 					f := newPluginHookFixture(t)
+					f.env.ExpectedEvent = event
 					if row.Strict {
 						f.write(t, filepath.Join(f.env.PluginRoot, "strict"), "")
 					}

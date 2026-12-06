@@ -78,7 +78,8 @@ from `claude auth status` at claim time; `plugin_device_ref` and `user_ref`
 content, hook commands, environment values or home paths. Hooks and MCP
 servers are not listed by the shell layer and are reported as
 `kind_completeness: failed`, so the server never treats their absence as
-removal.
+removal. Kinds with omitted rows, including skipped plugin installation
+records, report `partial`.
 
 Content hashes follow the CLI's definition (#2321) byte for byte: per file
 `"<relative path>\0<sha256>\n"`, a link that is not followed contributes
@@ -117,33 +118,26 @@ its SHA-256 with the manifest (on mismatch delete it, never run it, report
 writable is left alone: `failed: binary_guarded`), then run `preloop agents
 bootstrap --url <url> --device-token-file <device.json> --quiet` (#2866). After
 a failure there is no new attempt for 6 hours; checksum and guard failures
-wait for a different manifest.
+wait for a different manifest. A failed CLI removal reports
+`failed` with reason `remove_failed` and retains bootstrap state for retry.
 
 ## Shell selection (the spike #2863 asked for)
 
-Each event has one hook entry, with no `shell` field, and one command line
-that both shells parse:
+Each event has one hook entry with a command that both shells parse:
 
-```
-echo "\" > $null; & ([scriptblock]::Create((Get-Content -Raw -LiteralPath (Join-Path $env:CLAUDE_PLUGIN_ROOT 'scripts/<event>.ps1')))); exit $LASTEXITCODE; # " >/dev/null; exec sh "${CLAUDE_PLUGIN_ROOT}/scripts/<event>.sh"
-```
+- On macOS and Linux, the shell invokes `scripts/run-hook.sh`, which runs
+  the event's `.sh` script.
+- On Windows, the hook runs the event's PowerShell script as a script block.
+  If Claude Code starts the hook in Git Bash, the launcher forwards stdin to
+  Windows PowerShell. Both paths use the Windows device identity, project
+  paths and managed-settings location.
 
-- `sh` (macOS, Linux, Git Bash on Windows) sees `echo "<one string>" >/dev/null`
-  (`\"` is an escaped quote inside it), then runs the `.sh` script.
-- PowerShell (Windows without Git Bash) sees `echo "\"` (a one-character
-  string) discarded to `$null`, then loads the `.ps1` script as a script block
-  (so an execution policy that forbids script files does not stop it) and
-  exits with its code; the rest is a comment.
-
-Why not one entry per shell: on Claude Code 2.1.337 on macOS without
-PowerShell, an entry with `"shell": "powershell"` logs `[ERROR] Hook failed to
-run ... has shell: 'powershell' but no PowerShell executable (pwsh or
-powershell) was found on PATH` on every event, and on Windows with Git Bash
-both entries would run. Proven: sh, bash and PowerShell 7 locally (tests run
-every hook through this exact string in sh and in PowerShell), and a live run
-of Claude Code 2.1.337 on macOS (no hook error line). Windows PowerShell 5.1
-runs in CI (`.github/workflows/claude-org-plugin.yml`); a live Windows 11 run
-with and without Git Bash is still open.
+The launcher keeps a single entry per event so only one hook runs per call.
+The two decision hooks receive their event name from the hook registration,
+which lets them return the correct denial envelope if stdin is malformed.
+CI runs the registered commands in POSIX sh, PowerShell 7 and Windows
+PowerShell 5.1, and exercises the Git Bash launcher on Windows. The live
+Windows Claude Code run is still open.
 
 ## Layout
 

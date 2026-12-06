@@ -4,7 +4,7 @@
   "base_path": "/api/v1/claude-org/devices",
   "derivations": {
     "plugin_device_ref": "lowercase hex sha256 of the bytes 'preloop-plugin-device:v1:' + connection id + ':' + machine id",
-    "user_ref": "lowercase hex sha256 of the bytes 'preloop-plugin-user:v1:' + connection id + ':' + OS numeric user id",
+    "user_ref": "lowercase hex sha256 of the bytes 'preloop-plugin-user:v1:' + connection id + ':' + OS numeric user id (on Windows, the account SID string)",
     "project_ref": "lowercase hex sha256 of the bytes 'preloop-plugin-project:v1:' + connection id + ':' + absolute project path"
   },
   "claim": {
@@ -115,7 +115,7 @@
       "example": "#preloop.decisions.v1\trevision=sha256:3333333333333333333333333333333333333333333333333333333333333333\tunknown=allow\tgenerated=2026-12-06T10:00:00Z\nskill\trelease-notes\tdeny\tNot approved by Example Org\nplugin\tformatter@example-market\tallow\t\n",
       "header_fields": ["revision", "unknown", "generated", "truncated (only when 1)"],
       "line": "kind<TAB>id<TAB>allow|deny<TAB>reason",
-      "notes": "At most 2000 lines; when cut, the header carries truncated=1 and ids not found fall back to the fail mode. The revision is the sha256 of the body without the generated field."
+      "notes": "At most 2000 lines; when cut, the header carries truncated=1 and ids not found fall back to the fail mode. Deny lines are kept first, then allows bound to a pin or exact scope, so a cut drops plain allows before any deny. The revision is the sha256 of the body without the generated field."
     },
     "json": {
       "accept": "application/json",

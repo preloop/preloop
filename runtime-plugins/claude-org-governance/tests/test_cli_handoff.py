@@ -196,6 +196,25 @@ def test_both_layers_follow_the_truth_table(
     assert (cli.code, cli.stderr) == (0, "")
     assert verdict(cli.stdout) == want, "cli layer"
     assert cli.stdout == shell.stdout
+    if want[0] == "deny":
+        answer = json.loads(cli.stdout)
+        if event == "UserPromptExpansion":
+            assert answer["decision"] == "block"
+        else:
+            assert answer["hookSpecificOutput"]["hookEventName"] == event
+
+
+def test_enrolled_strict_hook_uses_registered_event(
+    strict_device: Device, cli_binary: Path
+) -> None:
+    """Both registered shims give the enrolled CLI the prompt event on bad input."""
+    enroll(strict_device, cli_binary)
+    run = strict_device.run_hook("UserPromptExpansion", "{")
+    assert run.code == 0, run.stderr
+    assert json.loads(run.stdout) == {
+        "decision": "block",
+        "reason": TABLE["closed_reason"],
+    }
 
 
 def write_skill(device: Device, body: str) -> None:

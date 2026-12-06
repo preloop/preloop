@@ -22,12 +22,26 @@ trap 'rm -rf "$D/inventory.lock"' EXIT INT TERM
 EXT=$(mktemp "${TMPDIR:-/tmp}/preloop-ext.XXXXXX") || exit 0
 trap 'rm -rf "$D/inventory.lock" "$EXT"' EXIT INT TERM
 COUNT=0
+SKILL=complete COMMAND=complete SUBAGENT=complete PLUGIN=complete
+
+partial() {
+	case "$1" in
+	skill) SKILL=partial ;;
+	command) COMMAND=partial ;;
+	subagent) SUBAGENT=partial ;;
+	plugin) PLUGIN=partial ;;
+	esac
+}
 
 # add kind id scope project_ref version hash status
 add() {
-	[ "$COUNT" -lt 200 ] || return 0
-	case "$2" in '' | *[[:cntrl:]]*) return 0 ;; esac
-	[ "$(printf '%s' "$2" | wc -c)" -le 128 ] || return 0
+	if [ "$COUNT" -ge 200 ] || [ "$(printf '%s' "$2" | wc -c)" -gt 128 ]; then
+		partial "$1"
+		return
+	fi
+	case "$2" in
+	'' | *[[:cntrl:]]*) partial "$1"; return ;;
+	esac
 	[ "$COUNT" -eq 0 ] || printf ',' >>"$EXT"
 	printf '{"kind":"%s","id":%s,"scope":"%s","project_ref":%s,"version":%s,"content_hash":%s,"content_hash_status":"%s"}' \
 		"$1" "$(json_str "$2")" "$3" "$(json_str "$4")" "$(json_str "$5")" \
@@ -44,68 +58,96 @@ front_name() {
 	if [ -n "$_n" ]; then printf '%s' "$_n"; else printf '%s' "$2"; fi
 }
 
-# scan_config dir scope project_ref
+# scan_config dir scope project_ref root
 scan_config() {
-	_c=$1 _s=$2 _p=$3
-	if [ -d "$_c/skills" ]; then
-		for _e in "$_c/skills"/*; do
-			[ -d "$_e" ] || continue
-			_r=$(tree_hash "$_e" "$_c/skills")
-			add skill "${_e##*/}" "$_s" "$_p" "" "${_r%%"$TAB"*}" "${_r#*"$TAB"}"
+	_c=$1 _s=$2 _p=$3 _scan_root=$4
+	for _kind in skill command subagent; do
+		case "$_kind" in
+		skill) _base="$_c/skills" ;;
+		command) _base="$_c/commands" ;;
+		subagent) _base="$_c/agents" ;;
+		esac
+		if [ -L "$_base" ]; then
+			partial "$_kind"
+			continue
+		fi
+		[ -e "$_base" ] || continue
+		if [ ! -d "$_base" ] || [ ! -r "$_base" ] || [ ! -x "$_base" ]; then
+			partial "$_kind"
+			continue
+		fi
+		_base=$(canon_dir "$_base") || { partial "$_kind"; continue; }
+		for _e in "$_base"/* "$_base"/.[!.]* "$_base"/..?*; do
+			[ -e "$_e" ] || [ -L "$_e" ] || continue
+			_id=${_e##*/}
+			if [ "$_kind" != skill ]; then
+				case "$_id" in *.[mM][dD]) _id=${_id%.*} ;; *) continue ;; esac
+			fi
+			_full=$_e _bound=$_base
+			if [ -L "$_e" ]; then
+				if [ "$_kind" = subagent ] || [ ! -e "$_e" ]; then
+					partial "$_kind"
+					continue
+				fi
+				if ! _full=$(resolve_entry_link "$_e" "$_base" "$_c" "$_scan_root"); then
+					partial "$_kind"
+					add "$_kind" "$_id" "$_s" "$_p" "" "" unreadable
+					continue
+				fi
+			fi
+			case "$_kind" in
+			skill)
+				[ -d "$_full" ] || continue
+				case "$_full" in "$_base"/*) ;; *) _bound=$_full ;; esac
+				_r=$(tree_hash "$_full" "$_bound")
+				;;
+			command | subagent)
+				[ -f "$_full" ] || continue
+				case "$_full" in *.[mM][dD]) ;; *) continue ;; esac
+				[ "$_kind" != subagent ] || _id=$(front_name "$_full" "$_id")
+				_r=$(file_hash "$_full")
+				;;
+			esac
+			add "$_kind" "$_id" "$_s" "$_p" "" "${_r%%"$TAB"*}" "${_r#*"$TAB"}"
 		done
-	fi
-	for _e in "$_c/commands"/*.md "$_c/commands"/*.MD; do
-		[ -f "$_e" ] || [ -L "$_e" ] || continue
-		_n=${_e##*/}
-		_r=$(file_hash "$_e")
-		add command "${_n%.*}" "$_s" "$_p" "" "${_r%%"$TAB"*}" "${_r#*"$TAB"}"
-	done
-	for _e in "$_c/agents"/*.md "$_c/agents"/*.MD; do
-		[ -f "$_e" ] || continue
-		_n=${_e##*/}
-		_r=$(file_hash "$_e")
-		add subagent "$(front_name "$_e" "${_n%.*}")" "$_s" "$_p" "" \
-			"${_r%%"$TAB"*}" "${_r#*"$TAB"}"
 	done
 }
 
 CFG=$(claude_config_dir)
-scan_config "$CFG" user ""
+scan_config "$CFG" user "" "$HOME"
 if [ -n "${CLAUDE_PROJECT_DIR:-}" ] && [ -d "$CLAUDE_PROJECT_DIR/.claude" ]; then
 	_abs=$(canon_dir "$CLAUDE_PROJECT_DIR")
-	scan_config "$CLAUDE_PROJECT_DIR/.claude" project "$(project_ref "$_abs")"
+	scan_config "$CLAUDE_PROJECT_DIR/.claude" project "$(project_ref "$_abs")" "$_abs"
 fi
 
-# Plugins: ids, versions and install paths from installed_plugins.json.
-if [ -r "$CFG/plugins/installed_plugins.json" ]; then
-	json_dump <"$CFG/plugins/installed_plugins.json" |
-		awk -F '\t' '
-		$1 ~ /^plugins\..+\.[0-9]+\.(installPath|installLocation|version)$/ {
-			p = $1; sub(/^plugins\./, "", p)
-			field = p; sub(/^.*\./, "", field)
-			sub(/\.[^.]*$/, "", p); idx = p; sub(/^.*\./, "", idx); sub(/\.[0-9]+$/, "", p)
-			k = p SUBSEP idx
-			if (!(k in seen)) { seen[k] = 1; order[++n] = k }
-			if (field == "version") ver[k] = $2; else if (path[k] == "") path[k] = $2
-		}
-		END {
-			for (i = 1; i <= n; i++) {
-				split(order[i], a, SUBSEP)
-				if (a[2] != 0) continue
-				print a[1] "\t" ver[order[i]] "\t" path[order[i]]
-			}
-		}' >"$EXT.plugins"
-	while IFS="$TAB" read -r _id _ver _path; do
-		_h="" _st=unreadable
-		if [ -n "$_path" ] && [ -d "$_path" ]; then
-			_mv=$(json_get version <"$_path/.claude-plugin/plugin.json" 2>/dev/null)
-			[ -n "$_mv" ] && _ver=$_mv
-			_r=$(tree_hash "$_path" "$_path")
-			_h=${_r%%"$TAB"*} _st=${_r#*"$TAB"}
-		fi
-		add plugin "$_id" user "" "$_ver" "$_h" "$_st"
-	done <"$EXT.plugins"
-	rm -f "$EXT.plugins"
+# Report the first installation of each plugin, marking skipped records partial.
+INSTALLED="$CFG/plugins/installed_plugins.json"
+if [ -e "$INSTALLED" ] || [ -L "$INSTALLED" ]; then
+	if PLUGINS=$(json_dump plugins 2>/dev/null <"$INSTALLED"); then
+		while IFS= read -r _record; do
+			[ -n "$_record" ] || continue
+			if [ "$_record" = partial ]; then
+				partial plugin
+				continue
+			fi
+			_id=${_record%%"$TAB"*}
+			_record=${_record#*"$TAB"}
+			_ver=${_record%%"$TAB"*}
+			_path=${_record#*"$TAB"}
+			_h="" _st=unreadable
+			if [ -n "$_path" ] && [ -d "$_path" ]; then
+				_mv=$(json_get version 2>/dev/null <"$_path/.claude-plugin/plugin.json")
+				[ -n "$_mv" ] && _ver=$_mv
+				_r=$(tree_hash "$_path" "$_path")
+				_h=${_r%%"$TAB"*} _st=${_r#*"$TAB"}
+			fi
+			add plugin "$_id" user "" "$_ver" "$_h" "$_st"
+		done <<EOF
+$PLUGINS
+EOF
+	else
+		partial plugin
+	fi
 fi
 
 CC_VERSION=""
@@ -114,9 +156,10 @@ command -v claude >/dev/null 2>&1 &&
 
 BOOT_STATE=$(cat "$D/bootstrap-state" 2>/dev/null)
 BOOT_REASON=$(cat "$D/bootstrap-reason" 2>/dev/null)
-BODY=$(printf '{"schema":"preloop.plugin-report.v1","session_id":%s,"rev":%s,"plugin_version":"%s","claude_code_version":%s,"trigger":"%s","kind_completeness":{"skill":"complete","command":"complete","subagent":"complete","plugin":"complete","hook":"failed","mcp_server":"failed"},"extensions":[%s],"bootstrap":{"state":"%s","reason":%s,"cli_version":null}}' \
+BODY=$(printf '{"schema":"preloop.plugin-report.v1","session_id":%s,"rev":%s,"plugin_version":"%s","claude_code_version":%s,"trigger":"%s","kind_completeness":{"skill":"%s","command":"%s","subagent":"%s","plugin":"%s","hook":"failed","mcp_server":"failed"},"extensions":[%s],"bootstrap":{"state":"%s","reason":%s,"cli_version":null}}' \
 	"$(json_str "${CLAUDE_CODE_SESSION_ID:-}")" "$(json_str "$(opt_rev)")" \
 	"$PRELOOP_PLUGIN_VERSION" "$(json_str "$CC_VERSION")" "$TRIGGER" \
+	"$SKILL" "$COMMAND" "$SUBAGENT" "$PLUGIN" \
 	"$(cat "$EXT")" "${BOOT_STATE:-none}" "$(json_str "$BOOT_REASON")")
 # Tests read the exact body that left the device.
 [ -n "${PRELOOP_PLUGIN_TEST_CAPTURE:-}" ] && printf '%s' "$BODY" >"$PRELOOP_PLUGIN_TEST_CAPTURE"
@@ -124,7 +167,7 @@ BODY=$(printf '{"schema":"preloop.plugin-report.v1","session_id":%s,"rev":%s,"pl
 http POST /api/v1/claude-org/devices/report "$BODY"
 RESP=$HTTP_BODY
 [ "$HTTP_STATUS" = 200 ] || exit 0
-DUMP=$(printf '%s' "$RESP" | json_dump)
+DUMP=$(printf '%s' "$RESP" | json_dump fields)
 get() { printf '%s\n' "$DUMP" | awk -F '\t' -v p="$1" '$1 == p { sub(/^[^\t]*\t/, ""); print; exit }'; }
 
 REV=$(get decisions.revision)

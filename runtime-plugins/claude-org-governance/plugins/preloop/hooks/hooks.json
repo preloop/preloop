@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "echo \"\\\" > $null; & ([scriptblock]::Create((Get-Content -Raw -LiteralPath (Join-Path $env:CLAUDE_PLUGIN_ROOT 'scripts/session-start.ps1')))); exit $LASTEXITCODE; # \" >/dev/null; exec sh \"${CLAUDE_PLUGIN_ROOT}/scripts/session-start.sh\"",
+            "command": "echo \"\\\" > $null; & ([scriptblock]::Create((Get-Content -Raw -LiteralPath (Join-Path $env:CLAUDE_PLUGIN_ROOT 'scripts/session-start.ps1')))); exit $LASTEXITCODE; # \" >/dev/null; exec sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run-hook.sh\" session-start",
             "timeout": 20
           }
         ]
@@ -19,7 +19,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "echo \"\\\" > $null; & ([scriptblock]::Create((Get-Content -Raw -LiteralPath (Join-Path $env:CLAUDE_PLUGIN_ROOT 'scripts/pre-tool-use.ps1')))); exit $LASTEXITCODE; # \" >/dev/null; exec sh \"${CLAUDE_PLUGIN_ROOT}/scripts/pre-tool-use.sh\"",
+            "command": "echo \"\\\" > $null; & ([scriptblock]::Create((Get-Content -Raw -LiteralPath (Join-Path $env:CLAUDE_PLUGIN_ROOT 'scripts/pre-tool-use.ps1')))) 'PreToolUse'; exit $LASTEXITCODE; # \" >/dev/null; exec sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run-hook.sh\" pre-tool-use PreToolUse",
             "timeout": 10,
             "onFailure": "continue"
           }
@@ -31,7 +31,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "echo \"\\\" > $null; & ([scriptblock]::Create((Get-Content -Raw -LiteralPath (Join-Path $env:CLAUDE_PLUGIN_ROOT 'scripts/pre-tool-use.ps1')))); exit $LASTEXITCODE; # \" >/dev/null; exec sh \"${CLAUDE_PLUGIN_ROOT}/scripts/pre-tool-use.sh\"",
+            "command": "echo \"\\\" > $null; & ([scriptblock]::Create((Get-Content -Raw -LiteralPath (Join-Path $env:CLAUDE_PLUGIN_ROOT 'scripts/pre-tool-use.ps1')))) 'UserPromptExpansion'; exit $LASTEXITCODE; # \" >/dev/null; exec sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run-hook.sh\" pre-tool-use UserPromptExpansion",
             "timeout": 10,
             "onFailure": "continue"
           }
@@ -44,7 +44,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "echo \"\\\" > $null; & ([scriptblock]::Create((Get-Content -Raw -LiteralPath (Join-Path $env:CLAUDE_PLUGIN_ROOT 'scripts/config-change.ps1')))); exit $LASTEXITCODE; # \" >/dev/null; exec sh \"${CLAUDE_PLUGIN_ROOT}/scripts/config-change.sh\"",
+            "command": "echo \"\\\" > $null; & ([scriptblock]::Create((Get-Content -Raw -LiteralPath (Join-Path $env:CLAUDE_PLUGIN_ROOT 'scripts/config-change.ps1')))); exit $LASTEXITCODE; # \" >/dev/null; exec sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run-hook.sh\" config-change",
             "timeout": 10
           }
         ]

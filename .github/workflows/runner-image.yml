@@ -1,0 +1,77 @@
+name: Uniform runner image
+
+on:
+  pull_request:
+    paths:
+      - '.github/runner-image/**'
+      - '.github/workflows/runner-image.yml'
+  push:
+    branches: [main]
+    paths:
+      - '.github/runner-image/**'
+      - '.github/workflows/runner-image.yml'
+  schedule:
+    - cron: '23 5 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test launcher validation and credential handoff
+        run: .github/runner-image/test-launcher.sh
+      - name: Build and verify two isolated runner daemons
+        env:
+          PRELOOP_DISABLE_TELEMETRY: 'true'
+        run: |
+          docker build --pull --platform linux/amd64 -t preloop-uniform:check .github/runner-image
+          .github/runner-image/smoke-host.sh preloop-uniform:check
+
+  publish:
+    if: github.repository == 'preloop/preloop' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      RUNNER_IMAGE: ghcr.io/preloop/ci-runner
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test launcher validation and credential handoff
+        run: .github/runner-image/test-launcher.sh
+      - name: Build the release image
+        env:
+          PRELOOP_DISABLE_TELEMETRY: 'true'
+        run: |
+          docker build --pull --platform linux/amd64 \
+            --label org.opencontainers.image.source=https://github.com/preloop/preloop \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "$RUNNER_IMAGE:build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" .github/runner-image
+          .github/runner-image/smoke-host.sh "$RUNNER_IMAGE:build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish and report the immutable reference
+        run: |
+          tagged="$RUNNER_IMAGE:build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker push "$tagged"
+          manifest=$(docker buildx imagetools inspect "$tagged")
+          digest=$(awk '$1 == "Digest:" { print $2; exit }' <<< "$manifest")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          bytes=$(docker image inspect "$tagged" --format '{{.Size}}')
+          # shellcheck disable=SC2016 # Markdown backticks are literal.
+          printf 'Image `%s@%s`\n\nDocker-reported image size %s bytes\n' \
+            "$RUNNER_IMAGE" "$digest" "$bytes" >> "$GITHUB_STEP_SUMMARY"

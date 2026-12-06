@@ -12,10 +12,13 @@ import json
 import os
 import platform
 import re
+import shutil
 import stat
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -56,7 +59,7 @@ def decisions(unknown: str = "allow") -> str:
 def call(event: str, name: str) -> str:
     """Hook stdin for a Skill call or a typed slash command."""
     template = SKILL_CALL if event == "PreToolUse" else EXPANSION_CALL
-    return template.replace("{name}", name)
+    return template.replace("{name}", json.dumps(name)[1:-1])
 
 
 def verdict(event: str, run_stdout: str) -> tuple[str, str]:
@@ -87,6 +90,17 @@ def test_deny_line_denies_with_its_reason(device: Device, event: str) -> None:
     run = device.run_hook(event, call(event, "release-notes"))
     assert run.code == 0
     assert verdict(event, run.stdout) == ("deny", "Not approved by Example Org")
+
+
+@pytest.mark.parametrize("event", EVENTS)
+def test_backslash_id_and_windows_path_deny_reason(device: Device, event: str) -> None:
+    """A literal backslash survives both the lookup and the hook response."""
+    extension_id = r"foo\bar"
+    reason = r"Blocked: C:\Windows\System32"
+    device.cache(decisions() + f"skill\t{extension_id}\tdeny\t{reason}\n")
+    run = device.run_hook(event, call(event, extension_id))
+    assert run.code == 0
+    assert verdict(event, run.stdout) == ("deny", reason)
 
 
 @pytest.mark.parametrize("event", EVENTS)
@@ -156,10 +170,16 @@ def test_unparsable_stdin_follows_fail_mode(
     fails_when=garbage passes in closed mode or is denied in open mode;
     no_claim=the garbage is synthetic, not a real vendor format change."""
     device.cache(decisions(), fail_mode=mode)
-    run = device.run_hook(event, "not json {")
-    assert run.code == 0
     expected = ("deny", CLOSED_REASON) if mode == "closed" else ("allow", "")
-    assert verdict("PreToolUse", run.stdout) == expected
+    payloads = ["not json {", '{"hook_event_name":"PreToolUse",', "{}"]
+    with ThreadPoolExecutor(max_workers=len(payloads)) as executor:
+        hooks = [
+            executor.submit(device.run_hook, event, stdin, 60) for stdin in payloads
+        ]
+        for stdin, pending in zip(payloads, hooks, strict=True):
+            run = pending.result()
+            assert run.code == 0, stdin
+            assert verdict(event, run.stdout) == expected, stdin
 
 
 # --- strict build and matcher (criteria 5 and 6) -----------------------------
@@ -188,6 +208,26 @@ def test_strict_without_policy_fails_closed(strict_device: Device) -> None:
     protects."""
     run = strict_device.run_hook("PreToolUse", call("PreToolUse", "changelog"))
     assert verdict("PreToolUse", run.stdout) == ("deny", CLOSED_REASON)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires Git for Windows and PowerShell")
+def test_git_bash_uses_windows_powershell_hooks(strict_device: Device) -> None:
+    """Git Bash uses Windows managed settings and the correct event envelope."""
+    event = "UserPromptExpansion"
+    strict_device.shell = "sh"
+    run = strict_device.run_hook(event, "{}")
+    assert run.code == 0, run.stderr
+    assert verdict(event, run.stdout) == ("deny", CLOSED_REASON)
+
+    program_files = strict_device.home / "Program Files"
+    strict_device.env["ProgramFiles"] = str(program_files)
+    managed = program_files / "ClaudeCode" / "managed-settings.json"
+    managed.parent.mkdir(parents=True)
+    managed.write_text(
+        '{"hooks":{"PreToolUse":[{"command":"preloop agents permission-hook"}]}}'
+    )
+    run = strict_device.run_hook(event, "{}")
+    assert (run.code, run.stdout) == (0, "")
 
 
 def test_closed_mode_never_touches_bash(device: Device) -> None:
@@ -264,11 +304,29 @@ def test_tool_input_resolves_to_kind_and_id(
         device.cache(None, fail_mode="closed")
         assert device.run_hook(event, raw).stdout == ""
         return
-    for kind in kinds.split():
-        device.cache(header + f"{kind}\t{ident}x\tdeny\tother\n")
-        assert device.run_hook(event, raw).stdout == ""
-        device.cache(header + f"{kind}\t{ident}\tdeny\tmatched\n")
-        assert verdict(event, device.run_hook(event, raw).stdout) == ("deny", "matched")
+    # Each invocation reads its own cache, so slow Windows PowerShell process
+    # startups can overlap while every input still runs through hooks.json.
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        checks = []
+        for kind in kinds.split():
+            for name, target, reason, expected in (
+                ("different", ident + "x", "other", ("allow", "")),
+                ("matching", ident, "matched", ("deny", "matched")),
+            ):
+                cache = device.root / f"{kind}-{name}"
+                probe = replace(
+                    device,
+                    data=cache,
+                    env={**device.env, "CLAUDE_PLUGIN_DATA": str(cache)},
+                )
+                probe.cache(header + f"{kind}\t{target}\tdeny\t{reason}\n")
+                checks.append(
+                    (executor.submit(probe.run_hook, event, raw, 60), expected)
+                )
+        for pending, expected in checks:
+            run = pending.result()
+            assert run.code == 0
+            assert verdict(event, run.stdout) == expected
 
 
 # --- shim rules ----------------------------------------------------------------
@@ -513,6 +571,140 @@ def test_report_hashes_match_the_cli_definition(device: Device) -> None:
     tree = hashlib.sha256(f"SKILL.md\0{file_digest}\n".encode()).hexdigest()
     assert rows["s"]["content_hash"] == f"sha256:{tree}"
     assert rows["c"]["content_hash"] == "sha256:" + hashlib.sha256(b"B").hexdigest()
+
+
+def inventory_report(device: Device) -> dict:
+    """Run inventory and read the serialized report sent to the server."""
+    capture = device.root / "report.json"
+    device.env["PRELOOP_PLUGIN_TEST_CAPTURE"] = str(capture)
+    device.data.mkdir(exist_ok=True)
+    (device.data / "device.json").write_text('{"token":"cod_x"}')
+    assert device.run_script("inventory.sh").code == 0
+    return json.loads(capture.read_text(encoding="utf-8"))
+
+
+def test_inventory_backslash_id_round_trips(device: Device) -> None:
+    """A backslash is preserved in the reported id."""
+    plugin_id = r"foo\bar@example-market"
+    installed = {"plugins": {plugin_id: [{"version": "1.0"}]}}
+    device.write(".claude/plugins/installed_plugins.json", json.dumps(installed))
+    if device.shell == "sh":
+        device.write(r".claude/skills/foo\bar/SKILL.md", "Skill")
+    report = inventory_report(device)
+    rows = {row["kind"]: row["id"] for row in report["extensions"]}
+    assert rows["plugin"] == plugin_id
+    if device.shell == "sh":
+        assert rows["skill"] == r"foo\bar"
+
+
+def test_inventory_cap_marks_each_omitted_kind_partial(device: Device) -> None:
+    """The report cap cannot imply that later rows or kinds were removed."""
+    skills = device.home / ".claude/skills"
+    skills.mkdir(parents=True)
+    for i in range(201):
+        (skills / f"skill-{i:03d}").mkdir()
+    device.write(".claude/commands/format.md", "Command")
+    device.write(".claude/agents/reviewer.md", "Subagent")
+    installed = {"plugins": {"formatter@example-market": [{"version": "1.0"}]}}
+    device.write(".claude/plugins/installed_plugins.json", json.dumps(installed))
+    report = inventory_report(device)
+    assert len(report["extensions"]) == 200
+    assert {row["kind"] for row in report["extensions"]} == {"skill"}
+    for kind in ("skill", "command", "subagent", "plugin"):
+        assert report["kind_completeness"][kind] == "partial"
+
+
+@pytest.mark.parametrize("extension_id", ["a" * 129, "é" * 65, "bad\x08id"])
+def test_inventory_invalid_extension_id_marks_its_kind_partial(
+    device: Device, extension_id: str
+) -> None:
+    """Report only valid ids and retain their kind's incomplete status."""
+    path = device.write(".claude/agents/reviewer.md", "")
+    path.write_text(f"---\nname: {extension_id}\n---\n", encoding="utf-8")
+    device.write(".claude/commands/format.md", "Command")
+    report = inventory_report(device)
+    assert [(row["kind"], row["id"]) for row in report["extensions"]] == [
+        ("command", "format")
+    ]
+    assert report["kind_completeness"]["subagent"] == "partial"
+    assert report["kind_completeness"]["command"] == "complete"
+
+
+def test_inventory_empty_extension_id_marks_its_kind_partial(device: Device) -> None:
+    """An empty command id is omitted without declaring a complete scan."""
+    device.write(".claude/commands/.md", "Command")
+    report = inventory_report(device)
+    assert report["extensions"] == []
+    assert report["kind_completeness"]["command"] == "partial"
+
+
+@pytest.mark.parametrize(
+    ("records", "reported_versions"),
+    [
+        (
+            [
+                {"scope": "user", "version": "1.0"},
+                {"scope": "project", "version": "2.0"},
+            ],
+            ["1.0"],
+        ),
+        ([], []),
+        ([None, {"version": "2.0"}], []),
+        ([{"scope": "user"}], []),
+    ],
+)
+def test_skipped_install_records_mark_plugin_inventory_partial(
+    device: Device, records: list, reported_versions: list[str]
+) -> None:
+    """The first supported plugin record is kept and omissions are reported."""
+    installed = {"plugins": {"formatter@example-market": records}}
+    device.write(".claude/plugins/installed_plugins.json", json.dumps(installed))
+    report = inventory_report(device)
+    assert [row["version"] for row in report["extensions"]] == reported_versions
+    assert report["kind_completeness"]["plugin"] == "partial"
+
+
+def test_malformed_install_file_marks_plugin_inventory_partial(device: Device) -> None:
+    """Malformed installation JSON is treated as an incomplete scan."""
+    device.write(".claude/plugins/installed_plugins.json", '{"plugins": {')
+    report = inventory_report(device)
+    assert report["extensions"] == []
+    assert report["kind_completeness"]["plugin"] == "partial"
+
+
+@posix_only
+def test_inventory_hashes_only_bounded_entry_links(device: Device) -> None:
+    """Hash a relinked skill, retaining nested bounds and rejecting escapes."""
+    shared = device.write(".claude/shared/review/SKILL.md", "Review")
+    kit = device.write("kit/format.md", "Format")
+    (shared.parent / "outside.md").symlink_to(kit)
+    skills = device.home / ".claude/skills"
+    skills.mkdir()
+    (skills / "review").symlink_to("../shared/review", target_is_directory=True)
+    outside = device.root / "outside.md"
+    outside.write_text("---\nname: external-agent\n---\n")
+    for folder, name, target in (
+        ("commands", "format.md", kit),
+        ("commands", "outside.md", outside),
+        ("agents", "outside.md", outside),
+    ):
+        link = device.home / ".claude" / folder / name
+        link.parent.mkdir(exist_ok=True)
+        link.symlink_to(target)
+    report = inventory_report(device)
+    rows = {(row["kind"], row["id"]): row for row in report["extensions"]}
+    file_hash = hashlib.sha256(b"Review").hexdigest()
+    tree_hash = hashlib.sha256(f"SKILL.md\0{file_hash}\noutside.md\0symlink\n".encode())
+    assert rows["skill", "review"]["content_hash"] == f"sha256:{tree_hash.hexdigest()}"
+    assert rows["skill", "review"]["content_hash_status"] == "ok"
+    assert (
+        rows["command", "format"]["content_hash"]
+        == "sha256:" + hashlib.sha256(b"Format").hexdigest()
+    )
+    assert rows["command", "outside"]["content_hash_status"] == "unreadable"
+    assert rows["command", "outside"]["content_hash"] is None
+    assert not any(kind == "subagent" for kind, _ in rows)
+    assert report["kind_completeness"]["subagent"] == "partial"
 
 
 @posix_only
@@ -836,6 +1028,72 @@ def test_stale_lock_taken_over(device: Device) -> None:
 
 
 @posix_only
+def test_concurrent_stale_lock_takeover_runs_one_bootstrap(device: Device) -> None:
+    """Contenders for the same expired lock produce one download and exchange."""
+    arm_bootstrap(device, delay_s=5.0)
+    lock = device.home / ".preloop/org-bootstrap/lock"
+    lock.mkdir(parents=True)
+    (lock / "at").write_text(str(int(time.time()) - 16 * 60))
+    procs = [device.popen_script("bootstrap.sh", "start") for _ in range(4)]
+    for proc in procs:
+        assert proc.wait(timeout=60) == 0
+    assert statuses(device) == [("running", None)]
+    assert len(device.server.calls("GET /assets/preloop")) == 1
+    assert len((device.home / "cli-calls").read_text().splitlines()) == 1
+    assert not lock.exists()
+
+
+@posix_only
+def test_delayed_stale_lock_contender_cannot_replace_new_lock(device: Device) -> None:
+    """Force an old lock observation to outlast another process's takeover."""
+    if device.shell != "sh":
+        pytest.skip("uses a sh cat shim to pause the stale lock read")
+    arm_bootstrap(device, delay_s=3.0)
+    lock = device.home / ".preloop/org-bootstrap/lock"
+    lock.mkdir(parents=True)
+    (lock / "at").write_text(str(int(time.time()) - 16 * 60))
+    read = device.root / "stale-read"
+    release = device.root / "release-reader"
+    shim = device.root / "svc-bin/cat"
+    shim.write_text("""#!/bin/sh
+if [ "$1" = "$OLD_LOCK_STAMP" ]; then
+    stamp=$("$REAL_CAT" "$@") || exit "$?"
+    : > "$STALE_READ"
+    while [ ! -e "$RELEASE_READER" ]; do "$REAL_SLEEP" 0.02; done
+    printf '%s\\n' "$stamp"
+else
+    exec "$REAL_CAT" "$@"
+fi
+""")
+    shim.chmod(0o755)
+    device.env.update(
+        REAL_CAT=str(shutil.which("cat")),
+        REAL_SLEEP=str(shutil.which("sleep")),
+        OLD_LOCK_STAMP=str(lock / "at"),
+        STALE_READ=str(read),
+        RELEASE_READER=str(release),
+    )
+    delayed = device.popen_script("bootstrap.sh", "start")
+    try:
+        assert device.wait_for(read.exists)
+        del device.env["OLD_LOCK_STAMP"]
+        winner = device.popen_script("bootstrap.sh", "start")
+        try:
+            assert device.wait_for(
+                lambda: bool(device.server.calls("GET /assets/preloop"))
+            )
+        finally:
+            release.touch()
+            assert winner.wait(timeout=60) == 0
+    finally:
+        release.touch()
+        assert delayed.wait(timeout=60) == 0
+    assert statuses(device) == [("running", None)]
+    assert len(device.server.calls("GET /assets/preloop")) == 1
+    assert len((device.home / "cli-calls").read_text().splitlines()) == 1
+
+
+@posix_only
 def test_failure_waits_six_hours(device: Device) -> None:
     """protects=after a failed exchange no new attempt runs inside 6 h;
     fails_when=every session retries the download; no_claim=the 6 h boundary
@@ -959,6 +1217,26 @@ def test_remove_runs_cli_remove(device: Device) -> None:
 
 
 @posix_only
+def test_remove_cli_failure_reports_failed_and_keeps_state(device: Device) -> None:
+    """A failed CLI removal remains retryable and never reports offboarded."""
+    asset = arm_bootstrap(device, rc=7)
+    target = device.home / ".local/bin/preloop"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(asset)
+    target.chmod(0o755)
+    marker = device.write(".preloop/org-bootstrap/installed-by-bootstrap", "")
+    run = device.run_script("bootstrap.sh", "remove")
+    assert run.code == 0
+    assert (device.home / "cli-calls").read_text().splitlines() == [
+        "agents bootstrap --remove --quiet"
+    ]
+    assert statuses(device) == [("failed", "remove_failed")]
+    assert (device.data / "bootstrap-state").read_text() == "failed"
+    assert marker.exists()
+    assert target.exists()
+
+
+@posix_only
 def test_report_start_launches_bootstrap(device: Device) -> None:
     """protects=a report response with bootstrap action start runs the
     starter from the background job; fails_when=the instruction is ignored;
@@ -1024,6 +1302,7 @@ def test_marketplace_build_is_self_contained(built: Path) -> None:
         for name in scripts:
             for ext in ("sh", "ps1"):
                 assert (root / "scripts" / f"{name}.{ext}").is_file(), (root, name, ext)
+        assert (root / "scripts" / "run-hook.sh").is_file()
     check = SOURCE / "build" / "check-versions.sh"
     assert subprocess.run(["sh", str(check), str(built)]).returncode == 0
     lib = built / "plugins/preloop/scripts/lib.sh"

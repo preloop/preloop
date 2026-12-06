@@ -1,8 +1,10 @@
 # PreToolUse and UserPromptExpansion (PowerShell twin of pre-tool-use.sh).
 # No network: the decision comes from the cached set.
+param([string]$ExpectedEvent = 'PreToolUse')
 . ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $env:CLAUDE_PLUGIN_ROOT 'scripts/lib.ps1'))))
 if (-not (Test-Configured)) { exit 0 }
 $stdinText = [Console]::In.ReadToEnd()
+$env:PRELOOP_PLUGIN_HOOK_EVENT = $ExpectedEvent
 Invoke-CliHandoff 'pre-tool-use' $stdinText
 if (Test-DiscoveryOff) { exit 0 }
 if (Test-CliHooksPresent) { exit 0 }
@@ -15,7 +17,7 @@ if ($null -ne $in) { $event = [string]$in.hook_event_name }
 
 function Write-Deny([string]$Reason) {
     if (-not $Reason) { $Reason = "Blocked by your organization's Preloop policy." }
-    if ($event -eq 'UserPromptExpansion') {
+    if ($ExpectedEvent -eq 'UserPromptExpansion') {
         [Console]::Out.Write('{"decision":"block","reason":' + (ConvertTo-JsonString $Reason) + "}`n")
     } else {
         [Console]::Out.Write('{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":' +
@@ -30,6 +32,9 @@ function Stop-Unchecked {
     }
     exit 0
 }
+
+# The hook registration supplies the event even when stdin cannot be read.
+if ($event -cne $ExpectedEvent) { Stop-Unchecked }
 
 # The invoked name as the server's call_target reads it: surrounding
 # whitespace trimmed, leading slashes dropped, first word only.
@@ -59,9 +64,6 @@ if ($event -eq 'UserPromptExpansion') {
     } else { exit 0 }
 }
 
-# Unparsable input: the fail mode decides. A call that names no extension is
-# an ordinary call, as on the server.
-if (-not $event) { Stop-Unchecked }
 if (-not $id -or $kinds.Count -eq 0) { exit 0 }
 if (-not (Test-CacheFresh)) { Stop-Unchecked }
 

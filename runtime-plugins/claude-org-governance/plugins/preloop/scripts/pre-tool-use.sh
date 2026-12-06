@@ -4,17 +4,38 @@
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 . "$SCRIPT_DIR/lib.sh"
 configured || exit 0
-cli_handoff pre-tool-use
+expected_event=${1:-PreToolUse}
+PRELOOP_PLUGIN_HOOK_EVENT="$expected_event" cli_handoff pre-tool-use
 discovery_off && exit 0
 # An attended `preloop agents onboard` already governs this device.
 cli_hooks_present && exit 0
 
 input=$(cat)
-dump=$(printf '%s' "$input" | json_dump 2>/dev/null)
+dump=$(printf '%s' "$input" | json_dump fields 2>/dev/null) || dump=""
 field() { printf '%s\n' "$dump" | awk -F '\t' -v p="$1" '$1 == p { sub(/^[^\t]*\t/, ""); print; exit }'; }
 
 event=$(field hook_event_name)
 kinds="" id=""
+
+deny() {
+	_reason=${1:-"Blocked by your organization's Preloop policy."}
+	if [ "$expected_event" = UserPromptExpansion ]; then
+		printf '{"decision":"block","reason":%s}\n' "$(json_str "$_reason")"
+	else
+		printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":%s}}\n' \
+			"$(json_str "$_reason")"
+	fi
+	exit 0
+}
+
+unchecked() {
+	[ "$(fail_mode)" = closed ] &&
+		deny "Preloop could not check this extension against your organization's policy."
+	exit 0
+}
+
+# The hook registration supplies the event even when stdin cannot be read.
+[ "$event" = "$expected_event" ] || unchecked
 
 # trim_name removes surrounding whitespace from an extension ID.
 trim_name() {
@@ -58,26 +79,6 @@ PreToolUse)
 	;;
 esac
 
-deny() {
-	_reason=${1:-"Blocked by your organization's Preloop policy."}
-	if [ "$event" = UserPromptExpansion ]; then
-		printf '{"decision":"block","reason":%s}\n' "$(json_str "$_reason")"
-	else
-		printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":%s}}\n' \
-			"$(json_str "$_reason")"
-	fi
-	exit 0
-}
-
-unchecked() {
-	[ "$(fail_mode)" = closed ] &&
-		deny "Preloop could not check this extension against your organization's policy."
-	exit 0
-}
-
-# Unparsable input: the fail mode decides. A call that names no extension
-# (a Skill call without a name) is an ordinary call, as on the server.
-[ -n "$event" ] || unchecked
 [ -n "$id" ] && [ -n "$kinds" ] || exit 0
 cache_fresh || unchecked
 
