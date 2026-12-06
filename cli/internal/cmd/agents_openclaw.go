@@ -8012,7 +8012,7 @@ func resolveOpenClawProviderAPIKey(
 
 		// Detailed logging so the user knows exactly why native resolution failed
 		diagnosticErr := fmt.Sprintf(
-			"The API key for provider '%s' could not be resolved from environment variables or the OS Keychain.",
+			"The API key for provider %q could not be resolved from environment variables or the OS Keychain.",
 			providerID,
 		)
 
