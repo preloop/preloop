@@ -169,8 +169,11 @@ func renderNeeds(out io.Writer, items []askbridge.ItemState, repoKey string) {
 	fmt.Fprintln(tw, "ID\tSTATUS\tURGENCY\tDUE\tQUESTION") //nolint:errcheck
 	for _, it := range items {
 		status := it.Status
-		if it.Answered() {
+		switch {
+		case it.Answered():
 			status = "answered"
+		case it.Declined():
+			status = "declined"
 		}
 		urgency := it.EffectiveUrgency
 		if urgency == "" {
@@ -244,7 +247,7 @@ func writeNeedsCount(out io.Writer, now time.Time) {
 			if err == nil {
 				fresh.Open, fresh.Answered, fresh.OK = 0, 0, true
 				for _, it := range items {
-					if it.Answered() {
+					if it.Decided() {
 						fresh.Answered++
 					} else {
 						fresh.Open++
@@ -334,6 +337,11 @@ func answerPairs(out io.Writer, client decisionClient, args []string) error {
 		}
 		if err := client.Get(base, &req); err != nil {
 			fmt.Fprintf(out, "✗ %s: %v\n", id, err) //nolint:errcheck
+			failed++
+			continue
+		}
+		if _, isForm := req.ToolArgs["input_schema"]; isForm {
+			fmt.Fprintf(out, "✗ %s: this question has a form; answer it in Preloop\n", id) //nolint:errcheck
 			failed++
 			continue
 		}

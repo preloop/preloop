@@ -60,6 +60,17 @@ func (s ItemState) Answered() bool {
 	return s.Answer != nil || s.StructuredAnswer != nil
 }
 
+// Declined reports whether the item was declined without an answer: a
+// decline with no comment carries status "declined" and a null answer.
+func (s ItemState) Declined() bool {
+	return s.Status == "declined" && !s.Answered()
+}
+
+// Decided reports whether the item is final: answered, approved or declined.
+func (s ItemState) Decided() bool {
+	return s.Answered() || s.Status == "approved" || s.Status == "declined"
+}
+
 // AnswerText renders the answer for a tool result.
 func (s ItemState) AnswerText() string {
 	if s.Answer != nil {

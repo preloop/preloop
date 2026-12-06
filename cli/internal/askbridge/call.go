@@ -230,8 +230,14 @@ func (s *Server) answer(ctx context.Context, args map[string]any) (map[string]an
 			}
 		case <-poll.C:
 			state, err := s.backend.Get(ctx, filed.ID, filed.Token)
-			if err != nil || !state.Answered() {
+			if err != nil || !state.Decided() {
 				continue
+			}
+			if state.Declined() {
+				closeDialog("declined in Preloop")
+				return textResult(fmt.Sprintf("The question was declined in Preloop by %s "+
+					"without an answer. Do not ask it again; carry on without it.",
+					byWhom(state.AnsweredVia, state.AnsweredBy)), false), filed.ID
 			}
 			closeDialog("answered in Preloop")
 			return textResult(fmt.Sprintf("%s\n\n(Answered in Preloop by %s.)", state.AnswerText(),

@@ -59,14 +59,42 @@ def fail(message: str) -> None:
     sys.exit(1)
 
 
+# Variables a child process may inherit. The answering credential
+# (PRELOOP_ANSWER_TOKEN) and the test URL stay in this process only: the
+# agent under test must not be able to decide its own question.
+CHILD_ENV_ALLOWLIST = (
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TERM",
+    "TMPDIR",
+    "LANG",
+    "CLAUDE_CONFIG_DIR",
+    "ANTHROPIC_API_KEY",
+    "PRELOOP_CONFIG",
+    "PRELOOP_PROFILE",
+)
+
+
 def canary_env() -> Dict[str, str]:
     """Return the environment for every child process.
 
+    Built from an allowlist so the answering credential never reaches the
+    bridge or the agent under test.
+
     Returns:
-        A copy of os.environ with telemetry disabled.
+        The allowlisted variables plus locale settings, telemetry disabled.
     """
-    env = dict(os.environ)
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key in CHILD_ENV_ALLOWLIST or key.startswith("LC_")
+    }
     env["PRELOOP_DISABLE_TELEMETRY"] = "true"
+    if "PRELOOP_ANSWER_TOKEN" in env or "PRELOOP_TEST_URL" in env:
+        fail("the answering credential leaked into the child environment")
     return env
 
 

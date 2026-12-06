@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"github.com/preloop/preloop/cli/internal/askbridge"
 )
 
@@ -141,6 +143,7 @@ func TestAnswerDecisionBody(t *testing.T) {
 
 type fakeDecisionClient struct {
 	options map[string][]string
+	forms   map[string]bool
 	posts   []string
 	bodies  []map[string]any
 }
@@ -151,7 +154,11 @@ func (f *fakeDecisionClient) Get(path string, result interface{}) error {
 	if !ok {
 		return fmt.Errorf("API error (status 404)")
 	}
-	raw, _ := json.Marshal(map[string]any{"tool_args": map[string]any{"options": opts}})
+	args := map[string]any{"options": opts}
+	if f.forms[id] {
+		args["input_schema"] = map[string]any{"type": "object"}
+	}
+	raw, _ := json.Marshal(map[string]any{"tool_args": args})
 	return json.Unmarshal(raw, result)
 }
 
@@ -261,5 +268,80 @@ func TestNeedsSendsLocalRepoKeyWithoutARemote(t *testing.T) {
 	}
 	if got, _ := query.Load().(string); got != want {
 		t.Fatalf("repo_key sent = %q, want %q", got, want)
+	}
+}
+
+func TestAnswerPairsRefusesFormItems(t *testing.T) {
+	client := &fakeDecisionClient{
+		options: map[string][]string{"form-1": nil},
+		forms:   map[string]bool{"form-1": true},
+	}
+	var out bytes.Buffer
+	if err := answerPairs(&out, client, []string{"form-1", "some text"}); err == nil {
+		t.Fatal("want an error for a form item")
+	}
+	if len(client.posts) != 0 {
+		t.Fatalf("form item was posted: %v", client.posts)
+	}
+	if !strings.Contains(out.String(), "has a form; answer it in Preloop") {
+		t.Fatalf("output: %s", out.String())
+	}
+}
+
+func TestNeedsCountsAndShowsDeclinedAsDecided(t *testing.T) {
+	var calls int32
+	srv := fakeItemsServer(t, `{"items":[{"id":"a","status":"pending","answer":null},{"id":"d","status":"declined","answer":null}]}`, &calls)
+	withNeedsBackend(t, srv.URL)
+	cache := filepath.Join(t.TempDir(), "needs-count.json")
+	old := needsCountCachePath
+	needsCountCachePath = func() string { return cache }
+	t.Cleanup(func() { needsCountCachePath = old })
+	var out bytes.Buffer
+	writeNeedsCount(&out, time.Now())
+	if out.String() != "⚑ 1 need you · 1 answered" {
+		t.Fatalf("segment: %q", out.String())
+	}
+	out.Reset()
+	renderNeeds(&out, []askbridge.ItemState{{ID: "d", Status: "declined", Question: "Ship it?"}}, "")
+	if !strings.Contains(out.String(), "declined") {
+		t.Fatalf("render: %s", out.String())
+	}
+}
+
+func TestNeedsExpire(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		want       []string
+	}{
+		{"nothing due", `{"defaulted":[],"held":[],"overdue":[]}`, []string{"Defaulted: none", "Held: none", "Overdue: none"}},
+		{"items applied", `{"defaulted":["id-1"],"held":["id-2","id-3"],"overdue":[]}`, []string{"Defaulted (1):\n  id-1", "Held (2):\n  id-2\n  id-3", "Overdue: none"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var method, path string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				method, path = r.Method, r.URL.Path
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, tc.body) //nolint:errcheck
+			}))
+			t.Cleanup(srv.Close)
+			withNeedsBackend(t, srv.URL)
+			cmd := &cobra.Command{RunE: runNeeds}
+			cmd.Flags().Bool("count", false, "")
+			cmd.Flags().Bool("expire", false, "")
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetArgs([]string{"--expire"})
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if method != "POST" || !strings.HasSuffix(path, "/agents/items/expire") {
+				t.Fatalf("call: %s %s", method, path)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(out.String(), w) {
+					t.Fatalf("output %q lacks %q", out.String(), w)
+				}
+			}
+		})
 	}
 }

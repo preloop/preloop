@@ -71,6 +71,12 @@ func (f *fakeBackend) answerRemotely(text, by string) {
 	f.state = ItemState{ID: f.filed.ID, Status: "answered", Answer: &text, AnsweredVia: "console", AnsweredBy: by}
 }
 
+func (f *fakeBackend) declineRemotely(by string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.state = ItemState{ID: f.filed.ID, Status: "declined", AnsweredVia: "console", AnsweredBy: by}
+}
+
 func (f *fakeBackend) ackCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -292,6 +298,24 @@ func TestRemoteAnswerFirstCancelsDialogAndDropsLateResponse(t *testing.T) {
 		if tok != testToken {
 			t.Fatal("poll did not send the item token")
 		}
+	}
+}
+
+// A decline with no comment has status "declined" and a null answer; it is
+// final, so the dialog closes and the agent hears about the decline.
+func TestRemoteDeclineWithoutAnswerClosesDialog(t *testing.T) {
+	backend := newBackend()
+	c := startBridge(t, backend, Options{})
+	c.handshake(true)
+	c.send(callLine(7, `{"question":"Ship it?"}`))
+	c.next() // elicitation id 1
+	backend.declineRemotely("Jane Doe")
+	if got, want := c.next(), `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"reason":"declined in Preloop","requestId":1}}`; got != want {
+		t.Fatalf("cancel:\n got %s\nwant %s", got, want)
+	}
+	text := resultText(t, c.next())
+	if !strings.Contains(text, "declined in Preloop by Jane Doe") {
+		t.Fatalf("result: %q", text)
 	}
 }
 
