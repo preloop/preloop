@@ -133,6 +133,13 @@ def upgrade() -> None:
         "claude_org_device",
         ["connection_id", "last_session_id"],
     )
+    op.create_index(
+        "ix_claude_org_device_api_key",
+        "claude_org_device",
+        ["api_key_id"],
+        unique=True,
+        postgresql_where=sa.text("api_key_id IS NOT NULL"),
+    )
 
 
 def downgrade() -> None:

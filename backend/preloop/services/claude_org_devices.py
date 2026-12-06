@@ -37,6 +37,7 @@ from preloop.api.auth.key_scopes import (
     CLAUDE_ORG_ENROLLMENT_SCOPE,
 )
 from preloop.models import models
+from preloop.models.crud.claude_org_device import OFFBOARD_CONNECTION_RETIRED
 from preloop.models.crud import (
     crud_api_key,
     crud_audit_log,
@@ -339,6 +340,10 @@ def claim_device(
     )
     if existing is not None and existing.identity_state == "rejected":
         raise refuse(403, "rejected", existing.id)
+    if existing is not None and email is None:
+        # The hook could not read the email this time; keep the stored one
+        # rather than erase it.
+        email = existing.seat_email
     if existing is not None and existing.identity_state == "verified":
         if (existing.seat_email or "").lower() != (email or "").lower():
             # A verified device keeps its verified email; a claim naming
@@ -595,7 +600,11 @@ def verify_from_gateway(
     )
     outcome: Optional[str] = None
     for device in devices:
-        if email and device.seat_email and device.seat_email.lower() == email.lower():
+        if not email or not device.seat_email:
+            # A missing email on either side is unknown, not a contradiction:
+            # the device stays claimed.
+            continue
+        if device.seat_email.lower() == email.lower():
             member_id = crud_gateway_subject.find_member_by_email(
                 db, account_id=device.account_id, email=email
             )
@@ -620,7 +629,11 @@ def verify_from_gateway(
 
 
 def request_offboard(
-    db: Session, *, devices: list[models.ClaudeOrgDevice], actor_id: Any
+    db: Session,
+    *,
+    devices: list[models.ClaudeOrgDevice],
+    actor_id: Any,
+    reason: Optional[str] = None,
 ) -> int:
     """Ask devices to remove themselves.
 
@@ -628,6 +641,8 @@ def request_offboard(
         db: Database session (not committed).
         devices: Devices to offboard.
         actor_id: Admin, or ``None`` for cascades.
+        reason: Stored as the bootstrap reason; ``connection_retired`` lets
+            a later claim on the re-enabled connection start over.
 
     Returns:
         How many devices moved to ``offboarding``.
@@ -635,7 +650,9 @@ def request_offboard(
     targets = [
         d for d in devices if d.bootstrap_state not in ("offboarding", "offboarded")
     ]
-    changed = crud_claude_org_device.request_offboard(db, devices=targets, now=utcnow())
+    changed = crud_claude_org_device.request_offboard(
+        db, devices=targets, now=utcnow(), reason=reason
+    )
     for device in targets:
         _audit_device(db, device, actor_id, AUDIT_OFFBOARD_REQUESTED, {})
     return changed
@@ -690,7 +707,9 @@ def retire_connection_credentials(
     devices = crud_claude_org_device.all_for_connection(db, connection_id=connection.id)
     for device in devices:
         _deactivate_token(db, device.api_key_id)
-    request_offboard(db, devices=devices, actor_id=actor_id)
+    request_offboard(
+        db, devices=devices, actor_id=actor_id, reason=OFFBOARD_CONNECTION_RETIRED
+    )
 
 
 # --------------------------------------------------------------------------
