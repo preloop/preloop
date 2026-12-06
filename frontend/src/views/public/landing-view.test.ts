@@ -1,5 +1,6 @@
 import { html, fixture, expect } from '@open-wc/testing';
 import sinon from 'sinon';
+import { setViewport } from '@web/test-runner-commands';
 import './landing-view';
 import {
   LandingView,
@@ -241,6 +242,63 @@ describe('LandingView hero video', () => {
   afterEach(() => {
     fetchStub.restore();
     delete (window as any).BRAND_CONFIG;
+  });
+
+  describe('desktop hero geometry', () => {
+    let originalViewport: { width: number; height: number };
+
+    beforeEach(async () => {
+      originalViewport = {
+        width: window.innerWidth,
+        height: window.innerHeight,
+      };
+      await setViewport({ width: 1440, height: 900 });
+    });
+
+    afterEach(async () => {
+      await setViewport(originalViewport);
+    });
+
+    for (const [label, eyebrow] of [
+      ['absent', ''],
+      ['single-line', 'The open-source AI agent control plane'],
+      ['wrapped', 'The open-source AI agent control plane '.repeat(2)],
+    ]) {
+      it(`aligns the video to the H1 cap line when the eyebrow is ${label}`, async () => {
+        fetchStub = stubFetch({
+          ...HERO_WITH_VIDEO,
+          hero: { ...HERO_WITH_VIDEO.hero, eyebrow },
+        });
+        const el = await fixture<LandingView>(
+          html`<landing-view></landing-view>`
+        );
+        await tick();
+        await el.updateComplete;
+        const root = el.shadowRoot!;
+        const title = root.querySelector('h1')!;
+        const visual = root.querySelector('.hero-visual--video')!;
+        const eyebrowElement = root.querySelector('.hero-eyebrow');
+        if (eyebrowElement) {
+          const lines =
+            eyebrowElement.getBoundingClientRect().height /
+            parseFloat(getComputedStyle(eyebrowElement).lineHeight);
+          expect(lines).to.be.closeTo(label === 'wrapped' ? 2 : 1, 0.1);
+        } else {
+          expect(label).to.equal('absent');
+        }
+        const capTop =
+          title.getBoundingClientRect().top +
+          0.12 * parseFloat(getComputedStyle(title).fontSize);
+        expect(visual.getBoundingClientRect().top).to.be.closeTo(capTop, 1);
+
+        const header = root.querySelector('app-header')!;
+        const firstContent = eyebrowElement ?? title;
+        expect(
+          firstContent.getBoundingClientRect().top -
+            header.getBoundingClientRect().bottom
+        ).to.be.within(64, 80);
+      });
+    }
   });
 
   it('renders no play button when the knob is absent (default hero)', async () => {
@@ -862,7 +920,11 @@ describe('LandingView copy knobs', () => {
       'The open-source AI agent control plane'
     );
     // Above the H1, in the copy column.
-    expect(eyebrow.nextElementSibling?.tagName).to.equal('H1');
+    const title = root.querySelector('h1')!;
+    expect(eyebrow.closest('.hero-column')?.contains(title)).to.be.true;
+    expect(
+      eyebrow.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).to.equal(Node.DOCUMENT_POSITION_FOLLOWING);
 
     const demo = root.querySelector('.hero-demo-link') as HTMLElement;
     expect(demo.closest('.hero-secondary-cta')).to.exist;

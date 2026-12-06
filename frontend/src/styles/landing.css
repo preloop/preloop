@@ -82,6 +82,7 @@ p.lead {
   gap: 2rem;
 }
 
+.hero-column,
 .hero-content {
   flex: 1;
   max-width: 1280px;
@@ -101,34 +102,57 @@ p.lead {
   margin: 0 0 2rem 0;
 }
 
-/* Two-column hero: copy on the left, static product shot on the right.
-   Start-align so the visual is not vertically centered against a taller
-   copy column. The visual then gets a cap-line offset (see below). */
+/* Narrower copy column needs a smaller headline so it doesn't wrap to 4 lines. */
 .hero-inner.has-visual {
+  --hero-title-size: 3.4rem;
   gap: 3rem;
 }
 
-.hero-inner.has-visual .hero-content {
-  flex: 0 0 520px;
-  max-width: 520px;
-  flex-shrink: 0;
-}
-
-/* Narrower copy column needs a smaller headline so it doesn't wrap to 4 lines. */
 .hero-inner.has-visual .hero-content h1 {
-  font-size: 3.4rem;
+  font-size: var(--hero-title-size);
 }
 
-/* Two-column only: zero the UA h1 margin-top (measured 0.67em / 36.4px)
-   so the copy column top is the H1 box top and the 0.12em visual offset
-   hits the cap line. Stacked hero keeps its own h1 margins (D18). */
 @media (min-width: 1151px) {
+  .hero:has(.hero-inner.has-visual) {
+    padding: 4.5rem 0 3.5rem;
+  }
+
+  /* The optional badge and eyebrow size their own rows. The copy and
+     visual share the next row even when the eyebrow wraps. */
   .hero-inner.has-visual {
+    display: grid;
+    grid-template-columns: 520px minmax(0, 1fr);
+    grid-template-areas:
+      'badge .'
+      'eyebrow .'
+      'copy visual';
+    row-gap: 0;
     align-items: start;
+  }
+
+  .hero-inner.has-visual .hero-column {
+    display: contents;
+  }
+
+  .hero-inner.has-visual .product-hunt-badge {
+    grid-area: badge;
+  }
+
+  .hero-inner.has-visual .hero-eyebrow {
+    grid-area: eyebrow;
+  }
+
+  .hero-inner.has-visual .hero-content {
+    grid-area: copy;
   }
 
   .hero-inner.has-visual .hero-content h1 {
     margin-top: 0;
+  }
+
+  .hero-inner.has-visual .hero-visual {
+    grid-area: visual;
+    margin-top: calc(0.12 * var(--hero-title-size));
   }
 }
 
@@ -138,13 +162,6 @@ p.lead {
   flex-shrink: 0;
   cursor: pointer;
   transition: transform 0.2s ease-out;
-}
-
-/* Cap-line offset: two-column H1 is 3.4rem / line-height 1.1. Inter's
-   first-line cap sits 0.12em of that size below the copy column top
-   (0.12 * 3.4rem = 0.408rem). Stacked hero resets this (D18). */
-.hero-inner.has-visual .hero-visual {
-  margin-top: 0.408rem;
 }
 
 .hero-visual:hover {
@@ -1248,6 +1265,7 @@ summary.faq-question:hover sl-icon {
     gap: 1rem;
   }
 
+  .hero-column,
   .hero-content {
     display: contents;
   }
