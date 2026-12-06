@@ -382,10 +382,14 @@ def get_claude_org_managed_settings(
 
 
 def _get_device(
-    db: Session, connection: models.ClaudeOrgConnection, device_id: UUID
+    db: Session,
+    connection: models.ClaudeOrgConnection,
+    device_id: UUID,
+    *,
+    for_update: bool = False,
 ) -> models.ClaudeOrgDevice:
     device = crud_claude_org_device.get_in_connection(
-        db, device_id=device_id, connection_id=connection.id
+        db, device_id=device_id, connection_id=connection.id, for_update=for_update
     )
     if device is None:
         raise HTTPException(status_code=404, detail="Device not found")
@@ -485,7 +489,9 @@ def offboard_all_claude_org_devices(
 ) -> ClaudeOrgOffboardResult:
     """Ask every device of the connection to remove itself."""
     connection = _get_owned(db, current_user.account_id, connection_id)
-    rows = crud_claude_org_device.all_for_connection(db, connection_id=connection.id)
+    rows = crud_claude_org_device.all_for_connection(
+        db, connection_id=connection.id, for_update=True
+    )
     changed = claude_org_devices.request_offboard(
         db, devices=rows, actor_id=current_user.id
     )
@@ -509,7 +515,7 @@ def offboard_claude_org_device(
     confirms is completed after 30 days.
     """
     connection = _get_owned(db, current_user.account_id, connection_id)
-    device = _get_device(db, connection, device_id)
+    device = _get_device(db, connection, device_id, for_update=True)
     claude_org_devices.request_offboard(db, devices=[device], actor_id=current_user.id)
     db.commit()
     db.refresh(device)
