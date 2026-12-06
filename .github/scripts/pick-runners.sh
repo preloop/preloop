@@ -136,6 +136,18 @@ if [[ "$trusted_attempt" == true ]] && runners=$(GH_TOKEN="$RUNNER_READ_TOKEN" a
     general_idle=$(count_runners "$GENERAL" 0) || general_idle=0
   fi
   if [[ "${LOCAL_RUNNERS:-}" != false ]]; then
+    # Online local runners that lack a capability label can never take
+    # Postgres or Chromium jobs. Say so instead of silently routing hosted.
+    local_online=$(count_runners "$LOCAL") || local_online=0
+    for capability in postgres browser; do
+      labels=$LOCAL_POSTGRES
+      [[ "$capability" == browser ]] && labels=$LOCAL_BROWSER
+      capable=$(count_runners "$labels") || capable=0
+      if (( local_online > 0 && capable == 0 )); then
+        echo "::warning title=Local runners lack preloop-ci-${capability}::$local_online local runners are online but none carries preloop-ci-${capability}; those jobs stay hosted."
+        note "WARNING: $local_online local runners online, none with preloop-ci-${capability}."
+      fi
+    done
     local_limit="${LOCAL_PARALLELISM:-3}"
     [[ "$local_limit" =~ ^[1-9][0-9]?$ ]] || local_limit=3
     local_idle=$(count_runners "$LOCAL" "$local_limit") || local_idle=0

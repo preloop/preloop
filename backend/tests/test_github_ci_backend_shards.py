@@ -52,7 +52,7 @@ def test_backend_shards_partition_before_collection() -> None:
     assert '--workers "$SHARD_WORKERS"' in script
     run_env = next(s for s in backend["steps"] if s.get("name") == "Run tests")["env"]
     assert run_env["SHARD_WORKERS"] == (
-        "${{ runner.environment == 'self-hosted' && '2' || 'auto' }}"
+        "${{ runner.environment != 'self-hosted' && 'auto' || contains(fromJSON(needs.pick-runner.outputs.backend_runner)[format('{0}', matrix.group)], 'preloop-ci-aws') && '2' || vars.CI_LOCAL_SHARD_WORKERS || '4' }}"
     )
     assert "backend-plan" in backend["needs"]
     assert "needs.backend-plan.result == 'success'" in backend["if"]

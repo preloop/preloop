@@ -64,6 +64,7 @@ Repository variables (all optional):
 | `CI_LIGHT_RUNNERS` | `hosted`: light jobs never go private; `local`: local only; `aws`: AWS only. |
 | `CI_LOCAL_RUNNERS=false` | No local routing. |
 | `CI_LOCAL_PARALLELISM` | Busy plus newly assigned local slots allowed (default 3). |
+| `CI_LOCAL_SHARD_WORKERS` | pytest-xdist workers per backend shard on a local slot (default 4, as on a hosted runner; AWS spot shards use 2). |
 | `CI_AWS_RUNNERS`, `CI_AWS_MAX_SHARDS` | AWS spot pool, see below. |
 
 If the general pool goes offline while a run's Detect changed paths is queued
@@ -134,6 +135,15 @@ A Debian 12 VM hosts the deb runner slots, labelled `self-hosted`, `Linux`,
 checks also carry `preloop-ci-postgres` and `preloop-ci-browser`. Do not add
 slots without measuring: more registrations on the same VM make every job on
 it slower. `CI_LOCAL_PARALLELISM` caps busy plus newly assigned slots.
+
+When local runners are online but none carries `preloop-ci-postgres` (or
+`preloop-ci-browser`), the picker emits a warning annotation and a summary
+line instead of quietly routing those jobs hosted. A missing label kept every
+Postgres job off the pool for two days before this check existed.
+
+Each slot reads its Postgres port from the runner environment
+(`PRELOOP_CI_POSTGRES_PORT`, default 5432), so slots on one VM can use
+different servers; neither the workflow nor the picker assumes a port.
 
 The slots have Python 3.11 with venv, Docker and a persistent Postgres, but
 no `gh` CLI. Debian 12 ships Python 3.11.2, so the docs leaf (its lock needs

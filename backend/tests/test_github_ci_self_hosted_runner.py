@@ -1029,3 +1029,37 @@ def test_leaf_workflows_accept_the_picked_runner() -> None:
         text = (root / f".github/workflows/{workflow}.yml").read_text()
         assert "fromJSON(inputs.runner || '\"ubuntu-24.04\"')" in text, workflow
         assert "default: '\"ubuntu-24.04\"'" in text, workflow
+
+
+@pytest.mark.parametrize(
+    ("labels", "missing"),
+    [
+        (LOCAL, {"postgres", "browser"}),
+        (LOCAL_POSTGRES, {"browser"}),
+        ([*LOCAL_POSTGRES, "preloop-ci-browser"], set()),
+    ],
+)
+def test_missing_capability_labels_raise_a_warning(
+    tmp_path: Path, labels: list[str], missing: set[str]
+) -> None:
+    """Online local runners without a capability label must not idle quietly."""
+    _pick(tmp_path, "late", [_runner(labels)] * 3, BACKEND_SHARDS="1")
+    summary = (tmp_path / "summary").read_text()
+    for capability in ("postgres", "browser"):
+        flagged = f"none with preloop-ci-{capability}" in summary
+        assert flagged == (capability in missing), capability
+
+
+def test_local_shard_workers_follow_the_variable() -> None:
+    """Local shards default to the hosted worker count; AWS keeps two."""
+    run = next(
+        step
+        for step in load_ci_jobs()["test-backend"]["steps"]
+        if step.get("name") == "Run tests"
+    )
+    assert run["env"]["SHARD_WORKERS"] == (
+        "${{ runner.environment != 'self-hosted' && 'auto' || "
+        "contains(fromJSON(needs.pick-runner.outputs.backend_runner)"
+        "[format('{0}', matrix.group)], 'preloop-ci-aws') && '2' || "
+        "vars.CI_LOCAL_SHARD_WORKERS || '4' }}"
+    )

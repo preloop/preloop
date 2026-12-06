@@ -807,11 +807,14 @@ jobs:
         with:
           name: backend-shard-plan
 
-      # A self-hosted slot shares its VM's CPUs with other slots, so it gets
-      # a fixed small worker count; hosted runners use every CPU they have.
+      # Hosted runners use every CPU they have (4). Local slots use
+      # CI_LOCAL_SHARD_WORKERS (default 4, the hosted count): the tests wait
+      # on Postgres and subprocesses more than on CPU, and 2 workers left the
+      # local VM idle while shards took twice as long as hosted ones. AWS
+      # spot VMs have 2 vCPU and keep 2.
       - name: Run tests
         env:
-          SHARD_WORKERS: ${{ runner.environment == 'self-hosted' && '2' || 'auto' }}
+          SHARD_WORKERS: ${{ runner.environment != 'self-hosted' && 'auto' || contains(fromJSON(needs.pick-runner.outputs.backend_runner)[format('{0}', matrix.group)], 'preloop-ci-aws') && '2' || vars.CI_LOCAL_SHARD_WORKERS || '4' }}
           # The matrix comes from a job output; pass it as data, not code.
           SHARD_GROUP: ${{ matrix.group }}
         run: |
