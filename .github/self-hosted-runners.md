@@ -1,8 +1,8 @@
 # Private GitHub Actions runners
 
 The uniform runner image runs on Linux x86-64 Docker hosts. Each registration
-has one custom label, `preloop-ci-uniform`, in addition to GitHub's automatic
-`self-hosted`, `Linux` and `X64` labels. Keep GitHub-hosted labels such as
+includes `preloop-ci-uniform` and GitHub's automatic `self-hosted`, `Linux`
+and `X64` labels. Set pool capability labels in the host configuration. Keep GitHub-hosted labels such as
 `ubuntu-latest` and `ubuntu-24.04` off private registrations.
 
 The [image workflow](workflows/runner-image.yml) builds and tests the image on
@@ -121,7 +121,15 @@ RUNNER_IMAGE=ghcr.io/preloop/ci-runner@sha256:<digest>
 UNIFORM_MEMORY=8g
 UNIFORM_CPUS=4
 UNIFORM_CPU_SHARES=1024
+UNIFORM_LABELS=preloop-ci-uniform,preloop-ci-local,preloop-ci-postgres,preloop-ci-browser
 ```
+
+Check [the picker](scripts/pick-runners.sh) on `main` for current labels.
+The example advertises the local pool and its Postgres and Chromium capabilities.
+For a general-pool host set `UNIFORM_LABELS=preloop-ci-uniform,preloop-ci-general`.
+Advertise capabilities after verification. A pinned local `sha256:<image-id>`
+also works for a locally built release candidate. Preload it on the target host
+before enabling a unit. The launcher can pull only a pinned registry digest.
 
 `UNIFORM_DOCKER_HOST` and `UNIFORM_NETWORK` can select an existing dedicated
 Docker endpoint and network. Keep the network private to CI containers. On a
@@ -167,6 +175,142 @@ offline registration. Remove only that uniform registration, or allow the
 same uniquely named slot to replace it on restart.
 
 
+
+### Measure and cut over a local pool
+
+Check the current runner list and local worker processes before stopping each
+batch. Let active jobs finish and keep the legacy directories and registrations
+for rollback. Disable the drained legacy units in batches of three. Start with
+six uniform units capped at three CPUs and 8 GiB apiece.
+
+Use **Uniform runner image** → **Run workflow** with `capacity_test=true` to
+compare matched GitHub-hosted and uniform workloads for the same commit. The
+run exercises the normal backend shard runner, CLI Fast and the browser fixture
+on both pools. Measure `some avg60` in `/proc/pressure/cpu` while the local jobs
+overlap. Compare each pair's execution time from job start through completion
+and record the peak PSI, job durations and run URL. Try another slot only when
+PSI stays under 25%, every local job passes within 115% of its hosted peer,
+and the host has room for another slot's memory limit. If these conditions fail,
+drain the uniform slots and restore the old pool. Match `CI_LOCAL_PARALLELISM`
+to the validated slot count.
+
+On a shared execution host compare the flow runtime's baseline and canary CPU,
+memory, PSI and completion latency before replacing general-pool capacity.
+The runner daemon and containers should use the existing lower-priority CI
+slice and fit within its memory budget. Keep the general pool available while
+draining.
+
+After checking that the uniform slots are idle, roll back in one command.
+Substitute the corresponding unit names for the host.
+
+```bash
+sudo systemctl disable --now preloop-uniform@example-ci-01-{1..6}.service && \
+  sudo systemctl enable --now actions.runner.example-repo.example-slot{1..12}.service
+```
+
+### Runner watchdog
+
+Install Python 3.11 or later and the distribution-provided system utilities
+before enabling the timer. The watchdog uses the explicitly configured CI
+units, Docker endpoint and optional fixture containers. Its GitHub credential
+defaults to the existing runner registration credential and stays out of
+command arguments, logs and samples. The watchdog polls GitHub once every
+five minutes for its first page of runners and uses the same response for the
+network and clock checks. Only explicit offline registrations are eligible for
+a restart. A GitHub API rejection such as a rate limit is reported separately
+from an HTTPS transport failure. At larger inventory sizes a registration beyond the first page
+requires operator investigation.
+
+```bash
+sudo install -d -m 0755 /etc/ci-runner-watchdog
+sudo install -m 0644 .github/runner-image/{watchdog,watchdog_common}.py /etc/ci-runner-watchdog/
+sudo install -m 0644 .github/runner-image/ci-runner-watchdog.{service,timer} /etc/systemd/system/
+sudoedit /etc/ci-runner-watchdog/config.json
+sudo /usr/bin/python3 -B /etc/ci-runner-watchdog/watchdog.py /etc/ci-runner-watchdog/config.json --dry-run
+sudo systemctl daemon-reload
+sudo systemctl enable --now ci-runner-watchdog.timer
+```
+
+Example for a legacy CI host with a dedicated Docker daemon and test fixtures.
+
+```json
+{
+  "runners": ["actions.runner.example-repo.example-slot1.service"],
+  "work_paths": {"/srv/ci/slot1/_work": "github-runner"},
+  "docker_unit": "docker.service",
+  "postgres": {"5432": "example-postgres-a", "5433": "example-postgres-b"},
+  "free_percent": 20,
+  "inode_free_percent": 15
+}
+```
+
+List each managed unit in `runners`. Disabled and masked units are outside the
+watchdog's desired pool. For uniform runners list the `preloop-uniform@…`
+units and point `work_paths` at the Docker data mount if it is separate from
+root. An empty username selects a root write probe. Set `docker_args` to the CI
+Docker socket arguments when necessary. Use `prune_command` to invoke the
+host's existing cleanup as a list of executable and arguments. Omit
+`postgres` on hosts that lack persistent CI fixtures. Set `trim` to false
+only for storage that does not support or need discard.
+
+The timer runs every minute. A missing Worker needs three minutes of
+consecutive evidence. An existing Worker needs fifteen minutes without CPU
+or log progress. If Docker cannot inspect an active uniform slot, its daemon
+restart requires at least three minutes of outage and a fresh host process
+snapshot with no Runner.Worker. The retry budget is three attempts per repair
+kind per hour, including failures. Filesystem failures fence the observed idle or dead
+runners and cause a nonzero exit if the filesystem remains unhealthy. A
+live Worker defers fencing until its job ends or the Worker exits. The guest
+watchdog attempts a remount and leaves filesystem checks to the exterior
+watchdog. Use `journalctl -u ci-runner-watchdog.service` for action outcomes.
+
+Add `/run/ci-runner-watchdog` as a node_exporter textfile directory or symlink
+`/run/ci-runner-watchdog/guest.prom` into the existing textfile directory.
+The watchdog writes `ci_runner_watchdog_*` samples atomically to the runtime
+directory and keeps its repair budget under `/var/lib/ci-runner-watchdog`.
+The runtime directory also carries the fence and unhealthy status when root
+is read-only. For rollback, disable the timer, stop the watchdog service after
+any current action ends, remove the installed service, timer and scripts,
+and remove the exporter directory argument or symlink added at install.
+Keep the state directory if the watchdog will be reinstalled.
+
+### Incus host watchdog
+
+Install the exterior watchdog as the unprivileged user who already has access
+to the local Incus socket. Check `loginctl show-user "$USER" -p Linger`.
+An administrator needs to enable lingering if this user timer must run while
+logged out and lingering is currently disabled. Use the existing local Incus
+installation at `/usr/bin/incus`.
+
+```bash
+install -d ~/.local/lib/ci-runner-watchdog ~/.config/systemd/user
+install -m 0755 .github/runner-image/incus-watchdog.py ~/.local/lib/ci-runner-watchdog/
+install -m 0644 .github/runner-image/watchdog_common.py ~/.local/lib/ci-runner-watchdog/
+install -m 0644 .github/runner-image/ci-runner-vm-watchdog@.{service,timer} ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now ci-runner-vm-watchdog@example-runner.timer
+```
+
+This example uses storage pool `default`. The timer warns at 80% of volume
+quota and attempts a guest trim at 85%. All exterior repairs share one
+attempt in six hours. A stopped VM can be started. An agent outage is
+reported when the watchdog cannot establish that the VM and its jobs are
+safe to restart. The `guest_watchdog_stale` check reports a missing or stale
+guest sample once the VM has been up five minutes. Read-only recovery requires
+a fresh guest fence, a normal stop/start, and a second check of the root mount.
+When the mount is still read-only ext4, the watchdog runs `e2fsck -p`, reboots
+and trims.
+Place an `inhibit` file in the timer's state directory **before** scheduled
+maintenance or storage recovery, or disable the timer. The timer never
+changes Incus device settings or quotas.
+
+Add `~/.local/state/ci-runner-vm-watchdog-example-runner` to the host's
+node_exporter textfile directories and inspect
+`journalctl --user -u ci-runner-vm-watchdog@example-runner.service`.
+Use the user state directory as the final positional argument to
+`incus-watchdog.py default example-runner STATE_DIR --dry-run` for a probe.
+For rollback, disable the user timer, remove the two user units and scripts,
+reload systemd and remove the exporter textfile argument.
 
 ### Legacy fixture setup
 

@@ -3,6 +3,7 @@ Description=Preloop ephemeral GitHub Actions runner %i
 Wants=network-online.target
 After=network-online.target docker.service
 StartLimitIntervalSec=0
+ConditionPathIsReadWrite=/
 
 [Service]
 Type=simple

@@ -1,0 +1,9 @@
+[Unit]
+Description=Check GitHub Actions workers every minute
+
+[Timer]
+OnCalendar=minutely
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

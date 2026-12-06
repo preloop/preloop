@@ -23,12 +23,13 @@ fi
 
 : "${RUNNER_IMAGE:?Set RUNNER_IMAGE to a runner image digest}"
 repo=${UNIFORM_REPOSITORY:-preloop/preloop}
+labels=${UNIFORM_LABELS:-preloop-ci-uniform}
 [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || usage
+[[ $labels =~ ^preloop-ci-uniform(,preloop-ci-(local|postgres|browser|general))*$ ]] || usage
 image_digest='^ghcr\.io/[a-z0-9_./-]+@sha256:[a-f0-9]{64}$'
 local_image_id='^sha256:[a-f0-9]{64}$'
 case "$mode" in
-    serve) [[ $RUNNER_IMAGE =~ $image_digest ]] || usage ;;
-    manual) [[ $RUNNER_IMAGE =~ $image_digest || $RUNNER_IMAGE =~ $local_image_id ]] || usage ;;
+    serve|manual) [[ $RUNNER_IMAGE =~ $image_digest || $RUNNER_IMAGE =~ $local_image_id ]] || usage ;;
     *) usage ;;
 esac
 
@@ -42,6 +43,7 @@ if [[ $driver == none || $version != 2 ]] ||
 fi
 
 if ! docker image inspect "$RUNNER_IMAGE" >/dev/null 2>&1; then
+    [[ $RUNNER_IMAGE =~ $image_digest ]] || { echo 'Pinned local image is missing' >&2; exit 1; }
     docker pull --platform linux/amd64 "$RUNNER_IMAGE" >&2
 fi
 read -r image_id platform < <(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$RUNNER_IMAGE")
@@ -63,6 +65,7 @@ run() {
         --env ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=0 \
         --env "PRELOOP_TEST_CONCURRENCY=${UNIFORM_BROWSER_CONCURRENCY:-2}" \
         --env "PRELOOP_RUNNER_NAME=$name" --env "PRELOOP_RUNNER_REPO=$repo" \
+        --env "PRELOOP_RUNNER_LABELS=$labels" \
         --env "PRELOOP_RUNNER_REPLACE=$1" "$image_id"
 }
 
