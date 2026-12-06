@@ -5,7 +5,7 @@ Utility functions for tracker implementations.
 import asyncio
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from functools import wraps
 from typing import Any, Callable, List, Mapping, Optional, Type, Union
@@ -45,11 +45,13 @@ class ConditionalResponse:
         body: Parsed JSON (or an explicitly streamed response) on 200, None on 304.
         etag: The validator to send as ``If-None-Match`` next time; on 304
             the one that was sent when the provider repeats none.
+        headers: Response metadata when exposed by the tracker client.
     """
 
     status: int
     body: Any
     etag: Optional[str]
+    headers: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def not_modified(self) -> bool:

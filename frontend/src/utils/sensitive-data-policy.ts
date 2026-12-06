@@ -109,8 +109,20 @@ export function emptyClassifier(): ClassifierForm {
   };
 }
 
+/** A data type a hand-written (non-console) rule already acts on. */
+export interface HandWrittenCoverage {
+  ruleId: string;
+  action: string;
+}
+
 export interface SensitiveDataForm {
   types: Record<string, TypeAction>;
+  /**
+   * Types covered by enabled hand-written rules. Read-only in the form: the
+   * console never adds them to its own rules, so ticking cannot duplicate
+   * a rule the policy author wrote (#2824).
+   */
+  handWritten: Record<string, HandWrittenCoverage>;
   locales: string[];
   customPatterns: CustomPatternForm[];
   keywords: KeywordListForm[];
@@ -153,6 +165,7 @@ function scopeMode(scope: Scope): ScopeMode {
 export function emptyForm(): SensitiveDataForm {
   return {
     types: {},
+    handWritten: {},
     locales: [],
     customPatterns: [],
     keywords: [],
@@ -199,9 +212,21 @@ export function blockToForm(block: unknown): SensitiveDataForm {
     .filter(isObject)
     .map((item) => readClassifier(item));
 
-  const rules = (Array.isArray(block.rules) ? block.rules : []).filter(
-    isConsoleRule
-  );
+  const allRules: Json[] = (
+    Array.isArray(block.rules) ? block.rules : []
+  ).filter(isObject);
+  for (const rule of allRules) {
+    if (rule.enabled === false) continue;
+    if (String(rule.id ?? '').startsWith(CONSOLE_RULE_PREFIX)) continue;
+    for (const type of strings(rule.types)) {
+      if (type in form.handWritten) continue;
+      form.handWritten[type] = {
+        ruleId: String(rule.id ?? ''),
+        action: String(rule.action ?? ''),
+      };
+    }
+  }
+  const rules = allRules.filter(isConsoleRule);
   let shared: Json | undefined;
   for (const action of ACTION_ORDER) {
     const rule = rules.find(
@@ -385,10 +410,18 @@ export function formToBlock(
   ) as Json[];
   const kept = previousRules.filter((rule) => !isConsoleRule(rule));
   const scope = effectiveScope(form);
+  // A type a hand-written rule covers joins a console rule only if a console
+  // rule already listed it: that keeps what is stored, and never adds a
+  // second rule for the same type.
+  const storedConsoleTypes = new Set(
+    previousRules.filter(isConsoleRule).flatMap((rule) => strings(rule.types))
+  );
   const consoleRules: Json[] = [];
   for (const action of ACTION_ORDER) {
     const types = Object.keys(form.types).filter(
-      (type) => form.types[type] === action
+      (type) =>
+        form.types[type] === action &&
+        (!(type in form.handWritten) || storedConsoleTypes.has(type))
     );
     if (!types.length) continue;
     const id = `${CONSOLE_RULE_PREFIX}${action}`;
@@ -705,6 +738,20 @@ export function summarize(
       sentences.push(`${capitalize(subject)} are reported but left as is.`);
     }
   }
+  // Types only a hand-written rule covers: say so, so the Summary does not
+  // read as if the page sets nothing while a row shows the type covered.
+  const byRule = new Map<string, string[]>();
+  for (const [type, coverage] of Object.entries(form.handWritten)) {
+    if (type in form.types) continue;
+    byRule.set(coverage.ruleId, [...(byRule.get(coverage.ruleId) ?? []), type]);
+  }
+  for (const [ruleId, types] of byRule) {
+    sentences.push(
+      `${capitalize(list(types.map(name)))} matches are handled by the rule ${
+        ruleId || 'without an id'
+      } in the policy YAML.`
+    );
+  }
   for (const entry of form.referenceOnly) {
     const targets = [
       ...entry.scope.tools,
@@ -739,6 +786,34 @@ export interface MatchSpan {
   type: string;
   start: number;
   end: number;
+}
+
+/**
+ * The action each type gets under the whole policy: the console's own
+ * choice, else a hand-written rule's when its action is one the console
+ * knows. Used by the test preview so "Stored as" matches the policy.
+ */
+export function effectiveTypes(
+  form: SensitiveDataForm
+): Record<string, TypeAction> {
+  const types: Record<string, TypeAction> = {};
+  for (const [type, coverage] of Object.entries(form.handWritten)) {
+    if ((ACTION_ORDER as string[]).includes(coverage.action)) {
+      types[type] = coverage.action as TypeAction;
+    }
+  }
+  return { ...types, ...form.types };
+}
+
+/**
+ * Every type the policy acts on, for the test request: console types and
+ * every type a hand-written rule covers, whatever its action, so the test
+ * scans what the Summary says is handled.
+ */
+export function scannedTypes(form: SensitiveDataForm): string[] {
+  return [
+    ...new Set([...Object.keys(form.types), ...Object.keys(form.handWritten)]),
+  ];
 }
 
 /**

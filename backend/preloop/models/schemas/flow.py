@@ -12,6 +12,7 @@ from pydantic import (
     ConfigDict,
     Field,
     RootModel,
+    StringConstraints,
     TypeAdapter,
     field_serializer,
     field_validator,
@@ -747,6 +748,20 @@ class GitCloneConfig(BaseModel):
     )
     pull_request_title: Optional[str] = Field(
         default=None, description="Title for the Pull/Merge Request"
+    )
+    default_branch_fix_label: Optional[
+        Annotated[
+            str,
+            StringConstraints(
+                strip_whitespace=True,
+                min_length=1,
+                max_length=50,
+                pattern=r"^[^,\x00-\x1f\x7f]+$",
+            ),
+        ]
+    ] = Field(
+        default=None,
+        description="Label to apply when legacy publication opens a default-branch CI fix.",
     )
     pull_request_description: Optional[str] = Field(
         default=None, description="Description for the Pull/Merge Request"
@@ -2238,6 +2253,15 @@ class FlowResponse(FlowBase):
     # row whose pre-check no longer validates (edited out of band, a check
     # type removed), which the evaluation reports as a flow_config failure.
     precheck: Optional[Dict[str, Any]] = None  # type: ignore[assignment]
+
+    @field_validator("precheck", mode="before")
+    @classmethod
+    def _precheck_defaults(cls, value: Any) -> Any:
+        """Read legacy pre-check documents with the governor default."""
+        if isinstance(value, dict):
+            return {"governor": "exempt", **value}
+        return value
+
     executor_eligibility: Optional[ExecutorEligibility] = None
     config_warnings: List[FlowConfigWarning] = Field(
         default_factory=list,

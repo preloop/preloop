@@ -39,6 +39,7 @@ from preloop.schemas.flow_change import (
     ReadFlowProposal,
     ExecutionSummary,
     FlowHistory,
+    FlowReviewThresholds,
     ProposalFeedback,
     VerifiedProposal,
     VerifiedEvidence,
@@ -416,11 +417,23 @@ def _run_summary(row: dict[str, Any], outcome: dict[str, Any]) -> dict[str, Any]
     delivery = outcome["delivery"]
     output = outcome["output"]
     summary = _display(row.pop("summary", None))
+    result = {
+        key: row.pop(key)
+        for key in (
+            "early_stop",
+            "recorded_actions",
+            "actions_taken",
+            "issues_created",
+            "pull_requests_created",
+        )
+    }
     return cast(
         dict[str, Any],
         _display(
             {
                 **row,
+                "flow_revision": outcome["creation_revision"],
+                "result": result,
                 "output": output,
                 "delivery": delivery,
                 "outcome": summary[:480]
@@ -429,6 +442,24 @@ def _run_summary(row: dict[str, Any], outcome: dict[str, Any]) -> dict[str, Any]
             }
         ),
     )
+
+
+def _review_signals(
+    stats: dict[str, Any], thresholds: FlowReviewThresholds
+) -> list[str]:
+    """Screen the full window before comparing results with the target prompt."""
+    signals = []
+    if (
+        stats["completed_runs"] >= thresholds.minimum_runs
+        and stats["failure_rate"] > thresholds.failure_rate_threshold
+    ):
+        signals.append("high_failure_rate")
+    if (
+        stats["successful_no_op_observations"] >= thresholds.minimum_runs
+        and stats["successful_no_op_rate"] >= thresholds.no_action_rate_threshold
+    ):
+        signals.append("high_no_op_rate")
+    return signals
 
 
 def _own_history(request: Request, context: UserContext) -> bool:
@@ -545,11 +576,17 @@ def _scoped(
             exclude=execution_id,
         )
         last = rows[request.limit - 1] if len(rows) > request.limit else None
+        stats = flow_history.aggregates(db, **scope, start=start, end=anchor)
         return {
             "flow_id": flow.id,
             "start": start,
             "end": anchor,
-            "aggregates": flow_history.aggregates(db, **scope, start=start, end=anchor),
+            "aggregates": stats,
+            **(
+                {"review_signals": _review_signals(stats, request.review_thresholds)}
+                if request.review_thresholds
+                else {}
+            ),
             "executions": _run_summaries(db, account_id, rows[: request.limit]),
             "next_before": {
                 "start_time": last["start_time"],

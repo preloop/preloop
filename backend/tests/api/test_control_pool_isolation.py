@@ -125,6 +125,7 @@ async def test_redelivery_releases_connection_before_socket_send(
         kind="command",
         status="pending",
         expires_at=None,
+        runtime_session_id=None,
     )
 
     def load(db: Session, **kwargs: Any) -> list[Any]:

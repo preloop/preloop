@@ -784,14 +784,14 @@ class AgentPermissionCheckResponse(BaseModel):
     """Allow/deny decision for the agent's native tool call."""
 
     native_hook_released: bool = Field(
-        False,
+        default=False,
         description="Operator released this local hook; defer to host permissions.",
     )
     decision: str = Field(..., description="'allow' or 'deny'")
     reason: str = ""
     request_id: Optional[str] = None
     operator_note: Optional[str] = Field(
-        None,
+        default=None,
         description=(
             "A pending operator note, rendered for the model, to surface as "
             "additional context alongside this decision. Null when there is "
@@ -801,7 +801,7 @@ class AgentPermissionCheckResponse(BaseModel):
         ),
     )
     decided_by: Optional[str] = Field(
-        None,
+        default=None,
         description=(
             "Approval attribution shown by the hook. A person's display label "
             "(full name, username, or email), 'AI review', or 'policy' for an "
@@ -810,10 +810,10 @@ class AgentPermissionCheckResponse(BaseModel):
         ),
     )
     approval_outcome: ApprovalOutcome | None = Field(
-        None, exclude_if=lambda outcome: outcome is None
+        default=None, exclude_if=lambda outcome: outcome is None
     )
     timed_out: bool = Field(
-        False,
+        default=False,
         description=(
             "True when the deny is only the expiry of an unanswered approval "
             "request, not a human decision. It remains a denial; adapters must "
@@ -830,7 +830,7 @@ class AgentPermissionCheckResponse(BaseModel):
         ),
     )
     parked: bool = Field(
-        False,
+        default=False,
         description=(
             "True when the call needed a human and the unattended flow "
             "execution behind this credential is being paused on approval "
@@ -1606,7 +1606,7 @@ class AgentSessionStartResponse(BaseModel):
     created: bool
     alias: Optional[str] = None
     human_item_answers: Optional[str] = Field(
-        None,
+        default=None,
         description=(
             "Answers to the user's human items from this repository that no "
             "session picked up yet, as text for the session's context. Only "

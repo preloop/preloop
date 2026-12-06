@@ -41,11 +41,17 @@ from typing import (
     Sequence,
     Set,
 )
+from urllib.parse import unquote, urlsplit
 
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
-from preloop.models.schemas.flow_precheck import FlowPrecheck, OpenPullRequestsCheck
+from preloop.models.crud.default_branch_ci import Observation
+from preloop.models.schemas.flow_precheck import (
+    DefaultBranchCiCheck,
+    FlowPrecheck,
+    OpenPullRequestsCheck,
+)
 from preloop.services.flow_precheck_reader import (
     CAUSE_ENGINE_ERROR,
     CAUSE_TIMEOUT,
@@ -156,6 +162,7 @@ class CheckResult:
     items: List[Dict[str, Any]]
     truncated: bool
     summary: str
+    blocked_by: Optional[Dict[str, Any]] = None
 
     def as_document(self, check_type: str) -> Dict[str, Any]:
         """The check's entry in the decision document."""
@@ -183,6 +190,9 @@ class CheckContext:
     previous_tick_at: Optional[datetime]
     #: Normalized URLs of pull requests a live execution is bound to.
     active_pull_request_urls: Set[str]
+    flow_id: str = ""
+    legacy_fixes: Optional[Callable[[Mapping[str, bool]], Awaitable[Set[str]]]] = None
+    branch_observations: List[Observation] = field(default_factory=list)
 
 
 CheckFunction = Callable[[Any, CheckContext], Awaitable[CheckResult]]
@@ -272,6 +282,35 @@ def _as_mapping(value: Any) -> Dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
 
 
+def _gitlab_clone_slug(url: str, tracker: Any) -> str:
+    """Return a GitLab clone path on the saved tracker's configured origin."""
+    details = tracker.connection_details or {}
+    tracker_url = details.get("url") or tracker.url or "https://gitlab.com"
+    try:
+        host = urlsplit(tracker_url)
+        clone = urlsplit(url if "://" in url else f"{host.scheme}://{url}")
+        default_ports = {"https": 443, "http": 80}
+        if (
+            host.scheme not in default_ports
+            or not host.hostname
+            or host.scheme != clone.scheme
+            or host.hostname != clone.hostname
+            or (host.port or default_ports[host.scheme])
+            != (clone.port or default_ports[clone.scheme])
+        ):
+            return ""
+    except ValueError:
+        return ""
+    base = host.path.rstrip("/").removesuffix("/api/v4") + "/"
+    if not clone.path.startswith(base):
+        return ""
+    path = unquote(clone.path[len(base) :]).rstrip("/").removesuffix(".git")
+    parts = path.split("/")
+    if len(parts) < 2 or any(part in ("", ".", "..", "-") for part in parts):
+        return ""
+    return path
+
+
 def resolve_flow_repositories(
     db: Session,
     *,
@@ -322,11 +361,13 @@ def resolve_flow_repositories(
         entry = _as_mapping(entry)
         if entry.get("project_id") or not entry.get("tracker_id"):
             continue
-        match = _GITHUB_URL.match(str(entry.get("repository_url") or "").strip())
-        if not match:
-            continue
+        url = str(entry.get("repository_url") or "").strip()
         tracker = crud_tracker.get(db, id=entry["tracker_id"], account_id=account_id)
-        if tracker is not None:
+        if tracker is None:
+            continue
+        if tracker.tracker_type == "gitlab":
+            add(_gitlab_clone_slug(url, tracker), tracker)
+        elif match := _GITHUB_URL.match(url):
             add(f"{match.group(1)}/{match.group(2)}", tracker)
     return list(found.values())
 
@@ -608,7 +649,9 @@ async def evaluate_precheck(
                     git_clone_config=flow.git_clone_config,
                 ),
                 _read_internal_facts(
-                    db, flow, needs_active=_needs_active_executions(parsed)
+                    db,
+                    flow,
+                    needs_active=_needs_active_executions(parsed),
                 ),
             )
         )
@@ -633,11 +676,30 @@ async def evaluate_precheck(
             readers[key] = await factory(repo.tracker, budget)
         return readers[key]
 
+    async def legacy_fixes(candidates: Mapping[str, bool]) -> Set[str]:
+        from preloop.models.crud import crud_flow_execution
+
+        return await _off_loop(
+            lambda: crud_flow_execution.published_default_branch_fixes(
+                db, flow_id=flow.id, account_id=flow.account_id, candidates=candidates
+            )
+        )
+
     results: Dict[str, Dict[str, Any]] = {}
     error: Optional[PrecheckError] = None
+    blocked_by: Optional[Dict[str, Any]] = None
+    branch_observations: List[Observation] = []
 
     async def run_all() -> None:
-        for check, repositories in plans:
+        nonlocal blocked_by
+        # A guard must get its answer before an unrelated check can fail or match.
+        for check, repositories in sorted(
+            plans,
+            key=lambda plan: not (
+                isinstance(plan[0], DefaultBranchCiCheck)
+                and plan[0].skip_if_own_fix_open
+            ),
+        ):
             evaluate = CHECKS.get(check.type)
             if evaluate is None:
                 raise PrecheckError(
@@ -652,15 +714,24 @@ async def evaluate_precheck(
                 last_run_at=facts.last_run_at,
                 previous_tick_at=previous_tick,
                 active_pull_request_urls=facts.active_pull_request_urls,
+                flow_id=str(flow.id),
+                legacy_fixes=legacy_fixes,
+                branch_observations=branch_observations,
             )
             try:
                 result = await evaluate(check, context)
             except PrecheckError as exc:
                 exc.check = exc.check or check.id
                 raise
-            results[check.id] = result.as_document(check.type)
+            entry = result.as_document(check.type)
+            if isinstance(check, DefaultBranchCiCheck):
+                entry["skip_if_own_fix_open"] = check.skip_if_own_fix_open
+            results[check.id] = entry
+            if result.blocked_by:
+                blocked_by = result.blocked_by
+                break
 
-    current = parsed.checks[0].id
+    current = parsed.checks[0].id if parsed.checks else None
     try:
         await asyncio.wait_for(run_all(), timeout=budget.remaining_seconds())
     except PrecheckError as exc:
@@ -684,10 +755,23 @@ async def evaluate_precheck(
             check=pending[0] if pending else current,
         )
 
+    if branch_observations and trigger_kind != "dry_run":
+        from sqlalchemy.exc import SQLAlchemyError
+
+        from preloop.services.ci_health.branch_history import record_observations
+
+        try:
+            await _off_loop(lambda: record_observations(branch_observations))
+        except SQLAlchemyError as exc:
+            logger.warning(
+                "Could not save default-branch CI history: %s", type(exc).__name__
+            )
+
     document: Dict[str, Any] = {
         "version": 1,
         "evaluated_at": iso(moment),
         "run_if": parsed.run_if,
+        "governor": parsed.governor,
         "forced": False,
         "requests": budget.requests,
         "checks": results,
@@ -715,8 +799,22 @@ async def evaluate_precheck(
             error_message=message[:2000],
         )
 
+    if blocked_by:
+        reason = "open_default_branch_fix"
+        document.update(decision="skip", reason=reason, blocked_by=blocked_by)
+        cap_document(document)
+        summary = (
+            f"Default branch already has an open fix from this flow: "
+            f"{blocked_by['repository']} #{blocked_by['number']} ({blocked_by['url']})"
+        )
+        return PrecheckOutcome(
+            action="skip", document=document, summary=summary[:1000], reason=reason
+        )
+
     matched = [entry["matched"] for entry in results.values()]
-    should_run = any(matched) if parsed.run_if == "any" else all(matched)
+    should_run = not matched or (
+        any(matched) if parsed.run_if == "any" else all(matched)
+    )
     # Computed before capping, so a truncation does not change the identity
     # of the work.
     digest = compute_digest(results)

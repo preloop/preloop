@@ -952,6 +952,7 @@ async def test_read_flow_executions(mock_account: Account, mocker: MockerFixture
         limit=25,
         flow_id=None,
         statuses=None,
+        exclude_statuses=None,
         search=None,
         started_after=None,
         eager_load=True,
@@ -1026,6 +1027,7 @@ async def test_read_flow_executions_filters_and_caps_limit(
         limit=100,
         flow_id=flow_id,
         statuses=["RUNNING", "FAILED", "PENDING"],
+        exclude_statuses=None,
         search=None,
         started_after=None,
         eager_load=True,
@@ -1075,6 +1077,7 @@ async def test_read_flow_executions_search_range_and_total_count(
         account_id=mock_account.account_id,
         flow_id=None,
         statuses=None,
+        exclude_statuses=None,
         search="preloop/preloop #138",
         started_after=started_after,
     )

@@ -126,6 +126,7 @@ func (r *onboardRun) shortReceipt(outcomes []agentOnboardingOutcome, receipts []
 	var control, undoName string
 	anySpend := false
 	claudeRouted := false
+	codexHooks := false
 	var effectiveLevels []string
 	for _, outcome := range outcomes {
 		if outcome.Status != agentOnboardingStatusOnboarded && outcome.Status != agentOnboardingStatusPartial {
@@ -142,6 +143,7 @@ func (r *onboardRun) shortReceipt(outcomes []agentOnboardingOutcome, receipts []
 		actualLevel := opts.Level
 		anySpend = anySpend || !opts.NoModelRouting
 		claudeRouted = claudeRouted || (isClaudeCodeAgent(outcome.Agent) && !opts.NoModelRouting)
+		codexHooks = codexHooks || (opts.Approvals && permissionSourceForAgent(outcome.Agent) == permissionSourceCodexCLI)
 		if r.sel.Full {
 			actualLevel = "full onboarding"
 			if opts.NoModelRouting {
@@ -176,6 +178,11 @@ func (r *onboardRun) shortReceipt(outcomes []agentOnboardingOutcome, receipts []
 	}
 	if claudeRouted {
 		fmt.Fprintln(r.output, "Claude Code disables claude.ai connectors while Preloop routes model calls.")
+	}
+	if codexHooks {
+		// Onboarding with --level discards the detail output, so the step
+		// the person must take in Codex goes in the receipt.
+		fmt.Fprintln(r.output, strings.TrimSpace(codexHookTrustNote))
 	}
 	if len(receipts) > 0 && receipts[0].BackupPath != "" {
 		path := filepath.Dir(receipts[0].BackupPath)

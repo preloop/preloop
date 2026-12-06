@@ -61,6 +61,10 @@ class AutoApprovedReason(str):
     #: so the audit trail still shows what ran unsupervised.
     NATIVE_TOOL_APPROVALS_OFF = "native_tool_approvals_off"
 
+    #: An approver earlier chose "allow for this session" or "always allow"
+    #: for this tool on this agent (an :class:`ApprovalScopeGrant`).
+    APPROVAL_SCOPE = "approval_scope"
+
     #: A persistent flow's ``agent_config.approval_policy`` covered the call
     #: (#1671). Bound to one execution and one native session; the flow is
     #: the approver of record and ``auto_approval_bypass_id`` is NULL.
@@ -383,6 +387,15 @@ class ApprovalRequest(Base):
     # an AI *judged* the call, a bypass merely *skipped* judging it. Surfaces
     # must render these differently and must never count them as human
     # approvals in approval-rate statistics.
+    approval_scope: Mapped[Optional[str]] = mapped_column(
+        String(16),
+        nullable=True,
+        comment=(
+            "Scope of a human approval: once, session or always. NULL for "
+            "requests decided before scopes existed or not approved by a human"
+        ),
+    )
+
     auto_approved_reason: Mapped[Optional[str]] = mapped_column(
         String(64),
         nullable=True,

@@ -4,6 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
+// Keep window lock files out of the real ~/.preloop.
+process.env.PRELOOP_OPENCODE_LOCK_DIR ??= fs.mkdtempSync(path.join(os.tmpdir(), "preloop-opencode-locks-"));
+
 import { plugin } from "../dist/index.js";
 
 // OpenCode's legacy package loader enumerates every distinct module export

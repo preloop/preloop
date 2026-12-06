@@ -3153,6 +3153,8 @@ func resolveCodexCachedModelRef() string {
 			priority = int(typed)
 		case int:
 			priority = typed
+		case int64:
+			priority = int(typed)
 		}
 		if bestSlug == "" || priority < bestPriority {
 			bestSlug = slug
@@ -4278,6 +4280,11 @@ func installAgentControlRuntimePlugin(agent AgentConfig, writer io.Writer) map[s
 	}
 	if isExtensionHarness(agent) {
 		return installHarnessPlugin(agent, writer)
+	}
+	if isOpenCodeAgent(agent) {
+		if _, err := registerOpenCodeControlPlugin(); err != nil && writer != nil {
+			fmt.Fprintf(writer, "  Warning: could not register the Preloop plugin with OpenCode: %v\n", err) //nolint:errcheck
+		}
 	}
 	if spec, ok := packagedSidecar(agent); ok {
 		_, _, err := prepareSidecar(context.Background(), spec, runtimePins[spec.PackageName], true)

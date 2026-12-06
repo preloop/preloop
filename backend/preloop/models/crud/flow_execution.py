@@ -4,10 +4,11 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
 
 from sqlalchemy import (
     ColumnElement,
+    Integer,
     Numeric,
     String,
     and_,
@@ -1934,6 +1935,43 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             query = query.join(Flow).filter(Flow.account_id == account_id)
         return query.order_by(FlowExecution.start_time.desc()).first()
 
+    def published_default_branch_fixes(
+        self,
+        db: Session,
+        *,
+        flow_id: uuid.UUID,
+        account_id: uuid.UUID,
+        candidates: Mapping[str, bool],
+    ) -> set[str]:
+        """Identify open URLs this flow published as default-branch repairs.
+
+        Args:
+            db: Scoped read session.
+            flow_id: Flow that must have published the pull request.
+            account_id: Account owning the flow.
+            candidates: Forge URLs mapped to whether their current title identifies a repair.
+
+        Returns:
+            Candidate URLs with a matching publication and red evidence.
+        """
+        url = FlowExecution.result["pr_url"].astext
+        red = func.jsonb_typeof(FlowExecution.result["default_branch_red"]) == "object"
+        rows = db.execute(
+            select(url, red)
+            .select_from(FlowExecution)
+            .join(Flow, Flow.id == FlowExecution.flow_id)
+            .where(
+                FlowExecution.flow_id == flow_id,
+                Flow.account_id == account_id,
+                url.in_(candidates),
+            )
+        )
+        return {
+            href
+            for href, red_at_publication in rows
+            if red_at_publication or candidates[href]
+        }
+
     def list_outcomes(
         self,
         db: Session,
@@ -2795,6 +2833,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                     ].astext,
                 ),
                 self._park_resume_projection(),
+                *self._precheck_projection(),
                 joinedload(FlowExecution.flow).load_only(Flow.id, Flow.name),
             )
             .join(Flow)
@@ -3197,6 +3236,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         account_id: Optional[str] = None,
         flow_id: Optional[Any] = None,
         statuses: Optional[List[str]] = None,
+        exclude_statuses: Optional[List[str]] = None,
         search: Optional[str] = None,
         started_after: Optional[datetime] = None,
         ended_after: Optional[datetime] = None,
@@ -3212,6 +3252,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         Args:
             eager_load: If True, eagerly load the flow relationship to avoid N+1 queries.
             lightweight: If True, defer heavy text/JSON columns used only by detail views.
+            exclude_statuses: Statuses to leave out (the console's "Hide skipped").
             search: Case-insensitive match on the flow name or the trigger subject.
             started_after: Only runs that started at or after this instant.
             ended_after: Only runs that ended at or after this instant.
@@ -3289,6 +3330,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                     ].astext,
                 ),
                 self._park_resume_projection(),
+                *self._precheck_projection(),
             )
 
         # Eagerly load flow relationship to avoid N+1 queries
@@ -3303,6 +3345,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             account_id=account_id,
             flow_id=flow_id,
             statuses=statuses,
+            exclude_statuses=exclude_statuses,
             search=search,
             started_after=started_after,
             ended_after=ended_after,
@@ -3318,6 +3361,42 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
 
         return query.offset(skip).limit(limit).all()
 
+    def _precheck_projection(self) -> List[Any]:
+        """List-row projections of the pre-check decision (#2541).
+
+        Small scalars only: the console folds a skip into one row with its
+        count and summary, and never needs the matched items in a list.
+        """
+        document = FlowExecution.trigger_event_details["payload"]["precheck"]
+        return [
+            with_expression(
+                FlowExecution.precheck_decision, document["decision"].astext
+            ),
+            with_expression(FlowExecution.precheck_reason, document["reason"].astext),
+            with_expression(
+                FlowExecution.precheck_skip_count,
+                cast(document["skip_count"].astext, Integer),
+            ),
+            with_expression(
+                FlowExecution.precheck_first_skipped_at,
+                document["first_skipped_at"].astext,
+            ),
+            with_expression(
+                FlowExecution.precheck_last_skipped_at,
+                document["last_skipped_at"].astext,
+            ),
+            with_expression(
+                FlowExecution.precheck_summary,
+                case(
+                    (
+                        FlowExecution.status == self.STATUS_SKIPPED,
+                        func.left(FlowExecution.model_output_summary, 1000),
+                    ),
+                    else_=None,
+                ),
+            ),
+        ]
+
     def count(
         self,
         db: Session,
@@ -3325,6 +3404,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         account_id: Optional[str] = None,
         flow_id: Optional[Any] = None,
         statuses: Optional[List[str]] = None,
+        exclude_statuses: Optional[List[str]] = None,
         search: Optional[str] = None,
         started_after: Optional[datetime] = None,
         ended_after: Optional[datetime] = None,
@@ -3340,6 +3420,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             account_id=account_id,
             flow_id=flow_id,
             statuses=statuses,
+            exclude_statuses=exclude_statuses,
             search=search,
             started_after=started_after,
             ended_after=ended_after,
@@ -3354,6 +3435,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         account_id: Optional[str],
         flow_id: Optional[Any],
         statuses: Optional[List[str]],
+        exclude_statuses: Optional[List[str]] = None,
         search: Optional[str] = None,
         started_after: Optional[datetime] = None,
         ended_after: Optional[datetime] = None,
@@ -3372,6 +3454,9 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
 
         if statuses:
             query = query.filter(FlowExecution.status.in_(statuses))
+
+        if exclude_statuses:
+            query = query.filter(FlowExecution.status.notin_(exclude_statuses))
 
         if started_after is not None:
             query = query.filter(FlowExecution.start_time >= started_after)

@@ -1011,6 +1011,44 @@ async def test_a_redacting_rule_files_the_redacted_question(
     assert row.dialog_shown is True
 
 
+async def test_a_stored_sensitive_data_rule_refuses_filing_unstubbed(
+    api: httpx.AsyncClient, world: World
+) -> None:
+    """A real email rule in account settings, loaded and evaluated for real."""
+    world.set_meta(
+        {
+            "human_items_enabled": True,
+            "sensitive_data": {
+                "rules": [
+                    {
+                        "id": "no-email",
+                        "on": ["tool.args"],
+                        "types": ["email"],
+                        "action": "deny",
+                    }
+                ]
+            },
+        }
+    )
+    refused = await api.post(
+        BASE,
+        json={
+            "question": "Mail jane.doe@example.com?",
+            "repository": {"remote": "github.com/example/app"},
+        },
+        headers=AUTH,
+    )
+    assert refused.status_code == 403, refused.text
+    detail = refused.json()["detail"]
+    assert detail["code"] == "sensitive_data_rule_denied"
+    assert "jane.doe@example.com" not in detail["message"]
+    assert _item_count(world) == 0
+
+    # The same rule lets a question without an address through.
+    filed = await _file(api, question="Which region?")
+    assert world.row(filed["id"]).tool_args["question"] == "Which region?"
+
+
 async def test_a_disabled_ask_user_is_refused_before_the_rules_run(
     api: httpx.AsyncClient, world: World
 ) -> None:

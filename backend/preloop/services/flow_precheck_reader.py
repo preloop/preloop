@@ -1,11 +1,11 @@
 """Read-only tracker reads for flow pre-checks (#2541).
 
 The pre-check asks a tracker four questions before a flow run is dispatched.
-This module answers them for GitHub. The reader is read-only by
+This module answers them for GitHub. The GitHub reader is read-only by
 construction: its only transport methods are :meth:`GitHubPrecheckReader._get`
 (HTTP ``GET``) and :meth:`GitHubPrecheckReader._graphql` (a GraphQL *query*;
 a document that declares a mutation or subscription is refused before it is
-sent). It never reuses a tracker client, because those carry write methods.
+sent). GitLab uses the tracker's conditional GET operation.
 
 Every request is charged to a :class:`PrecheckBudget`, which bounds the
 request count and the wall clock of one evaluation. A response whose
@@ -29,6 +29,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Tuple
+from urllib.parse import quote
 
 import httpx
 
@@ -217,6 +218,16 @@ class PullRequestState:
 
 
 @dataclass(frozen=True)
+class OpenFixCandidate:
+    """An open PR to the default branch from the same repository."""
+
+    number: int
+    url: str
+    head_branch: str
+    title: str
+
+
+@dataclass(frozen=True)
 class CheckRunState:
     """One check or commit status on a commit."""
 
@@ -278,9 +289,17 @@ class PrecheckTrackerReader(Protocol):
     """The four read-only questions a pre-check asks a tracker."""
 
     async def list_open_pull_requests_with_state(
-        self, repository: str, *, include_drafts: bool
+        self,
+        repository: str,
+        *,
+        include_drafts: bool,
+        claim_labels: Sequence[str] = (),
     ) -> ReadPage:
         """Open pull requests with review, merge, check and thread state."""
+        ...
+
+    async def list_open_fix_candidates(self, repository: str, *, base: str) -> ReadPage:
+        """Read open PRs targeting the default branch without review enrichment."""
         ...
 
     async def default_branch_check_state(
@@ -296,6 +315,7 @@ class PrecheckTrackerReader(Protocol):
         since: datetime,
         branches: Sequence[str],
         limit: int,
+        default_branch_and_pull_requests: bool = False,
     ) -> ReadPage:
         """Workflow runs that failed since ``since``, newest first."""
         ...
@@ -565,8 +585,29 @@ class GitHubPrecheckReader:
 
     # -- reads ---------------------------------------------------------------
 
+    async def _default_branch(self, repository: str) -> str:
+        """Read and share the repository default branch across checks."""
+
+        async def load() -> str:
+            repo = await self._get(
+                f"/repos/{repository}", what=f"repository {repository}"
+            )
+            branch = (repo or {}).get("default_branch")
+            if not branch:
+                raise PrecheckError(
+                    CAUSE_BAD_RESPONSE,
+                    f"GitHub named no default branch for {repository}",
+                )
+            return str(branch)
+
+        return await self._cached(self._cache_key("default_branch", repository), load)
+
     async def list_open_pull_requests_with_state(
-        self, repository: str, *, include_drafts: bool
+        self,
+        repository: str,
+        *,
+        include_drafts: bool,
+        claim_labels: Sequence[str] = (),
     ) -> ReadPage:
         """Open pull requests, least recently updated first.
 
@@ -608,6 +649,33 @@ class GitHubPrecheckReader:
             truncated=result.truncated,
         )
 
+    async def list_open_fix_candidates(self, repository: str, *, base: str) -> ReadPage:
+        """Read fresh, bounded same-repository pulls targeting the given base."""
+        self._split(repository)
+        items: list[OpenFixCandidate] = []
+        for page in range(1, MAX_PULL_REQUEST_PAGES + 1):
+            rows = await self._get(
+                f"/repos/{repository}/pulls",
+                {"state": "open", "base": base, "per_page": 100, "page": page},
+                what=f"open fixes on {repository}",
+            )
+            if not isinstance(rows, list) or not all(
+                isinstance(row, dict) for row in rows
+            ):
+                raise PrecheckError(CAUSE_BAD_RESPONSE, "GitHub returned invalid pulls")
+            for row in rows:
+                head = row.get("head") or {}
+                source = (head.get("repo") or {}).get("full_name") or ""
+                if source.casefold() == repository.casefold():
+                    items.append(
+                        OpenFixCandidate(
+                            row["number"], row["html_url"], head["ref"], row["title"]
+                        )
+                    )
+            if len(rows) < 100:
+                return ReadPage(tuple(items), truncated=False)
+        return ReadPage(tuple(items), truncated=True)
+
     async def default_branch_check_state(
         self, repository: str, *, branch: str, required_only: bool
     ) -> BranchCheckState:
@@ -615,33 +683,30 @@ class GitHubPrecheckReader:
         self._split(repository)
 
         async def load() -> BranchCheckState:
-            target = branch
-            if not target:
-                repo = await self._get(
-                    f"/repos/{repository}", what=f"repository {repository}"
-                )
-                target = str((repo or {}).get("default_branch") or "")
-                if not target:
-                    raise PrecheckError(
-                        CAUSE_BAD_RESPONSE,
-                        f"GitHub named no default branch for {repository}",
-                    )
-            runs = await self._get(
-                f"/repos/{repository}/commits/{target}/check-runs",
-                {"per_page": 100, "filter": "latest"},
-                what=f"check runs on {repository}@{target}",
-            )
+            target = branch or await self._default_branch(repository)
+            ref = quote(target, safe="")
             statuses = await self._get(
-                f"/repos/{repository}/commits/{target}/status",
+                f"/repos/{repository}/commits/{ref}/status",
                 {"per_page": 100},
                 what=f"commit statuses on {repository}@{target}",
             )
-            checks: List[CheckRunState] = []
             head_sha = statuses.get("sha") if isinstance(statuses, dict) else None
+            if not isinstance(head_sha, str) or not re.fullmatch(
+                r"[a-fA-F0-9]{3,64}", head_sha
+            ):
+                raise PrecheckError(
+                    CAUSE_BAD_RESPONSE, "GitHub returned no branch head"
+                )
+            # A push between these requests must not pair two different heads.
+            runs = await self._get(
+                f"/repos/{repository}/commits/{head_sha}/check-runs",
+                {"per_page": 100, "filter": "latest"},
+                what=f"check runs on {repository}@{target}",
+            )
+            checks: List[CheckRunState] = []
             for run in (runs or {}).get("check_runs") or []:
                 if not isinstance(run, dict):
                     continue
-                head_sha = head_sha or run.get("head_sha")
                 if run.get("status") != "completed":
                     state = "pending"
                 else:
@@ -671,7 +736,7 @@ class GitHubPrecheckReader:
             if required_only:
                 try:
                     protection = await self._get(
-                        f"/repos/{repository}/branches/{target}/protection/"
+                        f"/repos/{repository}/branches/{ref}/protection/"
                         "required_status_checks",
                         what=f"required checks of {repository}@{target}",
                     )
@@ -709,6 +774,7 @@ class GitHubPrecheckReader:
         since: datetime,
         branches: Sequence[str],
         limit: int,
+        default_branch_and_pull_requests: bool = False,
     ) -> ReadPage:
         """Failed workflow runs created at or after ``since``, newest first."""
         self._split(repository)
@@ -717,18 +783,23 @@ class GitHubPrecheckReader:
         per_page = max(1, min(100, limit))
 
         async def load() -> ReadPage:
-            targets: List[Optional[str]] = list(branches) or [None]
-            items: List[FailedRun] = []
+            filters = [{"branch": target} for target in branches] or [{}]
+            if default_branch_and_pull_requests:
+                filters = [
+                    {"branch": await self._default_branch(repository)},
+                    {"event": "pull_request"},
+                    {"event": "pull_request_target"},
+                ]
+            items: Dict[int, FailedRun] = {}
             truncated = False
-            for target in targets:
+            for selection in filters:
                 params: Dict[str, Any] = {
                     "status": "failure",
                     "created": f">={stamp}",
                     "per_page": per_page,
                     "exclude_pull_requests": "false",
+                    **selection,
                 }
-                if target:
-                    params["branch"] = target
                 body = await self._get(
                     f"/repos/{repository}/actions/runs",
                     params,
@@ -741,28 +812,35 @@ class GitHubPrecheckReader:
                 for run in runs:
                     if not isinstance(run, dict) or run.get("id") is None:
                         continue
-                    items.append(
-                        FailedRun(
-                            repository=repository,
-                            id=int(run["id"]),
-                            url=str(run.get("html_url") or ""),
-                            workflow=str(run.get("name") or ""),
-                            branch=run.get("head_branch"),
-                            head_sha=run.get("head_sha"),
-                            event=run.get("event"),
-                            created_at=_parse_time(run.get("created_at")),
-                        )
+                    run_id = int(run["id"])
+                    items[run_id] = FailedRun(
+                        repository=repository,
+                        id=run_id,
+                        url=str(run.get("html_url") or ""),
+                        workflow=str(run.get("name") or ""),
+                        branch=run.get("head_branch"),
+                        head_sha=run.get("head_sha"),
+                        event=run.get("event"),
+                        created_at=_parse_time(run.get("created_at")),
                     )
-            items.sort(
+            ordered = sorted(
+                items.values(),
                 key=lambda run: (
                     run.created_at or datetime.min.replace(tzinfo=timezone.utc)
                 ),
                 reverse=True,
             )
-            return ReadPage(items=tuple(items), truncated=truncated)
+            return ReadPage(items=tuple(ordered), truncated=truncated)
 
         page: ReadPage = await self._cached(
-            self._cache_key("failed_runs", repository, stamp, list(branches), limit),
+            self._cache_key(
+                "failed_runs",
+                repository,
+                stamp,
+                list(branches),
+                limit,
+                default_branch_and_pull_requests,
+            ),
             load,
         )
         return page
@@ -907,7 +985,7 @@ def _issue_from_row(repository: str, row: Dict[str, Any]) -> IssueState:
 
 
 #: Tracker types that have a pre-check reader.
-SUPPORTED_TRACKER_TYPES = frozenset({"github"})
+SUPPORTED_TRACKER_TYPES = frozenset({"github", "gitlab"})
 
 
 async def build_reader(tracker: Any, budget: PrecheckBudget) -> PrecheckTrackerReader:
@@ -942,6 +1020,9 @@ async def build_reader(tracker: Any, budget: PrecheckBudget) -> PrecheckTrackerR
         ) from exc
     if not token:
         raise PrecheckError(CAUSE_NO_CREDENTIAL, "the tracker has no usable credential")
-    return GitHubPrecheckReader(
-        token=token, tracker_id=str(getattr(tracker, "id", "")), budget=budget
-    )
+    tracker_id = str(getattr(tracker, "id", ""))
+    if tracker_type == "gitlab":
+        from preloop.services.flow_precheck_gitlab import GitLabPrecheckReader
+
+        return GitLabPrecheckReader.from_tracker(tracker, token, tracker_id, budget)
+    return GitHubPrecheckReader(token=token, tracker_id=tracker_id, budget=budget)

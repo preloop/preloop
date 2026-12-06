@@ -381,6 +381,11 @@ func existingApprovalHookWaitBudget(agent AgentConfig) int {
 // installApprovalHooks writes the per-agent credential file and registers the
 // native pre-tool hook for the agent. It is idempotent: re-running replaces our
 // existing entries rather than duplicating them.
+// codexHookTrustNote tells the user to trust the hook in Codex. Codex skips
+// an untrusted hook without a word in headless runs, so the remote control
+// sidecar refuses prompts until the hook is trusted.
+const codexHookTrustNote = "  Action needed: open codex, run /hooks and trust the Preloop hooks; until then Codex skips them and Preloop refuses remote Codex prompts."
+
 func installApprovalHooks(agent AgentConfig, baseURL, token string, out io.Writer) error {
 	if isExtensionHarness(agent) {
 		return installHarnessApprovals(agent, baseURL, token)
@@ -566,6 +571,9 @@ func installApprovalHooks(agent AgentConfig, baseURL, token string, out io.Write
 			fmt.Fprintln(out, "  Note: Cursor may load this Claude Code hook as a third-party config.")               //nolint:errcheck
 			fmt.Fprintln(out, "        Preloop auto-allows those Cursor invocations so Cursor Agent is not blocked.") //nolint:errcheck
 			fmt.Fprintln(out, "        To govern Cursor itself, run: preloop agents onboard Cursor --approvals")      //nolint:errcheck
+		}
+		if source == permissionSourceCodexCLI {
+			fmt.Fprintln(out, codexHookTrustNote) //nolint:errcheck
 		}
 		if source == permissionSourceCursor {
 			fmt.Fprintln(out, "  Note: Cursor reliably enforces only DENY from a hook; an allow may be overridden by Cursor's in-app allowlist.") //nolint:errcheck

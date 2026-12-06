@@ -729,6 +729,9 @@ type managedAgentSummary struct {
 	ModelGatewayConfigured bool                              `json:"model_gateway_configured,omitempty"`
 	TotalRequests          int                               `json:"total_requests,omitempty"`
 	EstimatedCost          float64                           `json:"estimated_cost,omitempty"`
+	ControlEnabled         bool                              `json:"control_enabled,omitempty"`
+	ControlOnline          bool                              `json:"control_online,omitempty"`
+	ControlOfflineReason   string                            `json:"control_offline_reason,omitempty"`
 }
 
 type managedAgentListResponse struct {
@@ -1013,7 +1016,7 @@ func init() {
 	agentsEnrollCmd.Flags().Bool("skip-live-validate", false, "do not run a direct gateway route/accounting probe after onboarding (overrides --live-validate)")
 	agentsEnrollCmd.Flags().StringSlice("tags", []string{}, "add key-value tags to the enrolled agent (e.g., --tags ext=true,env=prod)")
 	agentsEnrollCmd.Flags().Bool("no-usage-hooks", false, "Cursor only: do not install the usage hooks that store conversations as runtime sessions with a token estimate (installed by default)")
-	agentsEnrollCmd.Flags().Bool("no-sidecar", false, "Codex CLI only: do not install and start the Agent Control sidecar service (run preloop codex sidecar enable later)")
+	agentsEnrollCmd.Flags().Bool("no-sidecar", false, "Codex CLI and OpenCode: do not install and start the remote control sidecar service (run preloop codex|opencode sidecar enable later)")
 	agentsEnrollCmd.Flags().Bool("store-transcript", false, "Cursor only: have the usage hooks also ship transcript text as session activities (default: counts, title and a short summary only)")
 	agentsEnrollCmd.Flags().Bool("manual", false, "print the configuration change for you to apply instead of writing it (automatic when the agent's configuration is read-only)")
 	agentsEnrollCmd.Flags().String("manual-output", "", "directory to save the manual setup instructions in (mode 0700; they contain the agent key)")
@@ -1056,9 +1059,9 @@ func init() {
 func registerOnboardSelectionFlags(cmd *cobra.Command) {
 	flags := cmd.Flags()
 	flags.Bool("all", false, "onboard all runnable agents; with --agent-control also refresh previously connected agents with outdated console control")
-	flags.String("level", "full", "setup level: full (default), native (MCP and built-in approval hooks), or tools (MCP only); spend keeps the explicit model-and-hooks setup")
+	flags.String("level", "full", "setup level: full (default), native (MCP and built-in approval hooks), or tools (MCP and remote control); every level except native enables remote control, --no-agent-control opts out; spend keeps the explicit model-and-hooks setup")
 	flags.Bool("allow-model-fallback", false, "with --level spend, set up agents without model spend when their model login is unavailable")
-	flags.Bool("agent-control", false, "also enable prompts from the console (Claude Code requires Node.js 20+)")
+	flags.Bool("agent-control", false, "enable prompts from the console (on by default except at --level native; needs Node.js 20+ and npm for the plugin; --no-agent-control opts out)")
 	flags.Bool("approvals", false, "select --level native and install native action gates for central policy and mobile/watch approvals (Claude Code, Cursor, Codex CLI, Copilot CLI, Devin, OpenCode, Pi, DeepSeek Harness)")
 	flags.Bool("human-items", false, "with --approvals, Claude Code only: ask for the ask_user bridge (\"Needs you\": a question shows in the terminal and in Preloop at once). It is installed whenever the account has human items enabled; this flag reports why when it is not")
 	flags.String("model", "", "choose a model and use --level spend")
@@ -6707,11 +6710,40 @@ func deepCopyMap(value map[string]interface{}) (map[string]interface{}, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to clone config document: %w", err)
 	}
+	// Decode numbers as json.Number so an integer stays an integer: TOML
+	// writes a float64 as `0.0`, and Codex rejects a float where it expects
+	// an integer and then loads none of config.toml.
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
 	var out map[string]interface{}
-	if err := json.Unmarshal(data, &out); err != nil {
+	if err := decoder.Decode(&out); err != nil {
 		return nil, fmt.Errorf("failed to clone config document: %w", err)
 	}
+	restoreJSONNumbers(out)
 	return out, nil
+}
+
+// restoreJSONNumbers replaces each json.Number in place with an int64 when
+// it is an integer literal and a float64 otherwise.
+func restoreJSONNumbers(value interface{}) interface{} {
+	switch typed := value.(type) {
+	case map[string]interface{}:
+		for key, item := range typed {
+			typed[key] = restoreJSONNumbers(item)
+		}
+	case []interface{}:
+		for index, item := range typed {
+			typed[index] = restoreJSONNumbers(item)
+		}
+	case json.Number:
+		if integer, err := typed.Int64(); err == nil && !strings.ContainsAny(typed.String(), ".eE") {
+			return integer
+		}
+		if float, err := typed.Float64(); err == nil {
+			return float
+		}
+	}
+	return value
 }
 
 type genericManagedMCPAdapter struct {

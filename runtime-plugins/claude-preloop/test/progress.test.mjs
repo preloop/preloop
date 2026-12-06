@@ -73,6 +73,7 @@ test("an owned session streams its reply as live progress", async () => {
     );
     assert.equal(live[1].item_id, live[2].item_id);
     assert.equal(live[3].status, "completed");
+    assert.equal(live[3].final_text, "Hello there");
   } finally {
     manager.stop();
   }

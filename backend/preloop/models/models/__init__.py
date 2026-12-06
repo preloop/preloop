@@ -47,6 +47,7 @@ from .ai_model import AIModel
 from .flow_change_proposal import FlowChangeProposal
 from .flow_state import FlowState
 from .flow_artifact import FlowArtifact
+from .default_branch_ci import DefaultBranchCiTransition
 from .flow import Flow
 from .flow_definition_snapshot import (
     ExecutionConfigurationSelection,
@@ -128,6 +129,8 @@ from .anthropic_import import AnthropicImportConnection, AnthropicUserMapping
 from .tool_configuration import ToolConfiguration, ApprovalWorkflow
 from .mcp_server import MCPServer
 from .mcp_tool import MCPTool
+from .agent_control_attachment import AgentControlAttachment
+from .approval_scope_grant import ApprovalScope, ApprovalScopeGrant
 from .approval_bypass import (
     ApprovalBypass,
     ApprovalBypassMode,
@@ -345,6 +348,7 @@ __all__ = [
     "ClientVersionLog",
     "Comment",
     "AIModel",
+    "DefaultBranchCiTransition",
     "Flow",
     "FlowChangeProposal",
     "FlowState",
@@ -411,6 +415,9 @@ __all__ = [
     "MCPServer",
     "MCPTool",
     "ApprovalBypass",
+    "AgentControlAttachment",
+    "ApprovalScope",
+    "ApprovalScopeGrant",
     "ApprovalBypassMode",
     "DEFAULT_BYPASS_DURATION",
     "MAX_BYPASS_DURATION",

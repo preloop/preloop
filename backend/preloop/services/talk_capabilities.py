@@ -56,6 +56,42 @@ def sidecar_features(db: Session, agent: Any) -> dict[str, Any]:
     }
 
 
+def plugin_reports_capability(db: Session, agent: Any, capability: str) -> bool:
+    """Whether the agent's connected plugin reported ``capability``.
+
+    Args:
+        db: Database session.
+        agent: Managed agent row.
+        capability: Capability id, for example ``set_model``.
+
+    Returns:
+        True when the plugin's ``capability_ids`` (live presence first, then
+        the last persisted report) list the capability, or, for a plugin that
+        predates ``capability_ids``, its legacy capabilities map enables it.
+    """
+    from preloop.api.endpoints.agent_control import agent_control_snapshot
+
+    reported = agent_control_snapshot(str(agent.id)).get("capability_ids")
+    if not isinstance(reported, list):
+        for kind in ("cli_managed_config", "runtime_plugin_control"):
+            enrollment = crud_managed_agent_enrollment.get_latest_for_agent_by_type(
+                db,
+                account_id=str(agent.account_id),
+                agent_id=str(agent.id),
+                enrollment_type=kind,
+            )
+            validation = getattr(enrollment, "validation_result", None)
+            if isinstance(validation, dict) and isinstance(
+                validation.get("control_capability_ids"), list
+            ):
+                reported = validation["control_capability_ids"]
+                break
+    if isinstance(reported, list):
+        return capability in reported
+    capabilities = sidecar_features(db, agent).get("capabilities") or {}
+    return bool(capabilities.get(capability))
+
+
 def require_features(features: dict[str, Any], required: list[str]) -> None:
     """Refuse unsupported requests before persisting or sending a command."""
     capabilities = features.get("capabilities") or {}

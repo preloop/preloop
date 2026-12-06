@@ -14,33 +14,45 @@ runs and flows. Steps:
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
+from uuid import UUID
 
 from fastapi import HTTPException
 from fastmcp import Context
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import FunctionTool
 from pydantic import ValidationError
+from sqlalchemy.exc import SQLAlchemyError
 
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.models import models
 from preloop.models.crud import crud_flow_execution, crud_project
+from preloop.models.crud.default_branch_ci import Observation
 from preloop.models.crud import flow_state as crud_flow_state
 from preloop.models.db.session import get_session_factory
 from preloop.schemas.ci_health import CI_HEALTH_REPORT_TOOL, CiHealthReport
 from preloop.services import flow_state_tools
 from preloop.services.dynamic_fastmcp import DynamicFastMCP
+from preloop.services.flow_precheck_checks.default_branch_ci import branch_state
+from preloop.services.flow_precheck_reader import (
+    PrecheckBudget,
+    PrecheckError,
+    PrecheckTrackerReader,
+    build_reader,
+)
 from preloop.services.flow_ci_feedback import (
     CI_FAILURE_EVENT_TYPES,
     extract_ci_failure,
 )
 
+from . import branch_history
 from . import ledger as ledger_mod
 from .collector import Options, Target, collect, precheck_focus
 from .providers import CiProvider, GitHubActions, GitLabCi
-from .transport import Budget, HttpTransport
+from .transport import Budget, BudgetExhaustedError, HttpTransport
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +159,53 @@ def _adapter(client: Any, budget: Budget) -> Optional[CiProvider]:
     return None
 
 
+class _BranchReadBudget(PrecheckBudget):
+    """Charge the required-check reads to the collector's existing budget."""
+
+    def __init__(self, budget: Budget) -> None:
+        """Bind the collector budget and bound the branch read wall time."""
+        super().__init__()
+        self.collector = budget
+
+    def spend(self) -> None:
+        """Charge one request to both the deadline and collector caps."""
+        super().spend()
+        self.collector.take()
+
+
+async def _sample_default_branches(
+    repositories: list[tuple[UUID, str, PrecheckTrackerReader | None]],
+    read_budget: _BranchReadBudget,
+    at: datetime,
+) -> list[Observation]:
+    """Collect states with the same required-check rules as the pre-check."""
+    observations = []
+    for tracker_id, repository, reader in repositories:
+        unknown = Observation(tracker_id, repository, "", None, "unknown", at)
+        if reader is None:
+            observations.append(unknown)
+            continue
+        try:
+            async with asyncio.timeout(read_budget.remaining_seconds()):
+                state = await reader.default_branch_check_state(
+                    repository, branch="", required_only=True
+                )
+        except (PrecheckError, BudgetExhaustedError, TimeoutError):
+            observations.append(unknown)
+        else:
+            observations.append(
+                Observation(
+                    tracker_id,
+                    repository,
+                    state.branch,
+                    state.head_sha,
+                    branch_state(state) if state.head_sha else "unknown",
+                    at,
+                )
+            )
+    return observations
+
+
 async def ci_health_report(ctx: Optional[Context] = None, **arguments: Any) -> dict:
     """Collect the CI health report for the calling flow.
 
@@ -227,6 +286,8 @@ async def ci_health_report(ctx: Optional[Context] = None, **arguments: Any) -> d
             max_requests=request.max_requests, floor=request.rate_limit_floor
         )
         targets: list[Target] = []
+        branch_readers: list[tuple[UUID, str, PrecheckTrackerReader | None]] = []
+        read_budget = _BranchReadBudget(budget)
         unavailable: list[dict[str, str]] = []
         from preloop.api.common import get_tracker_client
 
@@ -249,7 +310,17 @@ async def ci_health_report(ctx: Optional[Context] = None, **arguments: Any) -> d
                     {"repository": path, "reason": "unsupported tracker"}
                 )
                 continue
-            targets.append(Target(adapter, project.slug or path))
+            repository = project.slug or path
+            targets.append(Target(adapter, repository))
+            organization = project.organization
+            tracker_id = organization.tracker_id
+            # Reader construction resolves credentials, including lazy relationships.
+            try:
+                async with asyncio.timeout(read_budget.remaining_seconds()):
+                    reader = await build_reader(organization.tracker, read_budget)
+            except (PrecheckError, BudgetExhaustedError, TimeoutError, SQLAlchemyError):
+                reader = None
+            branch_readers.append((tracker_id, repository, reader))
         if not targets:
             raise ToolError(
                 "ci_health_no_repository: none of the repositories is a synced "
@@ -257,8 +328,8 @@ async def ci_health_report(ctx: Optional[Context] = None, **arguments: Any) -> d
                 + "; ".join(f"{u['repository']} ({u['reason']})" for u in unavailable)
             )
 
-        # Provider reads can take minutes; no database connection is held
-        # across them. Only scalar ids leave this session.
+        # Carry constructed clients and scalar IDs into the provider reads so
+        # repository and check requests run without this database session.
         account_id = bound.account_id
         flow_id = bound.flow.id
         execution_id = bound.execution.id
@@ -284,6 +355,9 @@ async def ci_health_report(ctx: Optional[Context] = None, **arguments: Any) -> d
         report_only_days=request.report_only_days,
         focus_urls=focus_urls,
     )
+    observations = await _sample_default_branches(branch_readers, read_budget, now)
+    await run_db_off_loop(lambda: branch_history.record_observations(observations))
+
     report, ledger = await collect(
         targets,
         ledger_value=prepared["ledger"],
@@ -321,6 +395,29 @@ async def ci_health_report(ctx: Optional[Context] = None, **arguments: Any) -> d
     with get_session_factory()() as db:
         version = await run_db_off_loop(lambda: store(db))
 
+    def measure() -> dict[str, dict[str, int | str | None]]:
+        start = now - timedelta(hours=request.window_hours)
+        with get_session_factory()() as db:
+            return {
+                sample.repository: branch_history.red_time(
+                    db,
+                    tracker_id=sample.tracker_id,
+                    repository=sample.repository,
+                    start=start,
+                    end=now,
+                )
+                for sample in observations
+            }
+
+    report["default_branch_red_time"] = await run_db_off_loop(measure)
+    observed = {sample.repository: sample for sample in observations}
+    for repository in report["repositories"]:
+        sample = observed[repository["repository"]]
+        repository["default_branch_head"] = {
+            "branch": sample.branch or None,
+            "head_sha": sample.head_sha,
+            "state": sample.state,
+        }
     report["ledger"]["saved"] = version is not None
     report["ledger"]["version"] = version
     report["requests"] = {

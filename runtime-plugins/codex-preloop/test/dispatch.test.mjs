@@ -196,7 +196,11 @@ test("interrupt aborts a running turn", async () => {
   const marker = await sidecar.dispatch({
     type: "command",
     name: "send_message",
-    payload: { interrupt: true, target_session_id: "thread-live" },
+    payload: {
+      interrupt: true,
+      target_session_id: "11111111-2222-4333-8444-555555555555",
+      session_source_id: "thread-live",
+    },
   });
   assert.equal(marker, "interrupted");
   const outcome = await pending;

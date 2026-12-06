@@ -45,6 +45,8 @@ import {
   renderExecutionRunnerKind,
   shouldShowRunnerKind,
 } from '../../utils/execution-presentation';
+import { renderPrecheckSkipLine } from '../../utils/execution-presentation';
+import '@shoelace-style/shoelace/dist/components/switch/switch.js';
 import type {
   ExecutionModelUsage,
   ExecutionRunner,
@@ -59,6 +61,7 @@ import {
   clearFlowExecutionFilters,
   flowExecutionStatusQuery,
   isDefaultFlowExecutionFilters,
+  flowExecutionExcludeQuery,
   loadFlowExecutionFilters,
   saveFlowExecutionFilters,
   type FlowExecutionListFilters,
@@ -515,6 +518,10 @@ export class FlowExecutionsView extends AuthedElement {
   @state()
   private statusFilter = 'all';
 
+  /** "Hide skipped" (#2541): leave out runs the pre-check skipped. */
+  @state()
+  private hideSkipped = DEFAULT_FLOW_EXECUTION_FILTERS.hideSkipped;
+
   /**
    * Set from `?flow_id=` so links can point at the failed runs of one flow
    * (the Attention page groups failures per flow and links here).
@@ -641,6 +648,7 @@ export class FlowExecutionsView extends AuthedElement {
     const status = params.get('status');
     const hasUrlFilters =
       status !== null ||
+      params.has('skipped') ||
       params.has('flow') ||
       params.has('flow_id') ||
       params.has('q') ||
@@ -657,6 +665,7 @@ export class FlowExecutionsView extends AuthedElement {
     this.flowIdFilter = stored.flow;
     this.range = stored.range;
     this.searchQuery = stored.q;
+    this.hideSkipped = stored.hideSkipped;
     this.writeFiltersToUrl();
   }
 
@@ -679,6 +688,8 @@ export class FlowExecutionsView extends AuthedElement {
         this.statusFilter = normalized;
       }
     }
+    // `?skipped=shown` is the toggle turned off; anything else keeps it on.
+    this.hideSkipped = params.get('skipped') !== 'shown';
     // `?flow=` is what the flow page links with, `?flow_id=` what Attention
     // and the Overview inventory link with. Both mean the same filter.
     this.flowIdFilter = params.get('flow_id') || params.get('flow');
@@ -710,6 +721,7 @@ export class FlowExecutionsView extends AuthedElement {
       flow: this.flowIdFilter || null,
       range: range as FlowExecutionListFilters['range'],
       q: this.searchQuery.slice(0, FLOW_EXECUTION_QUERY_MAX),
+      hideSkipped: this.hideSkipped,
     };
   }
 
@@ -755,6 +767,11 @@ export class FlowExecutionsView extends AuthedElement {
     } else {
       url.searchParams.delete('q');
     }
+    if (filters.hideSkipped) {
+      url.searchParams.delete('skipped');
+    } else {
+      url.searchParams.set('skipped', 'shown');
+    }
     // A status or flow link with no range opens on All. Write the range
     // whenever any filter is set so a refresh does not widen a stored 30d.
     if (isDefaultFlowExecutionFilters(filters)) {
@@ -777,6 +794,7 @@ export class FlowExecutionsView extends AuthedElement {
     this.flowNameFilter = null;
     this.range = DEFAULT_FLOW_EXECUTION_FILTERS.range;
     this.searchQuery = DEFAULT_FLOW_EXECUTION_FILTERS.q;
+    this.hideSkipped = DEFAULT_FLOW_EXECUTION_FILTERS.hideSkipped;
     this.currentPage = 1;
     clearFlowExecutionFilters();
     this.writeFiltersToUrl();
@@ -859,6 +877,7 @@ export class FlowExecutionsView extends AuthedElement {
         limit: this.pageSize + 1,
         skip: (this.currentPage - 1) * this.pageSize,
         status: flowExecutionStatusQuery(this.statusFilter),
+        excludeStatus: flowExecutionExcludeQuery(this.currentFilters()),
         flowId: this.flowIdFilter || undefined,
         search: this.searchQuery.trim() || undefined,
         startedAfter: this.startedAfter,
@@ -1018,7 +1037,10 @@ export class FlowExecutionsView extends AuthedElement {
         hideable: false,
         cellClass: 'subject-cell',
         value: (row) => text(row.trigger_subject),
-        cell: (row) => renderExecutionSubject(row),
+        // A skip says under its subject how many ticks it folds and why
+        // (#2541): the status column is too narrow for a sentence.
+        cell: (row) =>
+          html`${renderExecutionSubject(row)}${renderPrecheckSkipLine(row)}`,
       },
       {
         id: 'status',
@@ -1155,6 +1177,14 @@ export class FlowExecutionsView extends AuthedElement {
         cell: (row) => formatEstimatedCost(row.estimated_cost),
       },
     ];
+  }
+
+  /** The "Hide skipped" switch. Persisted like the other filters. */
+  setHideSkipped(hide: boolean) {
+    this.hideSkipped = hide;
+    this.currentPage = 1;
+    this.persistFilters();
+    void this.loadExecutions();
   }
 
   setStatusFilter(status: string) {
@@ -1490,6 +1520,19 @@ export class FlowExecutionsView extends AuthedElement {
               html`<sl-option value=${value}>${label}</sl-option>`
           )}
         </sl-select>
+        <!-- Runs the pre-check skipped are hidden by default (#2541): a
+             five-minute schedule that idles would otherwise fill the page.
+             Choosing Skipped in Status shows them regardless. -->
+        <sl-switch
+          class="hide-skipped"
+          size="small"
+          data-hide-skipped
+          ?checked=${this.hideSkipped}
+          ?disabled=${this.statusFilter === 'SKIPPED'}
+          @sl-change=${(event: Event) =>
+            this.setHideSkipped((event.target as HTMLInputElement).checked)}
+          >Hide skipped</sl-switch
+        >
         ${
           this.filtersActive
             ? html`<button
@@ -1680,6 +1723,7 @@ export class FlowExecutionsView extends AuthedElement {
           ></resource-actions>
         </div>
         ${this.renderStatusCell(exec)} ${renderExecutionSubject(exec)}
+        ${renderPrecheckSkipLine(exec)}
         <div class="execution-summary-time">
           Started ${formatUTCDateTime(exec.start_time)} ·
           ${executionDurationText(exec, this.durationNow) || '-'}

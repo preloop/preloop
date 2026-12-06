@@ -2,10 +2,22 @@
 
 from datetime import datetime
 from typing import Any, NamedTuple
-from uuid import UUID
 from urllib.parse import urlsplit
+from uuid import UUID
 
-from sqlalchemy import Select, and_, case, func, or_, select, tuple_, literal, union_all
+from sqlalchemy import (
+    Integer,
+    Select,
+    and_,
+    case,
+    cast,
+    func,
+    literal,
+    or_,
+    select,
+    tuple_,
+    union_all,
+)
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -61,25 +73,65 @@ class AggregateWindow(NamedTuple):
     end: datetime
 
 
+def _early_stop(result: Any) -> Any:
+    """Read an explicit boolean result marker, preserving unknown values."""
+    field = result["early_stop"]
+    return case((func.jsonb_typeof(field) == "boolean", field.astext == "true"))
+
+
+def _array_count(field: Any) -> Any:
+    """Count recorded entries without projecting the contents of the array."""
+    return case((func.jsonb_typeof(field) == "array", func.jsonb_array_length(field)))
+
+
+def _reported_count(field: Any) -> Any:
+    """Read a bounded nonnegative count or count entries in a result list."""
+    return func.coalesce(
+        _array_count(field),
+        case(
+            (
+                and_(
+                    func.jsonb_typeof(field) == "number",
+                    field.astext.op("~")(r"^[0-9]{1,9}([.]0+)?$"),
+                ),
+                cast(func.split_part(field.astext, ".", 1), Integer),
+            )
+        ),
+    )
+
+
 def _window_query(account_id: UUID, window: AggregateWindow, index: int) -> Select:
     """Compile the same projection for single reads and batched follow-ups."""
+    from preloop.services.flow_failure_category import FAILURE_STATUSES
+
     flow_id, project_id, start, end = window
     run = models.FlowExecution
     duration = func.extract("epoch", run.end_time - run.start_time)
-    # Only explicit outcome markers count as known no-op observations.
-    noop = case(
-        (run.result["early_stop"].astext == "true", 1.0),
-        (run.result["early_stop"].astext == "false", 0.0),
-    )
+    early_stop = _early_stop(run.result)
+    noop = case((early_stop.is_(True), 1.0), (early_stop.is_(False), 0.0))
     finished = run.end_time.is_not(None)
+    succeeded = run.status == "SUCCEEDED"
+    failed = run.status.in_(sorted(FAILURE_STATUSES))
+    completed = and_(finished, or_(succeeded, failed))
     query = _scoped(
         select(
             literal(index).label("window_index"),
             func.count().label("runs"),
-            func.avg(case((run.status == "SUCCEEDED", 1.0), else_=0.0))
+            func.avg(case((succeeded, 1.0), else_=0.0))
             .filter(finished)
             .label("success_rate"),
+            func.count().filter(completed).label("completed_runs"),
+            func.count().filter(and_(finished, failed)).label("failed_runs"),
+            func.avg(case((failed, 1.0), else_=0.0))
+            .filter(completed)
+            .label("failure_rate"),
             func.avg(noop).filter(finished).label("no_op_rate"),
+            func.count(noop)
+            .filter(and_(finished, succeeded))
+            .label("successful_no_op_observations"),
+            func.avg(noop)
+            .filter(and_(finished, succeeded))
+            .label("successful_no_op_rate"),
             func.percentile_cont(0.5)
             .within_group(duration)
             .label("p50_duration_seconds"),
@@ -118,7 +170,15 @@ def _window_values(values: dict[str, Any], window: AggregateWindow) -> dict[str,
     values["runs_per_day"] = values["runs"] * 86400 / (end - start).total_seconds()
     return {
         key: float(value)
-        if value is not None and key not in {"tokens", "runs"}
+        if value is not None
+        and key
+        not in {
+            "tokens",
+            "runs",
+            "completed_runs",
+            "failed_runs",
+            "successful_no_op_observations",
+        }
         else value
         for key, value in values.items()
     }
@@ -161,6 +221,7 @@ def rows(
         select(
             run.id.label("execution_id"),
             run.status,
+            run.failure_category,
             run.start_time,
             func.extract("epoch", run.end_time - run.start_time).label(
                 "duration_seconds"
@@ -169,6 +230,16 @@ def rows(
             run.estimated_cost,
             run.tool_calls_count,
             model_requests,
+            _early_stop(run.result).label("early_stop"),
+            _array_count(run.actions_taken_summary).label("recorded_actions"),
+            _reported_count(run.result["actions_taken"]).label("actions_taken"),
+            func.coalesce(
+                _reported_count(run.result["issues_created"]),
+                _reported_count(run.result["issues_filed"]),
+            ).label("issues_created"),
+            _reported_count(run.result["pull_requests_created"]).label(
+                "pull_requests_created"
+            ),
             case(
                 (
                     and_(

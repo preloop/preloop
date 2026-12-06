@@ -129,6 +129,101 @@ def _assert_nothing_dispatched(downstream: Any) -> None:
 
 
 class TestScheduledTick:
+    async def test_ci_repair_waits_for_an_active_execution(
+        self,
+        db_session: Session,
+        account: Account,
+        project: Project,
+        reader: Dict[str, FakeReader],
+        downstream: Any,
+    ) -> None:
+        """A parked repair still owns the flow before it publishes a PR."""
+        from preloop.models import models
+
+        flow = make_flow(
+            db_session,
+            account,
+            project,
+            {
+                "checks": [
+                    {
+                        "type": "default_branch_ci",
+                        "id": "main_red",
+                        "skip_if_own_fix_open": True,
+                    }
+                ]
+            },
+        )
+        db_session.add(
+            models.FlowExecution(flow_id=flow.id, status="WAITING_FOR_HUMAN")
+        )
+        db_session.flush()
+
+        assert (
+            await FlowTriggerService(db_session).run_scheduled_tick(flow.id)
+            == "skipped_overlap"
+        )
+        assert not reader["r"].calls
+        _assert_nothing_dispatched(downstream)
+
+    async def test_red_branch_uses_legacy_publication_evidence(
+        self,
+        db_session: Session,
+        account: Account,
+        project: Project,
+        reader: Dict[str, FakeReader],
+        downstream: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A renamed legacy repair with recorded red evidence still blocks repair."""
+        from preloop.models import models
+        from preloop.services.ci_health import branch_history
+        from preloop.services.flow_precheck_reader import OpenFixCandidate
+        from tests.services.test_flow_precheck_engine import red_branch
+
+        monkeypatch.setattr(
+            branch_history, "record_observations", lambda observations: None
+        )
+        flow = make_flow(
+            db_session,
+            account,
+            project,
+            {
+                "checks": [
+                    {
+                        "type": "default_branch_ci",
+                        "id": "main_red",
+                        "skip_if_own_fix_open": True,
+                    }
+                ]
+            },
+        )
+        url = f"https://github.com/{REPO}/pull/42"
+        db_session.add(
+            models.FlowExecution(
+                flow_id=flow.id,
+                status="SUCCEEDED",
+                result={"pr_url": url, "default_branch_red": {"head_sha": "abc"}},
+            )
+        )
+        db_session.flush()
+        reader["r"] = FakeReader(
+            branch=red_branch(),
+            fixes=[
+                OpenFixCandidate(42, url, "preloop/ci-review-cafefeed", "Renamed fix"),
+            ],
+        )
+
+        assert (
+            await FlowTriggerService(db_session).run_scheduled_tick(flow.id)
+            == "skipped_precheck"
+        )
+        _assert_nothing_dispatched(downstream)
+        skip = next(
+            row for row in executions(db_session, flow) if row.status == "SKIPPED"
+        )
+        assert url in skip.model_output_summary
+
     async def test_nothing_to_do_records_a_skip_and_dispatches_nothing(
         self, db_session, account, project, reader, downstream
     ) -> None:

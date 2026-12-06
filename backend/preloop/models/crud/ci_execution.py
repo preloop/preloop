@@ -227,11 +227,14 @@ class CRUDCiExecution:
         *,
         context: CiAuthorizationContext,
         statuses: List[str] | None = None,
+        exclude_statuses: List[str] | None = None,
         started_after: datetime | None = None,
     ) -> Query[models.FlowExecution]:
         query = self._owned_query(db, context=context, action=CiAction.READ_EXECUTION)
         if statuses:
             query = query.filter(models.FlowExecution.status.in_(statuses))
+        if exclude_statuses:
+            query = query.filter(models.FlowExecution.status.notin_(exclude_statuses))
         if started_after is not None:
             query = query.filter(models.FlowExecution.start_time >= started_after)
         return query
@@ -244,12 +247,17 @@ class CRUDCiExecution:
         skip: int = 0,
         limit: int = 25,
         statuses: List[str] | None = None,
+        exclude_statuses: List[str] | None = None,
         started_after: datetime | None = None,
     ) -> list[models.FlowExecution]:
         """Apply account, binding and ownership before pagination."""
         return (
             self._list_query(
-                db, context=context, statuses=statuses, started_after=started_after
+                db,
+                context=context,
+                statuses=statuses,
+                exclude_statuses=exclude_statuses,
+                started_after=started_after,
             )
             .order_by(
                 models.FlowExecution.start_time.desc(), models.FlowExecution.id.desc()
@@ -265,11 +273,16 @@ class CRUDCiExecution:
         *,
         context: CiAuthorizationContext,
         statuses: List[str] | None = None,
+        exclude_statuses: List[str] | None = None,
         started_after: datetime | None = None,
     ) -> int:
         """Count only the same owned set returned by the list."""
         return self._list_query(
-            db, context=context, statuses=statuses, started_after=started_after
+            db,
+            context=context,
+            statuses=statuses,
+            exclude_statuses=exclude_statuses,
+            started_after=started_after,
         ).count()
 
     def authorize_dispatch(

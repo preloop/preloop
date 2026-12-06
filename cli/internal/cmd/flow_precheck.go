@@ -113,6 +113,9 @@ func writePrecheckResult(out io.Writer, result flowPrecheckResult) {
 	} else if result.Summary != "" {
 		fmt.Fprintf(out, "Summary: %s\n", result.Summary)
 	}
+	if governor, _ := result.Document["governor"].(string); governor != "" {
+		fmt.Fprintf(out, "Governor: %s\n", governor)
+	}
 	if disabled, _ := result.Document["disabled"].(bool); disabled {
 		fmt.Fprintln(out, "Note: pre-checks are switched off on this server; every tick runs.")
 	}
