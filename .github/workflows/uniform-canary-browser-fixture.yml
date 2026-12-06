@@ -1,0 +1,63 @@
+name: Browser fixture flow
+concurrency:
+  group: browser-fixture-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  PYTHON_VERSION: '3.11'
+  NODE_VERSION: '22'
+  PRELOOP_DISABLE_TELEMETRY: 'true'
+permissions:
+  contents: read
+jobs:
+  browser-fixture:
+    permissions:
+      contents: read
+    name: Browser fixture flow
+    runs-on:
+    - self-hosted
+    - preloop-ci-uniform
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        ref: ${{ inputs.checkout_ref || github.sha }}
+    - name: Set up Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+      with:
+        go-version-file: environments/egress-proxy/go.mod
+    - name: Set up Node.js
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: npm
+        cache-dependency-path: environments/preloop/tools/package-lock.json
+    - name: Install pinned Playwright MCP and Chromium
+      working-directory: environments/preloop/tools
+      run: "npm ci\n# --with-deps needs root (apt). Local slots have the Chromium system\n# libraries preinstalled; see .github/self-hosted-runners.md.\n\
+        if [ \"$RUNNER_ENVIRONMENT\" = github-hosted ]; then\n  npx playwright install --with-deps chromium\nelse\n  npx playwright\
+        \ install chromium\nfi\n"
+    - name: Set up Python
+      uses: ./.github/actions/setup-ci-python
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+    - name: Install test dependencies
+      uses: ./.github/actions/install-ci-python-deps
+    - name: Run the fixture flow and its boundary cases
+      env:
+        PRELOOP_DISABLE_TELEMETRY: 'true'
+        PRELOOP_BROWSER_CI: '1'
+      run: pytest -q --tb=short backend/tests/services/test_browser_fixture_flow.py
+'on':
+  workflow_call:
+    inputs:
+      runner:
+        description: JSON runs-on value chosen by the CI picker
+        type: string
+        default: '"ubuntu-24.04"'
+      full:
+        type: boolean
+        default: false
+      checkout_ref:
+        type: string
+        default: ''

@@ -1,0 +1,90 @@
+name: Discovery platform parity
+permissions:
+  contents: read
+concurrency:
+  group: discovery-parity-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  discovery-parity:
+    permissions:
+      contents: read
+    name: Discovery (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+        - ubuntu-24.04
+    runs-on:
+    - self-hosted
+    - preloop-ci-uniform
+    timeout-minutes: 15
+    env:
+      PRELOOP_DISABLE_TELEMETRY: 'true'
+      PRELOOP_DISCOVERY_OFFLINE: 'true'
+      DISCOVERY_TESTS: Test(Unattended|AllUsersInventory|Inventory|SafeDiscoveryJSON|Discover|ConfigPathHash|WorkstationFingerprint|LocalProfile|ParseMachineID|PersistedWorkstationID|ClaudeDesktopConfigPaths|ConfigPathsForOther|UserConfigDirs|VSCodeDiscovery|BuildHarnessInventory|HarnessInventory|PersonalRunnerFixtures|RegisterFixturesDecodeInventory|HeartbeatSendsFullInventory|RegisterHashSuppresses|HeartbeatMessageCarriesInventory|GeneratedProfilesAreAdvertised|RegisterSendsInventory)
+    defaults:
+      run:
+        working-directory: cli
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        ref: ${{ inputs.checkout_ref || github.sha }}
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+      with:
+        go-version-file: cli/go.mod
+        cache-dependency-path: cli/go.sum
+    - name: Download dependencies before offline tests
+      run: go mod download
+    - name: Compile discovery, inventory and report fixtures offline
+      shell: bash
+      env:
+        GOPROXY: 'off'
+        GOSUMDB: 'off'
+        GOTOOLCHAIN: local
+      run: go test -c -o "$RUNNER_TEMP/discovery.test.exe" ./internal/cmd
+    - name: Test fixtures without external network (hosted Linux)
+      if: runner.os == 'Linux' && runner.environment == 'github-hosted'
+      working-directory: cli/internal/cmd
+      shell: bash
+      run: "sudo --preserve-env=PRELOOP_DISABLE_TELEMETRY,PRELOOP_DISCOVERY_OFFLINE unshare --net bash -eu -c '\n  ip link\
+        \ set lo up\n  uid=\"$1\"; gid=\"$2\"; shift 2\n  exec setpriv --reuid=\"$uid\" --regid=\"$gid\" --init-groups \"\
+        $@\"\n' _ \"$(id -u)\" \"$(id -g)\" \"$RUNNER_TEMP/discovery.test.exe\" -test.run \"$DISCOVERY_TESTS\" -test.v -test.count=1\
+        \ -test.timeout=10m\n"
+    - name: Test fixtures without external network (self-hosted Linux)
+      if: runner.os == 'Linux' && runner.environment == 'self-hosted'
+      working-directory: cli/internal/cmd
+      shell: bash
+      run: 'sudo -n /usr/local/sbin/preloop-ci-offline "$RUNNER_TEMP/discovery.test.exe" -test.run "$DISCOVERY_TESTS" -test.v
+        -test.count=1 -test.timeout=10m
+
+        '
+    - name: Test fixtures without external network (macOS)
+      if: runner.os == 'macOS'
+      working-directory: cli/internal/cmd
+      shell: bash
+      run: 'sandbox-exec -f ../../scripts/discovery-offline.sb "$RUNNER_TEMP/discovery.test.exe" -test.run "$DISCOVERY_TESTS"
+        -test.v -test.count=1 -test.timeout=10m
+
+        '
+    - name: Test fixtures without external network (Windows)
+      if: runner.os == 'Windows'
+      working-directory: cli/internal/cmd
+      shell: pwsh
+      run: "$binary = Join-Path $env:RUNNER_TEMP 'discovery.test.exe'\n$rule = 'Preloop discovery fixture isolation'\n# Windows\
+        \ Firewall exempts loopback, used by httptest fixtures.\nSet-NetFirewallProfile -Profile Domain,Private,Public -Enabled\
+        \ True -ErrorAction Stop\nNew-NetFirewallRule -DisplayName $rule -Direction Outbound -Program $binary -Action Block\
+        \ -Profile Any -ErrorAction Stop | Out-Null\ntry {\n  $testArgs = @('-test.run', $env:DISCOVERY_TESTS, '-test.v',\
+        \ '-test.count=1', '-test.timeout=10m')\n  & $binary @testArgs\n  if ($LASTEXITCODE -ne 0) { throw \"Discovery fixtures\
+        \ failed: $LASTEXITCODE\" }\n} finally {\n  Remove-NetFirewallRule -DisplayName $rule -ErrorAction Stop\n}\n"
+'on':
+  workflow_call:
+    inputs:
+      full:
+        type: boolean
+        default: false
+      checkout_ref:
+        type: string
+        default: ''
+env:
+  PRELOOP_DISABLE_TELEMETRY: 'true'

@@ -1,0 +1,53 @@
+name: Claude Code e2e
+concurrency:
+  group: claude-code-e2e-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  PRELOOP_DISABLE_TELEMETRY: 'true'
+permissions:
+  contents: read
+jobs:
+  live-sdk:
+    permissions:
+      contents: read
+    name: Latest Claude Agent SDK
+    runs-on:
+    - self-hosted
+    - preloop-ci-uniform
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    defaults:
+      run:
+        working-directory: runtime-plugins/claude-preloop
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        ref: ${{ inputs.checkout_ref || github.sha }}
+    - name: Set up Node.js
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      with:
+        node-version: '22'
+    - name: Install plugin dependencies
+      run: npm ci
+    - name: Show locked Claude Agent SDK version
+      run: 'node -e "const fs=require(''fs''); const p=''node_modules/@anthropic-ai/claude-agent-sdk/package.json''; console.log(''claude-agent-sdk'',
+        JSON.parse(fs.readFileSync(p,''utf8'')).version)"
+
+        '
+    - name: Build sidecar
+      run: npm run build
+    - name: Run live Claude Code e2e
+      env:
+        ANTHROPIC_API_KEY: ''
+        PRELOOP_LIVE_CLAUDE_SDK: '1'
+      run: "if [ -z \"${ANTHROPIC_API_KEY}\" ]; then\n  echo \"::notice::ANTHROPIC_API_KEY is not set; live Claude Code e2e\
+        \ skipped.\"\n  exit 0\nfi\nnode --test test/live-sdk.e2e.mjs\n"
+'on':
+  workflow_call:
+    inputs:
+      full:
+        type: boolean
+        default: false
+      checkout_ref:
+        type: string
+        default: ''
