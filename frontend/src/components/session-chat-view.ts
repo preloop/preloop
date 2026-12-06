@@ -167,6 +167,11 @@ export class SessionChatView extends LitElement {
       this.approvalScopes
     );
   }
+  /**
+   * Whether the host handles `talk-cancel-queued`. Only then does a queued
+   * prompt get a Cancel button; elsewhere it would do nothing.
+   */
+  @property({ type: Boolean }) canCancelQueued = false;
   /** Approval scopes beyond `once` the agent supports (session, always). */
   @property({ attribute: false }) approvalScopes: Array<'session' | 'always'> =
     [];
@@ -1272,6 +1277,7 @@ export class SessionChatView extends LitElement {
                 : nothing
           }
           ${
+            this.canCancelQueued &&
             item.kind === 'operator' &&
             item.commandId &&
             (item.queued || item.promptDelivery === 'queued')

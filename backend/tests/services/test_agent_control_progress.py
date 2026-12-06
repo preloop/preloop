@@ -1,6 +1,7 @@
 """Progress is scoped to the server-owned command and deduplicated by call ID."""
 
 from types import SimpleNamespace
+from typing import Optional
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
@@ -365,6 +366,55 @@ def test_interrupt_acknowledgement_is_not_stored_as_a_reply() -> None:
         commands.command_result_payload.return_value = None
         _persist_agent_control_result(MagicMock(), context, inbound, commit=False)
     assert log.call_args.kwargs["message"] is None
+
+
+@pytest.mark.parametrize(
+    ("reply_text", "stored"),
+    [
+        ("interrupted", None),
+        ("Interrupted.", None),
+        ("A partial answer", "A partial answer"),
+    ],
+)
+def test_interrupt_keeps_a_partial_reply_but_not_the_acknowledgement(
+    reply_text: str, stored: Optional[str]
+) -> None:
+    """Only the runtime's literal acknowledgement is dropped on interrupt."""
+    from preloop.api.endpoints.agent_control import _persist_agent_control_result
+
+    context = SimpleNamespace(account_id=uuid4(), managed_agent_id=uuid4())
+    inbound = SimpleNamespace(
+        type="status",
+        name="command_result",
+        message_id="result-example",
+        payload={
+            "command_id": "command-interrupt",
+            "status": "completed",
+            "reply_text": reply_text,
+        },
+    )
+    command = SimpleNamespace(
+        kind="command",
+        status="acked",
+        runtime_session_id=uuid4(),
+        consuming_account_id=None,
+        envelope={"name": "send_message", "payload": {"interrupt": True}},
+    )
+    with (
+        patch(
+            "preloop.api.endpoints.agent_control.crud_agent_control_command"
+        ) as commands,
+        patch("preloop.api.endpoints.agent_control.crud_runtime_session"),
+        patch(
+            "preloop.api.endpoints.agent_control.is_herdr_command",
+            return_value=False,
+        ),
+        patch.object(crud_runtime_session_activity, "log_agent_control_result") as log,
+    ):
+        commands.get_by_command_id.return_value = command
+        commands.command_result_payload.return_value = None
+        _persist_agent_control_result(MagicMock(), context, inbound, commit=False)
+    assert log.call_args.kwargs["message"] == stored
 
 
 def test_interrupt_row_is_titled_as_an_event() -> None:

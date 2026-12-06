@@ -28265,8 +28265,10 @@ paths:
         '200':
           description: Successful Response
           content:
-            image/png: {}
+            image/gif: {}
             image/jpeg: {}
+            image/png: {}
+            image/webp: {}
         '404':
           description: Unknown, expired, non-image or another account's
         '422':
@@ -28466,8 +28468,11 @@ paths:
         \ come first, then the rest by last activity. A sync handler:\nFastAPI runs\
         \ it in the threadpool, off the event loop.\n\nArgs:\n    session_status:\
         \ ``live``, ``recent`` or ``all``.\n    limit: Page size.\n    cursor: ``next_cursor``\
-        \ from the previous page.\n    current_user: Caller.\n    db: Database session.\n\
-        \nReturns:\n    One page of sessions."
+        \ from the previous page.\n    managed_agent_id: Only this agent's sessions;\
+        \ ``all`` then reaches\n        past the recent window, so ``limit=1`` is\
+        \ its latest conversation.\n    current_user: Caller.\n    db: Database session.\n\
+        \nReturns:\n    One page of sessions.\n\nRaises:\n    HTTPException: 404 when\
+        \ ``managed_agent_id`` is not the caller's."
       operationId: list_agent_sessions_api_v1_agent_sessions_get
       security:
       - bearerAuth: []
@@ -28500,6 +28505,15 @@ paths:
           - type: string
           - type: 'null'
           title: Cursor
+      - name: managed_agent_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Managed Agent Id
       responses:
         '200':
           description: Successful Response

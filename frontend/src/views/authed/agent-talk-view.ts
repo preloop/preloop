@@ -1601,6 +1601,7 @@ export class AgentTalkView extends LitElement {
       <session-chat-view
         scrollable
         followLive
+        canCancelQueued
         @session-live-reload=${() => this.scheduleReload()}
         .sessionId=${this.sessionId || ''}
         .ended=${Boolean(this.currentSession?.ended_at)}

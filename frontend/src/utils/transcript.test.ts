@@ -1013,7 +1013,7 @@ describe('remote-control rows render by role', () => {
               {
                 filename: 'shot.png',
                 content_type: 'image/png',
-                url: '/api/v1/agents/a/control/attachments/x/content',
+                preview_url: '/api/v1/agents/a/control/attachments/x/preview',
               },
             ],
           },

@@ -90,6 +90,14 @@ file, 5 files per prompt. Returns
 `file`). Pass the ids in
 `attachment_ids` on the prompt. Unused attachments expire after 24 hours.
 
+`GET /api/v1/agents/{agent_id}/control/attachments/{attachment_id}/preview`
+*new* serves an attached image to a signed-in viewer of the agent's sessions
+(the viewer's own bearer token, permission `view_runtime_sessions`), for the
+thumbnail under a sent prompt. Images only, with the stored `content_type`
+(`image/png`, `image/jpeg`, `image/gif` or `image/webp`). It returns 404 for a
+file that is not an image, an unknown or another account's attachment, or one
+that has expired (24 hours after upload); clients then show the filename.
+
 ## 5. Approvals with scope
 
 `POST /api/v1/approval-requests/{request_id}/approve` accepts *new*
@@ -173,7 +181,10 @@ or transcript row (an agent's onboarding or presence session) is left out.
 first prompt (at most 120 characters). `status` is `ended` only when the
 session cannot take another prompt: a Claude Code or Codex session whose
 process exited (for example because its sidecar restarted) is resumed by the
-next prompt and is listed as `idle`. `cursor` is the opaque `next_cursor` from the previous page. This is the
+next prompt and is listed as `idle`. `cursor` is the opaque `next_cursor` from the previous page.
+`managed_agent_id=` limits the list to one agent (404 when it is not the
+caller's); with it, `status=all` also reaches past the 7-day window, so
+`status=all&limit=1&managed_agent_id=…` is that agent's latest conversation. This is the
 sessions-first home for mobile and web.
 
 ## 9. Session timeline rows
@@ -189,11 +200,18 @@ Render by `metadata.role` and `metadata.kind`, never by `title` alone:
 | Text the agent wrote between tool calls | `role: "assistant"`, `source: "agent_control_progress"` | `Assistant message` | Assistant message. |
 | Interrupt | `kind: "interrupt"` | `Interrupted` | One "Interrupted" divider, never a bubble. |
 
+A prompt row that carried files has
+`metadata.attachments: [{attachment_id, filename, content_type, kind, preview_url}]`.
+`kind` is `image` or `file`; `preview_url` is the relative preview path above
+for images and `null` for files. Load it from the same origin with the
+viewer's token and show the filename when it fails.
+
 Not stored any more: the streamed copy of the final reply (the server drops
 progress rows that repeat the reply when the result arrives), the
 turn-summary line ("Turn completed in N ms; tokens: N"; still broadcast to
 live viewers as a `command_progress` of kind `summary`), and the runtime's
-"interrupted" acknowledgement of an interrupt. Sessions recorded before this
+"interrupted" acknowledgement of an interrupt (a partial reply returned on
+interrupt is kept as an agent reply). Sessions recorded before this
 change may still hold such rows.
 
 ## 10. Plugin wire (server <-> claude/codex/opencode plugins)

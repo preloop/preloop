@@ -594,12 +594,6 @@ export class TalkComposer extends LitElement {
       width: 10rem;
     }
 
-    .offline-reason {
-      color: var(--sl-color-warning-700);
-      font-size: var(--console-text-meta, 13px);
-      margin-bottom: var(--sl-spacing-x-small);
-    }
-
     .queue,
     .attachments {
       display: flex;
@@ -1299,7 +1293,8 @@ export class TalkComposer extends LitElement {
     if (control.delivery_preview?.state === 'unavailable')
       return preview || 'Sending is unavailable';
     const enabled = getAgentControlState(this.agent).enabled;
-    if (enabled && this.controlMode === 'offline') return this.offlineLine;
+    // The mode line owns the offline state; this line does not repeat it.
+    if (enabled && this.controlMode === 'offline') return 'Sent as a prompt';
     if (preview && !(enabled && /\bnote\b/i.test(preview))) return preview;
     if (!enabled) return preview || 'Checking delivery details';
     return this.turnRunning
@@ -1307,8 +1302,20 @@ export class TalkComposer extends LitElement {
       : 'Sent as a prompt';
   }
 
-  /** The one offline state: what happens to a message typed now. */
+  /**
+   * The one offline state: what happens to a message typed now. An agent
+   * that cannot queue (plugin missing, agent inactive) gets the reason and
+   * what to do instead of a promise to deliver on reconnect.
+   */
   private get offlineLine(): string {
+    const code = this.agent?.control_offline_reason;
+    if (code === 'not_installed' || code === 'agent_inactive') {
+      const action =
+        code === 'agent_inactive'
+          ? 'Reactivate the agent to send messages.'
+          : 'Install the plugin to send messages.';
+      return `Offline. ${offlineReasonText(code)} ${action}`;
+    }
     const name = this.agent?.display_name || 'the agent';
     return `Offline. Your message is sent when ${name} reconnects.`;
   }
@@ -1841,29 +1848,6 @@ export class TalkComposer extends LitElement {
     `;
   }
 
-  /**
-   * Detail under the offline mode line, only for the reasons a message cannot
-   * wait out: there the operator has something to do. Every other reason is
-   * the one "sent when it reconnects" state of the mode line.
-   */
-  private renderOfflineReason() {
-    if (this.agent?.control_online !== false) return nothing;
-    const code = this.agent?.control_offline_reason;
-    if (code !== 'not_installed' && code !== 'agent_inactive') return nothing;
-    const reason = offlineReasonText(code);
-    const action =
-      code === 'agent_inactive'
-        ? 'Reactivate the agent to send messages.'
-        : 'Install the plugin to send messages.';
-    return html`<div
-      class="offline-reason"
-      role="status"
-      data-testid="composer-offline-reason"
-    >
-      ${reason} ${action}
-    </div>`;
-  }
-
   /** Mode line, model and mode pickers, Stop (always shown) and Release. */
   private renderControlRow() {
     const models = controlOptions(this.agent, 'model');
@@ -2062,7 +2046,6 @@ export class TalkComposer extends LitElement {
             `
           : nothing
       }
-      ${showControlRow ? this.renderOfflineReason() : nothing}
       ${showControlRow && this.routingKnown ? this.renderControlRow() : nothing}
       ${showControlRow ? this.renderQueue() : nothing}
       ${this.renderAttachments()}

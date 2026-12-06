@@ -193,3 +193,43 @@ def test_ended_resumable_session_is_idle_not_ended(client, db_session, test_user
     }
     assert items[str(claude.id)]["status"] == "idle"
     assert items[str(opencode.id)]["status"] == "ended"
+
+
+def test_agent_filter_finds_the_latest_conversation_past_the_recent_window(
+    client, db_session, test_user
+):
+    """Talk lands on an agent's latest conversation, however old it is."""
+    agent, _ = _setup_controllable_agent(
+        client, db_session, test_user, session_source_id="latest-agent"
+    )
+    older = crud_runtime_session.upsert_by_source(
+        db_session,
+        account_id=test_user.account_id,
+        session_source_type=agent.session_source_type,
+        session_source_id=f"{agent.session_source_id}:older",
+        started_at=datetime.now(UTC) - timedelta(days=40),
+        last_activity_at=datetime.now(UTC) - timedelta(days=40),
+    )
+    _prompt(db_session, test_user, older)
+    latest = crud_runtime_session.upsert_by_source(
+        db_session,
+        account_id=test_user.account_id,
+        session_source_type=agent.session_source_type,
+        session_source_id=f"{agent.session_source_id}:latest",
+        started_at=datetime.now(UTC) - timedelta(days=30),
+        last_activity_at=datetime.now(UTC) - timedelta(days=30),
+    )
+    _prompt(db_session, test_user, latest)
+    other = _session(db_session, test_user)
+
+    response = client.get(
+        f"/api/v1/agent-sessions?status=all&limit=1&managed_agent_id={agent.id}"
+    )
+    assert response.status_code == 200, response.text
+    assert _ids(response.json()) == [str(latest.id)]
+    assert str(other.id) not in _ids(
+        client.get(f"/api/v1/agent-sessions?managed_agent_id={agent.id}").json()
+    )
+    assert (
+        client.get(f"/api/v1/agent-sessions?managed_agent_id={uuid.uuid4()}")
+    ).status_code == 404

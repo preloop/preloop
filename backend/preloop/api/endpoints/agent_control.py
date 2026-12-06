@@ -1445,9 +1445,15 @@ def _persist_agent_control_result(
     command_payload = (
         command.envelope.get("payload") if isinstance(command.envelope, dict) else None
     )
-    if isinstance(command_payload, dict) and command_payload.get("interrupt"):
+    if (
+        isinstance(command_payload, dict)
+        and command_payload.get("interrupt")
+        and isinstance(message, str)
+        and message.rstrip(".").strip().lower() == "interrupted"
+    ):
         # The runtime's "interrupted" acknowledgement is the outcome of the
-        # interrupt event already on the timeline, not an agent reply.
+        # interrupt event already on the timeline, not an agent reply. A
+        # partial answer is a reply and is kept.
         message = None
 
     sanitized = _sanitize_agent_control_payload(inbound.payload)
@@ -2219,7 +2225,15 @@ def _bind_command_session(
             runtime_session_id=session.id,
             message=command.envelope.get("payload", {}).get("text", ""),
             status="delivered",
-            metadata={"kind": "operator_command", "command_id": command_id},
+            metadata={
+                "kind": "operator_command",
+                "command_id": command_id,
+                # Same thumbnails as a prompt row written at send time.
+                "attachments": _timeline_attachments(
+                    connection.managed_agent_id,
+                    command.envelope.get("payload", {}).get("attachments"),
+                ),
+            },
             timestamp=command.created_at,
             commit=False,
         )

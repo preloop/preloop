@@ -1684,9 +1684,10 @@ describe('talk-composer remote control parity', () => {
       el.shadowRoot!.querySelector('[data-testid="composer-mode"]')
     );
     const text = el.shadowRoot!.textContent ?? '';
-    expect(text).to.contain(
-      'Offline. Your message is sent when Hermes reconnects.'
-    );
+    // Exactly once: not again in the "To:" delivery line.
+    expect(
+      text.split('Your message is sent when Hermes reconnects.')
+    ).to.have.length(2);
     // No second banner restating the same fact.
     expect(
       el.shadowRoot!.querySelector('[data-testid="composer-offline-reason"]')
@@ -1698,11 +1699,18 @@ describe('talk-composer remote control parity', () => {
     const el = await mountWith({
       control_online: false,
       control_offline_reason: 'not_installed',
+      control_session_mode: 'offline',
     });
-    const reason = el.shadowRoot!.querySelector(
-      '[data-testid="composer-offline-reason"]'
+    const mode = await waitUntil(() =>
+      el.shadowRoot!.querySelector('[data-testid="composer-mode"]')
+    ).then(() =>
+      el.shadowRoot!.querySelector('[data-testid="composer-mode"]')!
     );
-    expect(reason!.textContent).to.contain('Install the plugin');
+    // One line, and no promise of delivery the agent cannot keep.
+    expect(mode.textContent).to.contain('Install the plugin');
+    const text = el.shadowRoot!.textContent ?? '';
+    expect(text).to.not.contain('reconnects');
+    expect(text.split('Install the plugin')).to.have.length(2);
   });
 
   it('shows a thumbnail of a picked image and revokes it on remove', async () => {

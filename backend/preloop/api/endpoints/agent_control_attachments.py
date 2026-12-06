@@ -315,7 +315,7 @@ def attachment_preview_path(agent_id: Any, attachment_id: Any) -> str:
     "/agents/{agent_id}/control/attachments/{attachment_id}/preview",
     response_class=Response,
     responses={
-        200: {"content": {"image/png": {}, "image/jpeg": {}}},
+        200: {"content": {kind: {} for kind in sorted(IMAGE_CONTENT_TYPES)}},
         404: {"description": "Unknown, expired, non-image or another account's"},
     },
 )

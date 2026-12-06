@@ -89,6 +89,7 @@ describe('session-chat-view', () => {
     }) as typeof window.fetch;
     const element = await fixture<SessionChatView>(
       html` <session-chat-view
+        canCancelQueued
         .activity=${[
           activityItem({
             activity_type: 'agent_control_message',
@@ -140,6 +141,73 @@ describe('session-chat-view', () => {
       .querySelector<HTMLButtonElement>('[data-testid="cancel-queued"]')!
       .click();
     expect(cancelled).to.equal('command-queued');
+  });
+
+  it('offers Cancel on a queued prompt only where the host can cancel', async () => {
+    const element = await fixture<SessionChatView>(
+      html` <session-chat-view
+        .activity=${[
+          activityItem({
+            activity_type: 'agent_control_message',
+            timestamp: '2026-12-06T10:00:00Z',
+            title: 'Operator message',
+            summary: 'Then run the linter',
+            status: 'queued',
+            metadata: {
+              command_id: 'command-queued',
+              prompt_delivery: 'queued',
+            },
+          }),
+        ]}
+      ></session-chat-view>`
+    );
+    await element.updateComplete;
+    const root = element.shadowRoot!;
+    expect(root.querySelector('.queue-chip')?.textContent).to.contain('Queued');
+    expect(root.querySelector('[data-testid="cancel-queued"]') === null).to.be
+      .true;
+  });
+
+  it('loads thumbnails only from this server, never a stored absolute url', async () => {
+    const fetched: string[] = [];
+    const realFetch = window.fetch;
+    localStorage.setItem('accessToken', 'example-token');
+    window.fetch = (async (input: RequestInfo | URL) => {
+      fetched.push(String(input));
+      return new Response('', { status: 404 });
+    }) as typeof window.fetch;
+    const element = await fixture<SessionChatView>(
+      html` <session-chat-view
+        .activity=${[
+          activityItem({
+            activity_type: 'agent_control_message',
+            timestamp: '2026-12-06T10:00:00Z',
+            title: 'Operator message',
+            summary: 'Look at these',
+            metadata: {
+              command_id: 'command-images',
+              attachments: [
+                {
+                  filename: 'remote.png',
+                  content_type: 'image/png',
+                  url: 'https://attacker.example.com/collect',
+                },
+                {
+                  filename: 'other.png',
+                  content_type: 'image/png',
+                  preview_url: '//attacker.example.com/collect',
+                },
+              ],
+            },
+          }),
+        ]}
+      ></session-chat-view>`
+    );
+    await element.updateComplete;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    window.fetch = realFetch;
+    localStorage.removeItem('accessToken');
+    expect(fetched.filter((url) => url.includes('attacker'))).to.deep.equal([]);
   });
 
   it('marks and scrolls to a focused pushed turn (#2423)', async () => {

@@ -10,7 +10,11 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.models import models
-from preloop.models.crud import crud_runtime_session, crud_runtime_session_activity
+from preloop.models.crud import (
+    crud_managed_agent,
+    crud_runtime_session,
+    crud_runtime_session_activity,
+)
 from preloop.models.db.session import get_db_session
 from preloop.schemas.agent_sessions import (
     AgentSessionItem,
@@ -91,6 +95,7 @@ def list_agent_sessions(
     session_status: Literal["live", "recent", "all"] = Query("all", alias="status"),
     limit: int = Query(50, ge=1, le=_MAX_LIMIT),
     cursor: Optional[str] = Query(None),
+    managed_agent_id: Optional[uuid.UUID] = Query(None),
     current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> AgentSessionListResponse:
@@ -104,20 +109,39 @@ def list_agent_sessions(
         session_status: ``live``, ``recent`` or ``all``.
         limit: Page size.
         cursor: ``next_cursor`` from the previous page.
+        managed_agent_id: Only this agent's sessions; ``all`` then reaches
+            past the recent window, so ``limit=1`` is its latest conversation.
         current_user: Caller.
         db: Database session.
 
     Returns:
         One page of sessions.
+
+    Raises:
+        HTTPException: 404 when ``managed_agent_id`` is not the caller's.
     """
     account_id = str(current_user.account_id)
     offset = _decode_cursor(cursor)
+    agent_source: Optional[tuple[str, str]] = None
+    if managed_agent_id is not None:
+        filter_agent = crud_managed_agent.get_for_account(
+            db, account_id=account_id, agent_id=str(managed_agent_id)
+        )
+        if filter_agent is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found"
+            )
+        agent_source = (
+            str(filter_agent.session_source_type),
+            str(filter_agent.session_source_id),
+        )
     rows = crud_runtime_session.list_agent_sessions_page(
         db,
         account_id=account_id,
         status=session_status,
         limit=limit,
         offset=offset,
+        agent_source=agent_source,
     )
     untitled = [session.id for session, _, _ in rows if not session.title]
     prompts = crud_runtime_session_activity.first_prompts(

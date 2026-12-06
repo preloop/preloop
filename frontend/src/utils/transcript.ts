@@ -107,19 +107,22 @@ export interface TranscriptAttachment {
 /** Old summary rows ("Turn completed in 5515ms; tokens: 15") are status. */
 const TURN_SUMMARY_RE = /^Turn completed in \d+ ?ms/;
 
+/** A path on this server's REST API: `/api/v1/…`, no scheme, no host. */
+const SAME_ORIGIN_API_PATH = /^\/api\/v1\/[^\\]*$/;
+
 function controlAttachments(value: unknown): TranscriptAttachment[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((entry) => {
     if (!entry || typeof entry !== 'object') return [];
     const item = entry as Record<string, unknown>;
-    // `preview_url` is what the server stores (viewer credentials); `url`
-    // is accepted for rows written by a client that sent its own.
+    // `preview_url` is what the server stores. It is fetched with the
+    // viewer's bearer token, so only a path on this server's API is taken:
+    // never an absolute or protocol-relative url, whoever wrote the row.
     const url =
-      typeof item.preview_url === 'string' && item.preview_url
+      typeof item.preview_url === 'string' &&
+      SAME_ORIGIN_API_PATH.test(item.preview_url)
         ? item.preview_url
-        : typeof item.url === 'string'
-          ? item.url
-          : '';
+        : '';
     if (!url) return [];
     return [
       {

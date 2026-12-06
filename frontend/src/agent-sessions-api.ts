@@ -34,18 +34,23 @@ export interface AgentSessionPage {
  * @param options.status `live`, `recent` or `all`.
  * @param options.limit Page size (server caps at 100).
  * @param options.cursor `next_cursor` of the previous page.
+ * @param options.managedAgentId Only this agent's sessions.
  */
 export async function listAgentSessions(
   options: {
     status?: 'live' | 'recent' | 'all';
     limit?: number;
     cursor?: string | null;
+    managedAgentId?: string;
   } = {}
 ): Promise<AgentSessionPage> {
   const query = new URLSearchParams();
   query.set('status', options.status ?? 'all');
   query.set('limit', String(options.limit ?? 50));
   if (options.cursor) query.set('cursor', options.cursor);
+  if (options.managedAgentId) {
+    query.set('managed_agent_id', options.managedAgentId);
+  }
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/agent-sessions?${query}`
   );
@@ -57,12 +62,18 @@ export async function listAgentSessions(
  * The agent's latest real conversation, or null for a fresh start.
  *
  * The list already leaves out sessions nobody talked in (onboarding and
- * presence sessions), so Talk never lands on one of those.
+ * presence sessions), so Talk never lands on one of those. Filtered by agent,
+ * `all` reaches past the 7-day window, so an older conversation is found too.
  */
 export async function latestConversationFor(
   agentId: string
 ): Promise<string | null> {
-  const page = await listAgentSessions({ status: 'all', limit: 100 });
+  const page = await listAgentSessions({
+    status: 'all',
+    limit: 1,
+    managedAgentId: agentId,
+  });
+  // A server without the filter returns every agent's sessions.
   const match = page.items.find((item) => item.managed_agent_id === agentId);
   return match?.runtime_session_id ?? null;
 }

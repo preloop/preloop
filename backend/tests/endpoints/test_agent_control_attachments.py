@@ -212,3 +212,18 @@ def test_signed_in_viewer_gets_an_image_preview_for_the_prompt_bubble(
         f"/api/v1/agents/{agent.id}/control/attachments/{text['attachment_id']}/preview"
     )
     assert client.get(not_image).status_code == 404
+
+
+def test_preview_route_documents_every_served_image_type() -> None:
+    """The OpenAPI response lists each image type the preview serves."""
+    from preloop.api.endpoints.agent_control_attachments import (
+        IMAGE_CONTENT_TYPES,
+        router,
+    )
+
+    [route] = [
+        r
+        for r in router.routes
+        if getattr(r, "path", "").endswith("/attachments/{attachment_id}/preview")
+    ]
+    assert set(route.responses[200]["content"]) == set(IMAGE_CONTENT_TYPES)
