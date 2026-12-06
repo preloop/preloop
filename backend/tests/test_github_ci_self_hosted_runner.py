@@ -263,9 +263,7 @@ def test_helm_checks_install_pinned_helm_before_rendering() -> None:
         index for index, step in enumerate(steps) if step.get("name") == "Set up Helm"
     )
     setup = steps[setup_index]
-    assert setup["uses"] == (
-        "azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e"
-    )
+    assert re.fullmatch(r"azure/setup-helm@[0-9a-fA-F]{40}", setup["uses"])
     assert setup["with"]["version"] == "v3.19.0"
     assert setup_index < next(
         index

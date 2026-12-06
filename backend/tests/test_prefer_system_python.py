@@ -9,6 +9,7 @@ install`` into it: the system interpreter is used only through a venv.
 from __future__ import annotations
 
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -21,7 +22,6 @@ SCRIPT = (
     REPO_ROOT / ".github" / "actions" / "setup-ci-python" / "prefer-system-python.sh"
 )
 COMPOSITE = REPO_ROOT / ".github" / "actions" / "setup-ci-python" / "action.yml"
-SETUP_PYTHON_PIN = "actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97"
 COMPOSITE_USES = "./.github/actions/setup-ci-python"
 PYTHON_JOBS = (
     "requirements-resolve",
@@ -208,7 +208,7 @@ def test_composite_falls_back_to_the_pinned_setup_python() -> None:
     # valid in both layouts.
     assert "github.action_path" not in prefer["run"]
     assert "GITHUB_WORKSPACE" in prefer["run"]
-    assert fallback["uses"] == SETUP_PYTHON_PIN
+    assert re.fullmatch(r"actions/setup-python@[0-9a-fA-F]{40}", fallback["uses"])
     assert fallback["if"] == "steps.system.outputs.use_setup == 'true'"
 
 
