@@ -1,5 +1,7 @@
 """Tests for approval helper."""
 
+import os
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -1232,3 +1234,89 @@ async def test_in_band_context_lookup_failure_logs_exception_class(caplog):
     assert "Error getting current user context" in caplog.text
     assert "RuntimeError" in caplog.text
     assert "no request context" not in caplog.text
+
+
+class TestHumanItemWaitLoopStamp:
+    """The server-side wait loop stamps a human item's poll time."""
+
+    async def test_loop_stamps_every_15_seconds_of_its_clock(
+        self, tool_config, approval_workflow, approval_request
+    ) -> None:
+        """Drive the real loop with a fake clock; stamps land at 0, 16 and 32 s.
+
+        The loop's clock is its ``elapsed`` counter, advanced by 2 s per
+        patched ``asyncio.sleep``. Each stamp goes through
+        ``_stamp_item_poll`` to ``crud.human_items.stamp_polled``.
+        """
+        mock_db = create_mock_db_session()
+        approval_workflow.timeout_seconds = 40
+        approval_request.status = "pending"
+
+        config_result = AsyncMock()
+        config_result.scalars = MagicMock(
+            return_value=MagicMock(first=MagicMock(return_value=tool_config))
+        )
+        rules_result = MagicMock()
+        rules_result.scalars = MagicMock(return_value=iter([]))
+        workflow_result = AsyncMock()
+        workflow_result.scalar_one_or_none = MagicMock(return_value=approval_workflow)
+        poll_result = AsyncMock()
+        poll_result.scalar_one_or_none = MagicMock(return_value=approval_request)
+        setup = [config_result, rules_result, workflow_result]
+        mock_db.execute = AsyncMock(
+            side_effect=lambda *a, **k: setup.pop(0) if setup else poll_result
+        )
+        mock_db.run_sync = AsyncMock(side_effect=lambda fn: fn(MagicMock()))
+
+        service = AsyncMock()
+        service.create_and_notify = AsyncMock(return_value=approval_request)
+        expired = MagicMock(status="expired", id=approval_request.id)
+        service.expire_request = AsyncMock(return_value=expired)
+
+        clock = {"now": 0.0}
+        stamped_at: list[float] = []
+
+        async def fake_sleep(seconds: float) -> None:
+            clock["now"] += seconds
+
+        def stamp_polled(_db: object, *, request_id: object, now: object) -> None:
+            assert request_id == approval_request.id
+            stamped_at.append(clock["now"])
+
+        with (
+            patch(
+                "preloop.models.db.session.get_async_db_session",
+                return_value=mock_db,
+            ),
+            patch(
+                "preloop.services.approval_service.ApprovalService",
+                return_value=service,
+            ),
+            patch(
+                "preloop.services.approval_helper.os.getenv",
+                side_effect=lambda key, default=None: (
+                    "http://test" if "URL" in key else os.environ.get(key, default)
+                ),
+            ),
+            patch("preloop.services.approval_helper.asyncio.sleep", fake_sleep),
+            patch(
+                "preloop.models.crud.human_items.set_item_fields",
+                return_value=None,
+            ),
+            patch(
+                "preloop.models.crud.human_items.stamp_polled",
+                side_effect=stamp_polled,
+            ),
+        ):
+            approved, _error = await require_approval(
+                tool_name="ask_user",
+                tool_source="builtin",
+                account_id="account_123",
+                arguments={},
+                ctx=None,
+                item_columns={"item_kind": "answer"},
+            )
+
+        assert approved is False, _error
+        service.expire_request.assert_awaited_once()
+        assert stamped_at == [0.0, 16.0, 32.0]

@@ -94,6 +94,11 @@ prompt_template: |
   no answer arrives, stop and report that nothing was stored because the
   consent basis is missing. Likewise ask_user for a missing site, shift or
   audio_ref instead of guessing.
+  If ask_user lists kind and urgency (human items are on for the account),
+  set kind to decide for a choice, act when a person has to do something,
+  or provide when they have to supply information, and set urgency to now
+  only while you are blocked waiting for the answer (today otherwise).
+  Leave both out when ask_user does not list them.
 
   STEP 1. FETCH
   Call get_audio for site and shift. Keep the returned AudioContent block

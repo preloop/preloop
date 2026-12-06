@@ -236,6 +236,10 @@ class ApprovalRequestUpdate(BaseModel):
     auto_approved_reason: Optional[str] = None
     approval_scope: Optional[str] = None
     auto_approval_bypass_id: Optional[UUID] = None
+    # Human items: the surface that recorded the decision.
+    answered_via: Optional[str] = None
+    picked_up_at: Optional[datetime] = None
+    defaulted_at: Optional[datetime] = None
 
 
 def approval_question_context(
@@ -341,6 +345,41 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     # (Deny, or Dismiss on a question) can leave the request pending for the
     # others; surfaces use this to stop asking the same person again.
     my_decision: Optional[Literal["approved", "declined"]] = None
+    # Human items ("Needs you"). NULL for approvals and for accounts without
+    # ``human_items_enabled``; see services/human_items.py.
+    item_kind: Optional[str] = None
+    urgency: Optional[str] = None
+    due_at: Optional[datetime] = None
+    repo_key: Optional[str] = None
+    last_polled_at: Optional[datetime] = None
+    answered_via: Optional[str] = None
+    dialog_shown: Optional[bool] = None
+    picked_up_at: Optional[datetime] = None
+    defaulted_at: Optional[datetime] = None
+    held_at: Optional[datetime] = None
+    # Display name of the person who decided a human item. None for anything
+    # that is not a human item, and for a terminal answer or an applied
+    # default, where no identified person stands behind the answer. Set by
+    # services/approval_attribution.attach_attribution.
+    answered_by: Optional[str] = None
+    # Read from the row to derive ``delivery_stale``; never serialized.
+    delivery_stale_at: Optional[datetime] = Field(None, exclude=True)
+
+    @computed_field
+    def delivery_stale(self) -> bool:
+        """True when nobody picked the answer up within the delivery window."""
+        return self.delivery_stale_at is not None
+
+    @computed_field
+    def effective_urgency(self) -> Optional[str]:
+        """``now`` only while a waiter read the item in the last 45 seconds.
+
+        Declared urgency is what the agent asked for; this is what the
+        console should draw. None for anything that is not a human item.
+        """
+        from preloop.services.human_items import effective_urgency
+
+        return effective_urgency(self.item_kind, self.last_polled_at, self.urgency)
 
     @field_validator("timeout_decision", mode="before")
     @classmethod
