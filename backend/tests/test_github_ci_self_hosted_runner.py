@@ -1072,3 +1072,35 @@ def test_requirements_resolve_needs_an_ubuntu_runner(
         LOCAL_PARALLELISM="8",
     )
     assert json.loads(outputs["requirements_runner"]) == expected
+
+
+@pytest.mark.parametrize(
+    ("environment", "preset", "expected"),
+    [
+        ("self-hosted", None, "4"),
+        ("self-hosted", "2", "2"),
+        ("github-hosted", None, "runner default"),
+    ],
+)
+def test_private_frontend_bounds_browser_concurrency(
+    tmp_path: Path, environment: str, preset: str | None, expected: str
+) -> None:
+    """A shared VM must not open one browser page per host CPU."""
+    script = step_script(load_ci_jobs()["test-frontend"], "Run tests")
+    npm = tmp_path / "npm"
+    npm.write_text('#!/bin/sh\necho "npm saw ${PRELOOP_TEST_CONCURRENCY:-unset}"\n')
+    npm.chmod(0o755)
+    env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "RUNNER_ENVIRONMENT": environment}
+    if preset is not None:
+        env["PRELOOP_TEST_CONCURRENCY"] = preset
+    result = subprocess.run(
+        ["bash", "-e", "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=True,
+    )
+    assert f"browser test concurrency: {expected}" in result.stdout
+    seen = "unset" if expected == "runner default" else expected
+    assert f"npm saw {seen}" in result.stdout

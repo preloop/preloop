@@ -1009,8 +1009,16 @@ jobs:
           echo "playwright install failed after 3 attempts" >&2
           exit 1
 
+      # Without PRELOOP_TEST_CONCURRENCY the runner opens pages per host CPU,
+      # which overloads a slot that shares its VM. An explicit runner value
+      # still wins.
       - name: Run tests
-        run: npm run test
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ] && [ -z "${PRELOOP_TEST_CONCURRENCY:-}" ]; then
+            export PRELOOP_TEST_CONCURRENCY=4
+          fi
+          echo "browser test concurrency: ${PRELOOP_TEST_CONCURRENCY:-runner default}"
+          npm run test
 
       # Builds the console with a SaaS fixture brand and loads every route
       # under the enforced Content-Security-Policy (#2280), analytics off and
