@@ -51,8 +51,11 @@ Run it in a terminal on macOS, Linux or WSL. The installer signs you in to Prelo
 **Self-host instead.** Your data stays on your machine:
 
 ```bash
-curl -fsSL https://preloop.ai/install/oss | sh        # the stack, with Docker Compose
-curl -fsSL http://localhost:3000/install/cli | sh     # the CLI, pointed at your stack
+# 1. The stack, with Docker Compose
+curl -fsSL https://preloop.ai/install/oss | sh
+
+# 2. The CLI, pointed at your stack
+curl -fsSL https://preloop.ai/install/cli | PRELOOP_URL=http://localhost:3000 sh
 ```
 
 The console is at `http://localhost:3000`. For TLS, SMTP, upgrades and Kubernetes see [Install the OSS stack](https://docs.preloop.ai/self-hosting/installation/), the Helm chart in [`helm/preloop`](helm/preloop) and the [compatibility policy](docs/compatibility.md).
