@@ -33,10 +33,19 @@ Windows (PowerShell):
 irm https://preloop.ai/install/cli.ps1 | iex
 ```
 
-For a self-hosted instance, use the install command in its console. Each
-instance serves an installer pinned to its supported CLI version. An unpublished
-development version needs a CLI built from the matching source. An explicit
-`PRELOOP_VERSION` overrides the installer default.
+For a self-hosted instance, set `PRELOOP_URL` to its console URL:
+
+```sh
+curl -fsSL https://preloop.ai/install/cli | PRELOOP_URL='https://preloop.example.com' sh
+```
+
+```powershell
+$env:PRELOOP_URL = 'https://preloop.example.com'; irm https://preloop.ai/install/cli.ps1 | iex
+```
+
+The installer asks that instance which CLI version it accepts and installs
+that version. An unpublished development version needs a CLI built from the
+matching source. An explicit `PRELOOP_VERSION` overrides the installer default.
 
 See [docs/windows-cli.md](../docs/windows-cli.md) for Defender false-positive
 recovery and Git Bash `i686` architecture issues.

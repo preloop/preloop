@@ -43,9 +43,9 @@ func TestIncompatibleInstanceStopsBeforeCommand(t *testing.T) {
 			cmd.RunE = func(*cobra.Command, []string) error { t.Error("entered incompatible command"); return nil }
 			rootCmd.SetArgs(args)
 			err = rootCmd.Execute()
-			command := "curl -fsSL " + server.URL + "/install/cli | sh"
+			command := "curl -fsSL https://preloop.ai/install/cli | PRELOOP_URL=" + server.URL + " sh"
 			if runtime.GOOS == "windows" {
-				command = "irm '" + server.URL + "/install/cli.ps1' | iex"
+				command = "$env:PRELOOP_URL = '" + server.URL + "'; irm https://preloop.ai/install/cli.ps1 | iex"
 			}
 			if err == nil || !strings.Contains(err.Error(), command) || !strings.Contains(err.Error(), "1.0.2") || !strings.Contains(err.Error(), "1.1.0-rc.5") {
 				t.Errorf("expected mismatch with instance install command, got %v", err)
@@ -54,5 +54,20 @@ func TestIncompatibleInstanceStopsBeforeCommand(t *testing.T) {
 				t.Errorf("requests = %v", paths)
 			}
 		})
+	}
+}
+
+func TestInstanceInstallCommand(t *testing.T) {
+	for _, tc := range []struct{ origin, goos, want string }{
+		{"https://preloop.example.com/", "linux", "curl -fsSL https://preloop.ai/install/cli | PRELOOP_URL=https://preloop.example.com sh"},
+		{"https://preloop.example.com/it's", "darwin", `curl -fsSL https://preloop.ai/install/cli | PRELOOP_URL='https://preloop.example.com/it'\''s' sh`},
+		{"https://preloop.example.com", "windows", "$env:PRELOOP_URL = 'https://preloop.example.com'; irm https://preloop.ai/install/cli.ps1 | iex"},
+		{"https://preloop.example.com/it's", "windows", "$env:PRELOOP_URL = 'https://preloop.example.com/it''s'; irm https://preloop.ai/install/cli.ps1 | iex"},
+		{"https://preloop.ai", "linux", "curl -fsSL https://preloop.ai/install/cli | sh"},
+		{"https://preloop.ai/", "windows", "irm https://preloop.ai/install/cli.ps1 | iex"},
+	} {
+		if got := instanceInstallCommand(tc.origin, tc.goos); got != tc.want {
+			t.Errorf("instanceInstallCommand(%q, %q) = %q, want %q", tc.origin, tc.goos, got, tc.want)
+		}
 	}
 }

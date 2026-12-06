@@ -29,6 +29,27 @@ if ($Case) {
   $env:USERPROFILE = Join-Path $TestRoot 'profile'
   $env:PRELOOP_TEST_EXECUTION_LOG = Join-Path $TestRoot 'executed.txt'
   $fixtureHash = (Get-FileHash -LiteralPath $Fixture -Algorithm SHA256).Hash
+  $env:PRELOOP_TEST_LOOKUP_LOG = Join-Path $TestRoot 'lookups.txt'
+  if ($Case.StartsWith('success-instance-')) {
+    # The target instance is a mock; nothing is contacted.
+    $env:PRELOOP_URL = 'https://preloop.example.com/'
+    if ($Case -ne 'success-instance-explicit') { $env:PRELOOP_VERSION = '' }
+  }
+
+  function Invoke-RestMethod {
+    param([string]$Uri, [int]$TimeoutSec)
+    Add-Content -LiteralPath $env:PRELOOP_TEST_LOOKUP_LOG -Value $Uri
+    if ($Uri -eq 'https://preloop.example.com/api/v1/version') {
+      if ($Case -eq 'success-instance-version') {
+        return [pscustomobject]@{ server_version = '1.1.0-rc.1'; max_client_version = '1.1.0-rc.1' }
+      }
+      throw 'Fixture instance is unreachable.'
+    }
+    if ($Uri -eq 'https://api.github.com/repos/example/fixture/releases/latest') {
+      return [pscustomobject]@{ tag_name = 'v1.1.0-rc.1' }
+    }
+    throw "Unexpected request: $Uri"
+  }
 
   function Invoke-WebRequest {
     param([string]$Uri, [string]$OutFile, [switch]$UseBasicParsing)
@@ -94,7 +115,7 @@ public static class InstallerFixture {
 }
 '@ -OutputAssembly $fixturePath -OutputType ConsoleApplication
   $expectedHash = (Get-FileHash -LiteralPath $fixturePath -Algorithm SHA256).Hash
-  $cases = @('success', 'success-binary', 'unavailable', 'malformed', 'missing', 'empty', 'duplicate', 'duplicate-malformed', 'mismatch', 'binary-unavailable', 'success-stdin-closed', 'success-stdin-pipe')
+  $cases = @('success', 'success-binary', 'unavailable', 'malformed', 'missing', 'empty', 'duplicate', 'duplicate-malformed', 'mismatch', 'binary-unavailable', 'success-stdin-closed', 'success-stdin-pipe', 'success-instance-version', 'success-instance-unreachable', 'success-instance-explicit')
   foreach ($testCase in $cases) {
     $caseRoot = Join-Path $root $testCase
     $installDir = Join-Path $caseRoot 'install'
@@ -142,6 +163,24 @@ public static class InstallerFixture {
         -RedirectStandardError (Join-Path $caseRoot 'stderr.txt')
     }
     $success = $testCase.StartsWith('success')
+    if ($testCase.StartsWith('success-instance-')) {
+      $stdout = Get-Content -LiteralPath (Join-Path $caseRoot 'stdout.txt') -Raw
+      $lookupLog = Join-Path $caseRoot 'lookups.txt'
+      $lookups = if (Test-Path -LiteralPath $lookupLog) { Get-Content -LiteralPath $lookupLog -Raw } else { '' }
+      switch ($testCase) {
+        'success-instance-version' {
+          Assert-True ($stdout.Contains('Installing CLI 1.1.0-rc.1, the version https://preloop.example.com accepts.')) "$testCase did not explain the instance version."
+          Assert-True (-not $lookups.Contains('api.github.com')) "$testCase asked GitHub for the latest release."
+        }
+        'success-instance-unreachable' {
+          Assert-True ($stdout.Contains('Installing CLI 1.1.0-rc.1: https://preloop.example.com did not report the CLI version it accepts.')) "$testCase did not explain the fallback."
+        }
+        'success-instance-explicit' {
+          Assert-True ($lookups -eq '') "$testCase looked up a version despite PRELOOP_VERSION."
+          Assert-True (-not $stdout.Contains('Installing CLI 1.1.0-rc.1')) "$testCase printed an instance version note."
+        }
+      }
+    }
     $stderr = Get-Content -LiteralPath (Join-Path $caseRoot 'stderr.txt') -Raw
     Assert-True (($process.ExitCode -eq 0) -eq $success) "$testCase unexpected exit $($process.ExitCode): $stderr"
     Assert-True (Test-Path -LiteralPath $target) "$testCase removed the installed file."

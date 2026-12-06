@@ -1,14 +1,23 @@
 import { shellQuote } from './shell';
 
+/**
+ * The command that installs the CLI and connects it to this instance.
+ *
+ * The installer always comes from preloop.ai. Off preloop.ai the command sets
+ * `PRELOOP_URL`, so the installer signs in to this instance and installs the
+ * CLI version this instance accepts.
+ */
 export function cliInstallCommand(
   origin = window.location.origin,
   agent?: string
 ): string {
-  const shell = agent ? `PRELOOP_ONBOARD_AGENT=${shellQuote(agent)} sh` : 'sh';
-  if (origin === 'https://preloop.ai') {
-    return `curl -fsSL https://preloop.ai/install/cli | ${shell}`;
-  }
-  return `curl -fsSL ${shellQuote(`${origin}/install/cli`)} | ${shell}`;
+  const env = [
+    ...(origin === 'https://preloop.ai'
+      ? []
+      : [`PRELOOP_URL=${shellQuote(origin)}`]),
+    ...(agent ? [`PRELOOP_ONBOARD_AGENT=${shellQuote(agent)}`] : []),
+  ];
+  return `curl -fsSL https://preloop.ai/install/cli | ${[...env, 'sh'].join(' ')}`;
 }
 
 export function clearOnboardingStep(): void {
