@@ -228,7 +228,9 @@ describe('AttentionView', () => {
         .callsFake(async () =>
           json({
             permissions:
-              scenario === 'no permission' ? [] : ['view_device_fleet'],
+              scenario === 'no permission'
+                ? []
+                : ['view_device_fleet', 'manage_agents'],
           })
         );
       fetchStub
@@ -321,6 +323,44 @@ describe('AttentionView', () => {
       expect(reads).to.have.length(
         scenario === 'available' || scenario === 'unavailable' ? 1 : 0
       );
+      if (scenario === 'available') {
+        const approve = fetchStub
+          .withArgs(
+            sinon.match((input: unknown) =>
+              String(input).endsWith('/extension-approvals/bulk')
+            )
+          )
+          .resolves(json({ count: 1 }));
+        const button = el.shadowRoot!.querySelector<HTMLElement>(
+          '#extensions .card-header-with-action sl-button'
+        )!;
+        button.click();
+        await waitUntil(() => document.querySelector('confirm-dialog'));
+        const confirmation = document.querySelector(
+          'confirm-dialog'
+        ) as HTMLElement & { updateComplete: Promise<boolean> };
+        await confirmation.updateComplete;
+        expect(approve.called).to.be.false;
+        confirmation
+          .shadowRoot!.querySelector<HTMLElement>(
+            '[data-testid="confirm-dialog-confirm"]'
+          )!
+          .click();
+        await waitUntil(() => approve.calledOnce);
+        expect(
+          JSON.parse(approve.firstCall.args[1]!.body as string)
+        ).to.deep.equal({
+          approval_state: 'approved',
+          only_undecided: true,
+          extensions: [
+            {
+              agent_kind: 'claude_code',
+              extension_kind: 'skill',
+              extension_id: 'new-helper',
+            },
+          ],
+        });
+      }
     });
   }
 

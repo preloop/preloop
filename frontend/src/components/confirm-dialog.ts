@@ -33,6 +33,23 @@ export class ConfirmDialog extends LitElement {
   @state() private remember = false;
   @state() private isOpen = false;
 
+  private readonly remembered = new Set<string>();
+  private readonly clearRemembered = () => {
+    this.remembered.clear();
+    if (this.options?.rememberKey && this.isOpen) this.cancel();
+  };
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    window.addEventListener('auth-change', this.clearRemembered);
+  }
+
+  disconnectedCallback(): void {
+    window.removeEventListener('auth-change', this.clearRemembered);
+    this.clearRemembered();
+    super.disconnectedCallback();
+  }
+
   private resolver: ((confirmed: boolean) => void) | null = null;
   /**
    * Set while the confirm button settles the promise, so the `sl-after-hide`
@@ -61,10 +78,7 @@ export class ConfirmDialog extends LitElement {
 
   /** Opens the dialog and resolves once the operator answers. */
   ask(options: ConfirmDialogOptions): Promise<boolean> {
-    if (
-      options.rememberKey &&
-      sessionStorage.getItem(options.rememberKey) === 'true'
-    )
+    if (options.rememberKey && this.remembered.has(options.rememberKey))
       return Promise.resolve(true);
     this.remember = false;
     // A second ask while one is pending cancels the first rather than
@@ -86,7 +100,7 @@ export class ConfirmDialog extends LitElement {
 
   private confirm(): void {
     if (this.remember && this.options?.rememberKey)
-      sessionStorage.setItem(this.options.rememberKey, 'true');
+      this.remembered.add(this.options.rememberKey);
     this.settled = true;
     this.isOpen = false;
     this.settle(true);
@@ -126,7 +140,7 @@ export class ConfirmDialog extends LitElement {
                 @sl-change=${(event: Event) => {
                   this.remember = (event.target as HTMLInputElement).checked;
                 }}
-                >Skip this confirmation for this session</sl-checkbox
+                >Skip this confirmation until I reload or sign out</sl-checkbox
               >`
             : nothing
         }

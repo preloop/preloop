@@ -382,6 +382,36 @@ def test_bulk_decisions_preserve_pins_constraints_and_notes(client: TestClient) 
     assert client.get(APPROVAL).json()["approval_state"] == "approved"
 
 
+def test_bulk_only_undecided_preserves_disallow_with_stale_read(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The write skips explicit decisions even if the earlier read missed them."""
+    from preloop.models.crud import crud_extension_approval
+
+    assert (
+        client.put(APPROVAL, json={"approval_state": "unapproved"}).status_code == 200
+    )
+    # Simulate the approval becoming visible after the bulk read.
+    monkeypatch.setattr(crud_extension_approval, "states_for", lambda *_a, **_kw: {})
+    key = {
+        "agent_kind": "claude_code",
+        "extension_kind": "plugin",
+        "extension_id": "reviewer@community",
+    }
+    result = client.post(
+        "/api/v1/agents/extension-approvals/bulk",
+        json={
+            "approval_state": "approved",
+            "only_undecided": True,
+            "extensions": [key, {**key, "extension_id": "new-addon"}],
+        },
+    )
+    assert result.status_code == 200 and result.json() == {"count": 1}
+    assert client.get(APPROVAL).json()["approval_state"] == "unapproved"
+    new_approval = client.get(APPROVAL.replace("reviewer@community", "new-addon"))
+    assert new_approval.json()["approval_state"] == "approved"
+
+
 def test_http_permissions(
     client: TestClient, test_viewer_user: models.User, monkeypatch: pytest.MonkeyPatch
 ) -> None:

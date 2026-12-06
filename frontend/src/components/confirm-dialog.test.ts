@@ -68,34 +68,35 @@ describe('confirmDialog', () => {
     expect(await answer).to.equal(true);
   });
 
-  it('skips only confirmations explicitly remembered in this session', async () => {
+  it('remembers confirmed choices until the signed-in identity changes', async () => {
     const options = {
       title: 'Approve agent type',
       message: 'Approve the agent type for this account?',
       rememberKey: 'test:approve-agent-type',
     };
-    try {
-      const first = confirmDialog(options);
+    const remember = async () => {
       const element = dialogElement();
       await element.updateComplete;
       const checkbox = element.shadowRoot!.querySelector('sl-checkbox')!;
       checkbox.checked = true;
       checkbox.dispatchEvent(new Event('sl-change'));
-      await clickFooterButton('Cancel');
-      expect(await first).to.equal(false);
-      expect(sessionStorage.getItem(options.rememberKey)).to.be.null;
+    };
 
-      const second = confirmDialog(options);
-      await element.updateComplete;
-      const nextCheckbox = element.shadowRoot!.querySelector('sl-checkbox')!;
-      nextCheckbox.checked = true;
-      nextCheckbox.dispatchEvent(new Event('sl-change'));
-      await clickFooterButton('Confirm');
-      expect(await second).to.equal(true);
-      expect(await confirmDialog(options)).to.equal(true);
-    } finally {
-      sessionStorage.removeItem(options.rememberKey);
-    }
+    const first = confirmDialog(options);
+    await remember();
+    await clickFooterButton('Cancel');
+    expect(await first).to.equal(false);
+
+    const second = confirmDialog(options);
+    await remember();
+    await clickFooterButton('Confirm');
+    expect(await second).to.equal(true);
+    expect(await confirmDialog(options)).to.equal(true);
+
+    window.dispatchEvent(new Event('auth-change'));
+    const afterAuthChange = confirmDialog(options);
+    await clickFooterButton('Cancel');
+    expect(await afterAuthChange).to.equal(false);
   });
 
   it('resolves false when cancelled', async () => {

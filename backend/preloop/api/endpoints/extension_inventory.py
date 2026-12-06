@@ -16,7 +16,6 @@ from preloop.models.crud import (
     crud_discovered_extension,
     crud_extension_approval,
     crud_extension_decision_event,
-    crud_expected_device,
 )
 from preloop.models.crud.extension_approval import PinConflictError, PinStateError
 from preloop.models.db.session import get_db_session
@@ -358,24 +357,8 @@ def bulk_set_approvals(
 ) -> dict[str, int]:
     """Apply account-wide name decisions and evaluate findings once after commit."""
     ensure_permission_in_oss(db, current_user, "manage_agents")
-    crud_expected_device.lock_account(db, account_id=account.id)
-    previous = crud_extension_approval.states_for(
-        db, account_id=account.id, identities=payload.extensions
-    )
-    if payload.only_undecided:
-        extensions = [
-            item
-            for item in payload.extensions
-            if previous.get(
-                (item.agent_kind, item.extension_kind, item.extension_id), "unknown"
-            )
-            == "unknown"
-        ]
-        if not extensions:
-            return {"count": 0}
-        payload = payload.model_copy(update={"extensions": extensions})
     try:
-        count = crud_extension_approval.set_bulk_state(
+        applied = crud_extension_approval.set_bulk_state(
             db,
             account_id=account.id,
             decided_by_user_id=current_user.id,
@@ -385,17 +368,18 @@ def bulk_set_approvals(
         db.rollback()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     db.commit()
-    for item in dict.fromkeys(payload.extensions):
+    for item, previous_state in applied.items():
         _audit_decision(
             db,
             current_user,
             "updated",
             item.model_dump(),
-            previous.get((item.agent_kind, item.extension_kind, item.extension_id)),
+            previous_state,
             {"approval_state": payload.approval_state},
         )
-    evaluate_fleet_findings(db, account_id=account.id)
-    return {"count": count}
+    if applied:
+        evaluate_fleet_findings(db, account_id=account.id)
+    return {"count": len(applied)}
 
 
 @router.put(
