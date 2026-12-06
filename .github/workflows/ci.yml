@@ -664,7 +664,8 @@ jobs:
     runs-on: ${{ (fromJSON(needs.pick-runner.outputs.routes || '{}').backend[strategy.job-index] || 'ubuntu-24.04') }}
     needs: [changes, backend-plan, pick-runner]
     if: ${{ !cancelled() && needs.backend-plan.result == 'success' && needs.pick-runner.result == 'success' && needs.changes.outputs.backend == 'true' }}
-    timeout-minutes: 15
+    # Reserve time for database setup and cleanup even when pytest retries.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -912,7 +913,8 @@ jobs:
     runs-on: ${{ (fromJSON(needs.pick-runner.outputs.routes || '{}').frontend[strategy.job-index] || 'ubuntu-24.04') }}
     needs: [changes, pick-runner]
     if: ${{ !cancelled() && needs.pick-runner.result == 'success' && needs.changes.outputs.frontend == 'true' }}
-    timeout-minutes: 15
+    # The CSP crawl has its own 15-minute deadline after setup and build.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:

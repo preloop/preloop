@@ -54,6 +54,7 @@ def test_frontend_matrix_keeps_build_config_fleet_map_and_csp() -> None:
     )
     assert "test-frontend" in jobs["ci"]["needs"]
     assert frontend["strategy"]["fail-fast"] is False
+    assert frontend["timeout-minutes"] > 15
     steps = {step["name"]: step for step in frontend["steps"] if "name" in step}
     checks = [
         "Check formatting and types",
