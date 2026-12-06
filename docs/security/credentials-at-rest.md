@@ -170,6 +170,7 @@ tracked as follow-up work.
 | `ci_principal.credential_version` | Not a secret: metadata | `20261004_ci_principal` |
 | `classifier_segment_state.segment_key` | One-way keyed hash (HMAC-SHA256 under a key derived from the account's encrypted sensitive-data salt); not a secret, a lookup key that reveals nothing about the text | `20270122_classifier_verdict` |
 | `classifier_verdict.segment_key` | One-way keyed hash (HMAC-SHA256 under a key derived from the account's encrypted sensitive-data salt); not a secret, a lookup key that reveals nothing about the text | `20270122_classifier_verdict` |
+| `claude_org_device.api_key_id` | Not a secret: foreign key | `20270126_claude_org_device` |
 | `cli_clients.token_fingerprint` | One-way hash (fingerprint) | `20260710_add_cli_clients` |
 | `copilot_import_connection.secret_reference_id` | Reference: value lives in `secret_reference.encrypted_value` (Fernet) | `20260927_copilot_import` |
 | `copilot_import_connection.enterprise_secret_reference_id` | Reference: value lives in `secret_reference.encrypted_value` (Fernet) | `20260927_copilot_import` |
