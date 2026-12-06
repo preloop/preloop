@@ -268,6 +268,9 @@ class RunnerResponse(BaseModel):
     arch: Optional[str] = None
     labels: List[str] = Field(default_factory=list)
     ephemeral: bool = False
+    #: ``user``, or ``claude_org`` for an inventory-only runner a Claude
+    #: organization bootstrap enrolled (#2866).
+    enrollment_source: Literal["user", "claude_org"] = "user"
     status: str
     paused: bool = False
     accept_untagged: bool = False

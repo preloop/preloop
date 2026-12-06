@@ -1221,9 +1221,10 @@ def _register_control_plane_routes(
         prefix="/api/v1",
         tags=["Claude Organization Connections"],
     )
-    from preloop.api.endpoints import claude_org_devices
+    from preloop.api.endpoints import claude_org_device_bootstrap, claude_org_devices
 
     app.include_router(claude_org_devices.router, prefix="/api/v1")
+    app.include_router(claude_org_device_bootstrap.router, prefix="/api/v1")
     # Before account.router: its "/runtime-sessions/{runtime_session_id}"
     # route would otherwise capture "/runtime-sessions/resolve". Gateway
     # bearer auth happens inside the route (#1358).

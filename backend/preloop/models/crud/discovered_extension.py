@@ -310,6 +310,33 @@ class CRUDDiscoveredExtension:
             else "partial"
         )
 
+    def retire_device(self, db: Session, *, account_id: UUID, fingerprint: str) -> int:
+        """Mark every extension row of one device reference not present.
+
+        The Claude organization plugin reports under its own device
+        reference; when the CLI layer enrolls the same device (#2866) those
+        rows are retired so the device is listed once.
+
+        Args:
+            db: Database session (not committed).
+            account_id: Account id.
+            fingerprint: The device reference the rows were stored under.
+
+        Returns:
+            Rows changed.
+        """
+        model = models.DiscoveredExtension
+        changed = (
+            db.query(model)
+            .filter(
+                model.account_id == account_id,
+                model.workstation_fingerprint == fingerprint,
+                model.present.is_(True),
+            )
+            .update({model.present: False}, synchronize_session=False)
+        )
+        return int(changed or 0)
+
     def count_for_account(self, db: Session, *, account_id: UUID) -> int:
         """Count distinct present extension identities without loading inventory."""
         model = models.DiscoveredExtension

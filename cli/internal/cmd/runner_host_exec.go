@@ -1005,6 +1005,11 @@ func cloneJobWithPrompt(job map[string]any, prompt string) map[string]any {
 // many executions it is willing to hold. The server treats that as a
 // ceiling it may lower, never raise.
 func runnerHeartbeatMessage(concurrency int) map[string]any {
+	if runnerInventoryOnly.Load() {
+		// Built from scratch, not stripped afterwards: the capability probes
+		// (docker, host exec, harness logins) must not run at all.
+		return inventoryOnlyHeartbeat()
+	}
 	msg := publicationHeartbeat()
 	if !runnerOnce.registersEphemeral() {
 		msg["discovery_failure"] = lastRunnerDiscoveryFailure.Load()

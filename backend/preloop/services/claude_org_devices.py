@@ -645,7 +645,11 @@ def _finish_offboard(
     db: Session, device: models.ClaudeOrgDevice, *, actor_id: Any, forced: bool
 ) -> None:
     # The runner (issue #2866) removes itself through the runner channel;
-    # here only the plugin layer's token is retired.
+    # once the device is offboarded its inventory runner's credential stops
+    # working too.
+    from preloop.services.claude_org_bootstrap import retire_runner
+
+    retire_runner(db, device)
     _deactivate_token(db, device.api_key_id)
     crud_claude_org_device.complete_offboard(db, device=device)
     _audit_device(db, device, actor_id, AUDIT_OFFBOARDED, {"forced": forced})

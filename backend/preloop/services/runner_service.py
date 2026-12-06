@@ -16,7 +16,7 @@ from preloop.models.crud import crud_account
 from preloop.models.crud.flow_runner import ONLINE_HEARTBEAT_TTL, crud_flow_runner
 from preloop.models.crud.user import crud_user
 from preloop.models.models.flow import Flow
-from preloop.models.models.flow_runner import FlowRunner
+from preloop.models.models.flow_runner import INVENTORY_ONLY_SOURCE, FlowRunner
 from preloop.services.harness_inventory import redact_harness_inventory
 from preloop.services.runner_presence import (
     PRESENCE_ASLEEP,
@@ -839,6 +839,8 @@ def runner_eligible_for_harness(
         account_id
     ):
         return False, ROUTING_OWNER_HAS_NO_RUNNER, None
+    if is_inventory_only_runner(runner):
+        return False, ROUTING_OWNER_HAS_NO_RUNNER, None
     if reroute_from is not None:
         if getattr(runner, "id", None) == reroute_from or db is None:
             return False, ROUTING_OWNER_HAS_NO_RUNNER, None
@@ -952,6 +954,21 @@ def harness_routing_reason(
     return 0, best or ROUTING_OWNER_HAS_NO_RUNNER
 
 
+def is_inventory_only_runner(runner: Any) -> bool:
+    """Whether a runner was enrolled by a Claude organization bootstrap.
+
+    Such a runner reports inventory and never runs flows (#2866). The
+    server enforces that; the runner's own behaviour is not relied on.
+
+    Args:
+        runner: A ``FlowRunner`` or a stand-in with ``enrollment_source``.
+
+    Returns:
+        True for ``enrollment_source == "claude_org"``.
+    """
+    return getattr(runner, "enrollment_source", None) == INVENTORY_ONLY_SOURCE
+
+
 def runner_can_take_lease_now(
     runner: Any,
     *,
@@ -980,6 +997,8 @@ def runner_can_take_lease_now(
         True when the runner could take the lease right now.
     """
     if getattr(runner, "paused", False) is True:
+        return False
+    if is_inventory_only_runner(runner):
         return False
     if getattr(runner, "status", None) not in ("online", "busy"):
         return False

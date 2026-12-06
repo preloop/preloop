@@ -14,6 +14,9 @@ type statusJSONDocument struct {
 	RemoteState *statusRemoteJSON      `json:"remote_state"`
 	Models      []statusModelJSON      `json:"models"`
 	Desktop     map[string]interface{} `json:"desktop"`
+	// OrgEnrollment is none, plugin, bootstrapped (inventory only) or
+	// opted out.
+	OrgEnrollment string `json:"org_enrollment"`
 }
 
 type statusLocalJSON struct {

@@ -1835,6 +1835,11 @@ func runAgentsStatus(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		payload := safeStatusJSON(agent, localState, detail, agentModels, desktop)
+		if home, err := os.UserHomeDir(); err == nil {
+			payload.OrgEnrollment = orgEnrollmentStatus(home)
+		} else {
+			payload.OrgEnrollment = orgEnrollmentNone
+		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(payload)
@@ -1845,6 +1850,9 @@ func runAgentsStatus(cmd *cobra.Command, args []string) error {
 	fmt.Printf("Config: %s\n", agent.ConfigPath)
 	fmt.Printf("Runtime principal: %s\n", runtimePrincipalIDForAgent(agent))
 	printAgentStatusDisclosure(os.Stdout, agent)
+	if home, err := os.UserHomeDir(); err == nil {
+		printOrgEnrollmentStatus(os.Stdout, home)
+	}
 	if line := approvalsPauseStatusLine(permissionSourceForAgent(agent)); line != "" {
 		fmt.Println(line)
 	}
