@@ -125,30 +125,39 @@ if (-not ($assetUrl.StartsWith('https://') -or $assetUrl.StartsWith('http://127.
 # --- step 2: lock ---------------------------------------------------------------
 try { New-Item -ItemType Directory -Force -Path $B | Out-Null } catch { Skip 'read_only' }
 $lock = Join-Path $B 'lock'
+$candidate = Join-Path $B "lock.pending.$PID"
 $tookOver = $false
-try { New-Item -ItemType Directory -Path $lock -ErrorAction Stop | Out-Null }
-catch {
-    $at = Read-Text (Join-Path $lock 'at')
-    $unstamped = $at -notmatch '^\d+$'
-    if ($unstamped) {
-        $item = Get-Item -LiteralPath $lock -ErrorAction SilentlyContinue
-        if ($null -eq $item) { exit 0 }
-        $at = ([DateTimeOffset]$item.LastWriteTimeUtc).ToUnixTimeSeconds()
-    }
-    if ($now - [int64]$at -le 900) { exit 0 }
-    $retired = Join-Path $B "retired-locks/$at"
+try {
     try {
-        [void][IO.Directory]::CreateDirectory($retired)
-        if ($unstamped) { [void][IO.Directory]::CreateDirectory((Join-Path $lock 'retiring')) }
-        # The retired directory prevents any late contender for the same stamp
-        # from renaming the new lock.
-        [IO.Directory]::Move($lock, (Join-Path $retired 'lock'))
-        New-Item -ItemType Directory -Path $lock -ErrorAction Stop | Out-Null
-    } catch { exit 0 }
-    $tookOver = $true
+        # Publish a nonempty directory so a simultaneous move cannot replace it.
+        [void][IO.Directory]::CreateDirectory($candidate)
+        [IO.File]::WriteAllText((Join-Path $candidate 'at'), [string](Get-Now))
+        [IO.File]::WriteAllText((Join-Path $candidate 'pid'), [string]$PID)
+    } catch { Skip 'read_only' }
+    try { [IO.Directory]::Move($candidate, $lock) }
+    catch {
+        try { $at = Read-Text (Join-Path $lock 'at') } catch { exit 0 }
+        $unstamped = $at -notmatch '^\d+$'
+        if ($unstamped) {
+            $item = Get-Item -LiteralPath $lock -ErrorAction SilentlyContinue
+            if ($null -eq $item) { exit 0 }
+            $at = ([DateTimeOffset]$item.LastWriteTimeUtc).ToUnixTimeSeconds()
+        }
+        if ($now - [int64]$at -le 900) { exit 0 }
+        $retired = Join-Path $B "retired-locks/$at"
+        try {
+            [void][IO.Directory]::CreateDirectory($retired)
+            if ($unstamped) { [void][IO.Directory]::CreateDirectory((Join-Path $lock 'retiring')) }
+            # Keep the retired directory so a delayed contender for this stamp
+            # cannot rename the new lock.
+            [IO.Directory]::Move($lock, (Join-Path $retired 'lock'))
+            [IO.Directory]::Move($candidate, $lock)
+        } catch { exit 0 }
+        $tookOver = $true
+    }
+} finally {
+    Remove-Item -LiteralPath $candidate -Recurse -Force -ErrorAction SilentlyContinue
 }
-[IO.File]::WriteAllText((Join-Path $lock 'at'), [string](Get-Now))
-[IO.File]::WriteAllText((Join-Path $lock 'pid'), [string]$PID)
 if ($tookOver) { Write-BootstrapLog 'lock' 'taken_over' '' }
 Send-Status 'running' '' ''
 

@@ -955,7 +955,7 @@ def test_stale_lock_taken_over(device: Device) -> None:
 @posix_only
 def test_concurrent_stale_lock_takeover_runs_one_bootstrap(device: Device) -> None:
     """Contenders for the same expired lock produce one download and exchange."""
-    arm_bootstrap(device, delay_s=2.0)
+    arm_bootstrap(device, delay_s=5.0)
     lock = device.home / ".preloop/org-bootstrap/lock"
     lock.mkdir(parents=True)
     (lock / "at").write_text(str(int(time.time()) - 16 * 60))
