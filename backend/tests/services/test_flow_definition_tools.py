@@ -1321,6 +1321,7 @@ async def test_weekly_review_of_twenty_flows_stays_within_budget(
             "no_action_rate_threshold",
         )
     }
+    thresholds["no_action_rate_threshold"] = 0.5
     now = datetime.now(UTC)
     prompt = "Review the repository and file one issue per finding. " * 300
     project = [scope.project]
@@ -1345,7 +1346,7 @@ async def test_weekly_review_of_twenty_flows_stays_within_budget(
             continue
         for hour in range(30):
             failing = index == 3 and hour % 2 == 0
-            idle = index == 4
+            command_only = index == 4 and hour % 2 == 0
             crud_flow_execution.create(
                 db_session,
                 schemas.FlowExecutionCreate(
@@ -1354,10 +1355,10 @@ async def test_weekly_review_of_twenty_flows_stays_within_budget(
                     failure_category="timeout" if failing else None,
                     start_time=now - timedelta(hours=hour + 3),
                     end_time=now - timedelta(hours=hour + 3) + timedelta(minutes=5),
+                    actions_taken_summary=[{"description": "ran a command"}],
                     result={
                         "summary": "Reviewed the repository. " * 15,
-                        "issues_created": 0 if idle else 1,
-                        "early_stop": idle,
+                        "issues_created": 0 if command_only else 1,
                     },
                 ),
             )
@@ -1409,6 +1410,9 @@ async def test_weekly_review_of_twenty_flows_stays_within_budget(
                 "review_thresholds": thresholds,
             },
         )
+        if target["flow_id"] == str(targets[4].id):
+            assert screen["review_signals"] == []
+            assert screen["successful_runs_with_recorded_action"] == 15
         if screen["aggregates"]["runs"] == 0:
             no_runs.append(item["flow_id"])
         elif screen["review_signals"] or (
@@ -1437,6 +1441,7 @@ async def test_weekly_review_of_twenty_flows_stays_within_budget(
                     **({"before": before} if before else {}),
                 },
             )
+            assert len(page["executions"]) == 10
             before = page["next_before"]
             if not before:
                 break

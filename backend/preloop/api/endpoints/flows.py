@@ -62,6 +62,7 @@ from preloop.models.schemas.flow import (
     ApplyPresetRequest,
     ApplyPresetResponse,
     HarnessOptionsResponse,
+    WebhookConfigResponse,
     apply_flow_limit_fields,
     flow_schedule_state,
 )
@@ -5316,9 +5317,7 @@ def delete_flow(
 
 
 #: Preset fields copied onto an existing flow by ``POST /flows/{id}/apply-preset``.
-#: Everything else is kept: identity (id, name, owner), triggers, schedule,
-#: webhook credentials, the model binding, repository config, callable flows,
-#: custom commands, the review grant and the enabled state.
+#: The flow keeps its identity, access grants and other settings.
 PRESET_CONTENT_FIELDS = (
     "description",
     "icon",
@@ -5332,19 +5331,27 @@ PRESET_CONTENT_FIELDS = (
     "precheck",
 )
 
-#: Preset fields the endpoint keeps from the flow. Each one that differs is
-#: listed in the response as ``not_applied_fields`` so a preview shows what
-#: the flow still lacks. ``schedule_config`` is applied with
-#: ``apply_schedule``.
+#: Preset execution and trigger settings the endpoint keeps from the flow.
+#: The preview reports differences in these settings, using schedule timing
+#: and public webhook settings for the two nested configurations.
 PRESET_KEPT_FIELDS = (
     "timeout_seconds",
+    "approval_window_seconds",
+    "is_enabled",
     "trigger_event_source",
     "trigger_event_types",
+    "trigger_organization_id",
+    "trigger_project_ids",
+    "trigger_config",
+    "webhook_config",
     "schedule_config",
     "ai_model_id",
+    "runner_pool",
     "git_clone_config",
     "callable_flows",
     "custom_commands",
+    "notifications",
+    "review_instructions",
 )
 
 #: Schedule keys that set when a flow runs. The payload is the operator's.
@@ -5390,7 +5397,7 @@ def _preset_schedule_update(flow: Any, preset: Any) -> Dict[str, Any]:
 
 
 def _not_applied(flow: Any, preset: Any, schedule_applied: bool) -> List[str]:
-    """List the preset's kept fields whose value differs from the flow's."""
+    """List preset execution settings that differ and were kept on the flow."""
     fields = []
     for field in PRESET_KEPT_FIELDS:
         value = getattr(preset, field, None)
@@ -5399,6 +5406,13 @@ def _not_applied(flow: Any, preset: Any, schedule_applied: bool) -> List[str]:
         current = getattr(flow, field, None)
         if field == "schedule_config":
             value, current = _schedule_timing(value), _schedule_timing(current)
+        elif field == "webhook_config":
+            defaults = WebhookConfigResponse().model_dump()
+            value = {key: value.get(key, default) for key, default in defaults.items()}
+            current = {
+                key: (current or {}).get(key, default)
+                for key, default in defaults.items()
+            }
         if jsonable_encoder(value) != jsonable_encoder(current):
             fields.append(field)
     return fields
@@ -5451,10 +5465,9 @@ def apply_preset_to_flow(
     MCP server and tool allowlists, result schema and pre-check onto the
     flow. With ``apply_schedule`` the preset's schedule timing is adopted
     too, keeping the flow's schedule payload. The response lists the
-    preset's schedule and every kept preset field that differs from the
-    flow. The flow's identity, triggers, schedule, webhook credentials,
-    model binding, repository config, callable flows, custom commands,
-    review grant and enabled state are kept. ``agent_config`` is merged, preset keys winning.
+    preset's schedule and differences in execution and trigger settings
+    kept from the flow, such as its timeout and enabled state.
+    ``agent_config`` is merged, with preset keys winning except for run limits.
 
     The change goes through the same validation as ``PUT /flows/{id}``, so it
     cannot grant anything a normal edit by the caller could not, bumps the

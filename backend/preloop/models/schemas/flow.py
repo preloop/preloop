@@ -2514,9 +2514,9 @@ class ApplyPresetResponse(BaseModel):
     not_applied_fields: List[str] = Field(
         default_factory=list,
         description=(
-            "Preset fields that differ from the flow and were not applied, "
-            "for example trigger settings or a schedule without "
-            "apply_schedule."
+            "Preset execution and trigger settings that differ and were kept "
+            "from the flow, such as timeout, enabled state, or schedule timing "
+            "without apply_schedule. Webhook differences use public settings."
         ),
     )
     flow: Optional["FlowResponse"] = Field(

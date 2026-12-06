@@ -52,14 +52,14 @@ to preview, then again without `dry_run` to save. It copies the preset's
 description, icon, prompt, harness (`agent_type`), MCP server and tool
 allowlists, result schema, `validate_result` and `precheck`, and merges the preset's
 `agent_config` keys over the flow's, except run limits: the flow's `limits` are always kept and a preset's `limits` are ignored (the response, dry run included, reports them as `ignored_preset_limits`).
-Preset fields that are unset never clear a value. The flow keeps its id,
-name, triggers, schedule, webhook credentials, model binding, repository
-config, callable flows, custom commands, review grant, enabled state and
-preset link. The response lists `changed_fields` with `before` and `after`
+Preset fields that are unset never clear a value. The flow keeps its identity,
+webhook credentials, review grant, preset link and execution and trigger
+settings. The response lists `changed_fields` with `before` and `after`
 values (and the saved `flow` when not a dry run), `preset_schedule` (the
 schedule timing the preset pairs with its content, such as the hourly
-schedule a pre-check relies on) and `not_applied_fields` (every kept preset
-field whose value differs from the flow's). The flow's schedule changes only
+schedule a pre-check relies on) and `not_applied_fields` (differing execution
+and trigger settings, such as timeout, enabled state, approval window and
+public webhook settings). The flow's schedule changes only
 when you send `"apply_schedule": true`: the flow then takes the preset's
 schedule timing and keeps its own schedule payload; a flow not triggered by
 a schedule is refused with `422`. The change runs the same

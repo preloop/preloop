@@ -133,6 +133,28 @@ def test_apply_updates_content_and_preserves_identity(
     assert stored.is_preset is False
 
 
+@pytest.mark.parametrize("supersede_on_update", [False, True])
+def test_preview_compares_webhook_settings_without_credentials(
+    client: TestClient,
+    flow: Any,
+    preset: Any,
+    supersede_on_update: bool,
+) -> None:
+    """Report a public webhook setting difference without comparing secrets."""
+    preset.webhook_config = {
+        "webhook_secret": "example-preset-secret",
+        "supersede_on_update": supersede_on_update,
+    }
+    resp = client.post(
+        f"{FLOWS}/{flow.id}/apply-preset",
+        json={"preset_id": str(preset.id), "dry_run": True},
+    )
+    assert resp.status_code == 200, resp.text
+    assert (
+        "webhook_config" in resp.json()["not_applied_fields"]
+    ) is supersede_on_update
+
+
 def test_stale_revision_is_refused(client: TestClient, flow: Any, preset: Any) -> None:
     resp = client.post(
         f"{FLOWS}/{flow.id}/apply-preset",
@@ -261,6 +283,8 @@ def precheck_preset(db_session: Session, test_user: Any) -> Any:
         },
         precheck=PRECHECK,
         timeout_seconds=5400,
+        approval_window_seconds=900,
+        is_enabled=False,
     )
     row.is_preset = True
     db_session.flush()
@@ -290,7 +314,12 @@ def test_apply_copies_precheck_and_previews_the_paired_schedule(
         "unit": "hours",
         "timezone": "UTC",
     }
-    assert {"schedule_config", "timeout_seconds"} <= set(body["not_applied_fields"])
+    assert set(body["not_applied_fields"]) == {
+        "approval_window_seconds",
+        "is_enabled",
+        "schedule_config",
+        "timeout_seconds",
+    }
     assert "schedule_config" not in body["changed_fields"]
 
     applied = client.post(url, json={"preset_id": str(precheck_preset.id)})
@@ -299,6 +328,9 @@ def test_apply_copies_precheck_and_previews_the_paired_schedule(
     stored = crud_flow.get(db_session, id=scheduled_flow.id)
     assert stored.precheck["checks"][0]["id"] == "main_red"
     assert stored.schedule_config["expr"] == "0 6 * * *"
+    assert stored.timeout_seconds is None
+    assert stored.approval_window_seconds is None
+    assert stored.is_enabled is True
 
 
 def test_apply_schedule_adopts_timing_and_keeps_the_payload(

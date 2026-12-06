@@ -25172,17 +25172,16 @@ paths:
         \ prompt, description, icon, harness, agent settings,\nMCP server and tool\
         \ allowlists, result schema and pre-check onto the\nflow. With ``apply_schedule``\
         \ the preset's schedule timing is adopted\ntoo, keeping the flow's schedule\
-        \ payload. The response lists the\npreset's schedule and every kept preset\
-        \ field that differs from the\nflow. The flow's identity, triggers, schedule,\
-        \ webhook credentials,\nmodel binding, repository config, callable flows,\
-        \ custom commands,\nreview grant and enabled state are kept. ``agent_config``\
-        \ is merged, preset keys winning.\n\nThe change goes through the same validation\
-        \ as ``PUT /flows/{id}``, so it\ncannot grant anything a normal edit by the\
-        \ caller could not, bumps the\nflow revision and is recorded in the audit\
-        \ log as ``preset_applied``.\nWith ``dry_run`` the update is validated and\
-        \ the diff returned, and\nnothing is saved. ``If-Match`` makes the apply conditional.\n\
-        \nRaises:\n    HTTPException: 404 if the flow or preset is not visible, 412\
-        \ on a\n        stale ``If-Match``, 4xx when the result fails flow validation."
+        \ payload. The response lists the\npreset's schedule and differences in execution\
+        \ and trigger settings\nkept from the flow, such as its timeout and enabled\
+        \ state.\n``agent_config`` is merged, with preset keys winning except for\
+        \ run limits.\n\nThe change goes through the same validation as ``PUT /flows/{id}``,\
+        \ so it\ncannot grant anything a normal edit by the caller could not, bumps\
+        \ the\nflow revision and is recorded in the audit log as ``preset_applied``.\n\
+        With ``dry_run`` the update is validated and the diff returned, and\nnothing\
+        \ is saved. ``If-Match`` makes the apply conditional.\n\nRaises:\n    HTTPException:\
+        \ 404 if the flow or preset is not visible, 412 on a\n        stale ``If-Match``,\
+        \ 4xx when the result fails flow validation."
       operationId: apply_preset_to_flow_api_v1_flows__flow_id__apply_preset_post
       security:
       - bearerAuth: []
@@ -37577,8 +37576,9 @@ components:
             type: string
           type: array
           title: Not Applied Fields
-          description: Preset fields that differ from the flow and were not applied,
-            for example trigger settings or a schedule without apply_schedule.
+          description: Preset execution and trigger settings that differ and were
+            kept from the flow, such as timeout, enabled state, or schedule timing
+            without apply_schedule. Webhook differences use public settings.
         flow:
           anyOf:
           - $ref: '#/components/schemas/FlowResponse'
