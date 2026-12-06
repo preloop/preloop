@@ -34,7 +34,14 @@ class CRUDUser(CRUDBase[models.User]):
         if obj_in.get("is_active", True) and obj_in.get("account_id"):
             authorize_capacity(db, str(obj_in["account_id"]), "users")
             record_capacity_change(db, str(obj_in["account_id"]))
-        return super().create(db, obj_in=obj_in, commit=commit)
+        from .claude_org_seat import attribute_member
+
+        user = super().create(db, obj_in=obj_in, commit=False)
+        attribute_member(db, user)
+        if commit:
+            db.commit()
+            db.refresh(user)
+        return user
 
     def consume_onboarding_claim(
         self, db: Session, *, user_id: uuid.UUID, expected_hash: str
@@ -132,6 +139,15 @@ class CRUDUser(CRUDBase[models.User]):
                 raise ValueError(
                     "Unverifying identity requires an explicit address change"
                 )
+        if obj_in.get("is_active") or "email" in profile:
+            from .claude_org_seat import attribute_member
+
+            updated = super().update(db, db_obj=db_obj, obj_in=obj_in, commit=False)
+            attribute_member(db, updated)
+            if commit:
+                db.commit()
+                db.refresh(updated)
+            return updated
         return super().update(db, db_obj=db_obj, obj_in=obj_in, commit=commit)
 
     def delete(self, db: Session, *, id: Any) -> Optional[models.User]:

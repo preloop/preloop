@@ -99,6 +99,20 @@ def create_invitation(
         HTTPException: If user already exists, invitation already pending, or
             the account has no seat left on its plan (402).
     """
+    return issue_invitation(db, current_user, invitation_data)
+
+
+def issue_invitation(
+    db: Session,
+    current_user: User,
+    invitation_data: InvitationCreate,
+    *,
+    connection_id: UUID | None = None,
+) -> InvitationCreated:
+    """Reserve a seat and send its ordinary invitation after the transaction commits."""
+    from preloop.models.crud.billing import billing
+
+    billing.lock_account(db, str(current_user.account_id))
     # Seat cap: a pending invitation is a claim on a seat, so this is checked
     # before the row is written (and again on accept, since the cap can move
     # in between). No-ops without the billing plugin.
@@ -164,7 +178,28 @@ def create_invitation(
         "team_ids": team_ids_str,
     }
 
-    invitation = crud_user_invitation.create(db=db, obj_in=invitation_dict)
+    if connection_id is not None:
+        invitation_dict["claude_org_connection_id"] = connection_id
+    invitation = crud_user_invitation.create(
+        db=db, obj_in=invitation_dict, commit=False
+    )
+    if connection_id is not None:
+        from preloop.models.crud import crud_audit_log
+
+        crud_audit_log.log_action(
+            db,
+            account_id=current_user.account_id,
+            user_id=current_user.id,
+            action="claude_org_seat_invited",
+            resource_type="user_invitation",
+            resource_id=str(invitation.id),
+            status="success",
+            details={
+                "connection_id": str(connection_id),
+                "role_ids": validated_role_ids,
+            },
+            commit=False,
+        )
     db.commit()
     db.refresh(invitation)
 

@@ -311,6 +311,10 @@ class CRUDClaudeOrgDevice(CRUDBase[ClaudeOrgDevice]):
         Returns:
             The flushed row.
         """
+        from .claude_org_seat import clear_rejected_owner
+
+        clear_rejected_owner(db, device)
+        device.member_user_id = None
         device.identity_state = "rejected"
         device.verified_via = None
         device.verified_at = None

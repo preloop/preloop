@@ -1,3 +1,4 @@
+import '../../../components/claude-org-seats';
 import {
   deliveryOptions,
   deliveryPreview,
@@ -72,6 +73,7 @@ export class ClaudeOrganizationView extends LitElement {
   private generation = 0;
   private settingsRequest = 0;
   private deviceRequest = 0;
+  private seatRequest = 0;
 
   connectedCallback() {
     super.connectedCallback();
@@ -186,6 +188,7 @@ export class ClaudeOrganizationView extends LitElement {
         await Promise.all([
           this.loadSettings(id),
           this.loadDevices(this.devices?.offset ?? 0),
+          this.loadSeats(id),
         ]);
       }
     } catch (error) {
@@ -298,16 +301,25 @@ export class ClaudeOrganizationView extends LitElement {
 
   /** Seats seen through a connection: the proof the pasted block works. */
   private async loadSeats(connectionId: string) {
+    const request = ++this.seatRequest;
     const generation = this.generation;
     this.seats = null;
     this.seatsError = '';
     try {
       const rows = await claudeOrgApi.seats(connectionId);
-      if (generation !== this.generation || this.selectedId !== connectionId)
+      if (
+        request !== this.seatRequest ||
+        generation !== this.generation ||
+        this.selectedId !== connectionId
+      )
         return;
       this.seats = rows;
     } catch (error) {
-      if (generation === this.generation && this.selectedId === connectionId)
+      if (
+        request === this.seatRequest &&
+        generation === this.generation &&
+        this.selectedId === connectionId
+      )
         this.seatsError = errorText(error, 'Unable to load the seats.');
     }
   }
@@ -803,59 +815,20 @@ export class ClaudeOrganizationView extends LitElement {
           >Claude Code documentation</a
         >
       </p>
-      ${
-        this.seatsError
-          ? html`<p role="alert">${this.seatsError}</p>`
-          : seats === null
-            ? html`<p role="status" class="meta">Loading seats…</p>`
-            : seats.length === 0
-              ? html`<div class="empty-state" data-testid="no-seats">
-                  No seat has routed through Preloop yet. With model routing, a
-                  seat appears here on its first request.
-                </div>`
-              : html`<table class="styled-table" data-testid="seats">
-                  <thead>
-                    <tr>
-                      <th scope="col">Seat</th>
-                      <th scope="col">Preloop member</th>
-                      <th scope="col" class="hide-narrow">First seen</th>
-                      <th scope="col">Last seen</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    ${seats.map(
-                      (seat) =>
-                        html`<tr>
-                          <td>${seat.email ?? 'Email not reported'}</td>
-                          <td>
-                            ${
-                              seat.linked_user_id
-                                ? html`<a
-                                    href=${`/console/settings/users/${seat.linked_user_id}`}
-                                    >Member</a
-                                  >`
-                                : html`<span class="meta">Not a member</span>`
-                            }
-                          </td>
-                          <td class="hide-narrow">
-                            <time
-                              datetime=${seat.first_seen_at}
-                              title=${formatLocalDateTime(seat.first_seen_at)}
-                              >${relativeTime(seat.first_seen_at)}</time
-                            >
-                          </td>
-                          <td>
-                            <time
-                              datetime=${seat.last_seen_at}
-                              title=${formatLocalDateTime(seat.last_seen_at)}
-                              >${relativeTime(seat.last_seen_at)}</time
-                            >
-                          </td>
-                        </tr>`
-                    )}
-                  </tbody>
-                </table>`
-      }
+      <claude-org-seats
+        .connection=${this.connections.find((row) => row.id === this.selectedId)}
+        .seats=${seats}
+        .loadError=${this.seatsError}
+        @connection-updated=${(event: CustomEvent<ClaudeOrgConnection>) => {
+          this.connections = this.connections.map((row) =>
+            row.id === event.detail.id ? event.detail : row
+          );
+        }}
+      ></claude-org-seats>
+      <p class="meta">
+        A claimed identity comes from the device. A matching routed session or
+        an admin can verify it.
+      </p>
       ${
         this.settings.composed_settings
           ? html`<div class="code-head">

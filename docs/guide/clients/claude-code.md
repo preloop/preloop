@@ -376,10 +376,21 @@ and uses each seat's Claude subscription.
 4. Members restart Claude Code and sign in to Preloop once from `/mcp`.
    They sign in with their own Preloop account.
 5. Check that it took effect under **Check that it took effect** on the same
-   page. With model routing, each seat is listed with its email and when it
-   was first and last seen, from its first request through the gateway.
+   page. The seat list includes plugin claims and routed seats. A seat email
+   matches an active Preloop member in this account regardless of case. The
+   member owns the discovered Claude Code agent and its inventory. A device
+   keeps its **Claimed** identity until a matching routed session or an admin
+   verifies it. Joining the account also links inventory already reported.
    **Devices** shows the block revision at the last report. Re-copy and
    paste the block after a change to the managed approvals or enrollment key.
+6. To invite new seats, turn on **Invite Claude Team members who are not in
+   Preloop yet** and choose the invitation role. This is off by default.
+   Verified account domains take precedence. If the account has none, set
+   **Fallback invitation domains** (initially the connection’s allowed
+   domains). **Invite claimed seats too** also permits invitations based on
+   the device’s reported address. The connection can issue ten invitations
+   per hour. Revoke a pending invitation on this page or resend its email
+   from **Settings > Invitations**.
 
 Claude Code v2.1.259 or later supports `managedMcpServers`. With a saved
 Team or Enterprise login, Claude Code v2.1.315 or later applies the delivered

@@ -75,6 +75,10 @@ class UserInvitation(Base):
         comment="User who sent the invitation",
     )
 
+    claude_org_connection_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        ForeignKey("claude_org_connection.id", ondelete="SET NULL"), index=True
+    )
+
     token: Mapped[str] = mapped_column(
         String(64),
         nullable=False,

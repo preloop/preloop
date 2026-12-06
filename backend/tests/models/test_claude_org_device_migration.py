@@ -62,8 +62,14 @@ def test_round_trip_keeps_connections_and_retires_credentials(db_session, test_u
     migration = _load_migration()
     policy = _load_migration(POLICY_PATH)
     runner_source = _load_migration(RUNNER_SOURCE_PATH)
+    block = _load_migration(MIGRATION_PATH.with_name("20270128_claude_org_block.py"))
     conn = db_session.connection()
+    seats = _load_migration(
+        MIGRATION_PATH.with_name("20270128_claude_seat_ownership.py")
+    )
     with Operations.context(MigrationContext.configure(conn)):
+        seats.downgrade()
+        block.downgrade()
         runner_source.downgrade()
         policy.downgrade()
         migration.downgrade()
@@ -75,6 +81,8 @@ def test_round_trip_keeps_connections_and_retires_credentials(db_session, test_u
         migration.upgrade()
         policy.upgrade()
         runner_source.upgrade()
+        block.upgrade()
+        seats.upgrade()
 
     inspector = inspect(conn)
     columns = {c["name"] for c in inspector.get_columns("claude_org_device")}

@@ -672,6 +672,7 @@ class CRUDDiscoveryDevice:
         device: dict[str, Any] | None,
         cli_version: str | None,
         reported_by_user_id: UUID | None,
+        reported_by_org_device_id: UUID | None = None,
         now: datetime | None = None,
     ) -> None:
         """Keep the latest machine details a report carried; caller commits.
@@ -709,7 +710,8 @@ class CRUDDiscoveryDevice:
                 setattr(row, field, str(value)[:width] if value else None)
         if cli_version:
             row.cli_version = cli_version[:64]
-        if reported_by_user_id is not None:
+        row.reported_by_org_device_id = reported_by_org_device_id
+        if reported_by_user_id is not None or reported_by_org_device_id is not None:
             row.reported_by_user_id = reported_by_user_id
         row.reported_at = now or datetime.now(UTC)
         db.flush()

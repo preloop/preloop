@@ -4695,11 +4695,7 @@ paths:
       - Claude Organization Connections
       - Claude Organization Connections
       summary: List Claude Org Seats
-      description: 'Seats that have called the gateway through this connection, newest
-        first.
-
-
-        Capped at 200 rows; ``seat_count`` on the connection is the full count.'
+      description: List observed plugin and routed seats, newest first.
       operationId: list_claude_org_seats_api_v1_account_claude_org_connections__connection_id__seats_get
       security:
       - bearerAuth: []
@@ -4722,6 +4718,103 @@ paths:
                   $ref: '#/components/schemas/ClaudeOrgSeat'
                 title: Response List Claude Org Seats Api V1 Account Claude Org Connections  Connection
                   Id  Seats Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/account/claude-org-connections/{connection_id}/seat-invitations:
+    post:
+      tags:
+      - Claude Organization Connections
+      - Claude Organization Connections
+      summary: Invite Claude Org Seat
+      description: Invite an observed seat using the connection's role and identity
+        guards.
+      operationId: invite_claude_org_seat_api_v1_account_claude_org_connections__connection_id__seat_invitations_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: connection_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Connection Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClaudeSeatInvite'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationEmailDelivery'
+        '400':
+          description: A member or a pending invitation already uses the email
+        '402':
+          description: The seat limit or plan does not permit the invitation
+        '403':
+          description: The admin, selected role or email domain is not allowed
+        '404':
+          description: The connection or observed seat was not found
+        '409':
+          description: The connection or seat is ineligible or already invited
+        '429':
+          description: The hourly seat invitation limit was reached
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    get:
+      tags:
+      - Claude Organization Connections
+      - Claude Organization Connections
+      summary: Pending Seat Invitations
+      description: List pending seat invitations, including seats outside the visible
+        seat page.
+      operationId: pending_seat_invitations_api_v1_account_claude_org_connections__connection_id__seat_invitations_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: connection_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Connection Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ClaudeSeatPendingInvite'
+                title: Response Pending Seat Invitations Api V1 Account Claude Org
+                  Connections  Connection Id  Seat Invitations Get
         '422':
           description: Validation Error
           content:
@@ -45129,6 +45222,27 @@ components:
           - type: boolean
           - type: 'null'
           title: Last Error Transient
+        auto_invite:
+          type: boolean
+          title: Auto Invite
+          default: false
+        seat_invitation_domains:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Seat Invitation Domains
+        invite_claimed:
+          type: boolean
+          title: Invite Claimed
+          default: false
+        seat_invitation_role_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Seat Invitation Role Id
         seat_count:
           type: integer
           title: Seat Count
@@ -45212,6 +45326,30 @@ components:
           - type: boolean
           - type: 'null'
           title: Enabled
+        auto_invite:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Auto Invite
+        seat_invitation_domains:
+          anyOf:
+          - items:
+              type: string
+            type: array
+            maxItems: 50
+          - type: 'null'
+          title: Seat Invitation Domains
+        invite_claimed:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Invite Claimed
+        seat_invitation_role_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Seat Invitation Role Id
         discovery_enabled:
           anyOf:
           - type: boolean
@@ -45698,6 +45836,17 @@ components:
         devices.
     ClaudeOrgSeat:
       properties:
+        identity_state:
+          type: string
+          enum:
+          - claimed
+          - verified
+          title: Identity State
+          default: verified
+        has_claimed_devices:
+          type: boolean
+          title: Has Claimed Devices
+          default: false
         email:
           anyOf:
           - type: string
@@ -45747,6 +45896,33 @@ components:
       description: "Live devices by the block revision they last reported.\n\nAttributes:\n\
         \    current: On the current ``revision``.\n    older: On another revision.\n\
         \    unknown: No revision reported yet."
+    ClaudeSeatInvite:
+      properties:
+        email:
+          type: string
+          format: email
+          title: Email
+      type: object
+      required:
+      - email
+      title: ClaudeSeatInvite
+      description: The observed seat an admin selected.
+    ClaudeSeatPendingInvite:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        email:
+          type: string
+          format: email
+          title: Email
+      type: object
+      required:
+      - id
+      - email
+      title: ClaudeSeatPendingInvite
+      description: Invitation metadata safe to show in the seats table.
     ClaudeSubscriptionSyncBundle:
       properties:
         access:
