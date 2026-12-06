@@ -130,6 +130,8 @@ test('the CI fleet-map runner enables its retry reporter under test options', ()
     import { loadConfigFromFile } from 'vite';
     const { config } = await loadConfigFromFile({ command: 'serve', mode: 'test' }, 'vitest.config.ts');
     assert.equal(config.test.retry, 1);
+    assert.equal(config.test.fileParallelism, false);
+    assert.equal(config.test.browser.connectTimeout, 120_000);
     assert.equal(typeof config.test.reporters[1].onTestCaseResult, 'function');
     assert.equal(config.optimizeDeps.retry, undefined);
   `;

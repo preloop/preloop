@@ -33,10 +33,12 @@ export default defineConfig({
         }
       : {}),
     include: ['tests/unit/**/*.test.ts'],
+    fileParallelism: !retryTests,
     browser: {
       enabled: true,
       headless: true,
       provider: playwright(),
+      ...(retryTests ? { connectTimeout: 120_000 } : {}),
       instances: [{ browser: 'chromium' }],
     },
   },

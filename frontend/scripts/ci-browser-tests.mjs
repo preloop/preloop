@@ -41,7 +41,7 @@ function runBrowserTests(files) {
   const temp = fs.mkdtempSync(path.join(tmpdir(), 'preloop-browser-'));
   const sessions = path.join(temp, 'sessions.json');
   const timings = path.join(temp, 'timings.json');
-  const run = targets => {
+  const run = (targets, retry = false) => {
     fs.rmSync(sessions, { force: true });
     fs.rmSync(timings, { force: true });
     const result = spawnSync('./node_modules/.bin/web-test-runner', ['--config', 'web-test-runner.config.mjs', ...targets], {
@@ -49,6 +49,8 @@ function runBrowserTests(files) {
         ...process.env,
         PRELOOP_BROWSER_SESSION_RESULTS: sessions,
         PRELOOP_BROWSER_TIMINGS: timings,
+        // Retry startup failures with one browser page at a time.
+        ...(retry ? { PRELOOP_TEST_CONCURRENCY: '1' } : {}),
       },
       stdio: 'inherit',
     });
@@ -65,7 +67,7 @@ function runBrowserTests(files) {
     if (status === 1) {
       const retryFiles = files.filter(file => first.sessions[file] === 'retry');
       if (retryFiles.length) {
-        const second = run(retryFiles);
+        const second = run(retryFiles, true);
         Object.assign(first.timings, second.timings);
         for (const file of retryFiles) {
           if (second.sessions[file] === 'passed') {
