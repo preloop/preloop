@@ -223,10 +223,15 @@ export class ClaudeOrgSeats extends LitElement {
                             <td>${seat.email ?? 'Email not reported'}</td>
                             <td>${this.memberCell(seat)}</td>
                             <td>
-                              <sl-badge
-                                variant=${seat.identity_state === 'claimed' ? 'warning' : 'neutral'}
-                                >${seat.identity_state === 'claimed' ? 'Claimed' : 'Verified'}</sl-badge
-                              >
+                              ${
+                                seat.identity_state === 'claimed'
+                                  ? html`<sl-badge variant="warning"
+                                      >Claimed</sl-badge
+                                    >`
+                                  : html`<sl-badge variant="neutral"
+                                      >Verified</sl-badge
+                                    >`
+                              }
                               ${seat.identity_state === 'verified' && seat.has_claimed_devices ? html` <sl-badge variant="warning">Claimed devices</sl-badge>` : nothing}
                             </td>
                             <td>${this.lastSeen(seat.first_seen_at)}</td>
