@@ -604,7 +604,10 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         # this transaction, keeping its telemetry enrichment on this row.
         from .telemetry_ingest import CRUDTelemetryIngest
 
-        CRUDTelemetryIngest().supersede_for_gateway_row(db, db_obj)
+        # Internal rows (session summary, titles, ...) describe no client
+        # request, so they never claim a client's telemetry.
+        if (meta_data or {}).get("purpose") not in GATEWAY_USAGE_PURPOSES:
+            CRUDTelemetryIngest().supersede_for_gateway_row(db, db_obj)
 
         # Atomically record spend if estimated_cost is present and > 0.
         # Replay and governance analysis have their own purpose-targeted caps.

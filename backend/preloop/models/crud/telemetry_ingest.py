@@ -19,6 +19,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
+from ..gateway_usage import GATEWAY_USAGE_PURPOSES
 from ..models.api_usage import ApiUsage
 from ..models.gateway_subject import GatewaySubject
 from ..models.user import User
@@ -203,6 +204,14 @@ class CRUDTelemetryIngest:
                     ApiUsage.account_id == account_id,
                     ApiUsage.action_type == GATEWAY_ACTION,
                     ApiUsage.meta_data["client_request_id"].astext == client_request_id,
+                    # Internal rows (session summary, titles) are never the
+                    # client request an event describes.
+                    or_(
+                        ApiUsage.meta_data["purpose"].astext.is_(None),
+                        ApiUsage.meta_data["purpose"].astext.notin_(
+                            sorted(GATEWAY_USAGE_PURPOSES)
+                        ),
+                    ),
                 )
                 .order_by(ApiUsage.timestamp.desc())
                 .limit(1)

@@ -300,6 +300,9 @@ _RUNTIME_SESSION_SUMMARY_REFRESH_EVERY_REQUESTS = 10
 # budgets count them while session traffic counts and search leave them out.
 SESSION_SUMMARY_USAGE_PURPOSE = summary_job.USAGE_PURPOSE
 _SESSION_SUMMARY_ENDPOINT = "session-summary"
+# Attribution keys that identify one client request, never copied onto rows
+# for work Preloop does on the account's behalf.
+_PER_REQUEST_ATTRIBUTION_KEYS = frozenset({"client_request_id"})
 
 # Anthropic subscription-OAuth passthrough. Anthropic validates
 # subscription-OAuth (Claude Code Pro/Max) requests structurally: the first
@@ -12929,8 +12932,16 @@ class OpenAIGatewayService:
         summary_gateway._begin_request_accounting()
         # Same caller attribution (gateway source, IdP subject) as the request
         # that triggered the summary, so its usage row is attributed alike.
+        # Per-request ids stay with the client's row: client telemetry finds
+        # its gateway row by ``client_request_id``.
         summary_gateway.gateway_attribution = (
-            dict(self.gateway_attribution) if self.gateway_attribution else None
+            {
+                key: value
+                for key, value in self.gateway_attribution.items()
+                if key not in _PER_REQUEST_ATTRIBUTION_KEYS
+            }
+            if self.gateway_attribution
+            else None
         )
         # Attribute the usage row to the summarized session without resolving
         # (and possibly creating) one from the credential.
