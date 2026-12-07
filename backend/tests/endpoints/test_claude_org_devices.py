@@ -872,3 +872,122 @@ def test_deleting_connection_kills_keys_and_tokens(
     assert _status(client, token, "running").status_code == 401
     assert _claim(client, org["key"], _claim_body(org["id"])).status_code == 401
     assert crud_api_key.get_by_key(db_session, key=token).is_active is False
+
+
+# --------------------------------------------------------------------------
+# Seats whose plugin could not run (issue #2872)
+# --------------------------------------------------------------------------
+
+MISSING = "/api/v1/claude-org/devices/plugin-missing"
+
+
+def _missing(org_id: str, **overrides: Any) -> dict[str, Any]:
+    return {"org": org_id, "reason": "read_only", "host_ref": _ref("h"), **overrides}
+
+
+def test_plugin_missing_is_recorded_and_shown_on_the_connection(
+    real_client: TestClient, client: TestClient, org: dict
+) -> None:
+    """protects=issue #2872 gap 4: a seat whose plugins directory is read-only
+    reports it with the enrollment key; the connection then shows one
+    read-only seat (a repeat from the same host does not add one) and one
+    not-installed seat from another host; fails_when=the seat stays invisible
+    or is counted twice; no_claim=the console rendering (frontend tests)."""
+    headers = {"Authorization": f"Bearer {org['key']}"}
+    for body in (
+        _missing(org["id"]),
+        _missing(org["id"]),
+        _missing(org["id"], reason="not_installed", host_ref=_ref("other")),
+    ):
+        response = real_client.post(MISSING, headers=headers, json=body)
+        assert response.status_code == 204, response.text
+    rows = client.get(API).json()
+    row = next(r for r in rows if r["id"] == org["id"])
+    assert row["plugin_read_only_seats"] == 1
+    assert row["plugin_not_installed_seats"] == 1
+    assert row["plugin_missing_last_at"] is not None
+
+
+def test_plugin_missing_refuses_another_connection_and_device_tokens(
+    real_client: TestClient, client: TestClient, org: dict
+) -> None:
+    """protects=the route stays confined: the key of this connection cannot
+    report for another one, a device token cannot use the route, and a bad
+    reason is 422; fails_when=a key reports for any org or a device token
+    is accepted; no_claim=none beyond protects."""
+    headers = {"Authorization": f"Bearer {org['key']}"}
+    other = _missing("00000000-0000-4000-8000-0000000000ff")
+    assert real_client.post(MISSING, headers=headers, json=other).status_code == 403
+    bad = _missing(org["id"], reason="something")
+    assert real_client.post(MISSING, headers=headers, json=bad).status_code == 422
+    token = _claim(client, org["key"], _claim_body(org["id"])).json()["token"]
+    device = {"Authorization": f"Bearer {token}"}
+    assert (
+        real_client.post(MISSING, headers=device, json=_missing(org["id"])).status_code
+        == 403
+    )
+
+
+def test_plugin_missing_prunes_old_rows_and_caps_new_seats(
+    real_client: TestClient,
+    db_session: Session,
+    org: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """protects=review of #2941: rows older than the counting window are
+    deleted on the next report, and a connection at the seat cap stores no new
+    seat while known seats still refresh; fails_when=ephemeral containers or a
+    member with the enrollment key grow the table without bound;
+    no_claim=the counting window shown in the console (test above)."""
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import update as sa_update
+
+    from preloop.models.crud import claude_org_plugin_install as install_crud
+
+    headers = {"Authorization": f"Bearer {org['key']}"}
+    body = _missing(org["id"], host_ref=_ref("old"))
+    assert real_client.post(MISSING, headers=headers, json=body).status_code == 204
+    failure = models.ClaudeOrgPluginInstallFailure
+    db_session.execute(
+        sa_update(failure.__table__)
+        .where(failure.__table__.c.host_ref == _ref("old"))
+        .values(last_seen_at=datetime.now(timezone.utc) - timedelta(days=8))
+    )
+    db_session.commit()
+    body = _missing(org["id"], host_ref=_ref("new"))
+    assert real_client.post(MISSING, headers=headers, json=body).status_code == 204
+    db_session.expire_all()
+    refs = {row.host_ref for row in db_session.query(failure).all()}
+    assert refs == {_ref("new")}
+
+    monkeypatch.setattr(install_crud, "MAX_SEATS_PER_CONNECTION", 1)
+    body = _missing(org["id"], host_ref=_ref("third"))
+    assert real_client.post(MISSING, headers=headers, json=body).status_code == 204
+    body = _missing(org["id"], host_ref=_ref("new"), reason="not_installed")
+    assert real_client.post(MISSING, headers=headers, json=body).status_code == 204
+    db_session.expire_all()
+    rows = {row.host_ref: row.reason for row in db_session.query(failure).all()}
+    assert rows == {_ref("new"): "not_installed"}
+
+
+def test_plugin_missing_has_its_own_budget(
+    real_client: TestClient,
+    client: TestClient,
+    org: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """protects=review of #2941: plugin-missing reports from one address are
+    charged to their own budget, so they neither exhaust nor are refused by
+    the claim budget; fails_when=the eleventh report from one address is 429
+    or reports starve claims; no_claim=the exact limits (rate-limit docs)."""
+    monkeypatch.setattr(rate_limit, "_enabled", lambda: True)
+    headers = {"Authorization": f"Bearer {org['key']}"}
+    codes = [
+        real_client.post(
+            MISSING, headers=headers, json=_missing(org["id"], host_ref=_ref(str(i)))
+        ).status_code
+        for i in range(12)
+    ]
+    assert codes == [204] * 12
+    assert _claim(client, org["key"], _claim_body(org["id"])).status_code == 200

@@ -1,6 +1,14 @@
 #!/bin/sh
 # The POSIX arm of the hook command. Windows always uses the same PowerShell
 # implementation, including when Claude Code launches the hook with Git Bash.
+
+# The organization block registers the same events itself and runs these
+# scripts with PRELOOP_HOOK_ORIGIN=org: it reaches headless runs and seats
+# where this plugin is not loaded. With it present, this plugin's own
+# registration steps aside so each event runs once.
+if [ "${PRELOOP_ORG_HOOKS:-}" = 1 ] && [ "${PRELOOP_HOOK_ORIGIN:-}" != org ]; then
+	exit 0
+fi
 case "$(uname -s)" in
 MSYS* | MINGW* | CYGWIN*)
 	CLAUDE_PLUGIN_ROOT=$(cygpath -aw "$CLAUDE_PLUGIN_ROOT") || exit 1

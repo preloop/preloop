@@ -1283,7 +1283,7 @@ func renderHookDecision(source string, decision hookDecision) map[string]interfa
 				message += " " + reason
 			}
 			if decision.ReviewURL != "" {
-				message += " The tool did not run. Ask an administrator to review it in Console > Extensions (" + decision.ReviewURL + ") before asking Claude to retry."
+				message += " " + extensionReviewHint(decision.ReviewURL)
 			} else {
 				message += " The tool did not run. Check the tool permission or review the request in Console > Approvals before asking Claude to retry."
 			}
@@ -1533,4 +1533,16 @@ func legacyClaudeSettingsBearerToken() (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// extensionReviewHintTemplate is the server's review_hint wording
+// (preloop.services.extension_runtime_deny.MESSAGES). The org plugin carries
+// the same sentence inside its deny reasons, so a test pins both to
+// backend/tests/fixtures/claude_org_plugin/denial_messages.json.
+const extensionReviewHintTemplate = "The tool did not run. Ask an administrator to review it in Console > Extensions ({url}) before asking Claude to retry."
+
+// extensionReviewHint tells the developer where an administrator decides on
+// the extension behind a denial.
+func extensionReviewHint(url string) string {
+	return strings.Replace(extensionReviewHintTemplate, "{url}", url, 1)
 }

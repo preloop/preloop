@@ -80,7 +80,10 @@ PreToolUse)
 esac
 
 [ -n "$id" ] && [ -n "$kinds" ] || exit 0
-cache_fresh || unchecked
+cache_fresh || {
+	kick_inventory </dev/null >/dev/null 2>&1
+	unchecked
+}
 
 result=$(decision_lookup "$kinds" "$id")
 decision=${result%%"$TAB"*}

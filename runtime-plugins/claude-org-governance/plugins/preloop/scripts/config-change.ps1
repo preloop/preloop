@@ -1,6 +1,7 @@
 # ConfigChange (PowerShell twin of config-change.sh): background re-inventory,
 # at most once per 60 s.
 . ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $env:CLAUDE_PLUGIN_ROOT 'scripts/lib.ps1'))))
+if (Test-OrgHooksDefer) { exit 0 }
 if (-not (Test-Configured)) { exit 0 }
 Invoke-CliHandoff 'config-change' ''
 if (-not (Test-DataWritable)) { exit 0 }

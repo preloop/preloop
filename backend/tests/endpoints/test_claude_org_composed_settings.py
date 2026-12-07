@@ -74,6 +74,7 @@ def _block_plugins(db: Session, user: models.User) -> None:
                 "extraKnownMarketplaces",
                 "enabledPlugins",
                 "pluginConfigs",
+                "hooks",
                 "env",
             },
         ),

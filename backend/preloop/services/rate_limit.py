@@ -138,6 +138,11 @@ AUTH_EMAIL_SEND = Rule("auth.email_send", 3, 900)
 # and per client address so one host cannot spend a whole org's budget.
 CLAUDE_ORG_CLAIM_KEY = Rule("claude_org.claim", 30, 60)
 CLAUDE_ORG_CLAIM_IP = Rule("claude_org.claim.ip", 10, 60)
+# Reports of seats whose plugin could not run (issue #2872). Each seat
+# reports at most once per ten minutes, so many seats behind one address
+# fit; kept apart from the claim budget so the reports never starve claims.
+CLAUDE_ORG_PLUGIN_MISSING_KEY = Rule("claude_org.plugin_missing", 600, 60)
+CLAUDE_ORG_PLUGIN_MISSING_IP = Rule("claude_org.plugin_missing.ip", 120, 60)
 # Calls with a Claude organization device token, per token.
 CLAUDE_ORG_DEVICE = Rule("claude_org.device", 120, 60)
 # OTLP telemetry ingest per API key.

@@ -25,7 +25,8 @@ backend and the model gateway refuse it through
 A Claude organization's enrollment key (scope ``enrollment:org_device``,
 issue #2864) rides in the organization's managed settings, so every member
 can read it. It may only claim a device token, on
-:data:`CLAUDE_ORG_CLAIM_PATH`. The device token it yields (scope
+:data:`CLAUDE_ORG_CLAIM_PATH`, and report a seat whose plugin could not run,
+on :data:`CLAUDE_ORG_PLUGIN_MISSING_PATH`. The device token it yields (scope
 ``claude_org:device``) may only call the other routes under
 :data:`CLAUDE_ORG_DEVICE_PATH_PREFIX`.
 
@@ -56,8 +57,13 @@ ENROLLMENT_EXCHANGE_PATH = "/api/v1/agents/enrollment/exchange"
 CLAUDE_ORG_ENROLLMENT_SCOPE = "enrollment:org_device"
 #: Scope of a device token claimed with that key (``cod_``).
 CLAUDE_ORG_DEVICE_SCOPE = "claude_org:device"
-#: The one route an org enrollment key may call.
+#: The routes an org enrollment key may call: the claim, and the report of a
+#: seat whose plugin could not run (it has no device token to report with).
 CLAUDE_ORG_CLAIM_PATH = "/api/v1/claude-org/devices/claim"
+CLAUDE_ORG_PLUGIN_MISSING_PATH = "/api/v1/claude-org/devices/plugin-missing"
+CLAUDE_ORG_ENROLLMENT_PATHS = frozenset(
+    {CLAUDE_ORG_CLAIM_PATH, CLAUDE_ORG_PLUGIN_MISSING_PATH}
+)
 #: Routes a device token may call, other than the claim route.
 CLAUDE_ORG_DEVICE_PATH_PREFIX = "/api/v1/claude-org/devices/"
 
@@ -87,17 +93,17 @@ def claude_org_route_allowed(api_key: Any, method: str, path: str) -> bool:
         path: Request path.
 
     Returns:
-        True only for the claim route (enrollment key, exact scopes) or a
-        device route other than claim (device token, exact scopes).
+        True only for the claim and plugin-missing routes (enrollment key,
+        exact scopes) or another device route (device token, exact scopes).
     """
     path = path.rstrip("/")
     scopes = list(getattr(api_key, "scopes", None) or [])
     if scopes == [CLAUDE_ORG_ENROLLMENT_SCOPE]:
-        return method == "POST" and path == CLAUDE_ORG_CLAIM_PATH
+        return method == "POST" and path in CLAUDE_ORG_ENROLLMENT_PATHS
     if scopes == [CLAUDE_ORG_DEVICE_SCOPE]:
         return (
             path.startswith(CLAUDE_ORG_DEVICE_PATH_PREFIX)
-            and path != CLAUDE_ORG_CLAIM_PATH
+            and path not in CLAUDE_ORG_ENROLLMENT_PATHS
         )
     return False
 

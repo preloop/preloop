@@ -72,7 +72,10 @@ export function deliveryOptions(
       Lists extensions on each seat’s device and applies your approvals when a
       skill, command, subagent or MCP server is used. Your organization enables
       a plugin from the public Preloop marketplace. Developers do not need to
-      install it.
+      install it. The block also registers the plugin’s hooks itself, so
+      headless runs (<code>claude -p</code>) and the first session of a fresh
+      container are checked too. A seat whose <code>~/.claude/plugins</code>
+      is read-only cannot install the plugin and is listed above as not checked.
     </p>
     ${
       sections.includes('discovery')
@@ -104,6 +107,9 @@ export function deliveryOptions(
               <legend>If Preloop cannot be reached</legend>
               ${radio('hook_fail_mode', 'open', 'Allow', connection.hook_fail_mode === 'open', () => save({ hook_fail_mode: 'open' }))}
               ${radio('hook_fail_mode', 'closed', 'Block extensions until it can', connection.hook_fail_mode === 'closed', () => save({ hook_fail_mode: 'closed' }))}
+              <p class="meta">
+                Also applies while the plugin is missing on a seat.
+              </p>
             </fieldset>
             <label
               ><input

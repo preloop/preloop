@@ -14,8 +14,15 @@ the account's extension approvals, their pins and the account's
   otherwise ``deny`` with a content-changed reason. The JSON form keeps
   the same verdict and carries pins so the CLI can recheck allowed local
   definitions when invoked.
-* ``unknown`` is ``allow`` in v1; the field exists so the plugin does not
-  change when a deny-unknown option arrives.
+* Every skill, command, custom subagent or MCP server this device reported
+  that nobody has decided on (no approval, or ``unknown``) is ``deny`` with
+  :func:`extension_runtime_deny.undecided_reason` and the console link, so
+  Block means the same on the org route as on the CLI route. A definition
+  provided by an approved plugin is left to that plugin's approval.
+* ``unknown`` stays ``allow``: an extension the device never reported is
+  most often one built into Claude Code (``general-purpose``, ``/help``),
+  which no approval list names. A new definition is denied from the first
+  report that lists it (a config change triggers one within a minute).
 
 Reasons name the organization and never carry an admin's note.
 
@@ -42,13 +49,24 @@ from preloop.models.crud import (
 from preloop.models.crud import extension_enforcement_policy as policies
 from preloop.models.crud.extension_approval import effective_state
 from preloop.schemas.extension_policy import EnforcementOptions
+from preloop.services.extension_runtime_deny import (
+    review_url,
+    undecided_reason,
+    with_review_hint,
+)
 
 #: Agent kind the plugin layer reports and decides for.
 AGENT_KIND = "claude_code"
 #: Most entry lines served; beyond it the header says ``truncated=1``.
 MAX_LINES = 2000
-#: Unknown extensions are allowed in v1.
+#: Extensions the device never reported are allowed (see the module doc).
 UNKNOWN_POLICY = "allow"
+#: Kinds a call can invoke; an undecided one is denied under Block.
+UNDECIDED_KINDS = ("skill", "command", "subagent", "mcp_server")
+#: Kinds one call name can resolve to, folded together.
+_SIBLING = {"command": "skill"}
+#: The managed Preloop MCP server is never a third-party extension.
+MANAGED_MCP_SERVER = "preloop"
 HEADER = "#preloop.decisions.v1"
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
@@ -150,6 +168,7 @@ def build(
     device: models.ClaudeOrgDevice,
     org_name: str,
     discovery: bool = True,
+    base_url: Optional[str] = None,
 ) -> DecisionSet:
     """Build the decision set for one device.
 
@@ -159,6 +178,8 @@ def build(
         org_name: Organization label used in reasons.
         discovery: Whether the connection has discovery on; off gives the
             empty set.
+        base_url: Public Preloop URL for the console link in undecided
+            reasons; omitted when None.
 
     Returns:
         The decision set.
@@ -208,6 +229,7 @@ def build(
                 decision = "deny"
                 reason = f"Content changed since approval by {org}"
         entries.append(Entry(kind, ident, decision, reason, hashes, scope))
+    entries.extend(_undecided(reported, approvals, base_url))
 
     # The cap keeps enforcing lines first: denies, then allows bound to a pin
     # or exact scope. A plain allow decides the same as the unknown fallback,
@@ -221,6 +243,46 @@ def build(
         truncated=truncated,
         revision=_revision(entries, UNKNOWN_POLICY, truncated),
     )
+
+
+def _undecided(
+    reported: dict[tuple[str, str], list[Any]],
+    decided: list[Any],
+    base_url: Optional[str],
+) -> list[Entry]:
+    """Deny lines for reported extensions nobody has approved or unapproved.
+
+    Args:
+        reported: The device's present rows by (kind, id).
+        decided: Approved and Unapproved approvals of this agent kind.
+        base_url: Public Preloop URL for the console link, or None.
+
+    Returns:
+        One ``deny`` entry per undecided (kind, id), sorted.
+    """
+    # A skill and a command share one name space in a call, and the hook lets
+    # a deny line win, so a decision on either kind settles the name.
+    known = {
+        (_SIBLING.get(row.extension_kind, row.extension_kind), row.extension_id)
+        for row in decided
+    }
+    approved_plugins = {
+        row.extension_id.split("@", 1)[0]
+        for row in decided
+        if row.extension_kind == "plugin" and row.approval_state == "approved"
+    }
+    entries: list[Entry] = []
+    for kind, ident in sorted(reported):
+        if kind not in UNDECIDED_KINDS or (_SIBLING.get(kind, kind), ident) in known:
+            continue
+        if kind == "mcp_server" and ident == MANAGED_MCP_SERVER:
+            continue
+        if ":" in ident and ident.split(":", 1)[0] in approved_plugins:
+            continue
+        url = review_url(base_url, AGENT_KIND, kind, ident) if base_url else None
+        reason = with_review_hint(undecided_reason(kind, ident), url)
+        entries.append(Entry(kind, ident, "deny", _clean(reason)))
+    return entries
 
 
 def _cut_rank(entry: Entry) -> int:

@@ -22,7 +22,11 @@ from preloop.models import models
 from preloop.models.crud import crud_extension_approval
 from preloop.models.crud import extension_enforcement_policy as policies
 from preloop.schemas.extension_policy import EnforcementPolicy
-from preloop.services import claude_org_devices, gateway_claude_seat_auth
+from preloop.services import (
+    claude_org_devices,
+    claude_org_hooks,
+    gateway_claude_seat_auth,
+)
 from preloop.services.extension_policy_render import (
     Approval,
     render_overlay_keys,
@@ -138,6 +142,8 @@ REVIEW_MCP = "Connect MCP servers"
 REVIEW_CODE = "Load plugins or other code"
 REVIEW_ENV = "Set environment variables"
 REVIEW_RESTRICT = "Restrict what users can install"
+#: Listed for a ``hooks`` key, counted once (observed 2026-12-07).
+REVIEW_RUN = "Run commands"
 
 WARN_NO_DISCOVERY = (
     "Discovery is off for this connection, so the plugin section is left out. "
@@ -224,6 +230,7 @@ def _review_items(fragment: dict[str, Any]) -> list[str]:
         if count:
             counts[item] = counts.get(item, 0) + count
 
+    add(REVIEW_RUN, 1 if fragment.get("hooks") else 0)
     add(REVIEW_MCP, len(fragment.get("managedMcpServers", {})))
     plugins = [k for k, v in fragment.get("enabledPlugins", {}).items() if v is True]
     add(REVIEW_CODE, len(plugins))
@@ -278,6 +285,13 @@ def revision_of(settings: dict[str, Any]) -> str:
     body = copy.deepcopy(settings)
     for config in body.get("pluginConfigs", {}).values():
         config.get("options", {}).pop("rev", None)
+    for groups in body.get("hooks", {}).values():
+        for group in groups:
+            for hook in group.get("hooks", []):
+                if isinstance(hook.get("command"), str):
+                    hook["command"] = claude_org_hooks.normalize_revision(
+                        hook["command"]
+                    )
     canonical = json.dumps(body, sort_keys=True, separators=(",", ":"))
     return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -286,6 +300,20 @@ def _discovery(
     base_url: str, connection_id: str, hook_fail_mode: str, enrollment_key: str
 ) -> dict[str, Any]:
     plugin = STRICT_PLUGIN_ID if hook_fail_mode == "closed" else PLUGIN_ID
+    # The block's own hooks run the plugin's scripts: org settings reach a
+    # seat after its plugins loaded, so plugin hooks alone miss headless
+    # runs, a fresh container's first session and a read-only plugins
+    # directory (see claude_org_hooks).
+    hooks = claude_org_hooks.block_hooks(
+        plugin=plugin.split("@", 1)[0],
+        options={
+            "url": base_url,
+            "org": connection_id,
+            "enroll": enrollment_key,
+            "rev": claude_org_hooks.REV_PLACEHOLDER,
+        },
+        closed=hook_fail_mode == "closed",
+    )
     return {
         "extraKnownMarketplaces": {
             PRELOOP_MARKETPLACE: {
@@ -303,7 +331,8 @@ def _discovery(
                 }
             }
         },
-        "env": {SYNC_INSTALL_ENV: "1"},
+        "hooks": hooks,
+        "env": {SYNC_INSTALL_ENV: "1", claude_org_hooks.ORG_HOOKS_ENV: "1"},
     }
 
 
@@ -456,6 +485,12 @@ def build_composed(
     revision = revision_of(settings)
     for config in settings.get("pluginConfigs", {}).values():
         config["options"]["rev"] = revision
+    for groups in settings.get("hooks", {}).values():
+        for group in groups:
+            for hook in group["hooks"]:
+                hook["command"] = claude_org_hooks.stamp_revision(
+                    hook["command"], revision
+                )
     return ComposedBlock(
         settings=settings,
         revision=revision,
