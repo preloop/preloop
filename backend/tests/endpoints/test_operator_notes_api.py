@@ -26,6 +26,7 @@ from preloop.models.crud import (
 from preloop.models.db.session import get_db_session as get_db
 from preloop.models.models.managed_agent import ManagedAgent
 from preloop.models.models.runtime_session import RuntimeSession
+from preloop.models.models.user import User
 from preloop.models.models.webhook_endpoint import (
     SOURCE_ACCOUNT,
     WebhookDelivery,
@@ -1047,6 +1048,86 @@ def _start_run(client, token: str, external_id: str) -> str:
     )
     assert response.status_code == 200, response.text
     return response.json()["runtime_session_id"]
+
+
+def test_children_all_queues_distinct_notes_for_live_runs_of_one_agent(
+    client: TestClient,
+    db_session: Session,
+    test_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Five sibling hooks can each claim their own note on one enrollment."""
+    from preloop.services import agent_control_dispatch
+
+    enrolled = client.post(
+        TOKEN_URL,
+        json={
+            "session_source_type": "codex",
+            "session_source_id": "worker-machine",
+            "session_reference": "/workspace",
+        },
+    )
+    assert enrolled.status_code == 201, enrolled.text
+    token = enrolled.json()["token"]
+    agent = _runtime_agent(db_session, test_user)
+    parent = _start_run(client, token, "conductor")
+    headers = {"Authorization": f"Bearer {token}"}
+    children = {}
+    for index in range(5):
+        external = f"worker-{index}"
+        started = client.post(
+            SESSION_START_URL,
+            json={
+                "session_id": external,
+                "source": "codex",
+                "parent_session_id": parent,
+            },
+            headers=headers,
+        )
+        assert started.status_code == 200, started.text
+        children[external] = started.json()["runtime_session_id"]
+
+    # All siblings share the same control transport. Fanout creates notes for
+    # their individual hooks even when the agent could accept a Talk command.
+    monkeypatch.setattr(
+        agent_control_dispatch,
+        "resolve_session_control_mode",
+        lambda *_args, **_kwargs: agent_control_dispatch.SessionControlMode(
+            "command", None, None, agent
+        ),
+    )
+    monkeypatch.setattr("preloop.api.endpoints.operator_notes.CHILDREN_PAGE_SIZE", 2)
+    notes = []
+    cursor = None
+    for _ in range(3):
+        created = client.post(
+            NOTES_URL,
+            json={
+                "children": "all",
+                "parent_session_id": parent,
+                "text": "Report progress.",
+                "children_cursor": cursor,
+            },
+        )
+        assert created.status_code == 201, created.text
+        page = created.json()
+        assert len(page["notes"]) <= 2
+        notes.extend(page["notes"])
+        cursor = page["next_child_cursor"]
+    assert cursor is None
+    assert {note["runtime_session_id"] for note in notes} == set(children.values())
+    assert len({note["note_id"] for note in notes}) == 5
+    assert all(note["command_id"] is None for note in notes)
+    note_by_session = {note["runtime_session_id"]: note["note_id"] for note in notes}
+
+    for external, session_id in children.items():
+        delivery = client.post(
+            PENDING_URL, json={"session_id": external}, headers=headers
+        )
+        assert delivery.status_code == 200, delivery.text
+        assert [note["note_id"] for note in delivery.json()["notes"]] == [
+            note_by_session[session_id]
+        ]
 
 
 def test_session_start_pull_claims_notes_for_the_registered_run(

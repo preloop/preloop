@@ -662,6 +662,7 @@ export interface RuntimeSessionSummary {
   start_directory?: string | null;
   resume_command?: string | null;
   alias?: string | null;
+  supervision_state?: string | null;
   id: string;
   title?: string | null;
   summary?: string | null;

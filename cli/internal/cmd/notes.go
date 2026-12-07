@@ -44,6 +44,7 @@ type operatorNoteCreate struct {
 	Alias             string `json:"alias,omitempty"`
 	ExternalSessionID string `json:"external_session_id,omitempty"`
 	Children          string `json:"children,omitempty"`
+	ChildrenCursor    string `json:"children_cursor,omitempty"`
 	ParentSessionID   string `json:"parent_session_id,omitempty"`
 	ExpiresInSeconds  int    `json:"expires_in_seconds,omitempty"`
 }
@@ -132,7 +133,7 @@ execution is running on.
 
 --alias names an active worker by PRELOOP_SESSION_ALIAS. --external-session-id
 names the harness id. --children latest|all steers live workers spawned by the
-session in PRELOOP_PARENT_SESSION_ID, with a cap of 20.
+session in PRELOOP_PARENT_SESSION_ID.
 
 Spawning workers guide: https://docs.preloop.ai/guide/spawning-workers/
 
@@ -153,7 +154,7 @@ Examples:
 func init() {
 	notesSendCmd.Flags().StringVar(&noteAlias, "alias", "", "spawn-time alias of an active session")
 	notesSendCmd.Flags().StringVar(&noteExternalSessionID, "external-session-id", "", "harness session id, resolved in your account")
-	notesSendCmd.Flags().StringVar(&noteChildren, "children", "", "latest or all live children of PRELOOP_PARENT_SESSION_ID (at most 20)")
+	notesSendCmd.Flags().StringVar(&noteChildren, "children", "", "latest or all live children of PRELOOP_PARENT_SESSION_ID")
 	notesSendCmd.Flags().StringVar(&noteAgentID, "agent", "", "managed agent id to steer, current or next session")
 	notesSendCmd.Flags().StringVar(&noteSessionID, "session", "", "runtime session id, and only that session")
 	notesSendCmd.Flags().StringVar(&noteExecutionID, "execution", "", "flow execution id, resolved to its runtime session")
@@ -209,6 +210,10 @@ func runNotesSend(cmd *cobra.Command, args []string) error {
 		}
 		payload.Children = target.ID
 		payload.ParentSessionID = strings.TrimSpace(os.Getenv(parentSessionEnvVar))
+		external := firstNonEmptyString(os.Getenv("CODEX_THREAD_ID"), os.Getenv("CURSOR_CONVERSATION_ID"), os.Getenv(currentSessionEnvVar))
+		if handoff, ok := readSessionHandoff(external); ok && handoff.ExternalSessionID == external && handoff.RuntimeSessionID != "" {
+			payload.ParentSessionID = handoff.RuntimeSessionID
+		}
 		if payload.ParentSessionID == "" {
 			return errors.New("--children needs PRELOOP_PARENT_SESSION_ID set to the spawning session id")
 		}
@@ -217,17 +222,26 @@ func runNotesSend(cmd *cobra.Command, args []string) error {
 		payload.ExpiresInSeconds = expiresInSeconds
 	}
 
-	var response json.RawMessage
-	if err := client.Post(operatorNotesPath, payload, &response); err != nil {
-		return explainOperatorNoteError(err)
-	}
-
 	if target.Kind == "children" && target.ID == "all" {
 		var batch struct {
 			Notes []operatorNoteResponse `json:"notes"`
 		}
-		if err := json.Unmarshal(response, &batch); err != nil {
-			return err
+		for {
+			var page struct {
+				Notes []operatorNoteResponse `json:"notes"`
+				Next  string                 `json:"next_child_cursor"`
+			}
+			if err := client.Post(operatorNotesPath, payload, &page); err != nil {
+				if len(batch.Notes) > 0 {
+					return fmt.Errorf("queued %d child notes before the next page failed: %w", len(batch.Notes), explainOperatorNoteError(err))
+				}
+				return explainOperatorNoteError(err)
+			}
+			batch.Notes = append(batch.Notes, page.Notes...)
+			if page.Next == "" {
+				break
+			}
+			payload.ChildrenCursor = page.Next
 		}
 		wait := cmd.Flags().Changed("wait")
 		if noteJSON && !wait {
@@ -262,6 +276,11 @@ func runNotesSend(cmd *cobra.Command, args []string) error {
 		}
 		return nil
 	}
+	var response json.RawMessage
+	if err := client.Post(operatorNotesPath, payload, &response); err != nil {
+		return explainOperatorNoteError(err)
+	}
+
 	var note operatorNoteResponse
 	if err := json.Unmarshal(response, &note); err != nil {
 		return err

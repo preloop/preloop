@@ -1987,6 +1987,7 @@ export class PreloopOpenCodePlugin {
         source: this.runtime,
         cwd: this.workingDirectory ?? process.cwd(),
         parent_session_id: process.env.PRELOOP_PARENT_SESSION_ID,
+        spawn_ticket: process.env.PRELOOP_SPAWN_TICKET,
         alias: process.env.PRELOOP_SESSION_ALIAS,
       }).then(() => undefined);
       this.noteSessions.set(sessionID, registration);

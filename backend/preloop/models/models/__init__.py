@@ -573,3 +573,7 @@ from .flow_conversation import FlowConversation, FlowConversationMessage
 
 from .extension_enforcement_policy import ExtensionEnforcementPolicy
 from .extension_policy_delivery import ExtensionPolicyDelivery
+
+from .session_supervision import SessionOutcome, SessionSpawn
+
+__all__ += ["SessionOutcome", "SessionSpawn"]
