@@ -34,7 +34,9 @@ Content-Type: application/json
 | `telemetry.otlp_ingest` | `POST /api/v1/telemetry/otlp/v1/{metrics,logs,traces}` | API key | 600 / 60 s (`PRELOOP_OTLP_INGEST_RATE_LIMIT`) |
 | `claude_org.claim` | `POST /api/v1/claude-org/devices/claim` | org enrollment key | 30 / 60 s |
 | `claude_org.claim.ip` | same | client address | 10 / 60 s |
-| `claude_org.device` | `/api/v1/claude-org/devices/*` other than claim | device token | 120 / 60 s |
+| `claude_org.plugin_missing` | `POST /api/v1/claude-org/devices/plugin-missing` | org enrollment key | 600 / 60 s |
+| `claude_org.plugin_missing.ip` | same | client address | 120 / 60 s |
+| `claude_org.device` | `/api/v1/claude-org/devices/*` other than claim and plugin-missing | device token | 120 / 60 s |
 | `notifications.test_push` | `POST /api/v1/notification-preferences/me/test-push` | user | 5 / 60 s |
 | `trackers.connection_test` | `POST /api/v1/trackers/test-and-list-orgs`, `POST /api/v1/trackers/list-projects-for-org`, `POST /api/v1/trackers` | user | 20 / 60 s |
 | `projects.repository_metadata_lookup` | `POST /api/v1/projects`, `POST /api/v1/projects/{project_id}/refresh` (one budget for GitHub App repository lookups) | account | 60 / 60 s |

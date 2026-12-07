@@ -548,6 +548,7 @@
   "POST /api/v1/ci-identities/{principal_id}/subscriptions": "deny",
   "POST /api/v1/claude-org/devices/bootstrap": "deny",
   "POST /api/v1/claude-org/devices/claim": "deny",
+  "POST /api/v1/claude-org/devices/plugin-missing": "deny",
   "POST /api/v1/claude-org/devices/report": "deny",
   "POST /api/v1/claude-org/devices/status": "deny",
   "POST /api/v1/cost/by-issue/rebuild": "deny",

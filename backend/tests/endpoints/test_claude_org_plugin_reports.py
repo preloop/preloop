@@ -497,6 +497,33 @@ def test_unapproved_skill_is_the_only_deny_line(
     assert "internal note text" not in response.text
 
 
+def test_review_link_falls_back_to_the_request_base_url(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    device: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """protects=review of #2941: with no PRELOOP_URL configured the report and
+    decisions routes build the review link from the request's base URL (the
+    report route used to raise NameError on that path); fails_when=either
+    route errors or links to an empty host; no_claim=a configured URL (test
+    above)."""
+    from preloop.config import settings
+
+    monkeypatch.setattr(settings, "preloop_url", "")
+    _runtime_deny(db_session, test_user)
+    response = _post(client, device, _report([_ext("skill", "deploy-check")]))
+    assert response.status_code == 200, response.text
+    tsv = client.get(DECISIONS, headers={**device["auth"], **TSV})
+    assert tsv.status_code == 200, tsv.text
+    (line,) = [x for x in _tsv_lines(tsv.text) if "deploy-check" in x]
+    assert (
+        "(http://testserver/console/settings/compliance/extensions/claude_code/"
+        "skill/deploy-check)"
+    ) in line
+
+
 def test_block_denies_reported_extensions_nobody_decided(
     client: TestClient, db_session: Session, test_user: models.User, device: dict
 ) -> None:

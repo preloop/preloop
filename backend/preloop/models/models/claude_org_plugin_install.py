@@ -15,6 +15,7 @@ from datetime import datetime
 from sqlalchemy import (
     CheckConstraint,
     DateTime,
+    Index,
     ForeignKey,
     Integer,
     String,
@@ -43,6 +44,11 @@ class ClaudeOrgPluginInstallFailure(Base):
         CheckConstraint(
             "reason IN ('read_only','not_installed')",
             name="ck_claude_org_plugin_install_reason",
+        ),
+        Index(
+            "ix_claude_org_plugin_install_connection_seen",
+            "connection_id",
+            "last_seen_at",
         ),
     )
 

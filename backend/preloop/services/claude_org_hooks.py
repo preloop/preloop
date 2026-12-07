@@ -171,14 +171,24 @@ def _sh(
         'n=$(date +%s); l=$(cat "$s" 2>/dev/null); '
         'case "$l" in ""|*[!0-9]*) l=0;; esac; '
         f"if [ $((n - l)) -ge {MISSING_REPORT_EVERY_S} ]; then "
-        'printf %s "$n" >"$s" 2>/dev/null; '
-        f"h=$( {{ cat /etc/machine-id 2>/dev/null || hostname; id -u; echo {org}; }} "
+        # An image can ship an empty /etc/machine-id: every container would
+        # hash alike, so fall back to a random id kept per user.
+        'm=$(cat "${PRELOOP_MACHINE_ID_FILE:-/etc/machine-id}" 2>/dev/null); '
+        'if [ -z "$m" ]; then i="$HOME/.preloop/claude-org/host-id"; '
+        'm=$(cat "$i" 2>/dev/null); if [ -z "$m" ]; then '
+        "m=$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \\n'); "
+        'mkdir -p "${i%/*}" 2>/dev/null; printf %s "$m" >"$i" 2>/dev/null; fi; '
+        '[ -n "$m" ] || m=$(hostname 2>/dev/null); fi; '
+        f'h=$( {{ echo "$m"; id -u; echo {org}; }} '
         "2>/dev/null | { sha256sum 2>/dev/null || shasum -a 256 2>/dev/null; } "
         "| cut -c1-64); "
         'case "$h" in *[!0-9a-f]*) h=;; esac; [ ${#h} -eq 64 ] || h=; '
+        # The stamp is written only once the report is accepted, so a failed
+        # POST is retried by the next session instead of waiting it out.
         f"( curl -fsS -m 5 -X POST -H {_sh_single('Authorization: Bearer ' + enroll)} "
         f"-H 'Content-Type: application/json' --data {body} "
-        f"{_sh_single(url + MISSING_PATH)} >/dev/null 2>&1 & ) ; fi; "
+        f"{_sh_single(url + MISSING_PATH)} >/dev/null 2>&1 "
+        '&& printf %s "$n" >"$s" 2>/dev/null & ) ; fi; '
     )
     if event == "SessionStart":
         notice = {
@@ -256,15 +266,15 @@ def _ps(
         "$s = Join-Path ([IO.Path]::GetTempPath()) 'preloop-plugin-missing'; "
         "$n = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); $l = 0; "
         "try { $l = [int64]([IO.File]::ReadAllText($s)) } catch {}; "
-        f"if ($n - $l -ge {MISSING_REPORT_EVERY_S}) {{ try {{ "
-        "[IO.File]::WriteAllText($s, [string]$n) } catch {}; "
+        f"if ($n - $l -ge {MISSING_REPORT_EVERY_S}) {{ "
         "$h = -join ([Security.Cryptography.SHA256]::Create().ComputeHash("
         "[Text.Encoding]::UTF8.GetBytes([Environment]::MachineName + ':' + "
         f"[Environment]::UserName + ':{org}')) | ForEach-Object {{ $_.ToString('x2') }}); "
         f"$b = @{{org='{org}'; reason=$w; host_ref=$h}} | ConvertTo-Json -Compress; "
         f"try {{ Invoke-RestMethod -Method Post -Uri '{url}{MISSING_PATH}' "
         f"-Headers @{{Authorization='Bearer {enroll}'}} -ContentType 'application/json' "
-        "-Body $b -TimeoutSec 5 | Out-Null } catch {} }; "
+        "-Body $b -TimeoutSec 5 | Out-Null; "
+        "try { [IO.File]::WriteAllText($s, [string]$n) } catch {} } catch {} }; "
     )
     if event == "SessionStart":
         ro = _ps_hashtable({"systemMessage": NOTICE["read_only"]})

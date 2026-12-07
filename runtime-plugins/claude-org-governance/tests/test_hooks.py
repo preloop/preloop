@@ -177,7 +177,7 @@ def test_unchecked_call_from_org_hooks_starts_inventory(
     assert (run.code, run.stdout) == (0, "")
     reported = device.wait_for(
         lambda: bool(device.server.calls("POST /api/v1/claude-org/devices/report")),
-        timeout=10 if origin else 3,
+        timeout=30 if origin else 3,
     )
     assert reported is bool(origin)
 

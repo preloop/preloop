@@ -25,7 +25,8 @@ backend and the model gateway refuse it through
 A Claude organization's enrollment key (scope ``enrollment:org_device``,
 issue #2864) rides in the organization's managed settings, so every member
 can read it. It may only claim a device token, on
-:data:`CLAUDE_ORG_CLAIM_PATH`. The device token it yields (scope
+:data:`CLAUDE_ORG_CLAIM_PATH`, and report a seat whose plugin could not run,
+on :data:`CLAUDE_ORG_PLUGIN_MISSING_PATH`. The device token it yields (scope
 ``claude_org:device``) may only call the other routes under
 :data:`CLAUDE_ORG_DEVICE_PATH_PREFIX`.
 

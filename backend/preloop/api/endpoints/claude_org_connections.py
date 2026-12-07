@@ -11,7 +11,7 @@ update and delete write audit rows.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, List, Literal, Optional
 from uuid import UUID
 
@@ -33,6 +33,7 @@ from preloop.models.crud import (
     crud_gateway_subject,
     crud_user,
 )
+from preloop.models.crud.claude_org_plugin_install import WINDOW as MISSING_WINDOW
 from preloop.models.db.session import get_db_session
 from preloop.schemas.invitation import InvitationEmailDelivery
 from preloop.schemas.claude_org_connection import (
@@ -192,7 +193,7 @@ def _read_connection(
 
 
 #: How far back seats whose plugin could not run are counted.
-PLUGIN_MISSING_WINDOW = timedelta(days=7)
+PLUGIN_MISSING_WINDOW = MISSING_WINDOW
 
 
 def _missing_summaries(

@@ -2,7 +2,9 @@
 
 ``POST /claude-org/devices/claim`` takes the org enrollment key (``enro_``)
 the organization's managed settings carry and returns a device token
-(``cod_``). Every other route here takes that device token. Neither
+(``cod_``). ``POST /claude-org/devices/plugin-missing`` also takes the
+enrollment key: a seat whose plugin could not run never claimed a device
+token. Every other route here takes the device token. Neither
 credential reaches any other route: see
 :func:`preloop.api.auth.key_scopes.claude_org_route_allowed`.
 
@@ -153,6 +155,33 @@ def org_enrollment_key(
     return api_key
 
 
+def plugin_missing_key(
+    request: Request,
+    token: str = Depends(oauth2_scheme),
+    db: Session = Depends(get_db_session),
+    _ip: None = Depends(
+        rate_limit.limit_by_ip(rate_limit.CLAUDE_ORG_PLUGIN_MISSING_IP)
+    ),
+) -> models.ApiKey:
+    """The authenticated org enrollment key of a plugin-missing report.
+
+    Charged to its own budgets, not the claim's, so a fleet of seats that
+    cannot run the plugin never starves the claims of the seats that can.
+
+    Args:
+        request: The incoming request.
+        token: Bearer token.
+        db: Database session.
+        _ip: Per-address rate limit.
+
+    Returns:
+        The enrollment key.
+    """
+    api_key = _authenticate(db, request, token, CLAUDE_ORG_ENROLLMENT_SCOPE)
+    rate_limit.enforce(rate_limit.CLAUDE_ORG_PLUGIN_MISSING_KEY, str(api_key.id))
+    return api_key
+
+
 def current_device(
     request: Request,
     token: str = Depends(oauth2_scheme),
@@ -234,7 +263,7 @@ def claim_device(
 )
 def post_plugin_missing(
     payload: ClaudeOrgPluginMissing,
-    enrollment_key: models.ApiKey = Depends(org_enrollment_key),
+    enrollment_key: models.ApiKey = Depends(plugin_missing_key),
     db: Session = Depends(get_db_session),
 ) -> Response:
     """Record a seat whose plugin scripts were missing at session start.

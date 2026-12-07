@@ -34,6 +34,12 @@ def upgrade() -> None:
         sa.Column("report_count", sa.Integer(), nullable=False, server_default="1"),
         sa.Column("first_seen_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("last_seen_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime(), server_default=sa.func.now(), nullable=False
+        ),
+        sa.Column(
+            "updated_at", sa.DateTime(), server_default=sa.func.now(), nullable=False
+        ),
         sa.UniqueConstraint(
             "connection_id", "host_ref", name="uq_claude_org_plugin_install_host"
         ),
@@ -47,10 +53,19 @@ def upgrade() -> None:
         "claude_org_plugin_install_failure",
         ["account_id"],
     )
+    op.create_index(
+        "ix_claude_org_plugin_install_connection_seen",
+        "claude_org_plugin_install_failure",
+        ["connection_id", "last_seen_at"],
+    )
 
 
 def downgrade() -> None:
     """Drop the table."""
+    op.drop_index(
+        "ix_claude_org_plugin_install_connection_seen",
+        table_name="claude_org_plugin_install_failure",
+    )
     op.drop_index(
         "ix_claude_org_plugin_install_failure_account_id",
         table_name="claude_org_plugin_install_failure",

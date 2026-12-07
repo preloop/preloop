@@ -10,6 +10,7 @@ import os
 import shutil
 import stat
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +53,7 @@ def home(tmp_path: Path) -> Path:
     curl.write_text(
         '#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done '
         f'>> "{tmp_path}/curl.log"\n'
+        '[ -z "$CURL_FAIL" ] || exit 22\n'
     )
     curl.chmod(0o755)
     return home
@@ -77,6 +79,30 @@ def _run(
     )
 
 
+def _wait(predicate: Any, timeout: float = 10) -> None:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end and not predicate():
+        time.sleep(0.05)
+
+
+def _stamp(home: Path) -> Path:
+    return home.parent / f"preloop-plugin-missing-{os.getuid()}"
+
+
+def _posts(home: Path) -> list[str]:
+    log = home.parent / "curl.log"
+    return log.read_text().splitlines() if log.exists() else []
+
+
+def _host_refs(home: Path) -> list[str]:
+    args = _posts(home)
+    return [
+        json.loads(args[i + 1]).get("host_ref", "")
+        for i, a in enumerate(args)
+        if a == "--data"
+    ]
+
+
 def _plugin(root: Path, plugin: str = "preloop", version: str = "0.2.0") -> Path:
     scripts = root / "cache" / "preloop" / plugin / version / "scripts"
     scripts.mkdir(parents=True)
@@ -91,6 +117,62 @@ def _plugin(root: Path, plugin: str = "preloop", version: str = "0.2.0") -> Path
         '"$CLAUDE_PLUGIN_OPTION_REV"\n'
     )
     return scripts.parent
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_failed_report_is_retried_by_the_next_session(home: Path, shell: str) -> None:
+    """protects=review of #2941: the ten-minute throttle starts only once the
+    server accepted the report, so a 429 or a network error is retried by the
+    next session; fails_when=a failed POST silences the seat for ten minutes;
+    no_claim=the server's rate limits (endpoint tests)."""
+    command = _command(_block(), "SessionStart")
+    _run(shell, command, home, CURL_FAIL="1")
+    _wait(lambda: _posts(home).count("--data") == 1)
+    time.sleep(0.3)
+    assert not _stamp(home).exists()
+    _run(shell, command, home)
+    _wait(lambda: _posts(home).count("--data") == 2)
+    assert _posts(home).count("--data") == 2
+    _wait(lambda: _stamp(home).exists())
+    assert _stamp(home).exists()
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_empty_machine_id_gives_each_container_its_own_host_ref(
+    tmp_path: Path, shell: str
+) -> None:
+    """protects=review of #2941: an image with an empty /etc/machine-id would
+    make every container hash alike and fold into one seat; a random id kept
+    under ~/.preloop keeps them apart and stable per container;
+    fails_when=two containers report the same host_ref, or one container
+    changes its host_ref between sessions; no_claim=hosts with a machine id."""
+    empty = tmp_path / "machine-id"
+    empty.write_text("")
+    refs = []
+    for name in ("a", "b"):
+        root = tmp_path / name
+        root.mkdir()
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        curl = bin_dir / "curl"
+        curl.write_text(
+            '#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done '
+            f'>> "{root}/curl.log"\n'
+        )
+        curl.chmod(0o755)
+        home = root / "home"
+        (home / ".claude").mkdir(parents=True)
+        command = _command(_block(), "SessionStart")
+        _run(shell, command, home, PRELOOP_MACHINE_ID_FILE=str(empty))
+        _wait(lambda h=home: _stamp(h).exists())
+        _stamp(home).unlink()
+        _run(shell, command, home, PRELOOP_MACHINE_ID_FILE=str(empty))
+        _wait(lambda h=home: len(_host_refs(h)) == 2)
+        first, again = _host_refs(home)
+        assert len(first) == 64
+        assert first == again
+        refs.append(first)
+    assert refs[0] != refs[1]
 
 
 @pytest.mark.parametrize("shell", SHELLS)
@@ -189,6 +271,7 @@ def test_read_only_plugins_directory_is_reported_once(home: Path, shell: str) ->
             pytest.skip("running as a user that ignores directory modes")
         command = _command(_block(), "SessionStart")
         first = _run(shell, command, home)
+        _wait(lambda: _stamp(home).exists())
         second = _run(shell, command, home)
     finally:
         plugins.chmod(0o755)
@@ -196,14 +279,8 @@ def test_read_only_plugins_directory_is_reported_once(home: Path, shell: str) ->
     message = json.loads(first.stdout)["systemMessage"]
     assert "plugins directory is read-only" in message
     assert json.loads(second.stdout) == json.loads(first.stdout)
-    log = home.parent / "curl.log"
-    for _ in range(50):
-        if log.exists() and log.read_text().count("--data") == 1:
-            break
-        import time
-
-        time.sleep(0.1)
-    args = log.read_text().splitlines()
+    time.sleep(0.5)
+    args = _posts(home)
     assert args.count("--data") == 1, args
     body = json.loads(args[args.index("--data") + 1])
     assert body["org"] == CONNECTION
