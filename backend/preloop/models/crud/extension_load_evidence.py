@@ -215,10 +215,15 @@ class CRUDExtensionLoadEvidence:
         extension_kind: Optional[str] = None,
         extension_id: Optional[str] = None,
         q: Optional[str] = None,
+        state: Optional[str] = None,
+        after: Optional[tuple[str, str, str]] = None,
         limit: int = 200,
         now: Optional[datetime] = None,
     ) -> list[dict[str, Any]]:
         """Extensions seen in telemetry that no device inventory lists.
+
+        One query: the account decision is outer-joined, so ``state`` filters
+        in SQL and every row carries its ``approval_state``.
 
         Args:
             db: Database session.
@@ -227,14 +232,18 @@ class CRUDExtensionLoadEvidence:
             extension_kind: Filter.
             extension_id: Filter.
             q: Case-insensitive substring of the extension id.
+            state: Only rows whose decision is this (``unknown`` when none).
+            after: Keyset: rows after this (extension kind, id, agent kind).
             limit: Most rows returned.
             now: Clock, for tests.
 
         Returns:
-            Dicts with the key, ``versions``, ``seats``, ``first_loaded_at``
-            and ``last_loaded_at``, ordered by kind and id.
+            Dicts with the key, ``approval_state``, ``versions``, ``seats``,
+            ``first_loaded_at`` and ``last_loaded_at``, ordered by extension
+            kind, id and agent kind.
         """
         model = ExtensionLoadEvidence
+        approval = models.ExtensionApproval
         inventory = models.DiscoveredExtension
         columns = (model.agent_kind, model.extension_kind, model.extension_id)
         listed = (
@@ -262,17 +271,32 @@ class CRUDExtensionLoadEvidence:
                 filters.append(column == value)
         if q and q.strip():
             filters.append(model.extension_id.icontains(q.strip(), autoescape=True))
+        decision = func.coalesce(approval.approval_state, literal("unknown"))
+        if state is not None:
+            filters.append(decision == state)
+        order = (model.extension_kind, model.extension_id, model.agent_kind)
+        if after is not None:
+            filters.append(tuple_(*order) > tuple_(*after))
+        joined = and_(
+            approval.account_id == model.account_id,
+            approval.agent_kind == model.agent_kind,
+            approval.extension_kind == model.extension_kind,
+            approval.extension_id == model.extension_id,
+        )
         rows = db.execute(
             select(
                 *columns,
+                decision,
                 func.array_remove(func.array_agg(func.distinct(model.version)), None),
                 func.count(func.distinct(func.coalesce(model.seat_email, ""))),
                 func.min(model.first_loaded_at),
                 func.max(model.last_loaded_at),
             )
+            .select_from(model)
+            .outerjoin(approval, joined)
             .where(*filters)
-            .group_by(*columns)
-            .order_by(model.extension_kind, model.extension_id, model.agent_kind)
+            .group_by(*columns, approval.approval_state)
+            .order_by(*order)
             .limit(limit)
         ).all()
         return [
@@ -280,13 +304,58 @@ class CRUDExtensionLoadEvidence:
                 "agent_kind": agent,
                 "extension_kind": kind,
                 "extension_id": ext_id,
+                "approval_state": decided,
                 "versions": sorted(versions or []),
                 "seats": int(seats),
                 "first_loaded_at": first,
                 "last_loaded_at": last,
             }
-            for agent, kind, ext_id, versions, seats, first, last in rows
+            for agent, kind, ext_id, decided, versions, seats, first, last in rows
         ]
+
+    def detach_connection(self, db: Session, *, connection_id: Any) -> None:
+        """Fold a connection's rows into its account's unbound rows. Caller commits.
+
+        Deleting a connection sets ``connection_id`` to NULL, which would
+        collide with an unbound row for the same (seat, extension), because
+        the unique key treats NULLs as equal. Each bound row is merged into
+        that row first (earliest first load, latest last load, summed
+        sessions) and then deleted; bound rows without a twin are unbound.
+
+        Args:
+            db: Database session.
+            connection_id: Connection about to be deleted.
+        """
+        model = ExtensionLoadEvidence
+        bound = db.scalars(select(model).where(model.connection_id == connection_id))
+        for row in list(bound):
+            twin = db.scalar(
+                select(model).where(
+                    model.account_id == row.account_id,
+                    model.connection_id.is_(None),
+                    model.seat_email.is_not_distinct_from(row.seat_email),
+                    model.agent_kind == row.agent_kind,
+                    model.extension_kind == row.extension_kind,
+                    model.extension_id == row.extension_id,
+                )
+            )
+            if twin is None:
+                row.connection_id = None
+                continue
+            if _aware(row.last_loaded_at) >= _aware(twin.last_loaded_at):
+                twin.version = row.version or twin.version
+                twin.scope = row.scope or twin.scope
+                twin.last_session_id = row.last_session_id or twin.last_session_id
+            twin.first_loaded_at = min(
+                _aware(twin.first_loaded_at), _aware(row.first_loaded_at)
+            )
+            twin.last_loaded_at = max(
+                _aware(twin.last_loaded_at), _aware(row.last_loaded_at)
+            )
+            twin.session_count += row.session_count
+            db.delete(row)
+            db.flush()
+        db.flush()
 
     def purge_expired(self, db: Session, *, now: Optional[datetime] = None) -> int:
         """Delete rows not loaded within the retention window. Caller commits.

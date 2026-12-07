@@ -1143,7 +1143,7 @@ export class ExtensionInventory extends LitElement {
       row.approval_state === 'approved' &&
       row.approval_mode !== 'any_version';
     return html`<tr class="hashes">
-      <td colspan=${this.selectable ? 7 : 6}>
+      <td colspan=${this.columnCount()}>
         <ul aria-label=${`Content hashes for ${row.extension_id}`}>
           ${(row.content_hashes ?? []).map((bucket) => {
             const pin = bucket.content_hash
@@ -1916,9 +1916,7 @@ export class ExtensionInventory extends LitElement {
         ? [{ content_hash: row.content_hash ?? null, scopes: [row.scope] }]
         : (row.content_hashes ?? []);
     return html`<tr class="extension-details">
-      <td
-        colspan=${this.fingerprint ? (this.selectable ? 6 : 5) : this.selectable ? 7 : 6}
-      >
+      <td colspan=${this.columnCount()}>
         ${'fingerprint' in row ? html`<p>Source: ${SOURCE_LABELS[row.source_kind] ?? label(row.source_kind)} · Enabled: ${label(row.enabled)}</p>` : nothing}
         ${this.facts(row)}
         ${details?.bundles ? html`<p class="plugin-contents">Plugin contents: ${details.bundles.skills} ${details.bundles.skills === 1 ? 'skill' : 'skills'}, ${details.bundles.commands} ${details.bundles.commands === 1 ? 'command' : 'commands'}, ${details.bundles.hooks} ${details.bundles.hooks === 1 ? 'hook' : 'hooks'}, ${details.bundles.mcp_servers} MCP ${details.bundles.mcp_servers === 1 ? 'server' : 'servers'}, ${details.bundles.agents} ${details.bundles.agents === 1 ? 'agent' : 'agents'}</p>` : nothing}
@@ -2028,6 +2026,16 @@ export class ExtensionInventory extends LitElement {
   /** The Loaded column exists only once the account has telemetry evidence. */
   private showLoaded(): boolean {
     return !!this.page?.items.some((row) => row.loaded);
+  }
+
+  /** Columns of the table header, which full-width rows must span. */
+  private columnCount(): number {
+    return (
+      5 +
+      (this.selectable ? 1 : 0) +
+      (this.fingerprint ? 0 : 1) +
+      (this.showLoaded() ? 1 : 0)
+    );
   }
 
   private sortedRows(): (InstalledExtension | ExtensionAggregate)[] {

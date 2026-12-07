@@ -168,7 +168,9 @@ Hooks and MCP servers that only telemetry has seen (no device report lists
 them) appear with the source **Seen in telemetry** and can be approved or
 marked unapproved like any other extension. `GET
 /api/v1/agents/discovery-extensions` returns the same data as `loaded`
-(`null` when the account has no evidence) and `evidence_only`.
+(`null` when the account has no evidence) and `evidence_only`; in the
+account view (`group=extension`) the telemetry-only rows follow the device
+rows through the same `next_cursor`.
 
 ### From a Claude organization
 
@@ -189,8 +191,10 @@ adds the exporter variables to the block you paste into claude.ai:
 ```
 
 The ingest key is minted for the connection when you first pick the section.
-It rotates and revokes with the connection's enrollment key, and disabling
-or deleting the connection revokes it. Events posted with it must carry the
+It rotates and revokes with the connection's enrollment key; after a
+revoke, rotating the enrollment key mints a new one while the section is
+selected. Disabling or deleting the connection revokes it, and its evidence
+is kept without a connection. Events posted with it must carry the
 connection's Claude organization id as `organization.id`; others are dropped
 and counted in the response's `partial_success`. "Include tool details"
 (on by default) sets `OTEL_LOG_TOOL_DETAILS`.

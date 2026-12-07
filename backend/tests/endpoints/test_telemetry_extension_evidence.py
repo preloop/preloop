@@ -527,6 +527,33 @@ def test_connection_delete_keeps_evidence_with_null_connection(
     assert {row.connection_id for row in rows} == {None}
 
 
+def test_connection_delete_folds_into_existing_unbound_rows(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    bound_key: str,
+    connection: models.ClaudeOrgConnection,
+) -> None:
+    """protects=deleting a connection whose seats also have unbound rows for
+    the same extensions (an account-wide key, or an earlier connection to
+    the same organization) succeeds and leaves one row per (seat,
+    extension) with both rows' sessions summed; fails_when=SET NULL hits
+    the NULLS NOT DISTINCT key and the delete raises; no_claim=none
+    beyond protects."""
+    unbound = _key(db_session, test_user)
+    assert _post(client, unbound, _payload(session=SESSION_1)).status_code == 200
+    assert _post(client, bound_key, _payload(session=SESSION_2)).status_code == 200
+    assert len(_rows(db_session, test_user.account_id)) == 2 * len(EXPECTED)
+
+    crud_claude_org_connection.delete_connection(db_session, connection=connection)
+    db_session.expire_all()
+    rows = _rows(db_session, test_user.account_id)
+    assert {(row.extension_kind, row.extension_id) for row in rows} == EXPECTED
+    assert len(rows) == len(EXPECTED)
+    assert {row.connection_id for row in rows} == {None}
+    assert {row.session_count for row in rows} == {2}
+
+
 def test_reduced_event_keeps_no_other_attribute() -> None:
     """protects=the reduced event has exactly the evidence row's fields, so
     tool details in a load event cannot reach storage or logs;

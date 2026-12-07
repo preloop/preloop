@@ -279,7 +279,8 @@ def rotate_enrollment_key(
 
     A key that was already the previous one is deactivated, so at most two
     stay active. A telemetry ingest key, when the connection has one, is
-    rotated the same way in the same call.
+    rotated the same way in the same call; when it has none (after a
+    revoke) and the telemetry section is selected, one is minted.
 
     Args:
         db: Database session (not committed).
@@ -304,6 +305,7 @@ def rotate_enrollment_key(
     telemetry = active_telemetry_keys(db, connection=connection)
     if telemetry:
         _rotate_rows(telemetry, db, now)
+    if telemetry or "telemetry" in (connection.block_sections or []):
         _mint_telemetry_key(db, connection=connection, owner_id=owner_id)
     _audit_connection(
         db, connection, actor_id, AUDIT_KEY_ROTATED, {"telemetry": bool(telemetry)}

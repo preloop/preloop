@@ -18,7 +18,12 @@ from preloop.models.crud import (
     crud_extension_decision_event,
     crud_extension_load_evidence,
 )
-from preloop.models.crud.extension_approval import PinConflictError, PinStateError
+from preloop.models.crud.extension_approval import (
+    PinConflictError,
+    PinStateError,
+    decode_cursor,
+    encode_cursor,
+)
 from preloop.models.db.session import get_db_session
 from preloop.schemas.agent_discovery import AGENT_KIND_PATTERN, HEX_SHA256_PATTERN
 from preloop.schemas.discovered_extension import (
@@ -142,25 +147,56 @@ def _audit_decision(
         )
 
 
+#: Prefix of a cursor into the telemetry-only rows; never valid base64.
+EVIDENCE_CURSOR_PREFIX = "ev."
+
+
+def _evidence_cursor(row: dict[str, Any] | None) -> str:
+    """Cursor to the telemetry-only rows after ``row``, or to their start."""
+    if row is None:
+        return EVIDENCE_CURSOR_PREFIX
+    return EVIDENCE_CURSOR_PREFIX + encode_cursor(
+        [row["extension_kind"], row["extension_id"], row["agent_kind"]]
+    )
+
+
+def _decode_evidence_cursor(cursor: str) -> tuple[str, str, str] | None:
+    """Keyset of an evidence cursor; ``None`` for the start. Raises ValueError."""
+    payload = cursor[len(EVIDENCE_CURSOR_PREFIX) :]
+    if not payload:
+        return None
+    values = decode_cursor(payload, 3, max_value_length=300)
+    assert values is not None
+    return values[0], values[1], values[2]
+
+
 def _with_load_evidence(
     db: Session,
     account_id: UUID,
     items: list[dict[str, Any]],
+    next_cursor: str | None,
     *,
     evidence_only: bool,
+    evidence_after: tuple[str, str, str] | None,
+    limit: int,
     agent_kind: str | None,
     extension_kind: str | None,
     extension_id: str | None,
     q: str | None,
     state: str | None,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], str | None]:
     """Add telemetry ``loaded`` to each item and, when asked, evidence-only rows.
 
     ``loaded`` stays null when the account has no evidence at all, and is
     ``{"seats": 0, "last_loaded_at": null}`` for an extension without any.
+    Evidence-only rows follow the last device page, fill what is left of
+    ``limit``, and continue through an evidence cursor.
+
+    Returns:
+        Items and the next cursor.
     """
     if not crud_extension_load_evidence.has_any(db, account_id=account_id):
-        return items
+        return items, next_cursor
     keys = [
         (row["agent_kind"], row["extension_kind"], row["extension_id"]) for row in items
     ]
@@ -172,26 +208,25 @@ def _with_load_evidence(
         {**row, "loaded": loaded.get(key, empty)}
         for row, key in zip(items, keys, strict=False)
     ]
-    if not evidence_only:
-        return out
-    for row in crud_extension_load_evidence.evidence_only(
+    if not evidence_only or next_cursor is not None:
+        return out, next_cursor
+    budget = limit - len(out)
+    rows = crud_extension_load_evidence.evidence_only(
         db,
         account_id=account_id,
         agent_kind=agent_kind,
         extension_kind=extension_kind,
         extension_id=extension_id,
         q=q,
-    ):
-        approval = crud_extension_approval.get(
-            db,
-            account_id=account_id,
-            agent_kind=row["agent_kind"],
-            extension_kind=row["extension_kind"],
-            extension_id=row["extension_id"],
-        )
-        approval_state = approval.approval_state if approval else "unknown"
-        if state is not None and state != approval_state:
-            continue
+        state=state,
+        after=evidence_after,
+        limit=max(budget, 0) + 1,
+    )
+    if len(rows) > budget:
+        # A full device page leaves no budget: point at the start.
+        rows = rows[:budget]
+        next_cursor = _evidence_cursor(rows[-1] if rows else None)
+    for row in rows:
         out.append(
             {
                 "agent_kind": row["agent_kind"],
@@ -200,8 +235,8 @@ def _with_load_evidence(
                 "device_count": 0,
                 "versions": row["versions"],
                 "source_kinds": [],
-                "approval_state": approval_state,
-                "effective_state": approval_state,
+                "approval_state": row["approval_state"],
+                "effective_state": row["approval_state"],
                 "first_seen_at": row["first_loaded_at"],
                 "last_seen_at": row["last_loaded_at"],
                 "loaded": {
@@ -211,7 +246,7 @@ def _with_load_evidence(
                 "evidence_only": True,
             }
         )
-    return out
+    return out, next_cursor
 
 
 @router.get("/agents/discovery-extensions", response_model=DiscoveredExtensionList)
@@ -241,46 +276,59 @@ def list_extensions(
 
     Every item carries ``loaded``: seats whose Claude Code telemetry reported
     loading it in the last 90 days, null when the account has no telemetry
-    evidence at all. The account view (``group=extension``) also lists, on
-    its first page, extensions seen only in telemetry (``evidence_only``).
+    evidence at all. The account view (``group=extension``) also lists,
+    after its device rows and through the same cursor, extensions seen only
+    in telemetry (``evidence_only``).
     """
     ensure_permission_in_oss(db, current_user, "view_agents")
+    # Extensions only telemetry has seen have no device, source, capability
+    # or reporter, so they join the account view only when no such filter
+    # is set, after its last device page.
+    evidence_view = (
+        group == "extension"
+        and fingerprint is None
+        and source_kind is None
+        and capability is None
+        and person_id is None
+        and approval_mode is None
+    )
+    evidence_after: tuple[str, str, str] | None = None
+    items: list[dict[str, Any]]
+    next_cursor: str | None
     try:
-        items, next_cursor = crud_discovered_extension.list_for_account(
-            db,
-            account_id=account.id,
-            fingerprint=fingerprint,
-            agent_kind=agent_kind,
-            state=state,
-            source_kind=source_kind,
-            group=group,
-            q=q,
-            extension_kind=extension_kind,
-            extension_id=extension_id,
-            capability=capability,
-            person_id=person_id,
-            approval_mode=approval_mode,
-            limit=limit,
-            cursor=cursor,
-        )
+        if cursor is not None and cursor.startswith(EVIDENCE_CURSOR_PREFIX):
+            if not evidence_view:
+                raise ValueError("Invalid cursor")
+            evidence_after = _decode_evidence_cursor(cursor)
+            items, next_cursor = [], None
+        else:
+            items, next_cursor = crud_discovered_extension.list_for_account(
+                db,
+                account_id=account.id,
+                fingerprint=fingerprint,
+                agent_kind=agent_kind,
+                state=state,
+                source_kind=source_kind,
+                group=group,
+                q=q,
+                extension_kind=extension_kind,
+                extension_id=extension_id,
+                capability=capability,
+                person_id=person_id,
+                approval_mode=approval_mode,
+                limit=limit,
+                cursor=cursor,
+            )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="Invalid cursor") from exc
-    # Extensions only telemetry has seen have no device, source, capability
-    # or reporter, so they join only the first page of the account view and
-    # only when no such filter is set.
-    items = _with_load_evidence(
+    items, next_cursor = _with_load_evidence(
         db,
         account.id,
         items,
-        evidence_only=(
-            group == "extension"
-            and cursor is None
-            and fingerprint is None
-            and source_kind is None
-            and capability is None
-            and person_id is None
-            and approval_mode is None
-        ),
+        next_cursor,
+        evidence_only=evidence_view,
+        evidence_after=evidence_after,
+        limit=limit,
         agent_kind=agent_kind,
         extension_kind=extension_kind,
         extension_id=extension_id,

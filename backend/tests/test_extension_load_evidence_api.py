@@ -158,3 +158,96 @@ def test_evidence_for_an_inventoried_extension_is_not_duplicated(
     rows = _grouped(client)
     assert [row["extension_id"] for row in rows] == ["reviewer@community"]
     assert rows[0]["loaded"]["seats"] == 1
+
+
+def test_evidence_only_rows_page_through_the_cursor_within_the_limit(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """protects=telemetry-only extensions follow the device rows through the
+    same ``next_cursor``, every page holds at most ``limit`` items, and each
+    extension appears exactly once; fails_when=rows past a fixed cap are
+    never listed, a page exceeds the caller's limit, or a page repeats
+    rows; no_claim=ordering between device and telemetry-only rows beyond
+    "device rows first"."""
+    assert client.post(REPORTS, json=report()).status_code == 202
+    names = [f"server-{n:02d}" for n in range(7)]
+    for name in names:
+        _evidence(
+            db_session,
+            test_user.account_id,
+            kind="mcp_server",
+            ext_id=name,
+            seat="jane.doe@example.com",
+        )
+    seen: list[str] = []
+    cursor: str | None = None
+    for _ in range(10):
+        params = {"group": "extension", "limit": "3"}
+        if cursor:
+            params["cursor"] = cursor
+        page = client.get(EXTENSIONS, params=params)
+        assert page.status_code == 200, page.text
+        body = page.json()
+        assert len(body["items"]) <= 3
+        seen += [row["extension_id"] for row in body["items"]]
+        cursor = body["next_cursor"]
+        if not cursor:
+            break
+    assert seen == ["reviewer@community", *names]
+    bad = client.get(
+        EXTENSIONS, params={"group": "extension", "cursor": "ev.not-base64!"}
+    )
+    assert bad.status_code == 422
+
+
+def test_evidence_only_approval_states_cost_no_query_per_row(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """protects=the account view reads the decisions of telemetry-only rows
+    in the same query, so the statement count does not grow with them, and
+    the ``state`` filter still applies; fails_when=one approval lookup runs
+    per evidence-only row; no_claim=query plans or index use."""
+    from sqlalchemy import event
+
+    assert client.post(REPORTS, json=report()).status_code == 202
+    engine = db_session.get_bind()
+
+    def count_statements() -> int:
+        statements: list[str] = []
+
+        def record(*args: Any) -> None:
+            if args[2].lstrip().upper().startswith("SELECT"):
+                statements.append(args[2])
+
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            _grouped(client)
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        return len(statements)
+
+    _evidence(
+        db_session,
+        test_user.account_id,
+        kind="mcp_server",
+        ext_id="server-a",
+        seat="jane.doe@example.com",
+    )
+    few = count_statements()
+    for n in range(6):
+        _evidence(
+            db_session,
+            test_user.account_id,
+            kind="mcp_server",
+            ext_id=f"server-b{n}",
+            seat="jane.doe@example.com",
+        )
+        client.put(
+            f"{APPROVALS}/claude_code/mcp_server/server-b{n}",
+            json={"approval_state": "approved"},
+        )
+    assert count_statements() == few
+    approved = _grouped(client, state="approved")
+    assert sorted(row["extension_id"] for row in approved) == [
+        f"server-b{n}" for n in range(6)
+    ]

@@ -2999,9 +2999,11 @@ paths:
 
         loading it in the last 90 days, null when the account has no telemetry
 
-        evidence at all. The account view (``group=extension``) also lists, on
+        evidence at all. The account view (``group=extension``) also lists,
 
-        its first page, extensions seen only in telemetry (``evidence_only``).'
+        after its device rows and through the same cursor, extensions seen only
+
+        in telemetry (``evidence_only``).'
       operationId: list_extensions_api_v1_agents_discovery_extensions_get
       security:
       - bearerAuth: []

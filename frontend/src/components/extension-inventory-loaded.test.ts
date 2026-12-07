@@ -144,4 +144,23 @@ describe('extension inventory: telemetry evidence', () => {
     expect(text(row.querySelector('td.identity'))).not.to.contain('redacted');
     expect(text(row.querySelector('td.loaded'))).to.contain('1 seat');
   });
+
+  // protects=with the Loaded column shown, an expanded row's details and
+  // hash rows span every header column; fails_when=they keep the colspan of
+  // the table without Loaded and leave a short row; no_claim=visual layout
+  // beyond the colspan.
+  it('spans expanded rows across the Loaded column', async () => {
+    const element = await mount(
+      page(inventoried({ seats: 1, last_loaded_at: daysAgo(2) }))
+    );
+    const root = element.shadowRoot!;
+    const columns = root.querySelectorAll('thead th').length;
+    (root.querySelector('.toggle-details') as HTMLElement).click();
+    await waitUntil(() => !!root.querySelector('tr.extension-details'));
+    for (const selector of ['tr.extension-details td', 'tr.hashes td']) {
+      const cell = root.querySelector(selector);
+      expect(cell, selector).to.exist;
+      expect(Number(cell!.getAttribute('colspan')), selector).to.equal(columns);
+    }
+  });
 });

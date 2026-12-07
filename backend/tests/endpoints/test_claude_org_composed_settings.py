@@ -248,6 +248,32 @@ def test_rotation_and_revocation_cover_the_ingest_key(
     assert any("telemetry ingest key" in w for w in result["warnings"])
 
 
+def test_rotation_after_revoke_restores_the_ingest_key(
+    client: TestClient, db_session: Session, test_user: models.User, org: dict
+) -> None:
+    """protects=after a revoke, rotating the enrollment key mints a new
+    ingest key when the telemetry section is selected, as the no-key
+    warning tells the admin; a connection without the section gets none;
+    fails_when=the block stays without telemetry after the rotation, or a
+    key is minted for a connection that never chose the section;
+    no_claim=none beyond protects."""
+    _patch(client, org["id"], block_sections=["telemetry"])
+    assert client.post(f"{API}/{org['id']}/enrollment-key/revoke").status_code == 200
+    rotated = client.post(f"{API}/{org['id']}/enrollment-key/rotate")
+    assert rotated.status_code == 200, rotated.text
+    db_session.expire_all()
+    assert len(_ingest_keys(db_session, test_user, org["id"])) == 1
+    result = _settings(client, org["id"])
+    assert "OTEL_EXPORTER_OTLP_HEADERS" in result["composed_settings"]["env"]
+    assert not any("telemetry ingest key" in w for w in result["warnings"])
+
+    _patch(client, org["id"], block_sections=["tools"])
+    assert client.post(f"{API}/{org['id']}/enrollment-key/revoke").status_code == 200
+    assert client.post(f"{API}/{org['id']}/enrollment-key/rotate").status_code == 200
+    db_session.expire_all()
+    assert _ingest_keys(db_session, test_user, org["id"]) == []
+
+
 def test_block_requires_account_admin(
     client: TestClient, org: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -198,6 +198,9 @@ class CRUDClaudeOrgConnection(CRUDBase[ClaudeOrgConnection]):
             connection: Connection to delete.
             commit: Commit when true, otherwise only flush.
         """
+        from .extension_load_evidence import CRUDExtensionLoadEvidence
+
+        CRUDExtensionLoadEvidence().detach_connection(db, connection_id=connection.id)
         db.delete(connection)
         db.flush()
         if commit:
