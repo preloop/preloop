@@ -535,6 +535,75 @@ describe('Compliance view', () => {
       ),
     ].map((r) => r.getAttribute('data-item'));
 
+  it('shows the Loaded column and telemetry-only rows when evidence exists (#2869)', async () => {
+    // protects=with telemetry evidence the table gains a Loaded column
+    // ("N seats, ...", "Not in the last 90 days") and a telemetry-only row
+    // says "Seen in telemetry" instead of devices, with withheld names shown
+    // as "Name withheld"; fails_when=the column or label is missing, or a
+    // telemetry-only row claims devices; no_claim=server seat counts.
+    const recent = new Date(Date.now() - 2 * 86400000).toISOString();
+    const d = deps({
+      extensions: sinon.spy(async (state: string) => ({
+        items:
+          state === 'unknown'
+            ? [
+                AGG('used-skill', 'unknown', 2, {
+                  loaded: { seats: 4, last_loaded_at: recent },
+                }),
+                AGG('idle-skill', 'unknown', 1, {
+                  loaded: { seats: 0, last_loaded_at: null },
+                }),
+                AGG('example-docs', 'unknown', 0, {
+                  extension_kind: 'mcp_server',
+                  evidence_only: true,
+                  loaded: { seats: 1, last_loaded_at: recent },
+                }),
+                AGG('redacted', 'unknown', 0, {
+                  evidence_only: true,
+                  loaded: { seats: 2, last_loaded_at: recent },
+                }),
+              ]
+            : [],
+        next_cursor: null,
+      })) as never,
+    });
+    const el = await render(d);
+    const root = el.shadowRoot!;
+    const head = root.querySelector('[data-testid="inventory"] thead')!;
+    expect(head.textContent).to.contain('Loaded');
+    const cell = (id: string, col: string) =>
+      root
+        .querySelector(
+          `tr[data-item="ext:claude_code/${id}"] [data-col="${col}"]`
+        )!
+        .textContent!.replace(/\s+/g, ' ')
+        .trim();
+    expect(cell('skill/used-skill', 'loaded')).to.equal('4 seats, 2d ago');
+    expect(cell('skill/idle-skill', 'loaded')).to.equal(
+      'Not in the last 90 days'
+    );
+    expect(cell('mcp_server/example-docs', 'devices')).to.contain(
+      'Seen in telemetry'
+    );
+    expect(cell('skill/used-skill', 'devices')).not.to.contain('telemetry');
+    const withheld = root.querySelector(
+      'tr[data-item="ext:claude_code/skill/redacted"] .item-link'
+    )!;
+    expect(withheld.textContent!.trim()).to.equal('Name withheld');
+  });
+
+  it('has no Loaded column without telemetry evidence (#2869)', async () => {
+    // protects=accounts that send no telemetry see the table unchanged;
+    // fails_when=an empty Loaded column appears; no_claim=none beyond
+    // protects.
+    const el = await render(deps());
+    const head = el.shadowRoot!.querySelector(
+      '[data-testid="inventory"] thead'
+    )!;
+    expect(head.textContent).not.to.contain('Loaded');
+    expect(el.shadowRoot!.querySelector('[data-col="loaded"]')).to.equal(null);
+  });
+
   it('offers subagents as an extension kind and asks the server for them', async () => {
     // protects=custom subagent definitions are filterable like other kinds;
     // fails_when=the kind is missing from the filter or confused with agent

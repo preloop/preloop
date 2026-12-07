@@ -4,17 +4,25 @@ param([string]$Trigger = 'session_start')
 . ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $env:CLAUDE_PLUGIN_ROOT 'scripts/lib.ps1'))))
 $ErrorActionPreference = 'Continue'
 if (-not (Test-Configured)) { exit 0 }
-if (-not (Test-DataWritable)) { exit 0 }
+# Read-only plugin data: claim for this run only, cache in a temp directory
+# (when one is writable) and say so in the report.
+$Stateless = Test-Stateless
+$HttpTimeout = 10
+if ($Stateless) { $HttpTimeout = 4 }
 if (-not (Initialize-Device)) { exit 0 }
-$D = Get-DataDir
+$D = Get-CacheDir
+$DataDir = Get-DataDir
 
-$lock = Join-Path $D 'inventory.lock'
-try { New-Item -ItemType Directory -Path $lock -ErrorAction Stop | Out-Null }
-catch {
-    $at = Read-Text (Join-Path $lock 'at')
-    if ($at -match '^\d+$' -and (Get-Now) - [int64]$at -le 300) { exit 0 }
+$lock = ''
+if ($D) {
+    $lock = Join-Path $D 'inventory.lock'
+    try { New-Item -ItemType Directory -Path $lock -ErrorAction Stop | Out-Null }
+    catch {
+        $at = Read-Text (Join-Path $lock 'at')
+        if ($at -match '^\d+$' -and (Get-Now) - [int64]$at -le 300) { exit 0 }
+    }
+    [IO.File]::WriteAllText((Join-Path $lock 'at'), [string](Get-Now))
 }
-[IO.File]::WriteAllText((Join-Path $lock 'at'), [string](Get-Now))
 
 try {
     $ext = New-Object 'System.Collections.Generic.List[string]'
@@ -140,19 +148,41 @@ try {
     if (Get-Command claude -ErrorAction SilentlyContinue) {
         try { $ccVersion = ((& claude --version 2>$null) -join ' ').Split(' ')[0] } catch { }
     }
-    $bootState = Read-Text (Join-Path $D 'bootstrap-state')
+    $bootState = Read-Text (Join-Path $DataDir 'bootstrap-state')
     if (-not $bootState) { $bootState = 'none' }
     $body = '{"schema":"preloop.plugin-report.v1","session_id":' + (ConvertTo-JsonString $env:CLAUDE_CODE_SESSION_ID) +
         ',"rev":' + (ConvertTo-JsonString (Get-Opt 'REV')) + ',"plugin_version":"' + $script:PluginVersion +
         '","claude_code_version":' + (ConvertTo-JsonString $ccVersion) + ',"trigger":"' + $Trigger +
         '","kind_completeness":' + ($completeness | ConvertTo-Json -Compress) + ',"extensions":[' +
         ($ext -join ',') + '],"bootstrap":{"state":"' + $bootState + '","reason":' +
-        (ConvertTo-JsonString (Read-Text (Join-Path $D 'bootstrap-reason'))) + ',"cli_version":null}}'
+        (ConvertTo-JsonString (Read-Text (Join-Path $DataDir 'bootstrap-reason'))) + ',"cli_version":null}'
+    # Only a stateless device sends the flag: a server from before it
+    # rejects unknown report fields.
+    $statelessField = ''
+    if ($Stateless) { $statelessField = ',"stateless":true' }
+    $body += $statelessField + '}'
     if ($env:PRELOOP_PLUGIN_TEST_CAPTURE) { [IO.File]::WriteAllText($env:PRELOOP_PLUGIN_TEST_CAPTURE, $body) }
 
-    $r = Invoke-Preloop 'POST' '/api/v1/claude-org/devices/report' $body
+    $r = Invoke-Preloop 'POST' '/api/v1/claude-org/devices/report' $body '' $HttpTimeout
+    if ($r.Status -eq 422 -and $statelessField) {
+        # An older server: send the same report without the flag.
+        $r = Invoke-Preloop 'POST' '/api/v1/claude-org/devices/report' ($body.Substring(0, $body.Length - $statelessField.Length - 1) + '}') '' $HttpTimeout
+    }
     if ($r.Status -ne 200) { exit 0 }
     $resp = $r.Body | ConvertFrom-Json
+    $action = [string](Get-Field $resp 'bootstrap.action')
+    function Start-Bootstrap {
+        if ($action -eq 'start' -or $action -eq 'remove') {
+            $env:PRELOOP_STATELESS_TOKEN = $script:StatelessToken
+            & (Get-PowerShellExe) -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $script:ScriptDir 'bootstrap.ps1') $action
+        }
+    }
+    if (-not $D) {
+        # Nowhere to cache the policy or decision set: PreToolUse follows the
+        # built-in fail mode. The starter still reports its skip.
+        Start-Bootstrap
+        exit 0
+    }
     $old = Get-Policy
     $oldRev = ''
     $decAt = $null
@@ -163,7 +193,7 @@ try {
         Remove-Item -LiteralPath $tsv -Force -ErrorAction SilentlyContinue
         $rev = ''; $decAt = $null
     } elseif ($rev -and ($rev -ne $oldRev -or -not (Test-Path -LiteralPath $tsv))) {
-        $dec = Invoke-Preloop 'GET' '/api/v1/claude-org/devices/decisions' '' '' 10 'text/tab-separated-values'
+        $dec = Invoke-Preloop 'GET' '/api/v1/claude-org/devices/decisions' '' '' $HttpTimeout 'text/tab-separated-values'
         if ($dec.Status -eq 200 -and $dec.Body.StartsWith('#preloop.decisions.v1')) {
             Write-Text $tsv $dec.Body
             $decAt = Get-Now
@@ -184,11 +214,8 @@ try {
         ',"bootstrap_mode":' + (ConvertTo-JsonString (Get-Field $resp 'bootstrap.mode')) + "}`n"
     Write-Text (Join-Path $D 'policy.json') $policy
 
-    $action = [string](Get-Field $resp 'bootstrap.action')
-    if ($action -eq 'start' -or $action -eq 'remove') {
-        & (Get-PowerShellExe) -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $script:ScriptDir 'bootstrap.ps1') $action
-    }
+    Start-Bootstrap
 } finally {
-    Remove-Item -LiteralPath $lock -Recurse -Force -ErrorAction SilentlyContinue
+    if ($lock) { Remove-Item -LiteralPath $lock -Recurse -Force -ErrorAction SilentlyContinue }
 }
 exit 0

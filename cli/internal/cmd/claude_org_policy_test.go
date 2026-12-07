@@ -133,7 +133,7 @@ func TestClaudeOrgPolicyInventoryAndReport(t *testing.T) {
 		if app.AgentKind != "claude_code" {
 			continue
 		}
-		if report.Evidence.SchemaVersion != 6 || app.ClaudeOrgPolicy == nil || app.ClaudeOrgPolicy.Fetched {
+		if report.Evidence.SchemaVersion != 7 || app.ClaudeOrgPolicy == nil || app.ClaudeOrgPolicy.OrgPlugin != "not_expected" || app.ClaudeOrgPolicy.Fetched {
 			t.Fatal("device-only evidence missing or misclassified")
 		}
 		for _, ext := range *app.Extensions {
@@ -338,4 +338,94 @@ func TestClaudeOrgPolicyManagedHookPrecedence(t *testing.T) {
 			}
 		})
 	}
+}
+
+// protects=org_plugin derives from org-enabled plugin ids and the profile's
+// installed plugin registry; fails_when=an enablement in the cached remote
+// settings or the device managed settings is ignored, a non-Preloop or false
+// entry counts as expected, or an installed entry is not seen;
+// no_claim=whether Claude Code actually loads the installed plugin.
+func TestClaudeOrgPluginStatus(t *testing.T) {
+	t.Setenv("PRELOOP_DISABLE_TELEMETRY", "true")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("ANTHROPIC_BASE_URL", "")
+	installed := `{"version":2,"plugins":{"preloop@preloop":[{"scope":"user","installPath":"/plugins/preloop","version":"1.0.0"}]}}`
+	strict := `{"version":2,"plugins":{"preloop-strict@preloop":[{"scope":"user","installPath":"/plugins/strict","version":"1.0.0"}]}}`
+	for _, tc := range []struct {
+		name, remote, managed, registry, want string
+	}{
+		{"no source", `{"model":"example"}`, "", installed, "not_expected"},
+		{"disabled or other plugin", `{"enabledPlugins":{"preloop@preloop":false,"example@example":true}}`, "", "", "not_expected"},
+		{"remote missing", `{"enabledPlugins":{"preloop@preloop":true}}`, "", "", "missing"},
+		{"remote other variant installed", `{"enabledPlugins":{"preloop@preloop":true}}`, "", strict, "missing"},
+		{"remote present", `{"enabledPlugins":{"preloop@preloop":true}}`, "", installed, "present"},
+		{"strict present", `{"enabledPlugins":{"preloop-strict@preloop":true}}`, "", strict, "present"},
+		{"managed missing", "", `{"enabledPlugins":{"preloop-strict@preloop":true}}`, "", "missing"},
+		{"managed present", "", `{"enabledPlugins":{"preloop@preloop":true}}`, installed, "present"},
+		{"unreadable registry", `{"enabledPlugins":{"preloop@preloop":true}}`, "", `{"plugins":`, "missing"},
+		// An id with no installation record is malformed (as the extension
+		// inventory treats it), so the plugin is not installed.
+		{"empty install record", `{"enabledPlugins":{"preloop@preloop":true}}`, "", `{"version":2,"plugins":{"preloop@preloop":[]}}`, "missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			deps := inventoryTestDependencies(t, home)
+			if tc.remote != "" {
+				writeInventoryFixture(t, home, ".claude/remote-settings.json", tc.remote)
+			}
+			if tc.registry != "" {
+				writeInventoryFixture(t, home, ".claude/plugins/installed_plugins.json", tc.registry)
+			}
+			managed := ""
+			if tc.managed != "" {
+				writeInventoryFixture(t, home, "managed-settings.json", tc.managed)
+				resolved, err := filepath.EvalSymlinks(filepath.Join(home, "managed-settings.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				managed = resolved
+			}
+			if got := inspectClaudeOrgPolicy(home, deps, managed).OrgPlugin; got != tc.want {
+				t.Fatalf("org_plugin = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// protects=a server without org plugin status still records the schema 6
+// policy summary; fails_when=the 7 to 6 retry keeps org_plugin, drops the
+// policy, or mutates the caller's report; no_claim=fallbacks below schema 6.
+func TestClaudeOrgPluginSchemaFallback(t *testing.T) {
+	exts := []inventoryExtension{{Kind: "hook", ID: "PreToolUse", LoadState: excludedByOrg}}
+	apps := []inventoryReportApplication{{AgentKind: "claude_code", ClaudeOrgPolicy: &claudeOrgPolicy{Fetched: true, OrgPlugin: "missing"}, Extensions: &exts}}
+	report := discoveryReportRequest{Evidence: &inventoryReportEvidence{SchemaVersion: 7, Applications: apps}, Candidates: []discoveryReportCandidate{{Extensions: &exts}}}
+	var response discoveryReportResponse
+	client := &rejectSchemaAbove{max: 6}
+	if err := postInventoryReport(client, report, &response); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.requests) != 2 || response.OrgPolicyOmitted {
+		t.Fatalf("expected one 7 to 6 retry; got %d requests", len(client.requests))
+	}
+	sent, _ := json.Marshal(client.requests[1])
+	if bytes.Contains(sent, []byte("org_plugin")) || !bytes.Contains(sent, []byte("claude_org_policy")) || !bytes.Contains(sent, []byte("load_state")) || client.requests[1].Evidence.SchemaVersion != 6 {
+		t.Fatalf("schema 6 retry has the wrong shape: %s", sent)
+	}
+	if apps[0].ClaudeOrgPolicy.OrgPlugin != "missing" || report.Evidence.SchemaVersion != 7 {
+		t.Fatal("compatibility retry mutated original observations")
+	}
+}
+
+type rejectSchemaAbove struct {
+	max      int
+	requests []discoveryReportRequest
+}
+
+func (c *rejectSchemaAbove) Post(_ string, body interface{}, _ interface{}) error {
+	report := body.(discoveryReportRequest)
+	c.requests = append(c.requests, report)
+	if report.Evidence.SchemaVersion > c.max {
+		return &api.APIError{StatusCode: 422, Body: `{"detail":[{"loc":["body","evidence","schema_version"],"type":"literal_error","input":7}]}`}
+	}
+	return nil
 }

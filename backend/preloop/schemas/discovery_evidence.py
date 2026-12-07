@@ -97,6 +97,7 @@ class ClaudeOrgPolicy(SafeEvidenceModel):
         ]
     ] = Field(max_length=8)
     incomplete: bool = False
+    org_plugin: Literal["present", "missing", "not_expected"] | None = None
 
 
 class ObservedApplication(SafeEvidenceModel):
@@ -156,7 +157,7 @@ class ObservedProfile(SafeEvidenceModel):
 class DiscoveryEvidence(SafeEvidenceModel):
     """Versioned bounded observation, including empty and failed scans."""
 
-    schema_version: Literal[1, 2, 3, 4, 5, 6] = 1
+    schema_version: Literal[1, 2, 3, 4, 5, 6, 7] = 1
     extension_completeness: Literal["complete", "partial", "failed"] | None = None
     extension_errors: list[
         Literal[
@@ -300,6 +301,8 @@ class DiscoveryEvidence(SafeEvidenceModel):
                     raise ValueError(
                         "Claude policy requires a schema 6 Claude Code profile"
                     )
+                if self.schema_version < 7 and app.claude_org_policy.org_plugin:
+                    raise ValueError("Claude org plugin status requires schema 7")
             if self.schema_version < 4 and any(
                 ext.details is not None for ext in (app.extensions or [])
             ):

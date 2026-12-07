@@ -482,6 +482,10 @@ export interface ExtensionAggregateLike {
   details?: { name?: string } | null;
   device_refs?: string[];
   person_ids?: string[];
+  /** Claude Code telemetry evidence (#2869); null when the account has none. */
+  loaded?: { seats: number; last_loaded_at: string | null } | null;
+  /** Seen only in telemetry; no device report lists it. */
+  evidence_only?: boolean;
 }
 
 export interface AgentTypeLike {
@@ -515,6 +519,10 @@ export interface ComplianceItem {
   personIds: string[];
   extension?: ExtensionAggregateLike;
   agent?: AgentTypeLike;
+  /** Telemetry load evidence; undefined for agents, null without telemetry. */
+  loaded?: ExtensionAggregateLike['loaded'];
+  /** Listed only because Claude Code telemetry reported it. */
+  evidenceOnly?: boolean;
 }
 
 export function extensionItem(row: ExtensionAggregateLike): ComplianceItem {
@@ -529,7 +537,12 @@ export function extensionItem(row: ExtensionAggregateLike): ComplianceItem {
   return {
     key: `ext:${row.agent_kind}/${row.extension_kind}/${row.extension_id}`,
     type: 'extension',
-    name: row.details?.name || row.extension_id,
+    // Claude Code withholds names without tool details; the server stores
+    // those loads under the id "redacted".
+    name:
+      row.evidence_only && row.extension_id === 'redacted'
+        ? 'Name withheld'
+        : row.details?.name || row.extension_id,
     context: `${extensionKindLabel(row.extension_kind)} · ${agentLabel(row.agent_kind)}`,
     agentKind: row.agent_kind,
     kind: row.extension_kind,
@@ -542,6 +555,8 @@ export function extensionItem(row: ExtensionAggregateLike): ComplianceItem {
     deviceRefs: row.device_refs ?? [],
     personIds: row.person_ids ?? [],
     extension: row,
+    loaded: row.loaded ?? null,
+    evidenceOnly: !!row.evidence_only,
   };
 }
 

@@ -129,7 +129,7 @@ def test_candidate_index_matches_frozen_migration_predicate() -> None:
     assert module.PREDICATE == AGENT_GATEWAY_INDEX_PREDICATE
     assert AGENT_GATEWAY_PREDICATE == module.PREDICATE.replace(
         "NOT IN (", "NOT IN ('governance_exception_synthesis', "
-    )
+    ).replace("'session_optimization', ", "'session_optimization', 'session_summary', ")
     index = next(i for i in models.ApiUsage.__table__.indexes if i.name == module.INDEX)
     assert [column.name for column in index.columns] == [
         "account_id",

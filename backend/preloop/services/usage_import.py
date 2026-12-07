@@ -394,7 +394,8 @@ def sync_runtime_session_for_record(
 
     Title and summary come from record metadata: ``session_title`` always
     wins, ``session_title_default`` only fills an empty title, and
-    ``session_summary`` replaces the summary. Those writes also reconcile
+    ``session_summary`` only fills an empty summary (the gateway summary job
+    is its writer). Those writes also reconcile
     the session's ``session_summary`` search chunk, so a pushed title is
     findable the same way a plugin title is. An opt-in ``transcript`` is
     stored separately via :func:`add_transcript_activities`, after the
@@ -513,10 +514,11 @@ def sync_runtime_session_for_record(
     summary = _metadata_text(
         record.metadata, "session_summary", MAX_SESSION_SUMMARY_CHARS
     )
-    if summary and (summary != session.summary or session.summary_updated_at is None):
-        # Only a changed summary moves the timestamp. An identical metadata
-        # push must not rewrite the search chunk or stop the column meaning
-        # "when the text changed".
+    if summary and not session.summary:
+        # The gateway summary job owns this column. A client-supplied summary
+        # only fills an empty one, so it names an imported session that has
+        # no gateway traffic but never overwrites a generated summary (or
+        # flips back and forth with it on every push).
         session.summary = summary
         session.summary_updated_at = observed_at
         description_changed = True

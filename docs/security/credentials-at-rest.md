@@ -168,6 +168,7 @@ tracked as follow-up work.
 | `billing_operation.operation_key` | Not a secret: identifier, dedupe or lookup key | `20260912_billing_ops` |
 | `callback_key_binding.signing_key_digest` | Not a secret: identifier, dedupe or lookup key | `20261010_callback_receipt` |
 | `claude_org_connection.enrollment_key_sealed` | Fernet | `20270128_claude_org_block` |
+| `claude_org_connection.telemetry_key_sealed` | Fernet | `20270129_extension_load_evidence` |
 | `chat_connection.credentials_encrypted` | Fernet | `20261002_chat_connections` |
 | `chat_listener.lease_token` | Not a secret: lease ownership marker | `20261027_chat_support` |
 | `chat_work.lease_token` | Not a secret: lease ownership marker | `20261002_chat_connections` |

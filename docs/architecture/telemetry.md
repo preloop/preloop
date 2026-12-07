@@ -25,7 +25,17 @@ enrich the matching gateway usage row (by `x-client-request-id`) or create
 one `telemetry_estimate` row, which a later gateway row for the same request
 replaces in its own transaction; metrics build hourly aggregates only for
 sessions with no log events and no gateway rows. Dedup keys in
-`telemetry_ingest_dedup` make exporter retries no-ops. See
+`telemetry_ingest_dedup` make exporter retries no-ops.
+
+The four extension load events (`plugin_loaded`, `hook_registered`,
+`mcp_server_connection`, `skill_activated`) are reduced to an extension id,
+version and scope and folded by `EvidenceIngestor` into
+`extension_load_evidence`, one row per (seat, extension) with a session
+count. An ingest key minted for a Claude organization connection
+(`context_data.claude_org_connection_id`) only accepts events stamped with
+that organization's id. The extension inventory API reads the table as
+`loaded` and lists telemetry-only extensions; the evidence never verifies a
+device. See
 [Claude client telemetry ingest](../guide/clients/claude-telemetry-ingest.md).
 
 ## Platform analytics extension primitives

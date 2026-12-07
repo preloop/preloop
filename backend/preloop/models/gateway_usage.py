@@ -6,6 +6,7 @@ GATEWAY_USAGE_PURPOSES = frozenset(
         "session_optimization",
         "replay_validation",
         "session_embedding",
+        "session_summary",
         "governance_session_digest",
         "governance_review",
         "governance_exception_synthesis",
@@ -22,10 +23,11 @@ AGENT_GATEWAY_PREDICATE = (
 )
 
 # Frozen to the published 20261017 candidate index. Do not change without an
-# explicit index migration. Live queries additionally exclude synthesis.
+# explicit index migration. Live queries additionally exclude synthesis and
+# session summaries; the index stays a safe superset of both.
 AGENT_GATEWAY_INDEX_PREDICATE = AGENT_GATEWAY_PREDICATE.replace(
     "'governance_exception_synthesis', ", ""
-)
+).replace("'session_summary', ", "")
 
 # Customer reports keep other purpose semantics, but exclude governance analysis
 # regardless of funding. Literal spellings also match generic prepared plans.

@@ -162,6 +162,7 @@ class ClaudeOrgDeviceRead(BaseModel):
     workstation_fingerprint: str | None = None
     device_label: str | None = None
     has_runner: bool = False
+    stateless: bool = False
     first_seen_at: datetime
     last_seen_at: datetime
     last_report_at: Optional[datetime]
@@ -281,6 +282,8 @@ class PluginReport(BaseModel):
         default_factory=list, max_length=200
     )
     bootstrap: Optional[PluginReportBootstrap] = None
+    #: True when the plugin has no writable data directory (issue #2870).
+    stateless: bool = False
 
     _text = field_validator("session_id", "rev", "plugin_version")(_printable)
 

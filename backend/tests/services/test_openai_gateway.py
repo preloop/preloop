@@ -4530,7 +4530,13 @@ def test_plain_key_header_creates_session_and_attributes_usage(db_session, test_
     assert session.runtime_principal_name == "Jane Doe key"
     assert session.parent_session_id is None
 
-    usage = db_session.query(ApiUsage).filter(ApiUsage.api_key_id == api_key.id).one()
+    usage = (
+        db_session.query(ApiUsage)
+        .filter(
+            ApiUsage.api_key_id == api_key.id, ApiUsage.endpoint != "session-summary"
+        )
+        .one()
+    )
     assert usage.runtime_session_id == session.id
     assert usage.auth_subject_type == "api_key"
 
@@ -4587,7 +4593,13 @@ def test_plain_key_invalid_header_is_treated_as_absent(
         db_session, test_user, api_key, client_session_id=client_session_id
     )
     assert _sessions_for(db_session, test_user.account_id) == []
-    usage = db_session.query(ApiUsage).filter(ApiUsage.api_key_id == api_key.id).one()
+    usage = (
+        db_session.query(ApiUsage)
+        .filter(
+            ApiUsage.api_key_id == api_key.id, ApiUsage.endpoint != "session-summary"
+        )
+        .one()
+    )
     assert usage.runtime_session_id is None
 
 
@@ -4661,7 +4673,13 @@ def test_plain_key_stream_attributes_usage(db_session, test_user):
         )
         service.flush_deferred_stream_record()
     assert events
-    usage = db_session.query(ApiUsage).filter(ApiUsage.api_key_id == api_key.id).one()
+    usage = (
+        db_session.query(ApiUsage)
+        .filter(
+            ApiUsage.api_key_id == api_key.id, ApiUsage.endpoint != "session-summary"
+        )
+        .one()
+    )
     session = _sessions_for(db_session, test_user.account_id)[0]
     assert usage.runtime_session_id == session.id
     assert session.session_source_id == f"{api_key.id}:stream-conv"
@@ -4770,7 +4788,13 @@ def test_plain_key_integrity_race_attaches_winner_session(
     _chat_with_plain_key(
         db_session, test_user, api_key, client_session_id=client_session_id
     )
-    usage = db_session.query(ApiUsage).filter(ApiUsage.api_key_id == api_key.id).one()
+    usage = (
+        db_session.query(ApiUsage)
+        .filter(
+            ApiUsage.api_key_id == api_key.id, ApiUsage.endpoint != "session-summary"
+        )
+        .one()
+    )
     assert usage.runtime_session_id == winner.id
 
 

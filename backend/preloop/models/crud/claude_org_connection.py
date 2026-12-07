@@ -33,6 +33,7 @@ UPDATABLE_FIELDS = frozenset(
         "decision_max_age_seconds",
         "block_sections",
         "block_copied_revision",
+        "telemetry_tool_details",
     }
 )
 
@@ -180,6 +181,13 @@ class CRUDClaudeOrgConnection(CRUDBase[ClaudeOrgConnection]):
         connection.enrollment_key_sealed = key
         db.add(connection)
 
+    def store_telemetry_key(
+        self, db: Session, connection: ClaudeOrgConnection, key: str | None
+    ) -> None:
+        """Stage the sealed telemetry ingest key for the composed block (#2869)."""
+        connection.telemetry_key_sealed = key
+        db.add(connection)
+
     def delete_connection(
         self, db: Session, *, connection: ClaudeOrgConnection, commit: bool = True
     ) -> None:
@@ -190,6 +198,9 @@ class CRUDClaudeOrgConnection(CRUDBase[ClaudeOrgConnection]):
             connection: Connection to delete.
             commit: Commit when true, otherwise only flush.
         """
+        from .extension_load_evidence import CRUDExtensionLoadEvidence
+
+        CRUDExtensionLoadEvidence().detach_connection(db, connection_id=connection.id)
         db.delete(connection)
         db.flush()
         if commit:

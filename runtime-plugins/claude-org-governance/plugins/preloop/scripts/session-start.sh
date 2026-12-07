@@ -2,6 +2,11 @@
 # SessionStart: no network in the hook itself. Shows the organization notice
 # once, then lists extensions and refreshes the decision cache in a detached
 # child. Prints nothing else: plain stdout here becomes model context.
+#
+# Stateless mode (the plugin data directory is read-only): there is nowhere to
+# keep a token or record that the notice was shown, so the hook claims,
+# reports and fetches the decision set synchronously, within its timeout, and
+# shows no notice.
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 . "$SCRIPT_DIR/lib.sh"
 configured || exit 0
@@ -20,6 +25,10 @@ if data_writable && [ "$(policy_get notice_pending 2>/dev/null)" = true ]; then
 		printf '{"systemMessage":%s}\n' "$(json_str "$_msg")"
 		printf '%s' "$_key" >"$_d/notice-shown"
 	fi
+fi
+if stateless; then
+	sh "$SCRIPT_DIR/inventory.sh" session_start >/dev/null 2>&1
+	exit 0
 fi
 detach sh "$SCRIPT_DIR/inventory.sh" session_start
 exit 0

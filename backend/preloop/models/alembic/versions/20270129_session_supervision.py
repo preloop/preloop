@@ -6,7 +6,9 @@ from sqlalchemy.dialects.postgresql import JSONB
 from alembic import op
 
 revision = "20270129_session_supervision"
-down_revision = "20270129_flow_execution_notes"
+# Main also forked from flow execution notes (device stateless and extension
+# load evidence, joined by 20270130_org_evidence_merge). Follow that head.
+down_revision = "20270130_org_evidence_merge"
 branch_labels = None
 depends_on = None
 

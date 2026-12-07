@@ -40,7 +40,11 @@ def test_downgrade_then_upgrade_restores_the_model_shape(db_session):
     seats = _load_migration(
         MIGRATION_PATH.with_name("20270128_claude_seat_ownership.py")
     )
+    evidence = _load_migration(
+        MIGRATION_PATH.with_name("20270129_extension_load_evidence.py")
+    )
     with Operations.context(MigrationContext.configure(connection)):
+        evidence.downgrade()
         seats.downgrade()
         block.downgrade()
         runner_source.downgrade()
@@ -54,6 +58,7 @@ def test_downgrade_then_upgrade_restores_the_model_shape(db_session):
         runner_source.upgrade()
         block.upgrade()
         seats.upgrade()
+        evidence.upgrade()
 
     inspector = inspect(connection)
     columns = {c["name"] for c in inspector.get_columns("claude_org_connection")}

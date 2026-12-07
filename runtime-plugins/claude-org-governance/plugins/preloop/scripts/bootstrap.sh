@@ -27,9 +27,15 @@ status() {
 			"$1" "$(json_str "$2")" "$(json_str "${3:-}")")"
 }
 
-# skip reason: reported, nothing written outside the plugin data dir.
+# skip reason: reported, nothing written outside the plugin data dir. A skip
+# is posted once per reason, plugin version and block revision; the server
+# also stops answering `start` after a skip that does not pass on its own,
+# which is what keeps a stateless device from posting it again.
 skip() {
+	_skey="$1:$PRELOOP_PLUGIN_VERSION:$(opt_rev)"
+	[ "$(cat "$D/bootstrap-skip" 2>/dev/null)" = "$_skey" ] && exit 0
 	status skipped "$1"
+	[ "$HTTP_STATUS" = 200 ] && printf '%s' "$_skey" >"$D/bootstrap-skip" 2>/dev/null
 	exit 0
 }
 
@@ -63,6 +69,9 @@ if [ -d "$HOME/.preloop" ]; then
 else
 	[ -w "$HOME" ] || skip read_only
 fi
+# A read-only plugin data directory holds no device token for the CLI to
+# exchange, and the environment is not one a resident service belongs in.
+stateless && skip read_only
 sha_tool >/dev/null || skip no_sha_tool
 case "$(os_name)" in
 darwin) command -v launchctl >/dev/null 2>&1 || skip no_service_manager ;;

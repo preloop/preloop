@@ -35,6 +35,7 @@ from sqlalchemy.orm import Session
 from preloop.api.auth.key_scopes import (
     CLAUDE_ORG_DEVICE_SCOPE,
     CLAUDE_ORG_ENROLLMENT_SCOPE,
+    TELEMETRY_INGEST_SCOPE,
 )
 from preloop.models import models
 from preloop.models.crud.claude_org_device import OFFBOARD_CONNECTION_RETIRED
@@ -66,6 +67,8 @@ MAX_DEVICES_PER_EMAIL = 5
 
 ENROLLMENT_KEY_PREFIX = "enro_"
 DEVICE_TOKEN_PREFIX = "cod_"
+#: Telemetry ingest key minted for a connection (issue #2869).
+TELEMETRY_KEY_PREFIX = "otel_"
 
 AUDIT_RESOURCE = "claude_org_device"
 AUDIT_CLAIMED = "claude_org_device_claimed"
@@ -78,6 +81,7 @@ AUDIT_STATUS = "claude_org_device_status"
 AUDIT_KEY_MINTED = "claude_org_enrollment_key_minted"
 AUDIT_KEY_ROTATED = "claude_org_enrollment_key_rotated"
 AUDIT_KEY_REVOKED = "claude_org_enrollment_key_revoked"
+AUDIT_TELEMETRY_KEY_MINTED = "claude_org_telemetry_key_minted"
 
 
 def utcnow() -> datetime:
@@ -122,6 +126,19 @@ def _naive(value: datetime) -> datetime:
 # --------------------------------------------------------------------------
 
 
+def _active_keys(
+    db: Session, *, connection: models.ClaudeOrgConnection, scope: str
+) -> list[models.ApiKey]:
+    rows = crud_api_key.list_active_by_context_value(
+        db,
+        account_id=connection.account_id,
+        context_key=CONNECTION_CONTEXT,
+        value=str(connection.id),
+        scopes=[scope],
+    )
+    return [row for row in rows if not row.is_expired]
+
+
 def active_enrollment_keys(
     db: Session, *, connection: models.ClaudeOrgConnection
 ) -> list[models.ApiKey]:
@@ -134,14 +151,78 @@ def active_enrollment_keys(
     Returns:
         Active, unexpired keys with the enrollment scope (at most two).
     """
-    rows = crud_api_key.list_active_by_context_value(
+    return _active_keys(db, connection=connection, scope=CLAUDE_ORG_ENROLLMENT_SCOPE)
+
+
+def active_telemetry_keys(
+    db: Session, *, connection: models.ClaudeOrgConnection
+) -> list[models.ApiKey]:
+    """The connection's usable telemetry ingest keys, newest first (#2869).
+
+    Args:
+        db: Database session.
+        connection: The connection.
+
+    Returns:
+        Active, unexpired ``telemetry:ingest`` keys bound to the connection
+        (at most two: current and, after a rotation, previous).
+    """
+    return _active_keys(db, connection=connection, scope=TELEMETRY_INGEST_SCOPE)
+
+
+def _mint_telemetry_key(
+    db: Session, *, connection: models.ClaudeOrgConnection, owner_id: Any
+) -> str:
+    _key, secret = crud_api_key.create_runtime_key(
         db,
+        name=f"Claude organization telemetry: {connection.name}",
         account_id=connection.account_id,
-        context_key=CONNECTION_CONTEXT,
-        value=str(connection.id),
-        scopes=[CLAUDE_ORG_ENROLLMENT_SCOPE],
+        user_id=owner_id,
+        scopes=[TELEMETRY_INGEST_SCOPE],
+        context_data={CONNECTION_CONTEXT: str(connection.id)},
+        key_value=f"{TELEMETRY_KEY_PREFIX}{secrets.token_urlsafe(32)}",
+        commit=False,
     )
-    return [row for row in rows if not row.is_expired]
+    crud_claude_org_connection.store_telemetry_key(db, connection, secret)
+    return secret
+
+
+def ensure_telemetry_key(
+    db: Session,
+    *,
+    connection: models.ClaudeOrgConnection,
+    owner_id: Any,
+    actor_id: Any,
+) -> bool:
+    """Mint the connection's telemetry ingest key when it has none.
+
+    The key can only post telemetry, and the receiver accepts from it only
+    events stamped with the connection's organization. It is rotated and
+    revoked together with the enrollment key.
+
+    Args:
+        db: Database session (not committed).
+        connection: The connection.
+        owner_id: User who owns the key.
+        actor_id: Admin who caused it, for the audit row.
+
+    Returns:
+        True when a key was minted.
+    """
+    if active_telemetry_keys(db, connection=connection):
+        return False
+    _mint_telemetry_key(db, connection=connection, owner_id=owner_id)
+    _audit_connection(db, connection, actor_id, AUDIT_TELEMETRY_KEY_MINTED, {})
+    return True
+
+
+def _rotate_rows(rows: list[models.ApiKey], db: Session, now: datetime) -> None:
+    for row in rows:
+        if row.expires_at is None:
+            row.expires_at = _naive(now + ROTATION_GRACE)
+        else:
+            row.is_active = False
+        db.add(row)
 
 
 def _mint_enrollment_key(
@@ -197,7 +278,9 @@ def rotate_enrollment_key(
     """Mint a new current key; the current one gets seven days.
 
     A key that was already the previous one is deactivated, so at most two
-    stay active.
+    stay active. A telemetry ingest key, when the connection has one, is
+    rotated the same way in the same call; when it has none (after a
+    revoke) and the telemetry section is selected, one is minted.
 
     Args:
         db: Database session (not committed).
@@ -219,14 +302,21 @@ def rotate_enrollment_key(
             row.is_active = False
         db.add(row)
     secret = _mint_enrollment_key(db, connection=connection, owner_id=owner_id)
-    _audit_connection(db, connection, actor_id, AUDIT_KEY_ROTATED, {})
+    telemetry = active_telemetry_keys(db, connection=connection)
+    if telemetry:
+        _rotate_rows(telemetry, db, now)
+    if telemetry or "telemetry" in (connection.block_sections or []):
+        _mint_telemetry_key(db, connection=connection, owner_id=owner_id)
+    _audit_connection(
+        db, connection, actor_id, AUDIT_KEY_ROTATED, {"telemetry": bool(telemetry)}
+    )
     return secret, previous_expires_at
 
 
 def revoke_enrollment_keys(
     db: Session, *, connection: models.ClaudeOrgConnection, actor_id: Any
 ) -> int:
-    """Deactivate every enrollment key of the connection at once.
+    """Deactivate every enrollment and telemetry key of the connection.
 
     Args:
         db: Database session (not committed).
@@ -234,15 +324,23 @@ def revoke_enrollment_keys(
         actor_id: Admin, for the audit row (``None`` for cascades).
 
     Returns:
-        Keys deactivated.
+        Enrollment keys deactivated.
     """
     rows = active_enrollment_keys(db, connection=connection)
-    for row in rows:
+    telemetry = active_telemetry_keys(db, connection=connection)
+    for row in [*rows, *telemetry]:
         row.is_active = False
         db.add(row)
     crud_claude_org_connection.store_enrollment_key(db, connection, None)
+    crud_claude_org_connection.store_telemetry_key(db, connection, None)
     db.flush()
-    _audit_connection(db, connection, actor_id, AUDIT_KEY_REVOKED, {"count": len(rows)})
+    _audit_connection(
+        db,
+        connection,
+        actor_id,
+        AUDIT_KEY_REVOKED,
+        {"count": len(rows), "telemetry_count": len(telemetry)},
+    )
     return len(rows)
 
 

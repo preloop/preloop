@@ -1235,6 +1235,13 @@ def _register_control_plane_routes(
         prefix="/api/v1",
         tags=["Runtime Sessions"],
     )
+    # Human items ("Needs you") for the CLI's local MCP bridge. Before
+    # account.router: its "GET /agents/{agent_id}" route would otherwise
+    # capture "GET /agents/items" and authenticate the agent's credential as
+    # a user session, refusing durable managed-agent keys.
+    from preloop.api.endpoints import agent_items
+
+    app.include_router(agent_items.router, prefix="/api/v1")
     app.include_router(
         account.router,
         prefix="/api/v1",
@@ -1616,10 +1623,6 @@ def _register_control_plane_routes(
     from preloop.api.endpoints import session_supervision
 
     app.include_router(session_supervision.router, prefix="/api/v1")
-    # Human items ("Needs you") for the CLI's local MCP bridge.
-    from preloop.api.endpoints import agent_items
-
-    app.include_router(agent_items.router, prefix="/api/v1")
     from preloop.api.endpoints import chat
 
     app.include_router(chat.router, prefix="/api/v1")

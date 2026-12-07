@@ -17,5 +17,12 @@ if (Test-DataWritable) {
         }
     }
 }
+if (Test-Stateless) {
+    # Read-only plugin data: claim, report and fetch the decision set now,
+    # within the hook's timeout, so this session's checks have a cache. No
+    # notice: it cannot be recorded as shown.
+    & (Get-PowerShellExe) -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $script:ScriptDir 'inventory.ps1') 'session_start' *> $null
+    exit 0
+}
 Start-Detached 'inventory.ps1' @('session_start')
 exit 0

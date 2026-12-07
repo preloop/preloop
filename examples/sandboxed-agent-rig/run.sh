@@ -11,7 +11,7 @@
 #                         ro-everything, wrong-owner, no-login, stale-login,
 #                         subscription-picker, extension-enforcement,
 #                         approve-pins, project-scope, device-identity,
-#                         team-compose,
+#                         team-compose, org-plugin,
 #                         discovery-freshness)
 #   KEEP=1 ./run.sh       leave the stack running afterwards
 #
@@ -22,7 +22,7 @@ cd "$(dirname "$0")"
 export PRELOOP_DISABLE_TELEMETRY=true
 VARIANTS=("$@")
 if [ ${#VARIANTS[@]} -eq 0 ]; then
-  VARIANTS=(writable ro-settings ro-native recreate ro-everything wrong-owner no-login stale-login subscription-picker extension-enforcement approve-pins project-scope device-identity team-compose)
+  VARIANTS=(writable ro-settings ro-native recreate ro-everything wrong-owner no-login stale-login subscription-picker extension-enforcement approve-pins project-scope device-identity team-compose org-plugin)
 fi
 OUT=out
 FAILURES=0
@@ -35,6 +35,8 @@ redact() {
     -e 's/agt_[A-Za-z0-9_-]{8,}/agt_<redacted>/g' \
     -e 's/sk-ant-[A-Za-z0-9_-]{8,}/sk-ant-<redacted>/g' \
     -e 's/plr1\.[A-Za-z0-9_-]{16,}/plr1.<resume token>/g' \
+    -e 's/enro_[A-Za-z0-9_-]{8,}/enro_<redacted>/g' \
+    -e 's/cod_[A-Za-z0-9_-]{8,}/cod_<redacted>/g' \
     -e 's/\r$//'
 }
 
@@ -219,6 +221,9 @@ start_stack() {
   seed_settings stale-login ""
   seed_settings team ""
   seed_settings recreate ""
+  # The organization plugin image bakes the marketplace built from this
+  # checkout (compose additional_contexts).
+  sh ../../runtime-plugins/claude-org-governance/build/build-marketplace.sh state/marketplace
   compose build --quiet
   compose up -d --wait postgres nats mock-anthropic preloop
   compose up -d --wait \
@@ -1010,9 +1015,7 @@ RIG-MARKER-PROJECT-SKILL
   call "Reviewed change: runs." '{"name":"Skill","input":{"skill":"release-notes"}}' go
   expect_here "ACK seen=RIG-MARKER-PROJECT-SKILL"
 
-  note "Approve any version, with a reason, for a trusted source: edits keep running."
-  api PUT /agents/extension-approvals/claude_code/skill/release-notes '{"approval_state": "approved", "content_scope": "any"}' | cut -c1-120 | tee -a "$TRANSCRIPT"
-  expect_here "422"
+  note "Approve any version, with an optional reason, for a trusted source: edits keep running."
   api PUT /agents/extension-approvals/claude_code/skill/release-notes '{"approval_state": "approved", "content_scope": "any", "note": "Maintained in this repository"}' | cut -c1-120 | tee -a "$TRANSCRIPT"
   run "$svc" "printf 'Another edit.\n' >> ~/work/.claude/skills/release-notes/SKILL.md; cd ~/work && preloop agents discover --report --project . --device-ref rig-approve-pins --no-onboard-prompt >/dev/null 2>&1; echo reported"
   approval_view skill release-notes | tee -a "$TRANSCRIPT"
@@ -1343,12 +1346,139 @@ JSON
   expect_here "offboarded"
 }
 
+# --- The organization plugin in a read-only container (#2870) -------------
+# Recipe B: no claude.ai organization settings reach the container, so the
+# image owner mounts the connection's block as managed-settings.json with the
+# marketplace declared as a directory baked into the image. ~/.claude/plugins
+# is read-only, so the plugin runs stateless: it claims, reports and fetches
+# decisions at every SessionStart and keeps nothing.
+RIG_ORG_UUID=00000000-0000-4000-8000-0000000000c8
+
+# org_devices <connection id>: the connection's device rows and how many
+# bootstrap states the devices posted, as an admin sees them through the API.
+org_devices() {
+  compose exec -T -e RIG_TOKEN="$RIG_PRELOOP_TOKEN" -e RIG_CONNECTION="$1" preloop python - <<'PY'
+import json, os, urllib.request
+
+def get(path):
+    request = urllib.request.Request(
+        "http://127.0.0.1:8000/api/v1" + path,
+        headers={"Authorization": "Bearer " + os.environ["RIG_TOKEN"]},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response)
+
+page = get("/account/claude-org-connections/%s/devices" % os.environ["RIG_CONNECTION"])
+rows = page["items"]
+for row in rows:
+    print(
+        "org device: email=%s stateless=%s bootstrap=%s/%s plugin=%s last_report=%s"
+        % (row["seat_email"], row["stateless"], row["bootstrap_state"],
+           row["bootstrap_reason"], row["plugin_version"], bool(row["last_report_at"]))
+    )
+posts = get("/audit-logs?action=claude_org_device_status&limit=100")
+items = posts.get("items") or posts.get("logs") or []
+print("org devices: rows=%d bootstrap_posts=%d" % (len(rows), len(items)))
+PY
+}
+
+variant_org_plugin() {
+  local svc=agent-org-plugin connection
+  begin org-plugin "Organization plugin baked into an image: managed settings file, plugins directory read-only, stateless"
+
+  note "Admin: connect the Claude organization, turn on discovery with automatic bootstrap, and deny unapproved extensions at runtime (console; here through the API)."
+  api PUT /agents/extension-policy/claude_code '{"options": {"deny_unapproved_at_runtime": true}}' | cut -c1-60 | tee -a "$TRANSCRIPT"
+  mkdir -p state/org-plugin/plugins/data/preloop-preloop
+  compose exec -T -e RIG_TOKEN="$RIG_PRELOOP_TOKEN" -e RIG_ORG="$RIG_ORG_UUID" preloop python - \
+    >state/org-plugin/managed-settings.json 2>state/org-plugin/setup.log <<'PY'
+import json, os, sys, urllib.request
+
+def call(method, path, body=None):
+    request = urllib.request.Request(
+        "http://127.0.0.1:8000/api/v1" + path,
+        data=json.dumps(body).encode() if body is not None else None,
+        method=method,
+        headers={"Authorization": "Bearer " + os.environ["RIG_TOKEN"], "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response)
+
+base = "/account/claude-org-connections"
+created = call("POST", base, {"name": "Example Org", "claude_organization_uuid": os.environ["RIG_ORG"]})
+patched = call("PATCH", base + "/" + created["id"], {"discovery_enabled": True, "bootstrap_mode": "auto"})
+print("enrollment key returned once:", bool(patched.get("enrollment_key")), file=sys.stderr)
+block = call("GET", base + "/" + created["id"] + "/managed-settings?discovery=true&tools=false&routing=false&overlay=false")
+settings = block["composed_settings"]
+# Recipe B: the image's directory marketplace instead of the GitHub source,
+# and the forwarded loopback address instead of the stack-internal URL.
+settings["extraKnownMarketplaces"]["preloop"] = {
+    "source": {"source": "directory", "path": "/opt/preloop-marketplace"}
+}
+for config in settings["pluginConfigs"].values():
+    config["options"]["url"] = "http://127.0.0.1:8000"
+json.dump(settings, sys.stdout, indent=1)
+print(created["id"], file=sys.stderr)
+PY
+  redact < state/org-plugin/setup.log | tee -a "$TRANSCRIPT"
+  connection=$(tail -n 1 state/org-plugin/setup.log)
+  chmod 644 state/org-plugin/managed-settings.json
+  note "Image owner: the block as /etc/claude-code/managed-settings.json (key redacted here)."
+  redact < state/org-plugin/managed-settings.json | tee -a "$TRANSCRIPT"
+  compose up -d --wait org-plugin-net agent-org-plugin 2>&1 | tail -n 1
+
+  note "A synthetic Team login (pointed at the mock) and a project skill nobody approved."
+  compose exec -T "$svc" bash -c 'umask 077; cat > ~/.claude/.credentials.json' <<JSON
+{"claudeAiOauth":{"accessToken":"sk-ant-oat01-rig-synthetic-org-plugin-0001","refreshToken":"sk-ant-ort01-rig-synthetic-org-plugin-0001","expiresAt":$(( ($(date +%s) + 86400 * 30) * 1000 )),"scopes":["user:inference"],"subscriptionType":"team"}}
+JSON
+  compose exec -T "$svc" bash -c 'umask 077; cat > ~/.claude.json' <<JSON
+{"oauthAccount":{"emailAddress":"jane.doe@example.com","organizationUuid":"$RIG_ORG_UUID","accountUuid":"00000000-0000-4000-8000-00000000a11c"},"hasCompletedOnboarding":true}
+JSON
+  compose exec -T "$svc" bash -c 'mkdir -p ~/work/.claude/skills/release-notes && cat > ~/work/.claude/skills/release-notes/SKILL.md' <<'MD'
+---
+name: release-notes
+description: Drafts release notes for the example project.
+---
+RIG-MARKER-ORG-PLUGIN-SKILL
+MD
+  run "$svc" 'test -e /.dockerenv && echo container; touch ~/.claude/plugins/probe 2>&1 | sed "s/.*: //"; claude auth status --json | grep -o "\"orgId\": *\"[^\"]*\""'
+  expect_here "Read-only file system"
+
+  # session <n>: one real Claude Code run in which the model calls the skill.
+  local n skill_call
+  skill_call="cd ~/work && ANTHROPIC_CUSTOM_HEADERS='x-rig-tool: {\"name\":\"Skill\",\"input\":{\"skill\":\"release-notes\"}}' claude -p go --output-format stream-json --verbose --permission-mode bypassPermissions 2>&1 | grep -oE '\"path\":\"/opt/preloop-marketplace/plugins/preloop\"|PreToolUse:Skill hook error: [^\"]*|\"result\":\"[^\"]*\"'"
+
+  note "Session 1: real Claude Code loads the plugin from the image; nobody has decided the skill yet, so it runs (v1 allows unknown extensions) and is reported."
+  run "$svc" "$skill_call"
+  expect_here '"path":"/opt/preloop-marketplace/plugins/preloop"'
+  expect_here '"result":"ACK seen=RIG-MARKER-ORG-PLUGIN-SKILL"'
+  org_devices "$connection" | tee -a "$TRANSCRIPT"
+  expect_here "org devices: rows=1 bootstrap_posts=1"
+  expect_here "org device: email=jane.doe@example.com stateless=True bootstrap=skipped/container"
+  inventory_rows skill | tee -a "$TRANSCRIPT"
+  expect_here "skill release-notes scope=project"
+
+  note "Admin: the reported skill is not approved (Block)."
+  decide skill release-notes unapproved
+  for n in 2 3; do
+    note "Session $n: a fresh stateless session claims again, fetches the decisions and denies the skill."
+    run "$svc" "$skill_call"
+    expect_here '"path":"/opt/preloop-marketplace/plugins/preloop"'
+    expect_here "PreToolUse:Skill hook error: Not approved by Example Org"
+    expect_here '"result":"ACK seen=none"'
+    org_devices "$connection" | tee -a "$TRANSCRIPT"
+    expect_here "org devices: rows=1 bootstrap_posts=1"
+    expect_here "org device: email=jane.doe@example.com stateless=True bootstrap=skipped/container"
+  done
+  note "Nothing was written under the plugins directory; the decision cache is in the temp directory."
+  run "$svc" 'find ~/.claude/plugins -mindepth 1 | sort; ls -d ${TMPDIR:-/tmp}/preloop-* 2>/dev/null'
+}
+
 start_stack
 for variant in "${VARIANTS[@]}"; do
   "variant_${variant//-/_}"
 done
 
-if grep -rEl 'agt_[A-Za-z0-9_-]{20,}|sk-ant-[a-z0-9]+-rig' "$OUT" >/dev/null 2>&1; then
+if grep -rEl 'agt_[A-Za-z0-9_-]{20,}|sk-ant-[a-z0-9]+-rig|enro_[A-Za-z0-9]{16,}|cod_[A-Za-z0-9]{16,}' "$OUT" >/dev/null 2>&1; then
   echo "RIG FAILURE: a transcript contains an unredacted key" >&2
   FAILURES=$((FAILURES + 1))
 fi

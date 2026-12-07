@@ -57,8 +57,24 @@ def item_user_id(db: Session, row: ApprovalRequest) -> Optional[UUID]:
     """The user an item belongs to: the owner of the credential that filed it."""
     if row.api_key_id is None:
         return None
+    return credential_user_id(db, row.api_key_id)
+
+
+def credential_user_id(db: Session, api_key_id: Any) -> Optional[UUID]:
+    """The user a credential belongs to, which is whose items it sees.
+
+    A durable managed-agent credential authenticates as the agent, not as a
+    person, but its key row still records the user it was issued for.
+
+    Args:
+        db: Database session.
+        api_key_id: The credential's API key id.
+
+    Returns:
+        The key's ``user_id``, or None when the key is gone.
+    """
     return db.execute(
-        select(ApiKey.user_id).where(ApiKey.id == row.api_key_id)
+        select(ApiKey.user_id).where(ApiKey.id == api_key_id)
     ).scalar_one_or_none()
 
 

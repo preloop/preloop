@@ -163,6 +163,14 @@ export interface ExtensionKey {
    */
   preloop_managed?: boolean;
 }
+/**
+ * Claude Code telemetry evidence: seats whose sessions loaded the extension
+ * in the last 90 days (#2869). Null when the account has no evidence at all.
+ */
+export interface ExtensionLoaded {
+  seats: number;
+  last_loaded_at: string | null;
+}
 export interface InstalledExtension extends ExtensionKey {
   fingerprint: string;
   profile_ref: string;
@@ -179,6 +187,7 @@ export interface InstalledExtension extends ExtensionKey {
   effective_state?: ExtensionEffectiveState;
   content_hash?: string | null;
   content_hash_status?: ContentHashStatus;
+  loaded?: ExtensionLoaded | null;
 }
 export interface ExtensionAggregate extends ExtensionKey {
   device_count: number;
@@ -197,6 +206,9 @@ export interface ExtensionAggregate extends ExtensionKey {
   /** Up to 20 users whose reports include it. */
   person_ids?: string[];
   last_seen_at?: string | null;
+  loaded?: ExtensionLoaded | null;
+  /** Seen only in Claude Code telemetry; no device inventory lists it. */
+  evidence_only?: boolean;
 }
 export interface ExtensionCoverage {
   fingerprint: string;

@@ -144,10 +144,12 @@ describe('PolicyGenerateDialog', () => {
     generateBtn!.click();
 
     await waitUntil(
-      () => (el as any)._generatedYaml !== '',
-      'YAML was not generated'
+      () =>
+        el.shadowRoot
+          ?.querySelector('.yaml-diff pre')
+          ?.textContent?.includes('--- a/policies.yaml'),
+      'Policy diff was not rendered'
     );
-    await el.updateComplete;
 
     expect((el as any)._generatedYaml).to.equal(yamlContent);
     expect((el as any)._warnings).to.deep.equal(['minor warning']);

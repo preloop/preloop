@@ -105,6 +105,14 @@ Manual step for Claude Code
 
 Copy it out of the container (`docker compose cp orchestrator:/home/agent/.preloop/manual-setup/<agent>/settings.json ./settings/settings.json`). Write over the file in place rather than replacing it, because a single-file bind mount follows the original inode. Then run the `Finish` command. After that, `status --check` reports `routing` as `on`. See [Sandboxed and containerised agents](sandboxed-agents.md) for the other forms of the change and what each does not enable.
 
+## Delivering the organization plugin instead
+
+This page bakes the Preloop hook bundle into the image. If your organization
+delivers the Preloop plugin from claude.ai instead, and the containers'
+`~/.claude/plugins` is read-only or ephemeral, see
+[Organization delivery in read-only images](sandboxed-agents.md#organization-delivery-in-read-only-images)
+and `examples/claude-org-plugin-image`.
+
 ## What this does not cover
 
 - The managed overlay is what Claude Code reads on start. A container started before a rebuild keeps the old overlay until it is recreated.
