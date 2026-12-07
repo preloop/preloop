@@ -472,11 +472,11 @@ variant_ro_everything() {
 
 # --- Variant 3 ------------------------------------------------------------
 reset_mock_requests() {
-  compose exec -T mock-anthropic python -c 'import urllib.request; urllib.request.urlopen("http://localhost:8080/_rig/reset", data=b"{}").close()'
+  compose exec -T mock-anthropic-wrong-owner python -c 'import urllib.request; urllib.request.urlopen("http://localhost:8080/_rig/reset", data=b"{}").close()'
 }
 
 expect_mock_model() {
-  compose exec -T mock-anthropic python - "$1" <<'PY' | tee -a "$TRANSCRIPT"
+  compose exec -T mock-anthropic-wrong-owner python - "$1" <<'PY' | tee -a "$TRANSCRIPT"
 import json
 import sys
 import urllib.request
@@ -496,7 +496,7 @@ variant_wrong_owner() {
 {
   "model": "claude-sonnet-4-5",
   "env": {
-    "ANTHROPIC_BASE_URL": "http://mock-anthropic:8080",
+    "ANTHROPIC_BASE_URL": "http://mock-anthropic-wrong-owner:8080",
     "ANTHROPIC_API_KEY": "sk-ant-api03-rig-synthetic-upstream-key-0001"
   }
 }

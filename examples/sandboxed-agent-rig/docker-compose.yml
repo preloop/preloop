@@ -98,7 +98,7 @@ services:
       retries: 40
     networks: [rig]
 
-  mock-anthropic:
+  mock-anthropic: &mock-anthropic
     image: python:3.11-slim
     volumes:
       - ./mock/mock_anthropic.py:/mock/mock_anthropic.py:ro
@@ -113,6 +113,9 @@ services:
       timeout: 3s
       retries: 20
     networks: [rig]
+
+  # This variant resets and inspects its mock's request log.
+  mock-anthropic-wrong-owner: *mock-anthropic
 
   # The ordinary case, for comparison and for cli/scripts/measure-onboarding.sh:
   # everything the agent owns is writable and the Claude login was done
@@ -168,6 +171,11 @@ services:
   # (root) with mode 0644, so the write is still refused.
   agent-wrong-owner:
     <<: *agent
+    depends_on:
+      preloop:
+        condition: service_healthy
+      mock-anthropic-wrong-owner:
+        condition: service_healthy
     environment: *agent-env
     volumes:
       - wrong-owner-claude:/home/agent/.claude
