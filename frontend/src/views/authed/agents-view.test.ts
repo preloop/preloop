@@ -2482,3 +2482,20 @@ describe('agents list sorting (shared table columns)', () => {
     expect(sorted(rows, 'owner', 'asc')).to.deep.equal(['a', 'b', 'c']);
   });
 });
+
+describe('AgentsView declined model routing', () => {
+  it('describes routing turned off at onboarding as a choice, not a gap', () => {
+    const view = document.createElement('agents-view') as any;
+    const agent = {
+      onboarding_state: 'mcp_proxy_only',
+      model_routing_disabled: true,
+      total_requests: 0,
+    };
+    expect(view.getOnboardingLabel(agent)).to.equal('Own model login');
+    expect(view.getOnboardingDescription(agent)).to.contain("agent's own login");
+    expect(view.getOnboardingDescription(agent)).not.to.contain('still direct');
+    const missing = { ...agent, model_routing_disabled: false };
+    expect(view.getOnboardingLabel(missing)).to.equal('MCP only');
+    expect(view.getOnboardingDescription(missing)).to.contain('still direct');
+  });
+});

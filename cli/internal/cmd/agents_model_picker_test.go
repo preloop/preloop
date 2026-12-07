@@ -800,3 +800,22 @@ func TestOtherAgentsKeepTheFirstAccountModelDefault(t *testing.T) {
 		t.Fatalf("expected first choice, got %q", got)
 	}
 }
+
+func TestAccountModelDefaultIsNotCalledInferred(t *testing.T) {
+	anthropic := aiModelResponse{
+		ID: "a1", ProviderName: "anthropic", ModelIdentifier: "claude-opus-5-5", HasAPIKey: true,
+		MetaData: map[string]interface{}{"gateway": map[string]interface{}{"model_alias": "anthropic/claude-opus-5-5"}},
+	}
+	server := claudeSeatCatalogServer(t, []aiModelResponse{anthropic})
+	var out bytes.Buffer
+	_, _, err := resolveManagedModelSelection(
+		api.NewClientWithToken(server.URL, "token"), AgentConfig{Name: "Claude Code"}, nil,
+		managedEnrollmentOptions{AutoApprove: true, Output: &out},
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(out.String(), "inferred") || !strings.Contains(out.String(), "Using account model anthropic/claude-opus-5-5") {
+		t.Fatalf("notice must name an account model, got %q", out.String())
+	}
+}

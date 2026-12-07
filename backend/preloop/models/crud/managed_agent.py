@@ -148,43 +148,166 @@ def _agent_traffic_condition() -> Any:
     return or_(purpose.is_(None), purpose.notin_(sorted(GATEWAY_USAGE_PURPOSES)))
 
 
-def _latest_agent_traffic_model(
+def _own_call_columns() -> list[Any]:
+    """Columns of an agent's newest own call, as the model readers use them."""
+    return [
+        ApiUsage.id.label("own_call_id"),
+        ApiUsage.timestamp.label("own_call_at"),
+        ApiUsage.model_alias.label("own_model_alias"),
+        ApiUsage.provider_name.label("own_provider_name"),
+    ]
+
+
+def _own_call_lateral(
+    *, account_id: str, principal_type: Any, principal_id: Any, window: list[Any]
+) -> Any:
+    """LATERAL probe for one principal's newest own (non-internal) call."""
+    return (
+        select(*_own_call_columns())
+        .where(
+            ApiUsage.account_id == account_id,
+            gateway_action_condition(),
+            ApiUsage.runtime_principal_type == principal_type,
+            ApiUsage.runtime_principal_id == principal_id,
+            _agent_traffic_condition(),
+            *window,
+        )
+        .order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc())
+        .limit(1)
+        .lateral("principal_latest_own_call")
+    )
+
+
+def _latest_agent_models(
     db: Session,
     *,
     account_id: str,
-    principal: tuple[str, str],
-    session_ids: Sequence[Any],
-):
-    """Return the model of the newest call the agent itself made.
+    principals: Sequence[tuple[str, str]],
+    ownership: _AgentSessionOwnership,
+    start_date: Optional[datetime] = None,
+    end_date: Optional[datetime] = None,
+    principal_rows: Optional[dict[tuple[str, str], Any]] = None,
+) -> dict[tuple[str, str], tuple[Optional[str], Optional[str]]]:
+    """Return the model of each agent's newest own call, in two statements.
+
+    One rule for every read: the newest call the agent made itself, under its
+    principal or in a session it owns, whichever is newer. Each scope is one
+    index-backed ``LIMIT 1`` probe (a LATERAL per principal and per owned
+    session), so the statement count does not grow with the number of agents.
 
     Args:
         db: Active database session.
         account_id: Account that owns the usage.
-        principal: ``(runtime_principal_type, runtime_principal_id)``.
-        session_ids: Runtime sessions the agent owns.
+        principals: ``(runtime_principal_type, runtime_principal_id)`` pairs.
+        ownership: Sessions owned by each principal.
+        start_date: Optional inclusive lower bound.
+        end_date: Optional inclusive upper bound.
+        principal_rows: Each principal's newest own call when the caller
+            already read it in its own statement (see
+            :func:`_own_call_lateral`); the principal probe is then skipped.
 
     Returns:
-        A row with ``model_alias`` and ``provider_name``, or ``None``.
+        ``(model_alias, provider_name)`` per principal that made a call.
     """
-    scope = and_(
-        ApiUsage.runtime_principal_type == principal[0],
-        ApiUsage.runtime_principal_id == principal[1],
-    )
-    if session_ids:
-        scope = or_(
-            scope, ApiUsage.runtime_session_id == _session_ids_param(list(session_ids))
+    unique = list(dict.fromkeys(principals))
+    if not unique:
+        return {}
+    window = []
+    if start_date:
+        window.append(ApiUsage.timestamp >= start_date)
+    if end_date:
+        window.append(ApiUsage.timestamp <= end_date)
+    newest: dict[tuple[str, str], tuple[Any, Any, int, Any, Any]] = {}
+
+    def offer(key: tuple[str, str], row: Any, rank: int) -> None:
+        if row is None or row.own_call_at is None:
+            return
+        candidate = (
+            row.own_call_at,
+            rank,
+            row.own_call_id,
+            row.own_model_alias,
+            row.own_provider_name,
         )
-    return (
-        db.query(ApiUsage.model_alias, ApiUsage.provider_name)
-        .filter(
-            ApiUsage.account_id == account_id,
-            gateway_action_condition(),
-            _agent_traffic_condition(),
-            scope,
+        current = newest.get(key)
+        # Newer wins; on a tie the principal's own row (rank 0) wins.
+        if current is None or (candidate[0], -candidate[1], str(candidate[2])) > (
+            current[0],
+            -current[1],
+            str(current[2]),
+        ):
+            newest[key] = candidate
+
+    if principal_rows is None:
+        listed = values(
+            column("principal_type", String),
+            column("principal_id", String),
+            name="model_principals",
+        ).data(unique)
+        own_call = _own_call_lateral(
+            account_id=account_id,
+            principal_type=listed.c.principal_type,
+            principal_id=listed.c.principal_id,
+            window=window,
         )
-        .order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc())
-        .first()
-    )
+        principal_rows = {
+            (row.principal_type, row.principal_id): row
+            for row in db.execute(
+                select(
+                    listed.c.principal_type, listed.c.principal_id, own_call
+                ).select_from(listed.join(own_call, true()))
+            )
+        }
+    for key, row in principal_rows.items():
+        offer(key, row, 0)
+
+    wanted = set(unique)
+    owned_pairs = [
+        (session_id, principal[0], principal[1])
+        for principal, session_ids in ownership.sessions_by_principal.items()
+        if principal in wanted
+        for session_id in session_ids
+    ]
+    if owned_pairs:
+        owned = _owned_sessions_from(
+            owned_pairs,
+            ("owned_session_id", "owner_type", "owner_id"),
+            "model_owned_sessions",
+        )
+        session_latest = (
+            select(*_own_call_columns())
+            .where(
+                ApiUsage.runtime_session_id == owned.c.owned_session_id,
+                *_session_usage_filter(
+                    account_id=account_id,
+                    known_principals=ownership.known_principals,
+                    start_date=start_date,
+                    end_date=end_date,
+                ),
+                _agent_traffic_condition(),
+            )
+            .order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc())
+            .limit(1)
+            .lateral("session_latest_own_call")
+        )
+        for row in db.execute(
+            select(owned.c.owner_type, owned.c.owner_id, session_latest)
+            .select_from(owned.join(session_latest, true()))
+        ):
+            offer((row.owner_type, row.owner_id), row, 1)
+    return {key: (value[3], value[4]) for key, value in newest.items()}
+
+
+def _apply_latest_agent_models(
+    results: dict[tuple[str, str], dict[str, Any]],
+    models_by_principal: dict[tuple[str, str], tuple[Optional[str], Optional[str]]],
+    principals: Sequence[tuple[str, str]],
+) -> None:
+    """Write each principal's own latest model into its aggregate."""
+    for principal in principals:
+        alias, provider = models_by_principal.get(principal, (None, None))
+        results[principal]["latest_model_alias"] = alias
+        results[principal]["latest_provider_name"] = provider
 
 
 def _latest_gateway_usage_for_runtime_session(
@@ -740,7 +863,7 @@ def _replace_internal_latest_models(
 
     The stored counters track the newest row of any purpose. When that row is
     one of Preloop's own calls, the agent's latest model is read from its own
-    newest call instead (one short query per such agent).
+    newest call instead (two statements however many agents).
 
     Args:
         db: Active database session.
@@ -758,17 +881,20 @@ def _replace_internal_latest_models(
             ~_agent_traffic_condition(),
         )
     }
-    for principal, usage_id in latest_usage_ids.items():
-        if usage_id not in internal_ids:
-            continue
-        own = _latest_agent_traffic_model(
-            db,
-            account_id=account_id,
-            principal=principal,
-            session_ids=ownership.sessions_by_principal.get(principal, []),
-        )
-        results[principal]["latest_model_alias"] = own.model_alias if own else None
-        results[principal]["latest_provider_name"] = own.provider_name if own else None
+    affected = [
+        principal
+        for principal, usage_id in latest_usage_ids.items()
+        if usage_id in internal_ids
+    ]
+    if not affected:
+        return
+    _apply_latest_agent_models(
+        results,
+        _latest_agent_models(
+            db, account_id=account_id, principals=affected, ownership=ownership
+        ),
+        affected,
+    )
 
 
 def _session_ids_param(session_ids: list[Any]) -> Any:
@@ -914,33 +1040,30 @@ def _usage_aggregates_for_principals(
         .limit(1)
         .lateral("principal_latest_usage")
     )
-    # The model is the agent's own: Preloop's summaries and reviews recorded
-    # under the principal run on another model and must not stand in for it.
-    latest_model = (
-        select(
-            ApiUsage.model_alias.label("agent_model_alias"),
-            ApiUsage.provider_name.label("agent_provider_name"),
-        )
-        .where(*_principal_usage_filter(), _agent_traffic_condition())
-        .order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc())
-        .limit(1)
-        .lateral("principal_latest_agent_model")
-    )
     # Usage totals include subscription traffic at its recorded marginal cost.
     # Detailed readers also request the API-equivalent estimate. List readers
     # skip that aggregate: extracting its price detoasts historical JSON even
     # when the subscription index finds the matching rows efficiently.
+    own_call = _own_call_lateral(
+        account_id=account_id,
+        principal_type=principal_rows.c.principal_type,
+        principal_id=principal_rows.c.principal_id,
+        window=[
+            *([ApiUsage.timestamp >= start_date] if start_date else []),
+            *([ApiUsage.timestamp <= end_date] if end_date else []),
+        ],
+    )
     usage_query = select(
         principal_rows.c.principal_type,
         principal_rows.c.principal_id,
         totals,
         latest,
-        latest_model,
+        own_call,
     )
     usage_from = (
         principal_rows.join(totals, true())
         .outerjoin(latest, true())
-        .outerjoin(latest_model, true())
+        .outerjoin(own_call, true())
     )
     if include_subscription_usage:
         subscription = (
@@ -954,14 +1077,16 @@ def _usage_aggregates_for_principals(
         usage_query = usage_query.add_columns(subscription)
         usage_from = usage_from.join(subscription, true())
     usage_rows = db.execute(usage_query.select_from(usage_from)).all()
+    own_calls: dict[tuple[str, str], Any] = {}
     for row in usage_rows:
         key = (row.principal_type, row.principal_id)
         if key not in results:
             continue
+        own_calls[key] = row
         if int(row.request_count or 0):
             _add_usage_totals(results[key], row)
-        results[key]["latest_model_alias"] = row.agent_model_alias
-        results[key]["latest_provider_name"] = row.agent_provider_name
+        results[key]["latest_model_alias"] = row.latest_model_alias
+        results[key]["latest_provider_name"] = row.latest_provider_name
         results[key]["last_request_at"] = row.last_request_at
         if include_subscription_usage:
             _add_subscription(results[key], row)
@@ -1036,8 +1161,7 @@ def _usage_aggregates_for_principals(
                         known_principals=ownership.known_principals,
                         start_date=start_date,
                         end_date=end_date,
-                    ),
-                    _agent_traffic_condition(),
+                    )
                 )
                 .distinct(owned.c.owner_type, owned.c.owner_id)
                 .order_by(
@@ -1075,6 +1199,21 @@ def _usage_aggregates_for_principals(
                 if key in results:
                     _add_subscription(results[key], row)
 
+    # The model is the agent's own newest call: Preloop's summaries and
+    # reviews recorded under the agent run on another model.
+    _apply_latest_agent_models(
+        results,
+        _latest_agent_models(
+            db,
+            account_id=account_id,
+            principals=unique_principals,
+            ownership=ownership,
+            start_date=start_date,
+            end_date=end_date,
+            principal_rows=own_calls,
+        ),
+        unique_principals,
+    )
     return results
 
 
@@ -2411,16 +2550,15 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 latest = session_latest
             latest_fields = latest._asdict() if latest else {}
             if latest is not None:
-                own = _latest_agent_traffic_model(
+                principal = (row.session_source_type, row.session_source_id)
+                alias, provider = _latest_agent_models(
                     db,
                     account_id=account_id,
-                    principal=(row.session_source_type, row.session_source_id),
-                    session_ids=session_ids,
-                )
-                latest_fields["latest_model_alias"] = own.model_alias if own else None
-                latest_fields["latest_provider_name"] = (
-                    own.provider_name if own else None
-                )
+                    principals=[principal],
+                    ownership=ownership,
+                ).get(principal, (None, None))
+                latest_fields["latest_model_alias"] = alias
+                latest_fields["latest_provider_name"] = provider
             identity = _PageRow(
                 **{
                     **row._asdict(),

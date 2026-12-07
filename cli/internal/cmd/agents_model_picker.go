@@ -152,9 +152,14 @@ func pickManagedModel(
 	}
 
 	if !interactive {
+		source := "inferred model"
+		if !defaultChoiceInferred(choices, defaultAlias) {
+			source = "account model"
+		}
 		fmt.Fprintf(
 			notices,
-			"Using inferred model %s (non-interactive; pass --model to override).\n",
+			"Using %s %s (non-interactive; pass --model to override).\n",
+			source,
 			defaultAlias,
 		) //nolint:errcheck
 		choice := findGatewayModelChoice(choices, defaultAlias)
@@ -206,6 +211,13 @@ func defaultManagedModelAlias(agent AgentConfig, choices []gatewayModelChoice) s
 		}
 	}
 	return ""
+}
+
+// defaultChoiceInferred reports whether the default came from the agent's own
+// configuration rather than from the account catalog.
+func defaultChoiceInferred(choices []gatewayModelChoice, alias string) bool {
+	choice := findGatewayModelChoice(choices, alias)
+	return choice != nil && choice.Inferred
 }
 
 // gatewayModelChoiceFamily is the provider family a picker choice routes to.

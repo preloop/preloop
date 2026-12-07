@@ -164,3 +164,75 @@ def test_an_agent_with_only_preloop_calls_has_no_latest_model(
     for read in _reads(db_session, test_user, agent):
         assert read["latest_model_alias"] is None
         assert read["latest_provider_name"] is None
+
+
+@pytest.mark.parametrize("stored", [False, True], ids=["live", "stored"])
+def test_every_read_picks_the_newest_own_call_across_scopes(
+    db_session: Session, test_user: Any, stored: bool
+) -> None:
+    """A newer own call in a per-run session beats an older principal call.
+
+    The principal's newest row of any purpose is a summary, the session's own
+    call is newer than the principal's own call: list, detail, identity and
+    aggregate all report the session call's model.
+    """
+    _set_backfill_ready(db_session, stored)
+    agent = _agent_with_trailing_summary(db_session, test_user)
+    run = models.RuntimeSession(
+        account_id=test_user.account_id,
+        session_source_type="claude_code",
+        session_source_id=f"{agent.session_source_id}:run-1",
+        runtime_principal_type="claude_code",
+        runtime_principal_id=f"{agent.session_source_id}:run-1",
+        started_at=NOW - timedelta(hours=1),
+        last_activity_at=NOW,
+    )
+    db_session.add(run)
+    db_session.flush()
+    _call(
+        db_session,
+        test_user,
+        session=run,
+        principal_id=f"{agent.session_source_id}:run-1",
+        model_alias="anthropic/claude-sonnet-5-5",
+        provider="anthropic",
+        minutes_ago=4.5,
+    )
+
+    for read in _reads(db_session, test_user, agent):
+        assert read["latest_model_alias"] == "anthropic/claude-sonnet-5-5"
+
+
+def test_stored_list_corrects_many_agents_in_fixed_statements(
+    db_session: Session, test_user: Any
+) -> None:
+    """Agents whose newest row is internal cost no statement per agent."""
+    from sqlalchemy import event
+
+    _set_backfill_ready(db_session, True)
+
+    def usage_reads(agent_count: int) -> int:
+        for _ in range(agent_count):
+            _agent_with_trailing_summary(db_session, test_user)
+        statements: list[str] = []
+
+        def record(conn, cursor, statement, parameters, context, executemany):  # noqa: ANN001
+            statements.append(statement)
+
+        engine = db_session.get_bind()
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            items = crud_managed_agent.list_for_account(
+                db_session,
+                account_id=str(test_user.account_id),
+                status="all",
+                limit=None,
+            )["items"]
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        assert all(
+            item["latest_model_alias"] == "anthropic/claude-opus-5-5" for item in items
+        )
+        return sum("api_usage" in statement for statement in statements)
+
+    assert usage_reads(1) == usage_reads(5)
