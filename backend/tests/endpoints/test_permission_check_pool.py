@@ -24,6 +24,7 @@ from preloop.models.crud import (
 from preloop.models.db import pool_diagnostics
 from preloop.models.db import session as sessions
 from preloop.services import approval_service, approval_summary
+from preloop.services.approval_workflow_service import new_native_approval_workflow
 
 
 @pytest.mark.asyncio
@@ -73,6 +74,9 @@ async def test_permission_check_has_a_reserve_when_both_general_pools_are_full(
             last_seen_at=now,
         )
         db.add(agent)
+        # A workflow exists, so the escalated call below is held centrally
+        # rather than handed back to the host prompt.
+        db.add(new_native_approval_workflow(str(account.id), user.id))
         db.flush()
         _, token = crud_api_key.create_runtime_key(
             db,
