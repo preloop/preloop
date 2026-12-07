@@ -9,11 +9,13 @@ import math
 import os
 import re
 import subprocess
+from time import sleep
 import tempfile
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
@@ -59,22 +61,36 @@ class API:
         self.cache = cache
         self.requests = 0
 
+    def read(self, url: str) -> Any:
+        """Retry transient forge errors within the shared request budget."""
+        request = Request(url)
+        for name, value in self.headers.items():
+            request.add_unredirected_header(name, value)
+        for attempt in range(3):
+            self.requests += 1
+            if self.requests > 900:
+                raise RuntimeError("daily API request budget exhausted")
+            try:
+                with urlopen(request, timeout=20) as response:  # noqa: S310
+                    return json.load(response)
+            except HTTPError as exc:
+                if exc.code not in {500, 502, 503, 504} or attempt == 2:
+                    raise
+            except (TimeoutError, URLError):
+                if attempt == 2:
+                    raise
+            sleep(2**attempt)
+        raise AssertionError("request attempts exhausted")
+
     def pages(
         self, path: str, key: str | None = None, **query: Any
     ) -> Iterator[dict[str, Any]]:
         """Yield pages and fail if the result may have been truncated."""
         for page in range(1, 21):
-            self.requests += 1
-            if self.requests > 900:
-                raise RuntimeError("daily API request budget exhausted")
             url = (
                 f"{self.base}/{path}?{urlencode(dict(query, page=page, per_page=100))}"
             )
-            request = Request(url)
-            for name, value in self.headers.items():
-                request.add_unredirected_header(name, value)
-            with urlopen(request, timeout=20) as response:  # noqa: S310
-                payload = json.load(response)
+            payload = self.read(url)
             if isinstance(payload, dict) and payload.get("total_count", 0) >= 1000:
                 raise RuntimeError("GitHub result may be capped at 1,000 records")
             rows = payload[key] if key else payload
@@ -178,6 +194,11 @@ def summarize(
             run.get("head_branch") or run.get("ref")
         ) == "main"
         if not (pr or main):
+            continue
+        updated_at = stamp(run["updated_at"])
+        if updated_at < start:
+            if main:
+                observations.append((updated_at, result in FAILURES))
             continue
         jobs = api.jobs(run, provider, job_path.format(run_id=int(run["id"])))
         attempts: dict[str, list[tuple[datetime, str]]] = defaultdict(list)

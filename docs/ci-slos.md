@@ -48,9 +48,10 @@ python3 scripts/ci_observability/github_app.py python3 \
   --spend "$CI_COST_JSON"
 ```
 
-The cache reuses terminal job pages until the run revision changes. A
-pagination or request-budget failure leaves the prior digest and textfile in
-place. The queue directory receives one atomic, dated, one-line entry only
+The cache reuses terminal job pages until the run revision changes. Runs
+updated before the report day supply only the main carry-in state, which
+requires no job-page reads. Transient errors are retried within the request
+budget. A failed collection leaves the prior digest and textfile in place. The queue directory receives one atomic, dated, one-line entry only
 when at least one measured value exceeds its target. The JSON digest is
 written every successful day, with unavailable measurements represented by
 null or a missing pool series.

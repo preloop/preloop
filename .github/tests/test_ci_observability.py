@@ -2,6 +2,7 @@
 
 import json
 import tempfile
+from urllib.error import HTTPError
 import unittest
 from datetime import timedelta
 from pathlib import Path
@@ -54,6 +55,7 @@ class CollectorTests(unittest.TestCase):
             "source": "merge_request_event",
             "status": "success",
             "created_at": "2026-01-02T00:00:00Z",
+            "updated_at": "2026-01-02T00:16:00Z",
         }
         start = collect.stamp(run["created_at"])
         metrics = collect.summarize(
@@ -67,6 +69,47 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(metrics["flake_ratio"], {"all": 1})
         self.assertEqual(metrics["wall_p95_seconds"], {"all": 900})
         self.assertEqual(metrics["queue_p95_seconds"], {"aws-spot": 120})
+
+    def test_api_retries_transient_errors(self) -> None:
+        api = collect.API("https://example.com", {}, Path("."))
+        error = HTTPError("https://example.com/jobs", 502, "Bad Gateway", None, None)
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read.return_value = b"[]"
+        with (
+            patch.object(collect, "urlopen", side_effect=[error, response]),
+            patch.object(collect, "sleep") as pause,
+        ):
+            self.assertEqual(list(api.pages("jobs")), [])
+        self.assertEqual(api.requests, 2)
+        pause.assert_called_once_with(1)
+
+    def test_old_runs_supply_baseline_without_fetching_jobs(self) -> None:
+        api = Mock()
+        start = collect.stamp("2026-01-02T00:00:00Z")
+        runs = iter(
+            [
+                {
+                    "id": 1,
+                    "source": "push",
+                    "ref": "main",
+                    "status": "success",
+                    "updated_at": "2026-01-01T22:00:00Z",
+                },
+                {
+                    "id": 2,
+                    "source": "merge_request_event",
+                    "status": "success",
+                    "updated_at": "2026-01-01T23:00:00Z",
+                },
+            ]
+        )
+        result = collect.summarize(
+            api, "gitlab", runs, "runs/{run_id}/jobs", start, start + timedelta(days=1)
+        )
+        self.assertEqual(result["main_red_minutes"], {"all": 0})
+        api.jobs.assert_not_called()
 
     def test_digest_and_queue_are_idempotent(self) -> None:
         report = {
