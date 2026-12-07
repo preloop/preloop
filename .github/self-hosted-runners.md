@@ -422,6 +422,13 @@ GitHub can reuse those outputs when a retry skips a successful picker.
    capacity. Pool labels only identify registrations for monitoring and
    draining, including `preloop-ci-pool-asg` on newly launched instances.
 
+The current GitHub Free plan allows 20 concurrent standard hosted jobs,
+including up to five macOS jobs. Enable the picker's read-only installation
+token by storing the App PEM as `CI_ROUTER_APP_PRIVATE_KEY` and then setting
+`CI_ROUTER_APP_CLIENT_ID` to the installed App's client ID. The picker requests
+Actions read for the current repository on trusted events. If token creation
+is unavailable, CI uses the workflow's repository token for the snapshot.
+
 The shared AWS autoscaler monitors GitHub's `workflow_job: queued` events
 for the common label pair and pending GitLab jobs that match the shared
 runner tags. It adds capacity when eligible demand is waiting and no fixed

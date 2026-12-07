@@ -127,10 +127,26 @@ jobs:
           path: ci-selection.json
           retention-days: 30
 
+      - name: Mint read-only token for runner routing
+        id: routing-token
+        if: >-
+          vars.CI_ROUTER_APP_CLIENT_ID != '' &&
+          (github.event_name == 'push' ||
+          (github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
+          (github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]' &&
+          github.actor != 'dependabot[bot]'))
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.CI_ROUTER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CI_ROUTER_APP_PRIVATE_KEY }}
+          permission-actions: read
       - name: Pick runners for the next batch
         id: pick
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.routing-token.outputs.token || github.token }}
           CI_HOSTED_MAX: ${{ vars.CI_HOSTED_MAX }}
           TRUSTED_SOURCE: ${{ github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]') }}
           CI_BATCH: >-
@@ -165,10 +181,26 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
           sparse-checkout: .github/scripts
+      - name: Mint read-only token for runner routing
+        id: routing-token
+        if: >-
+          vars.CI_ROUTER_APP_CLIENT_ID != '' &&
+          (github.event_name == 'push' ||
+          (github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
+          (github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]' &&
+          github.actor != 'dependabot[bot]'))
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.CI_ROUTER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CI_ROUTER_APP_PRIVATE_KEY }}
+          permission-actions: read
       - name: Pick runners for the next batch
         id: pick
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.routing-token.outputs.token || github.token }}
           CI_HOSTED_MAX: ${{ vars.CI_HOSTED_MAX }}
           TRUSTED_SOURCE: ${{ github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]') }}
           CI_BATCH: >-
@@ -483,10 +515,26 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
           sparse-checkout: .github/scripts
+      - name: Mint read-only token for runner routing
+        id: routing-token
+        if: >-
+          vars.CI_ROUTER_APP_CLIENT_ID != '' &&
+          (github.event_name == 'push' ||
+          (github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
+          (github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]' &&
+          github.actor != 'dependabot[bot]'))
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.CI_ROUTER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CI_ROUTER_APP_PRIVATE_KEY }}
+          permission-actions: read
       - name: Pick runners for the next batch
         id: pick
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.routing-token.outputs.token || github.token }}
           CI_HOSTED_MAX: ${{ vars.CI_HOSTED_MAX }}
           TRUSTED_SOURCE: ${{ github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]') }}
           CI_BATCH: >-

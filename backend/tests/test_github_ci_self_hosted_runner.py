@@ -478,3 +478,20 @@ def test_review_can_use_the_image_pinned_gh_on_private_runners() -> None:
     assert (
         pin.group() in (REPO_ROOT / ".github/runner-image/install-tools.sh").read_text()
     )
+
+
+@pytest.mark.parametrize("job_name", ["changes", "pick-runner", "fast"])
+def test_picker_app_token_is_limited_to_trusted_sources(job_name: str) -> None:
+    """Mint credentials only when trusted routing is enabled."""
+    steps = load_ci_jobs()[job_name]["steps"]
+    mint = next(step for step in steps if step.get("id") == "routing-token")
+    pick = next(step for step in steps if step.get("id") == "pick")
+    trust = pick["env"]["TRUSTED_SOURCE"].removeprefix("${{ ").removesuffix(" }}")
+    condition = f"vars.CI_ROUTER_APP_CLIENT_ID != '' && ({trust})"
+    assert re.sub(r"\s+", "", mint["if"]) == re.sub(r"\s+", "", condition)
+    assert mint["with"]["permission-actions"] == "read"
+    assert mint["continue-on-error"]
+    assert (
+        pick["env"]["GH_TOKEN"]
+        == "${{ steps.routing-token.outputs.token || github.token }}"
+    )
