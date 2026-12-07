@@ -43334,6 +43334,27 @@ components:
       - generated_count
       title: BundleRevisionResponse
       description: An active registered revision and its active generated row count.
+    CIWebhookConfig:
+      properties:
+        github_min_attempt:
+          type: integer
+          minimum: 1.0
+          title: Github Min Attempt
+          default: 1
+        github_workflow_paths:
+          items:
+            type: string
+          type: array
+          title: Github Workflow Paths
+        daily_execution_limit:
+          anyOf:
+          - type: integer
+            minimum: 1.0
+          - type: 'null'
+          title: Daily Execution Limit
+      type: object
+      title: CIWebhookConfig
+      description: Filter raw CI deliveries before any execution starts.
     CallableFlowEntry:
       properties:
         flow:
@@ -79866,6 +79887,26 @@ components:
       - retry_delays_seconds
       title: WebhookCatalogue
       description: What a console needs to render the create form.
+    WebhookConcurrencyConfig:
+      properties:
+        mode:
+          type: string
+          enum:
+          - skip
+          - supersede
+          - forward_as_note
+          title: Mode
+          default: skip
+        key:
+          type: string
+          enum:
+          - tracker_object
+          - project
+          title: Key
+          default: tracker_object
+      type: object
+      title: WebhookConcurrencyConfig
+      description: Policy for simultaneous deliveries of the same webhook resource.
     WebhookConfig:
       properties:
         employee_secret:
@@ -79883,6 +79924,14 @@ components:
           title: Webhook Secret
           description: Secure token for authenticating webhook requests (auto-generated
             for webhook triggers; unset on flows triggered by tracker events)
+        concurrency:
+          anyOf:
+          - $ref: '#/components/schemas/WebhookConcurrencyConfig'
+          - type: 'null'
+        ci:
+          anyOf:
+          - $ref: '#/components/schemas/CIWebhookConfig'
+          - type: 'null'
         azure_review_label:
           anyOf:
           - type: string
@@ -79920,6 +79969,14 @@ components:
       description: Configuration for webhook triggers.
     WebhookConfigResponse:
       properties:
+        concurrency:
+          anyOf:
+          - $ref: '#/components/schemas/WebhookConcurrencyConfig'
+          - type: 'null'
+        ci:
+          anyOf:
+          - $ref: '#/components/schemas/CIWebhookConfig'
+          - type: 'null'
         azure_review_label:
           anyOf:
           - type: string

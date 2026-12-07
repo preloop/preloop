@@ -683,7 +683,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         db: Session,
         *,
         account_id: Union[uuid.UUID, str],
-        managed_agent_id: Union[uuid.UUID, str],
+        managed_agent_id: Optional[Union[uuid.UUID, str]],
         runtime_session_id: Optional[Union[uuid.UUID, str]],
         note_id: str,
         body: str,
@@ -695,6 +695,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         source: Optional[str] = None,
         created_by_managed_agent_id: Optional[Union[uuid.UUID, str]] = None,
         commit: bool = True,
+        flow_execution_id: Optional[uuid.UUID] = None,
     ) -> AgentControlCommand:
         """Persist one operator note as pending, before any delivery.
 
@@ -713,6 +714,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
             runtime_session_id=runtime_session_id,
             command_id=note_id,
             kind="note",
+            flow_execution_id=flow_execution_id,
             envelope=envelope,
             body=body,
             author_display=author_display,
@@ -841,6 +843,7 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         managed_agent_id: Optional[Union[uuid.UUID, str]],
         runtime_session_id: Optional[Union[uuid.UUID, str]],
         now: datetime,
+        flow_execution_id: Optional[str] = None,
         limit: int = 5,
     ) -> List[AgentControlCommand]:
         """Candidate notes for one session, oldest first.
@@ -856,6 +859,11 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         targets = []
         if runtime_session_id is not None:
             targets.append(AgentControlCommand.runtime_session_id == runtime_session_id)
+            if flow_execution_id is not None:
+                targets.append(
+                    (AgentControlCommand.flow_execution_id == flow_execution_id)
+                    & (AgentControlCommand.runtime_session_id.is_(None))
+                )
         if managed_agent_id is not None:
             targets.append(
                 (AgentControlCommand.managed_agent_id == managed_agent_id)

@@ -1,5 +1,6 @@
 import asyncio
 import secrets
+from hmac import compare_digest
 import uuid
 from datetime import datetime, timedelta
 from typing import Annotated, Any, Dict, List, Literal, NoReturn, Optional, cast
@@ -5734,15 +5735,25 @@ async def trigger_flow_via_webhook(
         )
 
     # Verify webhook secret
-    if (
-        not flow.webhook_config
-        or flow.webhook_config.get("webhook_secret") != webhook_secret
+    if not flow.webhook_config or not compare_digest(
+        (flow.webhook_config.get("webhook_secret") or "").encode(),
+        webhook_secret.encode(),
     ):
         raise HTTPException(status_code=403, detail="Invalid webhook secret")
 
     # Check if flow is enabled
     if not flow.is_enabled:
         raise HTTPException(status_code=400, detail="Flow is disabled")
+
+    webhook_config = flow.webhook_config or {}
+    concurrency_config = webhook_config.get("concurrency") or {}
+    if concurrency_config.get("mode") == "supersede":
+        raise HTTPException(
+            422, "Supersede mode requires a pull request tracker trigger"
+        )
+    native_ci = webhook_config.get("ci") is not None
+    configured_admission = native_ci or webhook_config.get("concurrency") is not None
+    webhook_revision = flow.config_revision if configured_admission else None
 
     # Parse webhook payload
     try:
@@ -5771,6 +5782,43 @@ async def trigger_flow_via_webhook(
         "payload": payload,
         "account_id": str(flow.account_id),
     }
+
+    if native_ci:
+        from preloop.models.schemas.flow import CIWebhookConfig
+        from preloop.services.ci_flow_webhook import (
+            CIWebhookAuthenticationError,
+            admit_delivery,
+            parse_delivery,
+        )
+
+        try:
+            if not isinstance(payload, dict):
+                raise HTTPException(422, "CI webhook payload must be a JSON object")
+            delivery = parse_delivery(
+                payload, request.headers, await request.body(), webhook_secret
+            )
+            if delivery is None:
+                return {"status": "ignored", "flow_id": str(flow_id)}
+            failure = await admit_delivery(
+                db, flow, delivery, CIWebhookConfig.model_validate(webhook_config["ci"])
+            )
+        except CIWebhookAuthenticationError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "CI webhook verification unavailable: %s", type(exc).__name__
+            )
+            raise HTTPException(503, "CI webhook verification unavailable") from exc
+        if failure is None:
+            return {"status": "ignored", "flow_id": str(flow_id)}
+        event_data.update(
+            _native_ci=True,
+            type="ci_failure",
+            payload=failure,
+            project_id=failure["project_id"],
+        )
 
     _reject_oversized_workspace_seeds(event_data)
     _reject_invalid_product_provenance(event_data)
@@ -5823,7 +5871,11 @@ async def trigger_flow_via_webhook(
     # webhook (at-least-once delivery, CI retries) for the same repo + commit
     # returns the EXISTING execution instead of creating a duplicate — and
     # never a bare skip.
-    duplicate = trigger_service.find_duplicate_execution(flow, event_data)
+    duplicate = (
+        None
+        if configured_admission
+        else trigger_service.find_duplicate_execution(flow, event_data)
+    )
     if duplicate is not None:
         logger.info(
             f"Webhook for flow {flow_id} deduplicated to existing execution "
@@ -5841,7 +5893,12 @@ async def trigger_flow_via_webhook(
             flow_id=flow_id,
             test_mode=False,
             trigger_event_data=event_data,
+            **({"webhook_revision": webhook_revision} if configured_admission else {}),
         )
+    except FlowRevisionMismatchError as exc:
+        raise HTTPException(
+            409, "Flow configuration changed during webhook admission"
+        ) from exc
     except ReadOnlyHumanTriggerError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ModelCredentialsRejectedError as exc:
@@ -5880,4 +5937,23 @@ async def trigger_flow_via_webhook(
             ),
         )
 
-    return _response_body(result["id"], result["status"])
+    if result["status"] == "missing_concurrency_key":
+        raise HTTPException(
+            422, "Webhook payload does not identify the configured concurrency scope"
+        )
+    if "id" not in result:
+        return {
+            "status": "ignored",
+            "reason": result["status"],
+            "flow_id": str(flow_id),
+        }
+    if result.get("note_id"):
+        return {
+            **_response_body(
+                result["id"], result["status"], status="forwarded", deduplicated=True
+            ),
+            "note_id": result["note_id"],
+        }
+    return _response_body(
+        result["id"], result["status"], deduplicated=result.get("coalesced", False)
+    )
