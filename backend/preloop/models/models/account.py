@@ -98,6 +98,12 @@ class Account(Base):
         Boolean, nullable=False, default=False, server_default="false"
     )
 
+    # Off: members see only their own sessions and flow executions, unless a
+    # role grants view_others_work. Owners and admins always see everything.
+    members_view_others_work: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
+
     # Organization details
     organization_name: Mapped[Optional[str]] = mapped_column(
         String(255), nullable=True, comment="Display name for the organization"

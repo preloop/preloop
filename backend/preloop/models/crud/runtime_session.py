@@ -225,6 +225,74 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
 
     ACTIVE_WINDOW = timedelta(minutes=10)
 
+    def owner_user_id_for(
+        self, db: Session, *, account_id: Any, session_id: Any
+    ) -> tuple[bool, Optional[uuid.UUID]]:
+        """Whether a session exists in the account, and whose it is.
+
+        A session belongs to the owner of the managed agent it ran as, found
+        the way ``session_managed_agent`` finds it: the session's own source,
+        then its runtime principal, ignoring a ``:suffix`` on the id. A
+        principal of type ``managed_agent`` names the agent by id.
+
+        Args:
+            db: Database session.
+            account_id: Account the session must belong to.
+            session_id: Session id; a malformed id reads as missing.
+
+        Returns:
+            ``(exists, owner_user_id)``; the owner is None when no managed
+            agent with an owner claims the session.
+        """
+        from .managed_agent import crud_managed_agent
+
+        try:
+            session_uuid = uuid.UUID(str(session_id))
+        except ValueError:
+            return False, None
+        row = (
+            db.query(
+                RuntimeSession.session_source_type,
+                RuntimeSession.session_source_id,
+                RuntimeSession.runtime_principal_type,
+                RuntimeSession.runtime_principal_id,
+            )
+            .filter(
+                RuntimeSession.id == session_uuid,
+                RuntimeSession.account_id == account_id,
+            )
+            .first()
+        )
+        if row is None:
+            return False, None
+        source_type, source_id, principal_type, principal_id = row
+        for kind, identity in (
+            (source_type, source_id),
+            (principal_type, principal_id),
+        ):
+            if not kind or not identity:
+                continue
+            agent = None
+            if kind == "managed_agent":
+                try:
+                    agent_uuid = uuid.UUID(str(identity))
+                except ValueError:
+                    agent_uuid = None
+                if agent_uuid is not None:
+                    agent = crud_managed_agent.get_for_account(
+                        db, account_id=str(account_id), agent_id=str(agent_uuid)
+                    )
+            if agent is None:
+                agent = crud_managed_agent.get_by_source(
+                    db,
+                    account_id=str(account_id),
+                    session_source_type=str(kind),
+                    session_source_id=str(identity).split(":", 1)[0],
+                )
+            if agent is not None:
+                return True, agent.owner_user_id
+        return True, None
+
     def lock_active_note_target(
         self, db: Session, *, account_id: Any, runtime_session_id: Any
     ) -> Optional[RuntimeSession]:

@@ -2243,7 +2243,12 @@ paths:
       tags:
       - Extension enforcement
       summary: Preview Policy
-      description: Render a reviewable drop-in; vendor-console delivery remains unverified.
+      description: 'Render a reviewable drop-in; vendor-console delivery remains unverified.
+
+
+        Read-only: members who onboard their own agents render it to apply the
+
+        account''s extension policy on their machine.'
       operationId: preview_policy_api_v1_agents_extension_policy__agent_kind__managed_settings_get
       security:
       - bearerAuth: []
@@ -3867,6 +3872,69 @@ paths:
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/account/member-visibility:
+    get:
+      tags:
+      - Account
+      summary: Get Member Visibility
+      description: "Return the account's visibility switch; readable by every member.\n\
+        \nArgs:\n    account: Caller's account.\n    current_user: Caller.\n    db:\
+        \ Database session.\n\nReturns:\n    The switch and whether it currently lets\
+        \ the caller see others' work."
+      operationId: get_member_visibility_api_v1_account_member_visibility_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberVisibilitySettings'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+    put:
+      tags:
+      - Account
+      summary: Update Member Visibility
+      description: "Turn the visibility switch on or off; audited when it changes.\n\
+        \nArgs:\n    payload: New value.\n    account: Caller's account.\n    current_user:\
+        \ Caller.\n    db: Database session.\n\nReturns:\n    The switch after the\
+        \ change."
+      operationId: update_member_visibility_api_v1_account_member_visibility_put
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemberVisibilityUpdate'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberVisibilitySettings'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/agents/extension-content/missing:
     post:
@@ -42503,6 +42571,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -42538,6 +42607,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -42549,6 +42619,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -42631,6 +42702,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -42647,6 +42719,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -42657,6 +42730,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -42667,6 +42741,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -42701,6 +42776,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -63229,6 +63305,34 @@ components:
 
 
         Offboarding a member leaves these working; admins review or rotate them.'
+    MemberVisibilitySettings:
+      properties:
+        members_view_others_work:
+          type: boolean
+          title: Members View Others Work
+          description: Members can view other people's sessions and flow executions.
+            When off, a member sees only their own unless a role grants view_others_work;
+            owners and admins always see everything.
+        caller_views_others_work:
+          type: boolean
+          title: Caller Views Others Work
+          description: Whether the caller currently sees other people's work.
+      type: object
+      required:
+      - members_view_others_work
+      - caller_views_others_work
+      title: MemberVisibilitySettings
+      description: The account's visibility switch and what it means for the caller.
+    MemberVisibilityUpdate:
+      properties:
+        members_view_others_work:
+          type: boolean
+          title: Members View Others Work
+      type: object
+      required:
+      - members_view_others_work
+      title: MemberVisibilityUpdate
+      description: New value for the account's visibility switch.
     MfaStatus:
       properties:
         totp_enabled:
@@ -65101,7 +65205,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -65118,7 +65221,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -79293,7 +79395,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

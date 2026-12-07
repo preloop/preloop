@@ -1038,6 +1038,7 @@ def _register_control_plane_routes(
         extension_inventory,
         agent_approval,
         discovery_devices,
+        member_visibility,
         agent_permission,
         ai_models,
         fleet_map,
@@ -1185,6 +1186,12 @@ def _register_control_plane_routes(
         discovery_devices.router,
         prefix="/api/v1",
         tags=["Agent discovery"],
+        dependencies=[Depends(get_current_active_user)],
+    )
+    app.include_router(
+        member_visibility.router,
+        prefix="/api/v1",
+        tags=["Account"],
         dependencies=[Depends(get_current_active_user)],
     )
     app.include_router(

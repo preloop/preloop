@@ -261,24 +261,89 @@ Preloop Cloud and Preloop Enterprise provide the system roles below, plus accoun
 
 ---
 
+### 8. Developer
+
+**Onboard and manage your own agents and devices; nothing account-wide.**
+
+**Permissions:**
+
+- Onboard agents (`preloop agents onboard` or **Add agent** in the console)
+  and manage the agents they own: credentials, enrollments, rekey, model
+  bindings, governance, suspend and remove (`manage_own_agents`)
+- Label the devices they report from and ignore discovered agents on them
+- Report agent discovery from their machines (`report_discovery`)
+- See the account's extension decisions and approval requests, and request
+  approvals through their agents
+- Read the account's core resources, like Viewer
+
+**Cannot:**
+
+- Act on agents or devices owned by someone else, or change an agent's owner
+- Decide extensions, agent approvals or extension policy account-wide
+- Change account settings, users, teams, roles, flows, tools, policies,
+  models or MCP servers
+- Decide approval requests
+
+**Who should have this:**
+
+- Engineers who run their own coding agents under the account's governance
+
+Ownership is enforced by the server, not only hidden in the console. An agent
+belongs to the member in its `owner_user_id` (the person who onboarded it); a
+device belongs to the member whose credential sent its latest discovery
+report. `manage_agents` still means every agent in the account, and every role
+that holds it also holds `manage_own_agents`.
+
+Onboarding steps that change account-wide configuration still need the
+permission for it: routing an agent's model through the gateway creates an AI
+model (`create_ai_models`), adding a discovered remote MCP server creates an
+MCP server (`create_mcp_servers`), and enabling headless approvals adds a tool
+configuration (`manage_tools`). The CLI reports the headless-approvals step as
+a warning and carries on. Grant those permissions with a custom role when
+developers should do them too.
+
+---
+
+## Seeing other people's sessions and flow executions
+
+Account settings has a switch, **Members can view other people's sessions and
+flow executions**. It is on by default, which keeps the behaviour of earlier
+releases. When an owner or admin turns it off, a member sees only:
+
+- sessions of agents they own, and
+- runs of flows they created.
+
+This covers session and execution lists, detail pages, logs, interactions and
+activity, session search, similar sessions and the sessions-first home.
+Anything else answers 404, so the existence of a private session is not
+disclosed. Owners, admins and roles carrying `view_others_work` (Analyst does)
+always see everything. Read or change the switch with
+`GET`/`PUT /api/v1/account/member-visibility`; changing it needs
+`manage_account` and is audited.
+
+---
+
 ## Role Comparison Matrix
 
-| Capability | Owner | Admin | Editor | Executor | Tracker Mgr | Analyst | Viewer |
-|-----------|-------|-------|--------|----------|-------------|---------|--------|
-| Manage users / teams / invites | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| Manage billing / close account | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| Configure agents / tools / policies / models | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
-| Control managed agents | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ |
-| Execute flows / decide approvals | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ |
-| View cost analytics | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | ❌ |
-| Run session optimization analysis | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ |
-| Share saved session searches | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ |
-| Manage personal saved session searches | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ |
-| Manage budgets | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| Manage trackers / projects / issues | ✅ | ✅ | ✅ | limited | ✅ | ❌ | ❌ |
-| Run compliance / duplicates / deps | ✅ | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ |
-| View audit logs | ✅ | ✅ | ❌ | ❌ | ❌ | ✅ | ❌ |
-| Read-only core resources | ✅ | ✅ | ✅ | ✅ | partial | ✅ | ✅ |
+| Capability | Owner | Admin | Editor | Executor | Tracker Mgr | Analyst | Viewer | Developer |
+|-----------|-------|-------|--------|----------|-------------|---------|--------|-----------|
+| Manage users / teams / invites | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Manage billing / close account | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Configure agents / tools / policies / models | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Control managed agents | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Execute flows / decide approvals | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| View cost analytics | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ |
+| Run session optimization analysis | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Share saved session searches | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Manage personal saved session searches | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ |
+| Manage budgets | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Manage trackers / projects / issues | ✅ | ✅ | ✅ | limited | ✅ | ❌ | ❌ | ❌ |
+| Run compliance / duplicates / deps | ✅ | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ❌ |
+| View audit logs | ✅ | ✅ | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ |
+| Read-only core resources | ✅ | ✅ | ✅ | ✅ | partial | ✅ | ✅ | ✅ |
+| Onboard and manage own agents / devices | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ |
+| Manage other people's agents | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| See others' work with the visibility switch off | ✅ | ✅ | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ |
 
 Permission names use `verb_resource` underscores (for example `view_cost`,
 `decide_approvals`, `create_projects`). Session analysis uses
