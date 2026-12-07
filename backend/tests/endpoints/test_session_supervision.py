@@ -1,6 +1,9 @@
 """Supervised exits use the claimed run and produce one parent note."""
 
 from contextlib import nullcontext
+from dataclasses import replace
+from datetime import UTC, datetime
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -16,7 +19,10 @@ from preloop.models.crud import (
     crud_runtime_session,
     session_supervision,
 )
-from preloop.services.agent_session_lineage import register_session_start
+from preloop.services.agent_session_lineage import (
+    register_session_start,
+    session_source_id_for,
+)
 
 
 @pytest.fixture
@@ -134,6 +140,62 @@ def test_claim_and_finalize_exit_with_late_outcome(
     assert tree[1].supervision_state == "completed"
 
 
+def test_supervised_start_retries_duplicate_source_inside_savepoint(
+    db_session: Session,
+    parent: tuple[agent_permission.PermissionIdentity, UUID],
+) -> None:
+    """Retain the spawn claim when a gateway insert wins the source race."""
+    conductor, parent_id = parent
+    ticket = endpoint.create_spawn(
+        endpoint.SpawnRequest(parent_session_id=parent_id, alias="review"), conductor
+    )
+    worker = replace(
+        conductor,
+        runtime_session_id=None,
+        runtime_principal_type="codex",
+        runtime_principal_id="worker",
+    )
+    external_id = "codex-race"
+    gateway_row = crud_runtime_session.upsert_by_source(
+        db_session,
+        account_id=worker.account_id,
+        session_source_type="codex",
+        session_source_id=session_source_id_for("worker", external_id),
+        started_at=datetime.now(UTC),
+    )
+    gateway_id = gateway_row.id
+    db_session.commit()
+    request = agent_permission.AgentSessionStartRequest(
+        session_id=external_id, alias="review", spawn_ticket=ticket.ticket
+    )
+
+    # Make the registration read and the first upsert read miss the gateway
+    # row. PostgreSQL then rejects the duplicate insert at flush.
+    with (
+        patch.object(
+            crud_runtime_session,
+            "get_by_source",
+            side_effect=[None, None, gateway_row],
+        ) as source_lookup,
+        patch.object(db_session, "rollback", wraps=db_session.rollback) as rollback,
+        patch.object(
+            session_supervision, "claim_spawn", wraps=session_supervision.claim_spawn
+        ) as claim_spawn,
+    ):
+        result = agent_permission._register_session_start(worker, request)
+
+    assert source_lookup.call_count == 3
+    rollback.assert_not_called()
+    claim_spawn.assert_called_once()
+    assert result is not None
+    assert result.runtime_session_id == str(gateway_id)
+    assert result.parent_session_id == str(parent_id)
+    assert result.alias == "review"
+    assert result.created is False
+    spawn = session_supervision.lock_spawn(db_session, worker.account_id, ticket.id)
+    assert spawn is not None and spawn.runtime_session_id == gateway_id
+
+
 def test_stop_unclaimed_process_and_reject_unrelated_runtime(
     db_session: Session,
     parent: tuple[agent_permission.PermissionIdentity, UUID],
@@ -194,8 +256,6 @@ def test_remote_supervisor_claims_controller_lineage_once(
     test_user: models.User,
 ) -> None:
     """Only a remote supervisor in the same account can take the process run."""
-    from dataclasses import replace
-
     conductor, parent_id = parent
     prepared = endpoint.create_spawn(
         endpoint.SpawnRequest(parent_session_id=parent_id, alias="review", remote=True),
