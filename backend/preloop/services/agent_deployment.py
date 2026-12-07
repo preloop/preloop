@@ -17,7 +17,7 @@ from uuid import UUID
 
 import asyncssh
 
-from preloop.config import MAX_CLIENT_VERSION
+from preloop.config import SERVER_VERSION
 from preloop.schemas.agent_deployment import AgentDeploymentSSH
 
 
@@ -123,7 +123,7 @@ def installation_script(
         "runtime": runtime,
         "alias": alias,
         "origin": url,
-        "version": MAX_CLIENT_VERSION,
+        "version": SERVER_VERSION,
         "token": token,
         "request_id": str(request_id),
         "cli_url": cli_url,

@@ -17,7 +17,7 @@ from fastapi.responses import (
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from preloop.config import MAX_CLIENT_VERSION, settings
+from preloop.config import SERVER_VERSION, settings
 from preloop.installer import RELEASE_VERSION, render_installer
 from preloop.models.crud import crud_audit_log
 from preloop.models.db.session import get_db_session
@@ -84,7 +84,7 @@ def get_installer(
         )
     template = files("preloop").joinpath("static", "installers", name)
     content = render_installer(
-        name, template.read_text(encoding="utf-8"), MAX_CLIENT_VERSION
+        name, template.read_text(encoding="utf-8"), SERVER_VERSION
     )
     if script == "cli":
         instance_url = (os.getenv("PRELOOP_URL") or str(request.base_url)).rstrip("/")
