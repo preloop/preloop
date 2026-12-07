@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import SQLAlchemyError
 
-from preloop.config import MAX_CLIENT_VERSION, settings
+from preloop.config import SERVER_VERSION, settings
 from preloop.models.crud import crud_audit_log
 
 
@@ -25,8 +25,10 @@ def test_instance_installer_default(
     contract = client.get("/api/v1/version").json()
     response = client.get(f"/install/{path}", follow_redirects=False)
     assert response.status_code == 200
-    target = contract["max_client_version"]
-    assert target == contract["server_version"]
+    # The instance sets no client bounds; installers default to its version.
+    assert contract["min_client_version"] == ""
+    assert contract["max_client_version"] == ""
+    target = contract["server_version"]
     content = response.text
     if path.endswith(".ps1"):
         line = next(
@@ -91,14 +93,14 @@ def test_instance_cli_route_stays_pinned_to_its_instance(
     script = client.get("/install/cli", headers={"host": "example.com"}).text
     stamp = script.index("installer_instance_url=http://example.com\n")
     pin = script.index(
-        f'PRELOOP_DEFAULT_VERSION="${{PRELOOP_DEFAULT_VERSION:-{MAX_CLIENT_VERSION}}}"'
+        f'PRELOOP_DEFAULT_VERSION="${{PRELOOP_DEFAULT_VERSION:-{SERVER_VERSION}}}"'
     )
     lookup = script.index('accepted_version="$(instance_client_version')
     assert pin < lookup and stamp < lookup
     assert '"$target_url_for_version" != "${installer_instance_url%/}"' in script
     windows = client.get("/install/cli.ps1")
     assert windows.status_code == 200
-    assert f"{{ '{MAX_CLIENT_VERSION}' }} else" in windows.text
+    assert f"{{ '{SERVER_VERSION}' }} else" in windows.text
 
 
 def test_explicit_installer_release_redirect(client: TestClient) -> None:

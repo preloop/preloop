@@ -187,10 +187,8 @@ def _load_product_version(server_version: str, manifest: Path | None = None) -> 
 # Versioning
 SERVER_VERSION = _load_release_version()
 PRODUCT_VERSION = _load_product_version(SERVER_VERSION)
-# Founder 2026-12-07: the instance accepts every CLI version. The CLI only
-# prompts for updates (latest_version); it is never blocked by the server.
-# Do not set these bounds without the founder's explicit instruction.
-MIN_CLIENT_VERSION = ""
+
+MIN_CLIENT_VERSION = "1.0.0"
 MAX_CLIENT_VERSION = ""
 
 

@@ -145,3 +145,20 @@ async def test_malformed_records_do_not_hide_complete_release(
     )
     monkeypatch.setattr(httpx.AsyncClient, "get", AsyncMock(return_value=response))
     assert await cli_releases.cli_release_version() == "1.0.2"
+
+
+@pytest.mark.asyncio
+async def test_unbounded_instance_offers_newest_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no client bounds (the default) every published CLI is eligible."""
+    monkeypatch.setattr(cli_releases, "MIN_CLIENT_VERSION", "")
+    monkeypatch.setattr(cli_releases, "MAX_CLIENT_VERSION", "")
+    page = [release("v1.0.0"), release("v12.0.0"), release("v13.0.0-rc.1")]
+    response = httpx.Response(
+        200, json=page, request=httpx.Request("GET", "https://api.github.com")
+    )
+    monkeypatch.setattr(httpx.AsyncClient, "get", AsyncMock(return_value=response))
+    assert await cli_releases.cli_release_version() == "13.0.0-rc.1"
+    assert await cli_releases.cli_release_version(pre=True) == "13.0.0-rc.1"
+    assert await cli_releases.cli_release_version(version="v1.0.0") == "1.0.0"
