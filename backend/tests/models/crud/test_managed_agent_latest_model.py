@@ -203,13 +203,14 @@ def test_every_read_picks_the_newest_own_call_across_scopes(
         assert read["latest_model_alias"] == "anthropic/claude-sonnet-5-5"
 
 
-def test_stored_list_corrects_many_agents_in_fixed_statements(
-    db_session: Session, test_user: Any
+@pytest.mark.parametrize("stored", [False, True], ids=["live", "stored"])
+def test_list_reads_latest_models_in_fixed_statements(
+    db_session: Session, test_user: Any, stored: bool
 ) -> None:
     """Agents whose newest row is internal cost no statement per agent."""
     from sqlalchemy import event
 
-    _set_backfill_ready(db_session, True)
+    _set_backfill_ready(db_session, stored)
 
     def usage_reads(agent_count: int) -> int:
         for _ in range(agent_count):

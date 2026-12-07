@@ -1030,12 +1030,9 @@ def _usage_aggregates_for_principals(
         .where(*_principal_usage_filter())
         .lateral("principal_usage_totals")
     )
+    # Recency only: the model comes from the agent's own calls (below).
     latest = (
-        select(
-            ApiUsage.model_alias.label("latest_model_alias"),
-            ApiUsage.provider_name.label("latest_provider_name"),
-            ApiUsage.timestamp.label("last_request_at"),
-        )
+        select(ApiUsage.timestamp.label("last_request_at"))
         .where(*_principal_usage_filter())
         .order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc())
         .limit(1)
@@ -1086,8 +1083,6 @@ def _usage_aggregates_for_principals(
         own_calls[key] = row
         if int(row.request_count or 0):
             _add_usage_totals(results[key], row)
-        results[key]["latest_model_alias"] = row.latest_model_alias
-        results[key]["latest_provider_name"] = row.latest_provider_name
         results[key]["last_request_at"] = row.last_request_at
         if include_subscription_usage:
             _add_subscription(results[key], row)
@@ -1128,7 +1123,6 @@ def _usage_aggregates_for_principals(
             )
             .group_by(owned.c.owner_type, owned.c.owner_id)
         ).all()
-        newer: set[tuple[str, str]] = set()
         for row in session_rows:
             key = (row.owner_type, row.owner_id)
             if key not in results or not int(row.request_count or 0):
@@ -1139,43 +1133,6 @@ def _usage_aggregates_for_principals(
                 row.last_request_at is not None and row.last_request_at > current
             ):
                 results[key]["last_request_at"] = row.last_request_at
-                newer.add(key)
-        if newer:
-            # One statement for every owner whose latest request ran in a
-            # session it owns: the newest row per owner (DISTINCT ON).
-            for row in db.execute(
-                select(
-                    owned.c.owner_type,
-                    owned.c.owner_id,
-                    ApiUsage.model_alias,
-                    ApiUsage.provider_name,
-                )
-                .select_from(
-                    owned.join(
-                        ApiUsage,
-                        ApiUsage.runtime_session_id == owned.c.owned_session_id,
-                    )
-                )
-                .where(
-                    *_session_usage_filter(
-                        account_id=account_id,
-                        known_principals=ownership.known_principals,
-                        start_date=start_date,
-                        end_date=end_date,
-                    )
-                )
-                .distinct(owned.c.owner_type, owned.c.owner_id)
-                .order_by(
-                    owned.c.owner_type,
-                    owned.c.owner_id,
-                    ApiUsage.timestamp.desc(),
-                    ApiUsage.id.desc(),
-                )
-            ).all():
-                key = (row.owner_type, row.owner_id)
-                if key in newer:
-                    results[key]["latest_model_alias"] = row.model_alias
-                    results[key]["latest_provider_name"] = row.provider_name
         if include_subscription_usage:
             for row in db.execute(
                 select(owned.c.owner_type, owned.c.owner_id, *_subscription_columns())
