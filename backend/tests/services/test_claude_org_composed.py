@@ -289,9 +289,10 @@ def test_discovery_unavailable_or_keyless_warns() -> None:
 
 
 def test_plugin_denial_does_not_add_a_vendor_review_item() -> None:
-    """protects=disabling a plugin preserves the two discovery review items;
-    fails_when=the preview predicts another review for a disabled plugin;
-    no_claim=other policy combinations or future vendor dialog wording."""
+    """protects=disabling a plugin leaves the plugin-load count at one;
+    fails_when=the preview adds a plugin review for the disabled plugin;
+    no_claim=other policy combinations or future vendor dialog wording.
+    Discovery still lists its own hooks and both install env variables."""
     overlay = _overlay(
         [_approval("formatter@example-market")], block_unapproved_plugins=True
     )
@@ -301,8 +302,9 @@ def test_plugin_denial_does_not_add_a_vendor_review_item() -> None:
         "formatter@example-market": False,
     }
     assert [item for section in block.sections for item in section.review_items] == [
+        "Run commands (1)",
         "Load plugins or other code (1)",
-        "Set environment variables (1)",
+        "Set environment variables (2)",
     ]
 
 
