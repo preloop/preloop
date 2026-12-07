@@ -904,6 +904,8 @@ export interface ManagedAgentSummary {
   last_request_at: string | null;
   mcp_proxy_configured: boolean;
   model_gateway_configured: boolean;
+  /** Model routing was turned off at onboarding (own model login). */
+  model_routing_disabled?: boolean;
   onboarding_state:
     | 'fully_onboarded'
     | 'mcp_proxy_only'

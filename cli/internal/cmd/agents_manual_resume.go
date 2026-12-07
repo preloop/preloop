@@ -168,6 +168,9 @@ func resumeManualEnrollment(
 	validationResult = mergeStringMaps(validationResult, defaultManagedLiveValidationResult(agent))
 
 	routesModel := manualPlanRoutesModel(agent, enrollment, plan, state.BaseURL)
+	if manualRoutingDeclined(enrollment, state.Level, routesModel) {
+		validationResult["model_routing_disabled"] = true
+	}
 	if isClaudeCodeAgent(agent) && !routesModel && !isClaudeCodeUserMCPConfig(agent) {
 		registration, err := loadJSONDocument(claudeUserConfigPath(agent))
 		token := manualMCPBearer(registration)
@@ -660,4 +663,17 @@ func runManualSetupSubcommand(cmd *cobra.Command, args []string) (bool, error) {
 		FromEnv:          fromEnv,
 		SkipLiveValidate: skipLive || !liveValidate,
 	}, os.Stdout)
+}
+
+// manualRoutingDeclined reports whether the operator turned model routing off
+// for a manual setup. Pending setups written by older CLIs carry no marker;
+// their level (native or tools never route models) still says so.
+func manualRoutingDeclined(enrollment *managedAgentEnrollmentSummary, level string, routesModel bool) bool {
+	if routesModel {
+		return false
+	}
+	if declined, ok := enrollment.ValidationResult["model_routing_disabled"].(bool); ok {
+		return declined
+	}
+	return level == "native" || level == "tools"
 }

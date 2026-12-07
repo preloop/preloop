@@ -646,6 +646,9 @@ class ManagedAgentSummary(BaseModel):
     last_request_at: Optional[datetime] = None
     mcp_proxy_configured: bool = False
     model_gateway_configured: bool = False
+    #: The operator turned model routing off at onboarding: the agent keeps
+    #: calling its provider with its own login or key (a choice, not a gap).
+    model_routing_disabled: bool = False
     onboarding_state: str = "incomplete"
     live_validation_supported: bool = False
     live_validation_passed: Optional[bool] = None

@@ -62811,6 +62811,10 @@ components:
           type: boolean
           title: Model Gateway Configured
           default: false
+        model_routing_disabled:
+          type: boolean
+          title: Model Routing Disabled
+          default: false
         onboarding_state:
           type: string
           title: Onboarding State

@@ -602,6 +602,30 @@ describe('agent-talk-view', () => {
     el.remove();
   });
 
+  it('does not say Own model login while remote control is connected', async () => {
+    const el = await mount('?session=sess-1');
+    (el as any).agent = {
+      ...AGENT,
+      onboarding_state: 'mcp_proxy_only',
+      model_routing_disabled: true,
+      control_online: true,
+    };
+    await el.updateComplete;
+    const header = el.shadowRoot!.querySelector('.talk-header')!;
+    expect(header.textContent).to.not.contain('Own model login');
+    (el as any).agent = {
+      ...AGENT,
+      onboarding_state: 'mcp_proxy_only',
+      model_routing_disabled: true,
+      control_online: false,
+      is_active_now: false,
+      activity_status: 'idle',
+    };
+    await el.updateComplete;
+    expect(header.textContent).to.contain('Own model login');
+    el.remove();
+  });
+
   it('flags an agent turn that arrives while the window is not focused', async () => {
     setAttention({ hidden: true, focused: false });
     const listener = listenOnTalkChannel();

@@ -2902,3 +2902,57 @@ def test_model_bindings_reject_another_apps_subscription(
     )
     assert response.status_code == 400
     assert other_app in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("validation", "declined"),
+    [
+        ({"preloop_server_present": True, "model_routing_disabled": True}, True),
+        ({"preloop_server_present": True}, False),
+    ],
+    ids=["routing-declined", "routing-missing"],
+)
+def test_agent_list_marks_declined_model_routing(
+    client, db_session, test_user, validation: dict[str, Any], declined: bool
+) -> None:
+    """Routing turned off at onboarding is a choice the console can name.
+
+    Both agents are ``mcp_proxy_only``; only the one whose operator turned
+    model routing off says so, so the console can show "Own model login"
+    instead of a bare "MCP only".
+    """
+    token_response = client.post(
+        "/api/v1/auth/runtime-sessions/token",
+        json={
+            "session_source_type": "claude_code",
+            "session_source_id": f"claude-code-{uuid4().hex[:12]}",
+            "runtime_principal_name": "Claude Code",
+        },
+    )
+    assert token_response.status_code == 201
+    agent_id = client.get("/api/v1/agents").json()["items"][0]["id"]
+    enrollment_response = client.post(
+        f"/api/v1/agents/{agent_id}/enrollments",
+        json={
+            "enrollment_type": "cli_managed_config",
+            "adapter_key": "claude_code",
+            "status": "applied",
+            "target_config_path": "/home/agent/.claude/settings.json",
+            "managed_config": {
+                "mcpServers": {"preloop": {"url": "https://preloop.test/mcp"}}
+            },
+            "validation_result": validation,
+        },
+    )
+    assert enrollment_response.status_code == 201
+
+    for body in (
+        next(
+            item
+            for item in client.get("/api/v1/agents").json()["items"]
+            if item["id"] == agent_id
+        ),
+        client.get(f"/api/v1/agents/{agent_id}").json()["agent"],
+    ):
+        assert body["onboarding_state"] == "mcp_proxy_only"
+        assert body["model_routing_disabled"] is declined
