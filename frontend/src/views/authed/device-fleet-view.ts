@@ -20,7 +20,10 @@ import {
   type RunnerDiscoveryStatus,
 } from '../../utils/discovery-freshness';
 import {
+  extensionAccess,
   getDeviceCoverage,
+  getDeviceExtensionCounts,
+  type DeviceExtensionCounts,
   type ExtensionCoverage,
 } from '../../extension-inventory-api';
 import { getRunners } from '../../api';
@@ -93,6 +96,36 @@ export const onboardCommand = (agent: FleetAgent): string =>
   `preloop agents onboard ${agent.kind}`;
 
 const isOpen = (finding: FleetFinding): boolean => finding.state === 'open';
+
+/** The fingerprint behind a device key, when it has one. */
+const deviceFingerprint = (key: string): string | null =>
+  /^fp:[0-9a-f]{64}$/.test(key) ? key.slice(3) : null;
+
+/** Extension filters the list offers and the device card understands. */
+const EXTENSION_FILTERS = [
+  ['needs_decision', 'Need a decision'],
+  ['not_allowed', 'Not allowed, still in use'],
+  ['content_changed', 'Changed since approval'],
+  ['none', 'None reported'],
+] as const;
+
+/** The device page, opened on its Extensions card with ``filter`` applied. */
+export const deviceExtensionsHref = (key: string, filter: string): string =>
+  `${fleetHref(key)}&extensions=${encodeURIComponent(filter)}`;
+
+/** Whether a device's counts match a list filter value. */
+export function matchesExtensionFilter(
+  counts: DeviceExtensionCounts | undefined,
+  filter: string
+): boolean {
+  if (!filter) return true;
+  if (filter === 'none') return !counts?.total;
+  if (!counts) return false;
+  if (filter === 'needs_decision') return counts.needs_decision > 0;
+  if (filter === 'not_allowed') return counts.not_allowed > 0;
+  if (filter === 'content_changed') return counts.changed > 0;
+  return true;
+}
 
 type DeviceUser = DeviceFleetDevice['users'][number];
 
@@ -228,6 +261,13 @@ export class DeviceFleetView extends LitElement {
   @state() private runnerState = '';
   @state() private governance = '';
   @state() private rosterState = '';
+  @state() private extensionFilter = '';
+  /**
+   * Present extensions per device fingerprint. Null when the viewer may not
+   * read the inventory or the counts could not be loaded: no column then.
+   */
+  @state() private extensionCounts: Map<string, DeviceExtensionCounts> | null =
+    null;
   @state() private roster: FleetRoster | null = null;
   @state() private rosterFile: File | null = null;
   @state() private rosterConfirmed = false;
@@ -256,6 +296,7 @@ export class DeviceFleetView extends LitElement {
   private routeSearch = location.search;
   onBeforeEnter(context: { search: string }): void {
     this.routeSearch = context.search;
+    this.revealedExtensionsFor = '';
     this.tab = new URLSearchParams(context.search).get('tab') || 'devices';
     this.device = null;
     this.rosterFile = null;
@@ -634,6 +675,30 @@ export class DeviceFleetView extends LitElement {
   };
   protected updated(): void {
     this.scheduleSizeMap();
+    this.revealLinkedExtensions();
+  }
+  /** `extensions=<filter>` from a list link; `all` opens without a filter. */
+  private linkedExtensionFilter(): string {
+    const value = new URLSearchParams(this.routeSearch).get('extensions');
+    return value && value !== 'all' ? value : '';
+  }
+  /** Device key whose Extensions card was already brought into view. */
+  private revealedExtensionsFor = '';
+  /** Bring the Extensions card into view once per device a list link opened. */
+  private revealLinkedExtensions(): void {
+    const device = this.device;
+    if (!device || this.revealedExtensionsFor === device.device_key) return;
+    if (!new URLSearchParams(this.routeSearch).has('extensions')) return;
+    // Discovery facts render above the card; scrolling before they arrive
+    // lands short once they push the card down.
+    if (!this.discovery) return;
+    const card = this.shadowRoot?.querySelector(
+      '[data-testid="device-extensions"]'
+    );
+    if (!card) return;
+    this.revealedExtensionsFor = device.device_key;
+    // A link lands on its target; it does not animate there.
+    card.scrollIntoView({ block: 'start' });
   }
   connectedCallback(): void {
     super.connectedCallback();
@@ -704,6 +769,7 @@ export class DeviceFleetView extends LitElement {
       this.page = page;
       this.device = device;
       this.discovery = null;
+      if (page) void this.loadExtensionCounts(controller.signal);
       if (device) void this.loadDiscovery(device, controller.signal);
       this.rules = rules?.items || [];
       this.unknownRules = rules?.unknown || {};
@@ -754,6 +820,25 @@ export class DeviceFleetView extends LitElement {
       if (ids.has(record.id) && status) statuses[record.id] = status;
     }
     this.discovery = { coverage, runners: statuses };
+  }
+  /**
+   * Best effort, one request for the whole fleet: a member without the
+   * inventory permission, or a failed read, keeps the table without the
+   * Extensions column.
+   */
+  private async loadExtensionCounts(signal: AbortSignal): Promise<void> {
+    try {
+      const access = await extensionAccess();
+      if (signal.aborted) return;
+      if (!access.view) {
+        this.extensionCounts = null;
+        return;
+      }
+      const counts = await getDeviceExtensionCounts();
+      if (!signal.aborted) this.extensionCounts = counts;
+    } catch {
+      if (!signal.aborted) this.extensionCounts = null;
+    }
   }
   /** The map is its own request, so a slow graph never holds the table. */
   /** ``quiet``: a background refresh keeps the current map on failure. */
@@ -942,6 +1027,11 @@ export class DeviceFleetView extends LitElement {
       (device) =>
         (!this.runnerState || device.runner_state === this.runnerState) &&
         (!this.rosterState || device.roster_state === this.rosterState) &&
+        (!this.extensionCounts ||
+          matchesExtensionFilter(
+            this.deviceExtensions(device),
+            this.extensionFilter
+          )) &&
         (!this.governance ||
           (this.governance === 'governed' && device.agents_onboarded > 0) ||
           (this.governance === 'ungoverned' &&
@@ -1012,6 +1102,60 @@ export class DeviceFleetView extends LitElement {
     </div>`;
   }
 
+  private deviceExtensions(
+    device: DeviceFleetDevice
+  ): DeviceExtensionCounts | undefined {
+    const fingerprint = deviceFingerprint(device.device_key);
+    return fingerprint ? this.extensionCounts?.get(fingerprint) : undefined;
+  }
+
+  /** Total, then what needs a person, each linked to the filtered card. */
+  private renderExtensionsCell(device: DeviceFleetDevice) {
+    if (!deviceFingerprint(device.device_key))
+      return html`<span
+        class="meta"
+        title="No discovery fingerprint is available for this device."
+        >No fingerprint</span
+      >`;
+    const counts = this.deviceExtensions(device);
+    if (!counts?.total) return html`<span class="meta">None reported</span>`;
+    const link = (filter: string, body: unknown, label: string) =>
+      html`<a
+        href=${deviceExtensionsHref(device.device_key, filter)}
+        aria-label=${`${label} on ${deviceLabel(device)}`}
+        >${body}</a
+      >`;
+    const chip = (filter: string, count: number, text: string) =>
+      count
+        ? link(
+            filter,
+            html`<sl-badge class="chip" variant="warning" pill
+              >${count} ${text}</sl-badge
+            >`,
+            `${count} ${text}`
+          )
+        : nothing;
+    return html`<div class="inline extensions">
+      ${link(
+        'all',
+        html`<span class="num">${counts.total}</span>
+          ${counts.total === 1 ? 'extension' : 'extensions'}`,
+        `${counts.total} ${counts.total === 1 ? 'extension' : 'extensions'}`
+      )}
+      ${chip('needs_decision', counts.needs_decision, 'need a decision')}
+      ${chip('not_allowed', counts.not_allowed, 'not allowed')}
+      ${
+        counts.changed
+          ? link(
+              'content_changed',
+              html`<span class="meta">${counts.changed} changed</span>`,
+              `${counts.changed} changed since approval`
+            )
+          : nothing
+      }
+    </div>`;
+  }
+
   private renderRow(device: DeviceFleetDevice) {
     const open = device.findings.filter(isOpen).length;
     return html`<tr>
@@ -1044,6 +1188,13 @@ export class DeviceFleetView extends LitElement {
         </div>
       </td>
       <td data-label="Agents">${this.renderAgentsCell(device)}</td>
+      ${
+        this.extensionCounts
+          ? html`<td data-label="Extensions">
+              ${this.renderExtensionsCell(device)}
+            </td>`
+          : nothing
+      }
       <td data-label="Findings" class="num">
         ${
           open
@@ -1081,7 +1232,11 @@ export class DeviceFleetView extends LitElement {
 
     const devices = this.filteredDevices(page);
     const filtered = Boolean(
-      this.search || this.runnerState || this.governance || this.rosterState
+      this.search ||
+      this.runnerState ||
+      this.governance ||
+      this.rosterState ||
+      (this.extensionCounts && this.extensionFilter)
     );
     return html`${this.renderStrip(page)}
       <div class="filters">
@@ -1129,6 +1284,21 @@ export class DeviceFleetView extends LitElement {
             <option value="not_on_roster">Not on roster</option>
           </select>
         </label>
+        ${
+          this.extensionCounts
+            ? html`<label
+                >Extensions
+                <select
+                  id="extensions-filter"
+                  .value=${this.extensionFilter}
+                  @change=${(e: Event) => (this.extensionFilter = (e.target as HTMLSelectElement).value)}
+                >
+                  <option value="">Any extensions</option>
+                  ${EXTENSION_FILTERS.map(([value, text]) => html`<option value=${value}>${text}</option>`)}
+                </select>
+              </label>`
+            : nothing
+        }
         <span class="count" aria-live="polite"
           >${filtered ? `${devices.length} of ${page.total}` : page.total}
           device${page.total === 1 ? '' : 's'}</span
@@ -1153,6 +1323,7 @@ export class DeviceFleetView extends LitElement {
                       <th>People</th>
                       <th>Runner</th>
                       <th>Agents</th>
+                      ${this.extensionCounts ? html`<th>Extensions</th>` : nothing}
                       <th class="num">Findings</th>
                       ${this.sortHeader('last_seen', 'Last seen')}
                     </tr>
@@ -1171,6 +1342,7 @@ export class DeviceFleetView extends LitElement {
                     this.runnerState = '';
                     this.governance = '';
                     this.rosterState = '';
+                    this.extensionFilter = '';
                   }}
                   >Clear filters</sl-button
                 >
@@ -1639,6 +1811,7 @@ ${JSON.stringify(finding.evidence, null, 2)}</pre>
             ? html`<extension-inventory
                 .fingerprint=${device.device_key.slice(3)}
                 .hostname=${device.hostname || ''}
+                .initialFilter=${this.linkedExtensionFilter()}
                 .finding=${findings.find(
                   (f) =>
                     f.rule === 'unapproved_extension' &&

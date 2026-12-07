@@ -412,6 +412,172 @@ describe('Device fleet', () => {
     expect(inventory.fingerprint).to.equal('a'.repeat(64));
   });
 
+  const COUNTS = '/api/v1/agents/discovery-extensions/device-counts';
+  const countsRoute = (body: unknown, status = 200) => ({
+    path: COUNTS,
+    status,
+    body,
+  });
+  const withAgents = [
+    'view_device_fleet',
+    'manage_device_fleet',
+    'view_agents',
+  ];
+
+  // protects=the list states each device's extensions and links to the
+  // device's card with the matching filter; fails_when=the column is missing,
+  // counts are not per device, or a link drops the filter; no_claim=fixture
+  // counts stand in for the grouped inventory query.
+  it("summarises each device's extensions in the list and links to the filtered card", async () => {
+    setup(true, withAgents, device.findings, [
+      countsRoute({
+        items: [
+          {
+            fingerprint: 'a'.repeat(64),
+            total: 12,
+            needs_decision: 3,
+            not_allowed: 1,
+            changed: 2,
+          },
+        ],
+      }),
+    ]);
+    const view = await mount();
+    const root = view.shadowRoot;
+    await waitUntil(() => root.querySelector('td[data-label="Extensions"]'));
+    expect(
+      [...root.querySelectorAll('thead th')].map((th: Element) =>
+        th.textContent?.trim()
+      )
+    ).to.include('Extensions');
+    const cell = root.querySelector('td[data-label="Extensions"]');
+    expect(cell.textContent).to.include('12');
+    expect(cell.textContent).to.include('3 need a decision');
+    expect(cell.textContent).to.include('1 not allowed');
+    expect(cell.textContent).to.include('2 changed');
+    const hrefs = [...cell.querySelectorAll('a')].map((a: Element) =>
+      a.getAttribute('href')
+    );
+    const base = `/console/settings/device-fleet?device=${encodeURIComponent(device.device_key)}`;
+    expect(hrefs).to.include(`${base}&extensions=all`);
+    expect(hrefs).to.include(`${base}&extensions=needs_decision`);
+    expect(hrefs).to.include(`${base}&extensions=not_allowed`);
+    expect(hrefs).to.include(`${base}&extensions=content_changed`);
+    expect(api.callsTo(COUNTS)).to.have.length(1);
+  });
+
+  // protects=filtering the list by extension state; fails_when=a filter
+  // keeps devices without that state; no_claim=one-device fixture.
+  it('filters devices by extension state', async () => {
+    setup(true, withAgents, device.findings, [
+      countsRoute({
+        items: [
+          {
+            fingerprint: 'a'.repeat(64),
+            total: 2,
+            needs_decision: 0,
+            not_allowed: 1,
+            changed: 0,
+          },
+        ],
+      }),
+    ]);
+    const view = await mount();
+    const root = view.shadowRoot;
+    await waitUntil(() => root.querySelector('#extensions-filter'));
+    const change = async (value: string) => {
+      const select = root.querySelector('#extensions-filter');
+      select.value = value;
+      select.dispatchEvent(new Event('change'));
+      await view.updateComplete;
+    };
+    await change('needs_decision');
+    expect(root.querySelectorAll('tbody tr')).to.have.length(0);
+    await change('not_allowed');
+    expect(root.querySelectorAll('tbody tr')).to.have.length(1);
+    await change('none');
+    expect(root.querySelectorAll('tbody tr')).to.have.length(0);
+    await change('');
+    expect(root.querySelectorAll('tbody tr')).to.have.length(1);
+  });
+
+  // protects=a device with no report reads as none reported, not zero
+  // decisions; fails_when=it shows a bare 0; no_claim=none beyond protects.
+  it('says when a device reported no extensions', async () => {
+    setup(true, withAgents, device.findings, [countsRoute({ items: [] })]);
+    const view = await mount();
+    const root = view.shadowRoot;
+    await waitUntil(() => root.querySelector('td[data-label="Extensions"]'));
+    expect(
+      root.querySelector('td[data-label="Extensions"]').textContent
+    ).to.include('None reported');
+  });
+
+  // protects=the inventory permission and a failed count read; fails_when=a
+  // member without view_agents triggers the request or sees the column, or a
+  // failed count hides the fleet; no_claim=EE role resolution.
+  it('leaves the column out without view_agents or when counts fail', async () => {
+    setup(true, ['view_device_fleet'], device.findings, [
+      countsRoute({ items: [] }),
+    ]);
+    let view = await mount();
+    expect(api.callsTo(COUNTS)).to.have.length(0);
+    expect(view.shadowRoot.querySelector('#extensions-filter')).to.not.exist;
+    expect(view.shadowRoot.querySelectorAll('tbody tr')).to.have.length(1);
+    api.restore();
+    invalidateApiCaches();
+    setup(true, withAgents, device.findings, [
+      countsRoute({ detail: 'error' }, 500),
+    ]);
+    view = await mount();
+    await view.updateComplete;
+    expect(view.shadowRoot.querySelector('td[data-label="Extensions"]')).to.not
+      .exist;
+    expect(view.shadowRoot.querySelectorAll('tbody tr')).to.have.length(1);
+  });
+
+  // protects=the list's links land on the filtered card; fails_when=the
+  // device page ignores the filter; no_claim=scroll position.
+  it('opens the device extensions with the linked filter', async () => {
+    history.replaceState(
+      {},
+      '',
+      `?device=${encodeURIComponent(device.device_key)}&extensions=needs_decision`
+    );
+    setup(true, withAgents);
+    const view = await mount();
+    const inventory = view.shadowRoot.querySelector('extension-inventory');
+    expect(inventory.initialFilter).to.equal('needs_decision');
+  });
+
+  // protects=a list link lands on the Extensions card, once; fails_when=the
+  // card is not brought into view or every re-render scrolls the page again;
+  // no_claim=scroll position under real layout (checked by hand at 1440).
+  it('brings the Extensions card into view once for a list link', async () => {
+    const scroll = sinon.stub(Element.prototype, 'scrollIntoView');
+    try {
+      history.replaceState(
+        {},
+        '',
+        `?device=${encodeURIComponent(device.device_key)}&extensions=all`
+      );
+      setup(true, withAgents);
+      const view = await mount();
+      await waitUntil(() => scroll.called);
+      expect(scroll.firstCall.thisValue.dataset.testid).to.equal(
+        'device-extensions'
+      );
+      view.requestUpdate();
+      await view.updateComplete;
+      expect(scroll.callCount).to.equal(1);
+      expect(
+        view.shadowRoot.querySelector('extension-inventory').initialFilter
+      ).to.equal('');
+    } finally {
+      scroll.restore();
+    }
+  });
+
   it('combines governance and roster filters and clears both', async () => {
     setup();
     const view = await mount();

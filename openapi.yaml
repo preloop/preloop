@@ -2909,6 +2909,34 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/agents/discovery-extensions/device-counts:
+    get:
+      tags:
+      - Agent discovery
+      summary: Count Extensions By Device
+      description: 'Count each device''s present extensions by verdict, in one query.
+
+
+        Backs the Device fleet list, which shows every device''s summary without
+
+        one inventory request per device.'
+      operationId: count_extensions_by_device_api_v1_agents_discovery_extensions_device_counts_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceExtensionCountList'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/agents/extension-decisions:
     get:
       tags:
@@ -3123,6 +3151,20 @@ paths:
             format: uuid
           - type: 'null'
           title: Person Id
+      - name: verdict
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - needs_decision
+            - not_allowed
+            - approved
+            type: string
+          - type: 'null'
+          description: Only rows whose effective state is in this Compliance verdict
+          title: Verdict
+        description: Only rows whose effective state is in this Compliance verdict
       - name: approval_mode
         in: query
         required: false
@@ -42503,6 +42545,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -42538,6 +42581,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -42549,6 +42593,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -42631,6 +42676,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -42647,6 +42693,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -42657,6 +42704,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -42667,6 +42715,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -42701,6 +42750,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -49436,6 +49486,45 @@ components:
       title: DeviceDelivery
       description: A stored report, marked current when it matches today's rendered
         bytes.
+    DeviceExtensionCountList:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/DeviceExtensionCounts'
+          type: array
+          title: Items
+      type: object
+      required:
+      - items
+      title: DeviceExtensionCountList
+      description: Per-device extension counts for the account; devices without any
+        omitted.
+    DeviceExtensionCounts:
+      properties:
+        fingerprint:
+          type: string
+          title: Fingerprint
+        total:
+          type: integer
+          title: Total
+        needs_decision:
+          type: integer
+          title: Needs Decision
+        not_allowed:
+          type: integer
+          title: Not Allowed
+        changed:
+          type: integer
+          title: Changed
+      type: object
+      required:
+      - fingerprint
+      - total
+      - needs_decision
+      - not_allowed
+      - changed
+      title: DeviceExtensionCounts
+      description: One device's present extensions, counted by Compliance verdict.
     DeviceLabelUpdate:
       properties:
         label:
@@ -65101,7 +65190,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -65118,7 +65206,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -79293,7 +79380,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

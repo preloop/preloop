@@ -216,6 +216,8 @@ const filterStates: ExtensionEffectiveState[] = [
   'content_changed',
   'content_unverified',
 ];
+/** Filter value for every state that needs a decision (a verdict, not a state). */
+const NEEDS_DECISION = 'needs_decision';
 const shortHash = (value: string): string => `${value.slice(0, 19)}…`;
 const label = (value: string): string =>
   value.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
@@ -252,6 +254,11 @@ export class ExtensionInventory extends LitElement {
   private focusedFinding = '';
   /** Limit rows to one agent kind, for example claude_code. */
   @property() agentKind = '';
+  /**
+   * Filter to open with: an effective state, or `needs_decision` for every
+   * state that needs one, or `not_allowed`. Read once, on the first load.
+   */
+  @property() initialFilter = '';
   /** Replaces the default empty-state sentence when set. */
   @property() emptyText = '';
   @property({ attribute: false }) loader = getExtensions;
@@ -656,8 +663,24 @@ export class ExtensionInventory extends LitElement {
     `,
   ];
 
+  protected willUpdate(changes: PropertyValues): void {
+    if (changes.has('initialFilter') && this.initialFilter) {
+      const value =
+        this.initialFilter === 'not_allowed'
+          ? 'unapproved'
+          : this.initialFilter;
+      if (value === NEEDS_DECISION || filterStates.includes(value as never))
+        this.stateFilter = value;
+    }
+  }
+
   protected updated(changes: PropertyValues): void {
-    for (const key of ['fingerprint', 'agentKind', 'finding'] as const)
+    for (const key of [
+      'fingerprint',
+      'agentKind',
+      'finding',
+      'initialFilter',
+    ] as const)
       if (changes.has(key)) {
         this.showFullInventory = false;
         this.focusedFinding = '';
@@ -695,8 +718,11 @@ export class ExtensionInventory extends LitElement {
         q: this.search || undefined,
         fingerprint: this.fingerprint || undefined,
         agent_kind: this.agentKind || undefined,
-        state: (this.stateFilter || undefined) as
-          ExtensionEffectiveState | undefined,
+        state: (this.stateFilter && this.stateFilter !== NEEDS_DECISION
+          ? this.stateFilter
+          : undefined) as ExtensionEffectiveState | undefined,
+        verdict:
+          this.stateFilter === NEEDS_DECISION ? NEEDS_DECISION : undefined,
         source_kind: (this.sourceFilter || undefined) as
           ExtensionSource | undefined,
         capability: (this.capabilityFilter ||
@@ -2179,6 +2205,7 @@ export class ExtensionInventory extends LitElement {
           }}
         >
           <sl-option value="">All states</sl-option
+          ><sl-option value=${NEEDS_DECISION}>Needs a decision</sl-option
           >${filterStates.map((state) => html`<sl-option value=${state}>${label(state)}</sl-option>`)}
         </sl-select>
         <sl-select

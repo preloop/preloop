@@ -32,6 +32,13 @@ from .extension_approval import (
 
 CONTENT_HASH_BUCKETS = 20
 
+#: Effective states behind each Compliance verdict.
+EXTENSION_VERDICT_STATES: dict[str, tuple[str, ...]] = {
+    "needs_decision": ("unknown", "content_changed", "content_unverified"),
+    "not_allowed": ("unapproved",),
+    "approved": ("approved",),
+}
+
 
 def identity_preloop_managed() -> Any:
     """Preloop-hook test over every present row of one extension identity.
@@ -365,6 +372,56 @@ class CRUDDiscoveredExtension:
             "legacy_any_version": self._count_legacy(db, account_id=account_id),
         }
 
+    def device_counts(self, db: Session, *, account_id: UUID) -> list[dict[str, Any]]:
+        """Count each device's present extensions by Compliance verdict.
+
+        One grouped statement for the whole account, so a fleet list never
+        asks once per device. An identity is counted once per device however
+        many profiles report it, and in every verdict one of its rows is in.
+
+        Args:
+            db: Active session.
+            account_id: Account to count.
+
+        Returns:
+            One dict per device with present extensions: ``fingerprint``,
+            ``total``, ``needs_decision`` (undecided, changed or unverified
+            content), ``not_allowed`` and ``changed`` (content changed since
+            approval, also counted in ``needs_decision``).
+        """
+        model = models.DiscoveredExtension
+        identity = func.distinct(
+            tuple_(model.agent_kind, model.extension_kind, model.extension_id)
+        )
+        state = effective_state_sql()
+        query = (
+            select(
+                model.workstation_fingerprint,
+                func.count(identity),
+                func.count(identity).filter(
+                    state.in_(EXTENSION_VERDICT_STATES["needs_decision"])
+                ),
+                func.count(identity).filter(state == "unapproved"),
+                func.count(identity).filter(state == "content_changed"),
+            )
+            .outerjoin(models.ExtensionApproval, approval_join())
+            .where(model.account_id == account_id, model.present.is_(True))
+            .group_by(model.workstation_fingerprint)
+            .order_by(model.workstation_fingerprint)
+        )
+        return [
+            {
+                "fingerprint": fingerprint,
+                "total": int(total),
+                "needs_decision": int(needs_decision),
+                "not_allowed": int(not_allowed),
+                "changed": int(changed),
+            }
+            for fingerprint, total, needs_decision, not_allowed, changed in db.execute(
+                query
+            ).all()
+        ]
+
     def _count_legacy(self, db: Session, *, account_id: UUID) -> int:
         """Count present identities whose approval predates content pinning."""
         model = models.DiscoveredExtension
@@ -516,12 +573,16 @@ class CRUDDiscoveredExtension:
         capability: str | None = None,
         person_id: UUID | None = None,
         approval_mode: str | None = None,
+        verdict: str | None = None,
     ) -> tuple[list[dict[str, Any]], str | None]:
         """Return presence, raw approvals and content-pinned effective state.
 
         ``person_id`` keeps rows whose latest report came from that user's
         sign-in or one of their API keys. ``approval_mode`` accepts only
         ``legacy_any_version``: approvals from before Approve pinned content.
+        ``verdict`` keeps rows whose effective state is in that Compliance
+        verdict (``EXTENSION_VERDICT_STATES``), such as every state that
+        needs a decision.
 
         Name approval does not imply version compliance; callers evaluating a
         constraint can read version_constraint alongside observed version.
@@ -543,6 +604,8 @@ class CRUDDiscoveredExtension:
                 filters.append(column == value)
         if capability is not None:
             filters.append(model.capabilities.contains([capability]))
+        if verdict is not None:
+            filters.append(effective_state_sql().in_(EXTENSION_VERDICT_STATES[verdict]))
         if approval_mode == "legacy_any_version":
             # Every query below outer-joins the approval on its natural key.
             filters.append(legacy_any_version_sql())

@@ -868,7 +868,8 @@ def test_coverage_projects_scalars_after_selecting_latest(
         )
     finally:
         event.remove(connection, "before_cursor_execute", capture)
-    assert len(statements) == 1
+    # The test session's savepoints are not the read's statements.
+    assert len([s for s in statements if not s.startswith("SAVEPOINT")]) == 1
     projection = statements[0].split("FROM", 1)[0]
     assert "->>" in projection and "coalesce" in projection
     assert "DISTINCT ON" in statements[0]
@@ -1398,3 +1399,149 @@ def test_coverage_names_partial_kinds_of_latest_report(
     (row,) = crud_discovered_extension.coverage(db, account_id=account)
     assert row["completeness"] == "complete"
     assert row["partial_kinds"] is None
+
+
+DEVICE_COUNTS = EXTENSIONS + "/device-counts"
+
+
+def _two_devices_with_decisions(db: Session, account: Any) -> None:
+    """Device a: approved, unapproved, undecided and changed; device c: one."""
+    store(
+        db,
+        account,
+        report(
+            [
+                extension(id="approved-one", content_hash="sha256:" + "1" * 64),
+                extension(id="blocked-one"),
+                extension(id="undecided-one"),
+                extension(id="changed-one", content_hash="sha256:" + "2" * 64),
+            ]
+        ),
+    )
+    other = report([extension(id="undecided-one")])
+    other["workstation_fingerprint"] = "c" * 64
+    store(db, account, other)
+    user_id = db.scalar(select(models.User.id).where(models.User.account_id == account))
+    # Approved content differs from what the device reports: changed.
+    changed_pin = ExtensionPinCreate(content_hash="sha256:" + "9" * 64)
+    for extension_id, payload in (
+        ("approved-one", ExtensionApprovalUpdate(approval_state="approved")),
+        ("blocked-one", ExtensionApprovalUpdate(approval_state="unapproved")),
+        (
+            "changed-one",
+            ExtensionApprovalUpdate(
+                approval_state="approved", content_scope="exact", pin=changed_pin
+            ),
+        ),
+    ):
+        crud_extension_approval.set_state(
+            db,
+            account_id=account,
+            agent_kind="claude_code",
+            extension_kind="plugin",
+            extension_id=extension_id,
+            decided_by_user_id=user_id,
+            payload=payload,
+        )
+    db.commit()
+
+
+def test_device_counts_group_present_identities_by_verdict(
+    db_session: Session, test_user: models.User
+) -> None:
+    """protects=one row per device with total, needs a decision, not allowed
+    and changed; fails_when=counts mix devices, count absent rows or another
+    account's rows, or changed content is not counted as needing a decision;
+    no_claim=synthetic reports stand in for collectors.
+    """
+    db, account = db_session, test_user.account_id
+    _two_devices_with_decisions(db, account)
+    rows = {
+        row["fingerprint"]: row
+        for row in crud_discovered_extension.device_counts(db, account_id=account)
+    }
+    assert rows == {
+        "a" * 64: {
+            "fingerprint": "a" * 64,
+            "total": 4,
+            "needs_decision": 2,
+            "not_allowed": 1,
+            "changed": 1,
+        },
+        "c" * 64: {
+            "fingerprint": "c" * 64,
+            "total": 1,
+            "needs_decision": 1,
+            "not_allowed": 0,
+            "changed": 0,
+        },
+    }
+    assert crud_discovered_extension.device_counts(db, account_id=uuid4()) == []
+    # A later complete report without the extensions makes them absent.
+    store(db, account, report([], at=NOW + timedelta(minutes=1)))
+    rows = crud_discovered_extension.device_counts(db, account_id=account)
+    assert [row["fingerprint"] for row in rows] == ["c" * 64]
+
+
+def test_device_counts_is_one_statement(
+    db_session: Session, test_user: models.User, db_engine: Engine
+) -> None:
+    """protects=the fleet list costs one grouped query, not one per device;
+    fails_when=the read fans out per device; no_claim=latency at scale.
+    """
+    db, account = db_session, test_user.account_id
+    _two_devices_with_decisions(db, account)
+    statements: list[str] = []
+
+    def count(*args: Any) -> None:
+        statements.append(str(args[2]))
+
+    event.listen(db_engine, "before_cursor_execute", count)
+    try:
+        crud_discovered_extension.device_counts(db, account_id=account)
+    finally:
+        event.remove(db_engine, "before_cursor_execute", count)
+    # The test session's savepoints are not the read's statements.
+    assert len([s for s in statements if not s.startswith("SAVEPOINT")]) == 1
+
+
+def test_http_device_counts_and_verdict_filter(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """protects=the fleet list's counts and the device page's needs-a-decision
+    filter; fails_when=the endpoint is shadowed by another route or the filter
+    lists approved or blocked rows; no_claim=browser rendering.
+    """
+    _two_devices_with_decisions(db_session, test_user.account_id)
+    response = client.get(DEVICE_COUNTS)
+    assert response.status_code == 200, response.text
+    items = {row["fingerprint"]: row for row in response.json()["items"]}
+    assert items["a" * 64]["needs_decision"] == 2
+    listed = client.get(
+        EXTENSIONS, params={"fingerprint": "a" * 64, "verdict": "needs_decision"}
+    ).json()["items"]
+    assert sorted(row["extension_id"] for row in listed) == [
+        "changed-one",
+        "undecided-one",
+    ]
+    blocked = client.get(
+        EXTENSIONS, params={"fingerprint": "a" * 64, "verdict": "not_allowed"}
+    ).json()["items"]
+    assert [row["extension_id"] for row in blocked] == ["blocked-one"]
+
+
+def test_http_device_counts_require_view_agents(
+    client: TestClient, test_viewer_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """protects=the inventory permission boundary; fails_when=a member without
+    view_agents reads per-device counts; no_claim=EE role provider.
+    """
+    monkeypatch.setattr(
+        "preloop.utils.permissions.members_have_full_access", lambda: False
+    )
+    monkeypatch.setattr(
+        "preloop.utils.permissions.user_holds_permission",
+        lambda db, user, permission: False,
+    )
+    client.app.dependency_overrides[get_current_active_user] = lambda: test_viewer_user
+    assert client.get(DEVICE_COUNTS).status_code == 403
