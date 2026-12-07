@@ -425,6 +425,21 @@ class ExtensionApprovalSummary(ExtensionApprovalFields):
     approval_mode: ApprovalMode | None = None
 
 
+class ExtensionLoaded(BaseModel):
+    """Claude Code telemetry evidence for one extension (issue #2869).
+
+    Reported by the seats' own clients through the ingest key, so it is a
+    signal, never a verification.
+    """
+
+    seats: int = Field(
+        description="Distinct seats whose sessions loaded it in the last 90 days"
+    )
+    last_loaded_at: datetime | None = Field(
+        default=None, description="Latest load within the last 90 days"
+    )
+
+
 class DiscoveredExtensionSummary(BaseModel):
     """Device inventory joined to its account-wide decision."""
 
@@ -456,6 +471,10 @@ class DiscoveredExtensionSummary(BaseModel):
             "A hook whose every command is Preloop's own hook. Approved by "
             "default: with no account decision it does not need one."
         ),
+    )
+    loaded: ExtensionLoaded | None = Field(
+        default=None,
+        description="Telemetry load evidence; null when the account has none",
     )
 
 
@@ -508,6 +527,17 @@ class ExtensionAggregate(BaseModel):
         description="Up to 20 users whose reports include it.",
     )
     last_seen_at: datetime | None = None
+    loaded: ExtensionLoaded | None = Field(
+        default=None,
+        description="Telemetry load evidence; null when the account has none",
+    )
+    evidence_only: bool = Field(
+        default=False,
+        description=(
+            "Seen only in Claude Code telemetry: no device inventory lists it "
+            "(device_count is 0)"
+        ),
+    )
 
 
 class ExtensionCoverage(BaseModel):

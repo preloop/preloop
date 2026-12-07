@@ -14,6 +14,7 @@ import '@shoelace-style/shoelace/dist/components/tab/tab.js';
 import '@shoelace-style/shoelace/dist/components/tab-group/tab-group.js';
 import '../../../components/view-header.ts';
 import '../../../components/compliance-policy-settings';
+import { loadedCell } from '../../../components/extension-inventory';
 import type { CompliancePolicySettings } from '../../../components/compliance-policy-settings';
 import { confirmDialog, showToast } from '../../../components/confirm-dialog';
 import {
@@ -1625,8 +1626,12 @@ export class ComplianceView extends LitElement {
     }
   }
 
+  /** Set each render: whether rows carry the Loaded column. */
+  private loadedColumn = false;
+
   private renderInventory() {
     const all = this.items();
+    this.loadedColumn = this.showLoaded(all);
     const items = all.slice(0, this.shown);
     const verdict = VERDICTS.find((v) => v.key === this.tab)!;
     const filtered = Object.values(this.filters).some(Boolean);
@@ -1724,6 +1729,16 @@ export class ComplianceView extends LitElement {
                           Versions
                         </th>
                         <th scope="col" class="hide-narrow">First seen</th>
+                        ${
+                          this.loadedColumn
+                            ? html`<th
+                                scope="col"
+                                title="Seats whose Claude Code reported loading it, last 90 days"
+                              >
+                                Loaded
+                              </th>`
+                            : nothing
+                        }
                         <th scope="col">
                           <span class="visually-hidden">Actions</span>
                         </th>
@@ -1911,10 +1926,16 @@ export class ComplianceView extends LitElement {
     );
   }
 
+  /** The Loaded column exists once the account has telemetry evidence. */
+  private showLoaded(items: ComplianceItem[]): boolean {
+    return items.some((item) => !!item.loaded);
+  }
+
   private renderRow(item: ComplianceItem) {
     const open = this.expanded === item.key;
     const drillId = `drill-${item.key.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
-    const cols = this.canManage ? 9 : 8;
+    const loadedColumn = this.loadedColumn;
+    const cols = (this.canManage ? 9 : 8) + (loadedColumn ? 1 : 0);
     const versions = item.versions.slice(0, 3).join(', ');
     return html`<tr
         data-item=${item.key}
@@ -2001,7 +2022,15 @@ export class ComplianceView extends LitElement {
               : nothing
           }
         </td>
-        <td data-col="devices">${this.renderDeviceNames(item)}</td>
+        <td data-col="devices">
+          ${
+            item.evidenceOnly
+              ? html`<span data-testid="seen-in-telemetry"
+                    >Seen in telemetry</span
+                  ><span class="sub">Reported by the seat’s Claude Code</span>`
+              : this.renderDeviceNames(item)
+          }
+        </td>
         <td class="hide-narrow" data-col="people">
           ${this.renderPeopleNames(item)}
         </td>
@@ -2015,6 +2044,7 @@ export class ComplianceView extends LitElement {
         <td class="nowrap hide-narrow">
           ${relativeTime(item.firstSeen ?? '', '—')}
         </td>
+        ${loadedColumn ? html`<td data-col="loaded">${loadedCell(item.loaded)}</td>` : nothing}
         <td class="row-actions">${this.renderRowActions(item)}</td>
       </tr>
       ${

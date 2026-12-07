@@ -121,6 +121,34 @@ export function deliveryOptions(
       Re-paste the block when you change approvals. This page shows when devices
       are on an earlier version.
     </p>
+    ${checkbox('telemetry', 'Claude Code telemetry')}
+    <p class="meta" data-testid="telemetry-option-text">
+      Sends Claude Code’s own event log to Preloop: which plugins, hooks and MCP
+      servers each session loaded, and which tools ran. With tool details on,
+      this includes shell commands and tool inputs. Prompts and model responses
+      are not included.
+    </p>
+    ${
+      sections.includes('telemetry')
+        ? html`<div class="discovery-options">
+            <label
+              ><input
+                type="checkbox"
+                name="telemetry_tool_details"
+                .checked=${live(connection.telemetry_tool_details !== false)}
+                @change=${(e: Event) => save({ telemetry_tool_details: (e.target as HTMLInputElement).checked })}
+              />Include tool details</label
+            >
+            <p class="meta">
+              Without tool details, extension names arrive withheld and Preloop
+              shows counts only. Preloop stores which extensions loaded and
+              drops commands and tool inputs on arrival. Load evidence is
+              reported by each seat’s client, so it never verifies a device. The
+              ingest key rotates and revokes with the enrollment key.
+            </p>
+          </div>`
+        : nothing
+    }
   </fieldset>`;
 }
 
@@ -151,10 +179,24 @@ export function deliveryPreview(
   const discovery = settings.sections?.some(
     (s) => s.id === 'discovery' && s.enabled
   );
+  const telemetry = settings.sections?.some(
+    (s) => s.id === 'telemetry' && s.enabled
+  );
+  const keyLabel =
+    discovery && telemetry
+      ? 'keys'
+      : discovery
+        ? 'enrollment key'
+        : 'ingest key';
   const text = JSON.stringify(
     settings.composed_settings,
-    (key, value) =>
-      key === 'enroll' && value && !showKey ? '••••••••' : value,
+    (key, value) => {
+      if (showKey || !value) return value;
+      if (key === 'enroll') return '••••••••';
+      if (key === 'OTEL_EXPORTER_OTLP_HEADERS')
+        return 'Authorization=Bearer ••••••••';
+      return value;
+    },
     2
   );
   return html` ${overlay?.enabled && overlay.keys.length ? html`<p class="meta">Approval keys: ${overlay.keys.join(', ')}</p>` : nothing}
@@ -172,7 +214,7 @@ export function deliveryPreview(
     <div class="code-head">
       <h4>Managed settings JSON</h4>
       <div class="actions">
-        ${discovery ? html`<sl-button size="small" data-show-key @click=${reveal}>${showKey ? 'Hide' : 'Show'} enrollment key</sl-button>` : nothing}
+        ${discovery || telemetry ? html`<sl-button size="small" data-show-key @click=${reveal}>${showKey ? 'Hide' : 'Show'} ${keyLabel}</sl-button>` : nothing}
         <sl-button
           size="small"
           variant="primary"
@@ -196,7 +238,7 @@ export function deliveryPreview(
         : nothing
     }
     ${
-      discovery || settings.enrollment_key_created_at
+      discovery || telemetry || settings.enrollment_key_created_at
         ? html`<div class="actions key-actions">
             <span
               >${settings.enrollment_key_created_at ? `Enrollment key created ${formatLocalDateTime(settings.enrollment_key_created_at)}` : 'No active enrollment key'}</span
@@ -211,7 +253,7 @@ export function deliveryPreview(
             <sl-button
               size="small"
               data-action="revoke"
-              ?disabled=${busy || !settings.enrollment_key_created_at}
+              ?disabled=${busy || (!settings.enrollment_key_created_at && !telemetry)}
               @click=${() => keyAction('revoke')}
               >Revoke</sl-button
             >

@@ -2991,8 +2991,19 @@ paths:
       tags:
       - Agent discovery
       summary: List Extensions
-      description: List present extensions with their account decisions, unknown by
-        default.
+      description: 'List present extensions with their account decisions, unknown
+        by default.
+
+
+        Every item carries ``loaded``: seats whose Claude Code telemetry reported
+
+        loading it in the last 90 days, null when the account has no telemetry
+
+        evidence at all. The account view (``group=extension``) also lists,
+
+        after its device rows and through the same cursor, extensions seen only
+
+        in telemetry (``evidence_only``).'
       operationId: list_extensions_api_v1_agents_discovery_extensions_get
       security:
       - bearerAuth: []
@@ -4294,7 +4305,7 @@ paths:
       tags:
       - Telemetry ingest
       summary: Export Logs
-      description: Ingest an OTLP logs export (``api_request`` and ``api_error`` events).
+      description: 'Ingest an OTLP logs export: usage events and extension load evidence.'
       operationId: export_logs_api_v1_telemetry_otlp_v1_logs_post
       responses:
         '200':
@@ -4889,8 +4900,9 @@ paths:
         in: query
         required: false
         schema:
-          type: boolean
-          default: false
+          anyOf:
+          - type: boolean
+          - type: 'null'
           title: Telemetry
       responses:
         '200':
@@ -45312,6 +45324,10 @@ components:
           - type: string
           - type: 'null'
           title: Block Copied Revision
+        telemetry_tool_details:
+          type: boolean
+          title: Telemetry Tool Details
+          default: true
         enrollment_key:
           anyOf:
           - type: string
@@ -45425,10 +45441,16 @@ components:
               - routing
               - discovery
               - overlay
+              - telemetry
             type: array
-            maxItems: 4
+            maxItems: 5
           - type: 'null'
           title: Block Sections
+        telemetry_tool_details:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Telemetry Tool Details
         block_copied_revision:
           anyOf:
           - type: string
@@ -49420,6 +49442,11 @@ components:
           description: 'A hook whose every command is Preloop''s own hook. Approved
             by default: with no account decision it does not need one.'
           default: false
+        loaded:
+          anyOf:
+          - $ref: '#/components/schemas/ExtensionLoaded'
+          - type: 'null'
+          description: Telemetry load evidence; null when the account has none
       type: object
       required:
       - fingerprint
@@ -51413,6 +51440,17 @@ components:
             format: date-time
           - type: 'null'
           title: Last Seen At
+        loaded:
+          anyOf:
+          - $ref: '#/components/schemas/ExtensionLoaded'
+          - type: 'null'
+          description: Telemetry load evidence; null when the account has none
+        evidence_only:
+          type: boolean
+          title: Evidence Only
+          description: 'Seen only in Claude Code telemetry: no device inventory lists
+            it (device_count is 0)'
+          default: false
       type: object
       required:
       - agent_kind
@@ -52254,6 +52292,29 @@ components:
       - collect_enabled
       title: ExtensionInventorySettings
       description: Whether the account collects workstation inventory.
+    ExtensionLoaded:
+      properties:
+        seats:
+          type: integer
+          title: Seats
+          description: Distinct seats whose sessions loaded it in the last 90 days
+        last_loaded_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Loaded At
+          description: Latest load within the last 90 days
+      type: object
+      required:
+      - seats
+      title: ExtensionLoaded
+      description: 'Claude Code telemetry evidence for one extension (issue #2869).
+
+
+        Reported by the seats'' own clients through the ingest key, so it is a
+
+        signal, never a verification.'
     ExtensionMetadata:
       properties:
         kind:

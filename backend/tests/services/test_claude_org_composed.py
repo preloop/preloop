@@ -295,3 +295,55 @@ def test_empty_overlay_is_reported_not_refused() -> None:
     overlay = next(s for s in block.sections if s.id == "overlay")
     assert overlay.enabled and overlay.keys == []
     assert composer.WARN_NOTHING_TO_ENFORCE in block.warnings
+
+
+# --------------------------------------------------------------------------
+# Telemetry section (issue #2869)
+# --------------------------------------------------------------------------
+
+TELEMETRY_KEY = "otel_SyntheticTelemetryKey000000000000000000000"
+
+
+def test_telemetry_section_points_claude_code_at_the_receiver() -> None:
+    """protects=the telemetry section adds exactly the six OTel variables,
+    with the receiver URL and the ingest key as a bearer header, merged
+    next to the routing variables; fails_when=a variable is missing, the
+    endpoint path is wrong (Claude Code appends /v1/logs), metrics or
+    traces exporters are switched on, or routing env is replaced;
+    no_claim=that Claude Code exports with these values (live run)."""
+    block = _compose(["routing", "telemetry"], telemetry_key=TELEMETRY_KEY)
+    assert block.settings["env"] == {
+        "ANTHROPIC_BASE_URL": f"{BASE}/anthropic",
+        "ANTHROPIC_CUSTOM_HEADERS": f"X-Preloop-Claude-Org: {HEADER}",
+        "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+        "OTEL_LOGS_EXPORTER": "otlp",
+        "OTEL_EXPORTER_OTLP_PROTOCOL": "http/json",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": f"{BASE}/api/v1/telemetry/otlp",
+        "OTEL_EXPORTER_OTLP_HEADERS": f"Authorization=Bearer {TELEMETRY_KEY}",
+        "OTEL_LOG_TOOL_DETAILS": "1",
+    }
+    telemetry = next(s for s in block.sections if s.id == "telemetry")
+    assert telemetry.enabled
+    assert telemetry.review_items == ["Set environment variables (6)"]
+    assert block.warnings == []
+
+
+def test_telemetry_without_tool_details_omits_the_variable() -> None:
+    """protects=with tool details off the block does not ask for names;
+    fails_when=OTEL_LOG_TOOL_DETAILS is still set; no_claim=none beyond
+    protects."""
+    block = _compose(
+        ["telemetry"], telemetry_key=TELEMETRY_KEY, telemetry_tool_details=False
+    )
+    assert "OTEL_LOG_TOOL_DETAILS" not in block.settings["env"]
+    assert len(block.settings["env"]) == 5
+
+
+def test_telemetry_without_key_is_left_out_with_a_warning() -> None:
+    """protects=a telemetry section with no ingest key is omitted and said
+    so; fails_when=the block carries an empty bearer header;
+    no_claim=none beyond protects."""
+    block = _compose(["tools", "telemetry"])
+    assert "env" not in block.settings
+    assert composer.WARN_NO_TELEMETRY_KEY in block.warnings
+    assert not next(s for s in block.sections if s.id == "telemetry").enabled
