@@ -560,6 +560,9 @@ def test_summary_credential_failure_closes_child_worker(local_gateway: Any) -> N
 
     with (
         patch.object(OpenAIGatewayService, "_build_completion_kwargs", fail),
+        # Admission is covered in test_runtime_session_summary.py; this test
+        # is about the child worker's DB lifetime.
+        patch.object(OpenAIGatewayService, "_check_budget", return_value=None),
         pytest.raises(RuntimeError, match="synthetic credential failure"),
     ):
         service._generate_runtime_session_summary(
