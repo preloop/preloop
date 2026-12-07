@@ -1582,11 +1582,17 @@ created = call("POST", base, {"name": "Example Org", "claude_organization_uuid":
 patched = call("PATCH", base + "/" + created["id"], {"discovery_enabled": True, "bootstrap_mode": "auto"})
 print("enrollment key returned once:", bool(patched.get("enrollment_key")), file=sys.stderr)
 block = call("GET", base + "/" + created["id"] + "/managed-settings?discovery=true&tools=false&routing=false&overlay=false")
-settings = block["composed_settings"]
-# Recipe B: the image's directory marketplace instead of the GitHub source,
-# and the forwarded loopback address instead of the stack-internal URL.
-settings["extraKnownMarketplaces"]["preloop"] = {
-    "source": {"source": "directory", "path": "/opt/preloop-marketplace"}
+# Recipe B uses plugin-native hooks from the image's directory marketplace.
+# Copy the plugin settings and use the forwarded loopback address.
+composed = block["composed_settings"]
+settings = {
+    "extraKnownMarketplaces": {
+        "preloop": {
+            "source": {"source": "directory", "path": "/opt/preloop-marketplace"}
+        }
+    },
+    "enabledPlugins": composed["enabledPlugins"],
+    "pluginConfigs": composed["pluginConfigs"],
 }
 for config in settings["pluginConfigs"].values():
     config["options"]["url"] = "http://127.0.0.1:8000"
