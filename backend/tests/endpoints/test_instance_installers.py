@@ -25,8 +25,9 @@ def test_instance_installer_default(
     contract = client.get("/api/v1/version").json()
     response = client.get(f"/install/{path}", follow_redirects=False)
     assert response.status_code == 200
-    # The instance sets no client bounds; installers default to its version.
-    assert contract["min_client_version"] == ""
+    # 1.0.0 and newer are accepted, with no maximum. Installers default
+    # to this instance's version.
+    assert contract["min_client_version"] == "1.0.0"
     assert contract["max_client_version"] == ""
     target = contract["server_version"]
     content = response.text

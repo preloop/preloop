@@ -151,7 +151,7 @@ async def test_malformed_records_do_not_hide_complete_release(
 async def test_unbounded_instance_offers_newest_release(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With no client bounds (the default) every published CLI is eligible."""
+    """Empty bounds make every published CLI eligible."""
     monkeypatch.setattr(cli_releases, "MIN_CLIENT_VERSION", "")
     monkeypatch.setattr(cli_releases, "MAX_CLIENT_VERSION", "")
     page = [release("v1.0.0"), release("v12.0.0"), release("v13.0.0-rc.1")]
