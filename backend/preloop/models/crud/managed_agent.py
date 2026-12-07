@@ -291,8 +291,9 @@ def _latest_agent_models(
             .lateral("session_latest_own_call")
         )
         for row in db.execute(
-            select(owned.c.owner_type, owned.c.owner_id, session_latest)
-            .select_from(owned.join(session_latest, true()))
+            select(owned.c.owner_type, owned.c.owner_id, session_latest).select_from(
+                owned.join(session_latest, true())
+            )
         ):
             offer((row.owner_type, row.owner_id), row, 1)
     return {key: (value[3], value[4]) for key, value in newest.items()}

@@ -2492,7 +2492,9 @@ describe('AgentsView declined model routing', () => {
       total_requests: 0,
     };
     expect(view.getOnboardingLabel(agent)).to.equal('Own model login');
-    expect(view.getOnboardingDescription(agent)).to.contain("agent's own login");
+    expect(view.getOnboardingDescription(agent)).to.contain(
+      "agent's own login"
+    );
     expect(view.getOnboardingDescription(agent)).not.to.contain('still direct');
     const missing = { ...agent, model_routing_disabled: false };
     expect(view.getOnboardingLabel(missing)).to.equal('MCP only');
