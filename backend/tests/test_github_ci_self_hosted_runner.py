@@ -262,6 +262,10 @@ def test_routing_uses_only_hosted_and_shared_private_labels(
     ) == {"backend": expected[:1], "frontend": expected[1:], "skipped": []}
 
 
+def test_changed_paths_bootstraps_on_hosted_capacity() -> None:
+    assert load_ci_jobs()["changes"]["runs-on"] == picker.HOSTED
+
+
 def test_queue_estimate_counts_all_hosted_platforms(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -294,6 +298,7 @@ def test_queue_estimate_counts_all_hosted_platforms(
     assert len(calls) == 3
 
 
+@pytest.mark.parametrize("partial", [False, True])
 @pytest.mark.parametrize(
     ("trusted", "api_failure", "attempt", "private"),
     [
@@ -310,6 +315,7 @@ def test_picker_credentials_and_fallback(
     api_failure: bool,
     attempt: str,
     private: bool,
+    partial: bool,
 ) -> None:
     """Only trusted sources check queue pressure, using the workflow read token."""
 
@@ -317,7 +323,7 @@ def test_picker_credentials_and_fallback(
         assert trusted and token == "workflow-token"
         if api_failure:
             raise OSError("queue unavailable")
-        return 2, False
+        return 2, partial
 
     output = tmp_path / "output"
     for key, value in {

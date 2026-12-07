@@ -431,16 +431,15 @@ pending before provisioning and deduplicates events by forge and job ID.
 
 The picker uses the workflow token (Actions read) for one bounded queue
 estimate. GitHub's REST API exposes job labels per run, so the estimate
-reads up to 16 runs' job pages once per batch. A truncated estimate assumes
-hosted is full. A failed API read leaves dynamically routed jobs on hosted
-runners. Use the organization Actions usage view during sustained queue
+reads up to 16 runs' job pages once per batch. A truncated sample still
+uses the observed demand to allocate hosted slots and logs that the estimate
+is partial. A failed API read leaves dynamically routed jobs on hosted runners. Use the organization Actions usage view during sustained queue
 pressure to verify the default allowance.
 
 Trusted pushes, main's scheduled CI and same-repository pull requests
 excluding Dependabot can route privately. Forks, Dependabot, merge queue
-and manual runs use hosted capacity. For trusted runs the initial selector
-and fixed control jobs use the generic private queue so a saturated hosted
-queue cannot delay routing. Windows installers, Defender and Pester tests,
+and manual runs use hosted capacity. The initial selector always starts on hosted capacity. For trusted runs,
+subsequent fixed control jobs use the generic private queue. Windows installers, Defender and Pester tests,
 and Windows and macOS parity legs need their corresponding operating systems.
 
 ### Test and runner retries
