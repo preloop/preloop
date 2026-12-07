@@ -700,11 +700,66 @@ type liveValidationRollbackError struct {
 }
 
 func (e *liveValidationRollbackError) Error() string {
+	message := "live validation failed"
+	if cause := liveValidationCause(e.Err); cause != "" {
+		message += ": " + cause
+	}
 	return fmt.Sprintf(
-		"live validation failed and model routing was reverted for %s — re-run: preloop agents onboard %s",
+		"%s; model routing was reverted for %s. To fix: %s, then re-run: preloop agents onboard %s",
+		message,
 		e.AgentName,
+		liveValidationFix(e.Err),
 		shellQuoteAgentName(e.AgentName),
 	)
+}
+
+// liveValidationCause extracts the readable cause from a live validation
+// error. Gateway errors embed a JSON body; its error.message is the part a
+// person can act on.
+//
+// Args:
+//
+//	err: the live validation error, or nil.
+//
+// Returns:
+//
+//	string: the cause, or "" when err is nil.
+func liveValidationCause(err error) string {
+	if err == nil {
+		return ""
+	}
+	line := firstErrorLine(err)
+	if start := strings.Index(line, "{"); start >= 0 {
+		var body struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal([]byte(line[start:]), &body) == nil && body.Error.Message != "" {
+			return strings.TrimSpace(body.Error.Message)
+		}
+	}
+	return strings.TrimSpace(line)
+}
+
+// liveValidationFix names what to change before re-running onboarding.
+//
+// Args:
+//
+//	err: the live validation error, or nil.
+//
+// Returns:
+//
+//	string: a short instruction.
+func liveValidationFix(err error) string {
+	cause := strings.ToLower(liveValidationCause(err))
+	switch {
+	case strings.Contains(cause, "legacy") || strings.Contains(cause, "upgrade to an active model"):
+		return "the provider retired this model, so choose a current model (or sign in with `claude auth login` to route your claude.ai subscription)"
+	case strings.Contains(cause, "access denied") || strings.Contains(cause, "status 401") || strings.Contains(cause, "status 403"):
+		return "check the provider credentials Claude Code uses"
+	}
+	return "fix the cause above"
 }
 
 func (e *liveValidationRollbackError) Unwrap() error {
@@ -1700,7 +1755,18 @@ func parseClaudeManagedGatewayUpstream(agent AgentConfig) (*managedGatewayUpstre
 			)
 		}
 	}
-	if modelRef == "" && !claudeUsesBedrock(document) {
+	useBedrock := claudeUsesBedrock(document)
+	if useBedrock && claudeHasSubscriptionLogin(document) {
+		// Claude Code's own login wins over a Bedrock flag left in settings
+		// by an earlier setup: route the subscription instead of importing
+		// AWS credentials for a provider the seat no longer uses.
+		useBedrock = false
+		notes = append(notes, claudeBedrockOverriddenBySubscriptionNote)
+		if looksLikeBedrockModelID(modelRef) {
+			modelRef = ""
+		}
+	}
+	if modelRef == "" && !useBedrock {
 		// A subscription login with no model in settings is Claude Code's
 		// stock setup: it runs its own family default. Offer that default
 		// instead of leaving the picker with account API-key models only.
@@ -1715,7 +1781,7 @@ func parseClaudeManagedGatewayUpstream(agent AgentConfig) (*managedGatewayUpstre
 	if modelRef == "" {
 		return nil, nil
 	}
-	if claudeUsesBedrock(document) {
+	if useBedrock {
 		resolved := resolveClaudeBedrockModelRef(document, modelRef)
 		if resolved != modelRef {
 			notes = append(
@@ -7540,6 +7606,35 @@ func resolveOpenClawEnvVar(document map[string]interface{}, key string) string {
 func claudeUsesBedrock(document map[string]interface{}) bool {
 	value := strings.ToLower(strings.TrimSpace(resolveOpenClawEnvVar(document, "CLAUDE_CODE_USE_BEDROCK")))
 	return value == "1" || value == "true" || value == "yes" || value == "on"
+}
+
+// claudeBedrockOverriddenBySubscriptionNote explains why onboarding ignores
+// CLAUDE_CODE_USE_BEDROCK when a claude.ai login is present.
+const claudeBedrockOverriddenBySubscriptionNote = "Claude Code settings set " +
+	"CLAUDE_CODE_USE_BEDROCK, but this machine is signed in to a claude.ai " +
+	"subscription; routing the subscription login through Preloop. To route " +
+	"Bedrock instead, run `claude auth logout` and onboard again."
+
+// claudeHasSubscriptionLogin reports whether Claude Code holds a claude.ai
+// subscription login: an OAuth token in its settings or environment, or a
+// stored login in its credentials file or keychain.
+//
+// Args:
+//
+//	document: the parsed Claude Code settings document.
+//
+// Returns:
+//
+//	bool: true when a subscription OAuth access token is available.
+func claudeHasSubscriptionLogin(document map[string]interface{}) bool {
+	if token := resolveConfigSecret(lookupValue(document, "env", "CLAUDE_CODE_OAUTH_TOKEN")); isClaudeCodeOAuthAccessToken(token) {
+		return true
+	}
+	if isClaudeCodeOAuthAccessToken(os.Getenv("CLAUDE_CODE_OAUTH_TOKEN")) {
+		return true
+	}
+	credential, _ := resolveClaudeOAuthCredential()
+	return credential != nil && isClaudeCodeOAuthAccessToken(credential.AccessToken)
 }
 
 // looksLikeBedrockModelID reports whether ref is a Bedrock foundation-model
