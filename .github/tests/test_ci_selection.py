@@ -126,10 +126,10 @@ def test_shared_roots_select_every_test(path: str) -> None:
     assert reason == f"shared root: {path}"
 
 
-def test_deleted_test_file_selects_nothing_extra() -> None:
-    """A deleted test cannot run, and nothing that remains imports it."""
+def test_deleted_test_file_falls_back_to_full_inventory() -> None:
+    """A missing test path cannot be mapped in the current inventory."""
     tests, _ = impacted_tests(["backend/tests/test_deleted_example.py"], INVENTORY)
-    assert tests == []
+    assert tests == INVENTORY
 
 
 def test_test_only_diff_maps_complete_file() -> None:
