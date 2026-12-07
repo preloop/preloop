@@ -486,6 +486,14 @@ def test_picker_app_token_is_limited_to_trusted_sources(job_name: str) -> None:
     steps = load_ci_jobs()[job_name]["steps"]
     mint = next(step for step in steps if step.get("id") == "routing-token")
     pick = next(step for step in steps if step.get("id") == "pick")
+    warning = next(
+        step
+        for step in steps
+        if step.get("name") == "Warn when runner routing falls back"
+    )
+    assert steps.index(mint) < steps.index(warning) < steps.index(pick)
+    assert warning["if"] == "steps.routing-token.outcome == 'failure'"
+    assert "::warning::" in warning["run"]
     trust = pick["env"]["TRUSTED_SOURCE"].removeprefix("${{ ").removesuffix(" }}")
     condition = f"vars.CI_ROUTER_APP_CLIENT_ID != '' && ({trust})"
     assert re.sub(r"\s+", "", mint["if"]) == re.sub(r"\s+", "", condition)

@@ -143,6 +143,11 @@ jobs:
           client-id: ${{ vars.CI_ROUTER_APP_CLIENT_ID }}
           private-key: ${{ secrets.CI_ROUTER_APP_PRIVATE_KEY }}
           permission-actions: read
+      - name: Warn when runner routing falls back
+        if: steps.routing-token.outcome == 'failure'
+        run: >-
+          echo "::warning::Runner routing fell back to the workflow token.
+          Check the GitHub App installation and CI_ROUTER_APP credentials."
       - name: Pick runners for the next batch
         id: pick
         env:
@@ -197,6 +202,11 @@ jobs:
           client-id: ${{ vars.CI_ROUTER_APP_CLIENT_ID }}
           private-key: ${{ secrets.CI_ROUTER_APP_PRIVATE_KEY }}
           permission-actions: read
+      - name: Warn when runner routing falls back
+        if: steps.routing-token.outcome == 'failure'
+        run: >-
+          echo "::warning::Runner routing fell back to the workflow token.
+          Check the GitHub App installation and CI_ROUTER_APP credentials."
       - name: Pick runners for the next batch
         id: pick
         env:
@@ -531,6 +541,11 @@ jobs:
           client-id: ${{ vars.CI_ROUTER_APP_CLIENT_ID }}
           private-key: ${{ secrets.CI_ROUTER_APP_PRIVATE_KEY }}
           permission-actions: read
+      - name: Warn when runner routing falls back
+        if: steps.routing-token.outcome == 'failure'
+        run: >-
+          echo "::warning::Runner routing fell back to the workflow token.
+          Check the GitHub App installation and CI_ROUTER_APP credentials."
       - name: Pick runners for the next batch
         id: pick
         env:

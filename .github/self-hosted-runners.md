@@ -423,11 +423,12 @@ GitHub can reuse those outputs when a retry skips a successful picker.
    draining, including `preloop-ci-pool-asg` on newly launched instances.
 
 The current GitHub Free plan allows 20 concurrent standard hosted jobs,
-including up to five macOS jobs. Enable the picker's read-only installation
-token by storing the App PEM as `CI_ROUTER_APP_PRIVATE_KEY` and then setting
-`CI_ROUTER_APP_CLIENT_ID` to the installed App's client ID. The picker requests
-Actions read for the current repository on trusted events. If token creation
-is unavailable, CI uses the workflow's repository token for the snapshot.
+including up to five macOS jobs. Grant a dedicated GitHub App repository
+Actions read and install it on this repository only. Store the App PEM as
+`CI_ROUTER_APP_PRIVATE_KEY`, then set `CI_ROUTER_APP_CLIENT_ID` to the App's
+client ID. The picker requests a repository-scoped token on trusted events.
+If a mint attempt fails, CI emits a warning and takes the snapshot using
+the workflow's repository token.
 
 The shared AWS autoscaler monitors GitHub's `workflow_job: queued` events
 for the common label pair and pending GitLab jobs that match the shared
@@ -436,8 +437,8 @@ runner can take it, then scales in idle AWS capacity. Burst instances
 register on both forges. The external controller checks that work is still
 pending before provisioning and deduplicates events by forge and job ID.
 
-The picker uses the workflow token (Actions read) for one bounded queue
-estimate. GitHub's REST API exposes job labels per run, so the estimate
+The picker uses the App installation token when available and the workflow
+token otherwise. GitHub's REST API exposes job labels per run, so the estimate
 reads up to 16 runs' job pages once per batch. A truncated sample still
 uses the observed demand to allocate hosted slots and logs that the estimate
 is partial. A failed API read leaves dynamically routed jobs on hosted runners. Use the organization Actions usage view during sustained queue
