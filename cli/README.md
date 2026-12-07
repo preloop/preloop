@@ -944,8 +944,10 @@ make lint
 ```
 
 The `Discovery platform parity` workflow runs discovery, profile and harness
-inventory, report builders, and unattended enrollment fixtures on Linux, macOS,
-and Windows. It downloads dependencies before compiling offline, then runs the
+inventory, report builders, and unattended enrollment fixtures on Linux and
+macOS when selected by CI. The idle-gated nightly adds Windows discovery
+parity, both Windows CLI test shards, and Windows security tests. The parity
+workflow downloads dependencies before compiling offline, then runs the
 test binary with external networking blocked (Linux network namespace, macOS
 sandbox, or Windows Firewall). Loopback HTTP fixture servers remain available.
 Telemetry is disabled on all three runners.

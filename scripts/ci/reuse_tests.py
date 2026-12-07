@@ -43,10 +43,6 @@ SUITES = {
             "Run OpenCode plugin tests",
         )
     },
-    "cli": {
-        "CLI Tests (Windows, commands)": ("Test",),
-        "CLI Tests (Windows, libraries)": ("Build", "Vet", "Test"),
-    },
 }
 MATRICES = {
     "backend": ("Backend Tests", "Run tests"),

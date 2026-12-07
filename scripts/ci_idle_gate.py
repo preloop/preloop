@@ -3,8 +3,8 @@
 
 ``nightly-idle.yml`` runs this every 30 minutes between 00:00 and 06:30 UTC.
 The nightly run (``ci.yml`` with ``tier=nightly``: the whole backend suite,
-240 s fuzzing, the CLI vulnerability scan, cross-OS parity, the Claude SDK
-end-to-end and full CodeQL/gitleaks/zizmor) starts only when the CI fleet is
+240 s fuzzing, the CLI vulnerability scan, cross-OS parity, Windows CLI and
+security tests, the Claude SDK end-to-end and full CodeQL/gitleaks/zizmor) starts only when the CI fleet is
 idle, so it never queues pull request work behind it:
 
 1. No other workflow run in the repository is queued or in progress (this

@@ -575,7 +575,7 @@ def select(
     live = {k: full or legacy["workflow"] or v for k, v in legacy.items()}
     candidate = {k: full or relevant(paths, v) for k, v in policy["leaves"].items()}
     live.update(candidate)
-    live["windows"] = full or relevant(paths, policy["leaves"]["windows"])
+    live["windows"] = nightly
     # Fuzzing and the CLI vulnerability scan are not per-change gates: fuzz
     # runs only in full-event runs (nightly, tags, manual, merge queue), and
     # the scan runs when Go modules change and in those runs (new advisories
