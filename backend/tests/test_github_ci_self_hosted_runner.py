@@ -401,6 +401,29 @@ def test_ci_uses_fresh_batches_and_keeps_platform_specific_jobs_hosted() -> None
             assert "runner" in events["workflow_call"]["inputs"]
 
 
+def test_maintainer_updates_do_not_make_dependabot_pull_requests_trusted() -> None:
+    """Check the PR author even when a maintainer triggers a workflow."""
+    jobs = load_ci_jobs()
+    dependabot_guard = (
+        "github.event.pull_request.user.login != 'dependabot[bot]' && "
+        "github.actor != 'dependabot[bot]'"
+    )
+    for name in ("changes", "fast", "pick-runner"):
+        batch = jobs[name]["steps"][-1]["env"]
+        assert dependabot_guard in batch["TRUSTED_SOURCE"], name
+    assert dependabot_guard in jobs["fast"]["steps"][-1]["env"]["CI_BATCH"]
+    for name in (
+        "fast",
+        "recover-capacity",
+        "backend-durations",
+        "cancel-fast-failure",
+        "ci",
+    ):
+        assert dependabot_guard in jobs[name]["runs-on"], name
+    for name in ("review", "cancel-fast-failure"):
+        assert dependabot_guard in jobs[name]["if"], name
+
+
 def test_backend_jobs_have_isolated_postgres_services() -> None:
     """Every backend job uses a dynamic port so slots can run on one host."""
     jobs = load_ci_jobs()
