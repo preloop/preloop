@@ -101,6 +101,20 @@ function code(secret: string, fresh = true, invalid = false): string {
   return driver('totp', { secret, time, invalid });
 }
 
+/**
+ * Navigate, retrying once when Chromium aborts because the host's network
+ * interfaces changed (container bridges come and go on shared CI runners).
+ * Any other navigation failure is the test's to report.
+ */
+async function open(page: Page, url: string): Promise<void> {
+  try {
+    await page.goto(url);
+  } catch (error) {
+    if (!String(error).includes('net::ERR_NETWORK_CHANGED')) throw error;
+    await page.goto(url);
+  }
+}
+
 /** Read a token without ever using an assertion that would print its value. */
 async function session(page: Page): Promise<string> {
   const token = await page.evaluate(() => localStorage.getItem('accessToken'));
@@ -172,7 +186,7 @@ async function followMail(page: Page, user: User, kind: string): Promise<void> {
     new RegExp(`https?://[^\\s<>"']+/${kind}\\?token=[^\\s<>"']+`)
   );
   if (!link) throw new Error('Expected a bound local email link');
-  await page.goto('/' + kind + new URL(link[0]).search);
+  await open(page, '/' + kind + new URL(link[0]).search);
 }
 
 /** Create and verify a unique password account entirely through the UI. */
@@ -183,7 +197,7 @@ async function register(page: Page): Promise<User> {
     email: username + '@example.com',
     password: 'Synthetic-browser-password-42!',
   };
-  await page.goto('/register');
+  await open(page, '/register');
   for (const name of ['username', 'email', 'password'] as const) {
     await page.locator(`sl-input[name="${name}"] input`).fill(user[name]);
   }
@@ -219,7 +233,7 @@ async function signOut(page: Page): Promise<void> {
 
 /** Submit the password and demand the real second-factor form. */
 async function password(page: Page, user: User): Promise<void> {
-  await page.goto('/login');
+  await open(page, '/login');
   await page.locator('sl-input[name="username"] input').fill(user.username);
   await page.locator('sl-input[name="password"] input').fill(user.password);
   await page.locator('sl-button[type="submit"]').click();
@@ -259,7 +273,7 @@ async function saved(page: Page): Promise<void> {
 /** Enroll from the displayed secret, then retain the ten private recovery codes. */
 async function enroll(page: Page, info: TestInfo): Promise<Enrollment> {
   const oldSession = await session(page);
-  await page.goto('/console/settings/security');
+  await open(page, '/console/settings/security');
   const card = page.locator('mfa-card');
   await card
     .getByRole('button', { name: 'Set up authenticator app', exact: true })
@@ -365,7 +379,7 @@ async function cliLogin(page: Page, user: User, secret: string): Promise<void> {
   );
   if (!url)
     throw new Error('The local CLI did not return an authorization URL');
-  await page.goto(url[0]);
+  await open(page, url[0]);
   await page.locator('sl-input[name="username"] input').fill(user.username);
   await page.locator('sl-input[name="password"] input').fill(user.password);
   await page.locator('sl-button[type="submit"]').click();
@@ -459,7 +473,7 @@ test.describe('local TOTP sign-in', () => {
     expect((await verify(page, code(secret))).status()).toBe(200);
     await page.waitForURL('**/console**');
 
-    await page.goto('/console/settings/security');
+    await open(page, '/console/settings/security');
     const card = page.locator('mfa-card');
     await card.locator('sl-input input').fill(code(secret));
     await card
@@ -695,7 +709,7 @@ test.describe('local TOTP sign-in', () => {
     await signOut(page);
     await cliLogin(page, user, secret);
     await evidence(page, info, 'cli-browser-consent-completed');
-    await page.goto('/forgot-password');
+    await open(page, '/forgot-password');
     await page.locator('sl-input input').fill(user.email);
     const forgot = page.waitForResponse('**/auth/forgot-password');
     await page.locator('sl-button[type="submit"]').click();
@@ -714,7 +728,7 @@ test.describe('local TOTP sign-in', () => {
     expect((await verify(page, code(secret))).status()).toBe(200);
     await page.waitForURL('**/console**');
 
-    await page.goto('/console/settings/security');
+    await open(page, '/console/settings/security');
     expect(
       (await request(page, '/auth/mfa/disable', 'POST', {})).status()
     ).toBe(422);
@@ -735,7 +749,7 @@ test.describe('local TOTP sign-in', () => {
       recovery_codes_remaining: 0,
     });
     await signOut(page);
-    await page.goto('/login');
+    await open(page, '/login');
     await page.locator('sl-input[name="username"] input').fill(user.username);
     await page.locator('sl-input[name="password"] input').fill(user.password);
     await page.locator('sl-button[type="submit"]').click();
@@ -868,7 +882,7 @@ test.describe('local TOTP sign-in', () => {
     // Registering a passkey needs a fresh strong sign-in; the authenticator
     // enrolment provides one, as in the passkey-only test below.
     await enroll(page, info);
-    await page.goto('/console/settings/security');
+    await open(page, '/console/settings/security');
     const cdp = await context.newCDPSession(page);
     await cdp.send('WebAuthn.enable');
     const { authenticatorId } = await cdp.send(
@@ -891,7 +905,7 @@ test.describe('local TOTP sign-in', () => {
     expect((await registered).status()).toBe(200);
     await signOut(page);
 
-    await page.goto('/login');
+    await open(page, '/login');
     const signedIn = page.waitForResponse('**/webauthn/authenticate/verify');
     await page
       .getByRole('button', { name: 'Sign in with passkey', exact: true })
@@ -905,7 +919,7 @@ test.describe('local TOTP sign-in', () => {
       authenticatorId,
       isUserVerified: false,
     });
-    await page.goto('/login');
+    await open(page, '/login');
     const verifyCalls: number[] = [];
     page.on('response', (response) => {
       if (response.url().includes('/webauthn/authenticate/verify'))

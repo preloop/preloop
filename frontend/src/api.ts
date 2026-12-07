@@ -435,6 +435,16 @@ async function refreshToken(): Promise<RefreshResult> {
       }
 
       if (!response.ok) {
+        // A new pair stored while this refresh was in flight (a fresh
+        // sign-in, another tab) is a live session: the refusal concerns only
+        // the old one, so keep the new pair instead of signing it out.
+        const current = localStorage.getItem('accessToken');
+        if (
+          current &&
+          localStorage.getItem('refreshToken') !== refreshTokenValue
+        ) {
+          return { token: current, terminal: false };
+        }
         // Definitive rejection (401/403/4xx): session is over.
         console.error(`Token refresh rejected with status ${response.status}`);
         rememberSessionEnd(response.headers.get('X-Session-End-Reason'));
