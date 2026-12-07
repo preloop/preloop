@@ -1480,9 +1480,7 @@ def test_device_counts_group_present_identities_by_verdict(
     other = crud_account.create(db, obj_in={"organization_name": "Example account"})
     store(db, other.id, report([extension(id="foreign-one")]))
     other_rows = crud_discovered_extension.device_counts(db, account_id=other.id)
-    assert [(row["fingerprint"], row["total"]) for row in other_rows] == [
-        ("a" * 64, 1)
-    ]
+    assert [(row["fingerprint"], row["total"]) for row in other_rows] == [("a" * 64, 1)]
     assert {
         row["fingerprint"]: row["total"]
         for row in crud_discovered_extension.device_counts(db, account_id=account)
