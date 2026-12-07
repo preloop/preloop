@@ -73,6 +73,7 @@ from preloop.models.crud import (
     crud_runtime_session_activity,
 )
 from preloop.models.crud.api_usage import consistent_total_tokens
+from preloop.models.gateway_usage import GATEWAY_USAGE_PURPOSES
 from preloop.models.crud.runtime_session import IDLE_GENERATION_INFIX
 from preloop.models.db.gateway_session import (
     has_runtime_session_summary_columns,
@@ -303,17 +304,32 @@ _SESSION_SUMMARY_ENDPOINT = "session-summary"
 # Attribution keys that identify one client request, never copied onto rows
 # for work Preloop does on the account's behalf.
 _PER_REQUEST_ATTRIBUTION_KEYS = frozenset({"client_request_id"})
-# Purposes only Preloop writes (via ``internal_purpose`` or the CRUD layer). A
-# request body can never claim them.
-_PRELOOP_ONLY_USAGE_PURPOSES = frozenset({summary_job.USAGE_PURPOSE, "session_title"})
+
+
+def _is_reserved_usage_purpose(purpose: str) -> bool:
+    """Return whether only Preloop itself may tag usage with ``purpose``.
+
+    Reserved purposes change how a row is counted (excluded from customer
+    spend, budgets or agent traffic), so a request body can never claim one.
+    Preloop sets them through ``internal_purpose`` or
+    ``OpenAIGatewayService.trusted_usage_purpose``.
+
+    Args:
+        purpose: Candidate purpose string.
+
+    Returns:
+        ``True`` for every internal gateway purpose and any ``governance_``
+        purpose.
+    """
+    return purpose in GATEWAY_USAGE_PURPOSES or purpose.startswith("governance_")
 
 
 def _client_usage_purpose(request_payload: Optional[Dict[str, Any]]) -> Optional[str]:
     """Return the usage purpose a request body tagged, when it is usable.
 
-    In-process callers (replay validation) tag ``metadata.purpose``. Request
-    bodies are client-controlled, so only a short string is kept, and the
-    purposes only Preloop writes are refused.
+    Request bodies are client-controlled: only a short, non-reserved string
+    is kept. A reserved purpose would take the row out of customer spend and
+    budget enforcement.
 
     Args:
         request_payload: Request body as received.
@@ -325,7 +341,7 @@ def _client_usage_purpose(request_payload: Optional[Dict[str, Any]]) -> Optional
     if not isinstance(metadata, dict):
         return None
     purpose = metadata.get("purpose")
-    if not isinstance(purpose, str) or purpose in _PRELOOP_ONLY_USAGE_PURPOSES:
+    if not isinstance(purpose, str) or _is_reserved_usage_purpose(purpose):
         return None
     return purpose[:64]
 
@@ -1381,6 +1397,10 @@ class OpenAIGatewayService:
     # ``gateway_source``, ``client``, ``gateway_subject_id`` and
     # ``gateway_subject_email`` (see gateway_upstream_identity).
     gateway_attribution: Optional[Dict[str, Any]] = None
+    # Usage purpose set by in-process Preloop callers (replay validation,
+    # session optimization) on a service they own. Never derived from a
+    # request body; see ``_client_usage_purpose``.
+    trusted_usage_purpose: Optional[str] = None
     # Client ``anthropic-*`` request headers other than version/beta, relayed
     # verbatim on the Anthropic passthrough (no allowlist).
     extra_anthropic_headers: Optional[Dict[str, str]] = None
@@ -12414,7 +12434,9 @@ class OpenAIGatewayService:
                 "ingest_degraded": ingest_degraded,
                 "upstream_credential_type": self._last_upstream_credential_type,
                 "rate_limit": rate_limit_meta,
-                "purpose": internal_purpose or _client_usage_purpose(request_payload),
+                "purpose": internal_purpose
+                or self.trusted_usage_purpose
+                or _client_usage_purpose(request_payload),
                 **(self.gateway_attribution or {}),
                 # Codex upstream transport (#1454): "http" or "ws", and on ws
                 # whether the frame was "incremental" or a "full" resend.

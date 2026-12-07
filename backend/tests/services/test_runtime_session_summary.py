@@ -837,7 +837,11 @@ def test_internal_purpose_row_is_priced_and_skips_session_side_effects(
         ({"nested": "object"}, None),
         ("session_summary", None),
         ("session_title", None),
-        ("replay_validation", "replay_validation"),
+        ("replay_validation", None),
+        ("governance_review", None),
+        ("governance_anything_new", None),
+        ("session_optimization", None),
+        ("client-defined-tag", "client-defined-tag"),
     ],
 )
 def test_client_supplied_purpose_never_drops_or_disguises_usage(
@@ -895,13 +899,12 @@ def test_client_supplied_purpose_never_drops_or_disguises_usage(
     )
     assert row.meta_data["purpose"] == stored
     assert float(row.estimated_cost) == pytest.approx(0.01)
-    if stored is None:
-        # Plain client traffic: billed like any other call. (Replay
-        # validation keeps its existing exclusion from customer spend.)
-        start = datetime(2000, 1, 1, tzinfo=timezone.utc)
-        assert crud_api_usage.get_gateway_spend(
-            db_session, account_id=str(test_user.account_id), start=start
-        ) == pytest.approx(0.01)
+    # Billed like any client call: get_gateway_spend is also the spend source
+    # of gateway budget enforcement.
+    start = datetime(2000, 1, 1, tzinfo=timezone.utc)
+    assert crud_api_usage.get_gateway_spend(
+        db_session, account_id=str(test_user.account_id), start=start
+    ) == pytest.approx(0.01)
 
 
 def test_internal_rows_never_claim_client_telemetry(
@@ -923,3 +926,55 @@ def test_internal_rows_never_claim_client_telemetry(
             internal=True,
         )
     supersede.assert_not_called()
+
+
+def test_trusted_in_process_purpose_still_tags_the_row(
+    db_session: Any, test_user: Any
+) -> None:
+    """Replay validation tags its rows through the service, not the body."""
+    from preloop.models.crud import crud_ai_model, crud_api_usage
+
+    model = crud_ai_model.create_with_account(
+        db_session,
+        obj_in={
+            "name": "Example replay model",
+            "model_identifier": "example-replay",
+            "provider_name": "openai-compatible",
+            "api_endpoint": "https://models.example.com/v1",
+            "api_key": "synthetic-test-key",
+            "model_parameters": {},
+            "meta_data": {
+                "gateway": {"enabled": True, "model_alias": "example-replay"},
+                "pricing": {"input_price_per_1k": 0.01, "output_price_per_1k": 0.02},
+            },
+        },
+        account_id=test_user.account_id,
+    )
+    service = OpenAIGatewayService(
+        db_session, ModelGatewayAuthContext(token="test", user=test_user)
+    )
+    service.trusted_usage_purpose = "replay_validation"
+    service._begin_request_accounting()
+    service._record_gateway_request(
+        endpoint="/openai/v1/chat/completions",
+        method="POST",
+        status_code=200,
+        duration=0.2,
+        ai_model=model,
+        requested_model="example-replay",
+        response_payload=None,
+        upstream_response={"usage": {"prompt_tokens": 1000, "completion_tokens": 0}},
+        endpoint_kind="chat_completions",
+        request_payload={"messages": [{"role": "user", "content": "hi"}]},
+    )
+    row = (
+        db_session.query(models.ApiUsage)
+        .filter(models.ApiUsage.account_id == test_user.account_id)
+        .one()
+    )
+    assert row.meta_data["purpose"] == "replay_validation"
+    # Replay keeps its existing exclusion from customer spend.
+    start = datetime(2000, 1, 1, tzinfo=timezone.utc)
+    assert crud_api_usage.get_gateway_spend(
+        db_session, account_id=str(test_user.account_id), start=start
+    ) == pytest.approx(0.0)

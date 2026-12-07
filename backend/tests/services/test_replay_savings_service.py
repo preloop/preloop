@@ -207,6 +207,9 @@ def test_build_gateway_reexecute_extracts_total_and_tags_purpose():
     assert result.total_tokens == 42
     assert result.cost is None
     assert gateway.seen_payloads[0]["metadata"]["purpose"] == "replay_validation"
+    # The body tag is ignored by real gateways; the trusted attribute tags
+    # the usage row.
+    assert gateway.trusted_usage_purpose == "replay_validation"
 
 
 def test_build_gateway_reexecute_sums_prompt_and_completion_when_total_absent():
