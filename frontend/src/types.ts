@@ -662,6 +662,7 @@ export interface RuntimeSessionSummary {
   start_directory?: string | null;
   resume_command?: string | null;
   alias?: string | null;
+  supervision_state?: string | null;
   id: string;
   title?: string | null;
   summary?: string | null;
@@ -903,6 +904,8 @@ export interface ManagedAgentSummary {
   last_request_at: string | null;
   mcp_proxy_configured: boolean;
   model_gateway_configured: boolean;
+  /** Model routing was turned off at onboarding (own model login). */
+  model_routing_disabled?: boolean;
   onboarding_state:
     | 'fully_onboarded'
     | 'mcp_proxy_only'

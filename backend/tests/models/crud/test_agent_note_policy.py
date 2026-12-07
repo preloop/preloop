@@ -176,3 +176,47 @@ def test_backfill_preserves_progress_when_one_account_fails(
     assert other_id in seeded
     assert str(failed_id) in caplog.text
     assert not seed_note_policy(db_session, account_id=other_id)
+
+
+def test_seed_upgrades_legacy_relations_in_place(
+    db_session: Session, test_user: models.User
+) -> None:
+    """An existing account allows verified parent notes without widening others."""
+    from preloop.models.crud import agent_note_policy
+    from preloop.services import agent_note_scope
+
+    account_id = test_user.account_id
+    assert seed_note_policy(db_session, account_id=account_id)
+    config = agent_note_policy._note_config(db_session, account_id)
+    assert config is not None
+    allow = next(rule for rule in config.access_rules if rule.action == "allow")
+    require = next(
+        rule for rule in config.access_rules if rule.action == "require_approval"
+    )
+    existing_ids = {rule.id for rule in config.access_rules}
+    allow.condition_expression = 'args.note_target_relation in ["descendant", "self"]'
+    allow.description = "Allow notes to this run and the workers it started"
+    require.condition_expression = (
+        '!(args.note_target_relation in ["descendant", "self"]) '
+        "&& args.caller_user_can_steer_target"
+    )
+    config.custom_config = {"send_note_lineage_policy_v1": True, "custom_setting": True}
+    db_session.flush()
+
+    assert seed_note_policy(db_session, account_id=account_id)
+    assert not seed_note_policy(db_session, account_id=account_id)
+    assert {rule.id for rule in config.access_rules} == existing_ids
+    assert config.custom_config["custom_setting"] is True
+    caller = {
+        "note_caller_user_id": str(test_user.id),
+        "caller_user_can_steer_target": True,
+    }
+    for relation, expected in (("parent", "allow"), ("unrelated", "require_approval")):
+        decision = agent_note_scope._consult_policy(
+            db_session,
+            account_id=str(account_id),
+            author_agent_id=None,
+            author_execution_id=None,
+            facts={**caller, "note_target_relation": relation},
+        )
+        assert decision[0] == expected

@@ -50,6 +50,7 @@ jobs:
       (github.event.action != 'edited' || github.event.changes.base.ref.from != '') &&
       (github.event.action != 'labeled' || github.event.label.name == 'ci:full')
     runs-on: ${{ (fromJSON(inputs.runner_routes || '[]')[0] || fromJSON(inputs.runner || '"ubuntu-24.04"')) }}
+    timeout-minutes: 10
     outputs:
       matrix: ${{ steps.out.outputs.matrix }}
     steps:
@@ -185,6 +186,7 @@ jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
     runs-on: ${{ (fromJSON(inputs.runner_routes || '[]')[matrix.route_index] || fromJSON(inputs.runner || '"ubuntu-24.04"')) }}
+    timeout-minutes: 10
     needs: changes
     permissions:
       security-events: write
@@ -224,7 +226,9 @@ jobs:
           build-mode: ${{ matrix.build-mode }}
           # Shared self-hosted runners have a smaller memory/CPU budget than
           # GitHub-hosted runners. Init carries these limits into analyze.
-          ram: ${{ runner.environment == 'self-hosted' && '2560' || '' }}
+          # One-job AWS pool instances have 8 GiB to themselves; 2560 MiB ran
+          # the JavaScript queries out of Java heap there.
+          ram: ${{ startsWith(runner.name, 'ci-aws-') && '6144' || (runner.environment == 'self-hosted' && '2560' || '') }}
           threads: ${{ runner.environment == 'self-hosted' && '2' || '' }}
 
       - name: Perform CodeQL analysis

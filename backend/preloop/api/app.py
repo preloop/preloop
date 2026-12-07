@@ -1620,6 +1620,9 @@ def _register_control_plane_routes(
         prefix="/api/v1",
         tags=["Agent Permissions"],
     )
+    from preloop.api.endpoints import session_supervision
+
+    app.include_router(session_supervision.router, prefix="/api/v1")
     from preloop.api.endpoints import chat
 
     app.include_router(chat.router, prefix="/api/v1")

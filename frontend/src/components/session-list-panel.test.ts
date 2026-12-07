@@ -53,6 +53,26 @@ async function renderPanel(
 }
 
 describe('session-list-panel status chips', () => {
+  it('shows a worker decision in the existing state chip', async () => {
+    const panel = await renderPanel([
+      makeSession({ id: 'conductor' }),
+      makeSession({
+        id: 'worker',
+        title: 'Review checks',
+        parentSessionId: 'conductor',
+        supervisionState: 'needs_owner',
+        status: 'ended',
+      }),
+    ]);
+    panel.activeSessionId = 'worker';
+    await panel.updateComplete;
+
+    const badges = panel.shadowRoot?.querySelectorAll('.title-row sl-badge');
+    expect(badges).to.have.lengthOf(2);
+    expect(badges?.[1].textContent?.trim()).to.equal('Needs you');
+    expect(badges?.[1].getAttribute('variant')).to.equal('warning');
+  });
+
   it('renders idle sessions as a neutral chip, not a solid accent badge', async () => {
     const el = await renderPanel([makeSession({ status: 'idle' })]);
 
@@ -514,7 +534,7 @@ describe('subagent session identity', () => {
     expect(disclosure.getAttribute('aria-expanded')).to.equal('false');
     disclosure.click();
     await el.updateComplete;
-    expect(el.shadowRoot!.textContent).to.contain('Subagent · reviewer');
+    expect(el.shadowRoot!.textContent).to.contain('Subsession · reviewer');
     expect(el.shadowRoot!.textContent).to.contain('Turn finished');
     const link = el.shadowRoot!.querySelector<HTMLAnchorElement>(
       '[data-parent-session]'
@@ -522,7 +542,7 @@ describe('subagent session identity', () => {
     expect(link.textContent).to.contain('Design review');
     expect(link.href).to.contain('sessionId=parent');
     expect(el.shadowRoot!.textContent!.replace(/\s+/g, ' ')).to.contain(
-      'Hide 1 subagents'
+      'Hide 1 subsession'
     );
   });
 });
@@ -551,7 +571,7 @@ describe('session selection tree', () => {
     (root.querySelector('button[aria-expanded]') as HTMLElement).click();
     await panel.updateComplete;
     expect(root.querySelectorAll('.session-select').length).to.equal(2);
-    expect(root.textContent).to.contain('Subagent');
+    expect(root.textContent).to.contain('Subsession');
   });
   it('continues Talk in place with the row session and agent as the target', async () => {
     await setViewport({ width: 1024, height: 768 });

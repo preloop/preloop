@@ -83,10 +83,10 @@ GRAPH_CACHE = ROOT / ".ci-import-graph.json"
 # Recorded durations underestimate the real serial run by up to FAST_OVERRUN
 # (a 755 s estimate ran in 824 s). The budget keeps a full lane under half the timeout; every file it leaves out
 # still runs in the sharded Backend Tests job.
-FAST_TIMEOUT_MINUTES = 15
+FAST_TIMEOUT_MINUTES = 10
 FAST_SETUP_SECONDS = 120.0
 FAST_OVERRUN = 1.25
-FAST_BUDGET_SECONDS = 240.0
+FAST_BUDGET_SECONDS = 144.0
 
 
 def matches(path: str, pattern: str) -> bool:

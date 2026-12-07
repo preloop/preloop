@@ -51,6 +51,27 @@ def test_only_explicit_irrelevant_paths_allow_a_skip() -> None:
         validate(result, "merge_group")
 
 
+def test_identical_input_results_only_cover_normal_pr_skips() -> None:
+    """Keep merge queue validation fresh and reject any actual test failure."""
+    result = needs()
+    result["changes"]["outputs"].update(
+        full="false",
+        evidence_backend="https://github.com/example/project/actions/runs/10/attempts/2",
+    )
+    result["full-codeql"]["result"] = "skipped"
+    result["full-secret-scan"]["result"] = "skipped"
+    result["full-zizmor"]["result"] = "skipped"
+    result["test-backend"]["result"] = "skipped"
+    result["test-backend-coverage"]["result"] = "skipped"
+    validate(result, "pull_request")
+    for event, fork in [("merge_group", False), ("pull_request", True)]:
+        with pytest.raises(ValueError, match="fresh validation"):
+            validate(result, event, fork=fork)
+    result["test-backend"]["result"] = "failure"
+    with pytest.raises(ValueError, match="expected skipped, got failure"):
+        validate(result, "pull_request")
+
+
 def test_gate_inventory_matches_the_workflow() -> None:
     """Adding a suite without including it in the required gate must fail."""
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]

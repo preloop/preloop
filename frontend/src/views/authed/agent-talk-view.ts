@@ -72,6 +72,7 @@ import type {
   RuntimeSessionSummary,
 } from '../../types';
 import {
+  OWN_MODEL_LOGIN_LABEL,
   getAgentStatusChip,
   type AgentStatusChip,
 } from '../../utils/agent-display';
@@ -126,7 +127,12 @@ const EVENT_PAGE_SIZE = 20;
 const TURN_HISTORY_WINDOW = 40;
 
 /** Onboarding chips that only say which planes an agent uses. */
-const PARTIAL_ONBOARDING_LABELS = new Set(['MCP only', 'Gateway only']);
+const PARTIAL_ONBOARDING_STATES = new Set(['mcp_proxy_only', 'gateway_only']);
+const PARTIAL_ONBOARDING_LABELS = new Set([
+  'MCP only',
+  'Gateway only',
+  OWN_MODEL_LOGIN_LABEL,
+]);
 
 @customElement('agent-talk-view')
 export class AgentTalkView extends LitElement {
@@ -808,10 +814,15 @@ export class AgentTalkView extends LitElement {
   private sessionChip(agent: ManagedAgentSummary): AgentStatusChip | null {
     const chip = getAgentStatusChip(agent);
     const session = this.currentSession;
-    // "MCP only" / "Gateway only" describe how the agent was onboarded; in
+    // "MCP only" / "Gateway only" / "Own model login" describe how the agent
+    // was onboarded (read from the state, not the label); in
     // Talk, with remote control connected, they contradict what the page is
     // doing. Show what the session is doing instead, or nothing.
-    if (agent.control_online && PARTIAL_ONBOARDING_LABELS.has(chip.label)) {
+    if (
+      agent.control_online &&
+      PARTIAL_ONBOARDING_STATES.has(agent.onboarding_state) &&
+      PARTIAL_ONBOARDING_LABELS.has(chip.label)
+    ) {
       return session ? agentStateChip(session) : null;
     }
     if (!session || !ACTIVITY_CHIP_LABELS.has(chip.label)) return chip;

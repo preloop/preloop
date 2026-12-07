@@ -402,7 +402,9 @@ def test_summary_usage_by_agent_reads_the_same_rule(
         event.remove(bind, "before_cursor_execute", capture_statement)
     assert any("agent_owned_sessions" in statement for statement in statements)
     assert all(
-        "principal_latest_usage" not in statement and "DISTINCT ON" not in statement
+        "principal_latest_usage" not in statement
+        and "latest_own_call" not in statement
+        and "DISTINCT ON" not in statement
         for statement in statements
     )
     by_agent = {row.agent_id: row for row in summary.usage_by_agent}
@@ -743,7 +745,16 @@ def test_list_skips_subscription_metadata_reads(
     assert result["items"]
     assert all(item["subscription_usage_computed"] for item in result["items"])
     usage_reads = [statement for statement in statements if "api_usage" in statement]
-    assert not usage_reads
+    # One primary-key lookup of each listed agent's newest row (is it one of
+    # Preloop's own calls?) is bounded by the page; nothing scans history.
+    latest_row_checks = [
+        statement
+        for statement in usage_reads
+        if statement.startswith("SELECT api_usage.id AS api_usage_id FROM api_usage")
+        and "WHERE api_usage.id IN" in statement
+    ]
+    assert len(latest_row_checks) <= 1
+    assert usage_reads == latest_row_checks
     assert any("agent_usage_total" in statement for statement in statements)
 
 

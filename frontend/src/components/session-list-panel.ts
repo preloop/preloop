@@ -460,6 +460,40 @@ export class SessionListPanel extends LitElement {
    * from the row's server `turn_state`; recency alone is not "working".
    */
   private getChip(session: ObservedSession) {
+    if (session.parentSessionId) {
+      switch (session.supervisionState) {
+        case 'needs_owner':
+          return {
+            label: 'Needs you',
+            variant: 'warning',
+            title: 'The worker needs a decision',
+          };
+        case 'failed':
+          return {
+            label: 'Failed',
+            variant: 'danger',
+            title: 'The worker failed',
+          };
+        case 'ended_without_outcome':
+          return {
+            label: 'Stopped, no result',
+            variant: 'warning',
+            title: 'The worker exited without declaring a result',
+          };
+        case 'stopped':
+          return {
+            label: 'Stopped',
+            variant: 'neutral',
+            title: 'A stop was requested',
+          };
+        case 'completed':
+          return {
+            label: 'Done',
+            variant: 'success',
+            title: 'The worker declared a clean result',
+          };
+      }
+    }
     return terminalSessionChip(session);
   }
 
@@ -680,7 +714,7 @@ export class SessionListPanel extends LitElement {
               ${
                 session.parentSessionId
                   ? html` <div class="meta session-lineage">
-                      Subagent${session.subagentRole || session.spawnLabel ? html` · ${session.subagentRole || session.spawnLabel}` : nothing}
+                      Subsession${session.subagentRole || session.spawnLabel ? html` · ${session.subagentRole || session.spawnLabel}` : nothing}
                       · Parent
                       <a
                         data-parent-session
@@ -701,7 +735,7 @@ export class SessionListPanel extends LitElement {
                       @click=${() => this.toggleChildren(session.id)}
                     >
                       ${expanded ? 'Hide' : 'Show'} ${children}
-                      subagents${runningChildren ? ` · ${runningChildren} running` : ''}
+                      ${children === 1 ? 'subsession' : 'subsessions'}${runningChildren ? ` · ${runningChildren} running` : ''}
                     </button>`
                   : nothing
               }

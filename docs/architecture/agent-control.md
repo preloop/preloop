@@ -122,6 +122,15 @@ sequenceDiagram
     WS-->>Operator: Stream status/result
 ```
 
+## Subsession supervision
+
+The CLI records process intent before launch and reports process-group liveness
+and exit to the server. An expiring claim ticket
+binds the invocation to the harness's runtime session. Worker outcomes are
+append-only, and exit finalization persists the parent note in the same
+transaction. The CLI and Sessions tree read the same derived process state.
+An Enterprise callback can notify the tree's owner after an exit.
+
 ## Flow execution on a persistent agent
 
 A flow can target a live managed agent instead of provisioning an ephemeral

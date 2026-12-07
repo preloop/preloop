@@ -410,11 +410,23 @@ GitHub can reuse those outputs when a retry skips a successful picker.
    includes queued and running hosted Linux, Windows and macOS jobs from all
    workflows in this repository. If other repositories share the allowance,
    set the variable to the budget available to this repository.
-2. Queue overflow on `[self-hosted, preloop-ci]`. Any eligible private
-   runner may claim the job. The fixed AWS execution, dip and other local
-   runners are always available to claim work before the scaler adds
-   capacity. Pool labels only identify registrations for monitoring and
-   draining, including `preloop-ci-pool-asg` on newly launched instances.
+2. Queue light overflow on `[self-hosted, preloop-ci-light]`. The picker
+   reserves this label for lint, requirements resolution, CLI Fast, plans,
+   docs, Helm lint and workflow lint.
+3. Queue other overflow on `[self-hosted, preloop-ci]`. At rollout,
+   replace `preloop-ci` with `preloop-ci-light` on execution-host runner
+   registrations, including their registration templates. Leave the common
+   label on the general-purpose pools and autoscaled runners. The control
+   jobs that start or close the workflow use GitHub-hosted Ubuntu. Pull
+   requests against a base that predates light routing keep light jobs hosted.
+
+The current GitHub Free plan allows 20 concurrent standard hosted jobs,
+including up to five macOS jobs. Grant a dedicated GitHub App repository
+Actions read and install it on this repository only. Store the App PEM as
+`CI_ROUTER_APP_PRIVATE_KEY`, then set `CI_ROUTER_APP_CLIENT_ID` to the App's
+client ID. The picker requests a repository-scoped token on trusted events.
+If a mint attempt fails, CI emits a warning and takes the snapshot using
+the workflow's repository token.
 
 The shared AWS autoscaler monitors GitHub's `workflow_job: queued` events
 for the common label pair and pending GitLab jobs that match the shared
@@ -423,8 +435,8 @@ runner can take it, then scales in idle AWS capacity. Burst instances
 register on both forges. The external controller checks that work is still
 pending before provisioning and deduplicates events by forge and job ID.
 
-The picker uses the workflow token (Actions read) for one bounded queue
-estimate. GitHub's REST API exposes job labels per run, so the estimate
+The picker uses the App installation token when available and the workflow
+token otherwise. GitHub's REST API exposes job labels per run, so the estimate
 reads up to 16 runs' job pages once per batch. A truncated sample still
 uses the observed demand to allocate hosted slots and logs that the estimate
 is partial. A failed API read leaves dynamically routed jobs on hosted runners. Use the organization Actions usage view during sustained queue
@@ -470,7 +482,7 @@ A missing `CI_RUNNER_READ_TOKEN` disables offline-runner inference.
 `ci-selection` artifact. Security and CI paths widen the job set.
 `scripts/run_backend_shard.py plan --budget` discovers test files from the
 pytest configuration and packs them longest first. The plan includes a
-five-minute predicted wall-time cap with allowances for setup, collection and
+four-minute predicted wall-time cap with allowances for setup, collection and
 cleanup. Most files run whole. When a file exceeds the budget, the planner
 assigns its recorded test nodes to groups and distributes unseen nodes
 across those groups. Regular shards run pytest-xdist with

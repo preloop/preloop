@@ -492,6 +492,39 @@ Both flags default to `ask`. With `--yes` alone, the CLI skips the main offboard
 
 `preloop agents refresh` (alias `sync`) re-fetches the authorized model list and rewrites only the managed model sections of onboarded agent configs. Selection, credentials, MCP config, and local backups are preserved. Claude Code family pins are only moved to a newer alias when the provider's live model list confirms it; when the list cannot be fetched, the current authorized pin is kept and the refresh diff explains why.
 
+### Supervise worker processes
+
+From an enrolled conductor, launch a headless worker on Unix:
+
+```bash
+preloop spawn --alias review --harness codex -- codex exec "Review the release checks"
+preloop sessions tree
+preloop sessions wait --children --until attention --timeout 15m
+preloop sessions stop review --reason "Review finished elsewhere"
+```
+
+Inside the worker, declare the outcome before exiting:
+
+```bash
+preloop sessions complete --state clean --summary "Release checks reviewed" --pr https://github.com/example/project/pull/42
+```
+
+Use `--state needs_owner --question "..."` for a decision or `--state failed`
+with a summary for a failure. The parent receives a note on exit. Wait returns
+0 when all selected children exit, 2 when it finds a child needing attention,
+and 124 on timeout. `--no-supervise` passes the parent and alias to the child
+without starting a supervisor. Update the server and enrolled hooks before
+using supervision.
+
+For an SSH launch, call `preloop spawn --prepare-remote --alias <name> --harness <kind>`
+on the enrolled controller. The JSON returns the spawn ID, alias, parent
+session ID and a one-use `ticket`. Transfer the ticket securely to
+`PRELOOP_SUPERVISOR_HANDOFF` on an enrolled destination in the same account
+and start `preloop spawn --harness <kind> -- <command>` there. The handoff
+expires 15 minutes after preparation. The remote supervisor exchanges it for
+a separate child claim ticket before launching the process. Use
+`--no-supervise` for local lineage without a supervisor.
+
 ### Operator notes
 
 ```bash
