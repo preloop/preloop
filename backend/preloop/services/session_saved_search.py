@@ -249,6 +249,7 @@ def run_saved_search(
     paging: SessionSavedSearchRunRequest,
     provider: Optional[EmbeddingProvider] = None,
     now: Optional[datetime] = None,
+    visible_principals: Optional[List[Tuple[str, str]]] = None,
 ) -> SessionSavedSearchRunResponse:
     """Re-run a saved search and report what no longer holds about it.
 
@@ -262,6 +263,9 @@ def run_saved_search(
             the saved row.
         provider: Injected embedding provider, passed through to the search.
         now: Clock override for the run counters and the daily cap window.
+        visible_principals: For a member kept to their own work, the
+            principals of the agents they own; the search runs over those
+            sessions only. None leaves the search unscoped.
 
     Returns:
         The saved question, the filters that no longer resolve, and the
@@ -280,6 +284,10 @@ def run_saved_search(
         max_snippets_per_session=saved.max_snippets_per_session,
         include_snippet_text=saved.include_snippet_text,
     )
+    if visible_principals is not None:
+        from preloop.services.member_scope import narrow_search_filters
+
+        narrow_search_filters(request.filters, visible_principals)
     response = session_search.search_sessions(
         db,
         account_id=account_id,

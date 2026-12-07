@@ -12,7 +12,8 @@ is shown only at creation and cannot be retrieved later. To stop a key from
 working, choose **Revoke** and confirm. Revocation cannot be undone.
 
 Viewing credentials requires `view_agents`. Creating and revoking requires
-`manage_agents`, and only active agents can receive new keys. Shared agents
+`manage_agents`, or `manage_own_agents` for an agent you own (the Developer
+role), and only active agents can receive new keys. Shared agents
 are managed from their owning account. The server enforces these rules.
 
 Next step: use the key to [connect an MCP client](getting-started/connect-mcp-client.md).

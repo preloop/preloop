@@ -167,6 +167,7 @@ from preloop.services.runner_service import (
 )
 from preloop.utils.audit import log_config_change
 from preloop.utils.hashing import compute_content_hash
+from preloop.services.member_scope import own_work_user_id
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 from preloop.utils.workspace_seed import (
     WORKSPACE_FILES_KEY,
@@ -1397,10 +1398,12 @@ def read_flow_executions(
         return [CiExecutionResponse(**execution_projection(row)) for row in executions]
     limit = max(1, min(limit, 100))
     search_term = search.strip() if isinstance(search, str) else None
+    own_only = own_work_user_id(db, current_user)
     # Use eager_load=True to load flow relationship in single query (avoids N+1)
     executions = crud_flow_execution.get_multi(
         db,
         account_id=current_user.account_id,
+        owner_user_id=own_only,
         skip=skip,
         limit=limit,
         flow_id=flow_id,
@@ -1414,6 +1417,7 @@ def read_flow_executions(
     total = crud_flow_execution.count(
         db,
         account_id=current_user.account_id,
+        owner_user_id=own_only,
         flow_id=flow_id,
         statuses=statuses,
         exclude_statuses=excluded,

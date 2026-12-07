@@ -6,6 +6,7 @@ import '@shoelace-style/shoelace/dist/components/tab-group/tab-group.js';
 import '@shoelace-style/shoelace/dist/components/tab/tab.js';
 import '@shoelace-style/shoelace/dist/components/tab-panel/tab-panel.js';
 import '../../../components/weekly-report-settings';
+import '../../../components/member-visibility-settings';
 import '../../../components/delivery-report-policy-settings';
 import '../../../components/outcome-definition-settings';
 import { hasPermission, type UserPermissions } from '../../../permissions';
@@ -833,6 +834,7 @@ export class AccountView extends LitElement {
                   ? html`<subaccounts-view embedded></subaccounts-view>`
                   : ''
               }
+              <member-visibility-settings></member-visibility-settings>
               <weekly-report-settings></weekly-report-settings>
               <delivery-report-policy-settings></delivery-report-policy-settings>
               <outcome-definition-settings></outcome-definition-settings>

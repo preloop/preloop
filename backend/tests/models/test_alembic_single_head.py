@@ -809,4 +809,6 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     }
     supervision = script.get_revision("20270129_session_supervision")
     assert supervision.down_revision == merged.revision
-    assert script.get_heads() == [supervision.revision]
+    developer_scope = script.get_revision("20270207_developer_scope")
+    assert developer_scope.down_revision == supervision.revision
+    assert script.get_heads() == [developer_scope.revision]

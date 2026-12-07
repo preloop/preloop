@@ -67,6 +67,7 @@ from preloop.services.runner_service import (
     is_inventory_only_runner,
 )
 from preloop.utils.audit import log_config_change
+from preloop.services.member_scope import ensure_can_manage_candidate
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 
 logger = logging.getLogger(__name__)
@@ -362,7 +363,7 @@ def list_discovery_candidates(
     "/agents/discovery-candidates/{candidate_id}",
     response_model=DiscoveredAgentCandidateSummary,
 )
-@require_permission("manage_agents")
+@require_permission("manage_own_agents")
 def update_discovery_candidate(
     candidate_id: UUID,
     payload: DiscoveredAgentCandidateUpdate,
@@ -371,7 +372,10 @@ def update_discovery_candidate(
     db: Session = Depends(get_db_session),
 ) -> DiscoveredAgentCandidateSummary:
     """Mark a candidate ignored, or put an ignored one back to ``new``."""
-    ensure_permission_in_oss(db, current_user, "manage_agents")
+    ensure_permission_in_oss(db, current_user, "manage_own_agents")
+    ensure_can_manage_candidate(
+        db, current_user, account_id=account.id, candidate_id=candidate_id
+    )
     before = crud_discovered_agent_candidate.get_for_account(
         db, account_id=account.id, candidate_id=candidate_id
     )

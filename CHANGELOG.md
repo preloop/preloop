@@ -11,6 +11,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Developer role and member visibility. A new system role, **Developer**,
+  onboards and manages the agents and devices the member owns, reports
+  discovery, reads extension decisions and requests approvals. It cannot act
+  on other people's agents, decide extensions account-wide or change account
+  configuration. Ownership is enforced server-side by a new permission,
+  `manage_own_agents`, which now gates the per-agent endpoints (agents,
+  credentials, enrollments, rekey, merge, onboarding rollback, model
+  bindings, governance, discovery candidates and device labels).
+  `manage_agents` keeps its meaning: every agent in the account. The
+  migration grants `manage_own_agents` to every role, custom roles included,
+  that already holds `manage_agents`, so nobody loses access. Only members
+  who manage all agents can change an agent's owner.
+- Account setting **Members can view other people's sessions and flow
+  executions** (`GET/PUT /api/v1/account/member-visibility`, on by default).
+  When an owner turns it off, a member sees only the sessions of agents they
+  own and the runs of flows they created, in lists, detail pages, logs,
+  session search, similar sessions and the sessions-first home; anything
+  else answers 404. Owners, admins and roles holding the new
+  `view_others_work` permission (Analyst) always see everything. Without the
+  RBAC plugin every member still sees everything.
+
 - Device fleet list: an **Extensions** column and filter. Each device shows
   its reported extensions, how many need a decision, how many are not
   allowed and how many changed since approval, and each number links to the
@@ -99,6 +120,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keeps the default with a one-line note. The CLI's "outside this instance's
   supported range" error prints the same preloop.ai command. The instance
   routes `/install/cli` and `/install/cli.ps1` are unchanged.
+
+### Fixed
+
+- The invite dialog warned "These roles can't create or run flows, so the
+  people you invite won't be able to onboard or add agents" for every role,
+  Owner included: it compared permission objects with names. It now warns
+  only when the selected roles can neither manage all agents nor their own,
+  says that, and points to the Developer role. Flow permissions play no part
+  in onboarding.
 
 ## [1.1.0-rc.11] - 2026-12-04
 

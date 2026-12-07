@@ -948,6 +948,7 @@ async def test_read_flow_executions(mock_account: Account, mocker: MockerFixture
     mock_crud_flow_execution.get_multi.assert_called_once_with(
         mocker.ANY,
         account_id=mock_account.account_id,
+        owner_user_id=None,
         skip=0,
         limit=25,
         flow_id=None,
@@ -1023,6 +1024,7 @@ async def test_read_flow_executions_filters_and_caps_limit(
     mock_crud_flow_execution.get_multi.assert_called_once_with(
         mocker.ANY,
         account_id=mock_account.account_id,
+        owner_user_id=None,
         skip=5,
         limit=100,
         flow_id=flow_id,
@@ -1075,6 +1077,7 @@ async def test_read_flow_executions_search_range_and_total_count(
     mock_crud_flow_execution.count.assert_called_once_with(
         mocker.ANY,
         account_id=mock_account.account_id,
+        owner_user_id=None,
         flow_id=None,
         statuses=None,
         exclude_statuses=None,

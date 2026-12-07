@@ -6,6 +6,8 @@ It should be run during application startup or database initialization.
 System Roles:
 - owner: Full access including billing, user management, account closure
 - admin: Full access except billing management and account closure
+- developer: Onboard and manage own agents and devices, report discovery,
+  request approvals; no account configuration or other people's agents
 - editor: Configure the control plane (agents, tools, policies, models, flows)
 - executor: Operate agents, approve requests, execute flows (no config changes)
 - tracker_manager: Manage tracker integrations and synced project data
@@ -223,6 +225,14 @@ SYSTEM_PERMISSIONS: Dict[str, List[Dict[str, str]]] = {
             "name": "control_managed_agent",
             "description": "Send commands and prompts to managed agents",
         },
+        # The ownership-scoped half of manage_agents: onboard agents and act
+        # on the agents and devices the member owns. Every role that holds
+        # manage_agents also holds this, because the per-agent endpoints are
+        # gated on it and then apply the ownership rule.
+        {
+            "name": "manage_own_agents",
+            "description": ("Onboard agents and manage the agents and devices you own"),
+        },
         # Grantable on its own to a device-scoped API key (scopes
         # ["report_discovery"]) so an MDM job can report without any other
         # reach into the account.
@@ -258,6 +268,16 @@ SYSTEM_PERMISSIONS: Dict[str, List[Dict[str, str]]] = {
             "description": (
                 "Search the content of runtime sessions, including prompt, "
                 "response, tool call, and note snippets"
+            ),
+        },
+        # Reach over sessions and flow executions that belong to other
+        # members. Only consulted when the account turns off "Members can
+        # view other people's sessions and flow executions".
+        {
+            "name": "view_others_work",
+            "description": (
+                "View other members' sessions and flow executions even when "
+                "the account keeps them private"
             ),
         },
         {
@@ -335,6 +355,7 @@ _CONFIGURE_CONTROL_PLANE = [
     "delete_ai_models",
     "view_cost",
     "manage_agents",
+    "manage_own_agents",
     "control_managed_agent",
     "report_discovery",
     "manage_runtime_sessions",
@@ -364,6 +385,19 @@ SYSTEM_ROLES: Dict[str, Dict[str, any]] = {
             name
             for name in _ALL_PERMISSION_NAMES
             if name not in {"close_account", "manage_billing"}
+        ],
+    },
+    "developer": {
+        "description": (
+            "Onboard and manage your own agents and devices, report "
+            "discovery and request approvals; cannot change account "
+            "configuration or other people's agents"
+        ),
+        "permissions": [
+            *_READ_CORE,
+            "manage_own_agents",
+            "report_discovery",
+            "execute_tools",
         ],
     },
     "editor": {
@@ -443,6 +477,7 @@ SYSTEM_ROLES: Dict[str, Dict[str, any]] = {
             # the job. Editor, executor, tracker_manager and viewer opt in
             # through a custom role or an explicit grant.
             "search_session_content",
+            "view_others_work",
             "run_compliance",
             "detect_duplicates",
             "manage_dependencies",

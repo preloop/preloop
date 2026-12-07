@@ -137,6 +137,27 @@ def _check_authorizer(permission_name: str, kwargs: dict) -> None:
         )
 
 
+_SCOPED_PATH_PARAMETERS = ("runtime_session_id", "execution_id")
+
+
+def _names_scoped_resource(kwargs: dict) -> bool:
+    """Whether the request names one session or one flow execution."""
+    return any(kwargs.get(name) is not None for name in _SCOPED_PATH_PARAMETERS)
+
+
+def _check_member_scope(kwargs: dict) -> None:
+    """Hide another member's session or execution from a member kept to their own.
+
+    See :mod:`preloop.services.member_scope`. Without the RBAC plugin every
+    member sees everything, so this returns before touching the database.
+    """
+    if members_have_full_access():
+        return
+    from preloop.services.member_scope import ensure_path_resources_visible
+
+    ensure_path_resources_visible(kwargs)
+
+
 def _with_authorizer(func, permission_name: str):
     """Consult the H4 authorizer before ``func``, keeping sync/async shape.
 
@@ -150,12 +171,14 @@ def _with_authorizer(func, permission_name: str):
 
         @functools.wraps(func)
         async def authorized_async(*args, **kwargs):
-            if get_authorizer() is not None:
-                from preloop.api.loop_safety import run_db_off_loop
+            from preloop.api.loop_safety import run_db_off_loop
 
+            if get_authorizer() is not None:
                 await run_db_off_loop(
                     lambda: _check_authorizer(permission_name, kwargs)
                 )
+            if _names_scoped_resource(kwargs):
+                await run_db_off_loop(lambda: _check_member_scope(kwargs))
             return await func(*args, **kwargs)
 
         return authorized_async
@@ -164,6 +187,8 @@ def _with_authorizer(func, permission_name: str):
     def authorized_sync(*args, **kwargs):
         if get_authorizer() is not None:
             _check_authorizer(permission_name, kwargs)
+        if _names_scoped_resource(kwargs):
+            _check_member_scope(kwargs)
         return func(*args, **kwargs)
 
     return authorized_sync

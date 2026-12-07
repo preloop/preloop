@@ -357,7 +357,7 @@ status: `new`, `onboarded` or `ignored`.
 | `GET /api/v1/account/extension-inventory/settings` | `view_agents` |
 | `PUT /api/v1/account/extension-inventory/settings` (`{"collect_enabled": false}`) | `manage_account` |
 | `GET /api/v1/agents/discovery-candidates?status=new` | `view_agents` |
-| `PATCH /api/v1/agents/discovery-candidates/{id}` (`{"status": "ignored"}`) | `manage_agents` |
+| `PATCH /api/v1/agents/discovery-candidates/{id}` (`{"status": "ignored"}`) | `manage_agents`, or `manage_own_agents` on your own device or agent |
 
 The discovery salt response includes `inventory_enabled` and
 `extension_content_enabled`. When inventory is off, report and content upload

@@ -220,7 +220,9 @@ def test_api_permission_checks(client: TestClient) -> None:
         assert client.put(URL, json={}, headers={"If-Match": "0"}).status_code == 403
         assert guard.call_args.args[2] == "manage_agents"
         assert client.get(URL + "/managed-settings").status_code == 403
-        assert guard.call_args.args[2] == "manage_agents"
+        # Rendering the drop-in is read-only; members onboarding their own
+        # agents apply it on their machine.
+        assert guard.call_args.args[2] == "manage_own_agents"
 
 
 @pytest.mark.parametrize("character", ["\x00", "\x7f", "\x85", "\u202e", "\u200d"])

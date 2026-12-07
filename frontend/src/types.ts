@@ -2671,12 +2671,19 @@ export interface InvitationListResponse {
 }
 
 // Role Management Types
+export interface RolePermission {
+  id: string;
+  name: string;
+  description?: string | null;
+}
+
 export interface Role {
   id: string;
   name: string;
   description: string | null;
   is_system_role: boolean;
-  permissions: string[];
+  /** ``GET /roles`` returns permission objects; older callers used names. */
+  permissions: Array<string | RolePermission>;
 }
 
 export interface RoleListResponse {
