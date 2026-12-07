@@ -76,7 +76,7 @@ graph LR
 | [Approvals](docs/architecture/approvals.md) | Tool configuration, human-in-the-loop approval workflows, [timeout decisions](docs/guide/approvals/timeout-decisions.md), [external consent hand-off](docs/guide/webhooks.md#external-approval-hand-off), `ask_user` and opt-in human items (`/agents/items`), and native-tool permission-check with opt-in hooks, read-only defaults and explicit lifecycle release. |
 | [Claude Code enrollment](docs/guide/clients/claude-code.md) | Tool governance setup, organization-wide MCP delivery, optional seat routing, per-device enrollment with credential import and audited revocation, and the [organization plugin](runtime-plugins/claude-org-governance/README.md) (`preloop` and `preloop-strict`, enabled from claude.ai and published to `preloop/claude-plugins`) whose shell and PowerShell hooks report inventory, cache extension decisions and start the CLI bootstrap. Once the CLI is enrolled the hooks hand over to `preloop agents plugin-hook` (same decisions, no network in PreToolUse); the CLI download is pinned by the instance's [CLI manifest](docs/release-verification.md#the-cli-manifest-an-instance-pins). |
 | [Managed bundles](docs/architecture/managed-bundles.md) | Account-scoped bundle revisions, verified Claude Code extension overlays and durable control expectations for optional evidence-based fleet generation. |
-| [Agent Control](docs/architecture/agent-control.md) | Native Talk prompt delivery and resume routing, host checkout selection, connection-bound sidecar capabilities, immutable launch directories, operator notes delivered at model/tool boundaries through the gateway, carrying permission hooks, or native lifecycle/model-input hooks; non-carrying approval hooks leave notes pending, CLI/desktop enrollment, mobile/watch voice contact, persistent flow execution, and opt-in herdr terminal location and state observations. |
+| [Agent Control](docs/architecture/agent-control.md) | Native Talk prompt delivery and resume routing, subsession supervision, host checkout selection, connection-bound sidecar capabilities, immutable launch directories, operator notes delivered at model/tool boundaries through the gateway, carrying permission hooks, or native lifecycle/model-input hooks; non-carrying approval hooks leave notes pending, CLI/desktop enrollment, mobile/watch voice contact, persistent flow execution, and opt-in herdr terminal location and state observations. |
 | [Cost](docs/architecture/cost.md) | `ApiUsage` ledger, OSS spend and budget-health surfaces, and the Enterprise plugin boundary. |
 | [API traffic and account health](docs/operations/api-traffic-and-account-health.md) | Per-minute REST traffic rollups and individual 4xx/5xx events for every credential kind, the operator account health read, and run-scoped key maintenance. |
 | [Plugin health](docs/plugin-health.md) | Eager plugin discovery, fatal extension failures, authenticated fleet status and durable job completion evidence. |
@@ -143,13 +143,6 @@ and desktop views separately count persisted rows over a rolling hour. See the
 [rules and audit behavior](docs/operations/rate-limiting.md), and the supported
 [Helm extraEnv configuration](helm/preloop/README.md#request-rate-limiting), which
 keeps backend defaults authoritative across deployment methods.
-
-**Subsession supervision.** The CLI records process intent before launch and
-reports process-group liveness and exit to the server. An expiring claim ticket
-binds the invocation to the harness's runtime session. Worker outcomes are
-append-only, and exit finalization persists the parent note in the same
-transaction. The CLI and Sessions tree read the same derived process state.
-An Enterprise callback can notify the tree's owner after an exit.
 
 OpenRouter model configurations can enforce provider routing preferences. Gateway
 usage records include a content-free summary of effective upstream controls and
