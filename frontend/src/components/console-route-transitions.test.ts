@@ -396,10 +396,12 @@ describe('console route transitions', () => {
   /** Assert the console is showing what the table promises for `entry`. */
   async function assertLanded(entry: Landing, how: string): Promise<void> {
     const url = entry.url ?? entry.path;
+    // The initial route loads its module graph on a cold browser.
+    const timeout = how.startsWith('first load') ? 30_000 : 10_000;
     await waitUntil(
       () => window.location.pathname === url,
       `${how}: expected the URL to be ${url}, got ${window.location.pathname}`,
-      { timeout: 10000 }
+      { timeout }
     );
     const selector = entry.atOutlet
       ? `main > ${entry.tag}`
@@ -414,7 +416,7 @@ describe('console route transitions', () => {
       `${how}: expected ${selector} at ${url}, got ` +
         `${outlet().firstElementChild?.localName ?? 'nothing'} > ` +
         `${outlet().firstElementChild?.firstElementChild?.localName ?? '-'}`,
-      { timeout: 10000 }
+      { timeout }
     );
 
     const view = deepest()!;

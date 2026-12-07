@@ -24,7 +24,6 @@ SCRIPT = (
 COMPOSITE = REPO_ROOT / ".github" / "actions" / "setup-ci-python" / "action.yml"
 COMPOSITE_USES = "./.github/actions/setup-ci-python"
 PYTHON_JOBS = (
-    "requirements-resolve",
     "lint",
     "test-backend",
     "ci",

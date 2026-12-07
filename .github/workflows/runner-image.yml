@@ -92,19 +92,36 @@ jobs:
 
   capacity-backend:
     if: github.repository == 'preloop/preloop' && github.event_name == 'workflow_dispatch' && inputs.capacity_test
-    name: Capacity backend group ${{ matrix.group }} (${{ matrix.pool }})
-    runs-on: ${{ fromJSON(matrix.pool == 'uniform' && '["self-hosted","Linux","X64","preloop-ci-uniform","preloop-ci-local","preloop-ci-postgres"]' || '"ubuntu-24.04"') }}
+    name: Capacity backend group ${{ matrix.group }} (${{ matrix.runner_type }})
+    runs-on: ${{ fromJSON(matrix.runner_type == 'private' && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"') }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        pool: [hosted, uniform]
+        runner_type: [hosted, private]
         group: ${{ fromJSON(inputs.slots == '7' && '[1,2,3,4,5]' || '[1,2,3,4]') }}
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: test_user
+          POSTGRES_PASSWORD: test_password
+          POSTGRES_DB: postgres
+        ports: ['5432']
+        options: >-
+          --health-cmd "pg_isready -U test_user"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
     env:
       PRELOOP_DISABLE_TELEMETRY: 'true'
       OPENAI_API_KEY: mock_key
       ANTHROPIC_API_KEY: mock_key
       PGPASSWORD: test_password
+      PRELOOP_CI_POSTGRES_HOST: 127.0.0.1
+      PRELOOP_CI_POSTGRES_USER: test_user
+      PRELOOP_CI_POSTGRES_PASSWORD: test_password
+      PRELOOP_CI_MAINTENANCE_DB: postgres
       PRELOOP_CI_SHARD: ${{ matrix.group }}
       OMP_NUM_THREADS: '1'
       OPENBLAS_NUM_THREADS: '1'
@@ -119,7 +136,15 @@ jobs:
         with:
           python-version: '3.11'
       - uses: $/.github/actions/install-ci-python-deps
+      - name: Set up Go for CLI integration fixtures
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: cli/go.mod
+          cache: false
+
       - name: Prepare Postgres and backend plan
+        env:
+          PRELOOP_CI_POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
         run: |
           python scripts/ci_postgres.py prepare
           python scripts/init_db.py --force
@@ -138,13 +163,13 @@ jobs:
 
   capacity-light:
     if: github.repository == 'preloop/preloop' && github.event_name == 'workflow_dispatch' && inputs.capacity_test
-    name: Capacity CLI Fast (${{ matrix.pool }})
-    runs-on: ${{ fromJSON(matrix.pool == 'uniform' && '["self-hosted","Linux","X64","preloop-ci-uniform","preloop-ci-local"]' || '"ubuntu-24.04"') }}
+    name: Capacity CLI Fast (${{ matrix.runner_type }})
+    runs-on: ${{ fromJSON(matrix.runner_type == 'private' && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"') }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        pool: [hosted, uniform]
+        runner_type: [hosted, private]
     env:
       PRELOOP_DISABLE_TELEMETRY: 'true'
       XDG_CONFIG_HOME: ''
@@ -163,11 +188,11 @@ jobs:
 
   capacity-browser:
     if: github.repository == 'preloop/preloop' && github.event_name == 'workflow_dispatch' && inputs.capacity_test
-    name: Capacity browser fixture (${{ matrix.pool }})
+    name: Capacity browser fixture (${{ matrix.runner_type }})
     strategy:
       fail-fast: false
       matrix:
-        pool: [hosted, uniform]
+        runner_type: [hosted, private]
     uses: $/.github/workflows/browser-fixture.yml
     with:
-      runner: ${{ matrix.pool == 'uniform' && '["self-hosted","Linux","X64","preloop-ci-uniform","preloop-ci-local","preloop-ci-browser"]' || '"ubuntu-24.04"' }}
+      runner: ${{ matrix.runner_type == 'private' && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"' }}

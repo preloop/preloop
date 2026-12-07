@@ -3,6 +3,10 @@ name: Upgrade acceptance
 on:
   workflow_call:
     inputs:
+      runner:
+        description: JSON runs-on value supplied by CI
+        type: string
+        default: '"ubuntu-24.04"'
       full:
         type: boolean
         default: false
@@ -35,16 +39,22 @@ jobs:
   harness-tests:
     permissions:
       contents: read
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runner || '"ubuntu-24.04"') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ inputs.checkout_ref || github.sha }}
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Set up uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
-          python-version: '3.12'
+          version: '0.13.5'
+          enable-cache: false
+      - name: Set up Python
+        run: |
+          uv venv --managed-python --seed --python 3.12 "$RUNNER_TEMP/ci-python"
+          echo "$RUNNER_TEMP/ci-python/bin" >> "$GITHUB_PATH"
       - run: python -m pip install --require-hashes -r .github/requirements/upgrade-acceptance.txt
       - run: python -m pytest scripts/upgrade_acceptance/tests -q
 

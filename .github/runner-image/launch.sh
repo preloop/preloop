@@ -26,6 +26,10 @@ repo=${UNIFORM_REPOSITORY:-preloop/preloop}
 labels=${UNIFORM_LABELS:-preloop-ci-uniform}
 [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || usage
 [[ $labels =~ ^preloop-ci-uniform(,preloop-ci-(local|postgres|browser|general))*$ ]] || usage
+if [[ -n ${UNIFORM_POOL:-} ]]; then
+    [[ $UNIFORM_POOL =~ ^(aws|dip|local|asg)$ ]] || usage
+    labels+=,preloop-ci,preloop-ci-pool-$UNIFORM_POOL
+fi
 image_digest='^ghcr\.io/[a-z0-9_./-]+@sha256:[a-f0-9]{64}$'
 local_image_id='^sha256:[a-f0-9]{64}$'
 case "$mode" in

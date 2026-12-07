@@ -328,6 +328,10 @@ describe('governance-policy-panel', () => {
     server = fakeServer('off_over_budget');
     server.settings.model_analysis_enabled = false;
     const element = await mount(true);
+    await waitUntil(
+      () => element.shadowRoot?.querySelector('.email-account-switch'),
+      'Email account settings did not render'
+    );
     expect(element.shadowRoot!.textContent).to.contain(
       'Model analysis is not enabled.'
     );

@@ -3,6 +3,10 @@ name: Flow proposal review browser journey
 on:
   workflow_call:
     inputs:
+      runner:
+        description: JSON runs-on value supplied by CI
+        type: string
+        default: '"ubuntu-24.04"'
       full:
         type: boolean
         default: false
@@ -30,7 +34,7 @@ jobs:
   flow-review-browser:
     permissions:
       contents: read
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(inputs.runner || '"ubuntu-24.04"') }}
     timeout-minutes: 20
     services:
       postgres:

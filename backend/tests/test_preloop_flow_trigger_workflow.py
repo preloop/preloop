@@ -178,7 +178,7 @@ def test_gate_runs_gh_without_a_checkout() -> None:
     # The REST request names its repository before any checkout.
     gate = _steps()["gate"]
     assert gate["env"]["GH_REPO"] == "${{ github.repository }}"
-    assert 'gh api "repos/$GH_REPO/pulls/$PR_NUMBER"' in gate["run"]
+    assert '"${GH_BIN:-gh}" api "repos/$GH_REPO/pulls/$PR_NUMBER"' in gate["run"]
     assert "PRELOOP_PROD_REVIEW" in gate["env"]["PROD_REVIEW"]
 
 

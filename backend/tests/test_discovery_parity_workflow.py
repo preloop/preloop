@@ -41,7 +41,7 @@ def test_linux_discovery_uses_narrow_self_hosted_helper() -> None:
     )
 
 
-def test_discovery_uses_native_hosted_platforms() -> None:
+def test_discovery_keeps_hosted_platforms_and_routes_linux() -> None:
     workflow = yaml.safe_load(WORKFLOW.read_text())
     job = workflow["jobs"]["discovery-parity"]
     assert job["strategy"]["matrix"]["os"] == [
@@ -49,4 +49,6 @@ def test_discovery_uses_native_hosted_platforms() -> None:
         "macos-26-intel",
         "windows-latest",
     ]
-    assert job["runs-on"] == "${{ matrix.os }}"
+    assert job["runs-on"] == (
+        "${{ matrix.os == 'ubuntu-24.04' && fromJSON(inputs.runner) || matrix.os }}"
+    )

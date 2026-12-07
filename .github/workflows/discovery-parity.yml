@@ -3,6 +3,10 @@ name: Discovery platform parity
 on:
   workflow_call:
     inputs:
+      runner:
+        description: JSON runs-on value supplied by CI
+        type: string
+        default: '"ubuntu-24.04"'
       full:
         type: boolean
         default: false
@@ -28,7 +32,7 @@ jobs:
       matrix:
         # Use Intel capacity for native Darwin fixtures; macos-latest selects arm64.
         os: [ubuntu-24.04, macos-26-intel, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-24.04' && fromJSON(inputs.runner) || matrix.os }}
     timeout-minutes: 15
     env:
       PRELOOP_DISABLE_TELEMETRY: 'true'
