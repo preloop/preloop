@@ -328,7 +328,13 @@ describe('LitApp routing', () => {
   });
 
   it('redirects the legacy /console/onboarding route to /console/agents', async () => {
-    await fixture(html`<lit-app></lit-app>`);
+    window.history.replaceState({}, '', '/');
+    const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
+    await waitUntil(
+      () => el.shadowRoot?.querySelector('landing-view'),
+      'Expected the initial route to render before navigating',
+      { timeout: 10000 }
+    );
 
     Router.go('/console/onboarding');
 

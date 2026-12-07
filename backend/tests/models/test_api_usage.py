@@ -807,7 +807,7 @@ def test_get_gateway_usage_by_model_separates_unpriced_from_zero_priced(
         account_id=test_user.account_id,
     )
 
-    def log(cost, *, status_code=200, tokens=15, minutes_ago=10):
+    def log(cost, *, status_code=200, tokens=15, minutes_ago=10, cost_source=None):
         usage = crud_api_usage.log_gateway_request(
             db_session,
             endpoint="/openai/v1/chat/completions",
@@ -823,6 +823,7 @@ def test_get_gateway_usage_by_model_separates_unpriced_from_zero_priced(
             completion_tokens=5,
             total_tokens=tokens,
             estimated_cost=cost,
+            cost_source=cost_source,
         )
         usage.timestamp = datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)
         db_session.commit()
@@ -832,13 +833,14 @@ def test_get_gateway_usage_by_model_separates_unpriced_from_zero_priced(
     log(None, minutes_ago=19)
     log(0.0, minutes_ago=15)
     log(0.0, status_code=500, minutes_ago=5)
+    log(0.0, cost_source="subscription", minutes_ago=12)
 
     rows = crud_api_usage.get_gateway_usage_by_model(
         db_session, account_id=str(test_user.account_id), limit=None
     )
     row = next(item for item in rows if item["ai_model_id"] == str(model.id))
 
-    assert row["request_count"] == 5
+    assert row["request_count"] == 6
     assert row["unpriced_request_count"] == 2
     assert row["zero_priced_request_count"] == 2
     assert row["failed_request_count"] == 1

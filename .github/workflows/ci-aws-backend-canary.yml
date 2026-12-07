@@ -1,8 +1,6 @@
-name: CI AWS backend canary
+name: CI private backend canary
 
-# Dispatch from main while CI_AWS_RUNNERS is unset and the pool is at zero.
-# After a green shard with queue time under three minutes, set
-# CI_AWS_MAX_SHARDS=1 and then CI_AWS_RUNNERS=true.
+# Dispatch from main to exercise one shard on the shared private queue.
 on:
   workflow_dispatch:
 
@@ -16,10 +14,23 @@ concurrency:
 
 jobs:
   backend:
-    name: AWS backend shard canary
+    name: Private backend shard canary
     if: github.repository == 'preloop/preloop' && github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, preloop-ci-aws]
+    runs-on: [self-hosted, preloop-ci]
     timeout-minutes: 25
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: test_user
+          POSTGRES_PASSWORD: test_password
+          POSTGRES_DB: postgres
+        ports: ['5432']
+        options: >-
+          --health-cmd "pg_isready -U test_user"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
     env:
       PYTHON_VERSION: '3.11'
       OPENAI_API_KEY: mock_key
@@ -32,15 +43,18 @@ jobs:
       COVERAGE_FILE: coverage-data.1
       PRELOOP_CI_SHARD: '1'
       PGPASSWORD: test_password
+      PRELOOP_CI_POSTGRES_HOST: 127.0.0.1
+      PRELOOP_CI_POSTGRES_USER: test_user
+      PRELOOP_CI_POSTGRES_PASSWORD: test_password
+      PRELOOP_CI_MAINTENANCE_DB: postgres
     steps:
-      - name: Check AWS runner readiness
+      - name: Check runner disk reserve
         run: |
           available=$(df -Pk "$RUNNER_TEMP" | awk 'NR == 2 {print $4}')
           if [ "${available:-0}" -lt 3145728 ]; then
             echo '::error::CI disk reserve below 3 GiB'
             exit 1
           fi
-          docker image inspect pgvector/pgvector:pg16 >/dev/null
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,21 +71,15 @@ jobs:
       - name: Install dependencies
         uses: $/.github/actions/install-ci-python-deps
 
-      - name: Verify the Docker fallback is needed
-        run: |
-          python - <<'PY'
-          import os
-          import socket
-
-          if any(name.startswith('PRELOOP_CI_POSTGRES_') for name in os.environ):
-              raise SystemExit('Remove PRELOOP_CI_POSTGRES_* overrides from the AWS runner')
-          with socket.socket() as sock:
-              sock.settimeout(2)
-              if sock.connect_ex(('127.0.0.1', 5432)) == 0:
-                  raise SystemExit('The AWS canary requires port 5432 to be free')
-          PY
+      - name: Set up Go for CLI integration fixtures
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: cli/go.mod
+          cache: false
 
       - name: Prepare Postgres
+        env:
+          PRELOOP_CI_POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
         run: python scripts/ci_postgres.py prepare
 
       - name: Initialize database
@@ -133,7 +141,7 @@ jobs:
                   if $from and $to then
                     "\(($to | fromdateiso8601) - ($from | fromdateiso8601)) s"
                   else "unavailable" end;
-                .jobs[] | select(.name == "AWS backend shard canary")
+                .jobs[] | select(.name == "Private backend shard canary")
                 | ([.steps[]? | select(.name == "Run tests" and .conclusion != "skipped")][0]) as $tests
                 | "- Queue \(seconds(.created_at; .started_at))",
                   "- Setup \(seconds(.started_at; $tests.started_at))",

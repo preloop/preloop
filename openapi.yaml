@@ -42838,6 +42838,10 @@ components:
           - approved
           - unapproved
           title: Approval State
+        only_undecided:
+          type: boolean
+          title: Only Undecided
+          default: false
       additionalProperties: false
       type: object
       required:
@@ -51559,9 +51563,9 @@ components:
 
         ``keep_existing_pins`` is set. ``content_scope="any"`` records a name
 
-        approval that accepts any content; it needs a reason in ``note`` and
+        approval that accepts any content and clears the pins. Both are written
 
-        clears the pins. Both are written in one transaction.'
+        in one transaction.'
     ExtensionAttentionItem:
       properties:
         id:
@@ -56869,9 +56873,8 @@ components:
         zero_priced_request_count:
           type: integer
           title: Zero Priced Request Count
-          description: Requests a price was applied to and the price was exactly zero.
-            Free tier, a promotion, or a price entered wrongly; unlike an unpriced
-            request, nothing is missing from the total.
+          description: Requests that consumed tokens and recorded zero cost, excluding
+            subscription-covered requests.
           default: 0
         failed_request_count:
           type: integer

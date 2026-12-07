@@ -200,7 +200,10 @@ describe('usage range agreement', () => {
     const models = (await fixture(
       html`<ai-model-detail-view modelId="model-1"></ai-model-detail-view>`
     )) as HTMLElement;
-    await untilLoaded(models);
+    await waitUntil(
+      () => models.shadowRoot?.querySelector('.summary-strip'),
+      'Model usage summary did not render'
+    );
 
     // 1. Cost and API usage still share the last 30 days. The model detail
     // page defaults to 7 days: a 30-day interaction list on a busy model

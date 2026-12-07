@@ -5,6 +5,7 @@ import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
+import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
 import { consoleDialogStyles } from '../styles/console-dialog';
 
 export interface ConfirmDialogOptions {
@@ -14,6 +15,7 @@ export interface ConfirmDialogOptions {
   detail?: string;
   confirmLabel?: string;
   cancelLabel?: string;
+  rememberKey?: string;
   variant?: 'danger' | 'primary';
 }
 
@@ -28,7 +30,25 @@ export interface ConfirmDialogOptions {
 @customElement('confirm-dialog')
 export class ConfirmDialog extends LitElement {
   @state() private options: ConfirmDialogOptions | null = null;
+  @state() private remember = false;
   @state() private isOpen = false;
+
+  private readonly remembered = new Set<string>();
+  private readonly clearRemembered = () => {
+    this.remembered.clear();
+    if (this.options?.rememberKey && this.isOpen) this.cancel();
+  };
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    window.addEventListener('auth-change', this.clearRemembered);
+  }
+
+  disconnectedCallback(): void {
+    window.removeEventListener('auth-change', this.clearRemembered);
+    this.clearRemembered();
+    super.disconnectedCallback();
+  }
 
   private resolver: ((confirmed: boolean) => void) | null = null;
   /**
@@ -58,6 +78,9 @@ export class ConfirmDialog extends LitElement {
 
   /** Opens the dialog and resolves once the operator answers. */
   ask(options: ConfirmDialogOptions): Promise<boolean> {
+    if (options.rememberKey && this.remembered.has(options.rememberKey))
+      return Promise.resolve(true);
+    this.remember = false;
     // A second ask while one is pending cancels the first rather than
     // stranding its caller in a promise that never settles.
     this.settle(false);
@@ -76,6 +99,8 @@ export class ConfirmDialog extends LitElement {
   }
 
   private confirm(): void {
+    if (this.remember && this.options?.rememberKey)
+      this.remembered.add(this.options.rememberKey);
     this.settled = true;
     this.isOpen = false;
     this.settle(true);
@@ -106,6 +131,17 @@ export class ConfirmDialog extends LitElement {
         ${
           options.detail
             ? html`<div class="detail">${options.detail}</div>`
+            : nothing
+        }
+        ${
+          options.rememberKey
+            ? html`<sl-checkbox
+                ?checked=${this.remember}
+                @sl-change=${(event: Event) => {
+                  this.remember = (event.target as HTMLInputElement).checked;
+                }}
+                >Skip this confirmation until I reload or sign out</sl-checkbox
+              >`
             : nothing
         }
         <sl-button slot="footer" @click=${() => this.cancel()}>

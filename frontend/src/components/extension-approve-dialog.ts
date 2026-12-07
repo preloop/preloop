@@ -40,7 +40,7 @@ const short = (hash: string): string =>
 
 /**
  * Asks how to approve an extension: pin the content devices report now
- * (the default), or, for a trusted source, any version with a reason.
+ * (the default), or, for a trusted source, any version with an optional reason.
  */
 @customElement('extension-approve-dialog')
 export class ExtensionApproveDialog extends LitElement {
@@ -49,7 +49,6 @@ export class ExtensionApproveDialog extends LitElement {
   @state() scope: ExtensionContentScope = 'exact';
   @state() reason = '';
   @state() keep = false;
-  @state() private tried = false;
   /** The account's mode; undefined while it loads. */
   @state() mode: ChangedContentMode | undefined = undefined;
   @property({ attribute: false }) modeLoader = loadExtensionMode;
@@ -91,7 +90,6 @@ export class ExtensionApproveDialog extends LitElement {
     this.scope = 'exact';
     this.reason = '';
     this.keep = false;
-    this.tried = false;
     this.isOpen = true;
     this.mode = undefined;
     const loading = this.modeLoader().catch(() => null);
@@ -109,16 +107,11 @@ export class ExtensionApproveDialog extends LitElement {
     resolver?.(result);
   }
 
-  /** Confirm; any version needs a reason first. */
   confirm(): void {
-    if (this.scope === 'any' && !this.reason.trim()) {
-      this.tried = true;
-      return;
-    }
     this.isOpen = false;
     this.settle({
       scope: this.scope,
-      note: this.scope === 'any' ? this.reason.trim() : null,
+      note: this.scope === 'any' ? this.reason.trim() || null : null,
       keepExistingPins: this.scope === 'exact' && this.keep,
     });
   }
@@ -166,7 +159,6 @@ export class ExtensionApproveDialog extends LitElement {
   render() {
     const options = this.options;
     if (!options) return nothing;
-    const missing = this.tried && !this.reason.trim();
     return html`<sl-dialog
       label=${options.title ?? `Approve ${options.name}`}
       ?open=${this.isOpen}
@@ -214,12 +206,10 @@ export class ExtensionApproveDialog extends LitElement {
               </p>
               <sl-textarea
                 class="reason"
-                label="Reason"
-                required
+                label="Reason (optional)"
                 maxlength="512"
                 rows="2"
                 .value=${this.reason}
-                help-text=${missing ? 'A reason is required.' : ''}
                 @sl-input=${(event: Event) => {
                   this.reason = (event.target as HTMLTextAreaElement).value;
                 }}

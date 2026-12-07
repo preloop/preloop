@@ -876,7 +876,7 @@ export class ExtensionInventory extends LitElement {
     if (!this.selectable || this.loading || this.busy) return;
     const rows =
       this.page?.items.filter((row) => this.selected.has(keyOf(row))) ?? [];
-    if (!rows.length || rows.length > 500) return;
+    if (!rows.length) return;
     const action =
       state === 'approved' ? 'Approve selected' : 'Mark unapproved';
     const count = `${rows.length} ${rows.length === 1 ? 'extension' : 'extensions'}`;
@@ -918,6 +918,22 @@ export class ExtensionInventory extends LitElement {
     }
   }
 
+  private async selectAllMatching(): Promise<void> {
+    this.busy = 'select-all';
+    try {
+      while (this.page?.next_cursor) {
+        const previous = this.page.next_cursor;
+        const request = this.requestId + 1;
+        await this.refresh(true);
+        if (this.requestId !== request || this.page?.next_cursor === previous)
+          return;
+      }
+      this.selected = new Set(this.page?.items.map(keyOf) ?? []);
+    } finally {
+      this.busy = '';
+    }
+  }
+
   private bulkActions(): TemplateResult | typeof nothing {
     if (!this.selectable || !this.page?.items.length) return nothing;
     const rows = this.page.items;
@@ -939,22 +955,32 @@ export class ExtensionInventory extends LitElement {
         Select all ${rows.length} shown</label
       >
       ${
+        count === rows.length && this.page.next_cursor
+          ? html`<sl-button
+              size="small"
+              variant="text"
+              ?disabled=${disabled}
+              @click=${() => void this.selectAllMatching()}
+              >Select all matching extensions</sl-button
+            >`
+          : nothing
+      }
+      ${
         count
           ? html`<span aria-live="polite">${count} selected</span>
               <sl-button
                 size="small"
                 variant="primary"
-                ?disabled=${disabled || count > 500}
+                ?disabled=${disabled}
                 @click=${() => this.decideSelected('approved')}
                 >Approve selected</sl-button
               >
               <sl-button
                 size="small"
-                ?disabled=${disabled || count > 500}
+                ?disabled=${disabled}
                 @click=${() => this.decideSelected('unapproved')}
                 >Mark unapproved</sl-button
-              >
-              ${count > 500 ? html`<span>Select up to 500 extensions per decision.</span>` : nothing}`
+              > `
           : nothing
       }
     </div>`;

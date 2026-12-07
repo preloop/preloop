@@ -520,14 +520,11 @@ describe('CostView', () => {
       ],
     };
     const element = (await fixture(html`<cost-view></cost-view>`)) as CostView;
-    await waitUntil(
-      () => (element as unknown as { loading: boolean }).loading === false
-    );
-    await element.updateComplete;
+    const agentTable = () =>
+      element.shadowRoot?.querySelector('table[aria-label="Spend by agent"]');
+    await waitUntil(agentTable, 'Spend by agent table did not render');
 
-    const table = element.shadowRoot!.querySelector(
-      'table[aria-label="Spend by agent"]'
-    )!;
+    const table = agentTable()!;
     const headers = Array.from(table.querySelectorAll('th')).map((th) =>
       (th.textContent || '').replace(/\s+/g, ' ').trim()
     );

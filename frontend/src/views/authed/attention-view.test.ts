@@ -175,7 +175,20 @@ describe('AttentionView', () => {
     'unavailable',
   ] as const) {
     it(`names fleet extension findings with gated evidence: ${scenario}`, async () => {
-      extensionItemsResponse = fleetExtensionFindings.map((finding) => ({
+      const findings = [
+        ...fleetExtensionFindings,
+        {
+          ...fleetExtensionFindings[0],
+          id: '00000000-0000-4000-8000-000000000098',
+          evidence: {
+            ...fleetExtensionFindings[0].evidence,
+            extension_id: 'new-helper',
+            reason: 'new_since_baseline',
+            approval_state: 'unknown',
+          },
+        },
+      ];
+      extensionItemsResponse = findings.map((finding) => ({
         id: finding.id,
         source: 'fleet_evidence:findings',
         title: finding.title,
@@ -215,7 +228,9 @@ describe('AttentionView', () => {
         .callsFake(async () =>
           json({
             permissions:
-              scenario === 'no permission' ? [] : ['view_device_fleet'],
+              scenario === 'no permission'
+                ? []
+                : ['view_device_fleet', 'manage_agents'],
           })
         );
       fetchStub
@@ -229,7 +244,7 @@ describe('AttentionView', () => {
             ? new Response('', { status: 503 })
             : json({
                 items: [
-                  ...fleetExtensionFindings,
+                  ...findings,
                   {
                     ...fleetExtensionFindings[0],
                     id: '00000000-0000-4000-8000-000000000099',
@@ -250,7 +265,7 @@ describe('AttentionView', () => {
       const titles = [
         ...el.shadowRoot!.querySelectorAll('#extensions .attention-row'),
       ].map((row) => row.textContent);
-      expect(titles).to.have.length(3);
+      expect(titles).to.have.length(4);
       if (scenario === 'available') {
         for (const title of [
           'review-helper (skill): Unapproved',
@@ -260,7 +275,17 @@ describe('AttentionView', () => {
           expect(titles.some((text) => text?.includes(title))).to.equal(true);
         }
         const section = el.shadowRoot!.querySelector('#extensions')!;
-        expect(section.querySelectorAll('time[title]')).to.have.length(3);
+        expect(section.querySelectorAll('time[title]')).to.have.length(4);
+        expect(titles[0]).to.contain('review-helper');
+        expect(titles[3]).to.contain('new-helper');
+        expect(
+          section
+            .querySelector('.attention-row .severity-dot')
+            ?.classList.contains('critical')
+        ).to.be.true;
+        expect(
+          section.querySelector('.attention-row:last-child .severity-dot.low')
+        ).to.exist;
         expect(
           section.textContent!.split('Inventory shows files found on disk.')
         ).to.have.length(2);
@@ -298,6 +323,44 @@ describe('AttentionView', () => {
       expect(reads).to.have.length(
         scenario === 'available' || scenario === 'unavailable' ? 1 : 0
       );
+      if (scenario === 'available') {
+        const approve = fetchStub
+          .withArgs(
+            sinon.match((input: unknown) =>
+              String(input).endsWith('/extension-approvals/bulk')
+            )
+          )
+          .resolves(json({ count: 1 }));
+        const button = el.shadowRoot!.querySelector<HTMLElement>(
+          '#extensions .card-header-with-action sl-button'
+        )!;
+        button.click();
+        await waitUntil(() => document.querySelector('confirm-dialog'));
+        const confirmation = document.querySelector(
+          'confirm-dialog'
+        ) as HTMLElement & { updateComplete: Promise<boolean> };
+        await confirmation.updateComplete;
+        expect(approve.called).to.be.false;
+        confirmation
+          .shadowRoot!.querySelector<HTMLElement>(
+            '[data-testid="confirm-dialog-confirm"]'
+          )!
+          .click();
+        await waitUntil(() => approve.calledOnce);
+        expect(
+          JSON.parse(approve.firstCall.args[1]!.body as string)
+        ).to.deep.equal({
+          approval_state: 'approved',
+          only_undecided: true,
+          extensions: [
+            {
+              agent_kind: 'claude_code',
+              extension_kind: 'skill',
+              extension_id: 'new-helper',
+            },
+          ],
+        });
+      }
     });
   }
 
@@ -1697,7 +1760,7 @@ describe('AttentionView', () => {
     ) as HTMLElement;
     expect(row, 'zero-priced row').to.exist;
     expect(row.textContent!.replace(/\s+/g, ' ')).to.contain(
-      '1 model priced at $0'
+      '1 model with $0 requests'
     );
     expect(row.querySelector('.severity-dot')!.classList.contains('low')).to.be
       .true;
@@ -1930,18 +1993,11 @@ describe('AttentionView', () => {
     ) as HTMLTableElement;
     expect(table, 'pricing evidence table').to.exist;
 
-    // Tokens and Last request are on the model page; the phone keeps Model,
-    // Requests and the action.
+    expect(table.querySelector('th.tokens-cell')).to.not.exist;
+    expect(table.querySelector('th.last-request-cell')).to.not.exist;
     expect(
-      view.getComputedStyle(
-        table.querySelector('th.tokens-cell') as HTMLElement
-      ).display
-    ).to.equal('none');
-    expect(
-      view.getComputedStyle(
-        table.querySelector('th.last-request-cell') as HTMLElement
-      ).display
-    ).to.equal('none');
+      table.querySelector('th.requests-cell')?.textContent?.trim()
+    ).to.equal('$0 requests');
 
     // The provider rides under the alias instead of in a column of its own.
     expect(
@@ -1997,7 +2053,7 @@ describe('AttentionView', () => {
       'a[href="/console/ai-models/model-2?pricing=edit"]'
     ) as HTMLAnchorElement;
     expect(link, 'edit price link').to.exist;
-    expect(link.textContent!.trim()).to.equal('Edit price');
+    expect(link.textContent!.trim()).to.equal('Review price');
   });
 
   describe('Needs you', () => {

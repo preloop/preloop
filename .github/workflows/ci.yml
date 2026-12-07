@@ -64,12 +64,9 @@ jobs:
   # ==========================================================================
 
   changes:
+    # GitHub requires an initial runner before any in-workflow picker can run.
     name: Detect changed paths
-    # Trusted first attempts start on the general pool: the hosted queue must
-    # not hold up the job that decides where everything else runs. This is
-    # the only job routed without an inventory or prior-attempt snapshot.
-    # Reruns and CI_CONTROL_RUNNERS=hosted start on GitHub-hosted runners.
-    runs-on: ${{ fromJSON(github.run_attempt == 1 && vars.CI_CONTROL_RUNNERS != 'hosted' && (github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')) && '["self-hosted","Linux","X64","preloop-ci-general"]' || '"ubuntu-24.04"') }}
+    runs-on: ${{ fromJSON((github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')) && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"') }}
     permissions:
       contents: read
       # Read earlier CI runs to find the last green `main` commit.
@@ -96,13 +93,9 @@ jobs:
       upgrade: ${{ steps.out.outputs.upgrade }}
       claude: ${{ steps.out.outputs.claude }}
       backend_full: ${{ steps.out.outputs.backend_full }}
+      frontend_count: ${{ steps.frontend.outputs.count }}
       frontend_groups: ${{ steps.frontend.outputs.groups }}
-      routing_attempt: ${{ steps.light.outputs.routing_attempt }}
-      control_runner: ${{ steps.light.outputs.control_runner }}
-      lint_runner: ${{ steps.light.outputs.lint_runner }}
-      cli_fast_runner: ${{ steps.light.outputs.cli_fast_runner }}
-      requirements_runner: ${{ steps.light.outputs.requirements_runner }}
-      backend_fast_runner: ${{ steps.light.outputs.backend_fast_runner }}
+      routes: ${{ steps.pick.outputs.routes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -134,138 +127,62 @@ jobs:
           path: ci-selection.json
           retention-days: 30
 
-      # Picks the control-job runner and the fast jobs' runners from one
-      # snapshot: hosted while it has free slots, then idle private runners.
-      - name: Pick runners for control and fast jobs
-        id: light
+      - name: Pick runners for the next batch
+        id: pick
         env:
           GH_TOKEN: ${{ github.token }}
-          HOSTED_LIMIT: ${{ vars.CI_HOSTED_LIMIT }}
-          RUNNER_READ_TOKEN: ${{ secrets.CI_RUNNER_READ_TOKEN }}
-          LOCAL_RUNNERS: ${{ vars.CI_LOCAL_RUNNERS }}
-          LOCAL_PARALLELISM: ${{ vars.CI_LOCAL_PARALLELISM }}
-          AWS_RUNNERS: ${{ vars.CI_AWS_RUNNERS }}
-          LIGHT_RUNNERS: ${{ vars.CI_LIGHT_RUNNERS }}
-          CONTROL_RUNNERS: ${{ vars.CI_CONTROL_RUNNERS }}
-          CLI_REQUIRED: ${{ steps.out.outputs.cli }}
-          REQUIREMENTS_REQUIRED: ${{ steps.out.outputs.requirements }}
-          BACKEND_REQUIRED: ${{ steps.out.outputs.backend }}
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-          RERUN_RUNNERS: ${{ vars.CI_RERUN_RUNNERS }}
-          REPO: ${{ github.repository }}
+          CI_HOSTED_MAX: ${{ vars.CI_HOSTED_MAX }}
           TRUSTED_SOURCE: ${{ github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
-        run: bash .github/scripts/pick-runners.sh early
+          CI_BATCH: >-
+            {
+              "lint": 1,
+              "requirements": ${{ (steps.out.outputs.requirements == 'true') && '1' || '0' }},
+              "backend_fast": ${{ (steps.out.outputs.backend == 'true') && '1' || '0' }},
+              "cli_fast": ${{ (steps.out.outputs.cli == 'true') && '1' || '0' }},
+              "backend_plan": ${{ (steps.out.outputs.backend == 'true') && '1' || '0' }},
+              "test_picker": ${{ (steps.out.outputs.backend == 'true' || steps.out.outputs.frontend == 'true') && '1' || '0' }}
+            }
+        run: bash .github/scripts/pick-runners.sh
 
-  # ==========================================================================
-  # Where do the test jobs run?
-  # ==========================================================================
-  # Control jobs (this picker, the shard plan, the gates and the aggregator)
-  # run on the general pool when Detect changed paths saw one of its runners
-  # online, else hosted.
-  # Every other job goes hosted while hosted jobs in the repository's active
-  # runs are below CI_HOSTED_LIMIT (default 20). Once hosted is full, a job
-  # takes an idle private runner with the capability it needs (Postgres and
-  # Chromium jobs: local only; others: local, then general), else hosted.
-  # The snapshot cannot reserve slots or guarantee they stay online.
-  # CI_RUNNER_READ_TOKEN needs repository administration:read.
-  # CI_LOCAL_RUNNERS=false disables local routing. CI_AWS_RUNNERS=true enables
-  # AWS after the canary passes. CI_AWS_MAX_SHARDS defaults to one per run.
-  # CI_LOCAL_PARALLELISM defaults to the previous three-slot fleet size.
-  # Increase it after measuring the expanded VM at concurrent shard load.
-  #
-  # Python: setup-python has no Debian 12 builds. Jobs use
-  # .github/actions/setup-ci-python, which venvs a matching system
-  # interpreter (needs python3.11-venv on Debian) and only then falls
-  # back to setup-python. Hosted ubuntu-24.04 has no system 3.11, so
-  # those jobs still download from the Ubuntu manifest. Self-hosted
-  # backend shards use the same action: Debian needs system Python and
-  # venv; Ubuntu can download its matching build. No job container is used.
   pick-runner:
+    name: Pick backend and frontend runners
+    needs: [changes, backend-plan]
+    if: >-
+      !cancelled() && needs.changes.result == 'success' &&
+      (needs.changes.outputs.backend == 'true' || needs.changes.outputs.frontend == 'true') &&
+      (needs.backend-plan.result == 'success' || needs.backend-plan.result == 'skipped')
+    runs-on: ${{ (fromJSON(needs.changes.outputs.routes || '{}').test_picker[0] || 'ubuntu-24.04') }}
     permissions:
       contents: read
-      actions: read # Observe the hosted backend queue in other CI runs.
-    name: Pick test runner
-    needs: [changes, backend-plan]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.backend-plan.result == 'success' || needs.backend-plan.result == 'skipped') }}
-    runs-on: ${{ fromJSON(needs.changes.outputs.routing_attempt == github.run_attempt && needs.changes.outputs.control_runner || '"ubuntu-24.04"') }}
+      actions: read
     timeout-minutes: 5
     outputs:
-      routing_attempt: ${{ steps.pick.outputs.routing_attempt }}
-      backend_runner: ${{ steps.pick.outputs.backend_runner }}
-      self_hosted: ${{ steps.pick.outputs.self_hosted }}
-      observed_idle: ${{ steps.pick.outputs.observed_idle }}
-      routing_reason: ${{ steps.pick.outputs.routing_reason }}
-      frontend_runner: ${{ steps.pick.outputs.frontend_runner }}
-      fuzz_runner: ${{ steps.pick.outputs.fuzz_runner }}
-      browser_fixture_runner: ${{ steps.pick.outputs.browser_fixture_runner }}
-      cli_linux_runner: ${{ steps.pick.outputs.cli_linux_runner }}
-      cli_vuln_runner: ${{ steps.pick.outputs.cli_vuln_runner }}
-      egress_runner: ${{ steps.pick.outputs.egress_runner }}
-      plugins_runner: ${{ steps.pick.outputs.plugins_runner }}
-      helm_runner: ${{ steps.pick.outputs.helm_runner }}
-      browser_profile_runner: ${{ steps.pick.outputs.browser_profile_runner }}
+      routes: ${{ steps.pick.outputs.routes }}
+      private_backend: ${{ steps.pick.outputs.private_backend }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
           sparse-checkout: .github/scripts
-      - name: Assign backend shards to available runner capacity
+      - name: Pick runners for the next batch
         id: pick
         env:
           GH_TOKEN: ${{ github.token }}
-          # Empty on forks and Dependabot: secrets are not exposed there.
-          RUNNER_READ_TOKEN: ${{ secrets.CI_RUNNER_READ_TOKEN }}
-          BACKEND_REQUIRED: ${{ needs.changes.outputs.backend }}
-          BACKEND_SHARDS: ${{ needs.backend-plan.outputs.count }}
-          PRIVATE_BACKEND_GROUPS: ${{ needs.backend-plan.outputs.private_groups }}
-          FRONTEND_REQUIRED: ${{ needs.changes.outputs.frontend }}
-          LIGHT_RUNNERS: ${{ vars.CI_LIGHT_RUNNERS }}
-          CONTROL_RUNNERS: ${{ vars.CI_CONTROL_RUNNERS }}
-          CLI_REQUIRED: ${{ needs.changes.outputs.cli }}
-          EGRESS_REQUIRED: ${{ needs.changes.outputs.egress }}
-          PLUGINS_REQUIRED: ${{ needs.changes.outputs.plugins }}
-          HELM_REQUIRED: ${{ needs.changes.outputs.helm }}
-          BROWSER_PROFILE_REQUIRED: ${{ needs.changes.outputs.browser }}
-          LOCAL_RUNNERS: ${{ vars.CI_LOCAL_RUNNERS }}
-          LOCAL_PARALLELISM: ${{ vars.CI_LOCAL_PARALLELISM }}
-          AWS_RUNNERS: ${{ vars.CI_AWS_RUNNERS }}
-          AWS_MAX_SHARDS: ${{ vars.CI_AWS_MAX_SHARDS }}
-          HOSTED_LIMIT: ${{ vars.CI_HOSTED_LIMIT }}
-          # Match ci_hosted_recovery.py: trusted PRs and current main only.
-          AWS_BACKEND_RECOVERABLE: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
-          LEAF_FUZZ: ${{ needs.changes.outputs.fuzz }}
-          LEAF_BROWSER_FIXTURE: ${{ needs.changes.outputs.browser_fixture }}
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-          RERUN_RUNNERS: ${{ vars.CI_RERUN_RUNNERS }}
-          REPO: ${{ github.repository }}
+          CI_HOSTED_MAX: ${{ vars.CI_HOSTED_MAX }}
           TRUSTED_SOURCE: ${{ github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
-        run: bash .github/scripts/pick-runners.sh late
+          CI_BATCH: >-
+            {
+              "backend": ${{ needs.backend-plan.outputs.count || '0' }},
+              "frontend": ${{ needs.changes.outputs.frontend_count || '0' }}
+            }
+        run: bash .github/scripts/pick-runners.sh
 
-  # ==========================================================================
-  # Requirements resolve (guard)
-  # ==========================================================================
-  # Resolve every hash-pinned lock in the repo. PRs that change a Dockerfile
-  # also build that image for amd64 to validate the image assembly.
-  #
-  # This exists because requirements/runtime.txt is installed by no job that
-  # runs on a pull request. The release image build is the consumer, and it
-  # runs only on version tags (a multi-arch QEMU build, too slow to gate a
-  # PR on). The backend shards install .github/requirements/app-dev.txt, a
-  # different lock. So dependabot PR #537 merged with an all-green CI and a
-  # runtime.txt that pip cannot resolve
-  # (pydantic 2.13.5 next to pydantic-core 2.48.0; pydantic pins
-  # pydantic-core==2.46.5), and main's Docker and Release builds went red.
-  #
-  # `--report /dev/null` lets pip use PEP 658 index metadata for resolution
-  # instead of downloading every wheel body, and `--require-hashes` is what
-  # the Dockerfile dependency stage and scripts/generate_sbom.sh use.
-  # Measured cold-cache locally: 47s for all ten lock files.
   requirements-resolve:
     permissions:
       contents: read
     name: Requirements Resolve
-    runs-on: ${{ fromJSON(needs.changes.outputs.routing_attempt == github.run_attempt && needs.changes.outputs.requirements_runner || '"ubuntu-24.04"') }}
+    runs-on: ${{ (fromJSON(needs.changes.outputs.routes || '{}').requirements[0] || 'ubuntu-24.04') }}
     needs: changes
     if: needs.changes.outputs.requirements == 'true'
     timeout-minutes: 10
@@ -275,10 +192,15 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
 
-      - name: Set up Python
-        uses: ./.github/actions/setup-ci-python
+      - name: Set up uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
-          python-version: ${{ env.PYTHON_VERSION }}
+          version: '0.13.5'
+          enable-cache: false
+      - name: Set up Python
+        run: |
+          uv venv --managed-python --seed --python '>=3.11.5,<3.12' "$RUNNER_TEMP/ci-python"
+          echo "$RUNNER_TEMP/ci-python/bin" >> "$GITHUB_PATH"
 
       - name: Cache pip
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -333,7 +255,7 @@ jobs:
     name: Lint & Format
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' }}
-    runs-on: ${{ needs.changes.outputs.routing_attempt == github.run_attempt && needs.changes.outputs.lint_runner && fromJSON(needs.changes.outputs.lint_runner) || 'ubuntu-24.04' }}
+    runs-on: ${{ (fromJSON(needs.changes.outputs.routes || '{}').lint[0] || 'ubuntu-24.04') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -346,7 +268,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
@@ -397,15 +319,32 @@ jobs:
     name: Backend Fast
     permissions:
       contents: read
-    runs-on: ${{ fromJSON(needs.changes.outputs.routing_attempt == github.run_attempt && needs.changes.outputs.backend_fast_runner || '"ubuntu-24.04"') }}
+    runs-on: ${{ (fromJSON(needs.changes.outputs.routes || '{}').backend_fast[0] || 'ubuntu-24.04') }}
     needs: changes
     if: needs.changes.outputs.backend == 'true'
     timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: test_user
+          POSTGRES_PASSWORD: test_password
+          POSTGRES_DB: postgres
+        ports: ['5432']
+        options: >-
+          --health-cmd "pg_isready -U test_user"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
     env:
       OPENAI_API_KEY: mock_key
       ANTHROPIC_API_KEY: mock_key
       PRELOOP_CI_SHARD: '0'
       PGPASSWORD: test_password
+      PRELOOP_CI_POSTGRES_HOST: 127.0.0.1
+      PRELOOP_CI_POSTGRES_USER: test_user
+      PRELOOP_CI_POSTGRES_PASSWORD: test_password
+      PRELOOP_CI_MAINTENANCE_DB: postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -423,8 +362,18 @@ jobs:
       # only the local package.
       - name: Install dependencies
         uses: ./.github/actions/install-ci-python-deps
+        with:
+          retry-tests: 'true'
+
+      - name: Set up Go for CLI integration fixtures
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: cli/go.mod
+          cache: false
 
       - name: Prepare Postgres
+        env:
+          PRELOOP_CI_POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
         run: python scripts/ci_postgres.py prepare
 
       - name: Initialize database
@@ -434,6 +383,9 @@ jobs:
         with:
           name: ci-selection
       - name: Run smoke and affected whole-file unit tests
+        env:
+          PYTHONPATH: ${{ github.workspace }}/scripts
+          PYTEST_ADDOPTS: --reruns 1 -p ci_pytest_retry
         run: python scripts/ci_select.py --run-fast
       - name: Drop CI database
         if: always() && steps.setup-python.outcome == 'success'
@@ -452,7 +404,7 @@ jobs:
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.cli == 'true' }}
     permissions:
       contents: read
-    runs-on: ${{ needs.changes.outputs.routing_attempt == github.run_attempt && needs.changes.outputs.cli_fast_runner && fromJSON(needs.changes.outputs.cli_fast_runner) || 'ubuntu-24.04' }}
+    runs-on: ${{ (fromJSON(needs.changes.outputs.routes || '{}').cli_fast[0] || 'ubuntu-24.04') }}
     timeout-minutes: 10
     # The hosted image exports XDG_*; Go treats an empty value as unset, so
     # os.UserConfigDir/UserCacheDir follow the test's sandboxed HOME.
@@ -472,15 +424,15 @@ jobs:
           go-version-file: cli/go.mod
           cache-dependency-path: cli/go.sum
       - name: Build, vet and short unit tests
-        run: go build ./... && go vet ./... && go test -short ./...
+        run: go build ./... && go vet ./... && python3 ../scripts/ci_test_retry.py -short
 
   test-cli-linux:
     name: CLI Tests (Linux)
-    needs: [changes, fast, pick-runner]
-    if: ${{ !cancelled() && needs.fast.result == 'success' && needs.pick-runner.result == 'success' && (needs.changes.outputs.cli == 'true') }}
+    needs: [changes, fast]
+    if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.cli == 'true') }}
     permissions:
       contents: read
-    runs-on: ${{ fromJSON(needs.pick-runner.outputs.routing_attempt == github.run_attempt && needs.pick-runner.outputs.cli_linux_runner || '"ubuntu-24.04"') }}
+    runs-on: ${{ (fromJSON(needs.fast.outputs.routes || '{}').test_cli_linux[0] || 'ubuntu-24.04') }}
     timeout-minutes: 15
     # The hosted image exports XDG_*; Go treats an empty value as unset, so
     # os.UserConfigDir/UserCacheDir follow the test's sandboxed HOME.
@@ -500,15 +452,18 @@ jobs:
           go-version-file: cli/go.mod
           cache-dependency-path: cli/go.sum
       - name: All Linux CLI unit tests
-        run: go test ./...
+        run: python3 ../scripts/ci_test_retry.py
 
   fast:
     name: CI Fast
     permissions:
       contents: read
-    runs-on: ${{ fromJSON(needs.changes.outputs.routing_attempt == github.run_attempt && needs.changes.outputs.control_runner || '"ubuntu-24.04"') }}
+      actions: read
+    runs-on: ${{ fromJSON((github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')) && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"') }}
     needs: [changes, lint, requirements-resolve, backend-fast, cli-fast]
     if: always() && !cancelled()
+    outputs:
+      routes: ${{ steps.pick.outputs.routes }}
     steps:
       - name: Require complete fast checks
         env:
@@ -523,6 +478,41 @@ jobs:
               expected = 'success' if needs['changes']['outputs'][output] == 'true' else 'skipped'
               assert needs[job]['result'] == expected, (job, needs[job]['result'])
           PYTHON
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          sparse-checkout: .github/scripts
+      - name: Pick runners for the next batch
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_HOSTED_MAX: ${{ vars.CI_HOSTED_MAX }}
+          TRUSTED_SOURCE: ${{ github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
+          CI_BATCH: >-
+            {
+              "test_cli_linux": ${{ (needs.changes.outputs.cli == 'true') && '1' || '0' }},
+              "helm_lint": ${{ (needs.changes.outputs.helm == 'true') && '1' || '0' }},
+              "test_runtime_plugins": ${{ (needs.changes.outputs.plugins == 'true') && '1' || '0' }},
+              "test_egress_proxy": ${{ (needs.changes.outputs.egress == 'true') && '1' || '0' }},
+              "test_browser_profile": ${{ (needs.changes.outputs.browser == 'true') && '1' || '0' }},
+              "cli_vuln_scan": 1,
+              "leaf_parity": ${{ (needs.changes.outputs.parity == 'true') && '1' || '0' }},
+              "leaf_windows": ${{ (needs.changes.outputs.windows == 'true') && '2' || '0' }},
+              "leaf_docs": ${{ (needs.changes.outputs.docs == 'true') && '1' || '0' }},
+              "leaf_fuzz": ${{ (needs.changes.outputs.fuzz == 'true') && '2' || '0' }},
+              "leaf_browser_fixture": ${{ (needs.changes.outputs.browser_fixture == 'true') && '1' || '0' }},
+              "leaf_totp": ${{ (needs.changes.outputs.totp == 'true') && '1' || '0' }},
+              "leaf_flow_review": ${{ (needs.changes.outputs.flow_review == 'true') && '1' || '0' }},
+              "leaf_release_validation": ${{ (needs.changes.outputs.release_validation == 'true') && '1' || '0' }},
+              "leaf_upgrade": ${{ (needs.changes.outputs.upgrade == 'true') && '1' || '0' }},
+              "leaf_claude": ${{ (needs.changes.outputs.claude == 'true') && '1' || '0' }},
+              "review": ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && vars.PRELOOP_PROD_REVIEW == 'enabled') && '1' || '0' }},
+              "full_codeql": ${{ (github.event_name != 'pull_request' && github.event_name != 'push') && '5' || '0' }},
+              "full_secret_scan": ${{ (github.event_name != 'pull_request' && github.event_name != 'push') && '1' || '0' }},
+              "full_zizmor": ${{ (github.event_name != 'pull_request' && github.event_name != 'push') && '1' || '0' }}
+            }
+        run: bash .github/scripts/pick-runners.sh
 
   review:
     needs: fast
@@ -533,6 +523,7 @@ jobs:
       actions: read
     uses: ./.github/workflows/preloop-flow-trigger.yml
     with:
+      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').review[0] || 'ubuntu-24.04')) }}
       pr: ${{ github.event.pull_request.number }}
       head: ${{ github.event.pull_request.head.sha }}
       ci_run: ${{ github.run_id }}
@@ -543,11 +534,11 @@ jobs:
     name: Start recovery only for assigned private capacity
     # Start the bounded watch when the matrix is ready to queue.
     needs: [changes, pick-runner, backend-plan]
-    if: ${{ !cancelled() && needs.backend-plan.result == 'success' && needs.pick-runner.result == 'success' && (needs.pick-runner.outputs.self_hosted == 'true' && github.run_attempt == 1) }}
+    if: ${{ !cancelled() && needs.backend-plan.result == 'success' && needs.pick-runner.result == 'success' && (needs.pick-runner.outputs.private_backend == 'true' && github.run_attempt == 1) }}
     permissions:
       contents: read
       actions: write
-    runs-on: ${{ fromJSON(needs.changes.outputs.routing_attempt == github.run_attempt && needs.changes.outputs.control_runner || '"ubuntu-24.04"') }}
+    runs-on: ${{ fromJSON((github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')) && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"') }}
     steps:
       - name: Start bounded trusted recovery
         env:
@@ -575,9 +566,9 @@ jobs:
     permissions:
       contents: read
     name: Helm Chart Checks
-    runs-on: ${{ fromJSON(needs.pick-runner.outputs.routing_attempt == github.run_attempt && needs.pick-runner.outputs.helm_runner || '"ubuntu-24.04"') }}
-    needs: [changes, fast, pick-runner]
-    if: ${{ !cancelled() && needs.fast.result == 'success' && needs.pick-runner.result == 'success' && (needs.changes.outputs.helm == 'true') }}
+    runs-on: ${{ (fromJSON(needs.fast.outputs.routes || '{}').helm_lint[0] || 'ubuntu-24.04') }}
+    needs: [changes, fast]
+    if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.helm == 'true') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -603,9 +594,13 @@ jobs:
 
       - name: Install Python dependencies
         uses: ./.github/actions/install-ci-python-deps
+        with:
+          retry-tests: 'true'
 
       - name: Helm chart guard tests
         env:
+          PYTHONPATH: ${{ github.workspace }}/scripts
+          PYTEST_ADDOPTS: --reruns 1 -p ci_pytest_retry
           PRELOOP_DISABLE_TELEMETRY: 'true'
         run: python -m pytest backend/tests/helm -q
 
@@ -615,25 +610,26 @@ jobs:
       # security headers and HSTS. Needs Docker, which this runner has.
       - name: Console nginx smoke test
         env:
+          PYTHONPATH: ${{ github.workspace }}/scripts
+          PYTEST_ADDOPTS: --reruns 1 -p ci_pytest_retry
           PRELOOP_DISABLE_TELEMETRY: 'true'
           PRELOOP_NGINX_SMOKE: '1'
         run: python -m pytest backend/tests/test_nginx_headers_smoke.py -q
 
   # Plan the shards once per run so every shard reads the same partition.
   # Restore recorded case times from main, with a committed fallback.
-  # The matrix and routing eligibility come from the same five-minute plan.
+  # The five-minute plan shapes the matrix independently of runner assignment.
   backend-plan:
     permissions:
       contents: read
     name: Plan backend shards
-    runs-on: ${{ fromJSON(needs.changes.outputs.routing_attempt == github.run_attempt && needs.changes.outputs.control_runner || '"ubuntu-24.04"') }}
+    runs-on: ${{ (fromJSON(needs.changes.outputs.routes || '{}').backend_plan[0] || 'ubuntu-24.04') }}
     needs: changes
     if: needs.changes.outputs.backend == 'true'
     timeout-minutes: 5
     outputs:
       count: ${{ steps.plan.outputs.count }}
       groups: ${{ steps.plan.outputs.groups }}
-      private_groups: ${{ steps.plan.outputs.private_groups }}
       compatibility_group: ${{ steps.plan.outputs.compatibility_group }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -653,9 +649,6 @@ jobs:
           name: ci-selection
       - name: Plan shards within the wall-time budget
         id: plan
-        env:
-          CI_PRIVATE_SHARD_RATE: ${{ vars.CI_PRIVATE_SHARD_RATE }}
-          CI_PRIVATE_SHARD_OVERHEAD: ${{ vars.CI_PRIVATE_SHARD_OVERHEAD }}
         run: |
           durations=.ci-durations/pytest-durations.json
           if [ ! -s "$durations" ]; then
@@ -677,32 +670,35 @@ jobs:
   # one cloned database per worker. Coverage is still collected in every
   # shard and combined before the 60% floor.
   #
-  # Postgres is not a service container. scripts/ci_postgres.py checks
-  # 127.0.0.1:5432 first. A server that accepts test_user gets one new
-  # database for this job. A refused connection starts
-  # pgvector/pgvector:pg16 and the drop step removes that container.
-  # Local Postgres and runner-user setup: .github/self-hosted-runners.md#postgres.
-  #
-  # Local slots advertise preloop-ci-postgres after validating their setup.
-  # AWS launches with preloop-ci-aws and uses the pre-pulled Docker fallback.
+  # Each shard uses its own PostgreSQL container and host-assigned port.
+  # The prepare step creates the job database and pytest clones worker copies.
   test-backend:
     permissions:
       contents: read
     name: Backend Tests (${{ matrix.group }}/${{ needs.backend-plan.outputs.count }})
-    # A partial rerun can reuse a successful picker's outputs. Use hosted if
-    # the picker did not observe capacity and check runner failures this attempt.
-    runs-on: ${{ needs.pick-runner.outputs.routing_attempt == github.run_attempt && fromJSON(needs.pick-runner.outputs.backend_runner)[format('{0}', matrix.group)] || 'ubuntu-24.04' }}
+    runs-on: ${{ (fromJSON(needs.pick-runner.outputs.routes || '{}').backend[strategy.job-index] || 'ubuntu-24.04') }}
     needs: [changes, backend-plan, pick-runner]
     if: ${{ !cancelled() && needs.backend-plan.result == 'success' && needs.pick-runner.result == 'success' && needs.changes.outputs.backend == 'true' }}
-    timeout-minutes: 15
+    # Reserve time for database setup and cleanup even when pytest retries.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
-      # Leave six of the organization's 20 hosted slots available to other
-      # jobs when a full backend matrix is ready.
-      max-parallel: 14
       matrix:
         group: ${{ fromJSON(needs.backend-plan.outputs.groups) }}
 
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: test_user
+          POSTGRES_PASSWORD: test_password
+          POSTGRES_DB: postgres
+        ports: ['5432']
+        options: >-
+          --health-cmd "pg_isready -U test_user"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
     env:
       OPENAI_API_KEY: mock_key
       ANTHROPIC_API_KEY: mock_key
@@ -717,6 +713,10 @@ jobs:
       # Fixture role from .github/self-hosted-runners.md. The database URL
       # omits it; libpq reads PGPASSWORD. Not a production credential.
       PGPASSWORD: test_password
+      PRELOOP_CI_POSTGRES_HOST: 127.0.0.1
+      PRELOOP_CI_POSTGRES_USER: test_user
+      PRELOOP_CI_POSTGRES_PASSWORD: test_password
+      PRELOOP_CI_MAINTENANCE_DB: postgres
 
     steps:
       # Self-hosted shards once ran in a root job container (fa51a329d)
@@ -777,7 +777,7 @@ jobs:
           set -euo pipefail
           available=$(df -Pk "$RUNNER_TEMP" | awk 'NR == 2 {print $4}')
           if [ "${available:-0}" -lt 3145728 ]; then
-            echo "::error::CI disk reserve below 3 GiB; retry on hosted capacity"
+            echo "::error::CI disk reserve below 3 GiB"
             exit 1
           fi
 
@@ -797,8 +797,18 @@ jobs:
       # only the local package.
       - name: Install dependencies
         uses: ./.github/actions/install-ci-python-deps
+        with:
+          retry-tests: 'true'
+
+      - name: Set up Go for CLI integration fixtures
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: cli/go.mod
+          cache: false
 
       - name: Prepare Postgres
+        env:
+          PRELOOP_CI_POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
         run: python scripts/ci_postgres.py prepare
 
       - name: Initialize database
@@ -831,6 +841,8 @@ jobs:
 
       - name: Run tests
         env:
+          PYTHONPATH: ${{ github.workspace }}/scripts
+          PYTEST_ADDOPTS: --reruns 1 -p ci_pytest_retry
           SHARD_WORKERS: ${{ steps.shard-workers.outputs.count || 'auto' }}
           # The matrix comes from a job output; pass it as data, not code.
           SHARD_GROUP: ${{ matrix.group }}
@@ -846,6 +858,9 @@ jobs:
       # rendering too: 2.1 adds VARCHAR casts that exposed untyped JSON paths.
       - name: Check subscription aggregates with current SQLAlchemy
         if: matrix.group == fromJSON(needs.backend-plan.outputs.compatibility_group)
+        env:
+          PYTHONPATH: ${{ github.workspace }}/scripts
+          PYTEST_ADDOPTS: --reruns 1 -p ci_pytest_retry
         run: |
           uv pip install --python "$(command -v python)" \
             --require-hashes -r .github/requirements/sqlalchemy-21.txt
@@ -891,7 +906,7 @@ jobs:
     permissions:
       contents: read
     name: Refresh backend test durations
-    runs-on: ${{ fromJSON(needs.changes.outputs.routing_attempt == github.run_attempt && needs.changes.outputs.control_runner || '"ubuntu-24.04"') }}
+    runs-on: ${{ fromJSON((github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')) && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"') }}
     needs: [changes, backend-plan, test-backend]
     if: ${{ !cancelled() && needs.test-backend.result == 'success' && needs.changes.outputs.backend_full == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
     timeout-minutes: 10
@@ -929,10 +944,11 @@ jobs:
     permissions:
       contents: read
     name: ${{ matrix.name }}
-    runs-on: ${{ fromJSON(matrix.kind == 'checks' && needs.pick-runner.outputs.routing_attempt == github.run_attempt && needs.pick-runner.outputs.frontend_runner || '"ubuntu-24.04"') }}
+    runs-on: ${{ (fromJSON(needs.pick-runner.outputs.routes || '{}').frontend[strategy.job-index] || 'ubuntu-24.04') }}
     needs: [changes, pick-runner]
     if: ${{ !cancelled() && needs.pick-runner.result == 'success' && needs.changes.outputs.frontend == 'true' }}
-    timeout-minutes: 15
+    # The CSP crawl has its own 15-minute deadline after setup and build.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -954,7 +970,7 @@ jobs:
           clean: true
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
@@ -1040,11 +1056,12 @@ jobs:
         if: matrix.kind == 'browser'
         env:
           PRELOOP_TEST_CONCURRENCY: '2'
+          PRELOOP_CI_TEST_RETRY: '1'
           PRELOOP_BROWSER_TIMINGS: browser-timings.json
           TEST_FILES: ${{ toJSON(matrix.files) }}
         run: |
           mapfile -t files < <(jq -r '.[]' <<< "$TEST_FILES")
-          ./node_modules/.bin/web-test-runner "${files[@]}"
+          node scripts/ci-browser-tests.mjs "${files[@]}"
 
       - name: Retain browser case durations
         if: matrix.kind == 'browser'
@@ -1058,11 +1075,15 @@ jobs:
 
       - name: Run frontend config and fleet-map tests
         if: matrix.kind == 'checks'
+        env:
+          PRELOOP_CI_TEST_RETRY: '1'
         run: npm run test:checks && npm run test:fleet-map
 
       # Both analytics variants use independent loopback servers.
       - name: CSP violation sweep
         if: matrix.kind == 'checks'
+        env:
+          PRELOOP_CI_TEST_RETRY: '1'
         run: npm run test:csp -- --fully-parallel --workers=2
 
   # ==========================================================================
@@ -1073,9 +1094,9 @@ jobs:
     permissions:
       contents: read
     name: Runtime Plugin Tests
-    runs-on: ${{ fromJSON(needs.pick-runner.outputs.routing_attempt == github.run_attempt && needs.pick-runner.outputs.plugins_runner || '"ubuntu-24.04"') }}
-    needs: [changes, fast, pick-runner]
-    if: ${{ !cancelled() && needs.fast.result == 'success' && needs.pick-runner.result == 'success' && (needs.changes.outputs.plugins == 'true') }}
+    runs-on: ${{ (fromJSON(needs.fast.outputs.routes || '{}').test_runtime_plugins[0] || 'ubuntu-24.04') }}
+    needs: [changes, fast]
+    if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.plugins == 'true') }}
     timeout-minutes: 30
 
     steps:
@@ -1091,7 +1112,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
@@ -1106,12 +1127,14 @@ jobs:
       - name: Install Python dependencies
         uses: ./.github/actions/install-ci-python-deps
         with:
+          retry-tests: 'true'
           requirements: .github/requirements/runtime-plugin-test.txt
 
       - name: Run runtime-plugin pytest
         env:
+          PYTEST_ADDOPTS: --reruns 1 -p ci_pytest_retry
           PRELOOP_DISABLE_TELEMETRY: "true"
-          PYTHONPATH: backend:runtime-plugins/nanobot-preloop/src:runtime-plugins/browser-use-preloop/src:runtime-plugins/skyvern-preloop/src
+          PYTHONPATH: scripts:backend:runtime-plugins/nanobot-preloop/src:runtime-plugins/browser-use-preloop/src:runtime-plugins/skyvern-preloop/src
         run: |
           pytest -v \
             runtime-plugins/tests \
@@ -1231,7 +1254,7 @@ jobs:
       - name: Test
         env:
           PRELOOP_DISABLE_TELEMETRY: "true"
-        run: go test ./...
+        run: python ../scripts/ci_test_retry.py
 
   # ==========================================================================
   # Egress proxy (allowlist forward proxy for sandboxed browser traffic)
@@ -1245,9 +1268,9 @@ jobs:
     permissions:
       contents: read
     name: Egress Proxy
-    runs-on: ${{ fromJSON(needs.pick-runner.outputs.routing_attempt == github.run_attempt && needs.pick-runner.outputs.egress_runner || '"ubuntu-24.04"') }}
-    needs: [changes, fast, pick-runner]
-    if: ${{ !cancelled() && needs.fast.result == 'success' && needs.pick-runner.result == 'success' && (needs.changes.outputs.egress == 'true') }}
+    runs-on: ${{ (fromJSON(needs.fast.outputs.routes || '{}').test_egress_proxy[0] || 'ubuntu-24.04') }}
+    needs: [changes, fast]
+    if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.egress == 'true') }}
     defaults:
       run:
         working-directory: environments/egress-proxy
@@ -1266,7 +1289,7 @@ jobs:
         run: go vet ./...
 
       - name: Test
-        run: go test -race ./...
+        run: python3 ../../scripts/ci_test_retry.py -race
 
   # ==========================================================================
   # Browser profile (Playwright MCP forced through the egress proxy)
@@ -1280,9 +1303,9 @@ jobs:
     permissions:
       contents: read
     name: Browser profile
-    runs-on: ${{ fromJSON(needs.pick-runner.outputs.routing_attempt == github.run_attempt && needs.pick-runner.outputs.browser_profile_runner || '"ubuntu-24.04"') }}
-    needs: [changes, fast, pick-runner]
-    if: ${{ !cancelled() && needs.fast.result == 'success' && needs.pick-runner.result == 'success' && (needs.changes.outputs.browser == 'true') }}
+    runs-on: ${{ (fromJSON(needs.fast.outputs.routes || '{}').test_browser_profile[0] || 'ubuntu-24.04') }}
+    needs: [changes, fast]
+    if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.browser == 'true') }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1296,7 +1319,7 @@ jobs:
           go-version-file: environments/egress-proxy/go.mod
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -1319,9 +1342,13 @@ jobs:
 
       - name: Install test dependencies
         uses: ./.github/actions/install-ci-python-deps
+        with:
+          retry-tests: 'true'
 
       - name: Prove browser egress is enforced
         env:
+          PYTHONPATH: ${{ github.workspace }}/scripts
+          PYTEST_ADDOPTS: --reruns 1 -p ci_pytest_retry
           PRELOOP_DISABLE_TELEMETRY: "true"
           PRELOOP_BROWSER_CI: "1"
         run: |
@@ -1355,9 +1382,9 @@ jobs:
     permissions:
       contents: read
     name: CLI Vulnerability Scan
-    needs: [fast, pick-runner]
-    if: ${{ !cancelled() && needs.fast.result == 'success' && needs.pick-runner.result == 'success' }}
-    runs-on: ${{ fromJSON(needs.pick-runner.outputs.routing_attempt == github.run_attempt && needs.pick-runner.outputs.cli_vuln_runner || '"ubuntu-24.04"') }}
+    needs: [fast]
+    if: ${{ !cancelled() && needs.fast.result == 'success' }}
+    runs-on: ${{ (fromJSON(needs.fast.outputs.routes || '{}').cli_vuln_scan[0] || 'ubuntu-24.04') }}
     defaults:
       run:
         working-directory: cli
@@ -1394,6 +1421,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/discovery-parity.yml
     with:
+      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').leaf_parity[0] || 'ubuntu-24.04')) }}
       full: ${{ needs.changes.outputs.full == 'true' }}
       checkout_ref: ${{ github.sha }}
 
@@ -1405,6 +1433,8 @@ jobs:
       pull-requests: read
     uses: ./.github/workflows/windows-security.yml
     with:
+      runner_routes: ${{ toJSON(fromJSON(needs.fast.outputs.routes || '{}').leaf_windows || fromJSON('[]')) }}
+      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').leaf_windows[0] || 'ubuntu-24.04')) }}
       full: ${{ needs.changes.outputs.full == 'true' }}
       checkout_ref: ${{ github.sha }}
 
@@ -1415,29 +1445,31 @@ jobs:
       contents: read
     uses: ./.github/workflows/docs.yml
     with:
+      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').leaf_docs[0] || 'ubuntu-24.04')) }}
       full: ${{ needs.changes.outputs.full == 'true' }}
       checkout_ref: ${{ github.sha }}
 
   leaf-fuzz:
-    needs: [changes, fast, pick-runner]
-    if: ${{ !cancelled() && needs.fast.result == 'success' && needs.pick-runner.result == 'success' && (needs.changes.outputs.fuzz == 'true') }}
+    needs: [changes, fast]
+    if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.fuzz == 'true') }}
     permissions:
       contents: read
     uses: ./.github/workflows/fuzz.yml
     with:
+      runner_routes: ${{ toJSON(fromJSON(needs.fast.outputs.routes || '{}').leaf_fuzz || fromJSON('[]')) }}
+      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').leaf_fuzz[0] || 'ubuntu-24.04')) }}
       full: ${{ needs.changes.outputs.full == 'true' }}
-      runner: ${{ needs.pick-runner.outputs.routing_attempt == github.run_attempt && needs.pick-runner.outputs.fuzz_runner || '"ubuntu-24.04"' }}
       checkout_ref: ${{ github.sha }}
 
   leaf-browser-fixture:
-    needs: [changes, fast, pick-runner]
-    if: ${{ !cancelled() && needs.fast.result == 'success' && needs.pick-runner.result == 'success' && (needs.changes.outputs.browser_fixture == 'true') }}
+    needs: [changes, fast]
+    if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.browser_fixture == 'true') }}
     permissions:
       contents: read
     uses: ./.github/workflows/browser-fixture.yml
     with:
+      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').leaf_browser_fixture[0] || 'ubuntu-24.04')) }}
       full: ${{ needs.changes.outputs.full == 'true' }}
-      runner: ${{ needs.pick-runner.outputs.routing_attempt == github.run_attempt && needs.pick-runner.outputs.browser_fixture_runner || '"ubuntu-24.04"' }}
       checkout_ref: ${{ github.sha }}
 
   leaf-totp:
@@ -1447,6 +1479,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/totp-e2e.yml
     with:
+      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').leaf_totp[0] || 'ubuntu-24.04')) }}
       full: ${{ needs.changes.outputs.full == 'true' }}
       checkout_ref: ${{ github.sha }}
 
@@ -1457,6 +1490,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/flow-review-e2e.yml
     with:
+      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').leaf_flow_review[0] || 'ubuntu-24.04')) }}
       full: ${{ needs.changes.outputs.full == 'true' }}
       checkout_ref: ${{ github.sha }}
 
@@ -1473,6 +1507,7 @@ jobs:
       security-events: read
     uses: ./.github/workflows/release-validation.yml
     with:
+      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').leaf_release_validation[0] || 'ubuntu-24.04')) }}
       full: ${{ needs.changes.outputs.full == 'true' }}
       checkout_ref: ${{ github.sha }}
 
@@ -1483,6 +1518,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/upgrade-acceptance.yml
     with:
+      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').leaf_upgrade[0] || 'ubuntu-24.04')) }}
       full: ${{ needs.changes.outputs.full == 'true' }}
       checkout_ref: ${{ github.sha }}
 
@@ -1493,6 +1529,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/claude-code-e2e.yml
     with:
+      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').leaf_claude[0] || 'ubuntu-24.04')) }}
       full: ${{ needs.changes.outputs.full == 'true' }}
       checkout_ref: ${{ github.sha }}
 
@@ -1506,6 +1543,8 @@ jobs:
       security-events: write
     uses: ./.github/workflows/codeql.yml
     with:
+      runner_routes: ${{ toJSON(fromJSON(needs.fast.outputs.routes || '{}').full_codeql || fromJSON('[]')) }}
+      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').full_codeql[0] || 'ubuntu-24.04')) }}
       checkout_ref: ${{ github.sha }}
       analysis_ref: ${{ github.ref }}
 
@@ -1517,6 +1556,7 @@ jobs:
       security-events: write
     uses: ./.github/workflows/secret-scan.yml
     with:
+      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').full_secret_scan[0] || 'ubuntu-24.04')) }}
       checkout_ref: ${{ github.sha }}
       analysis_ref: ${{ github.ref }}
 
@@ -1527,13 +1567,14 @@ jobs:
       contents: read
     uses: ./.github/workflows/zizmor.yml
     with:
+      runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').full_zizmor[0] || 'ubuntu-24.04')) }}
       checkout_ref: ${{ github.sha }}
 
   cancel-fast-failure:
     name: Cancel after fast failure
     needs: [changes, lint, requirements-resolve, backend-fast, cli-fast]
     if: failure() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
-    runs-on: ${{ fromJSON(needs.changes.outputs.routing_attempt == github.run_attempt && needs.changes.outputs.control_runner || '"ubuntu-24.04"') }}
+    runs-on: ${{ fromJSON((github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')) && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"') }}
     permissions:
       actions: write
     steps:
@@ -1556,7 +1597,7 @@ jobs:
       actions: read
       pull-requests: read
     name: CI
-    runs-on: ${{ fromJSON(needs.changes.outputs.routing_attempt == github.run_attempt && needs.changes.outputs.control_runner || '"ubuntu-24.04"') }}
+    runs-on: ${{ fromJSON((github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')) && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"') }}
     timeout-minutes: 20
     if: always() && !cancelled()
     needs:

@@ -202,12 +202,12 @@ def test_aws_shard_in_progress_on_a_vanished_runner_is_recovered() -> None:
     )
 
 
-def test_general_pool_offline_failure_rule_is_unchanged() -> None:
-    """Persistent runners keep the existing offline-means-lost inference."""
+def test_test_failure_stays_visible_when_persistent_runner_is_offline() -> None:
+    """A concluded failure stays red even if the runner later drops offline."""
     general = job(status="completed", conclusion="failure", runner_id=10)
     general["steps"] = [{"name": "Run tests", "conclusion": "failure"}]
     assert (
-        recovery.needs_recovery([general], OFFLINE, datetime.now(timezone.utc)) is True
+        recovery.needs_recovery([general], OFFLINE, datetime.now(timezone.utc)) is False
     )
 
 
@@ -242,10 +242,7 @@ def test_queued_shard_cancels_then_retries_only_after_confirmation(
     api = FakeGitHub([run(), run(), run(), canceled, canceled])
     api.jobs = [job(labels=sorted(labels))]
     api.runners = None
-    assert (
-        recovery.recover(api, 123)
-        == "requested one hosted retry of failed/canceled jobs"
-    )
+    assert recovery.recover(api, 123) == "requested one retry of failed/canceled jobs"
     assert api.mutations == [
         "actions/runs/123/cancel",
         "actions/runs/123/rerun-failed-jobs",
@@ -332,7 +329,7 @@ def test_missing_inventory_still_allows_long_queue_recovery() -> None:
     assert len(api.mutations) == 2
 
 
-def test_workflow_uses_trusted_code_and_falls_back_on_stale_routes() -> None:
+def test_workflow_uses_trusted_code_and_preserves_partial_rerun_routes() -> None:
     """Failed-job recovery reuses the picker output from the first attempt."""
     workflow = yaml.safe_load(
         (REPO_ROOT / ".github/workflows/ci-hosted-recovery.yml").read_text()
@@ -350,11 +347,8 @@ def test_workflow_uses_trusted_code_and_falls_back_on_stale_routes() -> None:
     assert "workflow_run.head_sha" not in str(watcher["steps"])
     assert "run_attempt == 1" in watcher["if"]
     runner = load_ci_jobs()["test-backend"]["runs-on"]
-    assert runner == (
-        "${{ needs.pick-runner.outputs.routing_attempt == github.run_attempt && "
-        "fromJSON(needs.pick-runner.outputs.backend_runner)[format('{0}', matrix.group)] "
-        "|| 'ubuntu-24.04' }}"
-    )
+    assert "needs.pick-runner.outputs.routes" in runner
+    assert "github.run_attempt" not in runner
 
 
 def test_hosted_only_run_does_not_read_runner_inventory() -> None:
@@ -597,5 +591,79 @@ def test_recovery_no_longer_starts_for_every_requested_run() -> None:
     assert "workflow_dispatch" in events
     starter = load_ci_jobs()["recover-capacity"]
     assert "backend-plan" in starter["needs"]
-    assert "outputs.self_hosted == 'true'" in starter["if"]
+    assert "outputs.private_backend == 'true'" in starter["if"]
     assert "github.run_attempt == 1" in starter["if"]
+
+
+@pytest.mark.parametrize("pool", ["", "aws", "dip", "local", "asg"])
+def test_new_pool_queue_is_left_available_for_capacity(pool: str) -> None:
+    """Saturation should not cancel work queued for a matching runner."""
+    labels = ["self-hosted", "preloop-ci"]
+    if pool:
+        labels.append(f"preloop-ci-pool-{pool}")
+    queued = job(labels=labels, status="queued")
+    assert recovery.self_hosted_backend(queued)
+    assert not recovery.needs_recovery([queued], [], datetime.now(timezone.utc))
+
+
+@pytest.mark.parametrize(
+    ("failed_step", "should_retry"),
+    [
+        ("Initialize containers", True),
+        ("Set up job", True),
+        ("Run browser tests", False),
+        ("Production build", False),
+    ],
+)
+def test_completed_job_webhook_only_recovers_infrastructure(
+    failed_step: str,
+    should_retry: bool,
+) -> None:
+    """Only verified infrastructure metadata may interrupt a running attempt."""
+    active = run()
+    canceled = run(status="completed", conclusion="cancelled")
+    api = FakeGitHub([active, active, canceled, canceled])
+    api.jobs = [
+        job(
+            id=456,
+            name="Frontend Tests",
+            labels=["ubuntu-24.04"],
+            status="completed",
+            conclusion="failure",
+            steps=[{"name": failed_step, "conclusion": "failure"}],
+        )
+    ]
+    recovery.recover(api, 123, 456)
+    assert api.mutations == (
+        [
+            "actions/runs/123/cancel",
+            "actions/runs/123/rerun-failed-jobs",
+        ]
+        if should_retry
+        else []
+    )
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"run_attempt": 2}, {"head_repository": {"full_name": "example/fork"}}],
+)
+def test_job_webhook_cannot_retry_a_fork_or_a_second_attempt(extra: dict) -> None:
+    """The trusted run and first-attempt gates apply to webhook delivery too."""
+    api = FakeGitHub([run(**extra)])
+    api.jobs = [job(id=456, status="completed", conclusion="failure", runner_id=9)]
+    recovery.recover(api, 123, 456)
+    assert api.mutations == []
+
+
+def test_workflow_job_relay_passes_only_ids_to_the_recovery_script() -> None:
+    """Relay data reaches the trusted script as environment variables."""
+    workflow = yaml.safe_load(
+        (REPO_ROOT / ".github/workflows/ci-hosted-recovery.yml").read_text()
+    )
+    events = workflow.get("on", workflow.get(True))
+    assert events["repository_dispatch"]["types"] == ["ci-infrastructure-job-failed"]
+    step = workflow["jobs"]["recover"]["steps"][-1]
+    assert "github.event.client_payload.job_id" in step["env"]["CI_JOB_ID"]
+    assert "github.event.client_payload.run_id" in step["env"]["CI_RUN_ID"]
+    assert step["run"] == "python3 scripts/ci_hosted_recovery.py"

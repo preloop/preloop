@@ -1,0 +1,100 @@
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { reportFlake } from './ci-flake-report.mjs';
+
+const startupError = /^(Could not import your test module\.|Browser tests did not start after \d+ms)/;
+const loopbackNetworkChange = /^page\.goto: net::ERR_NETWORK_CHANGED at http:\/\/localhost:\d+\//;
+const loopbackModuleFetch = /Failed to fetch dynamically imported module: http:\/\/localhost:\d+\//;
+
+function hasCases(suite) {
+  return !!suite && (suite.tests.length > 0 || suite.suites.some(hasCases));
+}
+
+/** Only browser startup and local module transport failures qualify. */
+export function sessionOutcome(session) {
+  if (session.passed === true) return 'passed';
+  if (session.errors.some(error => loopbackNetworkChange.test(error.message))) return 'retry';
+  if (session.logs?.some(args => args.some(
+    value => typeof value === 'string' && loopbackModuleFetch.test(value)
+  ))) return 'retry';
+  if (!hasCases(session.testResults) && session.errors.length &&
+      session.errors.every(error => startupError.test(error.message))) {
+    return 'retry';
+  }
+  return 'failed';
+}
+
+/** Persist runner outcomes for the CI wrapper using the WTR reporter API. */
+export function sessionReporter(output) {
+  return {
+    stop({ sessions }) {
+      const results = Object.fromEntries(sessions.map(session => [
+        path.relative(process.cwd(), session.testFile), sessionOutcome(session),
+      ]));
+      fs.writeFileSync(output, JSON.stringify(results));
+    },
+  };
+}
+
+function readResults(file) {
+  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+}
+
+function runBrowserTests(files) {
+  const temp = fs.mkdtempSync(path.join(tmpdir(), 'preloop-browser-'));
+  const sessions = path.join(temp, 'sessions.json');
+  const timings = path.join(temp, 'timings.json');
+  const run = (targets, retry = false) => {
+    fs.rmSync(sessions, { force: true });
+    fs.rmSync(timings, { force: true });
+    const result = spawnSync('./node_modules/.bin/web-test-runner', ['--config', 'web-test-runner.config.mjs', ...targets], {
+      env: {
+        ...process.env,
+        PRELOOP_BROWSER_SESSION_RESULTS: sessions,
+        PRELOOP_BROWSER_TIMINGS: timings,
+        // Retry startup failures with one browser page at a time.
+        ...(retry ? { PRELOOP_TEST_CONCURRENCY: '1' } : {}),
+      },
+      stdio: 'inherit',
+    });
+    if (result.error) throw result.error;
+    return {
+      status: result.status ?? 1,
+      sessions: readResults(sessions),
+      timings: readResults(timings),
+    };
+  };
+  try {
+    const first = run(files);
+    let status = first.status;
+    if (status === 1) {
+      const retryFiles = files.filter(file => first.sessions[file] === 'retry');
+      if (retryFiles.length) {
+        const second = run(retryFiles, true);
+        Object.assign(first.timings, second.timings);
+        for (const file of retryFiles) {
+          if (second.sessions[file] === 'passed') {
+            first.sessions[file] = 'passed';
+            reportFlake(`Browser session: ${file}`);
+          }
+        }
+        if (second.status === 0 && files.every(file => first.sessions[file] === 'passed')) {
+          status = 0;
+        }
+      }
+    }
+    if (process.env.PRELOOP_BROWSER_TIMINGS) {
+      fs.writeFileSync(process.env.PRELOOP_BROWSER_TIMINGS, JSON.stringify(first.timings) + '\n');
+    }
+    return status;
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exitCode = runBrowserTests(process.argv.slice(2));
+}

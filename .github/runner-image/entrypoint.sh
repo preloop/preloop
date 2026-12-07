@@ -52,6 +52,8 @@ if ! docker info >/dev/null 2>&1; then
     exit 1
 fi
 
+runuser -u runner -- preloop-runner-check-deps
+
 if [[ ${1:-} == --smoke ]]; then
     runuser -u runner -- preloop-runner-smoke
     exit
@@ -65,7 +67,8 @@ fi
 # Do not export the token to the listener, even if configuration fails.
 ACTIONS_RUNNER_INPUT_TOKEN=$registration_token runuser -u runner -- ./config.sh \
     --unattended --ephemeral --disableupdate --url "https://github.com/$PRELOOP_RUNNER_REPO" \
-    --name "$PRELOOP_RUNNER_NAME" --work _work --labels preloop-ci-uniform "${replace[@]}"
+    --name "$PRELOOP_RUNNER_NAME" --work _work \
+    --labels "${PRELOOP_RUNNER_LABELS:-preloop-ci-uniform}" "${replace[@]}"
 unset registration_token
 
 runuser -u runner -- ./run.sh &

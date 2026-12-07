@@ -378,6 +378,7 @@ class BulkExtensionApproval(BaseModel):
     model_config = ConfigDict(extra="forbid")
     extensions: list[ExtensionIdentity] = Field(min_length=1, max_length=500)
     approval_state: Literal["approved", "unapproved"]
+    only_undecided: bool = False
 
 
 class ExtensionApprovalUpdate(ExtensionApprovalFields):
@@ -387,8 +388,8 @@ class ExtensionApprovalUpdate(ExtensionApprovalFields):
     ``pin`` only that hash, otherwise every hash the server holds for the
     extension at decision time. Pins outside that set are replaced unless
     ``keep_existing_pins`` is set. ``content_scope="any"`` records a name
-    approval that accepts any content; it needs a reason in ``note`` and
-    clears the pins. Both are written in one transaction.
+    approval that accepts any content and clears the pins. Both are written
+    in one transaction.
     """
 
     pin: ExtensionPinCreate | None = None
@@ -405,8 +406,6 @@ class ExtensionApprovalUpdate(ExtensionApprovalFields):
                 raise ValueError("Any version requires approval_state 'approved'")
             if self.pin is not None:
                 raise ValueError("Any version cannot also pin a content hash")
-            if not (self.note or "").strip():
-                raise ValueError("Approving any version needs a reason in note")
         return self
 
 

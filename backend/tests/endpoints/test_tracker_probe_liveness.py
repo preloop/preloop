@@ -128,18 +128,20 @@ def live_api(
         thread.join(timeout=15)
 
 
-def _gitlab_test(base: str, target: str) -> httpx.Response:
-    return httpx.post(
+def _gitlab_test(client: httpx.Client, base: str, target: str) -> httpx.Response:
+    """Issue a probe without creating an HTTP transport in each worker."""
+    return client.post(
         f"{base}{TEST_PATH}",
         json={"tracker_type": "gitlab", "api_key": "glpat-example", "url": target},
         timeout=60.0,
     )
 
 
-def _assert_live(base: str) -> None:
-    ping = httpx.get(f"{base}/api/v1/ping", timeout=1.0)
+def _assert_live(client: httpx.Client, base: str) -> None:
+    """Verify that both the health and authenticated API routes still answer."""
+    ping = client.get(f"{base}/api/v1/ping", timeout=1.0)
     assert ping.status_code == 200
-    listing = httpx.get(f"{base}/api/v1/trackers", timeout=1.0)
+    listing = client.get(f"{base}/api/v1/trackers", timeout=1.0)
     assert listing.status_code == 200
 
 
@@ -147,11 +149,14 @@ def test_one_hanging_connection_test_keeps_ping_and_api_answering(
     live_api: str, silent_server: SilentServer
 ) -> None:
     """One test against a silent host must not block the event loop."""
-    with ThreadPoolExecutor(max_workers=1) as pool:
+    with (
+        httpx.Client(trust_env=False) as client,
+        ThreadPoolExecutor(max_workers=1) as pool,
+    ):
         started = time.monotonic()
-        pending = pool.submit(_gitlab_test, live_api, silent_server.url)
+        pending = pool.submit(_gitlab_test, client, live_api, silent_server.url)
         silent_server.wait_for_connection()
-        _assert_live(live_api)
+        _assert_live(client, live_api)
         response = pending.result(timeout=60)
         elapsed = time.monotonic() - started
 
@@ -165,15 +170,22 @@ def test_many_hanging_connection_tests_are_bounded_and_keep_api_live(
 ) -> None:
     """More tests than the default executor has threads stay bounded."""
     count = min(32, (os.cpu_count() or 1) + 4) + 2
-    with ThreadPoolExecutor(max_workers=count) as pool:
+    # HTTPX clients are thread-safe. Reuse the transport so starting one
+    # client and loading its TLS configuration is outside the liveness check.
+    with (
+        httpx.Client(trust_env=False) as client,
+        ThreadPoolExecutor(max_workers=count) as pool,
+    ):
         started = time.monotonic()
         pending = [
-            pool.submit(_gitlab_test, live_api, silent_server.url) for _ in range(count)
+            pool.submit(_gitlab_test, client, live_api, silent_server.url)
+            for _ in range(count)
         ]
         silent_server.wait_for_connection()
-        _assert_live(live_api)
+        _assert_live(client, live_api)
         responses = [future.result(timeout=60) for future in pending]
         elapsed = time.monotonic() - started
+        _assert_live(client, live_api)
 
     assert elapsed < RESPONSE_BOUND_S
     codes = [response.status_code for response in responses]
@@ -181,4 +193,3 @@ def test_many_hanging_connection_tests_are_bounded_and_keep_api_live(
     # Only the dedicated slots ever reached the host.
     assert len(silent_server.accepted) <= tracker_probe.PROBE_MAX_CONCURRENCY
     assert any(code in (429, 503) for code in codes), codes
-    _assert_live(live_api)

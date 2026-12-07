@@ -3,11 +3,21 @@ import { esbuildPlugin } from '@web/dev-server-esbuild';
 import { defaultReporter, SESSION_STATUS } from '@web/test-runner';
 import fs from 'fs/promises';
 import path from 'path';
+import { sessionReporter } from './scripts/ci-browser-tests.mjs';
+import { reportFlake } from './scripts/ci-flake-report.mjs';
 import { testConcurrency } from './scripts/test-concurrency.mjs';
 import { desktopMockServerPlugin } from './scripts/desktop-mock-server.mjs';
 
 const headed = process.env.HEADED === 'true';
 const concurrency = testConcurrency();
+const retryTests = process.env.PRELOOP_CI_TEST_RETRY === '1';
+const reports = [];
+if (process.env.PRELOOP_BROWSER_TIMINGS) {
+  reports.push(timingReporter(process.env.PRELOOP_BROWSER_TIMINGS));
+}
+if (process.env.PRELOOP_BROWSER_SESSION_RESULTS) {
+  reports.push(sessionReporter(process.env.PRELOOP_BROWSER_SESSION_RESULTS));
+}
 
 function timingReporter(output) {
   const started = new Map();
@@ -49,12 +59,35 @@ const cssInlinePlugin = {
   },
 };
 
+const browser = playwrightLauncher({
+  product: 'chromium',
+  launchOptions: { headless: !headed },
+});
+
+// The default port finder releases its probe socket before WTR listens.
+// Several slots on one host can all choose the same port in that gap.
+const dynamicPort = process.env.CI === 'true';
+let boundPort;
+if (dynamicPort) {
+  const initialize = browser.initialize.bind(browser);
+  browser.initialize = (config, testFiles) => {
+    config.port = boundPort;
+    return initialize(config, testFiles);
+  };
+}
+const dynamicPortPlugin = {
+  name: 'ci-dynamic-port',
+  serverStart({ server }) {
+    boundPort = server.address().port;
+  },
+};
+
 export default {
   ...(concurrency === undefined ? {} : { concurrency }),
-  ...(process.env.PRELOOP_BROWSER_TIMINGS
-    ? { reporters: [defaultReporter(), timingReporter(process.env.PRELOOP_BROWSER_TIMINGS)] }
-    : {}),
+  ...(dynamicPort ? { port: 0, testsStartTimeout: 60_000 } : {}),
+  ...(reports.length ? { reporters: [defaultReporter(), ...reports] } : {}),
   plugins: [
+    ...(dynamicPort ? [dynamicPortPlugin] : []),
     cssInlinePlugin,
     // Viewer socket of the #870 live desktop view, for desktop-view tests.
     desktopMockServerPlugin(),
@@ -77,13 +110,11 @@ export default {
       },
     }),
   ],
-  browsers: [playwrightLauncher({
-    product: 'chromium',
-    launchOptions: { headless: !headed }
-  })],
+  browsers: [browser],
   testFramework: {
     config: {
       timeout: '240000',
+      retries: retryTests ? 1 : 0,
     },
   },
   // Invalidate short-TTL API caches between tests (features/profile caches
@@ -92,11 +123,25 @@ export default {
 <!DOCTYPE html>
 <html>
   <body>
-    <script type="module" src="${testFramework}"></script>
+    ${retryTests ? `<script type="module">
+      import ${JSON.stringify(testFramework)};
+      window.mocha.suite.afterEach(function () {
+        const test = this.currentTest;
+        if (test.state === 'passed' && test.currentRetry() > 0) {
+          console.log('PRELOOP_CI_FLAKE', test.fullTitle());
+        }
+      });
+    </script>` : `<script type="module" src="${testFramework}"></script>`}
     <script type="module" src="/src/test-setup.ts"></script>
   </body>
 </html>
 `,
-  filterBrowserLogs: () => true,
+  filterBrowserLogs: ({ args }, session) => {
+    if (retryTests && args[0] === 'PRELOOP_CI_FLAKE' && typeof args[1] === 'string') {
+      reportFlake(`${session?.testFile || 'Browser'}: ${args[1]}`);
+      return false;
+    }
+    return true;
+  },
   nodeResolve: true,
 };

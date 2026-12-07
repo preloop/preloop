@@ -58,7 +58,7 @@ dependencies = [
     "pydantic[email]>=2.4.0",
     "PyJWT>=2.8.0",
     "pyotp>=2.9.0",
-    "bcrypt<5.1.0",
+    "bcrypt<5.2.0",
     "python-multipart>=0.0.6",
     "Pillow>=10.0.0",  # Avatar decode/resize/re-encode (preloop.services.avatar)
     "regex>=2022.10.31",  # Match timeout for account-supplied sensitive-data patterns
@@ -98,7 +98,7 @@ dependencies = [
     # bearer authentication without ambient IAM lookup (verified on 1.101.x).
     # 1.104+ requires vulnerable filelock<4; keep the last compatible patch
     # until upstream supports patched filelock 4.2.1+. Bump with gateway tests.
-    "litellm>=1.103.9,<1.112",
+    "litellm>=1.103.9,<1.113",
     "boto3>=1.34.0",  # For AWS Bedrock support through litellm
     "azure-identity>=1.17.0",  # Entra ID / managed identity for Azure OpenAI
     "webauthn>=2.0.0",  # WebAuthn passkey registration/authentication ceremonies
@@ -174,7 +174,7 @@ push-notifications = [
 ee = [
     "python3-saml==1.16.0",  # Enterprise SAML protocol validation
     "xmlsec==1.3.18",  # XML signatures and encrypted assertions
-    "lxml==6.2.0",  # Compatible libxml2 wheels with xmlsec
+    "lxml==6.2.1",  # Compatible libxml2 wheels with xmlsec
     "maxminddb>=2.6.0",  # Local GeoIP lookups (no IPs leave the server)
     "user-agents>=2.2.0",  # User-agent parsing for analytics enrichment
 ]

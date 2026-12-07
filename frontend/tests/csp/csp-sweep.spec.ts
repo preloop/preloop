@@ -118,7 +118,10 @@ async function visit(
   await page.goto(`${origin}${url}`, { waitUntil: 'load' });
   await page.waitForFunction(() => Boolean(customElements.get('lit-app')));
   // Lazy route chunks, Shoelace components and icons load after `load`.
-  await page.waitForLoadState('networkidle').catch(() => undefined);
+  // A persistent request can prevent networkidle for the entire sweep.
+  await page
+    .waitForLoadState('networkidle', { timeout: 10_000 })
+    .catch(() => undefined);
   await page.waitForTimeout(300);
   const recorded = await page.evaluate(
     () =>

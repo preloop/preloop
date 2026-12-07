@@ -69,3 +69,95 @@ for (const configFile of ['web-test-runner.config.mjs', 'web-test-runner.config.
     });
   }
 }
+
+test('parallel CI browser runners use the ports their servers actually bound', () => {
+  const script = `
+    import assert from 'node:assert/strict';
+    import { createServer } from 'node:net';
+    const configs = await Promise.all(['first', 'second'].map(async name =>
+      (await import('./web-test-runner.config.mjs?' + name)).default
+    ));
+    const servers = configs.map(() => createServer());
+    try {
+      await Promise.all(servers.map(server =>
+        new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+      ));
+      const ports = await Promise.all(configs.map(async (config, index) => {
+        assert.equal(config.port, 0);
+        assert.equal(config.testsStartTimeout, 60_000);
+        const server = servers[index];
+        config.plugins.find(plugin => plugin.name === 'ci-dynamic-port').serverStart({ server });
+        await config.browsers[0].initialize(config, []);
+        assert.equal(config.port, server.address().port);
+        return config.port;
+      }));
+      assert.notEqual(ports[0], ports[1]);
+    } finally {
+      for (const server of servers) server.close();
+    }
+  `;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
+    env: { ...process.env, CI: 'true' },
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  assert.equal(result.status, 0, result.stderr || String(result.error));
+});
+
+test('browser startup or loopback transport failures qualify for a session retry', async () => {
+  const { sessionOutcome } = await import('./ci-browser-tests.mjs');
+  const startup = {
+    passed: false,
+    errors: [{ message: 'Could not import your test module. Check browser logs.' }],
+    testResults: { suites: [], tests: [] },
+  };
+  assert.equal(sessionOutcome(startup), 'retry');
+  assert.equal(sessionOutcome({ ...startup, passed: true }), 'passed');
+  assert.equal(sessionOutcome({
+    ...startup,
+    errors: [{ message: 'page.goto: net::ERR_NETWORK_CHANGED at http://localhost:4321/' }],
+  }), 'retry');
+  const failedRoute = {
+    ...startup,
+    errors: [],
+    testResults: { suites: [], tests: [{ passed: false }] },
+  };
+  assert.equal(sessionOutcome(failedRoute), 'failed');
+  assert.equal(sessionOutcome({
+    ...failedRoute,
+    logs: [['Failed to load route module', 'TypeError: Failed to fetch dynamically imported module: http://localhost:4321/route.ts']],
+  }), 'retry');
+  assert.equal(sessionOutcome({
+    ...failedRoute,
+    logs: [['TypeError: Failed to fetch dynamically imported module: https://example.com/route.ts']],
+  }), 'failed');
+  assert.equal(sessionOutcome({
+    ...startup,
+    testResults: { suites: [{ suites: [], tests: [{ passed: false }] }], tests: [] },
+  }), 'failed');
+  assert.equal(sessionOutcome({
+    ...startup,
+    errors: [{ message: 'Browser tests did not finish within 120000ms.' }],
+  }), 'failed');
+});
+
+test('the CI fleet-map runner enables its retry reporter under test options', () => {
+  const script = `
+    import assert from 'node:assert/strict';
+    import { loadConfigFromFile } from 'vite';
+    const { config } = await loadConfigFromFile({ command: 'serve', mode: 'test' }, 'vitest.config.ts');
+    assert.equal(config.test.retry, 1);
+    assert.equal(config.test.fileParallelism, false);
+    assert.equal(config.test.browser.connectTimeout, 120_000);
+    assert.equal(typeof config.test.reporters[1].onTestCaseResult, 'function');
+    assert.equal(config.optimizeDeps.retry, undefined);
+  `;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
+    env: { ...process.env, PRELOOP_CI_TEST_RETRY: '1' },
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  assert.equal(result.status, 0, result.stderr || String(result.error));
+});

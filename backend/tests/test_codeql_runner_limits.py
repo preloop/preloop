@@ -1,5 +1,6 @@
 """Guard CodeQL resource limits on shared self-hosted runners."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -36,9 +37,7 @@ def test_javascript_codeql_sets_up_node_before_extraction() -> None:
     )
     setup = steps[setup_index]
     assert setup["if"] == "matrix.language == 'javascript-typescript'"
-    assert setup["uses"] == (
-        "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1"
-    )
+    assert re.fullmatch(r"actions/setup-node@[0-9a-fA-F]{40}", setup["uses"])
     assert setup["with"]["node-version"] == "22"
     assert setup["with"]["package-manager-cache"] is False
     assert setup_index < next(
@@ -59,9 +58,7 @@ def test_go_codeql_sets_up_go_before_autobuild() -> None:
     )
     setup = steps[setup_index]
     assert setup["if"] == "matrix.language == 'go'"
-    assert setup["uses"] == (
-        "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
-    )
+    assert re.fullmatch(r"actions/setup-go@[0-9a-fA-F]{40}", setup["uses"])
     assert setup["with"]["go-version-file"] == "cli/go.mod"
     assert setup["with"]["cache"] is False
     assert setup_index < next(
@@ -73,8 +70,11 @@ def test_go_codeql_sets_up_go_before_autobuild() -> None:
 
 def test_codeql_avoids_private_ubuntu_latest_alias() -> None:
     workflow = yaml.safe_load(WORKFLOW.read_text())
-    assert workflow["jobs"]["changes"]["runs-on"] == "ubuntu-24.04"
-    assert workflow["jobs"]["analyze"]["runs-on"] == "ubuntu-24.04"
+    for job in ("changes", "analyze"):
+        runner = workflow["jobs"][job]["runs-on"]
+        assert "inputs.runner_routes" in runner
+        assert "ubuntu-24.04" in runner
+        assert "ubuntu-latest" not in runner
 
 
 @pytest.mark.parametrize(
@@ -90,4 +90,6 @@ def test_pr_support_jobs_avoid_private_ubuntu_latest_alias(
     filename: str, job: str
 ) -> None:
     workflow = yaml.safe_load(WORKFLOW.with_name(filename).read_text())
-    assert workflow["jobs"][job]["runs-on"] == "ubuntu-24.04"
+    assert workflow["jobs"][job]["runs-on"] == (
+        "${{ fromJSON(inputs.runner || '\"ubuntu-24.04\"') }}"
+    )

@@ -1,5 +1,6 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { clearCostReadCache } from '../api';
 import './spend-chart';
 import { bucketStarts, niceMax, type SpendChart } from './spend-chart';
 
@@ -10,6 +11,7 @@ describe('spend-chart', () => {
   let urls: URL[];
 
   beforeEach(() => {
+    clearCostReadCache();
     localStorage.setItem('accessToken', 'test-token');
     urls = [];
     fetchStub = sinon

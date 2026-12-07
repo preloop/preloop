@@ -357,11 +357,8 @@ def bulk_set_approvals(
 ) -> dict[str, int]:
     """Apply account-wide name decisions and evaluate findings once after commit."""
     ensure_permission_in_oss(db, current_user, "manage_agents")
-    previous = crud_extension_approval.states_for(
-        db, account_id=account.id, identities=payload.extensions
-    )
     try:
-        count = crud_extension_approval.set_bulk_state(
+        applied = crud_extension_approval.set_bulk_state(
             db,
             account_id=account.id,
             decided_by_user_id=current_user.id,
@@ -371,17 +368,18 @@ def bulk_set_approvals(
         db.rollback()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     db.commit()
-    for item in dict.fromkeys(payload.extensions):
+    for item, previous_state in applied.items():
         _audit_decision(
             db,
             current_user,
             "updated",
             item.model_dump(),
-            previous.get((item.agent_kind, item.extension_kind, item.extension_id)),
+            previous_state,
             {"approval_state": payload.approval_state},
         )
-    evaluate_fleet_findings(db, account_id=account.id)
-    return {"count": count}
+    if applied:
+        evaluate_fleet_findings(db, account_id=account.id)
+    return {"count": len(applied)}
 
 
 @router.put(

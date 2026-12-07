@@ -14,7 +14,10 @@ set -eu
 
 SCRIPT_DIR="$(CDPATH="" cd -- "$(dirname -- "$0")" && pwd)"
 INSTALLER="${SCRIPT_DIR}/install-cli.sh"
-REAL_CURL="$(command -v curl)"
+if ! REAL_CURL="$(command -v curl)"; then
+  echo "SKIP: curl is required to contact the stub instance" >&2
+  exit 0
+fi
 PYTHON="$(command -v python3 || true)"
 if [ -z "$PYTHON" ]; then
   echo "SKIP: python3 is required for the stub instance" >&2

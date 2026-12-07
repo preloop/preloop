@@ -105,7 +105,15 @@ forwards the environment with each iOS push.
 
 ## Slack and Mattermost
 
-Link-only Slack and Mattermost notifications post to an **incoming webhook** configured per approval workflow. The message includes the tool name, redacted arguments, agent reasoning, and a Review button that opens the token-based approval page.
+Link-only Slack and Mattermost notifications post to an **incoming webhook**
+configured per approval workflow. The **Review** button opens the token-based
+approval page.
+
+Tool-call messages show the requesting agent or API key, the tool, a short
+preview of redacted arguments, and the matched rule and explanation when
+available. Runner-owner messages show what the flow will run, the runner and
+its operating system, the harness and model, how the flow started, its
+publication permissions, and the time limit.
 
 Connect a Slack bot to receive interactive decisions in channels and approvers’ DMs. [Slack: approvals and chat](slack.md)
 

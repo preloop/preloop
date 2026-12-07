@@ -11,6 +11,14 @@ name: CodeQL
 on:
   workflow_call:
     inputs:
+      runner_routes:
+        description: JSON array of runs-on values supplied by CI
+        type: string
+        default: '[]'
+      runner:
+        description: JSON runs-on value supplied by CI
+        type: string
+        default: '"ubuntu-24.04"'
       checkout_ref:
         type: string
         default: ''
@@ -35,15 +43,13 @@ concurrency:
 permissions:
   contents: read
 
-# Use the hosted-only label; legacy private runners also advertise ubuntu-latest.
-# Keep ubuntu-24.04 absent from private registrations (self-hosted-runners.md).
 jobs:
   changes:
     name: Detect changed paths
     if: >-
       (github.event.action != 'edited' || github.event.changes.base.ref.from != '') &&
       (github.event.action != 'labeled' || github.event.label.name == 'ci:full')
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (fromJSON(inputs.runner_routes || '[]')[0] || fromJSON(inputs.runner || '"ubuntu-24.04"')) }}
     outputs:
       matrix: ${{ steps.out.outputs.matrix }}
     steps:
@@ -168,6 +174,8 @@ jobs:
               include.append({"language": "javascript-typescript", "build-mode": "none"})
           if force or os.environ.get("PYTHON") == "true":
               include.append({"language": "python", "build-mode": "none"})
+          for index, leg in enumerate(include, 1):
+              leg["route_index"] = index
           matrix = json.dumps({"include": include})
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write(f"matrix={matrix}\n")
@@ -176,7 +184,7 @@ jobs:
 
   analyze:
     name: Analyze (${{ matrix.language }})
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (fromJSON(inputs.runner_routes || '[]')[matrix.route_index] || fromJSON(inputs.runner || '"ubuntu-24.04"')) }}
     needs: changes
     permissions:
       security-events: write
@@ -197,7 +205,7 @@ jobs:
       # build; a self-hosted ubuntu-latest runner may not have it preinstalled.
       - name: Set up Node.js for CodeQL
         if: matrix.language == 'javascript-typescript'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           package-manager-cache: false

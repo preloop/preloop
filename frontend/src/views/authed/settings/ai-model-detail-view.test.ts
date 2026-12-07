@@ -866,8 +866,11 @@ describe('AIModelDetailView', () => {
     )) as AIModelDetailView;
 
     await waitUntil(
-      () => !(element as any).loading,
-      'AI model detail view did not finish loading',
+      () =>
+        element.shadowRoot?.querySelector('.summary-strip') &&
+        element.shadowRoot?.querySelector('preloop-session-observer') &&
+        element.shadowRoot?.querySelector('a[href="/console/agents/agent-1"]'),
+      'AI model data did not finish rendering',
       { timeout: 5000 }
     );
     await element.updateComplete;
@@ -1367,8 +1370,8 @@ describe('AIModelDetailView', () => {
       html`<ai-model-detail-view .modelId=${'model-1'}></ai-model-detail-view>`
     )) as AIModelDetailView;
     await waitUntil(
-      () => !(element as any).loading,
-      'AI model detail view did not finish loading',
+      () => element.shadowRoot?.querySelector('.summary-strip'),
+      'AI model usage summary did not render',
       { timeout: 5000 }
     );
     await element.updateComplete;
