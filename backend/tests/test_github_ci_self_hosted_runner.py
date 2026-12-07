@@ -192,6 +192,22 @@ def test_helm_checks_install_pinned_helm_before_rendering() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "job",
+    (
+        "changes",
+        "fast",
+        "recover-capacity",
+        "backend-durations",
+        "cancel-fast-failure",
+        "ci",
+    ),
+)
+def test_ci_control_jobs_run_on_github_hosted(job: str) -> None:
+    """Keep CI selection, recovery, and aggregation off the private queue."""
+    assert load_ci_jobs()[job]["runs-on"] == "ubuntu-24.04"
+
+
 def test_ci_aggregator_fails_when_pick_runner_fails() -> None:
     """A crashed pick must not read as a path-filter skip on the required check."""
     aggregator = load_ci_jobs()["ci"]
