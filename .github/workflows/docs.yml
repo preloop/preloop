@@ -35,6 +35,7 @@ jobs:
       contents: read
     name: mkdocs build --strict
     runs-on: ${{ fromJSON(inputs.runner || '"ubuntu-24.04"') }}
+    timeout-minutes: 10
     env:
       # Silence the MkDocs 2 notice printed by mkdocs-material.
       NO_MKDOCS_2_WARNING: 'true'

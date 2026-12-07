@@ -50,6 +50,7 @@ jobs:
       (github.event.action != 'edited' || github.event.changes.base.ref.from != '') &&
       (github.event.action != 'labeled' || github.event.label.name == 'ci:full')
     runs-on: ${{ (fromJSON(inputs.runner_routes || '[]')[0] || fromJSON(inputs.runner || '"ubuntu-24.04"')) }}
+    timeout-minutes: 10
     outputs:
       matrix: ${{ steps.out.outputs.matrix }}
     steps:
@@ -185,6 +186,7 @@ jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
     runs-on: ${{ (fromJSON(inputs.runner_routes || '[]')[matrix.route_index] || fromJSON(inputs.runner || '"ubuntu-24.04"')) }}
+    timeout-minutes: 10
     needs: changes
     permissions:
       security-events: write

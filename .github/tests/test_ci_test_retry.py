@@ -10,6 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from typing import TextIO
 from unittest.mock import Mock, call
 
 import pytest
@@ -119,6 +120,46 @@ def test_pytest_retries_are_reported_by_controller_only(
     plugin.pytest_runtest_logreport(teardown)
     assert summary.read_text() == "- Passed on retry: test_example.py::test_flaky\n"
     assert capsys.readouterr().out.count("::warning::Passed on retry:") == 1
+
+
+def test_go_retry_runs_the_packages_selected_by_the_ci_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep package shards isolated while using the existing retry entry point."""
+    retry = load_script("ci_test_retry")
+    monkeypatch.setenv("PRELOOP_CI_GO_PACKAGES", "./internal/api\n./internal/config")
+    runner = Mock(return_value=(0, {}, {}, set()))
+    monkeypatch.setattr(retry, "go_test", runner)
+    assert retry.go_retry(["-timeout=6m"]) == 0
+    runner.assert_called_once_with(
+        ["-timeout=6m"], ["./internal/api", "./internal/config"]
+    )
+
+
+def test_windows_go_results_use_process_exit_and_file_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep package failures visible when capturing Go output on Windows."""
+    retry = load_script("ci_test_retry")
+
+    def run(
+        command: list[str], *, stdout: TextIO, check: bool
+    ) -> subprocess.CompletedProcess[str]:
+        assert command == ["go", "test", "-json", "./internal/cmd"]
+        assert not check
+        stdout.write(
+            '{"Action":"fail","Package":"example.com/cli","Test":"TestCommand"}\n'
+        )
+        return subprocess.CompletedProcess(command, 1)
+
+    monkeypatch.setattr(retry, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(retry.subprocess, "run", run)
+    assert retry.go_test([], ["./internal/cmd"]) == (
+        1,
+        {"example.com/cli": {"TestCommand"}},
+        {},
+        {"example.com/cli"},
+    )
 
 
 def test_go_retry_console_accepts_unicode_in_legacy_codepages(tmp_path: Path) -> None:
