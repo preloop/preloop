@@ -56,7 +56,7 @@ ITEM_TOKEN_HEADER = "X-Preloop-Item-Token"
 
 async def _authenticate(
     authorization: Optional[str],
-) -> tuple[PermissionIdentity, dict[str, Any], Optional[UUID]]:
+) -> tuple[PermissionIdentity, dict[str, Any], UUID]:
     """The agent credential, its account's ``meta_data`` and its items' user.
 
     The user is the one the credential was issued for. A durable
