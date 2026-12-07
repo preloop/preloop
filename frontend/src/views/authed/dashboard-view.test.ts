@@ -55,7 +55,7 @@ describe('DashboardView', () => {
   let flowsGate: Promise<void> | null;
   /** Holds flow executions so Flows usage can arrive after the list. */
   let executionsGate: Promise<void> | null;
-  /** Holds `GET /api/v1/ai-models/overview` so Models usage can wait. */
+  /** Holds `GET /api/v1/ai-models/overview/usage` so Models usage can wait. */
   let overviewGate: Promise<void> | null;
   /**
    * Holds the Overview's wave-2 breakdown call in flight. Attention also
@@ -65,6 +65,7 @@ describe('DashboardView', () => {
   let breakdownCalls = 0;
   /** Holds every gateway summary call, for tests about a range change. */
   let summaryGate: Promise<void> | null;
+  let priorSummaryGate: Promise<void> | null;
   /** Holds `GET /api/v1/cost/timeseries`, the Usage card's chart. */
   let seriesGate: Promise<void> | null;
   /** Holds the Audit trail's count call (`limit=1`), not the page of events. */
@@ -99,6 +100,7 @@ describe('DashboardView', () => {
     breakdownGate = null;
     breakdownCalls = 0;
     summaryGate = null;
+    priorSummaryGate = null;
     seriesGate = null;
     auditCountGate = null;
     auditSecondaryGate = null;
@@ -424,24 +426,13 @@ describe('DashboardView', () => {
       models: [
         {
           ai_model_id: 'model-1',
-          model_name: 'OpenAI GPT-5.4',
-          provider_name: 'openai',
-          model_identifier: 'gpt-5.4',
-          model_alias: 'gpt-5.4',
-          is_default: true,
           total_requests: 10,
-          successful_requests: 9,
-          failed_requests: 1,
           token_usage: {
             prompt_tokens: 700,
             completion_tokens: 300,
             total_tokens: 1000,
           },
           estimated_cost: 5.5,
-          unpriced_request_count: 0,
-          active_session_count: 1,
-          last_request_at: '2026-03-09T18:30:00Z',
-          pricing_source: 'catalog',
         },
       ],
     };
@@ -511,6 +502,12 @@ describe('DashboardView', () => {
         if (url.startsWith('/api/v1/account/gateway-usage/summary')) {
           if (summaryGate) {
             await summaryGate;
+          }
+          if (
+            priorSummaryGate &&
+            new URL(url, location.href).searchParams.has('end_date')
+          ) {
+            await priorSummaryGate;
           }
           if (url.includes('include_breakdown=true')) {
             breakdownCalls += 1;
@@ -682,7 +679,7 @@ describe('DashboardView', () => {
           );
         }
 
-        if (url.startsWith('/api/v1/ai-models/overview')) {
+        if (url.startsWith('/api/v1/ai-models/overview/usage')) {
           if (overviewGate) await overviewGate;
           return json(aiModelsOverviewResponse);
         }
@@ -2848,6 +2845,23 @@ describe('DashboardView', () => {
       ]);
     });
 
+    it('distinguishes omitted tool counts from a measured zero', async () => {
+      const element = await mountLoaded();
+      const summary = element['gatewaySummary']!;
+      element['gatewaySummary'] = {
+        ...summary,
+        usage_by_tool: [],
+        tool_invocations_truncated: true,
+      };
+      expect(element['inventoryToolRows'][0].calls).to.equal(null);
+      expect(element['inventoryToolRows'][0].failed).to.equal(null);
+      element['gatewaySummary'] = {
+        ...element['gatewaySummary'],
+        tool_invocations_truncated: false,
+      };
+      expect(element['inventoryToolRows'][0].calls).to.equal(0);
+    });
+
     it('does not label cached usage from another range as 30d', async () => {
       const payload = btoa(JSON.stringify({ sub: 'range-cache-tester' }));
       localStorage.setItem('accessToken', `header.${payload}.signature`);
@@ -2875,7 +2889,7 @@ describe('DashboardView', () => {
           sinon.match(
             (url: string) =>
               url.includes('include_breakdown=true') ||
-              url.startsWith('/api/v1/ai-models/overview')
+              url.startsWith('/api/v1/ai-models/overview/usage')
           )
         )
         .callsFake(async () => {
@@ -3414,8 +3428,9 @@ describe('DashboardView', () => {
         pageUrls.filter((url) => url === '/api/v1/ai-models').length
       ).to.equal(1);
       expect(
-        pageUrls.filter((url) => url.startsWith('/api/v1/ai-models/overview'))
-          .length
+        pageUrls.filter((url) =>
+          url.startsWith('/api/v1/ai-models/overview/usage')
+        ).length
       ).to.equal(1);
       // One agents list; the other two are Compliance's discovered agents
       // and extension state counts.
@@ -3492,6 +3507,109 @@ describe('DashboardView', () => {
       expect(usage.updating).to.be.false;
       expect(usage.shadowRoot.querySelector('.primary-value')).to.exist;
       localStorage.removeItem('overview_usage_range');
+    });
+
+    it('shows 30d totals while the old fold and new comparison are pending', async () => {
+      const element = await mountLoaded();
+      await waitUntil(() => !element['refreshInFlight']);
+      const usage = element.shadowRoot!.querySelector('usage-card')!;
+      const currentTotals = () =>
+        usage.shadowRoot!.querySelector('.primary-value');
+
+      let releaseOldFold = () => {};
+      summaryGate = new Promise<void>((resolve) => {
+        releaseOldFold = resolve;
+      });
+      const oldFold = element['fetchDashboardData']({
+        preserveLoadingState: true,
+      });
+      summaryGate = null;
+
+      let releasePrior = () => {};
+      priorSummaryGate = new Promise<void>((resolve) => {
+        releasePrior = resolve;
+      });
+      fetchStub.resetHistory();
+      try {
+        usage.dispatchEvent(
+          new CustomEvent('range-change', {
+            detail: { value: 'last-30' },
+            bubbles: true,
+            composed: true,
+          })
+        );
+        await waitUntil(
+          () => !element['updatingUsage'],
+          '30d totals and chart should finish before either held read'
+        );
+        await element.updateComplete;
+        await usage.updateComplete;
+        expect(currentTotals()).to.exist;
+        expect(usage.priorSummary).to.equal(null);
+        expect(element['refreshInFlight']).to.be.true;
+
+        releaseOldFold();
+        await oldFold;
+        await waitUntil(() => !element['refreshInFlight']);
+        const summaryQueries = fetchStub
+          .getCalls()
+          .map((call) => String(call.args[0]))
+          .filter((url) =>
+            url.startsWith('/api/v1/account/gateway-usage/summary')
+          )
+          .map((url) => new URL(url, location.href).searchParams);
+        expect(
+          summaryQueries.filter(
+            (query) => query.get('include_breakdown') === 'false'
+          )
+        ).to.have.length(2);
+        expect(
+          summaryQueries
+            .find((query) => query.get('include_breakdown') === 'true')
+            ?.getAll('breakdown')
+        ).to.deep.equal([
+          'models',
+          'flows',
+          'tool_invocations',
+          'days',
+          'agents',
+        ]);
+
+        releasePrior();
+        await waitUntil(() => usage.priorSummary != null);
+      } finally {
+        releaseOldFold();
+        releasePrior();
+      }
+    });
+
+    it('settles the new range when a gateway event supersedes its headline', async () => {
+      const element = await mountLoaded();
+      await waitUntil(() => !element['refreshInFlight']);
+      const usage = element.shadowRoot!.querySelector('usage-card')!;
+      let releaseHeadline = () => {};
+      summaryGate = new Promise<void>((resolve) => {
+        releaseHeadline = resolve;
+      });
+      element['topicRefreshesInFlight'].add('fleet');
+      try {
+        usage.dispatchEvent(
+          new CustomEvent('range-change', {
+            detail: { value: 'last-30' },
+            bubbles: true,
+            composed: true,
+          })
+        );
+        await waitUntil(() => element['usageSeriesRange'] === 'last-30');
+        expect(element['updatingUsage']).to.be.true;
+        summaryGate = null;
+        await element['refreshGatewayFold']();
+        expect(element['updatingUsage']).to.be.false;
+      } finally {
+        element['topicRefreshesInFlight'].delete('fleet');
+        summaryGate = null;
+        releaseHeadline();
+      }
     });
 
     it('ends three quick range changes on the last one, indicator on throughout', async () => {

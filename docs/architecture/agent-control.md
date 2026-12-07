@@ -122,6 +122,15 @@ sequenceDiagram
     WS-->>Operator: Stream status/result
 ```
 
+## Subsession supervision
+
+The CLI records process intent before launch and reports process-group liveness
+and exit to the server. An expiring claim ticket
+binds the invocation to the harness's runtime session. Worker outcomes are
+append-only, and exit finalization persists the parent note in the same
+transaction. The CLI and Sessions tree read the same derived process state.
+An Enterprise callback can notify the tree's owner after an exit.
+
 ## Flow execution on a persistent agent
 
 A flow can target a live managed agent instead of provisioning an ephemeral
@@ -564,9 +573,9 @@ harness id, original directory and shell-quoted resume command. Existing rows
 with no recorded launch directory do not invent one from a later cwd.
 
 An older native session with no recorded launch directory is not automatically
-resumed from its last-seen cwd. An unowned legacy session without recent activity
-is refused with a local recovery instruction instead of accepting a note that
-may never arrive. A fresh session-start hook records process ownership so a
+resumed from its last-seen cwd. An unowned session without recent activity
+refuses a Talk prompt with a local recovery instruction. A note to it is
+queued for the session's next hook and expires after 24 hours if none comes. A fresh session-start hook records process ownership so a
 local terminal resume supersedes stale sidecar ownership.
 
 

@@ -13,6 +13,7 @@ from sqlalchemy import (
     case,
     cast,
     func,
+    null,
     or_,
     select,
     text,
@@ -2169,10 +2170,16 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
         limit: int = 100,
+        group_by_server: bool = True,
     ) -> list[dict[str, Any]]:
-        """Aggregate tool-call activity by server/tool for one account."""
+        """Aggregate tool-call activity for one account.
+
+        Group by server and tool name by default. Name-keyed consumers can
+        combine counts across servers.
+        """
+        server = self.model.server_name if group_by_server else null()
         query = db.query(
-            self.model.server_name,
+            server.label("server_name"),
             self.model.tool_name,
             func.count(self.model.id).label("call_count"),
             func.coalesce(
@@ -2195,9 +2202,13 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             query = query.filter(self.model.timestamp >= start_date)
         if end_date is not None:
             query = query.filter(self.model.timestamp < end_date)
+        query = query.group_by(self.model.tool_name)
+        if group_by_server:
+            query = query.group_by(self.model.server_name)
+        else:
+            query = query.filter(self.model.tool_name != "")
         rows = (
-            query.group_by(self.model.server_name, self.model.tool_name)
-            .order_by(
+            query.order_by(
                 func.count(self.model.id).desc(), func.max(self.model.timestamp).desc()
             )
             .limit(limit)

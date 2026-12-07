@@ -64,6 +64,9 @@ class OperatorNoteCreate(BaseModel):
     )
     external_session_id: Optional[str] = Field(None, min_length=1, max_length=200)
     children: Optional[Literal["latest", "all"]] = None
+    children_cursor: Optional[UUID] = Field(
+        None, description="Continue a children=all send at this response cursor."
+    )
     parent_session_id: Optional[UUID] = Field(
         None, description="Spawning session for a children target; same account only."
     )
@@ -93,6 +96,8 @@ class OperatorNoteCreate(BaseModel):
                 "Name exactly one of agent_id, runtime_session_id, execution_id, "
                 "alias, external_session_id, children"
             )
+        if self.children_cursor is not None and self.children != "all":
+            raise ValueError("children_cursor requires children=all")
         if self.children and not self.parent_session_id:
             raise ValueError("children requires parent_session_id")
         if self.parent_session_id and not self.children:
@@ -149,6 +154,9 @@ class OperatorNoteList(BaseModel):
     notes: list[OperatorNoteResponse] = Field(default_factory=list)
     #: Every note matching the filter, across pages.
     total: int = 0
+    next_child_cursor: Optional[UUID] = Field(
+        None, description="Send another batch using this child cursor."
+    )
 
 
 class OperatorNoteSessionTarget(BaseModel):

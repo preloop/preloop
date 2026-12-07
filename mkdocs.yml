@@ -280,6 +280,8 @@ nav:
       - Trigger from CI: guide/flows/ci-trigger.md
       - GitHub Actions: guide/flows/github-actions.md
       - Restricted CI setup: guide/flows/restricted-ci.md
+      - CI service-level objectives: ci-slos.md
+      - Reusing CI test results: ci-test-reuse.md
 
   - Integrations:
       - Overview: guide/integrations/index.md

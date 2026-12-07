@@ -449,3 +449,43 @@ func TestNotesSendAsksForABodyOnATerminal(t *testing.T) {
 		t.Errorf("the CLI called the server anyway: %+v", stub.requests)
 	}
 }
+
+func TestNotesChildrenAllFollowsEveryPage(t *testing.T) {
+	t.Setenv(parentSessionEnvVar, "parent")
+	t.Setenv(currentSessionEnvVar, "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("CURSOR_CONVERSATION_ID", "")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body operatorNoteCreate
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if r.URL.Path != operatorNotesPath || body.Children != "all" || body.ParentSessionID != "parent" {
+			t.Errorf("unexpected note request: %s %+v", r.URL.Path, body)
+		}
+		switch body.ChildrenCursor {
+		case "":
+			_, _ = w.Write([]byte(`{"notes":[{"note_id":"first","runtime_session_id":"child-1"}],"next_child_cursor":"child-1"}`))
+		case "child-1":
+			_, _ = w.Write([]byte(`{"notes":[{"note_id":"second","runtime_session_id":"child-2"}]}`))
+		default:
+			t.Errorf("unexpected cursor %q", body.ChildrenCursor)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+	pointCLIAt(t, server.URL)
+	out, err := runNotesSendCmd(t, "", "--children", "all", "--json", "Report progress.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var batch struct {
+		Notes []operatorNoteResponse `json:"notes"`
+	}
+	if err := json.Unmarshal([]byte(out), &batch); err != nil {
+		t.Fatal(err)
+	}
+	if len(batch.Notes) != 2 || batch.Notes[0].NoteID != "first" || batch.Notes[1].NoteID != "second" {
+		t.Fatalf("unexpected notes: %+v", batch.Notes)
+	}
+}

@@ -17,7 +17,7 @@ jobs:
     name: Private backend shard canary
     if: github.repository == 'preloop/preloop' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, preloop-ci]
-    timeout-minutes: 25
+    timeout-minutes: 10
     services:
       postgres:
         image: pgvector/pgvector:pg16

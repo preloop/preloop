@@ -277,16 +277,35 @@ func readClaudeKeychain(ctx context.Context) (string, error) {
 			return "", errors.New("timed out reading the active Claude Code Keychain")
 		}
 		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() == 44 {
-			return "", nil
-		} // errSecItemNotFound
-		return "", errors.New("cannot read active Claude Code keychain")
+		if errors.As(err, &exitErr) {
+			if exitErr.ExitCode() == 44 { // errSecItemNotFound
+				return "", nil
+			}
+			return "", claudeKeychainReadError(exitErr.ExitCode())
+		}
+		return "", errors.New("cannot read active Claude Code keychain: the security tool could not run")
 	}
 	blob := strings.TrimSpace(string(output))
 	if blob == "" {
 		return "", errors.New("active Claude Code keychain credential is empty")
 	}
 	return normalizeClaudeKeychainOutput(blob), nil
+}
+
+// claudeKeychainReadError explains a failed `security find-generic-password`
+// by its exit status, so a person can tell a locked Keychain from a denial.
+func claudeKeychainReadError(code int) error {
+	reason := fmt.Sprintf("security exit %d", code)
+	switch code {
+	case 36: // errSecInteractionNotAllowed
+		reason = "the login Keychain is locked or not reachable from this session " +
+			"(security exit 36, user interaction is not allowed; typical over SSH or in a tmux started over SSH)"
+	case 51: // errSecAuthFailed
+		reason = "access to the item was denied (security exit 51)"
+	case 128: // errSecUserCanceled
+		reason = "the Keychain access prompt was cancelled (security exit 128)"
+	}
+	return errors.New("cannot read active Claude Code keychain: " + reason)
 }
 
 func normalizeClaudeKeychainOutput(blob string) string {

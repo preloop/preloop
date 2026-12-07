@@ -146,18 +146,20 @@ func pickManagedModel(
 		return selection, nil
 	}
 
-	defaultAlias := choices[0].Alias
-	for _, choice := range choices {
-		if choice.Inferred {
-			defaultAlias = choice.Alias
-			break
-		}
+	defaultAlias := defaultManagedModelAlias(agent, choices)
+	if defaultAlias == "" && !interactive {
+		return selection, errNoAnthropicDefault(agent)
 	}
 
 	if !interactive {
+		source := "inferred model"
+		if !defaultChoiceInferred(choices, defaultAlias) {
+			source = "account model"
+		}
 		fmt.Fprintf(
 			notices,
-			"Using inferred model %s (non-interactive; pass --model to override).\n",
+			"Using %s %s (non-interactive; pass --model to override).\n",
+			source,
 			defaultAlias,
 		) //nolint:errcheck
 		choice := findGatewayModelChoice(choices, defaultAlias)
@@ -183,6 +185,64 @@ func pickManagedModel(
 	}
 	selection.Alias = selected
 	return selection, nil
+}
+
+// defaultManagedModelAlias is the model onboarding uses when nobody picks one:
+// the model inferred from the agent, otherwise the first account model.
+//
+// A Claude agent signed in with a Claude subscription must keep calling
+// Anthropic models. When its login could not be read (a locked keychain over
+// SSH, say) there is no inferred choice, and the first account model may be
+// another provider's, such as the account's built-in model. For Claude agents
+// the default is therefore the first Anthropic choice, and "" when there is
+// none: the operator then has to name a model, it is never picked silently.
+func defaultManagedModelAlias(agent AgentConfig, choices []gatewayModelChoice) string {
+	for _, choice := range choices {
+		if choice.Inferred {
+			return choice.Alias
+		}
+	}
+	if !isClaudeCodeAgent(agent) && !isClaudeDesktopAgent(agent) {
+		return choices[0].Alias
+	}
+	for _, choice := range choices {
+		if gatewayModelChoiceFamily(choice) == "anthropic" {
+			return choice.Alias
+		}
+	}
+	return ""
+}
+
+// defaultChoiceInferred reports whether the default came from the agent's own
+// configuration rather than from the account catalog.
+func defaultChoiceInferred(choices []gatewayModelChoice, alias string) bool {
+	choice := findGatewayModelChoice(choices, alias)
+	return choice != nil && choice.Inferred
+}
+
+// gatewayModelChoiceFamily is the provider family a picker choice routes to.
+func gatewayModelChoiceFamily(choice gatewayModelChoice) string {
+	if choice.Model != nil {
+		if source := aiModelSourceProviderID(*choice.Model); source != "" {
+			return gatewayProviderFamily(source)
+		}
+		if choice.Model.ProviderName != "" {
+			return gatewayProviderFamily(choice.Model.ProviderName)
+		}
+	}
+	provider, _, _ := strings.Cut(strings.TrimPrefix(choice.Alias, "preloop/"), "/")
+	return gatewayProviderFamily(provider)
+}
+
+// errNoAnthropicDefault explains why a Claude agent was not routed to a model.
+func errNoAnthropicDefault(agent AgentConfig) error {
+	return fmt.Errorf(
+		"%s: no Claude login was readable here and the account has no Anthropic model, "+
+			"so there is no model to route it to by default; run `claude /login` and onboard again, "+
+			"pass --model <alias> to route it to another model on purpose, "+
+			"or use --level native to keep its own login",
+		resolveAgentDisplayName(agent),
+	)
 }
 
 func shouldPromptForManagedModel(opts managedEnrollmentOptions) bool {
@@ -379,17 +439,16 @@ func promptForManagedModel(
 	answer, err := promptForTextInput(
 		bufio.NewReader(input),
 		output,
-		fmt.Sprintf(
-			"Use which model? [1-%d, blank=%s]: ",
-			len(choices),
-			defaultAlias,
-		),
+		modelSelectionPrompt(len(choices), defaultAlias),
 	)
 	if err != nil {
 		return "", fmt.Errorf("failed to read model selection: %w", err)
 	}
 	answer = strings.TrimSpace(answer)
 	if answer == "" {
+		if defaultAlias == "" {
+			return "", errNoAnthropicDefault(agent)
+		}
 		return defaultAlias, nil
 	}
 	if index, convErr := strconv.Atoi(answer); convErr == nil {
@@ -403,6 +462,13 @@ func promptForManagedModel(
 		return choice.Alias, nil
 	}
 	return "", fmt.Errorf("unknown model %q; choose a listed number or alias", answer)
+}
+
+func modelSelectionPrompt(count int, defaultAlias string) string {
+	if defaultAlias == "" {
+		return fmt.Sprintf("Use which model? [1-%d]: ", count)
+	}
+	return fmt.Sprintf("Use which model? [1-%d, blank=%s]: ", count, defaultAlias)
 }
 
 // applySelectedModelToUpstream overlays an operator-selected model onto the

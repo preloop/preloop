@@ -114,12 +114,12 @@ with the static import graph in `scripts/ci_import_graph.py`. Shared roots
 lock files, `.github/**`), version tags, the `ci:full` label, full reruns,
 stacked pull requests, the merge queue, the nightly schedule and manual
 runs select the whole suite. The `ci-selection` artifact records the files
-and reason.
+and reason. CI runner jobs have explicit timeouts of at most ten minutes.
 
 `scripts/run_backend_shard.py plan --budget` packs those files using the latest
 whole-suite JUnit times from main, with `.github/backend-shard-durations.json`
-as the fallback. It enforces a 300-second predicted job budget including setup.
-The full fallback inventory currently yields 27 groups. Most files run whole.
+as the fallback. It targets a 240-second hosted job budget including setup.
+Most files run whole.
 If a file needs several groups, each collected test runs in one of them.
 Regular groups run [pytest-xdist](https://pypi.org/project/pytest-xdist/) with
 `--dist worksteal`. They create a fresh database for the job and one clone per
@@ -134,8 +134,8 @@ frontend groups.
 Pull requests skip backend, frontend, CLI, plugin, and Helm jobs when
 those trees did not change; `main` pushes run every job, with backend tests
 selected from the diff against the last green `main` commit. The required
-check is the **CI** aggregator (a skipped suite is success; a failed suite
-is not). A new push to the same PR, or a newer push to `main`, cancels the
+check is the **CI** aggregator. It requires each selected suite to pass or
+have [verified identical-input evidence](docs/ci-test-reuse.md). A new push to the same PR, or a newer push to `main`, cancels the
 in-progress run; tag, merge-queue, schedule and manual runs are never
 cancelled. Docker image builds run on `main` and tags, not on pull requests.
 

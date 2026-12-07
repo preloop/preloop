@@ -265,20 +265,21 @@ class TestRegisteredToolBehaviour:
         replay.assert_awaited_once()
         assert "tool_execution_error" not in result
 
+    @pytest.mark.parametrize("tool_name", ["deploy", "release.deploy-prod"])
     async def test_approval_replay_uses_namespaced_name_for_proxied_tool(
-        self, mcp_server: DynamicFastMCP
+        self, mcp_server: DynamicFastMCP, tool_name: str
     ) -> None:
         """An external MCP tool is registered under the account namespace."""
         tool = await mcp_server.get_tool("get_approval_status")
         request_id = uuid4()
         account_id = uuid4()
-        internal = f"account_{str(account_id).replace('-', '_')}_deploy"
+        internal = f"account_{str(account_id).replace('-', '_')}_{tool_name}"
         approval = models.ApprovalRequest(
             tool_configuration_id=uuid4(),
             id=request_id,
             account_id=account_id,
             status="approved",
-            tool_name="deploy",
+            tool_name=tool_name,
             tool_args={"env": "dev"},
             responses=[],
         )

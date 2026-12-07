@@ -389,6 +389,28 @@ def _live_validation_disables_gateway(validation: dict) -> bool:
     )
 
 
+def _managed_agent_model_routing_disabled(
+    latest_enrollment: Optional[dict], model_gateway_configured: bool
+) -> bool:
+    """Return True when model routing was turned off on purpose at onboarding.
+
+    The CLI records ``model_routing_disabled`` when the operator chose a level
+    without model routing (native, tools, ``--no-model-routing``). Such an
+    agent keeps its own model login; it is not missing a gateway.
+
+    Args:
+        latest_enrollment: The agent's latest enrollment summary.
+        model_gateway_configured: Whether traffic is routed after all.
+
+    Returns:
+        Whether the console should present routing as declined.
+    """
+    if model_gateway_configured or not latest_enrollment:
+        return False
+    validation = _enrollment_section(latest_enrollment, "validation_result")
+    return validation.get("model_routing_disabled") is True
+
+
 def _managed_agent_onboarding_flags(
     latest_enrollment: Optional[dict],
     *,
@@ -991,6 +1013,9 @@ def _enrich_managed_agent_summaries(
                 latest_enrollment_summary
                 and str(latest_enrollment_summary["id"]) in verified_enrollments
             ),
+        )
+        summary["model_routing_disabled"] = _managed_agent_model_routing_disabled(
+            latest_enrollment_summary, summary["model_gateway_configured"]
         )
         (
             summary["live_validation_supported"],
@@ -1701,6 +1726,9 @@ def get_account_gateway_usage_summary(
             "preserves the historical sections (models, flows, sessions, "
             "tools, days); 'agents' is opt-in and returns usage_by_agent, "
             "account-wide only (empty when runtime_principal_id is set). "
+            "'tool_invocations' returns up to 100 invocation counts by tool name in "
+            "usage_by_tool, with no schema costs or agent breakdowns. "
+            "'tools' takes precedence when both are selected. "
             "Ignored when include_breakdown=false."
         ),
     ),

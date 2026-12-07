@@ -807,4 +807,6 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         device_stateless.revision,
         load_evidence.revision,
     }
-    assert script.get_heads() == [merged.revision]
+    supervision = script.get_revision("20270129_session_supervision")
+    assert supervision.down_revision == merged.revision
+    assert script.get_heads() == [supervision.revision]

@@ -218,6 +218,7 @@ class RuntimeSessionExplorerService:
         )
         self._attach_note_badges(account=account, items=items)
         self._attach_session_labels(account=account, items=items)
+        self._attach_supervision(account, items)
         related, truncated = (
             self.session_family(
                 account=account,
@@ -243,6 +244,25 @@ class RuntimeSessionExplorerService:
             offset=offset,
             items=items,
         )
+
+    def _attach_supervision(
+        self, account: Account, items: list[RuntimeSessionSummary]
+    ) -> None:
+        """Attach process state only to sessions that claimed a spawn."""
+        from preloop.models.crud import session_supervision
+
+        spawns = session_supervision.latest_spawns(
+            self.db, str(account.id), [UUID(item.id) for item in items]
+        )
+        outcomes = session_supervision.latest_outcomes(
+            self.db, [spawn.id for spawn in spawns.values()]
+        )
+        for item in items:
+            spawn = spawns.get(UUID(item.id))
+            if spawn is not None:
+                item.supervision_state = session_supervision.state(
+                    spawn, outcomes.get(spawn.id)
+                )
 
     def session_family(
         self,
@@ -283,6 +303,7 @@ class RuntimeSessionExplorerService:
             usage_end_date=end_date,
         )["items"]
         related = [self._summary_row_to_schema(row) for row in rows]
+        self._attach_supervision(account, related)
         self._attach_managed_agents(account=account, items=related, session_ids=ids)
         return related, truncated
 
@@ -768,6 +789,7 @@ class RuntimeSessionExplorerService:
             since=history_window.cutoff,
         ).get(runtime_session_id)
         session = self._summary_row_to_schema(summary_row)
+        self._attach_supervision(account, [session])
         self._attach_managed_agents(
             account=account, items=[session], session_ids=[runtime_session_id]
         )

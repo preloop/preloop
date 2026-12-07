@@ -116,7 +116,27 @@ def test_overview_manifest_has_fixed_rolling_attention_windows() -> None:
         and query.get("limit") == ["100"]
         for query in queries
     )
+    assert all("sessions" not in query.get("breakdown", []) for query in queries)
     assert len(set(paths)) == len(paths)
+
+
+def test_overview_manifest_requests_compact_model_usage() -> None:
+    paths = overview_reads(
+        PARAMS["start_date"],
+        PARAMS["prior_start"],
+        PARAMS["prior_end"],
+        datetime(2026, 10, 28, 1, tzinfo=timezone.utc),
+    )
+    from urllib.parse import parse_qs, urlparse
+
+    model_paths = [
+        urlparse(path)
+        for path in paths
+        if urlparse(path).path.startswith("/api/v1/ai-models/overview")
+    ]
+    assert len(model_paths) == 1
+    assert model_paths[0].path == "/api/v1/ai-models/overview/usage"
+    assert parse_qs(model_paths[0].query) == {"start_date": [PARAMS["start_date"]]}
 
 
 @pytest.mark.asyncio

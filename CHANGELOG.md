@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Device fleet list: an **Extensions** column and filter. Each device shows
+  its reported extensions, how many need a decision, how many are not
+  allowed and how many changed since approval, and each number links to the
+  device's Extensions card with that filter applied. The counts come from one
+  grouped query, `GET /api/v1/agents/discovery-extensions/device-counts`
+  (requires `view_agents`), and the inventory list gains
+  `verdict=needs_decision|not_allowed|approved`.
 - Flow pre-check in the console (#2541): a **Pre-check** section on schedule
   flows edits `applies_to`, `run_if`, `on_error`, `max_skip_hours`,
   `skip_unchanged` and up to eight checks, and **Evaluate now** shows the
@@ -94,6 +101,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [1.1.0-rc.11] - 2026-12-04
 
 ### Fixed
+
+- `preloop agents offboard "Claude Code"`: when the login restore cannot use
+  its store, the error now names the store it checked (Keychain item or
+  credentials file), why that store was chosen (recorded at enrollment, or
+  assumed because none was recorded) and the cause, such as a Keychain that is
+  locked or unreachable from an SSH session (`security` exit 36). It no longer
+  suggests a `sync-credentials` file-selection option that does not exist.
 
 - Runtime session summaries were blank for accounts whose default model is a
   reasoning model: the summary call allowed 80 output tokens, the hidden

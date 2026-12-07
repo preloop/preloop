@@ -102,6 +102,7 @@ Each agent shows its **onboarding state**:
 | Badge | Meaning |
 |-------|---------|
 | `Fully onboarded` | The managed MCP entry and model gateway are configured. Only calls routed through that MCP entry reach Preloop. Agent Control still requires a loaded runtime plugin. |
+| `Own model login` | The managed MCP entry is configured and model routing was turned off at onboarding: the agent keeps its own model login or key. |
 | `MCP only` | The managed MCP entry is configured; no managed model gateway is configured. |
 | `Gateway only` | The model gateway is configured; no managed MCP entry is configured. |
 | `Waiting for local configuration` | Manual setup is pending: apply the printed change, then run `preloop agents onboard --resume <name>`. |

@@ -16,8 +16,10 @@ def test_codeql_limits_shared_runners_without_constraining_hosted() -> None:
     init = next(step for step in steps if step["name"] == "Initialize CodeQL")
     analyze = next(step for step in steps if step["name"] == "Perform CodeQL analysis")
 
+    # One-job AWS pool instances have 8 GiB to themselves.
     assert init["with"]["ram"] == (
-        "${{ runner.environment == 'self-hosted' && '2560' || '' }}"
+        "${{ startsWith(runner.name, 'ci-aws-') && '6144' || "
+        "(runner.environment == 'self-hosted' && '2560' || '') }}"
     )
     assert init["with"]["threads"] == (
         "${{ runner.environment == 'self-hosted' && '2' || '' }}"

@@ -38,6 +38,7 @@ export interface ObservedSession {
   id: string;
   sourceId: string | null;
   parentSessionId?: string | null;
+  supervisionState?: string | null;
   firstPrompt?: string | null;
   cwd?: string | null;
   agentId?: string | null;
@@ -298,6 +299,7 @@ export function normalizeObservedSession(
     id,
     sourceId,
     parentSessionId: asString(row.parent_session_id),
+    supervisionState: asString(row.supervision_state),
     firstPrompt: asString(row.first_prompt),
     cwd: asString(row.cwd),
     agentId: asString(row.agent_id) || asString(row.managed_agent_id),

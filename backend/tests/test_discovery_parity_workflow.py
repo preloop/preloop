@@ -37,7 +37,7 @@ def test_linux_discovery_uses_narrow_self_hosted_helper() -> None:
     )
     assert self_hosted["run"].strip() == (
         'sudo -n /usr/local/sbin/preloop-ci-offline "$RUNNER_TEMP/discovery.test.exe" '
-        '-test.run "$DISCOVERY_TESTS" -test.v -test.count=1 -test.timeout=10m'
+        '-test.run "$DISCOVERY_TESTS" -test.v -test.count=1 -test.timeout=6m'
     )
 
 

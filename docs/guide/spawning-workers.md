@@ -65,6 +65,20 @@ check that onboarding installed SessionStart hooks and a valid credential.
 A generic fallback title alone does not prove registration failed: a first
 prompt might not have arrived, and older sessions might predate the hooks.
 
+A worker that has been quiet for a while still takes notes. The note waits for
+its next hook (a prompt, a tool call or a permission check) and expires after
+24 hours if none comes. Only a Talk prompt, which has to resume the run,
+refuses a session whose owner cannot be confirmed.
+
+For an SSH launch, call `preloop spawn --prepare-remote --alias <name> --harness <kind>`
+on the enrolled controller. The JSON returns the spawn ID, alias, parent
+session ID and a one-use `ticket`. Transfer the ticket securely to
+`PRELOOP_SUPERVISOR_HANDOFF` on an enrolled destination in the same account
+and start `preloop spawn --harness <kind> -- <command>` there. The handoff
+expires 15 minutes after preparation. The remote supervisor exchanges it for
+a separate child claim ticket before launching the process. Use
+`--no-supervise` for local lineage without a supervisor.
+
 ## Steer one worker or the live children
 
 ```sh
@@ -74,8 +88,9 @@ preloop notes send --children latest 'Report the next step.'
 preloop notes send --children all 'Pause at the next safe boundary.'
 ```
 
-Name exactly one target. The CLI uses `PRELOOP_PARENT_SESSION_ID` to identify
-the parent for `--children`; `all` selects at most 20 live children. `--session`,
+Name exactly one target. For `--children`, the CLI resolves the current session
+from the harness handoff or `PRELOOP_PARENT_SESSION_ID`. With `all`, it queues
+one note for each live child session. `--session`,
 `--agent`, and `--execution` remain available. `--json` returns note ids and the
 resolved targets. The MCP `send_note` tool accepts `alias`, `external_session_id`
 and `children: latest|all`; `list_sessions` returns aliases and accepts an

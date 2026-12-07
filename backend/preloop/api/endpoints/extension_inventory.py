@@ -29,6 +29,7 @@ from preloop.schemas.agent_discovery import AGENT_KIND_PATTERN, HEX_SHA256_PATTE
 from preloop.schemas.discovered_extension import (
     IDENTIFIER_PATTERN,
     BulkExtensionApproval,
+    DeviceExtensionCountList,
     DiscoveredExtensionList,
     EffectiveState,
     ExtensionApprovalList,
@@ -36,6 +37,7 @@ from preloop.schemas.discovered_extension import (
     ExtensionApprovalUpdate,
     ExtensionDecisionList,
     ExtensionStateCounts,
+    ExtensionVerdict,
     ExtensionKind,
     ExtensionPinCreate,
     ExtensionPinSummary,
@@ -79,6 +81,27 @@ def count_extensions_by_state(
     ensure_permission_in_oss(db, current_user, "view_agents")
     return ExtensionStateCounts.model_validate(
         crud_discovered_extension.count_by_decision(db, account_id=account.id)
+    )
+
+
+@router.get(
+    "/agents/discovery-extensions/device-counts",
+    response_model=DeviceExtensionCountList,
+)
+@require_permission("view_agents")
+def count_extensions_by_device(
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> DeviceExtensionCountList:
+    """Count each device's present extensions by verdict, in one query.
+
+    Backs the Device fleet list, which shows every device's summary without
+    one inventory request per device.
+    """
+    ensure_permission_in_oss(db, current_user, "view_agents")
+    return DeviceExtensionCountList.model_validate(
+        {"items": crud_discovered_extension.device_counts(db, account_id=account.id)}
     )
 
 
@@ -263,6 +286,10 @@ def list_extensions(
     extension_id: str | None = Query(default=None, pattern=IDENTIFIER_PATTERN),
     capability: CapabilityKey | None = None,
     person_id: UUID | None = None,
+    verdict: ExtensionVerdict | None = Query(
+        default=None,
+        description="Only rows whose effective state is in this Compliance verdict",
+    ),
     approval_mode: Literal["legacy_any_version"] | None = Query(
         default=None,
         description="Only extensions approved by name before Approve pinned content",
@@ -291,6 +318,7 @@ def list_extensions(
         and capability is None
         and person_id is None
         and approval_mode is None
+        and verdict is None
     )
     evidence_after: tuple[str, str, str] | None = None
     items: list[dict[str, Any]]
@@ -316,6 +344,7 @@ def list_extensions(
                 capability=capability,
                 person_id=person_id,
                 approval_mode=approval_mode,
+                verdict=verdict,
                 limit=limit,
                 cursor=cursor,
             )

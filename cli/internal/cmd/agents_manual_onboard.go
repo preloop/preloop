@@ -741,7 +741,7 @@ func prepareManualStep(in *manualEnrollmentInputs) (step *manualStep, done bool,
 			DiscoveredConfig: in.Plan.SanitizedDiscovered,
 			ManagedConfig:    managedConfig,
 			BackupMetadata:   backupMetadata,
-			ValidationResult: map[string]interface{}{"manual_apply": true, "model_routing": in.Plan.ManagedModelAlias != ""},
+			ValidationResult: manualPendingValidation(in.Plan.ManagedModelAlias != "", in.Opts.NoModelRouting),
 			RestoreAvailable: backupState != nil,
 		}.withDeviceLink(in.Client, agent),
 	)
@@ -849,4 +849,15 @@ func prepareManualStep(in *manualEnrollmentInputs) (step *manualStep, done bool,
 		in.Step(stepManual, stepStatusWaiting, "your turn: "+files)
 	}
 	return step, false, nil
+}
+
+// manualPendingValidation is the validation a pending manual setup starts
+// with. Turning model routing off is recorded as the operator's choice, so the
+// console can say the agent keeps its own model login rather than "MCP only".
+func manualPendingValidation(routesModel, routingDisabled bool) map[string]interface{} {
+	result := map[string]interface{}{"manual_apply": true, "model_routing": routesModel}
+	if routingDisabled {
+		result["model_routing_disabled"] = true
+	}
+	return result
 }

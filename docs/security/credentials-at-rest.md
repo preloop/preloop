@@ -258,6 +258,9 @@ tracked as follow-up work.
 | `security_maintenance_release.release_key` | Not a secret: identifier, dedupe or lookup key | `20260907_security_maintenance` |
 | `service_cursor.lease_token` | Not a secret: lease ownership marker | `20261027_chat_support` |
 | `session_search_document.api_key_id` | Not a secret: identifier, dedupe or lookup key | `20260915_session_search_document` |
+| `session_spawn.supervisor_key_id` | Foreign key to the enrolled supervisor's API key record. It contains no bearer value. | `20270129_session_supervision` |
+| `session_spawn.ticket_hash` | SHA-256 digest of a random, account-scoped child claim ticket with a 15-minute claim window. | `20270129_session_supervision` |
+| `session_spawn.supervisor_handoff_hash` | SHA-256 digest of a random, account-scoped transfer token with a 15-minute window. The exchange clears the digest. | `20270129_session_supervision` |
 | `subscription_quota.secret_reference_id` | Reference: value lives in `secret_reference.encrypted_value` (Fernet) | `20270106_subscription_quota` |
 | `support_outbox.lease_token` | Not a secret: lease ownership marker | `20261027_chat_support` |
 | `tag_key_policy.key` | Not a secret: identifier, dedupe or lookup key | `20260928_share_tag_rule` |
