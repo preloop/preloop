@@ -44,6 +44,7 @@ type operatorNoteCreate struct {
 	Alias             string `json:"alias,omitempty"`
 	ExternalSessionID string `json:"external_session_id,omitempty"`
 	Children          string `json:"children,omitempty"`
+	ChildrenCursor    string `json:"children_cursor,omitempty"`
 	ParentSessionID   string `json:"parent_session_id,omitempty"`
 	ExpiresInSeconds  int    `json:"expires_in_seconds,omitempty"`
 }
@@ -221,17 +222,26 @@ func runNotesSend(cmd *cobra.Command, args []string) error {
 		payload.ExpiresInSeconds = expiresInSeconds
 	}
 
-	var response json.RawMessage
-	if err := client.Post(operatorNotesPath, payload, &response); err != nil {
-		return explainOperatorNoteError(err)
-	}
-
 	if target.Kind == "children" && target.ID == "all" {
 		var batch struct {
 			Notes []operatorNoteResponse `json:"notes"`
 		}
-		if err := json.Unmarshal(response, &batch); err != nil {
-			return err
+		for {
+			var page struct {
+				Notes []operatorNoteResponse `json:"notes"`
+				Next  string                 `json:"next_child_cursor"`
+			}
+			if err := client.Post(operatorNotesPath, payload, &page); err != nil {
+				if len(batch.Notes) > 0 {
+					return fmt.Errorf("queued %d child notes before the next page failed: %w", len(batch.Notes), explainOperatorNoteError(err))
+				}
+				return explainOperatorNoteError(err)
+			}
+			batch.Notes = append(batch.Notes, page.Notes...)
+			if page.Next == "" {
+				break
+			}
+			payload.ChildrenCursor = page.Next
 		}
 		wait := cmd.Flags().Changed("wait")
 		if noteJSON && !wait {
@@ -266,6 +276,11 @@ func runNotesSend(cmd *cobra.Command, args []string) error {
 		}
 		return nil
 	}
+	var response json.RawMessage
+	if err := client.Post(operatorNotesPath, payload, &response); err != nil {
+		return explainOperatorNoteError(err)
+	}
+
 	var note operatorNoteResponse
 	if err := json.Unmarshal(response, &note); err != nil {
 		return err

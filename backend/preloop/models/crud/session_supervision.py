@@ -7,7 +7,7 @@ from secrets import token_urlsafe
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -99,13 +99,19 @@ def lock_spawn(
 def claimable_spawn(
     db: Session, account_id: str, ticket: str
 ) -> models.SessionSpawn | None:
-    """Resolve an unexpired claim secret inside the authenticated account."""
+    """Lock a valid initial claim or a previously bound session's retry."""
     return db.scalar(
-        select(models.SessionSpawn).where(
+        select(models.SessionSpawn)
+        .where(
             models.SessionSpawn.account_id == account_id,
             models.SessionSpawn.ticket_hash == sha256(ticket.encode()).hexdigest(),
-            models.SessionSpawn.ticket_expires_at > now(),
+            models.SessionSpawn.exited_at.is_(None),
+            or_(
+                models.SessionSpawn.ticket_expires_at > now(),
+                models.SessionSpawn.runtime_session_id.is_not(None),
+            ),
         )
+        .with_for_update()
     )
 
 
@@ -139,7 +145,7 @@ def claim_spawn(
         visited.add(root)
         parent_id = parent.parent_session_id
     session.root_session_id = root
-    db.commit()
+    db.flush()
     return True
 
 
@@ -175,6 +181,13 @@ def state(
 ) -> str:
     """Derive the process state from recorded facts."""
     if spawn.finalized_at is None:
+        if (
+            spawn.claimed_at is None
+            and spawn.last_heartbeat_at is None
+            and spawn.exited_at is None
+            and spawn.ticket_expires_at <= now()
+        ):
+            return "never_started"
         if outcome is not None and outcome.state == "needs_owner":
             return "needs_owner"
         return "expected" if spawn.claimed_at is None else "running"

@@ -24,7 +24,7 @@ def _base_columns() -> list[sa.Column]:
 
 
 def upgrade() -> None:
-    """Create supervision tables and an indexed lineage root."""
+    """Create supervision tables and a lineage root."""
     op.add_column(
         "runtime_session",
         sa.Column(
@@ -32,9 +32,6 @@ def upgrade() -> None:
             sa.Uuid(),
             sa.ForeignKey("runtime_session.id", ondelete="SET NULL"),
         ),
-    )
-    op.create_index(
-        "ix_runtime_session_root_session_id", "runtime_session", ["root_session_id"]
     )
     op.create_table(
         "session_spawn",
@@ -116,5 +113,4 @@ def downgrade() -> None:
     """Remove process supervision data."""
     op.drop_table("session_outcome")
     op.drop_table("session_spawn")
-    op.drop_index("ix_runtime_session_root_session_id", table_name="runtime_session")
     op.drop_column("runtime_session", "root_session_id")

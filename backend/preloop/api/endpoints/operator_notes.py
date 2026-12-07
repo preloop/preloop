@@ -71,6 +71,7 @@ CONTROL_PERMISSION = "control_managed_agent"
 #: Re-exported from the service, which owns it now that the ``send_note``
 #: builtin tool counts against the same ceiling with an agent as the author.
 NOTE_RATE_LIMIT_PER_HOUR = operator_notes.NOTE_RATE_LIMIT_PER_HOUR
+CHILDREN_PAGE_SIZE = 50
 
 
 def _to_response(note: Any) -> OperatorNoteResponse:
@@ -390,7 +391,6 @@ def create_operator_note(
     """Send a note to a running agent, delivered at its next turn boundary."""
     if payload.children:
         ensure_permission_in_oss(db, current_user, CONTROL_PERMISSION)
-        from preloop.services.agent_session_lineage import live_children
 
         parent = crud_runtime_session.get_account_session(
             db,
@@ -401,20 +401,38 @@ def create_operator_note(
             raise HTTPException(
                 status_code=404, detail="Parent session not found in this account"
             )
-        children = live_children(
+        batch = payload.children == "all"
+        cursor = None
+        if payload.children_cursor is not None:
+            cursor = crud_runtime_session.get_account_session(
+                db,
+                account_id=current_user.account_id,
+                runtime_session_id=payload.children_cursor,
+            )
+            if cursor is None or cursor.parent_session_id != parent.id:
+                raise HTTPException(404, "Child cursor not found for this parent")
+        children = crud_runtime_session.list_live_children(
             db,
-            account_id=current_user.account_id,
+            account_id=str(current_user.account_id),
             parent_session_ids=[parent.id],
-            limit=1 if payload.children == "latest" else None,
+            limit=CHILDREN_PAGE_SIZE + 1 if batch else 1,
+            page_by_creation=batch,
+            cursor=cursor,
         )
         if not children:
+            if cursor is not None:
+                return OperatorNoteList()
             raise HTTPException(status_code=404, detail="no_live_children")
-        batch = payload.children == "all"
+        next_cursor = None
+        if len(children) > CHILDREN_PAGE_SIZE:
+            children = children[:CHILDREN_PAGE_SIZE]
+            next_cursor = children[-1].id
         notes = []
         for child in children:
             target = payload.model_copy(
                 update={
                     "children": None,
+                    "children_cursor": None,
                     "parent_session_id": None,
                     "runtime_session_id": child.id,
                 }
@@ -436,7 +454,9 @@ def create_operator_note(
             # One session-pinned note per child. A shared control agent does
             # not redirect the batch to its current conversation.
             db.commit()
-            return OperatorNoteList(notes=notes, total=len(notes))
+            return OperatorNoteList(
+                notes=notes, total=len(notes), next_child_cursor=next_cursor
+            )
         return notes[0]
     note = _create_note(db, request=request, current_user=current_user, payload=payload)
     return _to_response(note)

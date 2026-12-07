@@ -65,6 +65,15 @@ check that onboarding installed SessionStart hooks and a valid credential.
 A generic fallback title alone does not prove registration failed: a first
 prompt might not have arrived, and older sessions might predate the hooks.
 
+For an SSH launch, call `preloop spawn --prepare-remote --alias <name> --harness <kind>`
+on the enrolled controller. The JSON returns the spawn ID, alias, parent
+session ID and a one-use `ticket`. Transfer the ticket securely to
+`PRELOOP_SUPERVISOR_HANDOFF` on an enrolled destination in the same account
+and start `preloop spawn --harness <kind> -- <command>` there. The handoff
+expires 15 minutes after preparation. The remote supervisor exchanges it for
+a separate child claim ticket before launching the process. Use
+`--no-supervise` for local lineage without a supervisor.
+
 ## Steer one worker or the live children
 
 ```sh

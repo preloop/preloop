@@ -249,3 +249,65 @@ def test_remote_supervisor_claims_controller_lineage_once(
     with pytest.raises(HTTPException) as previous:
         endpoint.heartbeat(prepared.id, pulse, conductor)
     assert previous.value.status_code == 404
+
+
+def test_replayed_claim_cannot_create_another_child(
+    db_session: Session,
+    parent: tuple[agent_permission.PermissionIdentity, UUID],
+) -> None:
+    """A retry keeps its run, while a different harness id rolls back."""
+    conductor, parent_id = parent
+    issued = endpoint.create_spawn(
+        endpoint.SpawnRequest(parent_session_id=parent_id, alias="review"), conductor
+    )
+    request = agent_permission.AgentSessionStartRequest(
+        session_id="original", spawn_ticket=issued.ticket
+    )
+    original = agent_permission._register_session_start(conductor, request)
+    assert original is not None
+    repeated = agent_permission._register_session_start(conductor, request)
+    assert (
+        repeated is not None
+        and repeated.runtime_session_id == original.runtime_session_id
+    )
+    with pytest.raises(HTTPException) as rejection:
+        with db_session.begin_nested():
+            agent_permission._register_session_start(
+                conductor, request.model_copy(update={"session_id": "replay"})
+            )
+    assert rejection.value.status_code == 409
+    children = crud_runtime_session.list_live_children(
+        db_session, account_id=conductor.account_id, parent_session_ids=[parent_id]
+    )
+    assert [str(child.id) for child in children] == [original.runtime_session_id]
+
+
+def test_expired_unclaimed_handoff_is_terminal(
+    db_session: Session,
+    parent: tuple[agent_permission.PermissionIdentity, UUID],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An allocation that was never launched cannot keep the parent waiting."""
+    from datetime import timedelta
+
+    conductor, parent_id = parent
+    issued = endpoint.create_spawn(
+        endpoint.SpawnRequest(parent_session_id=parent_id, alias="review", remote=True),
+        conductor,
+    )
+    spawn = session_supervision.lock_spawn(db_session, conductor.account_id, issued.id)
+    assert spawn is not None
+    spawn.ticket_expires_at = session_supervision.now() - timedelta(seconds=1)
+    db_session.commit()
+    monkeypatch.setattr(
+        endpoint, "resolve_permission_identity_in_session", lambda *_: conductor
+    )
+    tree = endpoint.read_tree(parent_id, Request({"type": "http"}), "parent-token")
+    child = next(node for node in tree if node.id == issued.id)
+    assert child.supervision_state == "never_started"
+    assert child.exited
+    with pytest.raises(HTTPException) as expired:
+        endpoint.handoff_spawn(
+            endpoint.SupervisorHandoff(handoff=issued.ticket), conductor
+        )
+    assert expired.value.status_code == 404

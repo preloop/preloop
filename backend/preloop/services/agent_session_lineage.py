@@ -29,6 +29,8 @@ parent must still live in the same account, and the column stays write-once.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import logging
 import os
 import re
@@ -391,6 +393,7 @@ def register_session_start(
     alias: Optional[str] = None,
     actor_user_id: Any = None,
     control_owned: Optional[bool] = None,
+    before_commit: Callable[[RuntimeSession], None] | None = None,
 ) -> Optional[SessionStartResult]:
     """Create or find the run's session and record what the hook knows.
 
@@ -427,6 +430,7 @@ def register_session_start(
             agent_kind=agent_kind,
             principal_name=principal_name,
             cwd=cwd,
+            before_commit=before_commit,
         )
     crud_runtime_session.lock_alias_account(db, account_id=account_id)
     source_id = session_source_id_for(principal_id, external)
@@ -474,13 +478,12 @@ def register_session_start(
     )
     raced = False
     try:
-        session = crud_runtime_session.upsert_by_source(db, **upsert_kwargs)
+        with db.begin_nested():
+            session = crud_runtime_session.upsert_by_source(db, **upsert_kwargs)
     except IntegrityError:
         raced = True
-        # The gateway created the same row between our read and our insert.
-        # One retry finds it and goes through the update path instead.
-        db.rollback()
-        crud_runtime_session.lock_alias_account(db, account_id=account_id)
+        # Retry an overlapping gateway insert without releasing the ticket
+        # and alias locks acquired by the outer transaction.
         session = crud_runtime_session.upsert_by_source(db, **upsert_kwargs)
     crud_runtime_session.record_start_directory(
         db, session=session, cwd=cwd, control_owned=control_owned
@@ -499,6 +502,8 @@ def register_session_start(
     if title and not session.title:
         session.title = title
     db.add(session)
+    if before_commit is not None:
+        before_commit(session)
     db.commit()
     db.refresh(session)
     return SessionStartResult(
@@ -521,6 +526,7 @@ def _register_runner_hosted_start(
     agent_kind: Optional[str],
     principal_name: Optional[str],
     cwd: Optional[str],
+    before_commit: Callable[[RuntimeSession], None] | None,
 ) -> SessionStartResult:
     """Attach a hook's session start to the runner session hosting it.
 
@@ -541,6 +547,8 @@ def _register_runner_hosted_start(
         session.runtime_principal_name = label or principal_name
     session.last_activity_at = datetime.now(UTC)
     db.add(session)
+    if before_commit is not None:
+        before_commit(session)
     db.commit()
     db.refresh(session)
     return SessionStartResult(

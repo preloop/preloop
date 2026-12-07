@@ -516,6 +516,15 @@ and 124 on timeout. `--no-supervise` passes the parent and alias to the child
 without starting a supervisor. Update the server and enrolled hooks before
 using supervision.
 
+For an SSH launch, call `preloop spawn --prepare-remote --alias <name> --harness <kind>`
+on the enrolled controller. The JSON returns the spawn ID, alias, parent
+session ID and a one-use `ticket`. Transfer the ticket securely to
+`PRELOOP_SUPERVISOR_HANDOFF` on an enrolled destination in the same account
+and start `preloop spawn --harness <kind> -- <command>` there. The handoff
+expires 15 minutes after preparation. The remote supervisor exchanges it for
+a separate child claim ticket before launching the process. Use
+`--no-supervise` for local lineage without a supervisor.
+
 ### Operator notes
 
 ```bash

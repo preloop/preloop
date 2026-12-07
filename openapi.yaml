@@ -64162,6 +64162,13 @@ components:
             - all
           - type: 'null'
           title: Children
+        children_cursor:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Children Cursor
+          description: Continue a children=all send at this response cursor.
         parent_session_id:
           anyOf:
           - type: string
@@ -64201,6 +64208,13 @@ components:
           type: integer
           title: Total
           default: 0
+        next_child_cursor:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Next Child Cursor
+          description: Send another batch using this child cursor.
       type: object
       title: OperatorNoteList
       description: Notes for one agent, session or execution, newest first.
@@ -78795,6 +78809,12 @@ components:
             format: uuid
           - type: 'null'
           title: Parent Session Id
+        root_session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Root Session Id
         spawn_id:
           anyOf:
           - type: string

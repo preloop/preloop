@@ -1096,16 +1096,25 @@ def test_children_all_queues_distinct_notes_for_live_runs_of_one_agent(
             "command", None, None, agent
         ),
     )
-    created = client.post(
-        NOTES_URL,
-        json={
-            "children": "all",
-            "parent_session_id": parent,
-            "text": "Report progress.",
-        },
-    )
-    assert created.status_code == 201, created.text
-    notes = created.json()["notes"]
+    monkeypatch.setattr("preloop.api.endpoints.operator_notes.CHILDREN_PAGE_SIZE", 2)
+    notes = []
+    cursor = None
+    for _ in range(3):
+        created = client.post(
+            NOTES_URL,
+            json={
+                "children": "all",
+                "parent_session_id": parent,
+                "text": "Report progress.",
+                "children_cursor": cursor,
+            },
+        )
+        assert created.status_code == 201, created.text
+        page = created.json()
+        assert len(page["notes"]) <= 2
+        notes.extend(page["notes"])
+        cursor = page["next_child_cursor"]
+    assert cursor is None
     assert {note["runtime_session_id"] for note in notes} == set(children.values())
     assert len({note["note_id"] for note in notes}) == 5
     assert all(note["command_id"] is None for note in notes)

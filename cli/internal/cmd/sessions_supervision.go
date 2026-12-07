@@ -125,6 +125,7 @@ func supervisionRequest(ctx context.Context, cred permissionHookCredential, meth
 
 type supervisionNode struct {
 	ID         string `json:"id"`
+	Root       string `json:"root_session_id"`
 	Parent     string `json:"parent_session_id"`
 	Spawn      string `json:"spawn_id"`
 	Alias      string `json:"alias"`
@@ -152,7 +153,7 @@ func fetchSupervisionTree(ctx context.Context, cred permissionHookCredential, ro
 }
 
 func (node supervisionNode) attention() bool {
-	return node.State == "failed" || node.State == "needs_owner" || node.State == "ended_without_outcome"
+	return node.State == "failed" || node.State == "needs_owner" || node.State == "ended_without_outcome" || node.State == "never_started"
 }
 
 func printSupervisionNode(out io.Writer, indent string, node supervisionNode) {

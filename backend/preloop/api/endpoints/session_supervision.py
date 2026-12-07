@@ -166,6 +166,7 @@ class TreeNode(BaseModel):
 
     id: UUID
     parent_session_id: UUID | None = None
+    root_session_id: UUID | None = None
     spawn_id: UUID | None = None
     alias: str | None = None
     supervision_state: str | None = None
@@ -583,6 +584,7 @@ def read_tree(session_id: UUID, request: Request, token: Token) -> list[TreeNode
                 TreeNode(
                     id=session.id,
                     parent_session_id=session.parent_session_id,
+                    root_session_id=session.root_session_id,
                     alias=session.alias or session.title,
                     spawn_id=spawn.id if spawn else None,
                     supervision_state=supervision.state(spawn, outcome)
@@ -600,14 +602,15 @@ def read_tree(session_id: UUID, request: Request, token: Token) -> list[TreeNode
             )
         for spawn in unclaimed:
             outcome = outcomes.get(spawn.id)
+            state = supervision.state(spawn, outcome)
             nodes.append(
                 TreeNode(
                     id=spawn.id,
                     parent_session_id=spawn.parent_session_id,
                     alias=spawn.alias,
                     spawn_id=spawn.id,
-                    supervision_state=supervision.state(spawn, outcome),
-                    exited=spawn.finalized_at is not None,
+                    supervision_state=state,
+                    exited=spawn.finalized_at is not None or state == "never_started",
                     task=spawn.task,
                     exit_code=spawn.exit_code,
                     exit_signal=spawn.exit_signal,

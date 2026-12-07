@@ -1628,16 +1628,25 @@ def _register_session_start(
         return None
     with get_session_factory()() as db:
         parent_id = payload.parent_session_id
-        spawn_id = None
+        spawn = None
         if payload.spawn_ticket:
             spawn = session_supervision.claimable_spawn(
                 db, identity.account_id, payload.spawn_ticket
             )
-            if spawn is not None:
-                spawn_id = spawn.id
-                parent_id = (
-                    str(spawn.parent_session_id) if spawn.parent_session_id else None
+            if spawn is None:
+                raise HTTPException(409, "Spawn ticket is invalid, expired or closed")
+            parent_id = (
+                str(spawn.parent_session_id) if spawn.parent_session_id else None
+            )
+
+        def claim(session: models.RuntimeSession) -> None:
+            if spawn is not None and not session_supervision.claim_spawn(
+                db, spawn, session
+            ):
+                raise HTTPException(
+                    409, "Spawn ticket is already bound to another session"
                 )
+
         result = register_session_start(
             db,
             account_id=identity.account_id,
@@ -1649,19 +1658,11 @@ def _register_session_start(
             cwd=(payload.cwd or "").strip() or None,
             parent_session_id=parent_id,
             first_prompt=payload.first_prompt,
-            alias=payload.alias,
+            alias=spawn.alias if spawn is not None else payload.alias,
             actor_user_id=identity.runner_join_actor,
             control_owned=payload.control_owned,
+            before_commit=claim if spawn is not None else None,
         )
-        if spawn_id is not None and result is not None:
-            spawn = session_supervision.lock_spawn(db, identity.account_id, spawn_id)
-            session = crud_runtime_session.get_account_session(
-                db,
-                account_id=identity.account_id,
-                runtime_session_id=result.runtime_session_id,
-            )
-            if spawn is not None and session is not None:
-                session_supervision.claim_spawn(db, spawn, session)
         if result is not None and is_prompt_event(payload.hook_event_name):
             try:
                 record_prompt(
