@@ -47,6 +47,9 @@ def projection_client(mocker: Any) -> tuple[TestClient, dict[str, Any]]:
     spies["tools"] = mocker.patch.object(
         usage.ToolUsageStatsService, "get_account_usage_by_tool", return_value=[]
     )
+    spies["tool_invocations"] = mocker.patch.object(
+        usage.ToolUsageStatsService, "get_account_tool_invocations", return_value=[]
+    )
     app = FastAPI()
     app.include_router(account.router, prefix="/api/v1")
     app.dependency_overrides[account.get_account_for_user] = lambda: owner
@@ -63,6 +66,8 @@ def projection_client(mocker: Any) -> tuple[TestClient, dict[str, Any]]:
         ("?breakdown=models", {"models"}),
         ("?breakdown=flows&breakdown=sessions&breakdown=flows", {"flows", "sessions"}),
         ("?include_breakdown=false&breakdown=tools", set()),
+        ("?breakdown=tool_invocations", {"tool_invocations"}),
+        ("?breakdown=tool_invocations&breakdown=tools", {"tools"}),
     ],
 )
 def test_account_projection_executes_selected_queries(

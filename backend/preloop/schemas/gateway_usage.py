@@ -21,7 +21,7 @@ from preloop.utils.agent_kind import (
 UsageBreakdown = Literal["models", "flows", "sessions", "tools", "days", "imported"]
 #: ``agents`` is opt-in: an omitted selection keeps the historical sections.
 GatewayUsageBreakdown = Literal[
-    "models", "flows", "sessions", "tools", "days", "agents"
+    "models", "flows", "sessions", "tools", "tool_invocations", "days", "agents"
 ]
 
 

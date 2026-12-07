@@ -52,7 +52,7 @@ import {
   AuthedElement,
   fetchWithAuth,
   getAIModels,
-  getAIModelsOverview,
+  getAIModelsUsageOverview,
   getAccountAgents,
   getAccountGatewayUsageSearch,
   getAccountGatewayUsageSummary,
@@ -122,7 +122,7 @@ import { unifiedWebSocketManager } from '../../services/unified-websocket-manage
 import type {
   AccountGatewayUsageSummaryResponse,
   AccountRateLimitReportResponse,
-  AIModelOverviewItem,
+  AIModelUsageOverviewItem,
   GatewayTokenUsage,
   GatewayUsageByDay,
   GatewayUsageBySession,
@@ -458,7 +458,13 @@ export class DashboardView extends AuthedElement {
   @state() private usageSeriesRange: TimeRangeKey | null = null;
   /** The range the headline summary on screen was fetched for. */
   private usageSummaryRange: TimeRangeKey | null = null;
-  private usageSeriesInFlight: TimeRangeKey | null = null;
+  private rangeRevision = 0;
+  private usageHeadlineTicket = 0;
+  private rangeHeadline: Promise<void> | null = null;
+  private usageSeriesInFlight: {
+    range: TimeRangeKey;
+    revision: number;
+  } | null = null;
   @state() private fetchingRecentExecutions = true;
   @state() private fetchingApprovals = true;
   @state() private fetchingAudit = true;
@@ -474,7 +480,7 @@ export class DashboardView extends AuthedElement {
   @state() private fetchingTools = true;
   /** Flow executions that fill last-run / runs / failed. */
   @state() private fetchingFlowUsage = true;
-  /** `GET /ai-models/overview`, the Models tab's usage. */
+  /** `GET /ai-models/overview/usage`, the Models tab's usage. */
   @state() private fetchingModelUsage = true;
   /**
    * The users list is its own request now: it used to wait behind MCP
@@ -626,7 +632,7 @@ export class DashboardView extends AuthedElement {
    * removes the alias guessing the tab used to do against the account usage
    * breakdown, which mislabelled any model renamed at the gateway.
    */
-  @state() private aiModelOverview: AIModelOverviewItem[] = [];
+  @state() private aiModelOverview: AIModelUsageOverviewItem[] = [];
   @state() private isInviteDialogOpen = false;
   @state() private computeFeatureEnabled = false;
   @state() private edition: Edition = 'oss';
@@ -1822,6 +1828,8 @@ export class DashboardView extends AuthedElement {
     super.disconnectedCallback();
     this.overviewLoad?.close();
     ++this.dashboardLoadGeneration;
+    ++this.rangeRevision;
+    this.rangeHeadline = null;
     this.pendingTopicRefreshes.clear();
     this.queuedDashboardRefresh = null;
     this.unsubscribeRealtime?.();
@@ -2499,6 +2507,8 @@ export class DashboardView extends AuthedElement {
 
   /** What a gateway call can change: the totals, the deltas, the failures. */
   private async refreshGatewayFold(): Promise<void> {
+    const revision = this.rangeRevision;
+    const ticket = ++this.usageHeadlineTicket;
     const range = this.gatewayTimeRange;
     const startDateStr = this.getGatewayStartDate();
     const priorWindow = this.getPriorGatewayWindow();
@@ -2547,7 +2557,12 @@ export class DashboardView extends AuthedElement {
             >
           ),
         ]);
-      if (range !== this.gatewayTimeRange) return;
+      if (
+        !this.isConnected ||
+        revision !== this.rangeRevision ||
+        ticket !== this.usageHeadlineTicket
+      )
+        return;
       void this.loadUsageSeries(range, { force: true });
       // Merge, never replace: the breakdown on screen came from a heavier
       // request that this one does not make.
@@ -2815,31 +2830,23 @@ export class DashboardView extends AuthedElement {
       queuedFull || incomingFull ? {} : { preserveLoadingState: true };
   }
 
-  /**
-   * The Usage card's range just changed.
-   *
-   * The card says it is updating until both the headline and the chart for
-   * the last chosen range are on screen. A refresh already in flight used to
-   * swallow the range change: `fetchDashboardData` queued it and returned at
-   * once, and the `.finally` that followed switched the indicator off while
-   * the old range's numbers sat under the new label. Now the card's own
-   * reads (light summary, prior window, chart) start immediately for the
-   * new range whatever else is in flight, every result is checked against
-   * the range still selected, and only the matching one turns the indicator
-   * off. The rest of the page follows through the usual (queued) refresh.
-   */
   private changeUsageRange(): void {
     const range = this.gatewayTimeRange;
     markOverviewTiming('overview-usage-range-change');
+    ++this.rangeRevision;
+    this.usageSummaryRange = null;
+    this.priorGatewaySummary = null;
     this.updatingUsage = true;
+    this.fetchingAuditTrail = true;
+    // The fold refresh may be queued behind the previous range's audit reads.
+    // Start the Usage card now and let that refresh join these requests.
+    this.rangeHeadline = this.loadUsageHeadline(
+      range,
+      this.getGatewayStartDate(),
+      this.getPriorGatewayWindow()
+    );
     void this.loadUsageSeries(range);
-    // The pulse cards follow the range at once, not behind a queued refresh.
     void this.loadPulse(range);
-    const busy =
-      this.refreshInFlight ||
-      this.backgroundRefreshInFlight ||
-      this.topicRefreshesInFlight.size > 0;
-    if (busy) void this.loadUsageHeadline(range);
     void this.fetchDashboardData({ preserveLoadingState: true });
   }
 
@@ -2859,32 +2866,43 @@ export class DashboardView extends AuthedElement {
     }
   }
 
-  /** The card's headline and delta for `range`, outside the page refresh. */
-  private async loadUsageHeadline(range: TimeRangeKey): Promise<void> {
-    const startDate = resolveTimeRange(range).startDate ?? undefined;
-    const prior = resolvePreviousTimeRange(range);
-    const [summary, priorSummary] = await Promise.all([
-      this.catchWith403Handling(
-        getAccountGatewayUsageSummary({ startDate, includeBreakdown: false }),
-        null
-      ),
-      this.catchWith403Handling(
-        getAccountGatewayUsageSummary({
-          startDate: prior.startDate ?? undefined,
-          endDate: prior.endDate ?? undefined,
-          includeBreakdown: false,
-        }),
-        null
-      ),
-    ]).catch(() => [null, null] as const);
-    if (!this.isConnected || range !== this.gatewayTimeRange) return;
-    this.gatewaySummary = mergeGatewaySummaryPreservingBreakdown(
-      this.gatewayUsageRange === range ? this.gatewaySummary : null,
-      summary
+  private loadUsageHeadline(
+    range: TimeRangeKey,
+    startDate: string,
+    prior: { startDate: string; endDate: string }
+  ): Promise<void> {
+    const revision = this.rangeRevision;
+    const ticket = ++this.usageHeadlineTicket;
+    const isCurrent = () =>
+      this.isConnected &&
+      revision === this.rangeRevision &&
+      ticket === this.usageHeadlineTicket;
+    const current = this.catchWith403Handling(
+      getAccountGatewayUsageSummary({ startDate, includeBreakdown: false }),
+      null
     );
-    if (this.gatewayUsageRange !== range) this.gatewayUsageRange = null;
-    this.priorGatewaySummary = priorSummary;
-    this.settleUsageUpdate({ summary: range });
+    // The comparison can arrive after the current totals and chart.
+    void this.catchWith403Handling(
+      getAccountGatewayUsageSummary({
+        startDate: prior.startDate,
+        endDate: prior.endDate,
+        includeBreakdown: false,
+      }),
+      null
+    ).then((priorSummary) => {
+      if (isCurrent()) this.priorGatewaySummary = priorSummary;
+    });
+    return current.then((summary) => {
+      if (!isCurrent()) return;
+      this.gatewaySummary = mergeGatewaySummaryPreservingBreakdown(
+        this.gatewayUsageRange === range ? this.gatewaySummary : null,
+        summary
+      );
+      if (this.gatewayUsageRange !== range) this.gatewayUsageRange = null;
+      this.fetchingGatewaySummary = false;
+      this.settleUsageUpdate({ summary: range });
+      this.loading = false;
+    });
   }
 
   /**
@@ -2897,7 +2915,12 @@ export class DashboardView extends AuthedElement {
     range: TimeRangeKey,
     options: { force?: boolean } = {}
   ): Promise<void> {
-    if (this.usageSeriesInFlight === range) return;
+    const revision = this.rangeRevision;
+    if (
+      this.usageSeriesInFlight?.range === range &&
+      this.usageSeriesInFlight.revision === revision
+    )
+      return;
     if (!options.force && this.usageSeriesRange === range && this.usageSeries) {
       this.settleUsageUpdate({ series: range });
       return;
@@ -2907,16 +2930,18 @@ export class DashboardView extends AuthedElement {
       this.settleUsageUpdate({ series: range });
       return;
     }
-    this.usageSeriesInFlight = range;
+    const requestOwner = { range, revision };
+    this.usageSeriesInFlight = requestOwner;
     let rows: GatewayUsageByDay[] | null = null;
     try {
       rows = (await getCostTimeseries(request)).buckets;
     } catch (error) {
       console.warn('Usage chart series unavailable', error);
     } finally {
-      if (this.usageSeriesInFlight === range) this.usageSeriesInFlight = null;
+      if (this.usageSeriesInFlight === requestOwner)
+        this.usageSeriesInFlight = null;
     }
-    if (!this.isConnected || range !== this.gatewayTimeRange) return;
+    if (!this.isConnected || revision !== this.rangeRevision) return;
     this.usageSeries = rows;
     this.usageSeriesGranularity = request.granularity;
     markOverviewTiming('overview-usage-series-ready');
@@ -2952,6 +2977,7 @@ export class DashboardView extends AuthedElement {
     // second kill-switch read while the cold Overview is still in flight.
     const releaseKillSwitchPoll = holdKillSwitchPoll();
     const generation = ++this.dashboardLoadGeneration;
+    const revision = this.rangeRevision;
     this.lastFetchStartedAt = Date.now();
     let loadCoveredTopics = false;
     markOverviewTiming('overview-fetch-start');
@@ -3039,46 +3065,17 @@ export class DashboardView extends AuthedElement {
         this.auditOverviewPromise = this.fetchAuditOverview(startDateStr);
         this.auditOverviewPromise.catch(() => undefined);
       }
+      const headline =
+        this.rangeHeadline ??
+        this.loadUsageHeadline(range, startDateStr, priorWindow);
+      this.rangeHeadline = null;
       const [
-        gatewaySummary,
-        priorGatewaySummary,
         rateLimitReport,
         pendingApprovals,
         runtimeSessions,
         managedAgents,
         featuresRes,
       ] = await Promise.all([
-        this.catchWith403Handling(
-          getAccountGatewayUsageSummary({
-            startDate: startDateStr,
-            includeBreakdown: false,
-          }),
-          null
-        ).then((summary) => {
-          if (
-            this.isConnected &&
-            generation === this.dashboardLoadGeneration &&
-            range === this.gatewayTimeRange
-          ) {
-            this.gatewaySummary = mergeGatewaySummaryPreservingBreakdown(
-              this.gatewayUsageRange === range ? this.gatewaySummary : null,
-              summary
-            );
-            if (this.gatewayUsageRange !== range) this.gatewayUsageRange = null;
-            this.fetchingGatewaySummary = false;
-            this.settleUsageUpdate({ summary: range });
-            this.loading = false;
-          }
-          return summary;
-        }),
-        this.catchWith403Handling(
-          getAccountGatewayUsageSummary({
-            startDate: priorWindow.startDate,
-            endDate: priorWindow.endDate,
-            includeBreakdown: false,
-          }),
-          null
-        ),
         // One call, same window as the summary: without it the model row
         // cannot say how many requests a provider throttled.
         this.catchWith403Handling(
@@ -3092,7 +3089,7 @@ export class DashboardView extends AuthedElement {
           if (
             !this.isConnected ||
             generation !== this.dashboardLoadGeneration ||
-            range !== this.gatewayTimeRange
+            revision !== this.rangeRevision
           )
             return approvals;
           this.pendingApprovals = approvals.filter((approval) =>
@@ -3118,7 +3115,7 @@ export class DashboardView extends AuthedElement {
           if (
             !this.isConnected ||
             generation !== this.dashboardLoadGeneration ||
-            range !== this.gatewayTimeRange
+            revision !== this.rangeRevision
           )
             return sessions;
           if (sessions) {
@@ -3139,7 +3136,7 @@ export class DashboardView extends AuthedElement {
           if (
             !this.isConnected ||
             generation !== this.dashboardLoadGeneration ||
-            range !== this.gatewayTimeRange
+            revision !== this.rangeRevision
           )
             return agents;
           if (agents) this.applyAgentsList(agents);
@@ -3147,33 +3144,19 @@ export class DashboardView extends AuthedElement {
           return agents;
         }),
         featuresPromise,
+        headline,
       ]);
       await adminPromise;
       if (
         !this.isConnected ||
         generation !== this.dashboardLoadGeneration ||
-        range !== this.gatewayTimeRange
+        revision !== this.rangeRevision
       )
         return;
 
       // The sections above hydrate independently; keep one final snapshot
       // for the shared cache and deferred inputs.
       this.rateLimitReport = rateLimitReport;
-      if (
-        this.isConnected &&
-        generation === this.dashboardLoadGeneration &&
-        range === this.gatewayTimeRange
-      ) {
-        this.gatewaySummary = mergeGatewaySummaryPreservingBreakdown(
-          this.gatewayUsageRange === range ? this.gatewaySummary : null,
-          gatewaySummary
-        );
-        if (this.gatewayUsageRange !== range) this.gatewayUsageRange = null;
-      }
-      this.priorGatewaySummary = priorGatewaySummary;
-      this.fetchingGatewaySummary = false;
-      this.settleUsageUpdate({ summary: range });
-
       this.pendingApprovals = pendingApprovals.filter((approval) =>
         this.isUnexpiredPendingApproval(approval)
       );
@@ -3213,7 +3196,7 @@ export class DashboardView extends AuthedElement {
       if (
         !this.isConnected ||
         generation !== this.dashboardLoadGeneration ||
-        range !== this.gatewayTimeRange
+        revision !== this.rangeRevision
       )
         return;
       console.error(
@@ -3347,14 +3330,14 @@ export class DashboardView extends AuthedElement {
           priorStartDate: prior.startDate,
           priorEndDate: prior.endDate,
         });
-        if (!this.isConnected || range !== this.gatewayTimeRange) return;
+        if (!this.isConnected || ticket !== this.pulseTicket) return;
         this.pulse = pulse;
         this.pulseRange = range;
         this.pulseFailed = false;
         this.pulseReadAt = Date.now();
         markOverviewTiming('overview-pulse-ready');
       } catch (error) {
-        if (range !== this.gatewayTimeRange) return;
+        if (!this.isConnected || ticket !== this.pulseTicket) return;
         console.warn('Overview pulse unavailable', error);
         this.pulse = null;
         this.pulseRange = range;
@@ -3421,13 +3404,16 @@ export class DashboardView extends AuthedElement {
   private async refreshGatewayInteractions(
     startDateStr: string
   ): Promise<void> {
+    const revision = this.rangeRevision;
     const interactions = await this.catchWith403Handling(
       getAccountGatewayUsageSearch({ limit: 100, startDate: startDateStr }),
       { items: [] } as unknown as Awaited<
         ReturnType<typeof getAccountGatewayUsageSearch>
       >
     );
-    this.gatewayInteractions = interactions.items || [];
+    if (this.isConnected && revision === this.rangeRevision) {
+      this.gatewayInteractions = interactions.items || [];
+    }
   }
 
   /**
@@ -3440,6 +3426,7 @@ export class DashboardView extends AuthedElement {
    * omits it rather than printing a zero the account did not earn.
    */
   private async refreshAuditEventCount(startDateStr: string): Promise<void> {
+    const revision = this.rangeRevision;
     const params = new URLSearchParams();
     params.set('limit', '1');
     params.set('start_date', startDateStr);
@@ -3458,13 +3445,14 @@ export class DashboardView extends AuthedElement {
         ),
         null
       );
+      if (!this.isConnected || revision !== this.rangeRevision) return;
       this.auditEventCount =
         count && typeof count.total === 'number' ? count.total : null;
       this.auditEventCountCapped = count?.total_capped === true;
     } finally {
       // This is the last figure the line waits on: the sessions count landed
       // with the fold, above.
-      this.fetchingAuditTrail = false;
+      if (revision === this.rangeRevision) this.fetchingAuditTrail = false;
     }
   }
 
@@ -3696,6 +3684,7 @@ export class DashboardView extends AuthedElement {
    * this pass so the attention loader can reuse it.
    */
   private async fetchSecondaryDashboardData(startDateStr: string) {
+    const revision = this.rangeRevision;
     this.fetchingAudit = true;
     this.fetchingMCPAndTools = true;
 
@@ -3709,6 +3698,7 @@ export class DashboardView extends AuthedElement {
           started ?? this.fetchAuditOverview(startDateStr)
         )
           .then((overview) => {
+            if (!this.isConnected || revision !== this.rangeRevision) return;
             this.auditGroups = overview.exceptions.groups || [];
             this.auditExceptionsTotal = overview.exceptions.total || 0;
             this.auditEventCount = overview.events_total;
@@ -3722,7 +3712,8 @@ export class DashboardView extends AuthedElement {
           .finally(() => {
             // The audit event count is the last figure the Audit trail line
             // waits on: the sessions count landed with the fold.
-            this.fetchingAuditTrail = false;
+            if (revision === this.rangeRevision)
+              this.fetchingAuditTrail = false;
           });
         const [trackers, issueCount] = await Promise.all([
           this.catchWith403Handling(getTrackers(), [] as Tracker[]),
@@ -3801,26 +3792,24 @@ export class DashboardView extends AuthedElement {
     gatewayStartDate: string,
     range: string = this.gatewayTimeRange
   ): Promise<AccountGatewayUsageSummaryResponse | null> {
+    const revision = this.rangeRevision;
     this.fetchingUsageBreakdown = true;
     try {
       const detailed = await this.catchWith403Handling(
         getAccountGatewayUsageSummary({
           startDate: gatewayStartDate,
           includeBreakdown: true,
-          // Every historical section plus the per-agent totals the
-          // Inventory's Agents and Users tabs read.
-          breakdowns: [
-            'models',
-            'flows',
-            'sessions',
-            'tools',
-            'days',
-            'agents',
-          ],
+          // Include only the sections read by the Usage card and Inventory.
+          breakdowns: ['models', 'flows', 'tool_invocations', 'days', 'agents'],
         }),
         null
       );
-      if (!detailed || range !== this.gatewayTimeRange) {
+      if (
+        !detailed ||
+        !this.isConnected ||
+        revision !== this.rangeRevision ||
+        range !== this.gatewayTimeRange
+      ) {
         return null;
       }
       this.gatewaySummary = detailed;
@@ -3840,13 +3829,19 @@ export class DashboardView extends AuthedElement {
     gatewayStartDate: string,
     range: string = this.gatewayTimeRange
   ): Promise<void> {
+    const revision = this.rangeRevision;
     this.fetchingModelUsage = true;
     try {
       const overview = await this.catchWith403Handling(
-        getAIModelsOverview({ startDate: gatewayStartDate }),
+        getAIModelsUsageOverview({ startDate: gatewayStartDate }),
         null
       );
-      if (overview?.models && range === this.gatewayTimeRange) {
+      if (
+        overview?.models &&
+        this.isConnected &&
+        revision === this.rangeRevision &&
+        range === this.gatewayTimeRange
+      ) {
         this.aiModelOverview = overview.models;
         this.modelUsageRange = range;
       }

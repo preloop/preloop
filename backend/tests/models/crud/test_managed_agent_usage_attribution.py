@@ -17,6 +17,7 @@ from typing import Any, Optional
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -376,11 +377,33 @@ def test_summary_usage_by_agent_reads_the_same_rule(
 ) -> None:
     account = db_session.get(models.Account, test_user.account_id)
     start = NOW - timedelta(days=30)
-    summary = ModelGatewayUsageService(db_session).get_account_summary(
-        account=account,
-        start_date=start,
-        end_date=NOW + timedelta(minutes=1),
-        breakdowns={"agents"},
+    statements: list[str] = []
+
+    def capture_statement(
+        conn: Any,
+        cursor: Any,
+        statement: str,
+        parameters: Any,
+        context: Any,
+        executemany: bool,
+    ) -> None:
+        statements.append(statement)
+
+    bind = db_session.get_bind()
+    event.listen(bind, "before_cursor_execute", capture_statement)
+    try:
+        summary = ModelGatewayUsageService(db_session).get_account_summary(
+            account=account,
+            start_date=start,
+            end_date=NOW + timedelta(minutes=1),
+            breakdowns={"agents"},
+        )
+    finally:
+        event.remove(bind, "before_cursor_execute", capture_statement)
+    assert any("agent_owned_sessions" in statement for statement in statements)
+    assert all(
+        "principal_latest_usage" not in statement and "DISTINCT ON" not in statement
+        for statement in statements
     )
     by_agent = {row.agent_id: row for row in summary.usage_by_agent}
     for agent in (fleet["a"], fleet["b"]):
@@ -395,6 +418,7 @@ def test_summary_usage_by_agent_reads_the_same_rule(
         assert row.estimated_cost == pytest.approx(aggregate["estimated_cost"])
         assert row.request_count == aggregate["total_requests"]
         assert row.token_usage.total_tokens == aggregate["total_tokens"]
+        assert row.last_request_at == aggregate["last_request_at"]
 
 
 # D-05: subscription-routed usage counts in an agent's figures, but not as

@@ -122,6 +122,7 @@
   "GET /api/v1/agents/{agent_id}/shared-sessions": "deny",
   "GET /api/v1/ai-models": "deny",
   "GET /api/v1/ai-models/overview": "deny",
+  "GET /api/v1/ai-models/overview/usage": "deny",
   "GET /api/v1/ai-models/providers/{provider}/available-models": "deny",
   "GET /api/v1/ai-models/{model_id}": "deny",
   "GET /api/v1/ai-models/{model_id}/credentials/marker": "deny",

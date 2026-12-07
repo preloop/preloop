@@ -384,7 +384,7 @@ export class InventoryCard extends LitElement {
   /**
    * Per-tab overrides for {@link usageLoading}. The tabs do not share one
    * usage request: Agents / Users / Tools read the account breakdown, Flows
-   * read executions plus `usage_by_flow`, Models read `ai-models/overview`.
+   * read executions plus `usage_by_flow`, Models read `ai-models/overview/usage`.
    * `null` means "use the shared flag", so a host that sets nothing behaves
    * as it did when every usage column waited on the same breakdown.
    */

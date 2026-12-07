@@ -46,6 +46,8 @@ from preloop.schemas.ai_model import (
     AIModelOwnerFlowUseUpdate,
     AIModelRead,
     AIModelsOverviewResponse,
+    AIModelsUsageOverviewResponse,
+    AIModelUsageOverviewItem,
     AIModelUpdate,
     AIModelInUseDetail,
     AIModelInUseResponse,
@@ -489,6 +491,36 @@ def _apply_tariff_visibility(
     return result
 
 
+def _visible_overview_models(
+    db: Session, current_user: User
+) -> tuple[list[AIModel], set[str]]:
+    """Apply the Models overview visibility and account-default rules."""
+    selectable = crud_ai_model.get_selectable_for_account(
+        db=db,
+        account_id=current_user.account_id,
+        include_built_in=built_in_models_enabled(),
+    )
+    account_default_kinds = crud_ai_model.configured_account_default_kinds(selectable)
+    from preloop.plugins.account_hooks import VISIBLE_AI_MODEL, filter_viewable
+
+    models = [
+        *[model for model in selectable if model.account_id is None],
+        *filter_viewable(
+            db,
+            current_user,
+            VISIBLE_AI_MODEL,
+            [model for model in selectable if model.account_id is not None],
+        ),
+    ]
+    models = [
+        model
+        for model in models
+        if hosted_model_selectable(model)
+        or getattr(current_user, "is_superuser", False) is True
+    ]
+    return models, account_default_kinds
+
+
 @router.get(
     "/ai-models/overview",
     response_model=AIModelsOverviewResponse,
@@ -533,29 +565,7 @@ def get_ai_models_overview(
     # are asked for one model at a time.
     period_start, period_end = normalize_usage_period(start_date, end_date)
     account_id = str(current_user.account_id)
-    models = crud_ai_model.get_selectable_for_account(
-        db=db,
-        account_id=current_user.account_id,
-        include_built_in=built_in_models_enabled(),
-    )
-    account_default_kinds = crud_ai_model.configured_account_default_kinds(models)
-    from preloop.plugins.account_hooks import VISIBLE_AI_MODEL, filter_viewable
-
-    models = [
-        *[model for model in models if model.account_id is None],
-        *filter_viewable(
-            db,
-            current_user,
-            VISIBLE_AI_MODEL,
-            [model for model in models if model.account_id is not None],
-        ),
-    ]
-    models = [
-        model
-        for model in models
-        if hosted_model_selectable(model)
-        or getattr(current_user, "is_superuser", False) is True
-    ]
+    models, account_default_kinds = _visible_overview_models(db, current_user)
     if not models:
         return AIModelsOverviewResponse(
             period_start=period_start,
@@ -663,6 +673,46 @@ def get_ai_models_overview(
         period_end=period_end,
         models=items,
         prior_period_estimated_cost=prior_cost,
+    )
+
+
+@router.get(
+    "/ai-models/overview/usage",
+    response_model=AIModelsUsageOverviewResponse,
+    summary="Get AI Models Usage Overview",
+)
+@heavy_route
+@require_permission("view_ai_models")
+def get_ai_models_usage_overview(
+    start_date: Optional[datetime] = Query(None),
+    end_date: Optional[datetime] = Query(None),
+    db: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_active_user),
+) -> AIModelsUsageOverviewResponse:
+    """Return recorded requests, tokens and cost for each visible model."""
+    period_start, period_end = normalize_usage_period(start_date, end_date)
+    models, _ = _visible_overview_models(db, current_user)
+    model_ids = [str(model.id) for model in models]
+    usage_rows = crud_api_usage.get_gateway_usage_totals_for_models(
+        db,
+        account_id=str(current_user.account_id),
+        start_date=period_start,
+        end_date=period_end,
+        ai_model_ids=model_ids,
+    )
+    items = []
+    for model_id in model_ids:
+        usage = usage_rows.get(model_id)
+        items.append(
+            AIModelUsageOverviewItem(
+                ai_model_id=model_id,
+                total_requests=usage["request_count"] if usage else 0,
+                token_usage=GatewayTokenUsage.from_row(usage),
+                estimated_cost=usage["estimated_cost"] if usage else 0.0,
+            )
+        )
+    return AIModelsUsageOverviewResponse(
+        period_start=period_start, period_end=period_end, models=items
     )
 
 

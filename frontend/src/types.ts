@@ -2222,6 +2222,19 @@ export interface AIModelAliasFailure {
   failed_requests_since?: number | null;
 }
 
+export interface AIModelUsageOverviewItem {
+  ai_model_id: string;
+  total_requests: number;
+  token_usage: GatewayTokenUsage;
+  estimated_cost: number;
+}
+
+export interface AIModelsUsageOverviewResponse {
+  period_start: string;
+  period_end: string;
+  models: AIModelUsageOverviewItem[];
+}
+
 export interface AIModelOverviewItem {
   ai_model_id: string;
   model_name: string;

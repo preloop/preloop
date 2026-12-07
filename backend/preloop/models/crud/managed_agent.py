@@ -712,6 +712,7 @@ def _usage_aggregates_for_principals(
     ownership: Optional[_AgentSessionOwnership] = None,
     include_subscription_usage: bool = True,
     use_stored_totals: bool = False,
+    include_latest_model: bool = True,
 ) -> dict[tuple[str, str], dict[str, Any]]:
     """Return principal-scoped usage totals for many agents in few queries.
 
@@ -726,6 +727,8 @@ def _usage_aggregates_for_principals(
         include_subscription_usage: Read API-equivalent subscription pricing.
             Disable for list reads to avoid parsing historical request metadata.
         use_stored_totals: Use complete stored counters for an all-time list.
+        include_latest_model: Hydrate the latest model and provider labels.
+            Last request timestamps are returned either way.
 
     Returns:
         Mapping from principal tuple to the same aggregate shape produced by
@@ -790,21 +793,13 @@ def _usage_aggregates_for_principals(
             conditions.append(ApiUsage.timestamp <= end_date)
         return conditions
 
+    total_columns = _usage_total_columns()
+    if not include_latest_model:
+        total_columns.append(func.max(ApiUsage.timestamp).label("last_request_at"))
     totals = (
-        select(*_usage_total_columns())
+        select(*total_columns)
         .where(*_principal_usage_filter())
         .lateral("principal_usage_totals")
-    )
-    latest = (
-        select(
-            ApiUsage.model_alias.label("latest_model_alias"),
-            ApiUsage.provider_name.label("latest_provider_name"),
-            ApiUsage.timestamp.label("last_request_at"),
-        )
-        .where(*_principal_usage_filter())
-        .order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc())
-        .limit(1)
-        .lateral("principal_latest_usage")
     )
     # Usage totals include subscription traffic at its recorded marginal cost.
     # Detailed readers also request the API-equivalent estimate. List readers
@@ -814,9 +809,22 @@ def _usage_aggregates_for_principals(
         principal_rows.c.principal_type,
         principal_rows.c.principal_id,
         totals,
-        latest,
     )
-    usage_from = principal_rows.join(totals, true()).outerjoin(latest, true())
+    usage_from = principal_rows.join(totals, true())
+    if include_latest_model:
+        latest = (
+            select(
+                ApiUsage.model_alias.label("latest_model_alias"),
+                ApiUsage.provider_name.label("latest_provider_name"),
+                ApiUsage.timestamp.label("last_request_at"),
+            )
+            .where(*_principal_usage_filter())
+            .order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc())
+            .limit(1)
+            .lateral("principal_latest_usage")
+        )
+        usage_query = usage_query.add_columns(latest)
+        usage_from = usage_from.outerjoin(latest, true())
     if include_subscription_usage:
         subscription = (
             select(*_subscription_columns())
@@ -835,8 +843,9 @@ def _usage_aggregates_for_principals(
             continue
         if int(row.request_count or 0):
             _add_usage_totals(results[key], row)
-        results[key]["latest_model_alias"] = row.latest_model_alias
-        results[key]["latest_provider_name"] = row.latest_provider_name
+        if include_latest_model:
+            results[key]["latest_model_alias"] = row.latest_model_alias
+            results[key]["latest_provider_name"] = row.latest_provider_name
         results[key]["last_request_at"] = row.last_request_at
         if include_subscription_usage:
             _add_subscription(results[key], row)
@@ -889,7 +898,7 @@ def _usage_aggregates_for_principals(
             ):
                 results[key]["last_request_at"] = row.last_request_at
                 newer.add(key)
-        if newer:
+        if include_latest_model and newer:
             # One statement for every owner whose latest request ran in a
             # session it owns: the newest row per owner (DISTINCT ON).
             for row in db.execute(
@@ -2365,6 +2374,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         account_id: str,
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
+        include_latest_model: bool = True,
     ) -> list[dict[str, Any]]:
         """Return every own agent's usage in a window, by the agent rule.
 
@@ -2378,6 +2388,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             account_id: Account whose agents are summed.
             start_date: Inclusive lower bound on the usage timestamp.
             end_date: Inclusive upper bound on the usage timestamp.
+            include_latest_model: Include the latest model and provider labels.
 
         Returns:
             One dict per agent with traffic: ``agent_id`` plus the aggregate.
@@ -2399,6 +2410,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             ],
             start_date=start_date,
             end_date=end_date,
+            include_latest_model=include_latest_model,
             use_stored_totals=(
                 start_date is None and end_date is None and _stored_totals_ready(db)
             ),

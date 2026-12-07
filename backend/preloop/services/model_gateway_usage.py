@@ -305,6 +305,12 @@ class ModelGatewayUsageService:
                 start_date=start_date,
                 end_date=end_date,
             )
+        elif "tool_invocations" in selected:
+            usage_by_tool = ToolUsageStatsService(self.db).get_account_tool_invocations(
+                account_id=str(account.id),
+                start_date=start_date,
+                end_date=end_date,
+            )
         else:
             usage_by_tool = []
         # Opt-in and account-wide: a per-principal filter has no agent split.
@@ -326,6 +332,7 @@ class ModelGatewayUsageService:
                     account_id=str(account.id),
                     start_date=start_date,
                     end_date=end_date,
+                    include_latest_model=False,
                 )
             ]
         else:
