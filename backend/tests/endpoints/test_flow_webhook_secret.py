@@ -283,3 +283,17 @@ def test_native_ci_webhook_returns_note_receipt(
         hook.service.trigger_flow.await_args.kwargs["trigger_event_data"]["payload"]
         == failure
     )
+
+
+def test_webhook_without_concurrency_identity_returns_422(
+    hook: SimpleNamespace,
+) -> None:
+    """Misconfigured generic payloads produce a client-visible error."""
+    hook.row.webhook_config["concurrency"] = {"mode": "skip", "key": "project"}
+    hook.row.config_revision = 7
+    hook.service.trigger_flow.return_value = {"status": "missing_concurrency_key"}
+    response = hook.client.post(
+        f"/api/v1/webhooks/flows/{hook.row.id}/{SECRET}", json={"message": "test alert"}
+    )
+    assert response.status_code == 422
+    assert "concurrency scope" in response.json()["detail"]

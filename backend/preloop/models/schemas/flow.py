@@ -1,5 +1,6 @@
 import json
 import re
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple, Union
 from uuid import UUID
@@ -1531,6 +1532,14 @@ class FlowNotifications(BaseModel):
         default_factory=FlowSuccessNotifications,
         description="Actions to take when the execution succeeds.",
     )
+
+
+def webhook_supersedes_on_update(config: Mapping[str, Any]) -> bool:
+    """Resolve the explicit supersede policy or its legacy setting."""
+    concurrency = config.get("concurrency")
+    if isinstance(concurrency, Mapping):
+        return concurrency.get("mode") == "supersede"
+    return config.get("supersede_on_update") is True
 
 
 class WebhookConcurrencyConfig(BaseModel):

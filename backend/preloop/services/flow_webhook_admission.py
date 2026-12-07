@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -19,6 +20,8 @@ from preloop.models.schemas.flow import CIWebhookConfig, WebhookConcurrencyConfi
 from preloop.services import operator_notes
 from preloop.services.event_webhooks.emitters import emit_agent_note_sent
 from preloop.services.webhook_delivery_dedupe import find_execution_for_delivery
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from preloop.services.flow_trigger_service import FlowTriggerService
@@ -158,9 +161,17 @@ def admit(
     if concurrency:
         key = concurrency_key(service, event, concurrency)
         if key is None:
-            return {"status": "missing_concurrency_key"}
+            if event.get("source") == "webhook":
+                return {"status": "missing_concurrency_key"}
+            logger.info(
+                "Flow %s tracker event has no configured concurrency identity", flow.id
+            )
+            return None
         for active in crud_flow_execution.get_running_by_flow(
-            db, flow_id=flow.id, account_id=flow.account_id
+            db,
+            flow_id=flow.id,
+            account_id=flow.account_id,
+            running_statuses=list(crud_flow_execution.RESOURCE_ACTIVE_STATUSES),
         ):
             if key != concurrency_key(
                 service, active.trigger_event_details or {}, concurrency

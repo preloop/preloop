@@ -2570,9 +2570,8 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         db.refresh(execution)
         return execution
 
-    #: Statuses in which an execution still owns the pull request it is
-    #: bound to, for the pre-check's ``exclude.active_execution``.
-    PRECHECK_ACTIVE_STATUSES = (
+    #: Statuses that still own a resource, including queued and parked runs.
+    RESOURCE_ACTIVE_STATUSES = (
         "PENDING",
         "QUEUED",
         "INITIALIZING",
@@ -2581,6 +2580,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         "WAITING_FOR_HUMAN",
         "WAITING_FOR_CHILDREN",
     )
+    PRECHECK_ACTIVE_STATUSES = RESOURCE_ACTIVE_STATUSES
 
     def active_pull_request_urls(
         self, db: Session, *, account_id: Any, limit: int = 500
@@ -2958,9 +2958,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             db.query(FlowExecution)
             .filter(
                 FlowExecution.id == execution_id,
-                FlowExecution.status.in_(
-                    ("PENDING", "INITIALIZING", "STARTING", "RUNNING")
-                ),
+                FlowExecution.status.in_(self.RESOURCE_ACTIVE_STATUSES),
             )
             .with_for_update()
             .populate_existing()
@@ -2971,6 +2969,8 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         self, db: Session, *, flow_id: uuid.UUID, since: datetime
     ) -> int:
         """Count native CI execution reservations since the UTC day boundary."""
+        if since.tzinfo is not None:
+            since = since.astimezone(timezone.utc).replace(tzinfo=None)
         return (
             db.query(FlowExecution)
             .filter(

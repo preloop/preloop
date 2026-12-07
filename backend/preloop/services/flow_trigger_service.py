@@ -151,11 +151,10 @@ def flow_supersedes_on_update(flow: Any) -> bool:
     Off by default, so a flow that wants every head reviewed keeps today's
     behaviour; the Pull Request Reviewer preset turns it on.
     """
-    mode = _configured_concurrency_mode(flow)
-    if mode is not None:
-        return mode == "supersede"
+    from preloop.models.schemas.flow import webhook_supersedes_on_update
+
     config = getattr(flow, "webhook_config", None)
-    return isinstance(config, dict) and config.get("supersede_on_update") is True
+    return isinstance(config, dict) and webhook_supersedes_on_update(config)
 
 
 def flow_handles_pr_close(flow: Any) -> bool:
@@ -1765,6 +1764,7 @@ class FlowTriggerService:
         source_execution: Optional[FlowExecution] = None,
         authorization_context: AuthorizationContext | None = None,
         ci_review_binding: Optional[Dict[str, Any]] = None,
+        apply_webhook_concurrency: bool = False,
     ) -> Any:
         """Create (or reuse) a PENDING execution and hand it to a worker or local task.
 
@@ -1917,7 +1917,7 @@ class FlowTriggerService:
                 else delivery_key_for_event(event_data)
             )
             if (
-                _configured_concurrency_mode(flow) in {"skip", "forward_as_note"}
+                apply_webhook_concurrency
                 and source_execution is None
                 and retry_of_execution_id is None
                 and not test_mode
@@ -3197,6 +3197,12 @@ class FlowTriggerService:
                         nats_client=nats_client,
                         source_execution=source_execution,
                         ci_review_binding=binding_document,
+                        **(
+                            {"apply_webhook_concurrency": True}
+                            if _configured_concurrency_mode(flow)
+                            in {"skip", "forward_as_note"}
+                            else {}
+                        ),
                     )
                     if (
                         execution is not None

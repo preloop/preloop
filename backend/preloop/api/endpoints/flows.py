@@ -5937,6 +5937,10 @@ async def trigger_flow_via_webhook(
             ),
         )
 
+    if result["status"] == "missing_concurrency_key":
+        raise HTTPException(
+            422, "Webhook payload does not identify the configured concurrency scope"
+        )
     if "id" not in result:
         return {
             "status": "ignored",
