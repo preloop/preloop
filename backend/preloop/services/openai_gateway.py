@@ -12927,6 +12927,11 @@ class OpenAIGatewayService:
             owns_db_session=self._owns_db_session,
         )
         summary_gateway._begin_request_accounting()
+        # Same caller attribution (gateway source, IdP subject) as the request
+        # that triggered the summary, so its usage row is attributed alike.
+        summary_gateway.gateway_attribution = (
+            dict(self.gateway_attribution) if self.gateway_attribution else None
+        )
         # Attribute the usage row to the summarized session without resolving
         # (and possibly creating) one from the credential.
         summary_gateway._resolved_runtime_session_attempted = True

@@ -580,6 +580,7 @@ def _generate_for_session(
 def test_summary_call_is_admitted_and_recorded_as_session_summary_usage() -> None:
     """Every summary call is budget-checked and lands one tagged usage row."""
     service = _service()
+    service.gateway_attribution = {"gateway_source": "direct"}
     service.upstream_backend.completion.return_value = _summary_reply()
     session_id = uuid4()
     children: list[OpenAIGatewayService] = []
@@ -611,6 +612,7 @@ def test_summary_call_is_admitted_and_recorded_as_session_summary_usage() -> Non
     child = children[0]
     assert child is not service
     assert child._resolve_runtime_session() == str(session_id)
+    assert child.gateway_attribution == {"gateway_source": "direct"}
 
 
 def test_plan_refusal_is_recorded_once_and_never_calls_the_model() -> None:

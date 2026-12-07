@@ -1002,9 +1002,13 @@ def test_gateway_request_records_client_request_id_and_supersedes_otlp_row(
     assert usage.meta_data["client_request_id"] == "cr-e2e"
     assert usage.meta_data["telemetry"]["request_id"] == "req_e2e"
     assert _otlp_rows(db_session, test_user.account_id) == []
+    # The session summary the gateway records afterwards is its own row.
     assert (
         db_session.query(ApiUsage)
-        .filter(ApiUsage.account_id == test_user.account_id)
+        .filter(
+            ApiUsage.account_id == test_user.account_id,
+            ApiUsage.endpoint != "session-summary",
+        )
         .count()
         == 1
     )
