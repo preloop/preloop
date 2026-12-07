@@ -695,7 +695,7 @@ func describeEnrollmentPlan(state *enrollmentPlanState) agentPlan {
 	if approvals.State == capabilityStateOn {
 		plan.Disclosures = append(plan.Disclosures, disclosure{
 			ID:      disclosureApprovalsPause,
-			Short:   "Approval hooks: a tool call that policy escalates waits for a person and is denied if nobody answers.",
+			Short:   "Approval hooks: shell commands, file edits and other calls the agent would ask you about go to Preloop, and a request nobody answers is declined when its workflow times out. While no approval workflow exists, the agent's own prompt decides instead; add one in Preloop Console > Approvals to route these requests.",
 			Consent: true, Agents: []string{name}, DocsURL: onboardingDocsURL,
 		})
 	}

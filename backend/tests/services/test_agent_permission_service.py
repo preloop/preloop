@@ -2486,3 +2486,85 @@ async def test_tool_discovery_never_creates_a_human_request(required: bool) -> N
     assert decision == ("deny" if required else "allow")
     assert request_id is None
     service.assert_not_called()
+
+
+def _empty_account_db() -> AsyncMock:
+    """Async DB mock for an account with no approval workflow at all."""
+    empty = MagicMock()
+    empty.first.return_value = None
+    empty.scalar.return_value = None
+    empty.scalars.return_value.first.return_value = None
+    db = AsyncMock()
+    db.execute = AsyncMock(return_value=empty)
+    db.add = MagicMock()
+    return db
+
+
+async def _ask_without_workflow(source: str) -> tuple[Any, AsyncMock, AsyncMock]:
+    """Escalate a Bash call from ``source`` in an account with no workflow."""
+    db = _empty_account_db()
+    approval = MagicMock()
+    approval.id = uuid.uuid4()
+    approval.status = "approved"
+    approval.approver_comment = ""
+    with (
+        patch(
+            "preloop.services.agent_permission_service.get_async_db_session"
+        ) as mock_get_session,
+        patch("preloop.services.approval_service.ApprovalService") as mock_service_cls,
+        patch(
+            "preloop.services.agent_permission_service.resolve_tool_config",
+            new=AsyncMock(return_value=MagicMock(id=uuid.uuid4())),
+        ),
+        patch(
+            "preloop.services.agent_permission_service.apply_native_access_rules",
+            new=AsyncMock(return_value=None),
+        ),
+    ):
+        mock_get_session.return_value.__aenter__.return_value = db
+        mock_service = AsyncMock()
+        mock_service.create_and_notify = AsyncMock(return_value=approval)
+        mock_service_cls.return_value = mock_service
+        result = await request_agent_permission(
+            base_url="http://localhost",
+            account_id=str(uuid.uuid4()),
+            user_id=uuid.uuid4(),
+            managed_agent_id=uuid.uuid4(),
+            runtime_session_id=None,
+            managed_agent_name="Claude Code",
+            source=source,
+            tool_name="Bash",
+            tool_input={"command": "ls"},
+            agent_reasoning=None,
+            client_decision="ask",
+        )
+    return result, db, mock_service.create_and_notify
+
+
+@pytest.mark.asyncio
+async def test_no_workflow_releases_to_the_host_prompt_without_creating_one() -> None:
+    """A fresh account must not get a workflow that blocks every shell call."""
+    (decision, reason, request_id, timed_out), db, create = await _ask_without_workflow(
+        "claude_code"
+    )
+
+    assert decision == "release"
+    assert "No approval workflow" in reason
+    assert request_id is None
+    assert timed_out is False
+    db.add.assert_not_called()
+    create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_no_workflow_keeps_auto_created_workflow_for_runtime_plugins() -> None:
+    """Adapters that cannot defer to a host prompt keep the central gate."""
+    (
+        (decision, _reason, _request_id, _timed_out),
+        db,
+        create,
+    ) = await _ask_without_workflow("openclaw")
+
+    assert decision == "allow"
+    db.add.assert_called_once()
+    create.assert_awaited_once()

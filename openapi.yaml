@@ -37590,7 +37590,8 @@ components:
         native_hook_released:
           type: boolean
           title: Native Hook Released
-          description: Operator released this local hook; defer to host permissions.
+          description: 'Defer to host permissions: an operator released this local
+            hook, or no approval workflow exists for an escalated call.'
           default: false
         decision:
           type: string

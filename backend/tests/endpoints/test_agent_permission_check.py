@@ -1296,3 +1296,27 @@ def test_parked_shell_call_follows_approval_in_audit_and_overview(
         1 - errors,
         0,
     )
+
+
+def test_permission_check_release_defers_to_the_host_prompt(client, db_session):
+    """With no workflow, the service's release becomes a released local hook."""
+    token = _issue_opencode_runtime_token(client)
+    decide = AsyncMock(
+        return_value=("release", "No approval workflow is configured.", None, False)
+    )
+
+    with patch(
+        "preloop.api.endpoints.agent_permission.request_agent_permission", decide
+    ):
+        response = _post_permission_check(
+            client,
+            token,
+            {"source": "claude_code", "tool_name": "Bash", "tool_input": {}},
+        )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["decision"] == "allow"
+    assert body["native_hook_released"] is True
+    assert body["reason"] == "No approval workflow is configured."
+    assert body["request_id"] is None

@@ -785,7 +785,10 @@ class AgentPermissionCheckResponse(BaseModel):
 
     native_hook_released: bool = Field(
         default=False,
-        description="Operator released this local hook; defer to host permissions.",
+        description=(
+            "Defer to host permissions: an operator released this local hook, "
+            "or no approval workflow exists for an escalated call."
+        ),
     )
     decision: str = Field(..., description="'allow' or 'deny'")
     reason: str = ""
@@ -1331,6 +1334,10 @@ async def _agent_permission_check(
     parked = decision == "park"
     if parked:
         decision = "deny"
+    # No approval workflow exists: the host agent's own prompt decides.
+    released = decision == "release"
+    if released:
+        decision = "allow"
     # Claim after the decision, so a Cursor ask response is never called delivered.
     # Copilot has no note carrier. Codex PermissionRequest and Cursor before*
     # hooks defer until carrying output, or become terminal when the run ends.
@@ -1396,6 +1403,7 @@ async def _agent_permission_check(
         ):
             outcome, decided_by = None, None
     return AgentPermissionCheckResponse(
+        native_hook_released=released,
         decision=decision,
         reason=reason,
         request_id=request_id,
