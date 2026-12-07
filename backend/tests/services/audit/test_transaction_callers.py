@@ -802,6 +802,14 @@ async def test_note_prepare_intent_survives_declined_approval(
     from preloop.services import dynamic_fastmcp_http
     from preloop.models.db import session
 
+    # initialize_mcp_with_tools imports the MCP router, which binds
+    # get_db_session at import time in the search and issue endpoints. Import it
+    # before the patch below, or a first import here keeps the patched function
+    # for the rest of the process and later API tests get an iterator as `db`.
+    from preloop.api.endpoints import mcp as _mcp_router  # noqa: F401
+    from preloop.api.endpoints import search
+
+    real_get_db_session = session.get_db_session
     data = committed_data
     caller = UserContext(
         user_id=str(data.user_id), account_id=str(data.account_id), username="example"
@@ -838,6 +846,7 @@ async def test_note_prepare_intent_survives_declined_approval(
     server = initialize_mcp.initialize_mcp_with_tools()
     tool = await server.get_tool("send_note")
     assert await tool.fn(text="Example note") == "declined"
+    assert search.get_db is real_get_db_session
     with data.factory() as observer:
         row = (
             observer.query(models.AuditOutbox)

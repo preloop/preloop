@@ -620,6 +620,27 @@ class ExtensionStateCounts(BaseModel):
     legacy_any_version: int = 0
 
 
+ExtensionVerdict = Literal["needs_decision", "not_allowed", "approved"]
+
+
+class DeviceExtensionCounts(BaseModel):
+    """One device's present extensions, counted by Compliance verdict."""
+
+    fingerprint: str
+    total: int
+    #: Undecided, changed since approval, or content that could not be checked.
+    needs_decision: int
+    not_allowed: int
+    #: Content changed since approval; also counted in ``needs_decision``.
+    changed: int
+
+
+class DeviceExtensionCountList(BaseModel):
+    """Per-device extension counts for the account; devices without any omitted."""
+
+    items: list[DeviceExtensionCounts]
+
+
 class ExtensionDecisionEvent(BaseModel):
     """One recorded change to an account extension decision."""
 

@@ -344,6 +344,47 @@ describe('extension inventory', () => {
     }
   });
 
+  // protects=the Device fleet list's links open the card already filtered,
+  // including the three-state "needs a decision" group; fails_when=the first
+  // request is unfiltered or sends one state instead of the verdict;
+  // no_claim=fixture loader, no server.
+  it('starts from the initial filter the device page passes', async () => {
+    for (const [initial, expected] of [
+      ['needs_decision', { verdict: 'needs_decision', state: undefined }],
+      ['not_allowed', { verdict: undefined, state: 'unapproved' }],
+      ['content_changed', { verdict: undefined, state: 'content_changed' }],
+    ] as const) {
+      const calls: ExtensionFilters[] = [];
+      const element = await fixture<ExtensionInventory>(
+        html`<extension-inventory
+          .fingerprint=${installed.fingerprint}
+          .initialFilter=${initial}
+          .loader=${async (filters: ExtensionFilters) => {
+            calls.push(filters);
+            return devicePage();
+          }}
+          .accessLoader=${async () => ({ view: true, manage: false })}
+          .hashLoader=${async () => []}
+          .modeLoader=${async () => 'block'}
+          .statusLoader=${async () => Promise.reject(new Error('no status'))}
+        ></extension-inventory>`
+      );
+      await waitUntil(() => calls.length >= 1);
+      await element.updateComplete;
+      expect(calls).to.have.length(1);
+      expect({
+        verdict: calls[0].verdict,
+        state: calls[0].state,
+      }).to.deep.equal(expected);
+      const select = element.shadowRoot!.querySelector(
+        'sl-select[label="Approval state"]'
+      ) as HTMLSelectElement;
+      expect(select.value).to.equal(
+        initial === 'not_allowed' ? 'unapproved' : initial
+      );
+    }
+  });
+
   for (const device of [false, true]) {
     // protects=one initial fetch per view; fails_when=lifecycle hooks duplicate
     // requests; no_claim=fixture loaders count calls without a live backend.
