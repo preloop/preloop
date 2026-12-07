@@ -6229,6 +6229,7 @@ paths:
               - flows
               - sessions
               - tools
+              - tool_invocations
               - days
               - agents
               type: string
@@ -6236,12 +6237,18 @@ paths:
           description: Selected breakdowns, repeated for multiple sections. Omitted
             preserves the historical sections (models, flows, sessions, tools, days);
             'agents' is opt-in and returns usage_by_agent, account-wide only (empty
-            when runtime_principal_id is set). Ignored when include_breakdown=false.
+            when runtime_principal_id is set). 'tool_invocations' returns up to 100
+            invocation counts by tool name in usage_by_tool, with no schema costs
+            or agent breakdowns. 'tools' takes precedence when both are selected.
+            Ignored when include_breakdown=false.
           title: Breakdown
         description: Selected breakdowns, repeated for multiple sections. Omitted
           preserves the historical sections (models, flows, sessions, tools, days);
           'agents' is opt-in and returns usage_by_agent, account-wide only (empty
-          when runtime_principal_id is set). Ignored when include_breakdown=false.
+          when runtime_principal_id is set). 'tool_invocations' returns up to 100
+          invocation counts by tool name in usage_by_tool, with no schema costs or
+          agent breakdowns. 'tools' takes precedence when both are selected. Ignored
+          when include_breakdown=false.
       - name: session_limit
         in: query
         required: false
@@ -19165,6 +19172,54 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AIModelsOverviewResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/ai-models/overview/usage:
+    get:
+      tags:
+      - AI Models
+      summary: Get AI Models Usage Overview
+      description: Return recorded requests, tokens and cost for each visible model.
+      operationId: get_ai_models_usage_overview_api_v1_ai_models_overview_usage_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: start_date
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Start Date
+      - name: end_date
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: End Date
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AIModelsUsageOverviewResponse'
         '422':
           description: Validation Error
           content:
@@ -36017,6 +36072,27 @@ components:
       type: object
       title: AIModelUpdate
       description: Schema for updating an existing AIModel entry. All fields are optional.
+    AIModelUsageOverviewItem:
+      properties:
+        ai_model_id:
+          type: string
+          title: Ai Model Id
+        total_requests:
+          type: integer
+          title: Total Requests
+        token_usage:
+          $ref: '#/components/schemas/GatewayTokenUsage'
+        estimated_cost:
+          type: number
+          title: Estimated Cost
+      type: object
+      required:
+      - ai_model_id
+      - total_requests
+      - token_usage
+      - estimated_cost
+      title: AIModelUsageOverviewItem
+      description: Recorded gateway usage for one visible model.
     AIModelUsedByResponse:
       properties:
         agents:
@@ -36086,7 +36162,7 @@ components:
       - period_start
       - period_end
       title: AIModelsOverviewResponse
-      description: 'Batch answer for the Models page and the dashboard inventory tab.
+      description: 'Batch answer for the Models page.
 
 
         Replaces one request per model per panel with a single response, so
@@ -36094,6 +36170,28 @@ components:
         opening the page costs a fixed number of queries no matter how many
 
         models an account has configured.'
+    AIModelsUsageOverviewResponse:
+      properties:
+        period_start:
+          type: string
+          format: date-time
+          title: Period Start
+        period_end:
+          type: string
+          format: date-time
+          title: Period End
+        models:
+          items:
+            $ref: '#/components/schemas/AIModelUsageOverviewItem'
+          type: array
+          title: Models
+      type: object
+      required:
+      - period_start
+      - period_end
+      - models
+      title: AIModelsUsageOverviewResponse
+      description: Usage counters for callers that already have a model inventory.
     AccessRuleCreate:
       properties:
         action:
@@ -36524,6 +36622,12 @@ components:
             $ref: '#/components/schemas/GatewayUsageByTool'
           type: array
           title: Usage By Tool
+        tool_invocations_truncated:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Tool Invocations Truncated
+          description: Whether invocation counts were capped. Only set for tool_invocations.
         usage_by_agent:
           items:
             $ref: '#/components/schemas/GatewayUsageByAgent'

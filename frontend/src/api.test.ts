@@ -37,6 +37,7 @@ import {
   getUsageNudges,
   getAccountGatewayUsageSearch,
   getAccountGatewayUsageSummary,
+  getAIModelsUsageOverview,
   getAccountRuntimeSessionActivityTimeline,
   getAccountRuntimeSessions,
   getCostAnalyticsSummary,
@@ -120,6 +121,42 @@ describe('api', () => {
     });
   });
 
+  describe('getAIModelsUsageOverview', () => {
+    const startDate = '2026-03-01T00:00:00Z';
+
+    it('uses the full response only when an older API does not have the projection', async () => {
+      const expected = { models: [{ ai_model_id: 'configured-model' }] };
+      fetchStub.onFirstCall().resolves(new Response(null, { status: 404 }));
+      fetchStub.onSecondCall().resolves(new Response(JSON.stringify(expected)));
+
+      expect(await getAIModelsUsageOverview({ startDate })).to.deep.equal(
+        expected
+      );
+      const urls = fetchStub
+        .getCalls()
+        .map((call) => new URL(call.args[0], window.location.origin));
+      expect(urls.map((url) => url.pathname)).to.deep.equal([
+        '/api/v1/ai-models/overview/usage',
+        '/api/v1/ai-models/overview',
+      ]);
+      for (const url of urls) {
+        expect(url.searchParams.get('start_date')).to.equal(startDate);
+      }
+    });
+
+    it('reports server failure without issuing the expensive full read', async () => {
+      fetchStub.resolves(new Response(null, { status: 500 }));
+      let error: unknown;
+      try {
+        await getAIModelsUsageOverview({ startDate });
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).to.be.instanceOf(Error);
+      expect(fetchStub.callCount).to.equal(1);
+    });
+  });
+
   describe('tool catalogue projections', () => {
     it('fetches summaries without requesting full definitions', async () => {
       const rows = [{ name: 'example_tool', schema_tokens_estimate: 42 }];
@@ -178,6 +215,33 @@ describe('api', () => {
   });
 
   describe('account gateway projections', () => {
+    it('retries an older API with the historical tool selector', async () => {
+      fetchStub.onFirstCall().resolves(
+        new Response(
+          JSON.stringify({
+            detail: [
+              {
+                type: 'literal_error',
+                input: 'tool_invocations',
+                loc: ['query', 'breakdown', 1],
+              },
+            ],
+          }),
+          { status: 422 }
+        )
+      );
+      fetchStub.onSecondCall().resolves(new Response('{}', { status: 200 }));
+      await getAccountGatewayUsageSummary({
+        breakdowns: ['models', 'tool_invocations'],
+      });
+      expect(fetchStub.callCount).to.equal(2);
+      const url = new URL(fetchStub.secondCall.args[0], window.location.origin);
+      expect(url.searchParams.getAll('breakdown')).to.deep.equal([
+        'models',
+        'tools',
+      ]);
+    });
+
     it('forwards selected sections without changing the reporting period', async () => {
       fetchStub.resolves(new Response('{}', { status: 200 }));
       await getAccountGatewayUsageSummary({

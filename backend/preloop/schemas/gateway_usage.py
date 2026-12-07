@@ -21,7 +21,7 @@ from preloop.utils.agent_kind import (
 UsageBreakdown = Literal["models", "flows", "sessions", "tools", "days", "imported"]
 #: ``agents`` is opt-in: an omitted selection keeps the historical sections.
 GatewayUsageBreakdown = Literal[
-    "models", "flows", "sessions", "tools", "days", "agents"
+    "models", "flows", "sessions", "tools", "tool_invocations", "days", "agents"
 ]
 
 
@@ -1533,6 +1533,10 @@ class AccountGatewayUsageSummaryResponse(BaseModel):
         ),
     )
     usage_by_tool: List[GatewayUsageByTool] = Field(default_factory=list)
+    tool_invocations_truncated: Optional[bool] = Field(
+        default=None,
+        description="Whether invocation counts were capped. Only set for tool_invocations.",
+    )
     usage_by_agent: List[GatewayUsageByAgent] = Field(
         default_factory=list,
         description=(

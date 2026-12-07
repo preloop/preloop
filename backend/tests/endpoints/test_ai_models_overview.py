@@ -13,6 +13,7 @@ from typing import List
 from uuid import uuid4
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
@@ -247,6 +248,71 @@ def test_overview_query_count_does_not_grow_with_model_count(
     # (models, usage aggregate, active sessions, price overrides), not a
     # handful per model.
     assert small.count <= 8
+
+
+def test_usage_overview_matches_recorded_usage_and_skips_inventory_metadata(
+    client: TestClient,
+    db_session: Session,
+    test_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from preloop.api.endpoints import ai_models
+
+    busy = _make_model(db_session, test_user, "busy-model")
+    quiet = _make_model(db_session, test_user, "quiet-model")
+    busy_id = str(busy.id)
+    quiet_id = str(quiet.id)
+    _make_usage(
+        db_session, test_user, model=busy, alias="old-alias", estimated_cost=1.5
+    )
+    _make_usage(
+        db_session,
+        test_user,
+        model=busy,
+        alias="new-alias",
+        estimated_cost=0,
+        status_code=429,
+    )
+    overhead = _make_usage(
+        db_session, test_user, model=busy, alias="new-alias", estimated_cost=20
+    )
+    overhead.meta_data = {"purpose": "governance_test"}
+    _make_usage(
+        db_session,
+        test_user,
+        model=busy,
+        alias="old-alias",
+        minutes_ago=8 * 24 * 60,
+        estimated_cost=50,
+    )
+    db_session.commit()
+
+    fields = ("ai_model_id", "total_requests", "token_usage", "estimated_cost")
+    full_rows = _overview(client, 2)
+
+    def unexpected_query(*args: object, **kwargs: object) -> None:
+        pytest.fail("Usage overview must not fetch session or pricing metadata")
+
+    monkeypatch.setattr(
+        ai_models.crud_runtime_session,
+        "count_active_sessions_by_model",
+        unexpected_query,
+    )
+    monkeypatch.setattr(ai_models, "get_effective_pricing_bulk", unexpected_query)
+
+    response = client.get(
+        "/api/v1/ai-models/overview/usage",
+        params={"start_date": WINDOW_START.isoformat()},
+    )
+    assert response.status_code == 200, response.text
+    rows = {row["ai_model_id"]: row for row in response.json()["models"]}
+    assert rows == {
+        row["ai_model_id"]: {field: row[field] for field in fields} for row in full_rows
+    }
+    assert rows[busy_id]["total_requests"] == 2
+    assert rows[busy_id]["token_usage"]["total_tokens"] == 60
+    assert rows[busy_id]["estimated_cost"] == 1.5
+    assert rows[quiet_id]["total_requests"] == 0
 
 
 def test_overview_excludes_other_accounts(

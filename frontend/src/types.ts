@@ -1790,6 +1790,7 @@ export interface AccountGatewayUsageSummaryResponse {
    */
   total_sessions?: number | null;
   usage_by_tool?: GatewayUsageByTool[];
+  tool_invocations_truncated?: boolean | null;
   /**
    * Per-agent totals in the period (`breakdown=agents`), by the attribution
    * the agents list and agent detail use, so the three agree.
@@ -2223,6 +2224,19 @@ export interface AIModelAliasFailure {
   failed_requests: number;
   /** Failures newer than this model's `failed_since` pair, null when unasked. */
   failed_requests_since?: number | null;
+}
+
+export interface AIModelUsageOverviewItem {
+  ai_model_id: string;
+  total_requests: number;
+  token_usage: GatewayTokenUsage;
+  estimated_cost: number;
+}
+
+export interface AIModelsUsageOverviewResponse {
+  period_start: string;
+  period_end: string;
+  models: AIModelUsageOverviewItem[];
 }
 
 export interface AIModelOverviewItem {

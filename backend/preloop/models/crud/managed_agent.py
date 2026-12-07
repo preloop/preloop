@@ -947,6 +947,7 @@ def _usage_aggregates_for_principals(
     ownership: Optional[_AgentSessionOwnership] = None,
     include_subscription_usage: bool = True,
     use_stored_totals: bool = False,
+    include_latest_model: bool = True,
 ) -> dict[tuple[str, str], dict[str, Any]]:
     """Return principal-scoped usage totals for many agents in few queries.
 
@@ -961,6 +962,7 @@ def _usage_aggregates_for_principals(
         include_subscription_usage: Read API-equivalent subscription pricing.
             Disable for list reads to avoid parsing historical request metadata.
         use_stored_totals: Use complete stored counters for an all-time list.
+        include_latest_model: Resolve the latest model for windowed reads.
 
     Returns:
         Mapping from principal tuple to the same aggregate shape produced by
@@ -1025,44 +1027,41 @@ def _usage_aggregates_for_principals(
             conditions.append(ApiUsage.timestamp <= end_date)
         return conditions
 
+    total_columns = _usage_total_columns()
+    if not include_latest_model:
+        total_columns.append(func.max(ApiUsage.timestamp).label("last_request_at"))
     totals = (
-        select(*_usage_total_columns())
+        select(*total_columns)
         .where(*_principal_usage_filter())
         .lateral("principal_usage_totals")
-    )
-    # Recency only: the model comes from the agent's own calls (below).
-    latest = (
-        select(ApiUsage.timestamp.label("last_request_at"))
-        .where(*_principal_usage_filter())
-        .order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc())
-        .limit(1)
-        .lateral("principal_latest_usage")
-    )
-    # Usage totals include subscription traffic at its recorded marginal cost.
-    # Detailed readers also request the API-equivalent estimate. List readers
-    # skip that aggregate: extracting its price detoasts historical JSON even
-    # when the subscription index finds the matching rows efficiently.
-    own_call = _own_call_lateral(
-        account_id=account_id,
-        principal_type=principal_rows.c.principal_type,
-        principal_id=principal_rows.c.principal_id,
-        window=[
-            *([ApiUsage.timestamp >= start_date] if start_date else []),
-            *([ApiUsage.timestamp <= end_date] if end_date else []),
-        ],
     )
     usage_query = select(
         principal_rows.c.principal_type,
         principal_rows.c.principal_id,
         totals,
-        latest,
-        own_call,
     )
-    usage_from = (
-        principal_rows.join(totals, true())
-        .outerjoin(latest, true())
-        .outerjoin(own_call, true())
-    )
+    usage_from = principal_rows.join(totals, true())
+    if include_latest_model:
+        # Recency includes internal calls; the model comes from the agent's own calls.
+        latest = (
+            select(ApiUsage.timestamp.label("last_request_at"))
+            .where(*_principal_usage_filter())
+            .order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc())
+            .limit(1)
+            .lateral("principal_latest_usage")
+        )
+        own_call = _own_call_lateral(
+            account_id=account_id,
+            principal_type=principal_rows.c.principal_type,
+            principal_id=principal_rows.c.principal_id,
+            window=[
+                *([ApiUsage.timestamp >= start_date] if start_date else []),
+                *([ApiUsage.timestamp <= end_date] if end_date else []),
+            ],
+        )
+        usage_query = usage_query.add_columns(latest, own_call)
+        usage_from = usage_from.outerjoin(latest, true()).outerjoin(own_call, true())
+    # Detailed readers include the API-equivalent price of subscription traffic.
     if include_subscription_usage:
         subscription = (
             select(*_subscription_columns())
@@ -1080,7 +1079,8 @@ def _usage_aggregates_for_principals(
         key = (row.principal_type, row.principal_id)
         if key not in results:
             continue
-        own_calls[key] = row
+        if include_latest_model:
+            own_calls[key] = row
         if int(row.request_count or 0):
             _add_usage_totals(results[key], row)
         results[key]["last_request_at"] = row.last_request_at
@@ -1157,21 +1157,22 @@ def _usage_aggregates_for_principals(
                 if key in results:
                     _add_subscription(results[key], row)
 
-    # The model is the agent's own newest call: Preloop's summaries and
-    # reviews recorded under the agent run on another model.
-    _apply_latest_agent_models(
-        results,
-        _latest_agent_models(
-            db,
-            account_id=account_id,
-            principals=unique_principals,
-            ownership=ownership,
-            start_date=start_date,
-            end_date=end_date,
-            principal_rows=own_calls,
-        ),
-        unique_principals,
-    )
+    if include_latest_model:
+        # The model is the agent's own newest call: Preloop's summaries and
+        # reviews recorded under the agent run on another model.
+        _apply_latest_agent_models(
+            results,
+            _latest_agent_models(
+                db,
+                account_id=account_id,
+                principals=unique_principals,
+                ownership=ownership,
+                start_date=start_date,
+                end_date=end_date,
+                principal_rows=own_calls,
+            ),
+            unique_principals,
+        )
     return results
 
 
@@ -2599,6 +2600,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         account_id: str,
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
+        include_latest_model: bool = True,
     ) -> list[dict[str, Any]]:
         """Return every own agent's usage in a window, by the agent rule.
 
@@ -2612,6 +2614,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             account_id: Account whose agents are summed.
             start_date: Inclusive lower bound on the usage timestamp.
             end_date: Inclusive upper bound on the usage timestamp.
+            include_latest_model: Resolve the latest model for windowed reads.
 
         Returns:
             One dict per agent with traffic: ``agent_id`` plus the aggregate.
@@ -2633,6 +2636,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             ],
             start_date=start_date,
             end_date=end_date,
+            include_latest_model=include_latest_model,
             use_stored_totals=(
                 start_date is None and end_date is None and _stored_totals_ready(db)
             ),
