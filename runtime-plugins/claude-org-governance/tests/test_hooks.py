@@ -1377,8 +1377,6 @@ def test_claim_finds_claude_outside_path(device: Device) -> None:
     at its usual per-user location but not on PATH; fails_when=the claim is
     sent with an empty organization id (the server answers 422 and nothing
     enrolls); no_claim=other install locations are listed in lib.sh."""
-    if device.shell == "powershell":
-        pytest.skip("the PowerShell arm resolves claude through Get-Command")
     path_without_claude(device)
     local = device.home / ".local/bin"
     local.mkdir(parents=True)
@@ -1397,8 +1395,6 @@ def test_claim_without_claude_is_reported_not_silent(device: Device) -> None:
     session start; fails_when=it posts a claim with an empty organization id,
     or the failure is visible nowhere, or the message repeats;
     no_claim=how Claude Code renders systemMessage is checked live."""
-    if device.shell == "powershell":
-        pytest.skip("the PowerShell arm resolves claude through Get-Command")
     path_without_claude(device)
     assert device.run_script("inventory.sh").code == 0
     assert device.server.calls("POST /api/v1/claude-org/devices/claim") == []
@@ -1445,3 +1441,16 @@ def test_bootstrap_state_is_enrolled_after_the_handoff(device: Device) -> None:
     device.run_script("bootstrap.sh", "start")
     assert (device.data / "bootstrap-state").read_text() == "enrolled"
     assert (device.data / "bootstrap-reason").read_text() == ""
+
+
+@posix_only
+def test_notice_and_claim_failure_share_one_system_message(device: Device) -> None:
+    """protects=when the organization notice and a claim failure are both due,
+    SessionStart prints one JSON document carrying both; fails_when=stdout
+    holds two concatenated documents; no_claim=how Claude Code renders it."""
+    session_and_wait(device)
+    (device.data / "claim-failed").write_text("claude_not_found")
+    run = device.run_hook("SessionStart", '{"source":"startup"}')
+    message = json.loads(run.stdout)["systemMessage"]
+    assert message.startswith("Your organization (Example Org) uses Preloop")
+    assert "could not register this device" in message

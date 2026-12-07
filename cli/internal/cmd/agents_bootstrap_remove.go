@@ -145,6 +145,31 @@ func absentOrgBootstrapHomeArtifacts() []string {
 	return absent
 }
 
+// orgBootstrapHomeArtifacts decides which artifacts a removal may delete: the
+// recorded list; for a state an older CLI wrote (no list) but that enrolled,
+// the artifacts absent or created at or after the enrollment (its runner made
+// them); otherwise the ones absent now.
+func orgBootstrapHomeArtifacts(previous *orgBootstrapState) []string {
+	if previous != nil && previous.HomeArtifacts != nil {
+		return previous.HomeArtifacts
+	}
+	if previous == nil || previous.EnrolledAt == nil {
+		return absentOrgBootstrapHomeArtifacts()
+	}
+	artifacts := []string{}
+	home, err := orgBootstrapConfigDir()
+	if err != nil {
+		return artifacts
+	}
+	for _, name := range orgBootstrapHomeArtifactNames {
+		info, err := os.Lstat(filepath.Join(home, name))
+		if errors.Is(err, os.ErrNotExist) || (err == nil && !info.ModTime().Before(*previous.EnrolledAt)) {
+			artifacts = append(artifacts, name)
+		}
+	}
+	return artifacts
+}
+
 // removeOrgBootstrapHomeArtifacts deletes the recorded artifacts. Names come
 // from the state file, so only the known artifact names are honoured.
 func removeOrgBootstrapHomeArtifacts(names []string) {

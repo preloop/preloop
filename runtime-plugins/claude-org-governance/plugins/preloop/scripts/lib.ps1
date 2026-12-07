@@ -549,8 +549,12 @@ function Get-DecisionsHeader([string]$Key) {
 # Get-ClaudeExe finds Claude Code: on PATH, else its usual install locations
 # (an IDE or an absolute-path launch can run hooks with a reduced PATH).
 function Get-ClaudeExe {
-    $cmd = Get-Command claude -ErrorAction SilentlyContinue
-    if ($null -ne $cmd) { return [string]$cmd.Source }
+    $cmd = Get-Command claude -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -ne $cmd) {
+        if ($cmd.CommandType -in 'Application', 'ExternalScript') { return [string]$cmd.Source }
+        # A function or alias wrapper: let PowerShell resolve it by name.
+        return 'claude'
+    }
     $h = Get-HomeDir
     $candidates = @(
         (Join-Path $h '.local/bin/claude'), (Join-Path $h '.local/bin/claude.exe'),

@@ -1,10 +1,14 @@
 package cmd
 
 import (
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/preloop/preloop/cli/internal/config"
 	"github.com/preloop/preloop/cli/internal/telemetry"
@@ -51,5 +55,45 @@ func TestOrgBootstrapRemoveDeletesTheCLIArtifactsItCreated(t *testing.T) {
 	}
 	if logPath, _ := orgBootstrapLogPath(); fileSHA256(logPath) == "" {
 		t.Error("log removed")
+	}
+}
+
+// protects=a device bootstrapped by an older CLI (state without
+// home_artifacts) still gets the artifacts its runner created removed;
+// fails_when=files created after enrollment are treated as pre-existing, or a
+// file older than the enrollment is recorded; no_claim=mtime is the only
+// evidence of who created a file.
+func TestOrgBootstrapHomeArtifactsForAnUpgradedState(t *testing.T) {
+	newOrgTestFixture(t)
+	home, err := orgBootstrapConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	enrolled := time.Now().Add(-time.Hour)
+	older := filepath.Join(home, version.LastCheckFile)
+	if err := os.WriteFile(older, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(older, enrolled.Add(-time.Hour), enrolled.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, config.ClientIDFile), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := orgBootstrapHomeArtifacts(&orgBootstrapState{EnrolledAt: &enrolled})
+	want := []string{config.ClientIDFile, telemetry.CountersFile}
+	if !slices.Equal(got, want) {
+		t.Fatalf("artifacts = %v, want %v", got, want)
+	}
+	recorded := []string{}
+	if got := orgBootstrapHomeArtifacts(&orgBootstrapState{HomeArtifacts: recorded, EnrolledAt: &enrolled}); got == nil || len(got) != 0 {
+		t.Fatalf("a recorded empty list was recomputed: %v", got)
+	}
+	data, _ := json.Marshal(orgBootstrapState{HomeArtifacts: recorded})
+	if !strings.Contains(string(data), `"home_artifacts":[]`) {
+		t.Fatalf("an empty list is not persisted: %s", data)
 	}
 }

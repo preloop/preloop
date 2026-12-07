@@ -81,7 +81,7 @@ type orgBootstrapState struct {
 	// HomeArtifacts names the CLI's own files in ~/.preloop (client id, usage
 	// counters, version check stamp) that did not exist when the bootstrap
 	// first ran. A removal deletes them, and only them.
-	HomeArtifacts []string   `json:"home_artifacts,omitempty"`
+	HomeArtifacts []string   `json:"home_artifacts"`
 	EnrolledAt    *time.Time `json:"enrolled_at,omitempty"`
 	UpdatedAt     time.Time  `json:"updated_at"`
 }
@@ -500,11 +500,7 @@ func runOrgBootstrap(opts orgBootstrapOptions, deps orgBootstrapDeps, out io.Wri
 			previous.RunnerID, previous.AccountSlug, previous.Fingerprint, previous.EnrolledAt
 		state.State, state.CLIVersion = previous.State, previous.CLIVersion
 	}
-	if previous != nil && previous.HomeArtifacts != nil {
-		state.HomeArtifacts = previous.HomeArtifacts
-	} else {
-		state.HomeArtifacts = absentOrgBootstrapHomeArtifacts()
-	}
+	state.HomeArtifacts = orgBootstrapHomeArtifacts(previous)
 
 	// Step 3: policy and salt.
 	stepStart = time.Now()
