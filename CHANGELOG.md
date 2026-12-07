@@ -95,6 +95,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `preloop agents offboard "Claude Code"`: when the login restore cannot use
+  its store, the error now names the store it checked (Keychain item or
+  credentials file), why that store was chosen (recorded at enrollment, or
+  assumed because none was recorded) and the cause, such as a Keychain that is
+  locked or unreachable from an SSH session (`security` exit 36). It no longer
+  suggests a `sync-credentials` file-selection option that does not exist.
+
 - Runtime session summaries were blank for accounts whose default model is a
   reasoning model: the summary call allowed 80 output tokens, the hidden
   reasoning pass used all of them and the empty reply was dropped without a
