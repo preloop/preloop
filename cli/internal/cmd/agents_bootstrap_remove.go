@@ -91,7 +91,8 @@ func removeOrgBootstrap(kind string, fromService bool, out io.Writer) error {
 		return err
 	}
 	if state != nil {
-		removeOrgBootstrapHomeArtifacts(state.HomeArtifacts)
+		// A state an older CLI wrote has no list: derive it the same way.
+		removeOrgBootstrapHomeArtifacts(orgBootstrapHomeArtifacts(state))
 	}
 	if kind == orgStateOffboarded {
 		_ = postOrgBootstrapStatus(client, orgStateOffboarded, "")

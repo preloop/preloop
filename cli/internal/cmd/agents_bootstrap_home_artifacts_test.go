@@ -97,3 +97,35 @@ func TestOrgBootstrapHomeArtifactsForAnUpgradedState(t *testing.T) {
 		t.Fatalf("an empty list is not persisted: %s", data)
 	}
 }
+
+// protects=`--remove` on a device whose state an older CLI wrote (no
+// home_artifacts) removes the artifacts its runner created after enrolling;
+// fails_when=they stay; no_claim=none beyond protects.
+func TestOrgBootstrapRemoveOnAnUpgradedStateDeletesArtifacts(t *testing.T) {
+	f := newOrgTestFixture(t)
+	if _, err := f.enroll(true); err != nil {
+		t.Fatal(err)
+	}
+	state, err := readOrgBootstrapState()
+	if err != nil || state.EnrolledAt == nil {
+		t.Fatalf("state = %+v, %v", state, err)
+	}
+	state.HomeArtifacts = nil // as written by an older CLI
+	if err := writeOrgBootstrapState(state); err != nil {
+		t.Fatal(err)
+	}
+	home, _ := orgBootstrapConfigDir()
+	for _, name := range []string{config.ClientIDFile, telemetry.CountersFile} {
+		if err := os.WriteFile(filepath.Join(home, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := removeOrgBootstrap(orgStateOffboarded, false, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{config.ClientIDFile, telemetry.CountersFile} {
+		if _, err := os.Stat(filepath.Join(home, name)); !os.IsNotExist(err) {
+			t.Errorf("%s remains after removal: %v", name, err)
+		}
+	}
+}
