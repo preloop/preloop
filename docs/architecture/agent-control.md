@@ -573,9 +573,9 @@ harness id, original directory and shell-quoted resume command. Existing rows
 with no recorded launch directory do not invent one from a later cwd.
 
 An older native session with no recorded launch directory is not automatically
-resumed from its last-seen cwd. An unowned legacy session without recent activity
-is refused with a local recovery instruction instead of accepting a note that
-may never arrive. A fresh session-start hook records process ownership so a
+resumed from its last-seen cwd. An unowned session without recent activity
+refuses a Talk prompt with a local recovery instruction. A note to it is
+queued for the session's next hook and expires after 24 hours if none comes. A fresh session-start hook records process ownership so a
 local terminal resume supersedes stale sidecar ownership.
 
 

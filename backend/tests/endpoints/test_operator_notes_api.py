@@ -1851,3 +1851,63 @@ def test_focused_note_is_included_beyond_recent_activity_page(
         for item in unrelated.json()["items"]
         if item["metadata"].get("note_id") == created["note_id"]
     ]
+
+
+@pytest.mark.parametrize("target", ["alias", "session", "children_latest"])
+def test_note_to_a_quiet_worker_of_an_old_conductor_is_queued(
+    client: TestClient, db_session: Session, test_user: User, target: str
+) -> None:
+    """A days-old conductor can steer a worker that has been quiet for hours.
+
+    Ownership of a quiet hook-only session cannot be confirmed, but a note
+    needs no owner: it waits for the worker's next hook or expires. Refusing
+    it with 409 left the conductor no way to reach its own workers.
+    """
+    enrolled = client.post(
+        TOKEN_URL,
+        json={
+            "session_source_type": "claude_code",
+            "session_source_id": "worker-machine",
+            "session_reference": "/workspace",
+        },
+    )
+    assert enrolled.status_code == 201, enrolled.text
+    headers = {"Authorization": f"Bearer {enrolled.json()['token']}"}
+    parent = _start_run(client, enrolled.json()["token"], "conductor")
+    started = client.post(
+        SESSION_START_URL,
+        json={
+            "session_id": "worker",
+            "source": "claude_code",
+            "parent_session_id": parent,
+            "alias": "example-task",
+        },
+        headers=headers,
+    )
+    assert started.status_code == 200, started.text
+    assert started.json()["alias"] == "example-task"
+    child_id = started.json()["runtime_session_id"]
+    stale = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=3)
+    for row in db_session.query(RuntimeSession).filter(
+        RuntimeSession.account_id == test_user.account_id
+    ):
+        row.started_at = row.last_activity_at = stale
+        row.control_owned = None
+    db_session.flush()
+
+    body: dict = {"text": "Rebase on main."}
+    if target == "alias":
+        body["alias"] = "example-task"
+    elif target == "session":
+        body["runtime_session_id"] = child_id
+    else:
+        body |= {"children": "latest", "parent_session_id": parent}
+    created = client.post(NOTES_URL, json=body)
+    assert created.status_code == 201, created.text
+    note = created.json()
+    assert note["runtime_session_id"] == child_id
+    assert note["state"] == "pending"
+
+    delivery = client.post(PENDING_URL, json={"session_id": "worker"}, headers=headers)
+    assert delivery.status_code == 200, delivery.text
+    assert [n["note_id"] for n in delivery.json()["notes"]] == [note["note_id"]]
