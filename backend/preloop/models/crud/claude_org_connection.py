@@ -33,6 +33,7 @@ UPDATABLE_FIELDS = frozenset(
         "decision_max_age_seconds",
         "block_sections",
         "block_copied_revision",
+        "telemetry_tool_details",
     }
 )
 
@@ -178,6 +179,13 @@ class CRUDClaudeOrgConnection(CRUDBase[ClaudeOrgConnection]):
     ) -> None:
         """Stage the encrypted composer copy in the issuing or revoking transaction."""
         connection.enrollment_key_sealed = key
+        db.add(connection)
+
+    def store_telemetry_key(
+        self, db: Session, connection: ClaudeOrgConnection, key: str | None
+    ) -> None:
+        """Stage the sealed telemetry ingest key for the composed block (#2869)."""
+        connection.telemetry_key_sealed = key
         db.add(connection)
 
     def delete_connection(

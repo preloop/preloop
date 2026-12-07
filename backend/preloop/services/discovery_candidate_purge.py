@@ -18,6 +18,7 @@ from preloop.models.crud import (
     crud_discovery_device,
     crud_discovery_observation,
     crud_extension_content,
+    crud_extension_load_evidence,
 )
 from preloop.models.db.session import get_db_session
 from preloop.services.service_roles import (
@@ -45,7 +46,10 @@ def run_discovery_candidate_purge_once() -> int:
         # After the inventory purge: content whose last inventory row just
         # went is deleted in the same pass.
         contents_deleted = int(crud_extension_content.purge(db))
+        evidence_deleted = int(crud_extension_load_evidence.purge_expired(db))
         db.commit()
+        if evidence_deleted:
+            logger.info("Purged %s extension load evidence row(s)", evidence_deleted)
         if contents_deleted:
             logger.info("Purged %s extension content row(s)", contents_deleted)
         if observations_deleted:
@@ -56,7 +60,13 @@ def run_discovery_candidate_purge_once() -> int:
             logger.info("Purged %s stale discovery candidate(s)", deleted)
         if devices_cleared:
             logger.info("Erased details of %s stale device(s)", devices_cleared)
-        return deleted + observations_deleted + contents_deleted + devices_cleared
+        return (
+            deleted
+            + observations_deleted
+            + contents_deleted
+            + devices_cleared
+            + evidence_deleted
+        )
     finally:
         db.close()
 

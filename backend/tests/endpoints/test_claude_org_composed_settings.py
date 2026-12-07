@@ -179,20 +179,73 @@ def test_patch_rejects_unknown_sections(client: TestClient, org: dict) -> None:
     """protects=only known sections and sha256 revisions are stored;
     fails_when=arbitrary strings reach the connection row;
     no_claim=none beyond protects."""
-    bad = client.patch(f"{API}/{org['id']}", json={"block_sections": ["telemetry"]})
+    bad = client.patch(f"{API}/{org['id']}", json={"block_sections": ["traces"]})
     assert bad.status_code == 422
     bad = client.patch(f"{API}/{org['id']}", json={"block_copied_revision": "x"})
     assert bad.status_code == 422
 
 
-def test_telemetry_option_is_explicit_until_supported(
-    client: TestClient, org: dict
+def _ingest_keys(db: Session, user: models.User, connection_id: str) -> list[Any]:
+    from preloop.models.crud import crud_api_key
+
+    return crud_api_key.list_active_by_context_value(
+        db,
+        account_id=user.account_id,
+        context_key="claude_org_connection_id",
+        value=connection_id,
+        scopes=["telemetry:ingest"],
+    )
+
+
+def test_telemetry_section_mints_a_bound_ingest_key(
+    client: TestClient, db_session: Session, test_user: models.User, org: dict
 ) -> None:
-    """protects=an unsupported telemetry request is explained;
-    fails_when=the block pretends to collect telemetry; no_claim=C7 ingestion."""
-    result = _settings(client, org["id"], telemetry=True)
-    assert result["warnings"] == ["Telemetry evidence is unavailable on this instance."]
+    """protects=saving the telemetry section mints one telemetry:ingest key
+    bound to the connection and the block carries it with the receiver URL;
+    the tool details switch drops OTEL_LOG_TOOL_DETAILS; saving again mints
+    nothing new; fails_when=no key, a second key, an unbound key, or the
+    switch is ignored; no_claim=the console wording (frontend tests)."""
+    saved = _patch(client, org["id"], block_sections=["tools", "telemetry"])
+    assert saved["block_sections"] == ["telemetry", "tools"]
+    assert saved["telemetry_tool_details"] is True
+    keys = _ingest_keys(db_session, test_user, org["id"])
+    assert len(keys) == 1
+    env = _settings(client, org["id"])["composed_settings"]["env"]
+    assert env["OTEL_EXPORTER_OTLP_ENDPOINT"].endswith("/api/v1/telemetry/otlp")
+    token = env["OTEL_EXPORTER_OTLP_HEADERS"].removeprefix("Authorization=Bearer ")
+    from preloop.models.crud import crud_api_key
+
+    assert crud_api_key.get_by_key(db_session, key=token).id == keys[0].id
+    assert env["OTEL_LOG_TOOL_DETAILS"] == "1"
+    _patch(client, org["id"], telemetry_tool_details=False)
+    assert len(_ingest_keys(db_session, test_user, org["id"])) == 1
+    env = _settings(client, org["id"])["composed_settings"]["env"]
+    assert "OTEL_LOG_TOOL_DETAILS" not in env
+
+
+def test_rotation_and_revocation_cover_the_ingest_key(
+    client: TestClient, db_session: Session, test_user: models.User, org: dict
+) -> None:
+    """protects=rotating the enrollment key rotates the ingest key too (old
+    one gets the grace period, block carries the new one) and revoking kills
+    both; fails_when=the ingest key survives a revoke or the block keeps the
+    old key after a rotation; no_claim=seats picking up the new block."""
+    _patch(client, org["id"], block_sections=["telemetry"])
+    first = _settings(client, org["id"])["composed_settings"]["env"]
+    rotated = client.post(f"{API}/{org['id']}/enrollment-key/rotate")
+    assert rotated.status_code == 200, rotated.text
+    keys = _ingest_keys(db_session, test_user, org["id"])
+    assert len(keys) == 2
+    assert sorted(key.expires_at is None for key in keys) == [False, True]
+    second = _settings(client, org["id"])["composed_settings"]["env"]
+    assert second["OTEL_EXPORTER_OTLP_HEADERS"] != first["OTEL_EXPORTER_OTLP_HEADERS"]
+    revoked = client.post(f"{API}/{org['id']}/enrollment-key/revoke")
+    assert revoked.status_code == 200
+    db_session.expire_all()
+    assert _ingest_keys(db_session, test_user, org["id"]) == []
+    result = _settings(client, org["id"])
     assert "env" not in result["composed_settings"]
+    assert any("telemetry ingest key" in w for w in result["warnings"])
 
 
 def test_block_requires_account_admin(

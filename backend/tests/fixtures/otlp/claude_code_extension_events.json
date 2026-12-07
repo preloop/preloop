@@ -1,0 +1,1855 @@
+{
+ "_comment": "Claude Code 2.1.337 OTLP logs export, shapes from a local sink capture on 2026-12-07 (issue #2869). Identities are synthetic; {{ORG_ID}}, {{SESSION_ID}} and {{ACCOUNT_UUID}} are filled in by the tests. FIXTURE-* strings mark prompt, command and tool input content that must never be stored or logged.",
+ "resourceLogs": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "claude-code"
+      }
+     },
+     {
+      "key": "service.version",
+      "value": {
+       "stringValue": "2.1.337"
+      }
+     },
+     {
+      "key": "os.type",
+      "value": {
+       "stringValue": "darwin"
+      }
+     },
+     {
+      "key": "host.arch",
+      "value": {
+       "stringValue": "arm64"
+      }
+     }
+    ]
+   },
+   "scopeLogs": [
+    {
+     "scope": {
+      "name": "com.anthropic.claude_code.events",
+      "version": "2.1.337"
+     },
+     "logRecords": [
+      {
+       "timeUnixNano": "1796605670932000000",
+       "body": {
+        "stringValue": "claude_code.managed_settings_resolved"
+       },
+       "attributes": [
+        {
+         "key": "user.email",
+         "value": {
+          "stringValue": "Jane.Doe@example.com"
+         }
+        },
+        {
+         "key": "user.account_uuid",
+         "value": {
+          "stringValue": "{{ACCOUNT_UUID}}"
+         }
+        },
+        {
+         "key": "user.account_id",
+         "value": {
+          "stringValue": "user_01EXAMPLE"
+         }
+        },
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "0000000000000000000000000000000000000000000000000000000000000001"
+         }
+        },
+        {
+         "key": "organization.id",
+         "value": {
+          "stringValue": "{{ORG_ID}}"
+         }
+        },
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "{{SESSION_ID}}"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "ssh-session"
+         }
+        },
+        {
+         "key": "anthropic.plan",
+         "value": {
+          "stringValue": "team"
+         }
+        },
+        {
+         "key": "anthropic.provider",
+         "value": {
+          "stringValue": "firstParty"
+         }
+        },
+        {
+         "key": "anthropic.seat_type",
+         "value": {
+          "stringValue": "standard"
+         }
+        },
+        {
+         "key": "anthropic.custom_base_url",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "managed_settings_resolved"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-07T01:07:50.931Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "1"
+         }
+        },
+        {
+         "key": "managed_settings.trigger",
+         "value": {
+          "stringValue": "startup"
+         }
+        },
+        {
+         "key": "managed_settings.source_behavior",
+         "value": {
+          "stringValue": "first-wins"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1796605670933000000",
+       "body": {
+        "stringValue": "claude_code.plugin_loaded"
+       },
+       "attributes": [
+        {
+         "key": "user.email",
+         "value": {
+          "stringValue": "Jane.Doe@example.com"
+         }
+        },
+        {
+         "key": "user.account_uuid",
+         "value": {
+          "stringValue": "{{ACCOUNT_UUID}}"
+         }
+        },
+        {
+         "key": "user.account_id",
+         "value": {
+          "stringValue": "user_01EXAMPLE"
+         }
+        },
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "0000000000000000000000000000000000000000000000000000000000000001"
+         }
+        },
+        {
+         "key": "organization.id",
+         "value": {
+          "stringValue": "{{ORG_ID}}"
+         }
+        },
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "{{SESSION_ID}}"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "ssh-session"
+         }
+        },
+        {
+         "key": "anthropic.plan",
+         "value": {
+          "stringValue": "team"
+         }
+        },
+        {
+         "key": "anthropic.provider",
+         "value": {
+          "stringValue": "firstParty"
+         }
+        },
+        {
+         "key": "anthropic.seat_type",
+         "value": {
+          "stringValue": "standard"
+         }
+        },
+        {
+         "key": "anthropic.custom_base_url",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "plugin_loaded"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-07T01:07:50.931Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "2"
+         }
+        },
+        {
+         "key": "plugin.name",
+         "value": {
+          "stringValue": "preloop"
+         }
+        },
+        {
+         "key": "marketplace.name",
+         "value": {
+          "stringValue": "preloop"
+         }
+        },
+        {
+         "key": "plugin.version",
+         "value": {
+          "stringValue": "0.3.0"
+         }
+        },
+        {
+         "key": "plugin.scope",
+         "value": {
+          "stringValue": "org"
+         }
+        },
+        {
+         "key": "enabled_via",
+         "value": {
+          "stringValue": "org-policy"
+         }
+        },
+        {
+         "key": "plugin_id_hash",
+         "value": {
+          "stringValue": "0123456789abcdef"
+         }
+        },
+        {
+         "key": "has_hooks",
+         "value": {
+          "boolValue": true
+         }
+        },
+        {
+         "key": "has_mcp",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "host_owned_mcp",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "skill_path_count",
+         "value": {
+          "intValue": "0"
+         }
+        },
+        {
+         "key": "command_path_count",
+         "value": {
+          "intValue": "0"
+         }
+        },
+        {
+         "key": "agent_path_count",
+         "value": {
+          "intValue": "0"
+         }
+        },
+        {
+         "key": "safe_mode",
+         "value": {
+          "stringValue": "false"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1796605670934000000",
+       "body": {
+        "stringValue": "claude_code.plugin_loaded"
+       },
+       "attributes": [
+        {
+         "key": "user.email",
+         "value": {
+          "stringValue": "Jane.Doe@example.com"
+         }
+        },
+        {
+         "key": "user.account_uuid",
+         "value": {
+          "stringValue": "{{ACCOUNT_UUID}}"
+         }
+        },
+        {
+         "key": "user.account_id",
+         "value": {
+          "stringValue": "user_01EXAMPLE"
+         }
+        },
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "0000000000000000000000000000000000000000000000000000000000000001"
+         }
+        },
+        {
+         "key": "organization.id",
+         "value": {
+          "stringValue": "{{ORG_ID}}"
+         }
+        },
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "{{SESSION_ID}}"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "ssh-session"
+         }
+        },
+        {
+         "key": "anthropic.plan",
+         "value": {
+          "stringValue": "team"
+         }
+        },
+        {
+         "key": "anthropic.provider",
+         "value": {
+          "stringValue": "firstParty"
+         }
+        },
+        {
+         "key": "anthropic.seat_type",
+         "value": {
+          "stringValue": "standard"
+         }
+        },
+        {
+         "key": "anthropic.custom_base_url",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "plugin_loaded"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-07T01:07:50.931Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "3"
+         }
+        },
+        {
+         "key": "plugin.name",
+         "value": {
+          "stringValue": "cc-plugin-sec-default"
+         }
+        },
+        {
+         "key": "marketplace.name",
+         "value": {
+          "stringValue": "builtin"
+         }
+        },
+        {
+         "key": "plugin.scope",
+         "value": {
+          "stringValue": "default-bundle"
+         }
+        },
+        {
+         "key": "enabled_via",
+         "value": {
+          "stringValue": "default-enable"
+         }
+        },
+        {
+         "key": "plugin_id_hash",
+         "value": {
+          "stringValue": "fedcba9876543210"
+         }
+        },
+        {
+         "key": "has_hooks",
+         "value": {
+          "boolValue": true
+         }
+        },
+        {
+         "key": "has_mcp",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "skill_path_count",
+         "value": {
+          "intValue": "0"
+         }
+        },
+        {
+         "key": "safe_mode",
+         "value": {
+          "stringValue": "false"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1796605670935000000",
+       "body": {
+        "stringValue": "claude_code.hook_registered"
+       },
+       "attributes": [
+        {
+         "key": "user.email",
+         "value": {
+          "stringValue": "Jane.Doe@example.com"
+         }
+        },
+        {
+         "key": "user.account_uuid",
+         "value": {
+          "stringValue": "{{ACCOUNT_UUID}}"
+         }
+        },
+        {
+         "key": "user.account_id",
+         "value": {
+          "stringValue": "user_01EXAMPLE"
+         }
+        },
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "0000000000000000000000000000000000000000000000000000000000000001"
+         }
+        },
+        {
+         "key": "organization.id",
+         "value": {
+          "stringValue": "{{ORG_ID}}"
+         }
+        },
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "{{SESSION_ID}}"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "ssh-session"
+         }
+        },
+        {
+         "key": "anthropic.plan",
+         "value": {
+          "stringValue": "team"
+         }
+        },
+        {
+         "key": "anthropic.provider",
+         "value": {
+          "stringValue": "firstParty"
+         }
+        },
+        {
+         "key": "anthropic.seat_type",
+         "value": {
+          "stringValue": "standard"
+         }
+        },
+        {
+         "key": "anthropic.custom_base_url",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "hook_registered"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-07T01:07:50.931Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "4"
+         }
+        },
+        {
+         "key": "hook_event",
+         "value": {
+          "stringValue": "SessionStart"
+         }
+        },
+        {
+         "key": "hook_type",
+         "value": {
+          "stringValue": "command"
+         }
+        },
+        {
+         "key": "hook_source",
+         "value": {
+          "stringValue": "pluginHook"
+         }
+        },
+        {
+         "key": "safe_mode",
+         "value": {
+          "stringValue": "false"
+         }
+        },
+        {
+         "key": "plugin.name",
+         "value": {
+          "stringValue": "preloop"
+         }
+        },
+        {
+         "key": "plugin_id_hash",
+         "value": {
+          "stringValue": "0123456789abcdef"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1796605670936000000",
+       "body": {
+        "stringValue": "claude_code.hook_registered"
+       },
+       "attributes": [
+        {
+         "key": "user.email",
+         "value": {
+          "stringValue": "Jane.Doe@example.com"
+         }
+        },
+        {
+         "key": "user.account_uuid",
+         "value": {
+          "stringValue": "{{ACCOUNT_UUID}}"
+         }
+        },
+        {
+         "key": "user.account_id",
+         "value": {
+          "stringValue": "user_01EXAMPLE"
+         }
+        },
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "0000000000000000000000000000000000000000000000000000000000000001"
+         }
+        },
+        {
+         "key": "organization.id",
+         "value": {
+          "stringValue": "{{ORG_ID}}"
+         }
+        },
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "{{SESSION_ID}}"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "ssh-session"
+         }
+        },
+        {
+         "key": "anthropic.plan",
+         "value": {
+          "stringValue": "team"
+         }
+        },
+        {
+         "key": "anthropic.provider",
+         "value": {
+          "stringValue": "firstParty"
+         }
+        },
+        {
+         "key": "anthropic.seat_type",
+         "value": {
+          "stringValue": "standard"
+         }
+        },
+        {
+         "key": "anthropic.custom_base_url",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "hook_registered"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-07T01:07:50.931Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "5"
+         }
+        },
+        {
+         "key": "hook_event",
+         "value": {
+          "stringValue": "PreToolUse"
+         }
+        },
+        {
+         "key": "hook_type",
+         "value": {
+          "stringValue": "command"
+         }
+        },
+        {
+         "key": "hook_source",
+         "value": {
+          "stringValue": "pluginHook"
+         }
+        },
+        {
+         "key": "safe_mode",
+         "value": {
+          "stringValue": "false"
+         }
+        },
+        {
+         "key": "plugin.name",
+         "value": {
+          "stringValue": "preloop"
+         }
+        },
+        {
+         "key": "plugin_id_hash",
+         "value": {
+          "stringValue": "0123456789abcdef"
+         }
+        },
+        {
+         "key": "hook_matcher",
+         "value": {
+          "stringValue": "Bash"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1796605670937000000",
+       "body": {
+        "stringValue": "claude_code.mcp_server_connection"
+       },
+       "attributes": [
+        {
+         "key": "user.email",
+         "value": {
+          "stringValue": "Jane.Doe@example.com"
+         }
+        },
+        {
+         "key": "user.account_uuid",
+         "value": {
+          "stringValue": "{{ACCOUNT_UUID}}"
+         }
+        },
+        {
+         "key": "user.account_id",
+         "value": {
+          "stringValue": "user_01EXAMPLE"
+         }
+        },
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "0000000000000000000000000000000000000000000000000000000000000001"
+         }
+        },
+        {
+         "key": "organization.id",
+         "value": {
+          "stringValue": "{{ORG_ID}}"
+         }
+        },
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "{{SESSION_ID}}"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "ssh-session"
+         }
+        },
+        {
+         "key": "anthropic.plan",
+         "value": {
+          "stringValue": "team"
+         }
+        },
+        {
+         "key": "anthropic.provider",
+         "value": {
+          "stringValue": "firstParty"
+         }
+        },
+        {
+         "key": "anthropic.seat_type",
+         "value": {
+          "stringValue": "standard"
+         }
+        },
+        {
+         "key": "anthropic.custom_base_url",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "mcp_server_connection"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-07T01:07:50.931Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "6"
+         }
+        },
+        {
+         "key": "status",
+         "value": {
+          "stringValue": "connected"
+         }
+        },
+        {
+         "key": "transport_type",
+         "value": {
+          "stringValue": "http"
+         }
+        },
+        {
+         "key": "server_scope",
+         "value": {
+          "stringValue": "managed"
+         }
+        },
+        {
+         "key": "duration_ms",
+         "value": {
+          "stringValue": "120"
+         }
+        },
+        {
+         "key": "is_plugin",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "server_name",
+         "value": {
+          "stringValue": "preloop"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1796605670938000000",
+       "body": {
+        "stringValue": "claude_code.mcp_server_connection"
+       },
+       "attributes": [
+        {
+         "key": "user.email",
+         "value": {
+          "stringValue": "Jane.Doe@example.com"
+         }
+        },
+        {
+         "key": "user.account_uuid",
+         "value": {
+          "stringValue": "{{ACCOUNT_UUID}}"
+         }
+        },
+        {
+         "key": "user.account_id",
+         "value": {
+          "stringValue": "user_01EXAMPLE"
+         }
+        },
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "0000000000000000000000000000000000000000000000000000000000000001"
+         }
+        },
+        {
+         "key": "organization.id",
+         "value": {
+          "stringValue": "{{ORG_ID}}"
+         }
+        },
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "{{SESSION_ID}}"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "ssh-session"
+         }
+        },
+        {
+         "key": "anthropic.plan",
+         "value": {
+          "stringValue": "team"
+         }
+        },
+        {
+         "key": "anthropic.provider",
+         "value": {
+          "stringValue": "firstParty"
+         }
+        },
+        {
+         "key": "anthropic.seat_type",
+         "value": {
+          "stringValue": "standard"
+         }
+        },
+        {
+         "key": "anthropic.custom_base_url",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "mcp_server_connection"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-07T01:07:50.931Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "7"
+         }
+        },
+        {
+         "key": "status",
+         "value": {
+          "stringValue": "connected"
+         }
+        },
+        {
+         "key": "transport_type",
+         "value": {
+          "stringValue": "claudeai-proxy"
+         }
+        },
+        {
+         "key": "server_scope",
+         "value": {
+          "stringValue": "claudeai"
+         }
+        },
+        {
+         "key": "duration_ms",
+         "value": {
+          "stringValue": "233"
+         }
+        },
+        {
+         "key": "is_plugin",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "server_name",
+         "value": {
+          "stringValue": "claude.ai Example Docs"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1796605670939000000",
+       "body": {
+        "stringValue": "claude_code.mcp_server_connection"
+       },
+       "attributes": [
+        {
+         "key": "user.email",
+         "value": {
+          "stringValue": "Jane.Doe@example.com"
+         }
+        },
+        {
+         "key": "user.account_uuid",
+         "value": {
+          "stringValue": "{{ACCOUNT_UUID}}"
+         }
+        },
+        {
+         "key": "user.account_id",
+         "value": {
+          "stringValue": "user_01EXAMPLE"
+         }
+        },
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "0000000000000000000000000000000000000000000000000000000000000001"
+         }
+        },
+        {
+         "key": "organization.id",
+         "value": {
+          "stringValue": "{{ORG_ID}}"
+         }
+        },
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "{{SESSION_ID}}"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "ssh-session"
+         }
+        },
+        {
+         "key": "anthropic.plan",
+         "value": {
+          "stringValue": "team"
+         }
+        },
+        {
+         "key": "anthropic.provider",
+         "value": {
+          "stringValue": "firstParty"
+         }
+        },
+        {
+         "key": "anthropic.seat_type",
+         "value": {
+          "stringValue": "standard"
+         }
+        },
+        {
+         "key": "anthropic.custom_base_url",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "mcp_server_connection"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-07T01:07:50.931Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "8"
+         }
+        },
+        {
+         "key": "status",
+         "value": {
+          "stringValue": "failed"
+         }
+        },
+        {
+         "key": "transport_type",
+         "value": {
+          "stringValue": "stdio"
+         }
+        },
+        {
+         "key": "server_scope",
+         "value": {
+          "stringValue": "user"
+         }
+        },
+        {
+         "key": "duration_ms",
+         "value": {
+          "stringValue": "30"
+         }
+        },
+        {
+         "key": "is_plugin",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "server_name",
+         "value": {
+          "stringValue": "never-connected"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1796605670940000000",
+       "body": {
+        "stringValue": "claude_code.user_prompt"
+       },
+       "attributes": [
+        {
+         "key": "user.email",
+         "value": {
+          "stringValue": "Jane.Doe@example.com"
+         }
+        },
+        {
+         "key": "user.account_uuid",
+         "value": {
+          "stringValue": "{{ACCOUNT_UUID}}"
+         }
+        },
+        {
+         "key": "user.account_id",
+         "value": {
+          "stringValue": "user_01EXAMPLE"
+         }
+        },
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "0000000000000000000000000000000000000000000000000000000000000001"
+         }
+        },
+        {
+         "key": "organization.id",
+         "value": {
+          "stringValue": "{{ORG_ID}}"
+         }
+        },
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "{{SESSION_ID}}"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "ssh-session"
+         }
+        },
+        {
+         "key": "anthropic.plan",
+         "value": {
+          "stringValue": "team"
+         }
+        },
+        {
+         "key": "anthropic.provider",
+         "value": {
+          "stringValue": "firstParty"
+         }
+        },
+        {
+         "key": "anthropic.seat_type",
+         "value": {
+          "stringValue": "standard"
+         }
+        },
+        {
+         "key": "anthropic.custom_base_url",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "user_prompt"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-07T01:07:50.931Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "9"
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "22222222-2222-4222-8222-222222222222"
+         }
+        },
+        {
+         "key": "prompt_length",
+         "value": {
+          "stringValue": "40"
+         }
+        },
+        {
+         "key": "prompt",
+         "value": {
+          "stringValue": "FIXTURE-PROMPT run the example probe skill"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1796605670941000000",
+       "body": {
+        "stringValue": "claude_code.skill_activated"
+       },
+       "attributes": [
+        {
+         "key": "user.email",
+         "value": {
+          "stringValue": "Jane.Doe@example.com"
+         }
+        },
+        {
+         "key": "user.account_uuid",
+         "value": {
+          "stringValue": "{{ACCOUNT_UUID}}"
+         }
+        },
+        {
+         "key": "user.account_id",
+         "value": {
+          "stringValue": "user_01EXAMPLE"
+         }
+        },
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "0000000000000000000000000000000000000000000000000000000000000001"
+         }
+        },
+        {
+         "key": "organization.id",
+         "value": {
+          "stringValue": "{{ORG_ID}}"
+         }
+        },
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "{{SESSION_ID}}"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "ssh-session"
+         }
+        },
+        {
+         "key": "anthropic.plan",
+         "value": {
+          "stringValue": "team"
+         }
+        },
+        {
+         "key": "anthropic.provider",
+         "value": {
+          "stringValue": "firstParty"
+         }
+        },
+        {
+         "key": "anthropic.seat_type",
+         "value": {
+          "stringValue": "standard"
+         }
+        },
+        {
+         "key": "anthropic.custom_base_url",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "skill_activated"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-07T01:07:50.931Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "10"
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "22222222-2222-4222-8222-222222222222"
+         }
+        },
+        {
+         "key": "skill.name",
+         "value": {
+          "stringValue": "example-probe"
+         }
+        },
+        {
+         "key": "invocation_trigger",
+         "value": {
+          "stringValue": "claude-proactive"
+         }
+        },
+        {
+         "key": "skill.source",
+         "value": {
+          "stringValue": "projectSettings"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1796605670942000000",
+       "body": {
+        "stringValue": "claude_code.tool_decision"
+       },
+       "attributes": [
+        {
+         "key": "user.email",
+         "value": {
+          "stringValue": "Jane.Doe@example.com"
+         }
+        },
+        {
+         "key": "user.account_uuid",
+         "value": {
+          "stringValue": "{{ACCOUNT_UUID}}"
+         }
+        },
+        {
+         "key": "user.account_id",
+         "value": {
+          "stringValue": "user_01EXAMPLE"
+         }
+        },
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "0000000000000000000000000000000000000000000000000000000000000001"
+         }
+        },
+        {
+         "key": "organization.id",
+         "value": {
+          "stringValue": "{{ORG_ID}}"
+         }
+        },
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "{{SESSION_ID}}"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "ssh-session"
+         }
+        },
+        {
+         "key": "anthropic.plan",
+         "value": {
+          "stringValue": "team"
+         }
+        },
+        {
+         "key": "anthropic.provider",
+         "value": {
+          "stringValue": "firstParty"
+         }
+        },
+        {
+         "key": "anthropic.seat_type",
+         "value": {
+          "stringValue": "standard"
+         }
+        },
+        {
+         "key": "anthropic.custom_base_url",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "tool_decision"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-07T01:07:50.931Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "11"
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "22222222-2222-4222-8222-222222222222"
+         }
+        },
+        {
+         "key": "decision",
+         "value": {
+          "stringValue": "accept"
+         }
+        },
+        {
+         "key": "source",
+         "value": {
+          "stringValue": "config"
+         }
+        },
+        {
+         "key": "tool_name",
+         "value": {
+          "stringValue": "Bash"
+         }
+        },
+        {
+         "key": "tool_use_id",
+         "value": {
+          "stringValue": "toolu_01EXAMPLE"
+         }
+        },
+        {
+         "key": "tool_source",
+         "value": {
+          "stringValue": "builtin"
+         }
+        },
+        {
+         "key": "tool_parameters",
+         "value": {
+          "stringValue": "{\"bash_command\":\"echo\",\"full_command\":\"echo FIXTURE-BASH-COMMAND\"}"
+         }
+        },
+        {
+         "key": "request_id",
+         "value": {
+          "stringValue": "req_01EXAMPLEDECISION"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1796605670943000000",
+       "body": {
+        "stringValue": "claude_code.tool_result"
+       },
+       "attributes": [
+        {
+         "key": "user.email",
+         "value": {
+          "stringValue": "Jane.Doe@example.com"
+         }
+        },
+        {
+         "key": "user.account_uuid",
+         "value": {
+          "stringValue": "{{ACCOUNT_UUID}}"
+         }
+        },
+        {
+         "key": "user.account_id",
+         "value": {
+          "stringValue": "user_01EXAMPLE"
+         }
+        },
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "0000000000000000000000000000000000000000000000000000000000000001"
+         }
+        },
+        {
+         "key": "organization.id",
+         "value": {
+          "stringValue": "{{ORG_ID}}"
+         }
+        },
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "{{SESSION_ID}}"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "ssh-session"
+         }
+        },
+        {
+         "key": "anthropic.plan",
+         "value": {
+          "stringValue": "team"
+         }
+        },
+        {
+         "key": "anthropic.provider",
+         "value": {
+          "stringValue": "firstParty"
+         }
+        },
+        {
+         "key": "anthropic.seat_type",
+         "value": {
+          "stringValue": "standard"
+         }
+        },
+        {
+         "key": "anthropic.custom_base_url",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "tool_result"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-07T01:07:50.931Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "12"
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "22222222-2222-4222-8222-222222222222"
+         }
+        },
+        {
+         "key": "tool_name",
+         "value": {
+          "stringValue": "Bash"
+         }
+        },
+        {
+         "key": "success",
+         "value": {
+          "stringValue": "true"
+         }
+        },
+        {
+         "key": "tool_parameters",
+         "value": {
+          "stringValue": "{\"full_command\":\"echo FIXTURE-BASH-COMMAND\"}"
+         }
+        },
+        {
+         "key": "tool_input",
+         "value": {
+          "stringValue": "FIXTURE-TOOL-INPUT"
+         }
+        },
+        {
+         "key": "tool_result_size_bytes",
+         "value": {
+          "stringValue": "16"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1796605670944000000",
+       "body": {
+        "stringValue": "claude_code.api_request"
+       },
+       "attributes": [
+        {
+         "key": "user.email",
+         "value": {
+          "stringValue": "Jane.Doe@example.com"
+         }
+        },
+        {
+         "key": "user.account_uuid",
+         "value": {
+          "stringValue": "{{ACCOUNT_UUID}}"
+         }
+        },
+        {
+         "key": "user.account_id",
+         "value": {
+          "stringValue": "user_01EXAMPLE"
+         }
+        },
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "0000000000000000000000000000000000000000000000000000000000000001"
+         }
+        },
+        {
+         "key": "organization.id",
+         "value": {
+          "stringValue": "{{ORG_ID}}"
+         }
+        },
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "{{SESSION_ID}}"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "ssh-session"
+         }
+        },
+        {
+         "key": "anthropic.plan",
+         "value": {
+          "stringValue": "team"
+         }
+        },
+        {
+         "key": "anthropic.provider",
+         "value": {
+          "stringValue": "firstParty"
+         }
+        },
+        {
+         "key": "anthropic.seat_type",
+         "value": {
+          "stringValue": "standard"
+         }
+        },
+        {
+         "key": "anthropic.custom_base_url",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "api_request"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-07T01:07:50.931Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "13"
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "22222222-2222-4222-8222-222222222222"
+         }
+        },
+        {
+         "key": "request_id",
+         "value": {
+          "stringValue": "req_01EXAMPLEAPI"
+         }
+        },
+        {
+         "key": "model",
+         "value": {
+          "stringValue": "claude-sonnet-5"
+         }
+        },
+        {
+         "key": "input_tokens",
+         "value": {
+          "stringValue": "120"
+         }
+        },
+        {
+         "key": "output_tokens",
+         "value": {
+          "stringValue": "45"
+         }
+        },
+        {
+         "key": "cache_read_tokens",
+         "value": {
+          "stringValue": "0"
+         }
+        },
+        {
+         "key": "cache_creation_tokens",
+         "value": {
+          "stringValue": "0"
+         }
+        },
+        {
+         "key": "cost_usd",
+         "value": {
+          "stringValue": "0.0123"
+         }
+        },
+        {
+         "key": "duration_ms",
+         "value": {
+          "stringValue": "900"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1796605670945000000",
+       "body": {
+        "stringValue": "claude_code.assistant_response"
+       },
+       "attributes": [
+        {
+         "key": "user.email",
+         "value": {
+          "stringValue": "Jane.Doe@example.com"
+         }
+        },
+        {
+         "key": "user.account_uuid",
+         "value": {
+          "stringValue": "{{ACCOUNT_UUID}}"
+         }
+        },
+        {
+         "key": "user.account_id",
+         "value": {
+          "stringValue": "user_01EXAMPLE"
+         }
+        },
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "0000000000000000000000000000000000000000000000000000000000000001"
+         }
+        },
+        {
+         "key": "organization.id",
+         "value": {
+          "stringValue": "{{ORG_ID}}"
+         }
+        },
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "{{SESSION_ID}}"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "ssh-session"
+         }
+        },
+        {
+         "key": "anthropic.plan",
+         "value": {
+          "stringValue": "team"
+         }
+        },
+        {
+         "key": "anthropic.provider",
+         "value": {
+          "stringValue": "firstParty"
+         }
+        },
+        {
+         "key": "anthropic.seat_type",
+         "value": {
+          "stringValue": "standard"
+         }
+        },
+        {
+         "key": "anthropic.custom_base_url",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "assistant_response"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-07T01:07:50.931Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "14"
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "22222222-2222-4222-8222-222222222222"
+         }
+        },
+        {
+         "key": "response",
+         "value": {
+          "stringValue": "FIXTURE-RESPONSE example-probe-ok"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

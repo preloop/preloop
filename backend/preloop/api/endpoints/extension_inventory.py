@@ -16,6 +16,7 @@ from preloop.models.crud import (
     crud_discovered_extension,
     crud_extension_approval,
     crud_extension_decision_event,
+    crud_extension_load_evidence,
 )
 from preloop.models.crud.extension_approval import PinConflictError, PinStateError
 from preloop.models.db.session import get_db_session
@@ -141,6 +142,78 @@ def _audit_decision(
         )
 
 
+def _with_load_evidence(
+    db: Session,
+    account_id: UUID,
+    items: list[dict[str, Any]],
+    *,
+    evidence_only: bool,
+    agent_kind: str | None,
+    extension_kind: str | None,
+    extension_id: str | None,
+    q: str | None,
+    state: str | None,
+) -> list[dict[str, Any]]:
+    """Add telemetry ``loaded`` to each item and, when asked, evidence-only rows.
+
+    ``loaded`` stays null when the account has no evidence at all, and is
+    ``{"seats": 0, "last_loaded_at": null}`` for an extension without any.
+    """
+    if not crud_extension_load_evidence.has_any(db, account_id=account_id):
+        return items
+    keys = [
+        (row["agent_kind"], row["extension_kind"], row["extension_id"]) for row in items
+    ]
+    loaded = crud_extension_load_evidence.loaded_by_key(
+        db, account_id=account_id, keys=keys
+    )
+    empty = {"seats": 0, "last_loaded_at": None}
+    out = [
+        {**row, "loaded": loaded.get(key, empty)}
+        for row, key in zip(items, keys, strict=False)
+    ]
+    if not evidence_only:
+        return out
+    for row in crud_extension_load_evidence.evidence_only(
+        db,
+        account_id=account_id,
+        agent_kind=agent_kind,
+        extension_kind=extension_kind,
+        extension_id=extension_id,
+        q=q,
+    ):
+        approval = crud_extension_approval.get(
+            db,
+            account_id=account_id,
+            agent_kind=row["agent_kind"],
+            extension_kind=row["extension_kind"],
+            extension_id=row["extension_id"],
+        )
+        approval_state = approval.approval_state if approval else "unknown"
+        if state is not None and state != approval_state:
+            continue
+        out.append(
+            {
+                "agent_kind": row["agent_kind"],
+                "extension_kind": row["extension_kind"],
+                "extension_id": row["extension_id"],
+                "device_count": 0,
+                "versions": row["versions"],
+                "source_kinds": [],
+                "approval_state": approval_state,
+                "effective_state": approval_state,
+                "first_seen_at": row["first_loaded_at"],
+                "last_seen_at": row["last_loaded_at"],
+                "loaded": {
+                    "seats": row["seats"],
+                    "last_loaded_at": row["last_loaded_at"],
+                },
+                "evidence_only": True,
+            }
+        )
+    return out
+
+
 @router.get("/agents/discovery-extensions", response_model=DiscoveredExtensionList)
 @require_permission("view_agents")
 def list_extensions(
@@ -164,7 +237,13 @@ def list_extensions(
     current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> DiscoveredExtensionList:
-    """List present extensions with their account decisions, unknown by default."""
+    """List present extensions with their account decisions, unknown by default.
+
+    Every item carries ``loaded``: seats whose Claude Code telemetry reported
+    loading it in the last 90 days, null when the account has no telemetry
+    evidence at all. The account view (``group=extension``) also lists, on
+    its first page, extensions seen only in telemetry (``evidence_only``).
+    """
     ensure_permission_in_oss(db, current_user, "view_agents")
     try:
         items, next_cursor = crud_discovered_extension.list_for_account(
@@ -186,6 +265,28 @@ def list_extensions(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="Invalid cursor") from exc
+    # Extensions only telemetry has seen have no device, source, capability
+    # or reporter, so they join only the first page of the account view and
+    # only when no such filter is set.
+    items = _with_load_evidence(
+        db,
+        account.id,
+        items,
+        evidence_only=(
+            group == "extension"
+            and cursor is None
+            and fingerprint is None
+            and source_kind is None
+            and capability is None
+            and person_id is None
+            and approval_mode is None
+        ),
+        agent_kind=agent_kind,
+        extension_kind=extension_kind,
+        extension_id=extension_id,
+        q=q,
+        state=state,
+    )
     coverage = crud_discovered_extension.coverage(
         db, account_id=account.id, fingerprint=fingerprint
     )

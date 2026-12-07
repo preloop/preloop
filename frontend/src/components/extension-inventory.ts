@@ -38,6 +38,7 @@ import {
   setBulkExtensionApproval,
   setExtensionApproval,
   type ExtensionAggregate,
+  type ExtensionLoaded,
   type ExtensionCoverage,
   type ExtensionApprovalState,
   type ExtensionEffectiveState,
@@ -72,6 +73,30 @@ import {
 export const EXTENSION_COLLECTOR_VERSION_FLOOR = '1.0.2';
 
 /** Unknown and development versions are not evidence that an upgrade is needed. */
+/** Extension id the server stores when Claude Code withheld the name. */
+const REDACTED_ID = 'redacted';
+
+function isEvidenceOnly(row: InstalledExtension | ExtensionAggregate): boolean {
+  return !('fingerprint' in row) && !!row.evidence_only;
+}
+
+/**
+ * The Loaded cell (#2869): "2 seats, 3d ago", "Not in the last 90 days", or
+ * nothing when the account sends no Claude Code telemetry.
+ */
+export function loadedCell(
+  loaded: ExtensionLoaded | null | undefined,
+  now: Date = new Date()
+): TemplateResult | typeof nothing {
+  if (!loaded) return nothing;
+  if (!loaded.seats || !loaded.last_loaded_at)
+    return html`<span class="meta">Not in the last 90 days</span>`;
+  const seats = `${loaded.seats} ${loaded.seats === 1 ? 'seat' : 'seats'}`;
+  return html`<span title=${loaded.last_loaded_at}
+    >${seats}, ${formatRelativeTime(loaded.last_loaded_at, now)}</span
+  >`;
+}
+
 export function collectorTooOld(version: string | null): boolean {
   const match =
     /^v?(\d+)\.(\d+)\.(\d+)(?:-[a-zA-Z][\w.-]*)?(?:\+[\w.-]+)?$/.exec(
@@ -1562,6 +1587,12 @@ export class ExtensionInventory extends LitElement {
     const name = displayName(row);
     const versions =
       'fingerprint' in row ? (row.version ? [row.version] : []) : row.versions;
+    if (row.extension_id === REDACTED_ID && isEvidenceOnly(row))
+      return html`<strong>Name withheld</strong>
+        <span class="meta kind-line"
+          >${agentKindLabel(row.agent_kind)} · ${kind} · tool details are off in
+          the Claude organization block</span
+        >`;
     return html`<strong title=${row.extension_id}>${name}</strong>
       ${details?.name && details.name !== row.extension_id ? html`<span class="meta">${row.extension_id}</span>` : nothing}
       ${
@@ -1597,6 +1628,10 @@ export class ExtensionInventory extends LitElement {
   private sourceCell(
     row: InstalledExtension | ExtensionAggregate
   ): TemplateResult {
+    if (isEvidenceOnly(row))
+      return html`Seen in telemetry<span class="meta"
+          >Reported by the seat’s Claude Code</span
+        >`;
     const source = extensionSource(row);
     return html`${source.label}${source.detail ? html`<span class="meta">${source.detail}</span>` : nothing}`;
   }
@@ -1990,6 +2025,11 @@ export class ExtensionInventory extends LitElement {
     return groupBundled(rows);
   }
 
+  /** The Loaded column exists only once the account has telemetry evidence. */
+  private showLoaded(): boolean {
+    return !!this.page?.items.some((row) => row.loaded);
+  }
+
   private sortedRows(): (InstalledExtension | ExtensionAggregate)[] {
     return this.grouped().top;
   }
@@ -2051,15 +2091,20 @@ export class ExtensionInventory extends LitElement {
       ${
         device
           ? nothing
-          : html`<td class="number" data-label="Installed on">
-              ${row.device_count}
-              ${row.device_count === 1 ? 'device' : 'devices'}
-              ${row.people_count ? html`<span class="meta">${row.people_count} ${row.people_count === 1 ? 'person' : 'people'}</span>` : nothing}
-            </td>`
+          : isEvidenceOnly(row)
+            ? html`<td class="number" data-label="Installed on">
+                <span class="meta">No device report</span>
+              </td>`
+            : html`<td class="number" data-label="Installed on">
+                ${row.device_count}
+                ${row.device_count === 1 ? 'device' : 'devices'}
+                ${row.people_count ? html`<span class="meta">${row.people_count} ${row.people_count === 1 ? 'person' : 'people'}</span>` : nothing}
+              </td>`
       }
       <td data-label="First seen" title=${firstSeen ?? nothing}>
         ${firstSeen ? formatRelativeTime(firstSeen) : nothing}
       </td>
+      ${this.showLoaded() ? html`<td data-label="Loaded" class="loaded">${loadedCell(row.loaded)}</td>` : nothing}
       <td data-label="Approval">
         ${this.approval(row)}${this.stateBadges(row.effective_state, device ? undefined : row.pin_count, row)}
         ${this.detailsToggle(row)}
@@ -2178,6 +2223,7 @@ export class ExtensionInventory extends LitElement {
                     <th>What it can do</th>
                     ${this.fingerprint ? nothing : html`<th class="number">Installed on</th>`}
                     <th>First seen</th>
+                    ${this.showLoaded() ? html`<th title="Seats whose Claude Code reported loading it, last 90 days">Loaded</th>` : nothing}
                     <th class="approval-heading">
                       Approval ${this.howApprovalsWork()}
                     </th>
