@@ -115,6 +115,22 @@ class API:
         return jobs
 
 
+def github_workflow_runs(
+    api: API, repo: str, start: datetime, end: datetime
+) -> Iterator[dict[str, Any]]:
+    """Read disjoint UTC-day buckets to stay below GitHub's search limit."""
+    cursor = start
+    while cursor < end:
+        boundary = min(cursor + timedelta(days=1), end)
+        inclusive_end = boundary - timedelta(seconds=1)
+        yield from api.pages(
+            f"{repo}/actions/workflows/ci.yml/runs",
+            "workflow_runs",
+            created=f"{cursor.isoformat()}..{inclusive_end.isoformat()}",
+        )
+        cursor = boundary
+
+
 def pool(job: dict[str, Any], provider: str) -> str:
     """Map runner identity using the fleet's pool naming conventions."""
     runner = job.get("runner") or {}
@@ -134,7 +150,7 @@ def pool(job: dict[str, Any], provider: str) -> str:
         return "aws-spot"
     if re.match(r"^deb\d+$", name) or "fastpool" in name:
         return "fastpool"
-    if name.startswith("preloop-execution-aws"):
+    if name.startswith(("preloop-execution-aws", "preloop-uniform-aws-execution-")):
         return "execution-aws"
     if name.startswith("preloop-execution-01") or name == "execution-host-test-pool":
         return "execution-01"
@@ -275,7 +291,7 @@ def cost_for_day(
                     "ce",
                     "get-cost-and-usage",
                     "--profile",
-                    "preloop-factory-infra",
+                    os.environ.get("CI_AWS_PROFILE", "default"),
                     "--time-period",
                     f"Start={start.date()},End={end.date()}",
                     "--granularity",
@@ -347,11 +363,7 @@ def collect(
         "github": summarize(
             github,
             "github",
-            github.pages(
-                f"{repo}/actions/workflows/ci.yml/runs",
-                "workflow_runs",
-                created=f"{lookback.isoformat()}..{end.isoformat()}",
-            ),
+            github_workflow_runs(github, repo, lookback, end),
             f"{repo}/actions/runs/{{run_id}}/jobs",
             start,
             end,

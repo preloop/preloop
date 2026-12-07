@@ -111,6 +111,31 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(result["main_red_minutes"], {"all": 0})
         api.jobs.assert_not_called()
 
+    def test_github_run_queries_use_disjoint_utc_days(self) -> None:
+        api = Mock()
+        api.pages.side_effect = [[{"id": 1}], [{"id": 2}]]
+        start = collect.stamp("2026-01-02T00:00:00Z")
+        end = start + timedelta(days=2)
+        runs = list(collect.github_workflow_runs(api, "repos/example/ci", start, end))
+        self.assertEqual(runs, [{"id": 1}, {"id": 2}])
+        self.assertEqual(
+            [call.kwargs["created"] for call in api.pages.call_args_list],
+            [
+                "2026-01-02T00:00:00+00:00..2026-01-02T23:59:59+00:00",
+                "2026-01-03T00:00:00+00:00..2026-01-03T23:59:59+00:00",
+            ],
+        )
+
+    def test_runner_names_resolve_to_their_pools(self) -> None:
+        names = {
+            "deb1": "fastpool",
+            "preloop-execution-aws-gh-1": "execution-aws",
+            "preloop-uniform-aws-execution-1": "execution-aws",
+        }
+        for name, pool in names.items():
+            with self.subTest(name=name):
+                self.assertEqual(collect.pool({"runner_name": name}, "github"), pool)
+
     def test_digest_and_queue_are_idempotent(self) -> None:
         report = {
             "day": "2026-01-02",

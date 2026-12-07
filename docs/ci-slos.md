@@ -48,7 +48,8 @@ python3 scripts/ci_observability/github_app.py python3 \
   --spend "$CI_COST_JSON"
 ```
 
-The cache reuses terminal job pages until the run revision changes. Runs
+GitHub workflow runs are queried in disjoint UTC-day windows. The cache
+reuses terminal job pages until the run revision changes. Runs
 updated before the report day supply only the main carry-in state, which
 requires no job-page reads. Transient errors are retried within the request
 budget. A failed collection leaves the prior digest and textfile in place. The queue directory receives one atomic, dated, one-line entry only
@@ -65,8 +66,8 @@ for both forges. Queries stop displaying data after a 36-hour gap.
 
 Provide a dated JSON document keyed by UTC day and then by forge. Set a forge's `cost_explorer_filter` to an AWS Cost Explorer filter expression
 that isolates its CI-pool costs. The collector requests daily unblended USD
-cost with the `preloop-factory-infra` profile and flags estimated results in the
-digest. Set `aws_usd` to use an already attributed Cost Explorer result.
+cost with the AWS CLI profile named by `CI_AWS_PROFILE` and flags estimated
+results in the digest. Set `aws_usd` to use an already attributed Cost Explorer result.
 Shared spend must be split once upstream using a documented allocation. Use
 EC2 instance-hours at the applicable regional rates when billing access is
 unavailable. Example input for the two methods:

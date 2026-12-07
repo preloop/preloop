@@ -248,6 +248,7 @@ nav:
       - Persistent execution: guide/flows/persistent-execution.md
       - Flow state: guide/flows/flow-state.md
       - CI health collector: guide/flows/ci-health.md
+      - CI service-level objectives: ci-slos.md
       - Interactive conversations: guide/flows/interactive-conversations.md
       - Event-driven employees: guide/virtual-employees.md
       - Delegation:
