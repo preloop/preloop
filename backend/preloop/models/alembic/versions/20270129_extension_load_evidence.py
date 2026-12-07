@@ -1,7 +1,7 @@
 """Extension load evidence from Claude Code telemetry (issue #2869).
 
 Revision ID: 20270129_extension_load_evidence
-Revises: 20270128_claude_seat_ownership
+Revises: 20270129_flow_execution_notes
 
 ``extension_load_evidence`` keeps one row per (seat, extension) that Claude
 Code's own telemetry says a session loaded. ``claude_org_connection`` gains
@@ -15,7 +15,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import UUID
 
 revision = "20270129_extension_load_evidence"
-down_revision = "20270128_claude_seat_ownership"
+down_revision = "20270129_flow_execution_notes"
 branch_labels = None
 depends_on = None
 

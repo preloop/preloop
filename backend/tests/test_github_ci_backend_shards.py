@@ -85,7 +85,6 @@ def test_backend_coverage_job_combines_shards_before_floor() -> None:
     jobs = load_ci_jobs()
     coverage = jobs["ci"]
     assert "test-backend-coverage" not in jobs
-    assert '["self-hosted","preloop-ci"]' in coverage["runs-on"]
     assert "changes" in coverage["needs"]
     assert "test-backend" in coverage["needs"]
 

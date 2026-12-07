@@ -90,6 +90,12 @@ class AgentControlCommand(Base):
     # delivery marks can be resolved by (account_id, command_id).
     command_id: Mapped[str] = mapped_column(String(64), nullable=False)
     # Full command envelope exactly as sent, so redelivery is verbatim.
+    flow_execution_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("flow_execution.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     envelope: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
     source: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)

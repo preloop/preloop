@@ -1371,8 +1371,12 @@ def test_save_refuses_wildcard_projects_non_github_and_missing_supersede(
         assert needle in str(caught.value.detail)
 
 
+@pytest.mark.parametrize(
+    "webhook_config",
+    [{"supersede_on_update": True}, {"concurrency": {"mode": "supersede"}}],
+)
 def test_save_accepts_the_event_allowlist_in_read_only_mode(
-    db_session: Session, test_user: Any
+    db_session: Session, test_user: Any, webhook_config: dict
 ) -> None:
     world = world_for(db_session, test_user)
     _reject_invalid_platform_review(
@@ -1384,7 +1388,7 @@ def test_save_accepts_the_event_allowlist_in_read_only_mode(
         trigger_event_source=str(world.tracker.id),
         trigger_event_types=list(ALLOWLIST),
         trigger_project_ids=[str(world.projects[0].id)],
-        webhook_config={"supersede_on_update": True},
+        webhook_config=webhook_config,
     )
 
 

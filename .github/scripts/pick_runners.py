@@ -90,7 +90,7 @@ def main() -> None:
         try:
             hosted, truncated = queue_estimate(os.environ["GH_TOKEN"])
             private = True
-            free = 0 if truncated else max(0, cap - hosted)
+            free = max(0, cap - hosted)
             print(f"Hosted demand: {hosted}/{cap}. Partial sample: {truncated}.")
         except (OSError, ValueError, KeyError, TypeError):
             print("::warning::Hosted capacity snapshot unavailable; using hosted.")
