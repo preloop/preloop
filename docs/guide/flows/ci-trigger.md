@@ -107,7 +107,7 @@ reviews start when the PR's CI run completes and **CI Fast** passed. For an
 external contributor, apply `preloop-review` to opt in. If the run has already
 completed, use **Run workflow** to request a review for that head.
 
-## Cancelling synchronous CLI runs
+## Cancelling synchronous CLI runs {#cancelled-ci-jobs-stop-the-execution}
 
 When a CI job waiting in the CLI is cancelled, the runner sends the CLI
 SIGINT or SIGTERM. In CI the CLI
