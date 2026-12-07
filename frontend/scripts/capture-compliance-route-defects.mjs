@@ -19,7 +19,7 @@ if (!['before', 'after'].includes(revision))
   throw new Error('Expected before or after.');
 if (!['localhost', '127.0.0.1'].includes(new URL(base).hostname))
   throw new Error('Synthetic screenshots require a local Vite server.');
-const output = path.resolve('../docs/pr-screenshots/route-defects');
+const output = path.resolve('../docs/pr-screenshots/2945');
 await mkdir(output, { recursive: true });
 
 const now = '2026-12-07T12:00:00Z';
