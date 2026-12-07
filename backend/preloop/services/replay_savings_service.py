@@ -369,6 +369,11 @@ def build_gateway_reexecute(
             and ``completion_tokens``.
     """
 
+    # Gateways ignore reserved purposes in request bodies; the trusted
+    # attribute is what tags the usage row. The body tag stays for callers
+    # that inspect the payload.
+    gateway.trusted_usage_purpose = purpose
+
     def reexecute(payload: dict[str, Any]) -> ReplayRunTokens:
         tagged = prepare_replay_payload(payload)
         metadata = dict(tagged.get("metadata") or {})

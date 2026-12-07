@@ -875,7 +875,13 @@ def test_plain_key_anthropic_message_attributes_session(
             },
         )
     assert response.status_code == 200
-    usage = db_session.query(ApiUsage).filter(ApiUsage.api_key_id == api_key.id).one()
+    usage = (
+        db_session.query(ApiUsage)
+        .filter(
+            ApiUsage.api_key_id == api_key.id, ApiUsage.endpoint != "session-summary"
+        )
+        .one()
+    )
     session = (
         db_session.query(RuntimeSession)
         .filter(RuntimeSession.account_id == test_user.account_id)
@@ -931,7 +937,13 @@ def test_plain_key_anthropic_stream_attributes_session(
         )
     assert response.status_code == 200
     assert "event: message_stop" in response.text
-    usage = db_session.query(ApiUsage).filter(ApiUsage.api_key_id == api_key.id).one()
+    usage = (
+        db_session.query(ApiUsage)
+        .filter(
+            ApiUsage.api_key_id == api_key.id, ApiUsage.endpoint != "session-summary"
+        )
+        .one()
+    )
     session = (
         db_session.query(RuntimeSession)
         .filter(RuntimeSession.account_id == test_user.account_id)
@@ -974,6 +986,12 @@ def test_plain_key_claude_code_header_does_not_create_session(
         .count()
         == 0
     )
-    usage = db_session.query(ApiUsage).filter(ApiUsage.api_key_id == api_key.id).one()
+    usage = (
+        db_session.query(ApiUsage)
+        .filter(
+            ApiUsage.api_key_id == api_key.id, ApiUsage.endpoint != "session-summary"
+        )
+        .one()
+    )
     assert usage.runtime_session_id is None
     assert usage.auth_subject_type == "api_key"

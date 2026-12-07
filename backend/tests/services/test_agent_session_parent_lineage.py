@@ -471,7 +471,10 @@ def test_subagent_turn_before_its_parents_next_turn_shares_one_parent_row(
     assert child.parent_session_id == parent.id
     assert (
         db_session.query(ApiUsage)
-        .filter(ApiUsage.runtime_session_id == str(parent.id))
+        .filter(
+            ApiUsage.runtime_session_id == str(parent.id),
+            ApiUsage.endpoint != "session-summary",
+        )
         .count()
         == 1
     )

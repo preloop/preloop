@@ -419,11 +419,22 @@ async def test_nested_session_summary_releases_pool_and_preserves_accounting(
     with Session(gateway_pool.engine) as db:
         usage = db.scalars(
             select(models.ApiUsage).where(
-                models.ApiUsage.account_id == gateway_pool.account_id
+                models.ApiUsage.account_id == gateway_pool.account_id,
+                models.ApiUsage.endpoint != "session-summary",
             )
         ).one()
         assert usage.status_code == 200 and usage.total_tokens == 4
         assert usage.runtime_session_id == runtime_session_id
+        # The nested summary call is recorded on its own pooled session too.
+        summary_usage = db.scalars(
+            select(models.ApiUsage).where(
+                models.ApiUsage.account_id == gateway_pool.account_id,
+                models.ApiUsage.endpoint == "session-summary",
+            )
+        ).one()
+        assert summary_usage.status_code == 200
+        assert summary_usage.runtime_session_id == runtime_session_id
+        assert summary_usage.meta_data["purpose"] == "session_summary"
         summary = db.execute(
             text("SELECT summary FROM runtime_session WHERE id = :id"),
             {"id": runtime_session_id},
