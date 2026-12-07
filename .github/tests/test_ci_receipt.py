@@ -63,11 +63,24 @@ def test_pick_runner_skips_when_no_backend_or_frontend_tests_run() -> None:
     result["pick-runner"]["result"] = "skipped"
     validate(result, "pull_request")
     result["pick-runner"]["result"] = "success"
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="pick-runner: expected skipped, got success"):
         validate(result, "pull_request")
-    result["changes"]["outputs"]["frontend"] = "true"
+
+
+@pytest.mark.parametrize("selected", ["backend", "frontend"])
+def test_pick_runner_required_when_one_test_suite_is_selected(selected: str) -> None:
+    """Either selected suite independently requires a runner."""
+    result = needs()
+    unselected = "frontend" if selected == "backend" else "backend"
+    result["changes"]["outputs"][unselected] = "false"
+    for job, path in JOB_PATHS.items():
+        if path == unselected:
+            result[job]["result"] = "skipped"
+    for job in SCANNERS:
+        result[job]["result"] = "skipped"
+    validate(result, "pull_request")
     result["pick-runner"]["result"] = "skipped"
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="pick-runner: expected success, got skipped"):
         validate(result, "pull_request")
 
 

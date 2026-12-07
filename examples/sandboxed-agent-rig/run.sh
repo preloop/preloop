@@ -21,7 +21,9 @@ cd "$(dirname "$0")"
 
 export PRELOOP_DISABLE_TELEMETRY=true
 VARIANTS=("$@")
+ALL_VARIANTS=false
 if [ ${#VARIANTS[@]} -eq 0 ]; then
+  ALL_VARIANTS=true
   VARIANTS=(writable ro-settings ro-native recreate ro-everything wrong-owner no-login stale-login subscription-picker extension-enforcement approve-pins project-scope device-identity team-compose org-plugin ro-native-applied)
 fi
 OUT=out
@@ -224,9 +226,18 @@ start_stack() {
   # The organization plugin image bakes the marketplace built from this
   # checkout (compose additional_contexts).
   sh ../../runtime-plugins/claude-org-governance/build/build-marketplace.sh state/marketplace
-  compose build --quiet
-  compose up -d --wait postgres nats mock-anthropic preloop
-  compose up -d --wait \
+  # Every ordinary sandbox uses the same agent image.
+  local pulls
+  compose pull --quiet postgres nats mock-anthropic org-plugin-net &
+  pulls=$!
+  echo "Building rig images"
+  # Wait for the pulls even if a build fails before starting stack cleanup.
+  local build_status=0
+  compose build --quiet migrate agent-writable agent-team agent-org-plugin || build_status=$?
+  wait "$pulls"
+  [ "$build_status" -eq 0 ] || return "$build_status"
+  echo "Starting rig stack"
+  compose up -d --wait --no-build \
     agent-writable agent-ro-settings agent-ro-everything agent-wrong-owner agent-no-login agent-stale-login \
     agent-extensions agent-team agent-recreate agent-device
 }
@@ -1148,7 +1159,7 @@ with open(sys.argv[2], "r+") as handle:
     handle.truncate()
 PY
   host "docker compose up -d --force-recreate agent-recreate"
-  compose up -d --wait --force-recreate "$svc" >/dev/null 2>&1
+  compose up -d --wait --no-deps --force-recreate "$svc" >/dev/null 2>&1
   run "$svc" 'ls ~/.claude.json 2>&1; ls ~/.preloop'
   expect "cannot access '/home/agent/.claude.json'"
 }
@@ -1262,8 +1273,45 @@ PY
   note "A real Claude Code: the Team login stays the model credential and every tool call passes the managed hook."
   run "$svc" "claude -p 'Reply with the single word ACK.' --output-format text"
   expect_status 0
-  run "$svc" "claude -p 'RIG_TOOL_CALL' --output-format text --allowedTools Bash"
-  expect "TOOL_RESULT: governed-tool-ran"
+  # Let the real managed hook request approval, then act as the approver
+  # through the API. Waiting for the default timeout takes five minutes.
+  local tool_call approval_status=0
+  (
+    run "$svc" "timeout 45 claude -p 'RIG_TOOL_CALL' --output-format text --allowedTools Bash"
+    [ "$LAST_STATUS" -eq 0 ]
+  ) &
+  tool_call=$!
+  compose exec -T -e RIG_TOKEN="$RIG_PRELOOP_TOKEN" preloop python - <<'PY' || approval_status=$?
+import json
+import os
+import time
+import urllib.request
+
+base = "http://127.0.0.1:8000/api/v1/approval-requests"
+headers = {"Authorization": "Bearer " + os.environ["RIG_TOKEN"]}
+deadline = time.monotonic() + 30
+while time.monotonic() < deadline:
+    request = urllib.request.Request(base + "?status=pending", headers=headers)
+    with urllib.request.urlopen(request, timeout=5) as response:
+        pending = json.load(response)
+    if pending:
+        assert len(pending) == 1, "Expected one approval for the fresh Team account"
+        request = urllib.request.Request(
+            base + "/" + pending[0]["id"] + "/approve", method="POST", headers=headers
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            assert json.load(response)["status"] == "approved"
+        print("Approved the managed hook's tool call")
+        break
+    time.sleep(0.25)
+else:
+    raise SystemExit("Managed hook did not request approval")
+PY
+  if ! wait "$tool_call" || [ "$approval_status" -ne 0 ]; then
+    echo "RIG FAILURE ($CURRENT): managed tool call did not complete with approval" >&2
+    FAILURES=$((FAILURES + 1))
+  fi
+  expect_here "TOOL_RESULT: governed-tool-ran"
 
   note "The account's restrictions change; the image still carries the old overlay, so the healthcheck fails."
   compose exec -T -e RIG_TOKEN="$RIG_PRELOOP_TOKEN" preloop python - <<'PY' | tee -a "$TRANSCRIPT"
@@ -1551,10 +1599,38 @@ MD
   run "$svc" 'find ~/.claude/plugins -mindepth 1 | sort; ls -d ${TMPDIR:-/tmp}/preloop-* 2>/dev/null'
 }
 
+run_variants() {
+  local variant
+  for variant in "$@"; do
+    "variant_${variant//-/_}"
+  done
+  if [ "$FAILURES" -ne 0 ]; then
+    exit 1
+  fi
+}
+
 start_stack
-for variant in "${VARIANTS[@]}"; do
-  "variant_${variant//-/_}"
-done
+if [ "${RIG_PARALLEL:-0}" = "1" ] && [ "$ALL_VARIANTS" = true ]; then
+  # Variants that reuse a container or bind mount run in the same lane.
+  # A subshell keeps the account token, transcript and assertions per lane.
+  (run_variants writable ro-settings ro-native subscription-picker ro-native-applied) &
+  settings_lane=$!
+  (run_variants recreate ro-everything wrong-owner no-login stale-login) &
+  sandbox_lane=$!
+  (run_variants extension-enforcement approve-pins project-scope) &
+  extensions_lane=$!
+  (run_variants team-compose org-plugin device-identity) &
+  managed_lane=$!
+  for lane in "$settings_lane" "$sandbox_lane" "$extensions_lane" "$managed_lane"; do
+    if ! wait "$lane"; then
+      FAILURES=$((FAILURES + 1))
+    fi
+  done
+else
+  for variant in "${VARIANTS[@]}"; do
+    "variant_${variant//-/_}"
+  done
+fi
 
 if grep -rEl 'agt_[A-Za-z0-9_-]{20,}|sk-ant-[a-z0-9]+-rig|enro_[A-Za-z0-9]{16,}|cod_[A-Za-z0-9]{16,}' "$OUT" >/dev/null 2>&1; then
   echo "RIG FAILURE: a transcript contains an unredacted key" >&2

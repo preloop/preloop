@@ -26,7 +26,9 @@ def oss_permissions(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DISABLE_RBAC", "false")
     monkeypatch.setattr(settings, "disable_rbac", False)
     monkeypatch.setattr(permissions, "_plugin_require_permission", None)
-    monkeypatch.setattr(account_hooks, "get_authorizer", lambda: None)
+    # Route modules lazily import the accessor when the first client starts.
+    # Patch its backing state so those modules retain the real accessor.
+    monkeypatch.setattr(account_hooks, "_authorizer", None)
 
 
 @pytest.fixture
