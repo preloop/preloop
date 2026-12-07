@@ -3959,8 +3959,10 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
 
         Usage rows exist before optional summary refresh. Flow calls are not
         mirrored into RuntimeSessionActivity, so that store cannot drive a
-        shared summary cadence.
+        shared summary cadence. Internal-purpose rows (the summary and title
+        calls themselves) are not agent traffic and do not move the cadence.
         """
+        purpose = self.model.meta_data.op("->>")(literal_column("'purpose'"))
         return (
             db.query(self.model)
             .filter(
@@ -3969,6 +3971,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 self.model.runtime_session_id == runtime_session_id,
                 self.model.status_code >= 200,
                 self.model.status_code < 300,
+                or_(purpose.is_(None), purpose.notin_(sorted(GATEWAY_USAGE_PURPOSES))),
             )
             .count()
         )

@@ -403,6 +403,9 @@ def test_summary_wait_releases_db_and_preserves_primary_objects_and_identity() -
                 "preloop.services.openai_gateway.release_gateway_session",
                 wraps=release_gateway_session,
             ) as release,
+            # Admission and recording are covered by the usage tests below.
+            patch.object(OpenAIGatewayService, "_check_budget", return_value=None),
+            patch.object(OpenAIGatewayService, "_record_gateway_request"),
         ):
             assert _generate(service) == "Reviewed changes"
         assert engine.pool.checkedout() == 0
@@ -550,3 +553,276 @@ def test_outcome_store_failure_never_breaks_the_call() -> None:
             observed_at=datetime.now(timezone.utc),
         )
     service.db.rollback.assert_called_once()
+
+
+def _summary_reply() -> SimpleNamespace:
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="Reviewed changes"))]
+    )
+
+
+def _generate_for_session(
+    service: OpenAIGatewayService, runtime_session_id: Any
+) -> str | None:
+    with patch("preloop.services.openai_gateway.get_secret_service") as secrets:
+        secrets.return_value.resolve_ai_model_credentials.return_value = (
+            SimpleNamespace(credential_type="api_key", value="test-key")
+        )
+        return service._generate_runtime_session_summary(
+            summary_model=_model(),
+            existing_summary=None,
+            request_payload={"messages": [{"role": "user", "content": "hello"}]},
+            response_payload={"choices": []},
+            runtime_session_id=runtime_session_id,
+        )
+
+
+def test_summary_call_is_admitted_and_recorded_as_session_summary_usage() -> None:
+    """Every summary call is budget-checked and lands one tagged usage row."""
+    service = _service()
+    service.upstream_backend.completion.return_value = _summary_reply()
+    session_id = uuid4()
+    children: list[OpenAIGatewayService] = []
+
+    def record(child: OpenAIGatewayService, **kwargs: Any) -> None:
+        children.append(child)
+
+    with (
+        patch.object(
+            OpenAIGatewayService, "_check_budget", return_value=None
+        ) as check_budget,
+        patch.object(
+            OpenAIGatewayService,
+            "_record_gateway_request",
+            autospec=True,
+            side_effect=record,
+        ) as recorded,
+    ):
+        assert _generate_for_session(service, session_id) == "Reviewed changes"
+
+    check_budget.assert_called_once()
+    recorded.assert_called_once()
+    kwargs = recorded.call_args.kwargs
+    assert kwargs["internal_purpose"] == "session_summary"
+    assert kwargs["status_code"] == 200
+    assert kwargs["endpoint"] == "session-summary"
+    # The internal prompt is never handed over as a searchable response.
+    assert kwargs["response_payload"] is None
+    child = children[0]
+    assert child is not service
+    assert child._resolve_runtime_session() == str(session_id)
+
+
+def test_plan_refusal_is_recorded_once_and_never_calls_the_model() -> None:
+    """A refused summary leaves a usage row and a failure reason, no retries."""
+    from preloop.services import runtime_session_summary as summary_job
+
+    service = _service()
+    refusal = ModelGatewayAPIError(
+        provider="openai", status_code=403, message="Plan does not include this"
+    )
+    with (
+        patch.object(OpenAIGatewayService, "_check_budget", side_effect=refusal),
+        patch.object(OpenAIGatewayService, "_record_gateway_request") as recorded,
+    ):
+        with pytest.raises(summary_job.SummaryUnavailableError) as raised:
+            _generate_for_session(service, uuid4())
+
+    assert raised.value.reason == "plan_refused:403"
+    service.upstream_backend.completion.assert_not_called()
+    recorded.assert_called_once()
+    assert recorded.call_args.kwargs["status_code"] == 403
+    assert recorded.call_args.kwargs["internal_purpose"] == "session_summary"
+
+
+def test_budget_hard_limit_is_recorded_as_budget_denied() -> None:
+    from preloop.services import runtime_session_summary as summary_job
+
+    service = _service()
+    budget_result = SimpleNamespace(hard_limit_exceeded=True)
+    denial = ModelGatewayAPIError(
+        provider="openai", status_code=429, message="Model gateway budget exceeded"
+    )
+    with (
+        patch.object(OpenAIGatewayService, "_check_budget", return_value=budget_result),
+        patch.object(
+            OpenAIGatewayService, "_budget_denial_detail", return_value="exceeded"
+        ),
+        patch.object(
+            OpenAIGatewayService, "_preflight_denial_error", return_value=denial
+        ),
+        patch.object(OpenAIGatewayService, "_record_gateway_request") as recorded,
+    ):
+        with pytest.raises(summary_job.SummaryUnavailableError) as raised:
+            _generate_for_session(service, uuid4())
+
+    assert raised.value.reason == summary_job.REASON_BUDGET_DENIED
+    service.upstream_backend.completion.assert_not_called()
+    recorded.assert_called_once()
+    assert recorded.call_args.kwargs["status_code"] == 429
+    assert recorded.call_args.kwargs["budget_result"] is budget_result
+
+
+def test_failed_summary_call_is_recorded_with_its_status() -> None:
+    service = _service()
+    service.upstream_backend.completion.side_effect = _failure()
+    with (
+        patch("preloop.services.openai_gateway._sleep_before_upstream_retry"),
+        patch.object(OpenAIGatewayService, "_check_budget", return_value=None),
+        patch.object(OpenAIGatewayService, "_record_gateway_request") as recorded,
+    ):
+        with pytest.raises(ModelGatewayAPIError):
+            _generate_for_session(service, uuid4())
+
+    recorded.assert_called_once()
+    assert recorded.call_args.kwargs["status_code"] >= 500
+    assert recorded.call_args.kwargs["error_class"] is not None
+
+
+def test_refusal_reason_names_budget_or_plan() -> None:
+    from preloop.services import runtime_session_summary as summary_job
+
+    assert summary_job.refusal_reason(429, budget=False) == "budget_denied"
+    assert summary_job.refusal_reason(403, budget=True) == "budget_denied"
+    assert summary_job.refusal_reason(402, budget=False) == "plan_refused:402"
+
+
+def test_summary_usage_is_counted_as_spend_but_not_as_session_traffic(
+    db_session: Any, test_user: Any
+) -> None:
+    """Summary rows show in spend, stay out of the summary cadence count."""
+    from preloop.models.crud import crud_api_usage, crud_runtime_session
+    from preloop.models.gateway_usage import (
+        AGENT_GATEWAY_INDEX_PREDICATE,
+        AGENT_GATEWAY_PREDICATE,
+        CUSTOMER_GATEWAY_PREDICATE,
+    )
+
+    session = crud_runtime_session.upsert_by_source(
+        db_session,
+        account_id=test_user.account_id,
+        session_source_type="agent",
+        session_source_id=str(uuid4()),
+        last_activity_at=datetime.now(timezone.utc),
+    )
+    for purpose, cost in ((None, 0.5), ("session_summary", 0.25)):
+        crud_api_usage.log_gateway_request(
+            db_session,
+            endpoint="/openai/v1/chat/completions",
+            method="POST",
+            status_code=200,
+            duration=0.1,
+            account_id=test_user.account_id,
+            runtime_session_id=session.id,
+            model_alias="primary",
+            estimated_cost=cost,
+            meta_data={"purpose": purpose} if purpose else None,
+        )
+
+    assert (
+        crud_api_usage.count_successful_gateway_calls_for_session(
+            db_session, account_id=test_user.account_id, runtime_session_id=session.id
+        )
+        == 1
+    )
+    start = datetime(2000, 1, 1, tzinfo=timezone.utc)
+    assert crud_api_usage.get_gateway_spend(
+        db_session, account_id=str(test_user.account_id), start=start
+    ) == pytest.approx(0.75)
+    assert crud_api_usage.get_gateway_spend(
+        db_session,
+        account_id=str(test_user.account_id),
+        start=start,
+        purpose="session_summary",
+    ) == pytest.approx(0.25)
+    assert "'session_summary'" in AGENT_GATEWAY_PREDICATE
+    assert "'session_summary'" not in CUSTOMER_GATEWAY_PREDICATE
+    # The published partial index predicate is frozen.
+    assert "'session_summary'" not in AGENT_GATEWAY_INDEX_PREDICATE
+
+
+def test_internal_purpose_row_is_priced_and_skips_session_side_effects(
+    db_session: Any, test_user: Any
+) -> None:
+    """A summary row is real, priced usage on the session, not agent traffic."""
+    from preloop.models.crud import (
+        crud_ai_model,
+        crud_api_usage,
+        crud_runtime_session,
+    )
+
+    model = crud_ai_model.create_with_account(
+        db_session,
+        obj_in={
+            "name": "Example summary model",
+            "model_identifier": "example-summary",
+            "provider_name": "openai-compatible",
+            "api_endpoint": "https://models.example.com/v1",
+            "api_key": "synthetic-test-key",
+            "model_parameters": {},
+            "meta_data": {
+                "gateway": {"enabled": True, "model_alias": "example-summary"},
+                "pricing": {"input_price_per_1k": 0.01, "output_price_per_1k": 0.02},
+            },
+        },
+        account_id=test_user.account_id,
+    )
+    session = crud_runtime_session.upsert_by_source(
+        db_session,
+        account_id=test_user.account_id,
+        session_source_type="agent",
+        session_source_id=str(uuid4()),
+        last_activity_at=datetime.now(timezone.utc),
+    )
+    service = OpenAIGatewayService(
+        db_session,
+        ModelGatewayAuthContext(token="test", user=test_user),
+        skip_runtime_session_resolution=True,
+    )
+    service._begin_request_accounting()
+    service._resolved_runtime_session_attempted = True
+    service._resolved_runtime_session_id = str(session.id)
+    with (
+        patch.object(service, "_maybe_refresh_runtime_session_summary") as refresh,
+        patch(
+            "preloop.services.openai_gateway.crud_runtime_session.touch_activity"
+        ) as touch,
+        patch("preloop.services.openai_gateway.ModelGatewayEventEmitter") as emitter,
+        patch("preloop.services.openai_gateway.index_gateway_interaction") as index,
+    ):
+        service._record_gateway_request(
+            endpoint="session-summary",
+            method="POST",
+            status_code=200,
+            duration=0.2,
+            ai_model=model,
+            requested_model="example-summary",
+            response_payload=None,
+            upstream_response={
+                "usage": {"prompt_tokens": 1000, "completion_tokens": 100}
+            },
+            endpoint_kind="chat_completions",
+            request_payload={"messages": [{"role": "user", "content": "context"}]},
+            internal_purpose="session_summary",
+        )
+    refresh.assert_not_called()
+    touch.assert_not_called()
+    emitter.assert_not_called()
+    index.assert_not_called()
+
+    row = (
+        db_session.query(models.ApiUsage)
+        .filter(models.ApiUsage.runtime_session_id == session.id)
+        .one()
+    )
+    assert row.account_id == test_user.account_id
+    assert row.action_type == "model_gateway"
+    assert row.meta_data["purpose"] == "session_summary"
+    assert row.prompt_tokens == 1000
+    assert float(row.estimated_cost) == pytest.approx(0.012)
+    assert (
+        crud_api_usage.count_successful_gateway_calls_for_session(
+            db_session, account_id=test_user.account_id, runtime_session_id=session.id
+        )
+        == 0
+    )

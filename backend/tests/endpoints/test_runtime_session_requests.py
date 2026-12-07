@@ -540,7 +540,13 @@ def test_plain_key_session_lists_requests_as_api_key(client, db_session, test_us
         )
     db_session.commit()
 
-    usage = db_session.query(ApiUsage).filter(ApiUsage.api_key_id == api_key.id).one()
+    usage = (
+        db_session.query(ApiUsage)
+        .filter(
+            ApiUsage.api_key_id == api_key.id, ApiUsage.endpoint != "session-summary"
+        )
+        .one()
+    )
     assert usage.auth_subject_type == "api_key"
     assert usage.runtime_session_id is not None
 
@@ -549,9 +555,10 @@ def test_plain_key_session_lists_requests_as_api_key(client, db_session, test_us
     )
     assert response.status_code == 200
     body = response.json()
-    assert body["total"] == 1
-    assert body["items"][0]["id"] == str(usage.id)
-    assert body["items"][0]["total_tokens"] == 6
+    # The first call's session summary is its own row on the same session.
+    assert body["total"] == 2
+    items = {item["id"]: item for item in body["items"]}
+    assert items[str(usage.id)]["total_tokens"] == 6
 
     detail = client.get(f"/api/v1/runtime-sessions/{usage.runtime_session_id}")
     assert detail.status_code == 200

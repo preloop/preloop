@@ -721,9 +721,17 @@ def test_plain_key_session_detail_lists_attributed_request(
     response = client.get(f"/api/v1/runtime-sessions/{row.runtime_session_id}/requests")
     assert response.status_code == 200
     body = response.json()
-    assert body["total"] == 1
-    assert body["items"][0]["id"] == str(row.id)
-    assert body["items"][0]["auth_subject_type"] == "api_key"
+    # The first call also triggers the session summary, recorded as its own
+    # usage row on the same session (purpose ``session_summary``).
+    summary_row = (
+        db_session.query(ApiUsage).filter(ApiUsage.endpoint == "session-summary").one()
+    )
+    assert summary_row.runtime_session_id == row.runtime_session_id
+    assert summary_row.meta_data["purpose"] == "session_summary"
+    assert body["total"] == 2
+    items = {item["id"]: item for item in body["items"]}
+    assert set(items) == {str(row.id), str(summary_row.id)}
+    assert items[str(row.id)]["auth_subject_type"] == "api_key"
 
 
 # --------------------------------------------------------------------------
