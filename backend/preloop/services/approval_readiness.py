@@ -82,7 +82,7 @@ def describe_readiness(
         result.issues.append(
             "This request's approval workflow is unavailable. Review it in Approvals and configure a workflow for future requests."
             if pending
-            else "No approval workflow is configured. Choose a workflow and recipients before running. The first request otherwise creates a workflow for its requester."
+            else "No approval workflow is configured. Choose a workflow and recipients before running. Until one exists, Claude Code and Codex hooks leave the decision to the agent's own prompt, and other agents create a workflow for the requester on their first request."
         )
         if pending or fallback_user_id is None:
             return result

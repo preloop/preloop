@@ -219,7 +219,9 @@ class CRUDAgentApproval:
                     "version": row.agent_version,
                     "device": row.workstation_fingerprint,
                     "source": "discovery",
-                    "onboarded": row.status == "onboarded",
+                    "onboarded": models.candidate_is_onboarded(
+                        row.status, row.managed_agent_id
+                    ),
                     "candidate_id": row.id,
                     # Candidate columns are naive (UTC); runner ones are aware.
                     "first_seen_at": _aware_utc(row.first_seen_at),

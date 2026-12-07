@@ -61,7 +61,15 @@ export interface AgentInventory {
   items: AgentTypeUse[];
   counts: Record<Verdict, number>;
   versions_visible: boolean;
+  /**
+   * What sent the discovery reports; absent on older servers, where the
+   * reporter is not known.
+   */
+  report_sources?: ReportSource[];
 }
+
+/** A discovery reporter: the Preloop CLI or the Claude Code plugin. */
+export type ReportSource = 'cli' | 'claude_code_plugin';
 
 export interface AgentDecisionEvent {
   id: string;

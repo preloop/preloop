@@ -20,8 +20,11 @@ Preloop setup on this machine
     returns it.
   ! While routed, Claude Code does not fetch organisation-managed settings or
     claude.ai connectors.
-  ! Approval hooks: a tool call that policy escalates waits for a person and is
-    denied if nobody answers.
+  ! Approval hooks: shell commands, file edits and other calls the agent would
+    ask you about go to Preloop, and a request nobody answers is declined when
+    its workflow times out. While no approval workflow exists, the agent's own
+    prompt decides instead; add one in Preloop Console > Approvals to route
+    these requests.
   ! Claude Code: Approval readiness could not be checked. Review Tools &
     governance in https://preloop.example.com/console/agents.
 

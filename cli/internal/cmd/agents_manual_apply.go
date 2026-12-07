@@ -56,6 +56,9 @@ type manualApplyPlan struct {
 	Env          map[string]string  `json:"env,omitempty"`
 	SettingsFlag string             `json:"settings_flag,omitempty"`
 	Limitations  []string           `json:"limitations,omitempty"`
+	// intended is the agent configuration this setup asks for, hooks
+	// included. It is the drift baseline (never sent to the server).
+	intended map[string]interface{}
 }
 
 // diffConfigDocuments returns the minimal merge that turns original into

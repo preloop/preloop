@@ -1260,3 +1260,61 @@ func TestManualCleanupReportsRetainedSubscriptionModels(t *testing.T) {
 		t.Fatal("missing recovery guidance for the retained model")
 	}
 }
+
+// A manual setup records what it asked the person to write, hooks
+// included, so applying exactly that is not reported as drift later.
+func TestManualSetupAppliedAsInstructedReportsNoDrift(t *testing.T) {
+	rig := newManualRigServer(t)
+	home := newManualRigHome(t)
+	home.lockSettings(t)
+	FlagURL = rig.server.URL
+	t.Cleanup(func() { FlagURL = "" })
+	output, err := runManualRigOnboard(t, rig, home.agent, managedEnrollmentOptions{Approvals: true})
+	var pending *manualApplyPendingError
+	if !errors.As(err, &pending) {
+		t.Fatalf("want a pending manual setup, got %v\n%s", err, output)
+	}
+	state, err := loadManualResumeState(home.agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home.unlockSettings(t)
+	bundleRoot := filepath.Join(home.home, ".preloop", "manual-setup")
+	entries, _ := os.ReadDir(bundleRoot)
+	result, _ := os.ReadFile(filepath.Join(bundleRoot, entries[0].Name(), "settings.json"))
+	if !strings.Contains(string(result), `"hooks"`) {
+		t.Fatalf("the instructed settings should carry the approval hooks:\n%s", result)
+	}
+	if err := os.WriteFile(home.settings, result, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var resumed bytes.Buffer
+	if err := resumeManualEnrollment(rig.client(), state, manualResumeOptions{}, &resumed); err != nil {
+		t.Fatalf("resume after the change: %v\n%s", err, resumed.String())
+	}
+
+	agent, err := enrichDiscoveredAgentWithRemote(home.agent, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agent.ConfigDrift || agent.ReonboardRecommended {
+		t.Fatalf("a manual setup applied as instructed must not drift: %v", agent.DriftReasons)
+	}
+
+	// A hook the person adds on top is still a local change.
+	doc, err := loadAgentConfigDocument(home.agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ensureObjectChild(doc, "hooks")["Stop"] = []interface{}{map[string]interface{}{"matcher": "", "hooks": []interface{}{map[string]interface{}{"type": "command", "command": "echo done"}}}}
+	if err := writeJSONDocument(home.settings, doc); err != nil {
+		t.Fatal(err)
+	}
+	agent, err = enrichDiscoveredAgentWithRemote(home.agent, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !agent.ConfigDrift || !strings.Contains(strings.Join(agent.DriftReasons, " "), "hooks") {
+		t.Fatalf("an added hook must still be reported: %v", agent.DriftReasons)
+	}
+}

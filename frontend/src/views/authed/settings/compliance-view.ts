@@ -46,6 +46,7 @@ import {
   type AgentInventory,
   type AgentPolicyUpdate,
   type AgentTypeUse,
+  type ReportSource,
 } from '../../../agent-approval-api';
 import {
   EXTENSION_BLOCKING_TEXT,
@@ -114,9 +115,27 @@ import {
   type Verdict,
 } from '../../../compliance-api';
 
+/**
+ * Names whatever actually sent the reports.
+ *
+ * @param sources Reporters from the agent inventory; absent or empty when
+ *   the server does not say, which reads as either reporter.
+ * @returns "the Preloop CLI", "the Claude Code plugin", or both.
+ */
+export function reporterLabel(sources: readonly ReportSource[] = []): string {
+  const cli = sources.includes('cli');
+  const plugin = sources.includes('claude_code_plugin');
+  if (cli && !plugin) return 'the Preloop CLI';
+  if (plugin && !cli) return 'the Claude Code plugin';
+  return 'the Preloop CLI or the Claude Code plugin';
+}
+
 /** Shown under the title; the rows are self-reported, never attested. */
-export const REPORTED_NOT_ATTESTED =
-  'Everything here is what the Preloop CLI on each device reported. It is not attested.';
+export function reportedNotAttested(
+  sources: readonly ReportSource[] = []
+): string {
+  return `Everything here is what ${reporterLabel(sources)} on each device reported. It is not attested.`;
+}
 export const AGENT_POLICY_NOT_ENFORCED =
   'Recorded and shown. Preloop does not stop an agent you mark not allowed from running.';
 /** Extension rows read per state and page. */
@@ -593,6 +612,30 @@ export class ComplianceView extends LitElement {
             display: none;
           }
         }
+        /* The page column, not the window, decides what fits: with the
+           side navigation open a 1440px window leaves the table ~1125px,
+           which pushed First seen and the row actions past its edge. The
+           name lists narrow (full names stay in their title) so every
+           column fits; anything wider still scrolls inside .table-scroll. */
+        .inventory-scroll {
+          container-type: inline-size;
+        }
+        .inventory-scroll th {
+          white-space: nowrap;
+        }
+        @container (max-width: 1240px) {
+          .inventory-scroll .styled-table > * > tr > th,
+          .inventory-scroll .styled-table > * > tr > td {
+            padding-left: var(--sl-spacing-x-small);
+            padding-right: var(--sl-spacing-x-small);
+          }
+          .inventory-scroll .names {
+            min-width: 7rem;
+          }
+          .inventory-scroll .names a {
+            max-width: 9rem;
+          }
+        }
         @media (max-width: 640px) {
           .hide-narrow {
             display: none;
@@ -810,8 +853,8 @@ export class ComplianceView extends LitElement {
     >
       <h2 id="first-run-title">Nothing reported yet</h2>
       <p>
-        This page lists the agents and extensions the Preloop CLI finds on each
-        device, so you can approve them or mark them not allowed. Run the
+        This page lists the agents and extensions ${reporterLabel()} finds on
+        each device, so you can approve them or mark them not allowed. Run the
         installer on a developer’s machine to see the first device here.
       </p>
       <div class="command">
@@ -1705,7 +1748,7 @@ export class ComplianceView extends LitElement {
               ? html`<div class="empty-state" data-testid="empty">
                   ${filtered ? 'No items match these filters.' : verdict.empty}
                 </div>`
-              : html`<div class="table-scroll">
+              : html`<div class="table-scroll inventory-scroll">
                   <table
                     class="styled-table"
                     data-testid="inventory"
@@ -2082,8 +2125,8 @@ export class ComplianceView extends LitElement {
             >`
           : agents.length === 0
             ? html`<div class="empty-state" data-testid="no-agents">
-                No agents reported yet. Agents appear here once the Preloop CLI
-                discovers them on a device.
+                No agents reported yet. Agents appear here once
+                ${reporterLabel()} reports them on a device.
               </div>`
             : html`<div class="table-scroll">
                 <table class="styled-table" data-testid="agent-policy">
@@ -2272,7 +2315,9 @@ export class ComplianceView extends LitElement {
       ></view-header>
       <div class="column-layout wide">
         <div class="main-column">
-          <p class="honesty" data-testid="honesty">${REPORTED_NOT_ATTESTED}</p>
+          <p class="honesty" data-testid="honesty">
+            ${reportedNotAttested(this.agents?.report_sources)}
+          </p>
           ${
             this.loading
               ? html`<sl-spinner aria-label="Loading"></sl-spinner>`

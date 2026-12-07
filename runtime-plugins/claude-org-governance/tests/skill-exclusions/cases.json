@@ -1,0 +1,14 @@
+{
+  "description": "Folders under a Claude Code skills directory that are housekeeping, not skills. Shared by the CLI (cli/internal/cmd/agents_inventory_skill_exclusions_test.go) and the org-governance plugin (tests/test_skill_exclusions.py); both must agree. Rule: a name starting with '.' is excluded, as is any name in excluded_names (exact, case-sensitive). Each case directory holds a SKILL.md, so exclusion is by name alone.",
+  "excluded_names": ["synced"],
+  "cases": [
+    {"name": "synced", "excluded": true},
+    {"name": ".trash", "excluded": true},
+    {"name": ".git", "excluded": true},
+    {"name": ".hidden-skill", "excluded": true},
+    {"name": "release-notes", "excluded": false},
+    {"name": "synced-notes", "excluded": false},
+    {"name": "trash", "excluded": false},
+    {"name": "a.b", "excluded": false}
+  ]
+}

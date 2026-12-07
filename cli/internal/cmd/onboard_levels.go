@@ -66,6 +66,9 @@ func (r *onboardRun) showReview(plan onboardPlan) {
 				}
 			case disclosureManagedSettingsLoss:
 				fmt.Fprintln(r.output, "      Claude Code stops fetching organization settings while model calls use the gateway.")
+			case disclosureApprovalsPause:
+				// Choosing approval hooks must say what they will do.
+				writeWrapped(r.output, "      ", "      ", d.Short, detectTermCaps(r.output, false).Width)
 			}
 		}
 	}

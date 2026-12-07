@@ -195,6 +195,15 @@ func installClaudeSubscriptionHooks(path string) error {
 }
 
 func applyClaudeSubscriptionHooks(path string, doc map[string]interface{}) error {
+	if !addClaudeSubscriptionHooks(doc) {
+		return nil
+	}
+	return writeJSONDocument(path, doc)
+}
+
+// addClaudeSubscriptionHooks adds the subscription hooks to doc in memory
+// and reports whether anything changed.
+func addClaudeSubscriptionHooks(doc map[string]interface{}) bool {
 	hooks := ensureObjectChild(doc, "hooks")
 	changed := false
 	for _, event := range sessionHookEvents {
@@ -207,10 +216,7 @@ func applyClaudeSubscriptionHooks(path string, doc map[string]interface{}) error
 		}
 		changed = setClaudeSubscriptionHook(hooks, event, claudeSubscriptionToolHookMarker, command) || changed
 	}
-	if !changed {
-		return nil
-	}
-	return writeJSONDocument(path, doc)
+	return changed
 }
 
 func setClaudeSubscriptionHook(hooks map[string]interface{}, event, marker, command string) bool {
@@ -236,9 +242,15 @@ func claudeHookExecutable() string {
 	return shellQuoteArg(preloopExecutableForHooks())
 }
 
+// claudeSubscriptionHooksRepaired reports whether loading state keeps the
+// subscription hooks in the agent's settings (see repairClaudeSubscriptionHooks).
+func claudeSubscriptionHooksRepaired(state *localEnrollmentState) bool {
+	return state != nil && strings.EqualFold(state.AgentName, claudeCodeSubscriptionAgentName) &&
+		!state.OffboardArchived && state.RestoredAt == nil && claudeSubscriptionRoutingEnabled(state)
+}
+
 func repairClaudeSubscriptionHooks(state *localEnrollmentState) error {
-	if state == nil || !strings.EqualFold(state.AgentName, claudeCodeSubscriptionAgentName) ||
-		state.OffboardArchived || state.RestoredAt != nil || !claudeSubscriptionRoutingEnabled(state) {
+	if !claudeSubscriptionHooksRepaired(state) {
 		return nil
 	}
 	path, err := approvalHookConfigPath(permissionSourceClaudeCode)

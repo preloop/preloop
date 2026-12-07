@@ -116,6 +116,11 @@ class AgentInventory(BaseModel):
     items: list[AgentTypeUse]
     counts: dict[AgentVerdict, int]
     versions_visible: bool
+    #: What sent the discovery reports: the Preloop CLI, the Claude Code
+    #: plugin, or both. Empty when no device has reported.
+    report_sources: list[Literal["cli", "claude_code_plugin"]] = Field(
+        default_factory=list
+    )
 
 
 class AgentDecisionEventOut(BaseModel):
