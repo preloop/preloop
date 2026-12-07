@@ -59,6 +59,15 @@ func runUnsupervisedSpawn(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	return runSpawnChild(cmd, args, env)
+}
+
+// runLineageOnlySpawn starts the worker with a known parent and the alias.
+func runLineageOnlySpawn(cmd *cobra.Command, args []string, parent string) error {
+	return runSpawnChild(cmd, args, supervisedEnvironment(os.Environ(), parent, mustFlagString(cmd, "alias"), ""))
+}
+
+func runSpawnChild(cmd *cobra.Command, args []string, env []string) error {
 	child := exec.CommandContext(cmd.Context(), args[0], args[1:]...)
 	child.Env = env
 	child.Stdin, child.Stdout, child.Stderr = cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()

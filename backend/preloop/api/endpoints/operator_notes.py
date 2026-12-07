@@ -262,7 +262,11 @@ def _create_note(
                 raise HTTPException(
                     409, {"code": decision.reason_code, "message": decision.reason}
                 )
+            # ``session_owner_unknown`` only means nothing confirmed the run
+            # recently. A note needs no owner: it waits for the run's next hook
+            # or expires, so a quiet worker can still be steered.
             if decision.reason_code not in {
+                "session_owner_unknown",
                 "terminal_session",
                 "turn_in_progress",
                 "not_managed",

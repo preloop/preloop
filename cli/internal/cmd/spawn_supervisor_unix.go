@@ -58,6 +58,12 @@ func runSupervisedSpawn(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	spawn, err := requestSpawnLaunch(cmd, cred, parent, handoff, prepare)
+	if err != nil && handoff == "" && !prepare && supervisionUnsupported(err) {
+		// An older server: still pass lineage and alias so the worker
+		// registers as this session's child and notes can reach it.
+		fmt.Fprintln(cmd.ErrOrStderr(), "preloop spawn: this server does not supervise sessions yet; starting the worker unsupervised with its parent and alias")
+		return runLineageOnlySpawn(cmd, args, parent)
+	}
 	if err != nil {
 		return err
 	}

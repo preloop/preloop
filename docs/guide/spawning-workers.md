@@ -65,6 +65,11 @@ check that onboarding installed SessionStart hooks and a valid credential.
 A generic fallback title alone does not prove registration failed: a first
 prompt might not have arrived, and older sessions might predate the hooks.
 
+A worker that has been quiet for a while still takes notes. The note waits for
+its next hook (a prompt, a tool call or a permission check) and expires after
+24 hours if none comes. Only a Talk prompt, which has to resume the run,
+refuses a session whose owner cannot be confirmed.
+
 For an SSH launch, call `preloop spawn --prepare-remote --alias <name> --harness <kind>`
 on the enrolled controller. The JSON returns the spawn ID, alias, parent
 session ID and a one-use `ticket`. Transfer the ticket securely to
