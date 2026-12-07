@@ -3,15 +3,27 @@
 Job selection: the legacy path filters stay authoritative, and security
 paths, stacks and full events expand them to every job.
 
-Backend test selection follows the static import graph in
-``ci_import_graph``: a diff selects the test files that load a changed module,
-the changed test files and the smoke set. A change to a shared root (models,
+Backend test selection has two tiers.
+
+Pull request pushes run the *direct* impact of the diff (``direct_tests``):
+changed test files, ``test_<module>`` name matches, test files that import a
+changed module at most ``DIRECT_DEPTH`` hops away, and the app-fixture tests
+for ``preloop/api`` changes. ``run_backend_shard.py plan`` caps them at
+``MAX_PR_SHARDS`` shards in that priority order. Files over the cap are
+deferred, not dropped: the approval-time full run
+(``ci_control.py approve``) and the nightly run execute the whole inventory.
+
+Pushes to ``main`` follow the transitive static import graph in
+``ci_import_graph`` (``impacted_tests``); a change to a shared root (models,
 CRUD, migrations, config, any ``conftest.py``, packaging and lock files, CI
-files) selects the whole inventory, as do version tags, ``ci:full``, reruns,
-stacked PRs, merge-queue, scheduled and manual runs. Pull requests diff
-against their base; pushes to ``main`` diff against the last ``main`` commit
-whose CI run passed (falling back to the push's ``before``), so commits whose
-runs were cancelled by a newer push are still covered.
+files) selects the whole inventory there, as do version tags, ``ci:full``,
+full reruns, stacked PRs, merge-queue, nightly and manual runs. Pull requests
+diff against their base; pushes to ``main`` diff against the last ``main``
+commit whose CI run passed (falling back to the push's ``before``), so commits
+whose runs were cancelled by a newer push are still covered.
+
+Backend Fast files are left out of the shard plan (``shard_tests``) when the
+fast lane runs in the same attempt, so no file runs twice.
 """
 
 from __future__ import annotations
@@ -29,7 +41,7 @@ from typing import Any, Callable
 import urllib.request
 
 import ci_import_graph
-from run_backend_shard import discover_files
+from run_backend_shard import MAX_PR_SHARDS, discover_files, needs_go
 
 ROOT = Path(__file__).resolve().parents[1]
 SMOKE = (
@@ -87,6 +99,8 @@ FAST_TIMEOUT_MINUTES = 10
 FAST_SETUP_SECONDS = 120.0
 FAST_OVERRUN = 1.25
 FAST_BUDGET_SECONDS = 144.0
+# Direct impact on PR pushes: importers at most this many hops from a change.
+DIRECT_DEPTH = 2
 
 
 def matches(path: str, pattern: str) -> bool:
@@ -269,6 +283,106 @@ def impacted_tests(
     )
 
 
+def _direct_importers(
+    graph: ci_import_graph.Graph, changed: set[str], depth: int
+) -> list[set[str]]:
+    """Return the files that reference a changed module, one set per hop.
+
+    Both module-level and deferred references count as one hop each. Unlike
+    ``ci_import_graph.importers`` this never takes the transitive closure,
+    which reaches about 80% of the suite from any core module.
+
+    Args:
+        graph: Backend import graph.
+        changed: Dotted names of changed (or deleted) modules.
+        depth: Number of hops to follow.
+
+    Returns:
+        ``depth`` sets of repository paths; set ``i`` holds the files first
+        reached at hop ``i + 1``.
+    """
+    by_name = {ci_import_graph.module_name(path): path for path in graph}
+    known = set(by_name)
+    reverse: dict[str, set[str]] = {}
+    for kind in ("top", "lazy"):
+        for target, sources in ci_import_graph._reverse(graph, kind, known).items():
+            reverse.setdefault(target, set()).update(sources)
+    seen = set(changed)
+    frontier = set(changed)
+    hops: list[set[str]] = []
+    for _ in range(depth):
+        frontier = {i for name in frontier for i in reverse.get(name, ())} - seen
+        seen |= frontier
+        hops.append({by_name[name] for name in frontier if name in by_name})
+    return hops
+
+
+def direct_tests(
+    paths: list[str],
+    inventory: list[str],
+    read: Callable[[str], str] = _read_source,
+    graph: ci_import_graph.Graph | None = None,
+) -> tuple[list[list[str]], str]:
+    """Select a PR push's direct impact as priority tiers.
+
+    Args:
+        paths: Changed repository paths, including deleted ones.
+        inventory: Every collectable test file.
+        read: Returns a file's source text.
+        graph: Backend import graph; built from the checkout when omitted.
+
+    Returns:
+        Tiers in priority order (changed tests, ``test_<module>`` matches,
+        importers at hop 1, hop 2, then app-fixture tests and tests under a
+        changed ``conftest.py``), each sorted and disjoint from earlier tiers,
+        and the reason recorded in the receipt.
+    """
+    graph = _graph() if graph is None else graph
+    known = set(inventory)
+    changed = set(paths) & known
+    guard = "backend/tests/models/test_alembic_single_head.py"
+    if guard in known and any(
+        p.startswith("backend/preloop/models/alembic/versions/") and p.endswith(".py")
+        for p in paths
+    ):
+        changed.add(guard)
+    named = set(narrow_tests(paths, inventory, read, importers=False)) - changed
+    modules: set[str] = set()
+    files: list[str] = []
+    for path in paths:
+        top = path.split("/")[:2]
+        if path.endswith(".py") and top[:1] == ["backend"] and len(top) == 2:
+            if top[1] in ci_import_graph.PACKAGES:
+                modules.add(ci_import_graph.module_name(path))
+                continue
+        files.append(path)
+    # A data file, template or doc reaches tests through whichever module
+    # (or test) spells its name.
+    for path in files:
+        needles = _mentions(path)
+        for source in graph:
+            if any(needle in read(source) for needle in needles):
+                modules.add(ci_import_graph.module_name(source))
+    hops = _direct_importers(graph, modules, DIRECT_DEPTH)
+    extra: set[str] = set()
+    if any(m == "preloop.api" or m.startswith("preloop.api.") for m in modules):
+        extra |= _app_fixture_tests(graph, read)
+    for path in paths:
+        if path.endswith("conftest.py") and path.startswith("backend/tests"):
+            scope = path.rpartition("/")[0] + "/"
+            extra |= {test for test in inventory if test.startswith(scope)}
+    tiers: list[list[str]] = []
+    taken: set[str] = set()
+    for tier in (changed, named, *hops, extra):
+        current = (set(tier) & known) - taken
+        tiers.append(sorted(current))
+        taken |= current
+    return tiers, (
+        f"direct impact: {len(modules)} changed or mentioning modules select "
+        f"{len(taken)} test files (importers up to {DIRECT_DEPTH} hops)"
+    )
+
+
 def file_seconds(durations: dict[str, float]) -> Callable[[str], float]:
     """Return a per-file cost; files without history cost the median file."""
     weights: dict[str, float] = {}
@@ -412,6 +526,7 @@ def select(
     read: Callable[[str], str] = _read_source,
     graph: ci_import_graph.Graph | None = None,
     file_durations: dict[str, float] | None = None,
+    tier: str = "",
 ) -> dict[str, Any]:
     """Return job and backend test decisions with their reasons.
 
@@ -429,6 +544,8 @@ def select(
         graph: Backend import graph; built from the checkout when omitted.
         file_durations: Recorded per-file shard durations in seconds, used
             with ``durations`` to price the fast lane conservatively.
+        tier: ``workflow_dispatch`` input; ``nightly`` marks the idle-gated
+            nightly run (``nightly-idle.yml``).
 
     Returns:
         The receipt: job outputs (``live``), the backend test files, their
@@ -437,9 +554,12 @@ def select(
     durations = durations or {}
     fast_cost = fast_seconds(durations, file_durations or {})
     main_push = event == "push" and ref == "refs/heads/main"
+    nightly = event == "workflow_dispatch" and tier == "nightly"
     legacy = {k: relevant(paths, v) for k, v in policy["legacy"].items()}
     reason = ""
-    if event != "pull_request":
+    if nightly:
+        reason = "nightly"
+    elif event != "pull_request":
         reason = event
     elif attempt > 1:
         reason = "full PR rerun"
@@ -454,10 +574,14 @@ def select(
     full = bool(reason)
     live = {k: full or legacy["workflow"] or v for k, v in legacy.items()}
     candidate = {k: full or relevant(paths, v) for k, v in policy["leaves"].items()}
-    # Parity is deliberately still every-push; Windows keeps its existing map.
     live.update(candidate)
-    live["parity"] = True
     live["windows"] = full or relevant(paths, policy["leaves"]["windows"])
+    # Fuzzing and the CLI vulnerability scan are not per-change gates: fuzz
+    # runs only in full-event runs (nightly, tags, manual, merge queue), and
+    # the scan runs when Go modules change and in those runs (new advisories
+    # land without a diff). A main push path-gates the scan like a PR.
+    live["fuzz"] = event != "pull_request" and not main_push
+    live["vuln"] = relevant(paths, policy["leaves"]["vuln"]) or (full and not main_push)
 
     # Backend tests: only the jobs' full reasons that mean "validate
     # everything" select the whole inventory. A security path still runs
@@ -474,10 +598,18 @@ def select(
         "empty or unavailable diff",
     }:
         tests_full = reason
+    order: list[str] = []
     if tests_full:
         tests, impact_reason = inventory, tests_full
-    else:
+        backend_tier = "full"
+    elif main_push:
         tests, impact_reason = impacted_tests(paths, inventory, read, graph)
+        backend_tier = "main"
+    else:
+        tiers, impact_reason = direct_tests(paths, inventory, read, graph)
+        tests = sorted(t for tier in tiers for t in tier)
+        order = [t for tier in tiers for t in tier]
+        backend_tier = "direct"
     backend_full = set(tests) >= set(inventory)
     backend = sorted(set(tests) | (set(SMOKE) & set(inventory)))
     fast: list[str] = []
@@ -486,9 +618,20 @@ def select(
         fast, fast_reason = fast_selection(
             paths, inventory, tests, impact_reason, fast_cost, read
         )
+    # Backend Fast already runs its files in this attempt; never run them
+    # again in a shard. An all-fast selection keeps one shard so the suite
+    # still produces its coverage and result receipt.
+    shard_tests = sorted(set(backend) - set(fast)) or backend
+    # The planner caps a direct selection at MAX_PR_SHARDS shards with its own
+    # duration weights, keeping files in this priority order (smoke first).
+    if order:
+        smoke = [t for t in SMOKE if t in inventory]
+        keep = set(shard_tests)
+        order = [t for t in dict.fromkeys([*smoke, *order]) if t in keep]
     return {
         "version": policy["version"],
         "mode": "impact",
+        "tier": "nightly" if nightly else backend_tier,
         "full": full,
         "reason": reason or "legacy job paths remain authoritative",
         "paths": paths,
@@ -496,13 +639,49 @@ def select(
         "live": live,
         "candidate_leaves": candidate,
         "candidate_tests": backend,
+        "shard_tests": shard_tests,
+        "shard_order": order,
+        "shard_cap": MAX_PR_SHARDS if backend_tier == "direct" else 0,
+        "fast_deduped": len(shard_tests) < len(backend),
         "impact_reason": impact_reason,
+        "backend_tier": backend_tier,
         "backend_full": backend_full,
         "backend_count": len(backend),
         "backend_estimated_seconds": round(estimated_seconds(backend, durations), 1),
         "fast_tests": fast,
+        "fast_needs_go": any(needs_go(ROOT / test) for test in fast),
         "fast_reason": fast_reason,
         "fast_estimated_seconds": round(sum(map(fast_cost, fast)), 1),
+    }
+
+
+def rerun_full(receipt: dict[str, Any], inventory: list[str]) -> dict[str, Any]:
+    """Turn a green PR receipt into the approval-time full backend selection.
+
+    ``ci_control.py approve`` re-runs only ``Plan backend shards`` and its
+    dependants on the unchanged commit. Every other job already passed on
+    this SHA, and Backend Fast is not re-run, so its files go back into the
+    shards.
+
+    Args:
+        receipt: The ``ci-selection.json`` written by the first attempt.
+        inventory: Every collectable test file.
+
+    Returns:
+        The receipt with the whole inventory selected for the shards.
+    """
+    return {
+        **receipt,
+        "candidate_tests": inventory,
+        "shard_tests": inventory,
+        "shard_order": [],
+        "shard_cap": 0,
+        "fast_deduped": False,
+        "backend_tier": "full",
+        "backend_full": True,
+        "backend_count": len(inventory),
+        "impact_reason": "approval: full backend suite on the unchanged commit",
+        "attempt": os.environ.get("GITHUB_RUN_ATTEMPT", receipt.get("attempt")),
     }
 
 
@@ -578,8 +757,17 @@ def main() -> int:
     """Write job outputs and the auditable selector receipt."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-fast", action="store_true")
+    parser.add_argument(
+        "--rerun-full",
+        action="store_true",
+        help="rewrite ci-selection.json for the approval-time full backend run",
+    )
     args = parser.parse_args()
     receipt_path = ROOT / "ci-selection.json"
+    if args.rerun_full:
+        receipt = rerun_full(json.loads(receipt_path.read_text()), discover_files(ROOT))
+        receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
+        return 0
     if args.run_fast:
         tests = json.loads(receipt_path.read_text())["fast_tests"]
         if not tests:
@@ -593,6 +781,10 @@ def main() -> int:
                 "-q",
                 "-m",
                 "not integration",
+                # Fast files leave the shard plan, so the fast lane feeds
+                # the combined coverage floor instead.
+                "--cov=preloop",
+                "--cov-report=",
                 "--junitxml=fast-test-results.xml",
             ],
             check=False,
@@ -633,6 +825,7 @@ def main() -> int:
         labels=tuple(label["name"] for label in pr.get("labels", [])),
         base_ref=pr.get("base", {}).get("ref", "main"),
         attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]),
+        tier=os.environ.get("CI_TIER", ""),
         durations=durations,
         file_durations=json.loads(
             (ROOT / ".github/backend-shard-durations.json").read_text()
@@ -656,6 +849,8 @@ def main() -> int:
         **{k: str(v).lower() for k, v in receipt["live"].items()},
         "full": str(receipt["full"]).lower(),
         "backend_full": str(receipt["backend_full"]).lower(),
+        "fast_needs_go": str(receipt["fast_needs_go"]).lower(),
+        "attempt": os.environ["GITHUB_RUN_ATTEMPT"],
     }
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         for key, value in outputs.items():

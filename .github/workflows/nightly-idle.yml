@@ -1,0 +1,60 @@
+# Idle-gated nightly backstop.
+#
+# Every 30 minutes between 00:00 and 06:30 UTC, a hosted gate job checks that
+# no other CI run is queued or running and no self-hosted preloop-ci runner
+# is busy (scripts/ci_idle_gate.py). Only then does it dispatch ci.yml with
+# tier=nightly: the whole backend suite, 240 s fuzzing, the CLI
+# vulnerability scan, cross-OS discovery parity, the Claude SDK end-to-end
+# and the full CodeQL, gitleaks and zizmor scans. Once a night; at the 06:30
+# slot it runs even if the fleet stayed busy. ci-follow-up.yml files one
+# issue per failed nightly job, and a green nightly refreshes the backend
+# test durations.
+
+name: Nightly (idle-gated)
+
+on:
+  schedule:
+    - cron: '*/30 0-6 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: nightly-idle
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: Start nightly CI when the fleet is idle
+    # Hosted, so the gate never competes for the self-hosted pool.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+          sparse-checkout: scripts/ci_idle_gate.py
+          sparse-checkout-cone-mode: false
+      - name: Check the fleet is idle
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUNNER_READ_TOKEN: ${{ secrets.CI_RUNNER_READ_TOKEN }}
+          MAIN_SHA: ${{ github.sha }}
+          PRELOOP_DISABLE_TELEMETRY: 'true'
+        run: python3 -I scripts/ci_idle_gate.py
+      - name: Dispatch the nightly CI run
+        if: steps.gate.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # curl, not gh: keep the hosted gate free of extra tooling.
+        run: |
+          set -euo pipefail
+          jq -n '{ref: "main", inputs: {tier: "nightly"}}' |
+            curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" \
+              -H 'Accept: application/vnd.github+json' --data-binary @- \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/dispatches"

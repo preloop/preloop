@@ -69,6 +69,7 @@ class Forge:
         self.race = False
         self.existing = False
         self.parents = [BASE, HEAD]
+        self.planner = "success"
 
     def request(
         self, path: str, data: dict | None = None, *, method: str = "GET"
@@ -114,6 +115,7 @@ class Forge:
             return [
                 {"name": "CI Fast", "conclusion": self.fast},
                 {"name": "CI", "conclusion": self.aggregate},
+                {"id": 77, "name": "Plan backend shards", "conclusion": self.planner},
             ]
         if "event=workflow_dispatch" in path:
             return (
@@ -124,24 +126,41 @@ class Forge:
         raise AssertionError(path)
 
 
-def test_approved_green_reruns_actual_pr_candidate_once() -> None:
-    """The rerun preserves the PR context and requires its exact head/base parents."""
+def test_approved_green_reruns_only_backend_tests_once() -> None:
+    """Approval re-runs only the shard planner (tests-only) in the PR context."""
     forge = Forge()
-    approve_full(forge, 1)
-    assert forge.dispatches == [{"path": "actions/runs/2/rerun", "data": {}}]
+    assert "full backend suite" in approve_full(forge, 1)
+    assert forge.dispatches == [{"path": "actions/jobs/77/rerun", "data": {}}]
     forge.existing = True
     approve_full(forge, 1)
     assert len(forge.dispatches) == 1
 
 
 @pytest.mark.parametrize(
+    ("planner", "reason"),
+    [
+        ("skipped", "no backend tests are selected"),
+        ("failure", "backend shard plan is not green"),
+    ],
+)
+def test_approval_without_backend_plan_reruns_nothing(
+    planner: str, reason: str
+) -> None:
+    """A change with no backend selection has nothing to repeat at approval."""
+    forge = Forge()
+    forge.planner = planner
+    assert reason in approve_full(forge, 1)
+    assert not forge.dispatches
+
+
+@pytest.mark.parametrize(
     ("full", "backend_full", "dispatch"),
-    [(True, True, False), (True, False, True), (False, True, True)],
+    [(True, True, False), (True, False, True), (False, True, False)],
 )
 def test_approval_reuses_only_complete_selection(
     monkeypatch: pytest.MonkeyPatch, full: bool, backend_full: bool, dispatch: bool
 ) -> None:
-    """Full job selection can still have narrowed backend test selection."""
+    """Only the backend selection decides: every other job ran on this SHA."""
     monkeypatch.setattr(
         "ci_control.read_selection",
         lambda api, run_id: {
