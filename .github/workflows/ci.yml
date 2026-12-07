@@ -882,9 +882,10 @@ jobs:
       - name: Check runner disk reserve
         if: runner.environment == 'self-hosted'
         shell: bash
-        # Below the reserve, reclaim CI-only space first: stopped containers,
-        # images and build cache unused for 6 h, dangling anonymous volumes and
-        # this slot's leftover tool/work dirs. Only fail if that is not enough;
+        # Below the reserve, reclaim CI-only space first: unused containers,
+        # images and build cache CREATED more than 1 h / 6 h ago (Docker's
+        # `until` filter is creation time, not last use, so a recently used
+        # old base image is re-pulled), unused volumes and old temp entries. Only fail if that is not enough;
         # the host watchdog then takes the runner out of rotation.
         run: |
           set -euo pipefail

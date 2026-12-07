@@ -228,6 +228,8 @@ jobs:
           # GitHub-hosted runners. Init carries these limits into analyze.
           # One-job AWS pool instances have 8 GiB to themselves; 2560 MiB ran
           # the JavaScript queries out of Java heap there.
+          # preloop-uniform-* runners share the execution host with flow pods,
+          # so they keep the shared 2560 budget.
           ram: ${{ startsWith(runner.name, 'ci-aws-') && '6144' || (runner.environment == 'self-hosted' && '2560' || '') }}
           threads: ${{ runner.environment == 'self-hosted' && '2' || '' }}
 

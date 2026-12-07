@@ -47,6 +47,10 @@ def _run(tmp_path: Path, free_after_prune: int) -> subprocess.CompletedProcess:
     script = step_script(load_ci_jobs()["test-backend"], "Check runner disk reserve")
     runner_temp = tmp_path / "temp"
     runner_temp.mkdir()
+    stale = runner_temp / "stale"
+    stale.mkdir()
+    os.utime(stale, (0, 0))
+    (runner_temp / "fresh").mkdir()
     bin_dir = _fake_bin(tmp_path, free_after_prune)
     env = {
         **os.environ,
@@ -63,7 +67,11 @@ def test_low_disk_reclaims_then_passes(tmp_path: Path) -> None:
     result = _run(tmp_path, RESERVE_KIB + 1)
     assert result.returncode == 0, result.stdout + result.stderr
     calls = (tmp_path / "docker-calls").read_text()
+    assert "container prune -f --filter until=1h" in calls
     assert "image prune -af --filter until=6h" in calls
+    assert "builder prune -af --filter until=6h" in calls
+    assert not (tmp_path / "temp/stale").exists()
+    assert (tmp_path / "temp/fresh").exists()
     assert "volume prune -f" in calls
     assert "::error::" not in result.stdout
 
