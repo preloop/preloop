@@ -17,6 +17,7 @@ The runner setup and the manual check are documented in
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -460,11 +461,201 @@ def drop(*, opener: Connect = connect) -> None:
     _marker_path().unlink(missing_ok=True)
 
 
+# Initialised schemas are kept on a persistent server as template databases,
+# keyed by everything ``init_db.py`` reads, so later shards on the same runner
+# copy the schema instead of migrating (about 25 s per shard).
+_TEMPLATE_NAME = re.compile(r"^preloop_tpl_[0-9a-f]{16}$")
+TEMPLATE_TTL_SECONDS = 6 * 60 * 60
+TEMPLATE_INPUTS = (
+    "backend/preloop",
+    "scripts",
+    "plans.yaml",
+    "requirements",
+    ".github/requirements",
+    "pyproject.toml",
+)
+TEMPLATE_ENV = (
+    "OPENAI_API_KEY",
+    "EMBEDDING_PROVIDER",
+    "EMBEDDING_MODEL_NAME",
+    "EMBEDDING_DIMENSIONS",
+    "EMBEDDING_VERSION",
+    "AI_PROVIDER",
+    "AI_MODEL_NAME",
+    "AI_API_URL",
+    "AI_MODEL_VERSION",
+)
+
+
+def template_name(root: Path | None = None, env: dict[str, str] | None = None) -> str:
+    """Name the template database for this checkout's schema inputs.
+
+    Args:
+        root: Repository root (defaults to this script's repository).
+        env: Environment used by ``init_db.py`` (defaults to ``os.environ``).
+
+    Returns:
+        ``preloop_tpl_`` plus 16 hex digits of a hash over the git tree of
+        every ``init_db.py`` input and the environment it reads.
+    """
+    root = root or Path(__file__).resolve().parents[1]
+    env = dict(os.environ) if env is None else env
+    listing = subprocess.run(
+        ["git", "ls-tree", "-r", "HEAD", "--", *TEMPLATE_INPUTS],
+        cwd=root,
+        check=True,
+        capture_output=True,
+    ).stdout
+    digest = hashlib.sha256(listing)
+    for key in TEMPLATE_ENV:
+        digest.update(f"\0{key}={env.get(key, '')}".encode())
+    return f"preloop_tpl_{digest.hexdigest()[:16]}"
+
+
+def _write_output(key: str, value: str) -> None:
+    line = f"{key}={value}\n"
+    print(line, end="")
+    output = os.environ.get("GITHUB_OUTPUT")
+    if output:
+        with open(output, "a", encoding="utf-8") as handle:
+            handle.write(line)
+
+
+def _marker_connection(opener: Connect) -> tuple[dict[str, Any], Any] | None:
+    """Connect to the maintenance database of a reused (persistent) server."""
+    marker = _read_marker()
+    if marker is None or marker.get("container"):
+        # A server this job started dies with the job: nothing to reuse.
+        return None
+    password = os.environ.get("PRELOOP_CI_POSTGRES_PASSWORD", DEFAULT_PASSWORD)
+    connection = opener(
+        str(marker["host"]),
+        int(marker["port"]),
+        str(marker["user"]),
+        password,
+        str(marker["maintenance_db"]),
+    )
+    return marker, connection
+
+
+def _sweep_stale_templates(connection: Any, keep: str) -> None:
+    """Drop template databases older than the TTL; failures are logged."""
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT d.datname,
+                       (pg_stat_file('base/' || d.oid || '/PG_VERSION')).modification
+                FROM pg_database d
+                WHERE d.datname LIKE 'preloop_tpl_%%'
+                  AND d.datname <> %s
+                """,
+                (keep,),
+            )
+            rows = cursor.fetchall()
+    except Exception as exc:
+        print(f"skipping stale template sweep: {exc}", file=sys.stderr)
+        return
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=TEMPLATE_TTL_SECONDS)
+    for datname, modified in rows:
+        if not isinstance(datname, str) or _TEMPLATE_NAME.fullmatch(datname) is None:
+            continue
+        if not isinstance(modified, datetime) or _as_utc(modified) >= cutoff:
+            continue
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(f"ALTER DATABASE {datname} WITH IS_TEMPLATE false")
+            _drop_database(connection, datname)
+        except Exception as exc:
+            print(f"could not drop stale template {datname}: {exc}", file=sys.stderr)
+
+
+def restore_template(*, opener: Connect = connect, name: str | None = None) -> bool:
+    """Replace the empty job database with a copy of a finished template.
+
+    A template counts only once ``save_template`` marked it ``IS_TEMPLATE``,
+    so a copy still in progress is never used. Any failure leaves (or
+    recreates) the empty job database and reports a miss, and the caller
+    runs ``init_db.py``.
+
+    Returns:
+        Whether the job database now holds the initialised schema.
+    """
+    opened = _marker_connection(opener)
+    if opened is None:
+        return False
+    marker, connection = opened
+    job = str(marker["database"])
+    try:
+        template = name or template_name()
+        _sweep_stale_templates(connection, template)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT 1 FROM pg_database WHERE datname = %s AND datistemplate",
+                (template,),
+            )
+            if cursor.fetchone() is None:
+                print(f"no template {template} on this server")
+                return False
+        try:
+            _drop_database(connection, job)
+            with connection.cursor() as cursor:
+                cursor.execute(f"CREATE DATABASE {job} TEMPLATE {template}")
+        except Exception as exc:
+            print(f"template copy failed, migrating instead: {exc}", file=sys.stderr)
+            _ensure_database(connection, job)
+            return False
+        print(f"restored {job} from template {template}")
+        return True
+    finally:
+        connection.close()
+
+
+def save_template(*, opener: Connect = connect, name: str | None = None) -> bool:
+    """Copy the freshly initialised job database into a reusable template.
+
+    Returns:
+        Whether a template was written; a concurrent writer winning the race
+        or any other failure only logs.
+    """
+    opened = _marker_connection(opener)
+    if opened is None:
+        return False
+    marker, connection = opened
+    job = str(marker["database"])
+    try:
+        template = name or template_name()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(f"CREATE DATABASE {template} TEMPLATE {job}")
+                cursor.execute(f"ALTER DATABASE {template} WITH IS_TEMPLATE true")
+        except Exception as exc:
+            print(f"template {template} not saved: {exc}", file=sys.stderr)
+            return False
+        print(f"saved template {template}")
+        return True
+    finally:
+        connection.close()
+
+
 def main(argv: list[str]) -> int:
-    """Run ``prepare`` or ``drop``."""
-    if len(argv) != 2 or argv[1] not in {"prepare", "drop"}:
-        print("usage: ci_postgres.py prepare|drop", file=sys.stderr)
+    """Run ``prepare``, ``drop``, ``restore-template`` or ``save-template``."""
+    commands = {"prepare", "drop", "restore-template", "save-template"}
+    if len(argv) != 2 or argv[1] not in commands:
+        print("usage: ci_postgres.py " + "|".join(sorted(commands)), file=sys.stderr)
         return 2
+    if argv[1] in {"restore-template", "save-template"}:
+        # Templates are an optimisation: never fail the job over one.
+        try:
+            if argv[1] == "restore-template":
+                _write_output("hit", str(restore_template()).lower())
+            else:
+                save_template()
+        except Exception as exc:
+            print(f"template step skipped: {exc}", file=sys.stderr)
+            if argv[1] == "restore-template":
+                _write_output("hit", "false")
+        return 0
     try:
         if argv[1] == "prepare":
             publish(prepare())

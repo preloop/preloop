@@ -17,8 +17,8 @@ on:
       checkout_ref:
         type: string
         default: ''
-  schedule:
-    - cron: '19 3 * * *'
+  # The nightly 240 s campaign runs inside the idle-gated nightly CI run
+  # (nightly-idle.yml), not on its own cron, so it never competes with PRs.
   workflow_dispatch:
     inputs:
       execution_host_tests:

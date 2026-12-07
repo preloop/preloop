@@ -90,6 +90,13 @@ def main() -> None:
     parser.add_argument("--out", type=Path)
     parser.add_argument("--summary", action="store_true")
     parser.add_argument(
+        "--extra",
+        type=Path,
+        action="append",
+        default=[],
+        help="another successful JUnit report (Backend Fast) to merge into --out",
+    )
+    parser.add_argument(
         "--per-file",
         action="store_true",
         help="sum nodes per file (the small committed planner fallback)",
@@ -110,7 +117,7 @@ def main() -> None:
                 handle.write(text + "\n")
     if args.out is None:
         return
-    durations = read_durations(reports, root)
+    durations = read_durations([*reports, *args.extra], root)
     if args.per_file:
         files: dict[str, float] = {}
         for node, seconds in durations.items():

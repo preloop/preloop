@@ -155,14 +155,48 @@ SPLIT_FRACTION = 1 / 3
 DEFAULT_MAX_RATIO = 1.15
 _PARAMS = re.compile(r"\[.*\]$")
 
-# JUnit totals include worker contention. In two green hosted runs, four
-# xdist workers delivered at least 3.4 case-seconds per wall second before
-# collection. Reserve time for setup, collection and teardown independently.
-JOB_BUDGET = 240
-HOSTED_RATE = 3.3
+# JUnit totals include worker contention. The self-hosted `preloop-ci`
+# runners give each shard three CPUs ("configured=4, effective=3"), and three
+# xdist workers deliver about 2.5 case-seconds per wall second. A nine-minute
+# job keeps the fixed setup (checkout, deps, database, uploads) to about a
+# quarter of each shard: the whole suite fits in roughly two dozen shards
+# instead of ~57 four-minute ones. Reserve time for setup, collection and
+# teardown independently; the job timeout stays at ten minutes.
+JOB_BUDGET = 540
+HOSTED_RATE = 2.0
+# A pull request push (ci_select's "direct" tier) runs at most this many
+# shards. Files past the cap are deferred to the approval-time full run and
+# the nightly run. The cap fills to CAP_FILL of the shards' capacity so the
+# greedy packing still fits every shard in the budget.
+MAX_PR_SHARDS = 8
+CAP_FILL = 0.9
 # Keep extra setup headroom for hosted jobs that restore cold or slow caches.
 HOSTED_OVERHEAD = 115
 SQLALCHEMY_CHECK = 12
+
+
+# Tests that build or run the Go CLI. Only shards holding one of them pay
+# for the Go toolchain setup.
+_GO_USE = re.compile(
+    r"""shutil\.which\(\s*["']go["']\s*\)|\[\s*["']go["']\s*,\s*["'](?:build|run|test|vet)["']"""
+)
+
+
+def needs_go(path: Path) -> bool:
+    """Whether a test file builds or runs the Go toolchain.
+
+    Args:
+        path: Test file.
+
+    Returns:
+        True when the source calls ``shutil.which("go")`` or runs
+        ``go build``/``run``/``test``/``vet``; unreadable files count as
+        needing Go, which only costs setup time.
+    """
+    try:
+        return bool(_GO_USE.search(path.read_text(errors="replace")))
+    except OSError:
+        return True
 
 
 def _test_functions(path: Path) -> set[str]:
@@ -330,12 +364,27 @@ def budget_plan(
     files: list[str],
     durations: dict[str, float],
     root: Path,
+    max_shards: int = 0,
 ) -> dict:
-    """Pack every selected file into jobs with a four-minute predicted wall time."""
+    """Pack every selected file into jobs within the predicted wall-time budget.
+
+    Args:
+        files: Test files to run.
+        durations: Recorded node or file durations in seconds.
+        root: Repository root.
+        max_shards: When positive, never plan more regular shards than this
+            (serial groups included); the shards then run over budget rather
+            than multiply.
+
+    Returns:
+        The plan: shards with files, node slices, predicted seconds, the serial
+        flag and whether the shard needs Go, the split files and the shard that
+        runs the SQLAlchemy compatibility check.
+    """
     weights, nodes = file_weights(files, durations, root)
     shards: list[dict] = []
     split_files: list[str] = []
-    for serial in (False, True):
+    for serial in (True, False):
         rate = 1.0 if serial else HOSTED_RATE
         overhead = HOSTED_OVERHEAD
         # Leave space for the compatibility check on at least one group,
@@ -369,10 +418,15 @@ def budget_plan(
             continue
         costs = {key: item[2] for key, item in items.items()}
         count = math.ceil(sum(costs.values()) / capacity)
+        limit = 0
+        if max_shards > 0:
+            # Serial groups planned first keep their slots.
+            limit = max(1, max_shards - len(shards))
+            count = min(count, limit)
         while True:
             groups = _lpt(list(costs.items()), count)
             loads = [sum(costs[key] for key in group) for group in groups]
-            if max(loads) <= capacity:
+            if max(loads) <= capacity or (limit and count >= limit):
                 break
             count += 1
 
@@ -389,6 +443,7 @@ def budget_plan(
                     "nodes": owned,
                     "seconds": round(seconds, 3),
                     "serial": serial,
+                    "go": any(needs_go(root / path) for path in paths),
                     "hosted_seconds": round(overhead + seconds / rate, 2),
                 }
             )
@@ -402,22 +457,75 @@ def budget_plan(
     }
 
 
+def cap_files(
+    order: list[str],
+    durations: dict[str, float],
+    root: Path,
+    shards: int = MAX_PR_SHARDS,
+) -> tuple[list[str], list[str]]:
+    """Keep the highest-priority files that fit in ``shards`` budgeted shards.
+
+    Serial files run without xdist, so they cost ``HOSTED_RATE`` times their
+    serial seconds.
+
+    Args:
+        order: Test files, most important first.
+        durations: Recorded node or file durations in seconds.
+        root: Repository root.
+        shards: Shard cap.
+
+    Returns:
+        The kept files and the deferred ones, both sorted.
+    """
+    weights, _ = file_weights(order, durations, root)
+    capacity = (JOB_BUDGET - HOSTED_OVERHEAD - SQLALCHEMY_CHECK) * HOSTED_RATE
+    budget = CAP_FILL * shards * capacity
+    spent = 0.0
+    kept: list[str] = []
+    deferred: list[str] = []
+    for test in order:
+        price = weights[test] * (HOSTED_RATE if test in SERIAL_FILES else 1.0)
+        if spent + price <= budget:
+            kept.append(test)
+            spent += price
+        else:
+            deferred.append(test)
+    return sorted(kept), sorted(deferred)
+
+
 def command_plan(args: argparse.Namespace, root: Path) -> int:
     """Write a plan, print predicted seconds, and enforce the balance ratio."""
     files = discover_files(root)
     selection = getattr(args, "selection", None)
+    cap = 0
+    order: list[str] = []
     if selection is not None:
-        chosen = set(json.loads(selection.read_text())["candidate_tests"])
+        receipt = json.loads(selection.read_text())
+        chosen = set(receipt.get("shard_tests") or receipt["candidate_tests"])
         files = [path for path in files if path in chosen]
         if not files:
             print("::error::the selection receipt names no collectable test file")
             return 2
+        cap = int(receipt.get("shard_cap") or 0)
+        present = set(files)
+        order = [t for t in receipt.get("shard_order") or [] if t in present]
+        order += [t for t in files if t not in set(order)]
     durations = _load_durations(args.durations)
     if getattr(args, "budget", False):
-        planned = budget_plan(files, durations, root)
+        deferred: list[str] = []
+        if cap:
+            files, deferred = cap_files(order, durations, root, cap)
+        planned = budget_plan(files, durations, root, cap)
+        planned["deferred"] = deferred
         args.out.write_text(json.dumps(planned, indent=1) + "\n")
         count = len(planned["shards"])
         lines = [f"Predicted job seconds ({JOB_BUDGET}s budget):"]
+        if deferred:
+            lines.insert(
+                0,
+                f"{len(deferred)} selected test files deferred past the {cap}-shard"
+                " cap; the approval-time full run and the nightly run cover them.",
+            )
         for group, shard in enumerate(planned["shards"], 1):
             lines.append(f"- shard {group}: {shard['hosted_seconds']:.1f}s")
         print("\n".join(lines))
@@ -472,6 +580,23 @@ def command_plan(args: argparse.Namespace, root: Path) -> int:
     if ratio > args.max_ratio:
         print(f"::error::predicted shard imbalance {ratio:.3f} > {args.max_ratio}")
         return 1
+    return 0
+
+
+def command_shard_needs(args: argparse.Namespace) -> int:
+    """Write the toolchain needs of one planned shard to ``GITHUB_OUTPUT``.
+
+    A plan without the ``go`` flag (an older planner) needs Go everywhere.
+    """
+    plan = json.loads(args.plan.read_text())
+    if not 1 <= args.group <= len(plan["shards"]):
+        raise ValueError("group must be between one and the planned shard count")
+    go = plan["shards"][args.group - 1].get("go", True)
+    line = f"go={'true' if go else 'false'}\n"
+    print(line, end="")
+    if output := os.environ.get("GITHUB_OUTPUT"):
+        with open(output, "a", encoding="utf-8") as handle:
+            handle.write(line)
     return 0
 
 
@@ -547,6 +672,11 @@ def main() -> int:
         type=Path,
         help="ci-selection.json receipt; plan only its candidate_tests",
     )
+    needs = sub.add_parser(
+        "shard-needs", help="print GITHUB_OUTPUT lines for one planned shard"
+    )
+    needs.add_argument("--plan", type=Path, required=True)
+    needs.add_argument("--group", type=int, required=True)
     runner = sub.add_parser("run", help="run one planned shard")
     runner.add_argument("--plan", type=Path, required=True)
     runner.add_argument("--group", type=int, required=True)
@@ -556,6 +686,8 @@ def main() -> int:
     root = Path(__file__).resolve().parents[1]
     if args.command == "plan":
         return command_plan(args, root)
+    if args.command == "shard-needs":
+        return command_shard_needs(args)
     return command_run(args, root)
 
 
