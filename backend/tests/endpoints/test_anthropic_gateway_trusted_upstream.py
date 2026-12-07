@@ -114,9 +114,12 @@ def _post(client, token, headers=None, body=None):
 
 
 def _usage(db_session, api_key):
+    # The client's own row, not the session summary the gateway records after.
     return (
         db_session.query(ApiUsage)
-        .filter(ApiUsage.api_key_id == api_key.id)
+        .filter(
+            ApiUsage.api_key_id == api_key.id, ApiUsage.endpoint != "session-summary"
+        )
         .order_by(ApiUsage.timestamp.desc())
         .first()
     )

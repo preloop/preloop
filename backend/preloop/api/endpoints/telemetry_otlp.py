@@ -26,7 +26,12 @@ from preloop.api.auth.key_scopes import (
     TELEMETRY_INGEST_SCOPE,
     enforce_api_key_route_scope,
 )
-from preloop.models.crud import crud_account, crud_api_key, crud_telemetry_ingest
+from preloop.models.crud import (
+    crud_account,
+    crud_api_key,
+    crud_claude_org_connection,
+    crud_telemetry_ingest,
+)
 from preloop.models.db.session import get_db_session
 from preloop.services import otlp_telemetry as otlp
 from preloop.services import rate_limit
@@ -121,6 +126,34 @@ async def read_raw_body(request: Request) -> RawBody:
     return RawBody(data=bytes(chunks))
 
 
+#: ``context_data`` key of an ingest key minted for a Claude organization
+#: connection; matches ``claude_org_devices.CONNECTION_CONTEXT``.
+CONNECTION_CONTEXT = "claude_org_connection_id"
+#: Organization id no event carries: a bound key whose connection is gone.
+_NO_ORGANIZATION = "connection-missing"
+
+
+def _bound_connection(db: Session, key: Any) -> tuple[Optional[Any], Optional[str]]:
+    """The connection an ingest key was minted for, and its organization UUID.
+
+    Returns:
+        ``(None, None)`` for an account-wide ingest key. For a bound key
+        whose connection no longer exists, ``(None, <impossible id>)`` so
+        every event is dropped.
+    """
+    context = key.context_data if isinstance(key.context_data, dict) else {}
+    raw = context.get(CONNECTION_CONTEXT)
+    if not raw:
+        return None, None
+    try:
+        connection = crud_claude_org_connection.get(db, id=raw)
+    except (ValueError, TypeError):
+        connection = None
+    if connection is None or connection.account_id != key.account_id:
+        return None, _NO_ORGANIZATION
+    return connection.id, connection.claude_organization_uuid
+
+
 def _process(db: Session, signal: str, message: Any, key: Any) -> tuple[int, str]:
     """Extract and reconcile one decoded export. Returns (rejected, message)."""
     now = otlp.utc_now()
@@ -130,14 +163,19 @@ def _process(db: Session, signal: str, message: Any, key: Any) -> tuple[int, str
         )
         return 0, ""
     context = otlp.IngestContext(account_id=key.account_id, api_key_id=key.id, now=now)
+    connection_id = None
     if signal == otlp.SIGNAL_LOGS:
         extraction = otlp.extract_logs(message, account_id=key.account_id, now=now)
+        connection_id, organization_uuid = _bound_connection(db, key)
+        otlp.drop_foreign_organizations(extraction, organization_uuid)
     else:
         extraction = otlp.extract_metrics(message, account_id=key.account_id, now=now)
     ingestor = otlp.TelemetryIngestor(db, context)
+    evidence = otlp.EvidenceIngestor(db, context, connection_id)
     try:
         if signal == otlp.SIGNAL_LOGS:
             stats = ingestor.ingest_logs(extraction.logs)
+            evidence.ingest(extraction.evidence)
         else:
             stats = ingestor.ingest_metrics(extraction.metrics)
         crud_telemetry_ingest.prune(db, now=now)
@@ -151,12 +189,16 @@ def _process(db: Session, signal: str, message: Any, key: Any) -> tuple[int, str
         raise
     logger.info(
         "OTLP %s ingest for account %s: total=%d dropped=%d over_limit=%d "
+        "org_mismatch=%d evidence_loads=%d evidence_sessions=%d "
         "enriched=%d created=%d aggregated=%d suppressed=%d duplicates=%d",
         signal,
         key.account_id,
         extraction.total,
         extraction.dropped,
         extraction.over_limit,
+        extraction.org_mismatch,
+        evidence.stats.loads,
+        evidence.stats.new_sessions,
         stats.enriched,
         stats.created,
         stats.aggregated,
@@ -167,6 +209,10 @@ def _process(db: Session, signal: str, message: Any, key: Any) -> tuple[int, str
     if extraction.dropped:
         parts.append(
             f"{extraction.dropped} records outside the Preloop allowlist dropped"
+        )
+    if extraction.org_mismatch:
+        parts.append(
+            f"{extraction.org_mismatch} records from another organization dropped"
         )
     if extraction.over_limit:
         parts.append(
@@ -256,7 +302,7 @@ def export_logs(
     raw: RawBody = Depends(read_raw_body),
     db: Session = Depends(get_db_session),
 ) -> Response:
-    """Ingest an OTLP logs export (``api_request`` and ``api_error`` events)."""
+    """Ingest an OTLP logs export: usage events and extension load evidence."""
     return _export(request, otlp.SIGNAL_LOGS, raw, db)
 
 

@@ -1385,6 +1385,8 @@ class SessionOptimizationService:
             skip_runtime_session_resolution=True,
             owns_db_session=self._owns_db_session,
         )
+        # A request body cannot claim an internal purpose; this service can.
+        gateway.trusted_usage_purpose = OPTIMIZATION_USAGE_PURPOSE
         return gateway
 
     def _call_optimization_model(

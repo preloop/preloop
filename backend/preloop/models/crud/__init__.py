@@ -82,6 +82,7 @@ from .telemetry_ingest import CRUDTelemetryIngest
 from .claude_org_connection import CRUDClaudeOrgConnection
 from .claude_org_device import CRUDClaudeOrgDevice
 from .claude_org_plugin_install import CRUDClaudeOrgPluginInstall
+from .extension_load_evidence import CRUDExtensionLoadEvidence
 from .gateway_identity_provider import CRUDGatewayIdentityProvider
 from .enterprise_sso import (
     CRUDAccountSsoConnection,
@@ -330,6 +331,7 @@ crud_claude_org_device = CRUDClaudeOrgDevice(ClaudeOrgDevice)
 crud_claude_org_plugin_install = CRUDClaudeOrgPluginInstall(
     ClaudeOrgPluginInstallFailure
 )
+crud_extension_load_evidence = CRUDExtensionLoadEvidence()
 crud_account_sso_connection = CRUDAccountSsoConnection(AccountSsoConnection)
 crud_account_verified_domain = CRUDAccountVerifiedDomain(AccountVerifiedDomain)
 crud_account_sso_policy = CRUDAccountSsoPolicy(AccountSsoPolicy)
@@ -501,6 +503,7 @@ __all__ = [
     "crud_claude_org_connection",
     "crud_claude_org_device",
     "crud_claude_org_plugin_install",
+    "crud_extension_load_evidence",
     "crud_account_sso_connection",
     "crud_account_verified_domain",
     "crud_account_sso_policy",

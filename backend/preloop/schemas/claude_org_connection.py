@@ -10,7 +10,7 @@ from typing import Any, Literal, Optional
 from pydantic import EmailStr, BaseModel, ConfigDict, Field, field_validator
 
 _REVISION = r"^sha256:[0-9a-f]{64}$"
-BlockSection = Literal["tools", "routing", "discovery", "overlay"]
+BlockSection = Literal["tools", "routing", "discovery", "overlay", "telemetry"]
 _DOMAIN = re.compile(r"^(?=.{1,253}$)([a-z0-9-]{1,63}\.)+[a-z]{2,63}$")
 
 
@@ -61,7 +61,9 @@ class ClaudeOrgConnectionUpdate(BaseModel):
     allow_device_opt_out: Optional[bool] = None
     decision_max_age_seconds: Optional[int] = Field(default=None, ge=300, le=7 * 86400)
     #: Sections of the composed block the admin chose (#2868).
-    block_sections: Optional[list[BlockSection]] = Field(default=None, max_length=4)
+    block_sections: Optional[list[BlockSection]] = Field(default=None, max_length=5)
+    #: Whether the telemetry section asks for tool details (#2869).
+    telemetry_tool_details: Optional[bool] = None
     #: Revision of the block the admin just copied; seats are compared to it.
     block_copied_revision: Optional[str] = Field(default=None, pattern=_REVISION)
 
@@ -113,6 +115,7 @@ class ClaudeOrgConnectionRead(BaseModel):
     decision_max_age_seconds: int = 86400
     block_sections: list[str] = Field(default_factory=lambda: ["tools"])
     block_copied_revision: str | None = None
+    telemetry_tool_details: bool = True
     #: Returned directly on mint and inside the admin-only composed block.
     enrollment_key: str | None = None
     #: Seats whose plugin could not run in the last 7 days (issue #2872):

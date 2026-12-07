@@ -1,4 +1,8 @@
-"""Record seats whose Claude organization plugin could not run (#2872)."""
+"""Record seats whose Claude organization plugin could not run (#2872).
+
+Chains onto ``20270130_org_evidence_merge`` so the stateless-device flag and
+the extension-load-evidence table stay on the same head as this table.
+"""
 
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
@@ -6,7 +10,7 @@ from sqlalchemy.dialects import postgresql
 from alembic import op
 
 revision = "20270130_org_plugin_missing"
-down_revision = "20270129_flow_execution_notes"
+down_revision = "20270130_org_evidence_merge"
 branch_labels = None
 depends_on = None
 

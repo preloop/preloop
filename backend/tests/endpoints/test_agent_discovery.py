@@ -431,13 +431,19 @@ def test_purge_sweeper_pass_uses_the_crud_purge(monkeypatch):
         "purge",
         lambda db: calls.append("contents purged") or 4,
     )
-    assert purge.run_discovery_candidate_purge_once() == 10
+    monkeypatch.setattr(
+        purge.crud_extension_load_evidence,
+        "purge_expired",
+        lambda db: calls.append("load evidence purged") or 5,
+    )
+    assert purge.run_discovery_candidate_purge_once() == 15
     # Content goes after the inventory it belongs to, in the same transaction.
     assert calls == [
         "purged",
         "observations purged",
         "device details erased",
         "contents purged",
+        "load evidence purged",
         "committed",
         "closed",
     ]

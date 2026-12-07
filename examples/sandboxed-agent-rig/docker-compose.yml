@@ -251,6 +251,46 @@ services:
       - team-home:/home/agent
       - team-preloop:/home/agent/.preloop
 
+  # The Preloop organization plugin in a container (issue #2870, recipe B):
+  # examples/claude-org-plugin-image built with the marketplace from this
+  # checkout, the plugin declared as a `directory` marketplace in a mounted
+  # managed-settings.json, ~/.claude/plugins read-only, a synthetic Team login.
+  # The plugin accepts only https or exact loopback URLs, so the agent shares
+  # the network namespace of org-plugin-net, which forwards 127.0.0.1:8000 to
+  # Preloop and 127.0.0.1:8080 to the mock.
+  org-plugin-net:
+    image: alpine/socat
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        socat TCP-LISTEN:8000,bind=127.0.0.1,fork,reuseaddr TCP:preloop:8000 &
+        exec socat TCP-LISTEN:8080,bind=127.0.0.1,fork,reuseaddr TCP:mock-anthropic:8080
+    depends_on:
+      preloop:
+        condition: service_healthy
+      mock-anthropic:
+        condition: service_healthy
+    networks: [rig]
+    extra_hosts:
+      - "api.anthropic.com:127.0.0.1"
+
+  agent-org-plugin:
+    build:
+      context: ../..
+      dockerfile: examples/claude-org-plugin-image/Dockerfile
+      additional_contexts:
+        # Written by run.sh with build-marketplace.sh before the build.
+        marketplace: ./state/marketplace
+    image: preloop-sandbox-rig-org-plugin:local
+    network_mode: service:org-plugin-net
+    depends_on: [org-plugin-net]
+    environment:
+      PRELOOP_DISABLE_TELEMETRY: "true"
+      ANTHROPIC_BASE_URL: http://127.0.0.1:8080
+    volumes:
+      - ./state/org-plugin/managed-settings.json:/etc/claude-code/managed-settings.json:ro
+      - ./state/org-plugin/plugins:/home/agent/.claude/plugins:ro
+
 networks:
   rig:
     ipam:

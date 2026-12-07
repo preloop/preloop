@@ -7,7 +7,9 @@
 # block, so an execution policy that forbids script files does not stop them.
 
 $ErrorActionPreference = 'Stop'
-$script:PluginVersion = '0.1.1'
+$script:PluginVersion = '0.2.1'
+# A stateless parent hands its token to the bootstrap starter it runs.
+$script:StatelessToken = [string]$env:PRELOOP_STATELESS_TOKEN
 $script:ScriptDir = Join-Path $env:CLAUDE_PLUGIN_ROOT 'scripts'
 $script:Utf8 = New-Object System.Text.UTF8Encoding($false)
 $script:OnWindows = ($PSVersionTable.PSVersion.Major -lt 6) -or $IsWindows
@@ -60,6 +62,36 @@ function Test-DataWritable {
         Remove-Item -LiteralPath $probe -Force
         return $true
     } catch { return $false }
+}
+
+# Test-Stateless: the plugin data directory cannot hold state (a read-only
+# image or plugins mount). No device token is kept; each SessionStart claims
+# again and caches the decision set in a temp directory for its session.
+function Test-Stateless { return (-not (Test-DataWritable)) }
+
+# Get-CacheDir returns the directory for policy.json and decisions.tsv: the
+# plugin data directory, or in stateless mode a private directory in the temp
+# directory named for this device and user. '' when there is none.
+function Get-CacheDir {
+    if (Test-DataWritable) { return (Get-DataDir) }
+    try {
+        $base = $env:TMPDIR
+        if (-not $base) { $base = [IO.Path]::GetTempPath() }
+        $dir = Join-Path $base ('preloop-' + (Get-PluginDeviceRef) + '-' + (Get-UserTag))
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
+        $item = Get-Item -LiteralPath $dir -Force
+        if (-not $item.PSIsContainer -or (Test-IsLink $item)) { return '' }
+        if (-not $script:OnWindows) {
+            # chmod succeeds only for the owner: a directory another user
+            # planted is refused.
+            & chmod 700 $dir 2>$null
+            if ($LASTEXITCODE -ne 0) { return '' }
+        }
+        $probe = Join-Path $dir ".probe.$PID"
+        [IO.File]::WriteAllText($probe, '')
+        Remove-Item -LiteralPath $probe -Force
+        return $dir
+    } catch { return '' }
 }
 
 function Get-Now { return [int64]([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) }
@@ -284,8 +316,13 @@ function Format-JsonScalar($Value) {
 
 # --- identity -------------------------------------------------------------------
 
+# Get-MachineId order: systemd/dbus machine id, the Windows MachineGuid,
+# PRELOOP_DEVICE_REF (an image or pool name, so every container of an image is
+# one device), a random id kept in the plugin data dir, and in stateless mode
+# the host name. PRELOOP_BOOTSTRAP_FS_ROOT relocates the files for tests.
 function Get-MachineId {
-    foreach ($f in @('/etc/machine-id', '/var/lib/dbus/machine-id')) {
+    $fsr = [string]$env:PRELOOP_BOOTSTRAP_FS_ROOT
+    foreach ($f in @("$fsr/etc/machine-id", "$fsr/var/lib/dbus/machine-id")) {
         $t = Read-Text $f
         if ($t -and $t.Trim()) { return $t.Trim() }
     }
@@ -295,15 +332,20 @@ function Get-MachineId {
             if ($g) { return $g }
         } catch { }
     }
+    if ($env:PRELOOP_DEVICE_REF) { return 'device-ref:' + $env:PRELOOP_DEVICE_REF }
     $d = Get-DataDir
     if ($d) {
         $t = Read-Text (Join-Path $d 'machine-id')
         if ($t) { return $t }
     }
+    if (Test-Stateless) { return 'hostname:' + [Environment]::MachineName }
     $id = [Guid]::NewGuid().ToString('N')
     if (Test-DataWritable) { [IO.File]::WriteAllText((Join-Path $d 'machine-id'), $id) }
     return $id
 }
+
+# Get-UserTag names the OS user in a temp directory name.
+function Get-UserTag { return (Get-StringSha256 (Get-UserId)).Substring(0, 16) }
 
 function Get-UserId {
     if ($script:OnWindows) { return [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
@@ -338,6 +380,7 @@ function Get-ArchName {
 # Invoke-Preloop returns @{ Status = <int, 0 on failure>; Body = <string> }.
 function Invoke-Preloop([string]$Method, [string]$Path, [string]$Body, [string]$Token,
     [int]$TimeoutS = 10, [string]$Accept = 'application/json') {
+    if (-not $Token -and $script:StatelessToken) { $Token = $script:StatelessToken }
     if (-not $Token) {
         $dev = Read-Json (Join-Path (Get-DataDir) 'device.json')
         if ($null -eq $dev) { return @{ Status = 0; Body = '' } }
@@ -446,7 +489,11 @@ function Write-BootstrapLog([string]$Step, [string]$Result, [string]$Reason) {
 
 # --- fallback state -------------------------------------------------------------
 
-function Get-Policy { return (Read-Json (Join-Path (Get-DataDir) 'policy.json')) }
+function Get-Policy {
+    $d = Get-CacheDir
+    if (-not $d) { return $null }
+    return (Read-Json (Join-Path $d 'policy.json'))
+}
 
 function Get-FailMode {
     $p = Get-Policy
@@ -461,7 +508,8 @@ function Test-DiscoveryOff {
 }
 
 function Test-CacheFresh {
-    $d = Get-DataDir
+    $d = Get-CacheDir
+    if (-not $d) { return $false }
     $p = Get-Policy
     $tsv = Join-Path $d 'decisions.tsv'
     if ($null -eq $p -or -not (Test-Path -LiteralPath $tsv)) { return $false }
@@ -473,7 +521,7 @@ function Test-CacheFresh {
 
 # Find-Decision returns @(decision, reason); decision is allow, deny or unknown.
 function Find-Decision([string[]]$Kinds, [string]$Id) {
-    $lines = [IO.File]::ReadAllLines((Join-Path (Get-DataDir) 'decisions.tsv'))
+    $lines = [IO.File]::ReadAllLines((Join-Path (Get-CacheDir) 'decisions.tsv'))
     $allowed = $false
     for ($i = 1; $i -lt $lines.Count; $i++) {
         $cols = $lines[$i].Split("`t")
@@ -490,7 +538,7 @@ function Find-Decision([string[]]$Kinds, [string]$Id) {
 }
 
 function Get-DecisionsHeader([string]$Key) {
-    $first = @(Get-Content -LiteralPath (Join-Path (Get-DataDir) 'decisions.tsv') -TotalCount 1)
+    $first = @(Get-Content -LiteralPath (Join-Path (Get-CacheDir) 'decisions.tsv') -TotalCount 1)
     if ($first.Count -eq 0) { return '' }
     foreach ($f in $first[0].Split("`t")) {
         if ($f.StartsWith("$Key=")) { return $f.Substring($Key.Length + 1) }
@@ -508,10 +556,14 @@ function Get-SeatClaims {
     } catch { return @('', '') }
 }
 
+# Initialize-Device claims a device token once and stores it. In stateless
+# mode it claims on every call and keeps the token in $script:StatelessToken
+# for this process only; the server replaces the device's previous token.
 function Initialize-Device {
     $d = Get-DataDir
-    if (Test-Path -LiteralPath (Join-Path $d 'device.json')) { return $true }
-    if (-not (Test-DataWritable)) { return $false }
+    if ($script:StatelessToken) { return $true }
+    $stateless = Test-Stateless
+    if (-not $stateless -and (Test-Path -LiteralPath (Join-Path $d 'device.json'))) { return $true }
     $claims = Get-SeatClaims
     $body = '{"org":' + (ConvertTo-JsonString (Get-Opt 'ORG')) +
         ',"plugin_device_ref":"' + (Get-PluginDeviceRef) +
@@ -525,6 +577,10 @@ function Initialize-Device {
     if ($r.Status -ne 200) { return $false }
     try { $resp = $r.Body | ConvertFrom-Json } catch { return $false }
     if (-not ([string]$resp.token).StartsWith('cod_')) { return $false }
+    if ($stateless) {
+        $script:StatelessToken = [string]$resp.token
+        return $true
+    }
     $path = Join-Path $d 'device.json'
     Write-Text $path ('{"device_id":' + (ConvertTo-JsonString $resp.device_id) +
         ',"token":' + (ConvertTo-JsonString $resp.token) + "}`n")

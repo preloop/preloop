@@ -120,7 +120,7 @@ def build_org_hooks_block(executable: str = DEFAULT_HOOK_EXECUTABLE) -> dict[str
 # --------------------------------------------------------------------------
 
 #: Sections in the order the console shows them.
-SECTION_IDS = ("tools", "routing", "discovery", "overlay")
+SECTION_IDS = ("tools", "routing", "discovery", "overlay", "telemetry")
 #: The public marketplace that serves the Preloop plugin.
 PRELOOP_MARKETPLACE = "preloop"
 PRELOOP_MARKETPLACE_SOURCE: dict[str, str] = {
@@ -157,6 +157,15 @@ WARN_HOOKS_ONLY = (
     "allowManagedHooksOnly is left out: with discovery off, nothing in this "
     "block keeps Preloop's own hooks running."
 )
+WARN_NO_TELEMETRY_KEY = (
+    "No telemetry ingest key can be shown, so the telemetry section is left "
+    "out. Save the telemetry option again, or rotate the enrollment key, to "
+    "put a new one in."
+)
+#: Path of the OTLP receiver; Claude Code appends ``/v1/logs``.
+OTLP_PATH = "/api/v1/telemetry/otlp"
+#: Environment variables the telemetry section sets (issue #2869).
+TELEMETRY_TOOL_DETAILS_ENV = "OTEL_LOG_TOOL_DETAILS"
 WARN_NOTHING_TO_ENFORCE = (
     "Your extension approvals add no managed settings yet, so the overlay "
     "section is empty."
@@ -328,6 +337,32 @@ def _discovery(
     }
 
 
+def build_telemetry_section(
+    base_url: str, ingest_key: str, *, tool_details: bool
+) -> dict[str, Any]:
+    """Point Claude Code's own event log at Preloop's OTLP receiver.
+
+    Args:
+        base_url: The Preloop server's public base URL.
+        ingest_key: The connection's ``telemetry:ingest`` key.
+        tool_details: Ask for extension and tool names. Without them names
+            arrive redacted and the evidence is counts only.
+
+    Returns:
+        An ``{"env": ...}`` fragment.
+    """
+    env = {
+        "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+        "OTEL_LOGS_EXPORTER": "otlp",
+        "OTEL_EXPORTER_OTLP_PROTOCOL": "http/json",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": f"{base_url.rstrip('/')}{OTLP_PATH}",
+        "OTEL_EXPORTER_OTLP_HEADERS": f"Authorization=Bearer {ingest_key}",
+    }
+    if tool_details:
+        env[TELEMETRY_TOOL_DETAILS_ENV] = "1"
+    return {"env": env}
+
+
 def _overlay(
     inputs: OverlayInputs, *, discovery: bool, warnings: list[str]
 ) -> dict[str, Any]:
@@ -374,6 +409,8 @@ def build_composed(
     hook_fail_mode: str,
     enrollment_key: str | None,
     overlay: OverlayInputs | None,
+    telemetry_key: str | None = None,
+    telemetry_tool_details: bool = True,
 ) -> ComposedBlock:
     """Compose the one block an admin pastes into claude.ai.
 
@@ -391,6 +428,10 @@ def build_composed(
         enrollment_key: The org enrollment key, or ``None`` when none can be
             shown.
         overlay: The account's extension policy, needed for ``overlay``.
+        telemetry_key: The connection's telemetry ingest key, needed for
+            ``telemetry``; ``None`` leaves the section out with a warning.
+        telemetry_tool_details: Whether the telemetry section asks for tool
+            details.
 
     Returns:
         The composed block.
@@ -419,6 +460,13 @@ def build_composed(
         )
     if "overlay" in chosen and overlay is not None:
         fragments["overlay"] = _overlay(overlay, discovery=discovery, warnings=warnings)
+    if "telemetry" in chosen:
+        if telemetry_key:
+            fragments["telemetry"] = build_telemetry_section(
+                base_url, telemetry_key, tool_details=telemetry_tool_details
+            )
+        else:
+            warnings.append(WARN_NO_TELEMETRY_KEY)
     settings: dict[str, Any] = {}
     result_sections: list[ComposedSection] = []
     for section_id in SECTION_IDS:
@@ -462,6 +510,13 @@ def compose_connection_block(
     chosen = connection.block_sections if sections is None else sections
     keys = claude_org_devices.active_enrollment_keys(db, connection=connection)
     current = next((key for key in keys if key.expires_at is None), None)
+    telemetry_key = None
+    if "telemetry" in chosen and connection.enabled:
+        telemetry_keys = claude_org_devices.active_telemetry_keys(
+            db, connection=connection
+        )
+        if any(key.expires_at is None for key in telemetry_keys):
+            telemetry_key = connection.telemetry_key_sealed
     overlay = None
     if "overlay" in chosen:
         row = policies.get(
@@ -486,5 +541,7 @@ def compose_connection_block(
         hook_fail_mode=connection.hook_fail_mode,
         enrollment_key=connection.enrollment_key_sealed if current else None,
         overlay=overlay,
+        telemetry_key=telemetry_key,
+        telemetry_tool_details=connection.telemetry_tool_details,
     )
     return block, current.created_at if current else None

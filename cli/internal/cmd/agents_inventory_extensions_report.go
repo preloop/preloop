@@ -67,9 +67,7 @@ func addDiscoveryExtensions(report *discoveryReportRequest, salt, home string, d
 		}
 		candidate.Extensions = &app.Extensions
 		policy := app.ClaudeOrgPolicy
-		if policy != nil {
-			evidence.SchemaVersion = 6
-		}
+		evidence.SchemaVersion = max(evidence.SchemaVersion, claudeOrgPolicySchema(policy))
 		evidence.Applications = append(evidence.Applications, inventoryReportApplication{ClaudeOrgPolicy: policy, AgentKind: candidate.AgentKind, ConfigPathHash: candidate.ConfigPathHash, ProfileRef: ref, Installed: "unknown", Configured: "unknown", Completeness: app.Completeness, KindCompleteness: app.KindCompleteness, Extensions: &app.Extensions})
 		if app.Completeness != "complete" {
 			evidence.Completeness = "partial"
@@ -204,6 +202,21 @@ func postInventoryReport(client inventoryReportClient, report discoveryReportReq
 	}
 	if !rejectedSchema {
 		return err
+	}
+	if report.Evidence.SchemaVersion == 7 {
+		// A server from before org plugin status: keep the v6 policy summary.
+		evidence := *report.Evidence
+		evidence.Applications = slices.Clone(evidence.Applications)
+		for i := range evidence.Applications {
+			if policy := evidence.Applications[i].ClaudeOrgPolicy; policy != nil {
+				downgraded := *policy
+				downgraded.OrgPlugin = ""
+				evidence.Applications[i].ClaudeOrgPolicy = &downgraded
+			}
+		}
+		evidence.SchemaVersion = 6
+		report.Evidence = &evidence
+		return postInventoryReport(client, report, response)
 	}
 	if report.Evidence.SchemaVersion == 6 {
 		report, _ = projectReportExtensions(report, func(exts []inventoryExtension) []inventoryExtension {

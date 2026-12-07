@@ -1,7 +1,8 @@
 import { REST_API_PREFIX } from '../api-path';
 import { extractErrorMessage, fetchWithAuth } from '../api';
 
-export type BlockSection = 'tools' | 'routing' | 'discovery' | 'overlay';
+export type BlockSection =
+  'tools' | 'routing' | 'discovery' | 'overlay' | 'telemetry';
 type BootstrapMode = 'auto' | 'offer' | 'off';
 type HookFailMode = 'open' | 'closed';
 export type DeviceAction = 'verify' | 'reject' | 'offboard';
@@ -31,6 +32,8 @@ export interface ClaudeOrgConnection {
   bootstrap_mode?: BootstrapMode;
   hook_fail_mode?: HookFailMode;
   allow_device_opt_out?: boolean;
+  /** Telemetry section asks Claude Code for tool details; absent on older servers. */
+  telemetry_tool_details?: boolean;
   seat_count?: number;
   last_seat_at?: string | null;
   /** Seats whose plugins directory is read-only (last 7 days). */
@@ -95,6 +98,7 @@ export interface ClaudeOrgConnectionUpdate {
   bootstrap_mode?: BootstrapMode;
   hook_fail_mode?: HookFailMode;
   allow_device_opt_out?: boolean;
+  telemetry_tool_details?: boolean;
 }
 
 export interface ClaudeOrgDevice {
@@ -112,6 +116,8 @@ export interface ClaudeOrgDevice {
   plugin_version: string | null;
   cli_version: string | null;
   policy_revision: string | null;
+  /** The latest report came from a plugin with no writable data directory. */
+  stateless?: boolean;
   last_report_at: string | null;
 }
 

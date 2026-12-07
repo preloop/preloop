@@ -362,6 +362,42 @@ describe('Claude organization settings', () => {
     ).to.include('Test Mac');
   });
 
+  // protects=issue #2870: a device whose latest report was stateless shows "Read-only environment" next to its coverage; fails_when=the badge is missing, shows on other rows, or replaces the skipped reason; no_claim=how the plugin detects a read-only directory.
+  it('marks devices that report from a read-only environment', async () => {
+    composerFixture();
+    devices = [
+      {
+        id: 'ro',
+        seat_email: 'jane.doe@example.com',
+        bootstrap_state: 'skipped',
+        bootstrap_reason: 'container',
+        identity_state: 'verified',
+        verified_via: 'gateway',
+        stateless: true,
+        last_report_at: new Date().toISOString(),
+      },
+      {
+        id: 'rw',
+        seat_email: 'john.doe@example.com',
+        bootstrap_state: 'enrolled',
+        bootstrap_reason: null,
+        identity_state: 'verified',
+        verified_via: 'gateway',
+        stateless: false,
+        last_report_at: new Date().toISOString(),
+      },
+    ];
+    const shadow = (await view()).shadowRoot!;
+    const rows = shadow.querySelectorAll('[data-devices] tbody tr');
+    expect(rows.length).to.equal(2);
+    expect(rows[0].textContent).to.include('Skipped: container');
+    expect(rows[0].querySelector('[data-stateless]')!.textContent).to.include(
+      'Read-only environment'
+    );
+    expect(rows[1].querySelector('[data-stateless]')).to.not.exist;
+    expect(rows[1].textContent).to.not.include('Read-only environment');
+  });
+
   for (const action of [
     'rotate',
     'revoke',

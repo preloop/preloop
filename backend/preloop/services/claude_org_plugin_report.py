@@ -320,7 +320,7 @@ def touch_from_report(
         report: The report.
         now: Current time.
     """
-    fields: dict[str, Any] = {"last_report_at": now}
+    fields: dict[str, Any] = {"last_report_at": now, "stateless": report.stateless}
     if report.session_id:
         fields["last_session_id"] = report.session_id
     if report.rev:

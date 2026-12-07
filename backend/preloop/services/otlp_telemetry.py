@@ -12,14 +12,18 @@ Pipeline, per request:
    the decompressed body (stream-decompressed, so a gzip bomb stops at the
    cap).
 2. :func:`extract_logs` and :func:`extract_metrics`: an allowlist. Only
-   ``claude_code.api_request`` / ``claude_code.api_error`` events and the
+   ``claude_code.api_request`` / ``claude_code.api_error`` events, the four
+   extension load events in :data:`EVIDENCE_LOG_EVENTS` and the
    ``cost.usage``, ``token.usage`` and ``session.count`` metrics survive, and
-   of those only the attributes in :data:`LOG_ATTRIBUTE_ALLOWLIST` /
+   of those only the attributes in :data:`LOG_ATTRIBUTE_ALLOWLIST`,
+   :data:`EVIDENCE_ATTRIBUTE_ALLOWLIST` and
    :data:`METRIC_ATTRIBUTE_ALLOWLIST`. Everything else (prompts, tool
    results, commands, file paths, raw API bodies) is counted and dropped
    before anything touches the database.
 3. :class:`TelemetryIngestor`: reconciliation against ``api_usage`` with the
-   never-double-count rules (see the class docstring).
+   never-double-count rules (see the class docstring), and
+   :class:`EvidenceIngestor`: extension load events folded into
+   ``extension_load_evidence`` (issue #2869).
 
 Attribute and event names follow the Claude Code monitoring reference and
 the apps gateway ``telemetry`` reference.
@@ -30,7 +34,9 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import threading
 import zlib
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -47,9 +53,11 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from preloop.models.crud import (
     crud_api_usage,
+    crud_extension_load_evidence,
     crud_gateway_subject,
     crud_telemetry_ingest,
 )
+from preloop.models.crud.extension_load_evidence import REDACTED_ID, EvidenceLoad
 
 logger = logging.getLogger(__name__)
 
@@ -76,9 +84,16 @@ TELEMETRY_COST_SOURCE = "telemetry_estimate"
 
 # --- Allowlists (scope 4) -----------------------------------------------------
 
+#: Usage events reconciled into ``api_usage``.
+USAGE_LOG_EVENTS = frozenset({"api_request", "api_error"})
+#: Extension load events folded into ``extension_load_evidence`` (#2869).
+#: ``tool_decision`` is deliberately absent: it carries tool inputs.
+EVIDENCE_LOG_EVENTS = frozenset(
+    {"plugin_loaded", "hook_registered", "mcp_server_connection", "skill_activated"}
+)
 #: Log events that are stored. Claude Code names them ``claude_code.<name>``
 #: in the record body / event name and ``<name>`` in ``event.name``.
-ALLOWED_LOG_EVENTS = frozenset({"api_request", "api_error"})
+ALLOWED_LOG_EVENTS = USAGE_LOG_EVENTS | EVIDENCE_LOG_EVENTS
 
 IDENTITY_ATTRIBUTES = (
     "user.email",
@@ -111,6 +126,33 @@ LOG_ATTRIBUTE_ALLOWLIST = frozenset(
         *IDENTITY_ATTRIBUTES,
     }
 )
+
+#: Attributes read from an extension load event. Only the fields of an
+#: ``extension_load_evidence`` row are derived from them; the rest of the
+#: event (tool inputs, commands, prompts) never leaves :func:`extract_logs`.
+EVIDENCE_ATTRIBUTE_ALLOWLIST = frozenset(
+    {
+        "session.id",
+        "organization.id",
+        "user.email",
+        "plugin.name",
+        "plugin.version",
+        "plugin.scope",
+        "marketplace.name",
+        "hook_event",
+        "hook_source",
+        "server_name",
+        "server_scope",
+        "status",
+        "skill.name",
+        "skill.source",
+    }
+)
+#: Values Claude Code puts in place of a name without ``OTEL_LOG_TOOL_DETAILS``.
+REDACTED_NAMES = frozenset({"third-party", "<redacted>", "redacted"})
+#: ``mcp_server_connection`` statuses that mean the server was loaded.
+MCP_LOADED_STATUSES = frozenset({"connected"})
+EVIDENCE_AGENT_KIND = "claude_code"
 
 METRIC_COST = "claude_code.cost.usage"
 METRIC_TOKENS = "claude_code.token.usage"
@@ -454,18 +496,34 @@ class MetricPoint:
 
 
 @dataclass
+class EvidenceEvent:
+    """One extension load, reduced to the fields an evidence row keeps."""
+
+    extension_kind: str
+    extension_id: str
+    version: Optional[str]
+    scope: Optional[str]
+    seat_email: Optional[str]
+    session_id: Optional[str]
+    organization_id: Optional[str]
+    timestamp: datetime
+
+
+@dataclass
 class Extraction:
     """What survived the allowlist, and how much did not."""
 
     logs: List[LogEvent] = field(default_factory=list)
     metrics: List[MetricPoint] = field(default_factory=list)
+    evidence: List[EvidenceEvent] = field(default_factory=list)
     total: int = 0
     dropped: int = 0
     over_limit: int = 0
+    org_mismatch: int = 0
 
     @property
     def rejected(self) -> int:
-        return self.dropped + self.over_limit
+        return self.dropped + self.over_limit + self.org_mismatch
 
 
 def _event_name(record: Any, attrs: Dict[str, Any]) -> str:
@@ -478,6 +536,81 @@ def _event_name(record: Any, attrs: Dict[str, Any]) -> str:
     if name.startswith("claude_code."):
         name = name[len("claude_code.") :]
     return name
+
+
+def _clip(value: Any, limit: int) -> Optional[str]:
+    text = _as_str(value)
+    return text[:limit] if text else None
+
+
+def _name(value: Any) -> Optional[str]:
+    text = _as_str(value)
+    if text is None:
+        return None
+    return REDACTED_ID if text.lower() in REDACTED_NAMES else text[:128]
+
+
+def evidence_event(
+    event: str, attrs: Dict[str, Any], timestamp: datetime
+) -> Optional[EvidenceEvent]:
+    """Reduce an extension load event to an evidence row's fields.
+
+    Ids follow the device collector: a plugin is ``name@marketplace``, a
+    hook is its event name, an MCP server and a skill are their names. A
+    name Claude Code withheld becomes :data:`REDACTED_ID`.
+
+    Args:
+        event: Event name without the ``claude_code.`` prefix.
+        attrs: Resource and record attributes, merged.
+        timestamp: Event time.
+
+    Returns:
+        The reduced event, or ``None`` when it names no extension (an MCP
+        server that failed to connect, or a missing name).
+    """
+    kind: str
+    ext_id: Optional[str]
+    version = scope = None
+    if event == "plugin_loaded":
+        kind = "plugin"
+        name = _name(attrs.get("plugin.name"))
+        market = _name(attrs.get("marketplace.name"))
+        if name == REDACTED_ID or market == REDACTED_ID:
+            ext_id = REDACTED_ID
+        else:
+            ext_id = f"{name}@{market}"[:128] if name and market else name
+        version = _clip(attrs.get("plugin.version"), 64)
+        scope = _clip(attrs.get("plugin.scope"), 16)
+    elif event == "hook_registered":
+        kind = "hook"
+        ext_id = _name(attrs.get("hook_event"))
+        scope = _clip(attrs.get("hook_source"), 16)
+    elif event == "mcp_server_connection":
+        status = _as_str(attrs.get("status"))
+        if status is not None and status not in MCP_LOADED_STATUSES:
+            return None
+        kind = "mcp_server"
+        ext_id = _name(attrs.get("server_name"))
+        scope = _clip(attrs.get("server_scope"), 16)
+    elif event == "skill_activated":
+        kind = "skill"
+        ext_id = _name(attrs.get("skill.name"))
+        scope = _clip(attrs.get("skill.source"), 16)
+    else:
+        return None
+    if not ext_id:
+        return None
+    email = _as_str(attrs.get("user.email"))
+    return EvidenceEvent(
+        extension_kind=kind,
+        extension_id=ext_id,
+        version=version,
+        scope=scope,
+        seat_email=email.lower()[:320] if email else None,
+        session_id=_clip(attrs.get("session.id"), 64),
+        organization_id=_as_str(attrs.get("organization.id")),
+        timestamp=timestamp,
+    )
 
 
 def extract_logs(request: Any, *, account_id: Any, now: datetime) -> Extraction:
@@ -498,8 +631,21 @@ def extract_logs(request: Any, *, account_id: Any, now: datetime) -> Extraction:
                 if event not in ALLOWED_LOG_EVENTS:
                     result.dropped += 1
                     continue
-                kept = _keep({**resource, **record_attrs}, LOG_ATTRIBUTE_ALLOWLIST)
                 record_time = record.time_unix_nano or record.observed_time_unix_nano
+                if event in EVIDENCE_LOG_EVENTS:
+                    reduced = evidence_event(
+                        event,
+                        _keep(
+                            {**resource, **record_attrs}, EVIDENCE_ATTRIBUTE_ALLOWLIST
+                        ),
+                        _nanos_to_datetime(record_time) or now,
+                    )
+                    if reduced is None:
+                        result.dropped += 1
+                    else:
+                        result.evidence.append(reduced)
+                    continue
+                kept = _keep({**resource, **record_attrs}, LOG_ATTRIBUTE_ALLOWLIST)
                 identity = (
                     _as_str(kept.get("request_id"))
                     or _as_str(kept.get("client_request_id"))
@@ -522,6 +668,46 @@ def extract_logs(request: Any, *, account_id: Any, now: datetime) -> Extraction:
                     )
                 )
     return result
+
+
+def drop_foreign_organizations(
+    extraction: Extraction, organization_uuid: Optional[str]
+) -> int:
+    """Drop log events not stamped with the connection's organization.
+
+    An ingest key minted for a Claude organization connection accepts only
+    events whose ``organization.id`` is that organization's UUID (compared
+    case-insensitively); an event without one is dropped too. Keys not
+    bound to a connection (``organization_uuid`` is ``None``) keep every
+    event, as before.
+
+    Args:
+        extraction: Output of :func:`extract_logs`; filtered in place.
+        organization_uuid: The connection's organization UUID, or ``None``.
+
+    Returns:
+        Events dropped, also added to ``extraction.org_mismatch`` and the
+        ``org_mismatch_dropped`` counter.
+    """
+    if organization_uuid is None:
+        return 0
+    expected = organization_uuid.strip().lower()
+
+    def ours(value: Any) -> bool:
+        return (_as_str(value) or "").lower() == expected
+
+    logs = [
+        event for event in extraction.logs if ours(event.attrs.get("organization.id"))
+    ]
+    evidence = [item for item in extraction.evidence if ours(item.organization_id)]
+    dropped = (len(extraction.logs) - len(logs)) + (
+        len(extraction.evidence) - len(evidence)
+    )
+    extraction.logs, extraction.evidence = logs, evidence
+    extraction.org_mismatch += dropped
+    if dropped:
+        count_metric("org_mismatch_dropped", dropped)
+    return dropped
 
 
 def _number_points(metric: Any) -> Tuple[Iterable[Any], bool, bool]:
@@ -611,6 +797,25 @@ def count_spans(request: Any) -> int:
         for resource_spans in request.resource_spans
         for scope_spans in resource_spans.scope_spans
     )
+
+
+# --- Counters -----------------------------------------------------------------
+
+#: Process-wide ingest counters, read by :func:`metrics_snapshot`.
+_METRICS: Counter[str] = Counter()
+_METRICS_LOCK = threading.Lock()
+
+
+def count_metric(name: str, amount: int = 1) -> None:
+    """Increment an ingest counter (never raises)."""
+    with _METRICS_LOCK:
+        _METRICS[name] += amount
+
+
+def metrics_snapshot() -> Dict[str, int]:
+    """Copy of the ingest counters."""
+    with _METRICS_LOCK:
+        return dict(_METRICS)
 
 
 # --- Reconciliation -----------------------------------------------------------
@@ -1073,6 +1278,105 @@ class TelemetryIngestor:
         self.stats.aggregated += 1
 
 
+@dataclass
+class EvidenceStats:
+    """Outcome counters of an evidence batch."""
+
+    loads: int = 0
+    new_sessions: int = 0
+
+
+class EvidenceIngestor:
+    """Fold extension load events into ``extension_load_evidence``.
+
+    One upsert per (seat, extension) per batch. A session counts once per
+    (seat, extension): its first sight claims a dedup key, and only a
+    claimed session can raise ``session_count``, so a re-sent batch changes
+    nothing. The evidence never touches device identity: it is reported by
+    whoever holds the ingest key.
+    """
+
+    def __init__(
+        self, db: Session, context: IngestContext, connection_id: Optional[UUID]
+    ) -> None:
+        self.db = db
+        self.ctx = context
+        self.connection_id = connection_id
+        self.stats = EvidenceStats()
+
+    def _session_key(self, item: EvidenceEvent) -> str:
+        return _digest(
+            str(self.ctx.account_id),
+            "evidence_session",
+            str(self.connection_id),
+            item.seat_email,
+            item.extension_kind,
+            item.extension_id,
+            item.session_id,
+        )
+
+    def ingest(self, events: List[EvidenceEvent]) -> EvidenceStats:
+        """Apply reduced events. Caller commits."""
+        if not events:
+            return self.stats
+        groups: Dict[Tuple[Any, ...], List[EvidenceEvent]] = {}
+        for item in events:
+            key = (item.seat_email, item.extension_kind, item.extension_id)
+            groups.setdefault(key, []).append(item)
+        session_keys = {
+            self._session_key(item): item
+            for item in events
+            if item.session_id is not None
+        }
+        fresh = self._claim(list(session_keys))
+        loads: List[EvidenceLoad] = []
+        for (email, kind, ext_id), items in sorted(
+            groups.items(), key=lambda pair: tuple(str(p) for p in pair[0])
+        ):
+            items.sort(key=lambda item: item.timestamp)
+            latest = items[-1]
+            new_sessions = [
+                item
+                for item in items
+                if item.session_id is not None and self._session_key(item) in fresh
+            ]
+            counted = new_sessions[-1] if new_sessions else latest
+            loads.append(
+                EvidenceLoad(
+                    seat_email=email,
+                    agent_kind=EVIDENCE_AGENT_KIND,
+                    extension_kind=kind,
+                    extension_id=ext_id,
+                    version=next(
+                        (i.version for i in reversed(items) if i.version), None
+                    ),
+                    scope=next((i.scope for i in reversed(items) if i.scope), None),
+                    first_loaded_at=items[0].timestamp.replace(tzinfo=timezone.utc),
+                    last_loaded_at=latest.timestamp.replace(tzinfo=timezone.utc),
+                    session_id=counted.session_id,
+                    new_sessions=len({item.session_id for item in new_sessions}),
+                )
+            )
+            self.stats.new_sessions += 1 if new_sessions else 0
+        self.stats.loads += crud_extension_load_evidence.upsert_many(
+            self.db,
+            account_id=self.ctx.account_id,
+            connection_id=self.connection_id,
+            loads=loads,
+        )
+        return self.stats
+
+    def _claim(self, keys: List[str]) -> set[str]:
+        if not keys:
+            return set()
+        return crud_telemetry_ingest.claim_many(
+            self.db,
+            account_id=self.ctx.account_id,
+            keys=[(key, "evidence") for key in keys],
+            now=self.ctx.now,
+        )
+
+
 def utc_now() -> datetime:
     """Naive UTC now, the convention of ``api_usage.timestamp``."""
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -1080,15 +1384,18 @@ def utc_now() -> datetime:
 
 __all__ = [
     "MAX_BODY_BYTES",
+    "EvidenceIngestor",
     "IngestContext",
     "OtlpError",
     "TelemetryIngestor",
     "count_spans",
+    "drop_foreign_organizations",
     "decode_request",
     "decompress_body",
     "encode_response",
     "extract_logs",
     "extract_metrics",
+    "metrics_snapshot",
     "parse_content_type",
     "utc_now",
 ]

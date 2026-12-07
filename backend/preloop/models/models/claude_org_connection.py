@@ -65,6 +65,11 @@ class ClaudeOrgConnection(Base):
         block_copied_revision: Revision of the block the admin last copied.
         enrollment_key_sealed: The current org enrollment key, sealed, so
             the console can put it into the block again.
+        telemetry_tool_details: Whether the telemetry section asks Claude
+            Code for tool details (``OTEL_LOG_TOOL_DETAILS``); without them
+            extension names arrive redacted (issue #2869).
+        telemetry_key_sealed: The current telemetry ingest key, sealed, for
+            the telemetry section of the block.
     """
 
     __tablename__ = "claude_org_connection"
@@ -130,6 +135,12 @@ class ClaudeOrgConnection(Base):
         String(80), nullable=True
     )
     enrollment_key_sealed: Mapped[Optional[str]] = mapped_column(
+        EncryptedText, nullable=True
+    )
+    telemetry_tool_details: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
+    telemetry_key_sealed: Mapped[Optional[str]] = mapped_column(
         EncryptedText, nullable=True
     )
 

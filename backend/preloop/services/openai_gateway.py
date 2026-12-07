@@ -73,6 +73,7 @@ from preloop.models.crud import (
     crud_runtime_session_activity,
 )
 from preloop.models.crud.api_usage import consistent_total_tokens
+from preloop.models.gateway_usage import GATEWAY_USAGE_PURPOSES
 from preloop.models.crud.runtime_session import IDLE_GENERATION_INFIX
 from preloop.models.db.gateway_session import (
     has_runtime_session_summary_columns,
@@ -296,6 +297,54 @@ MAX_REASONING_BUFFER_BYTES = MAX_ENCRYPTED_REASONING_CHARS
 
 _RUNTIME_SESSION_ACTIVITY_TOUCH_MIN_INTERVAL = timedelta(seconds=30)
 _RUNTIME_SESSION_SUMMARY_REFRESH_EVERY_REQUESTS = 10
+# Usage rows for the summary call carry this purpose so spend views and
+# budgets count them while session traffic counts and search leave them out.
+SESSION_SUMMARY_USAGE_PURPOSE = summary_job.USAGE_PURPOSE
+_SESSION_SUMMARY_ENDPOINT = "session-summary"
+# Attribution keys that identify one client request, never copied onto rows
+# for work Preloop does on the account's behalf.
+_PER_REQUEST_ATTRIBUTION_KEYS = frozenset({"client_request_id"})
+
+
+def _is_reserved_usage_purpose(purpose: str) -> bool:
+    """Return whether only Preloop itself may tag usage with ``purpose``.
+
+    Reserved purposes change how a row is counted (excluded from customer
+    spend, budgets or agent traffic), so a request body can never claim one.
+    Preloop sets them through ``internal_purpose`` or
+    ``OpenAIGatewayService.trusted_usage_purpose``.
+
+    Args:
+        purpose: Candidate purpose string.
+
+    Returns:
+        ``True`` for every internal gateway purpose and any ``governance_``
+        purpose.
+    """
+    return purpose in GATEWAY_USAGE_PURPOSES or purpose.startswith("governance_")
+
+
+def _client_usage_purpose(request_payload: Optional[Dict[str, Any]]) -> Optional[str]:
+    """Return the usage purpose a request body tagged, when it is usable.
+
+    Request bodies are client-controlled: only a short, non-reserved string
+    is kept. A reserved purpose would take the row out of customer spend and
+    budget enforcement.
+
+    Args:
+        request_payload: Request body as received.
+
+    Returns:
+        The purpose, or ``None`` when absent, not a string, or reserved.
+    """
+    metadata = (request_payload or {}).get("metadata")
+    if not isinstance(metadata, dict):
+        return None
+    purpose = metadata.get("purpose")
+    if not isinstance(purpose, str) or _is_reserved_usage_purpose(purpose):
+        return None
+    return purpose[:64]
+
 
 # Anthropic subscription-OAuth passthrough. Anthropic validates
 # subscription-OAuth (Claude Code Pro/Max) requests structurally: the first
@@ -1348,6 +1397,10 @@ class OpenAIGatewayService:
     # ``gateway_source``, ``client``, ``gateway_subject_id`` and
     # ``gateway_subject_email`` (see gateway_upstream_identity).
     gateway_attribution: Optional[Dict[str, Any]] = None
+    # Usage purpose set by in-process Preloop callers (replay validation,
+    # session optimization) on a service they own. Never derived from a
+    # request body; see ``_client_usage_purpose``.
+    trusted_usage_purpose: Optional[str] = None
     # Client ``anthropic-*`` request headers other than version/beta, relayed
     # verbatim on the Anthropic passthrough (no allowlist).
     extra_anthropic_headers: Optional[Dict[str, str]] = None
@@ -11847,6 +11900,7 @@ class OpenAIGatewayService:
         request_payload: Optional[Dict[str, Any]] = None,
         usage_source: Optional[str] = None,
         accumulated_output_text: Optional[str] = None,
+        internal_purpose: Optional[str] = None,
     ) -> None:
         """Persist one usage fact for a gateway request, never fatally.
 
@@ -11895,6 +11949,7 @@ class OpenAIGatewayService:
                     request_payload=request_payload,
                     usage_source=usage_source,
                     accumulated_output_text=accumulated_output_text,
+                    internal_purpose=internal_purpose,
                 )
                 return
             except SQLAlchemyTimeoutError as exc:
@@ -12024,8 +12079,16 @@ class OpenAIGatewayService:
         request_payload: Optional[Dict[str, Any]] = None,
         usage_source: Optional[str] = None,
         accumulated_output_text: Optional[str] = None,
+        internal_purpose: Optional[str] = None,
     ) -> None:
-        """Persist one usage fact for a gateway request."""
+        """Persist one usage fact for a gateway request.
+
+        ``internal_purpose`` marks a call Preloop made on the account's behalf
+        (for example the session summary). The row is priced, attributed and
+        counted like any other gateway call, so it shows in spend and counts
+        against budgets, but it is tagged with the purpose and skips the
+        session activity, search and event side effects of agent traffic.
+        """
         if getattr(self, "_withhold_request_payload", False):
             # A classifier flagged this request's text (or could not judge
             # it) and the request was denied or held: keep the text out of
@@ -12371,9 +12434,9 @@ class OpenAIGatewayService:
                 "ingest_degraded": ingest_degraded,
                 "upstream_credential_type": self._last_upstream_credential_type,
                 "rate_limit": rate_limit_meta,
-                "purpose": ((request_payload or {}).get("metadata") or {}).get(
-                    "purpose"
-                ),
+                "purpose": internal_purpose
+                or self.trusted_usage_purpose
+                or _client_usage_purpose(request_payload),
                 **(self.gateway_attribution or {}),
                 # Codex upstream transport (#1454): "http" or "ws", and on ws
                 # whether the frame was "incremental" or a "full" resend.
@@ -12385,6 +12448,7 @@ class OpenAIGatewayService:
             gateway_subject_user_id=(
                 gateway_subject.linked_user_id if gateway_subject is not None else None
             ),
+            internal=internal_purpose is not None,
         )
         # Identity does not lazy-load. A refresh that lost the pool expires
         # the row, and reading usage_row.id would check out another connection
@@ -12555,6 +12619,10 @@ class OpenAIGatewayService:
             emit_gateway_usage(usage_row)
         except Exception:
             logger.debug("OTLP gateway export failed", exc_info=True)
+        if internal_purpose is not None:
+            # Not agent traffic: no activity event, search document, session
+            # touch or summary refresh (which would recurse into itself).
+            return
         try:
             ModelGatewayEventEmitter(self.db).emit_for_usage(
                 usage=usage_row,
@@ -12768,6 +12836,7 @@ class OpenAIGatewayService:
                     runtime_session_id=runtime_session.id,
                     limit=_RUNTIME_SESSION_SUMMARY_REFRESH_EVERY_REQUESTS,
                 ),
+                runtime_session_id=runtime_session.id,
             )
         except Exception as exc:
             reason = summary_job.failure_reason_for(exc)
@@ -12859,8 +12928,31 @@ class OpenAIGatewayService:
         request_payload: Optional[Dict[str, Any]],
         response_payload: Optional[Dict[str, Any]],
         recent_interactions: Optional[list[dict[str, Any]]] = None,
+        runtime_session_id: Optional[Any] = None,
     ) -> Optional[str]:
-        """Use the account default AI model to produce a compact session summary."""
+        """Use the account default AI model to produce a compact session summary.
+
+        The call is admitted and recorded like client traffic: the account's
+        budgets and plan are checked first, and every attempt (refused,
+        failed or successful) writes one usage row tagged
+        ``purpose=session_summary`` on the session it summarizes.
+
+        Args:
+            summary_model: Account default model.
+            existing_summary: Current stored summary, refined by the model.
+            request_payload: Triggering request body.
+            response_payload: Triggering response body.
+            recent_interactions: Recent stored gateway call payloads.
+            runtime_session_id: Session the usage row is attributed to.
+
+        Returns:
+            The summary text.
+
+        Raises:
+            SummaryUnavailableError: The plan or a budget refused the call, or
+                the model returned no usable text.
+            ModelGatewayAPIError: The upstream call failed.
+        """
         context = {
             "existing_summary": existing_summary,
             "latest_request": self._compact_gateway_payload(request_payload),
@@ -12881,29 +12973,117 @@ class OpenAIGatewayService:
             self.db,
             self.auth_context,
             upstream_backend=self.upstream_backend,
+            budget_enforcer=self.budget_enforcer,
             skip_runtime_session_resolution=True,
             owns_db_session=self._owns_db_session,
         )
+        summary_gateway._begin_request_accounting()
+        # Same caller attribution (gateway source, IdP subject) as the request
+        # that triggered the summary, so its usage row is attributed alike.
+        # Per-request ids stay with the client's row: client telemetry finds
+        # its gateway row by ``client_request_id``.
+        summary_gateway.gateway_attribution = (
+            {
+                key: value
+                for key, value in self.gateway_attribution.items()
+                if key not in _PER_REQUEST_ATTRIBUTION_KEYS
+            }
+            if self.gateway_attribution
+            else None
+        )
+        # Attribute the usage row to the summarized session without resolving
+        # (and possibly creating) one from the credential.
+        summary_gateway._resolved_runtime_session_attempted = True
+        summary_gateway._resolved_runtime_session_id = (
+            str(runtime_session_id) if runtime_session_id is not None else None
+        )
         if self._owns_db_session:
             summary_model = GatewayModelSnapshot.from_model(summary_model)
+            # The child works on its own Sessions; holding the primary's
+            # connection meanwhile would need two per request.
             self.release_db_for_wait()
-        try:
-            response = summary_gateway._call_litellm(
-                summary_model,
-                messages=[
-                    {"role": "system", "content": summary_job.SUMMARY_SYSTEM_PROMPT},
-                    {
-                        "role": "user",
-                        "content": summary_job.bounded_context_json(context),
-                    },
-                ],
-                payload={
-                    "temperature": 0.1,
-                    "max_tokens": summary_job.SUMMARY_OUTPUT_TOKEN_BUDGET,
-                },
-                provider=summary_provider,
-                purpose="runtime_session_summary",
+        messages = [
+            {"role": "system", "content": summary_job.SUMMARY_SYSTEM_PROMPT},
+            {"role": "user", "content": summary_job.bounded_context_json(context)},
+        ]
+        payload: Dict[str, Any] = {
+            "temperature": 0.1,
+            "max_tokens": summary_job.SUMMARY_OUTPUT_TOKEN_BUDGET,
+        }
+        started_at = time.perf_counter()
+        requested_model = resolve_ai_model_runtime(
+            summary_model
+        ).model_gateway_model_alias
+
+        def _record(
+            status_code: int,
+            *,
+            response_dict: Optional[Dict[str, Any]] = None,
+            budget_result: Optional[BudgetCheckResult] = None,
+            error: Optional[ModelGatewayAPIError] = None,
+        ) -> None:
+            # The prompt is internal: only the counted shape is recorded, so
+            # the summary context never lands in the session's search corpus.
+            summary_gateway._record_gateway_request(
+                endpoint=_SESSION_SUMMARY_ENDPOINT,
+                method="POST",
+                status_code=status_code,
+                duration=time.perf_counter() - started_at,
+                ai_model=summary_model,
+                requested_model=requested_model,
+                response_payload=None,
+                upstream_response=response_dict,
+                endpoint_kind="chat_completions",
+                budget_result=budget_result,
+                error_detail=error.message if error is not None else None,
+                error_class=error.error_class if error is not None else None,
+                request_payload={"messages": messages, **payload},
+                internal_purpose=SESSION_SUMMARY_USAGE_PURPOSE,
             )
+
+        try:
+            try:
+                budget_result = summary_gateway._check_budget(
+                    summary_model,
+                    {**payload, "messages": messages},
+                    gateway_provider=summary_provider,
+                )
+            except ModelGatewayAPIError as exc:
+                # The plan or an extension enforcer refused the call. Record
+                # the refusal once; the next attempt waits for the cadence.
+                _record(exc.status_code, error=exc)
+                raise summary_job.SummaryUnavailableError(
+                    summary_job.refusal_reason(exc.status_code, budget=False)
+                ) from exc
+            if budget_result and budget_result.hard_limit_exceeded:
+                detail = self._budget_denial_detail(budget_result)
+                denial = self._preflight_denial_error(
+                    budget_result, summary_provider, detail
+                )
+                _record(denial.status_code, budget_result=budget_result, error=denial)
+                raise summary_job.SummaryUnavailableError(
+                    summary_job.refusal_reason(denial.status_code, budget=True)
+                )
+            # No connection is held across provider I/O.
+            summary_gateway.release_db_for_wait()
+            try:
+                response = summary_gateway._call_litellm(
+                    summary_model,
+                    messages=messages,
+                    payload=payload,
+                    provider=summary_provider,
+                    purpose="runtime_session_summary",
+                )
+            except ModelGatewayAPIError as exc:
+                _record(exc.status_code, budget_result=budget_result, error=exc)
+                raise
+            try:
+                response_dict: Optional[Dict[str, Any]] = (
+                    summary_gateway._response_to_dict(response)
+                )
+            except Exception:  # noqa: BLE001 - a row without usage still counts
+                response_dict = None
+            _record(200, response_dict=response_dict, budget_result=budget_result)
         finally:
             summary_gateway._close_owned_db()
         return summary_job.summary_text_from_response(response)

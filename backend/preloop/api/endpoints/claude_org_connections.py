@@ -141,6 +141,7 @@ def _summary(connection: models.ClaudeOrgConnection) -> dict[str, Any]:
         "allow_device_opt_out": connection.allow_device_opt_out,
         "decision_max_age_seconds": connection.decision_max_age_seconds,
         "block_sections": list(connection.block_sections or []),
+        "telemetry_tool_details": connection.telemetry_tool_details,
     }
 
 
@@ -355,6 +356,15 @@ def update_claude_org_connection(
             owner_id=_binding_key_owner(db, current_user),
             actor_id=current_user.id,
         )
+    if connection.enabled and "telemetry" in (connection.block_sections or []):
+        # The ingest key is minted when the admin first picks the telemetry
+        # section; it only reaches seats inside the composed block.
+        claude_org_devices.ensure_telemetry_key(
+            db,
+            connection=connection,
+            owner_id=_binding_key_owner(db, current_user),
+            actor_id=current_user.id,
+        )
     _audit(db, current_user, AUDIT_UPDATED, connection.id, _summary(connection))
     db.commit()
     db.refresh(connection)
@@ -481,7 +491,7 @@ def get_claude_org_managed_settings(
     routing: Optional[bool] = None,
     discovery: Optional[bool] = None,
     overlay: Optional[bool] = None,
-    telemetry: bool = False,
+    telemetry: Optional[bool] = None,
     current_user: models.User = Depends(require_account_admin),
     db: Session = Depends(get_db_session),
 ) -> ClaudeOrgComposedSettings:
@@ -503,6 +513,7 @@ def get_claude_org_managed_settings(
             ("routing", routing),
             ("discovery", discovery),
             ("overlay", overlay),
+            ("telemetry", telemetry),
         )
         if (name in stored if value is None else value)
     ]
@@ -531,10 +542,7 @@ def get_claude_org_managed_settings(
             )
             for row in block.sections
         ],
-        warnings=block.warnings
-        + (
-            ["Telemetry evidence is unavailable on this instance."] if telemetry else []
-        ),
+        warnings=block.warnings,
         seats_on_revision=ClaudeOrgSeatsOnRevision(**counts),
         block_copied_revision=connection.block_copied_revision,
         enrollment_key_created_at=_utc(created_at) if created_at else None,

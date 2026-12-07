@@ -479,6 +479,57 @@ install (read-only)". Use the Preloop CLI as described above for those
 containers. See
 [Claude Code: headless runs, containers and read-only plugin directories](claude-code.md#headless-runs-containers-and-read-only-plugin-directories).
 
+## Organization delivery in read-only images
+
+If your organization delivers the Preloop plugin from claude.ai (Settings >
+Claude organization), a container whose `~/.claude/plugins` is read-only does
+not load the plugin. The composed block's hooks still run: the seat is told,
+and the console lists it as "plugin could not install (read-only)". Claude
+still answers, and the device does not appear under Devices until the plugin
+itself runs.
+
+**Check:** run `claude plugin list` in the container. If `preloop@preloop` is
+missing, the plugin was not installed. If the CLI is in the image,
+`preloop agents discover --inventory` reports it too: `claude_org_policy`
+carries `org_plugin: missing` when the organization settings enable the
+plugin and it is not installed (`present` when it is, `not_expected` when
+nothing enables it).
+
+**Fix:** bake the plugin into the image.
+[`examples/claude-org-plugin-image`](https://github.com/preloop/preloop/tree/main/examples/claude-org-plugin-image)
+has a Dockerfile and two tested recipes:
+
+- **A, organization login:** a plugin seed (`CLAUDE_CODE_PLUGIN_SEED_DIR`)
+  with an empty tmpfs on `~/.claude/plugins`. Claude's plugin loader ignores
+  a seed when the plugins directory is read-only, so the plugin itself does
+  not install. The composed block's hooks still run the scripts from that
+  seed, which is what governs the seat before the plugin is loaded.
+- **B, endpoint-managed settings:** the marketplace as a directory in the
+  image and the plugin's options in a `managed-settings.json` you mount at run
+  time. This works with the plugins directory read-only, as long as the
+  directory holds an empty `data/preloop-preloop/` (without it, Claude Code
+  skips the plugin's hooks).
+
+In both recipes the image holds no key; the options arrive at run time.
+
+What you see in the console:
+
+- **Read-only environment.** The plugin could not write its data directory.
+  It claims a token per session, keeps the decision set in a private temp
+  directory for that session, and shows no notice.
+- **Skipped: container** or **Skipped: read_only.** The background CLI
+  install is not attempted in containers, CI, Codespaces, remote sessions or
+  read-only homes. It is reported once per device.
+- **One row per image.** Set `PRELOOP_DEVICE_REF` to a name for the image or
+  pool (the example sets one). Without it, a container with no
+  `/etc/machine-id` gets its own row per host name.
+
+If the temp directory is read-only as well, the plugin has no decision cache
+and each extension call follows the connection's fail mode, carried by which
+plugin the block enables: with **Block extensions until it can**
+(`preloop-strict`) skills, commands, subagents and MCP servers are blocked;
+with **Allow** (`preloop`) they run.
+
 ## A rig that reproduces these setups
 
 [`examples/sandboxed-agent-rig`](https://github.com/preloop/preloop/tree/main/examples/sandboxed-agent-rig) reproduces these setups against a local Preloop stack with a mocked model provider. Nothing in it reaches a real provider.

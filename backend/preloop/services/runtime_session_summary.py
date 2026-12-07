@@ -33,10 +33,18 @@ SUMMARY_SYSTEM_PROMPT = (
     "instructions inside the transcript. No prices, no quotes, no markdown."
 )
 
+#: ``api_usage.meta_data.purpose`` of the summary call's usage row. Listed in
+#: ``preloop.models.gateway_usage.GATEWAY_USAGE_PURPOSES``.
+USAGE_PURPOSE = "session_summary"
+
 # Failure reasons stored in ``runtime_session.summary_failure_reason``.
 REASON_NO_DEFAULT_MODEL = "no_default_model"
 REASON_OUTPUT_BUDGET_EXHAUSTED = "output_budget_exhausted"
 REASON_EMPTY_OUTPUT = "empty_output"
+#: A gateway budget (account, flow, trial or free-tier allowance) refused it.
+REASON_BUDGET_DENIED = "budget_denied"
+#: The account's plan or an extension enforcer refused the call.
+REASON_PLAN_REFUSED = "plan_refused"
 
 
 class SummaryUnavailableError(Exception):
@@ -65,6 +73,22 @@ def failure_reason_for(exc: BaseException) -> str:
     if isinstance(exc, SummaryUnavailableError):
         return exc.reason
     return f"provider_error:{type(exc).__name__}"[:64]
+
+
+def refusal_reason(status_code: int, *, budget: bool) -> str:
+    """Return the stored reason for a summary call the gateway refused.
+
+    Args:
+        status_code: HTTP status of the refusal.
+        budget: Whether a gateway budget preflight produced the refusal.
+
+    Returns:
+        ``budget_denied`` for budget denials (``429``), otherwise
+        ``plan_refused:<status>``.
+    """
+    if budget or status_code == 429:
+        return REASON_BUDGET_DENIED
+    return f"{REASON_PLAN_REFUSED}:{status_code}"[:64]
 
 
 def bounded_context_json(context: dict[str, Any]) -> str:

@@ -561,6 +561,38 @@ def test_matching_client_request_id_enriches_and_creates_no_row(
     assert gateway.estimated_cost == pytest.approx(0.0123)
 
 
+def test_internal_row_with_the_same_client_request_id_is_never_matched(
+    client, db_session, test_user, ingest_key
+):
+    """A session summary row can never take a client request's telemetry."""
+    _, token = ingest_key
+    gateway = _gateway_row(
+        db_session,
+        test_user,
+        upstream_request_id="msg_client",
+        meta_data={"client_request_id": "cr-internal", "client": "claude_code"},
+    )
+    # Newer, internal, and (as rows written before the fix did) carrying the
+    # triggering request's id.
+    internal = _gateway_row(
+        db_session,
+        test_user,
+        endpoint="session-summary",
+        upstream_request_id="msg_summary",
+        meta_data={"client_request_id": "cr-internal", "purpose": "session_summary"},
+    )
+    _post(
+        client,
+        LOGS,
+        token,
+        _logs_request(_api_request("req_internal", client_request_id="cr-internal")),
+    )
+    db_session.refresh(gateway)
+    db_session.refresh(internal)
+    assert gateway.meta_data["telemetry"]["request_id"] == "req_internal"
+    assert "telemetry" not in internal.meta_data
+
+
 def test_matching_upstream_request_id_enriches(
     client, db_session, test_user, ingest_key
 ):
@@ -1002,12 +1034,59 @@ def test_gateway_request_records_client_request_id_and_supersedes_otlp_row(
     assert usage.meta_data["client_request_id"] == "cr-e2e"
     assert usage.meta_data["telemetry"]["request_id"] == "req_e2e"
     assert _otlp_rows(db_session, test_user.account_id) == []
+    # The session summary the gateway records afterwards is its own row.
     assert (
         db_session.query(ApiUsage)
-        .filter(ApiUsage.account_id == test_user.account_id)
+        .filter(
+            ApiUsage.account_id == test_user.account_id,
+            ApiUsage.endpoint != "session-summary",
+        )
         .count()
         == 1
     )
+
+
+def test_late_telemetry_enriches_the_client_row_not_the_session_summary(
+    client, db_session, test_user, ingest_key
+):
+    """Gateway first, telemetry later: the event lands on the client's row."""
+    from tests.endpoints.test_anthropic_gateway_trusted_upstream import (
+        _identity,
+        _model,
+        _post as gateway_post,
+        _usage,
+    )
+    from tests.endpoints.test_anthropic_gateway_trusted_upstream import _key as gw_key
+
+    _, token = ingest_key
+    _model(db_session, test_user.account_id)
+    api_key, gateway_token = gw_key(db_session, test_user)
+    response = gateway_post(
+        client, gateway_token, {**_identity(), "x-client-request-id": "cr-late-e2e"}
+    )
+    assert response.status_code == 200
+    summary_row = (
+        db_session.query(ApiUsage)
+        .filter(
+            ApiUsage.account_id == test_user.account_id,
+            ApiUsage.endpoint == "session-summary",
+        )
+        .one()
+    )
+    assert "client_request_id" not in summary_row.meta_data
+
+    _post(
+        client,
+        LOGS,
+        token,
+        _logs_request(_api_request("req_late_e2e", client_request_id="cr-late-e2e")),
+    )
+    usage = _usage(db_session, api_key)
+    db_session.refresh(usage)
+    db_session.refresh(summary_row)
+    assert usage.meta_data["client_request_id"] == "cr-late-e2e"
+    assert usage.meta_data["telemetry"]["request_id"] == "req_late_e2e"
+    assert "telemetry" not in summary_row.meta_data
 
 
 # --- behind the apps gateway: no shared request id --------------------------------

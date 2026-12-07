@@ -12,6 +12,10 @@
 # The posix job also builds the CLI: test_cli_handoff.py runs the CLI hook
 # engine and the shell layer on one truth table (#2867).
 #
+# - image: builds examples/claude-org-plugin-image with the marketplace from
+#   this checkout and runs real Claude Code in it with ~/.claude/plugins
+#   read-only, against the fake instance and a mock model (#2870).
+#
 # The cross-implementation hash corpus expectations are written by the Go test
 # cli/internal/cmd/agents_inventory_extension_hash_corpus_test.go, which runs
 # in ci.yml with the rest of the CLI tests.
@@ -24,6 +28,9 @@ on:
       - 'runtime-plugins/claude-org-governance/**'
       - 'cli/internal/cmd/agents_inventory_extension_hash*'
       - 'cli/internal/cmd/agents_plugin_hook*'
+      - 'examples/claude-org-plugin-image/**'
+      - 'examples/sandboxed-agent-rig/mock/mock_anthropic.py'
+      - 'examples/sandboxed-agent-rig/agent/package*.json'
       - '.github/workflows/claude-org-plugin.yml'
   push:
     branches: [main]
@@ -31,6 +38,9 @@ on:
       - 'runtime-plugins/claude-org-governance/**'
       - 'cli/internal/cmd/agents_inventory_extension_hash*'
       - 'cli/internal/cmd/agents_plugin_hook*'
+      - 'examples/claude-org-plugin-image/**'
+      - 'examples/sandboxed-agent-rig/mock/mock_anthropic.py'
+      - 'examples/sandboxed-agent-rig/agent/package*.json'
       - '.github/workflows/claude-org-plugin.yml'
   workflow_call:
   workflow_dispatch:
@@ -127,3 +137,24 @@ jobs:
           PRELOOP_TEST_SHELLS: powershell
           PRELOOP_PWSH: powershell.exe
         run: pytest -v -p no:cacheprovider -k powershell
+
+  image:
+    name: Example image, read-only plugins directory (real Claude Code)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      # Builds the image natively, starts tests/fake_server.py and the rig's
+      # mock Anthropic in a sidecar with no network, runs `claude -p` in the
+      # image inside the sidecar's namespace, and asserts the plugin loaded,
+      # a stateless report arrived and an unapproved skill was denied.
+      - name: Build the image and run recipe B
+        run: python runtime-plugins/claude-org-governance/tests/e2e/run_image_e2e.py
