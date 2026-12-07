@@ -19,8 +19,8 @@ REPLAY = json.loads((ROOT / ".github/tests/fixtures/merged-pr-paths.json").read_
 
 
 def every_pr_gate(live: dict[str, bool]) -> bool:
-    """A full PR selection runs every job except fuzzing (nightly only)."""
-    return not live["fuzz"] and all(v for k, v in live.items() if k != "fuzz")
+    """Expect the full PR selection to leave fuzzing and Windows disabled."""
+    return all(v == (k not in {"fuzz", "windows"}) for k, v in live.items())
 
 
 @pytest.mark.parametrize("pr", REPLAY["prs"], ids=lambda pr: f"pr-{pr['pr']}")
@@ -95,9 +95,22 @@ def test_sensitive_paths_force_every_validation(path: str) -> None:
 def test_full_event_never_inherits_pr_filters(event: str, ref: str) -> None:
     """Tags, the merge queue and backstops run the entire inventory."""
     result = select(["docs/index.md"], POLICY, INVENTORY, event=event, ref=ref)
-    assert all(result["live"].values())
+    assert all(v == (k != "windows") for k, v in result["live"].items())
     assert result["candidate_tests"] == INVENTORY
     assert result["backend_full"]
+
+
+def test_nightly_enables_windows_tests() -> None:
+    """The idle-gated dispatch enables Windows even on a docs-only tree."""
+    result = select(
+        ["docs/index.md"],
+        POLICY,
+        INVENTORY,
+        event="workflow_dispatch",
+        ref="refs/heads/main",
+        tier="nightly",
+    )
+    assert result["live"]["windows"] is True
 
 
 def test_label_and_stack_expand_docs_only_changes() -> None:

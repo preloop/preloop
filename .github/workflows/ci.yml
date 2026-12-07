@@ -5,7 +5,7 @@
 # PR jobs are path-filtered so a docs-only or frontend-only change does not
 # pay for the backend shards. Filters are job-level, not workflow-level:
 # a workflow `on.pull_request.paths` skip made stacked PRs look clean because
-# no checks ran at all. `main` pushes and tags run every job.
+# no checks ran at all. Windows test jobs run on the nightly tier.
 #
 # Backend Tests on a PR push run only the direct impact of the diff (changed
 # tests, test_<module> files, importers up to two hops; scripts/ci_select.py),
@@ -117,7 +117,6 @@ jobs:
       evidence_backend: ${{ steps.reuse.outputs.evidence_backend }}
       evidence_frontend: ${{ steps.reuse.outputs.evidence_frontend }}
       evidence_plugins: ${{ steps.reuse.outputs.evidence_plugins }}
-      evidence_cli: ${{ steps.reuse.outputs.evidence_cli }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1449,7 +1448,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 10
     needs: [changes, fast]
-    if: ${{ !cancelled() && needs.fast.result == 'success' && needs.changes.outputs.cli == 'true' && needs.changes.outputs.evidence_cli == '' }}
+    if: ${{ !cancelled() && needs.fast.result == 'success' && needs.changes.outputs.windows == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1668,12 +1667,13 @@ jobs:
     uses: ./.github/workflows/discovery-parity.yml
     with:
       runner: ${{ toJSON((fromJSON(needs.fast.outputs.routes || '{}').leaf_parity[0] || 'ubuntu-24.04')) }}
+      windows: ${{ needs.changes.outputs.windows == 'true' }}
       full: ${{ needs.changes.outputs.full == 'true' }}
       checkout_ref: ${{ github.sha }}
 
   leaf-windows:
     needs: [changes, fast]
-    if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.windows == 'true') }}
+    if: ${{ !cancelled() && needs.fast.result == 'success' && needs.changes.outputs.windows == 'true' }}
     permissions:
       contents: read
       pull-requests: read

@@ -22,10 +22,14 @@ from ci_receipt import (  # noqa: E402
 from ci_refresh_durations import read_durations  # noqa: E402
 
 
-def needs() -> dict:
+def needs(*, nightly: bool = False) -> dict:
     """Produce a complete synthetic full-gate result."""
     result = {job: {"result": "success"} for job in ALWAYS | SCANNERS | set(JOB_PATHS)}
     result["changes"]["outputs"] = {output: "true" for output in JOB_PATHS.values()}
+    if not nightly:
+        result["changes"]["outputs"]["windows"] = "false"
+        for job in ("test-cli-windows", "leaf-windows"):
+            result[job]["result"] = "skipped"
     return result
 
 
@@ -33,10 +37,27 @@ def needs() -> dict:
 @pytest.mark.parametrize("job", sorted(ALWAYS | SCANNERS | set(JOB_PATHS)))
 def test_full_gate_rejects_every_missing_or_red_suite(job: str, state: str) -> None:
     """Even a successful aggregate must account for each expected test suite."""
-    result = needs()
+    result = needs(nightly=True)
     result[job]["result"] = state
     with pytest.raises(ValueError):
-        validate(result, "merge_group")
+        validate(result, "workflow_dispatch")
+
+
+@pytest.mark.parametrize(
+    "event", ["pull_request", "push", "merge_group", "workflow_dispatch"]
+)
+def test_windows_skips_are_expected_outside_the_nightly(event: str) -> None:
+    """Non-nightly CI remains green and unexpected Windows results fail closed."""
+    result = needs()
+    if event in {"push", "pull_request"}:
+        for scanner in SCANNERS:
+            result[scanner]["result"] = "skipped"
+    validate(result, event)
+    result["test-cli-windows"]["result"] = "failure"
+    with pytest.raises(
+        ValueError, match="test-cli-windows: expected skipped, got failure"
+    ):
+        validate(result, event)
 
 
 def test_only_explicit_irrelevant_paths_allow_a_skip() -> None:

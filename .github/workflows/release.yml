@@ -814,6 +814,7 @@ jobs:
     name: Validate Windows CLI with Defender
     runs-on: windows-latest
     timeout-minutes: 25
+    continue-on-error: ${{ contains(github.ref_name, '-') }}
     needs: [sign-windows-cli]
     if: startsWith(github.ref, 'refs/tags/v') && github.event_name != 'workflow_dispatch'
     permissions:
@@ -865,7 +866,11 @@ jobs:
     name: VirusTotal Windows CLI
     runs-on: ubuntu-latest
     needs: [sign-windows-cli, create-release]
-    if: startsWith(github.ref, 'refs/tags/v') && github.event_name != 'workflow_dispatch'
+    if: >-
+      ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && github.event_name != 'workflow_dispatch'
+          && !contains(needs.*.result, 'failure')
+          && !contains(needs.*.result, 'cancelled')
+          && !contains(needs.*.result, 'skipped') }}
     permissions:
       contents: read
 
@@ -936,8 +941,17 @@ jobs:
     name: Release audit
     runs-on: ubuntu-latest
     timeout-minutes: 200
-    needs: [build-backend, build-frontend, sbom]
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
+    needs: [build-backend, build-frontend, sbom, validate-windows-cli]
+    # The explicit status check permits a skipped rehearsal validation and
+    # a failed prerelease scan. A final tag requires a successful scan.
+    if: >-
+      ${{ !cancelled()
+          && needs.build-backend.result == 'success'
+          && needs.build-frontend.result == 'success'
+          && needs.sbom.result == 'success'
+          && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+              || (startsWith(github.ref, 'refs/tags/v')
+                  && (contains(github.ref_name, '-') || needs.validate-windows-cli.result == 'success'))) }}
     permissions:
       contents: read
       actions: read
@@ -1000,7 +1014,11 @@ jobs:
     name: Publish to PyPI
     runs-on: ubuntu-latest
     needs: [build-backend, build-frontend, build-python, verify-oss-install, release-audit]
-    if: startsWith(github.ref, 'refs/tags/v') && github.event_name != 'workflow_dispatch'
+    if: >-
+      ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && github.event_name != 'workflow_dispatch'
+          && !contains(needs.*.result, 'failure')
+          && !contains(needs.*.result, 'cancelled')
+          && !contains(needs.*.result, 'skipped') }}
     environment: release
     permissions:
       id-token: write
@@ -1023,11 +1041,15 @@ jobs:
   create-release:
     name: Create Release
     runs-on: ubuntu-latest
-    needs: [build-backend, build-frontend, build-python, build-cli, sign-windows-cli, validate-windows-cli, sbom, verify-oss-install, release-audit]
+    needs: [build-backend, build-frontend, build-python, build-cli, sign-windows-cli, sbom, verify-oss-install, release-audit]
     # Tag push only. Publishing the draft emits release:published, and this
     # workflow also runs on that event for image builds. Creating the release
     # again there would flip a published release back to a draft.
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+          && !contains(needs.*.result, 'failure')
+          && !contains(needs.*.result, 'cancelled')
+          && !contains(needs.*.result, 'skipped') }}
     permissions:
       contents: write
       # Push the Helm chart to oci://ghcr.io/preloop/charts (Artifact Hub).
@@ -1325,7 +1347,11 @@ jobs:
     name: Publish to MCP Registry
     runs-on: ubuntu-latest
     needs: [create-release]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+          && !contains(needs.*.result, 'failure')
+          && !contains(needs.*.result, 'cancelled')
+          && !contains(needs.*.result, 'skipped') }}
     permissions:
       contents: read
       id-token: write

@@ -4,7 +4,8 @@
 # no other CI run is queued or running and no self-hosted preloop-ci runner
 # is busy (scripts/ci_idle_gate.py). Only then does it dispatch ci.yml with
 # tier=nightly: the whole backend suite, 240 s fuzzing, the CLI
-# vulnerability scan, cross-OS discovery parity, the Claude SDK end-to-end
+# vulnerability scan, cross-OS discovery parity, Windows CLI and security
+# tests, the Claude SDK end-to-end
 # and the full CodeQL, gitleaks and zizmor scans. Once a night; at the 06:30
 # slot it runs even if the fleet stayed busy. ci-follow-up.yml files one
 # issue per failed nightly job, and a green nightly refreshes the backend

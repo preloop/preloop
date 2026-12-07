@@ -197,7 +197,9 @@ Governance itself is open source: the firewall, the gateway, every model provide
 | Help, feedback and the founder's build log | [Discord](https://discord.gg/P6nWSee4jv) |
 | To report a vulnerability | [SECURITY.md](SECURITY.md) |
 
-For private CI runner setup, see the [GitHub Actions runner guide](.github/self-hosted-runners.md).
+Windows CI tests run in the idle-gated nightly. Final releases require Windows
+Defender validation of the release binaries, and prereleases can publish if
+that validation fails. See the [GitHub Actions runner guide](.github/self-hosted-runners.md).
 
 ## License
 

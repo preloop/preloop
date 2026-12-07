@@ -185,3 +185,48 @@ def test_secret_scanner_download_stays_bounded_and_digest_checked() -> None:
     script = install["run"]
     assert "--retry 2" in script and "--retry-max-time 60" in script
     assert script.index("sha256sum --check") < script.index("tar -xzf")
+
+
+def test_windows_reusable_jobs_join_the_idle_gated_dispatch() -> None:
+    """CI includes Windows only when the selector enables nightly coverage."""
+    ci = workflow("ci.yml")["jobs"]
+    nightly = workflow("nightly-idle.yml")["jobs"]["gate"]
+    assert 'inputs: {tier: "nightly"}' in nightly["steps"][-1]["run"]
+    assert nightly["steps"][-1]["if"] == "steps.gate.outputs.run == 'true'"
+    selected = "needs.changes.outputs.windows == 'true'"
+    for job in ("test-cli-windows", "leaf-windows"):
+        assert selected in ci[job]["if"]
+    assert ci["leaf-parity"]["with"]["windows"] == "${{ " + selected + " }}"
+    for name in ("windows-security.yml", "discovery-parity.yml"):
+        assert set(workflow(name)[True]) == {"workflow_call"}
+    parity = workflow("discovery-parity.yml")["jobs"]["discovery-parity"]
+    assert parity["strategy"]["matrix"]["os"] == (
+        "${{ fromJSON(inputs.windows && "
+        """'["ubuntu-24.04","macos-26-intel","windows-latest"]' || """
+        """'["ubuntu-24.04","macos-26-intel"]') }}"""
+    )
+
+
+def test_release_audit_is_the_windows_publication_gate() -> None:
+    """Keep tag validation advisory on prereleases and required on final tags."""
+    jobs = workflow("release.yml")["jobs"]
+    validation = jobs["validate-windows-cli"]
+    assert validation["needs"] == ["sign-windows-cli"]
+    prerelease = "contains(github.ref_name, '-')"
+    assert validation["continue-on-error"] == "${{ " + prerelease + " }}"
+    assert "startsWith(github.ref, 'refs/tags/v')" in validation["if"]
+    audit = jobs["release-audit"]
+    assert "validate-windows-cli" in audit["needs"]
+    assert "!cancelled()" in audit["if"]
+    assert (
+        f"({prerelease} || needs.validate-windows-cli.result == 'success')"
+        in audit["if"]
+    )
+    for dependency in set(audit["needs"]) - {"validate-windows-cli"}:
+        assert f"needs.{dependency}.result == 'success'" in audit["if"]
+    for job in ("create-release", "publish-pypi"):
+        assert "validate-windows-cli" not in jobs[job]["needs"]
+        assert "release-audit" in jobs[job]["needs"]
+        assert "!cancelled()" in jobs[job]["if"]
+        assert "!contains(needs.*.result, 'failure')" in jobs[job]["if"]
+        assert "!contains(needs.*.result, 'skipped')" in jobs[job]["if"]

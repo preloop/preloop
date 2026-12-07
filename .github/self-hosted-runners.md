@@ -50,7 +50,14 @@ includes the Node runtime used by JavaScript actions.
 | `test-browser-profile` | Go 1.26.10, Node 22 + npm, locked Playwright MCP Chromium, Python 3.11 + venv and uv 0.13.5. |
 | `cli-vuln-scan` | Go 1.26.11 and `govulncheck` 1.7.0 installed by the job. |
 
-`test-cli-windows` and the Windows and macOS matrix legs use their own OS.
+The idle-gated nightly runs both Windows CLI shards, the Windows discovery
+parity leg, and the Windows Defender and Pester checks (with a fresh-runner
+retry for infrastructure failures). The Linux and macOS discovery legs
+still run when selected by the regular CI path filters. On version tags,
+the release workflow scans the finalized Windows executables with Defender.
+A passing scan is required for final tags. Prerelease scans may fail without
+blocking publication.
+
 The called workflows use the following tools and services.
 
 | Called workflow | Additional requirements |
