@@ -16,6 +16,12 @@ on:
       - backend/preloop/schemas/agent_discovery.py
       - backend/preloop/schemas/discovery_evidence.py
       - examples/sandboxed-agent-rig/**
+      - '!examples/sandboxed-agent-rig/**/*.md'
+      - examples/claude-team-compose/Dockerfile
+      - examples/claude-team-compose/managed/**
+      - examples/claude-org-plugin-image/Dockerfile
+      - runtime-plugins/claude-org-governance/build/**
+      - runtime-plugins/claude-org-governance/plugins/**
       - backend/preloop/services/managed_agent_onboarding_cleanup.py
       - backend/preloop/services/managed_agent_manual_setup.py
       - backend/preloop/models/crud/managed_agent_enrollment.py
@@ -44,6 +50,8 @@ jobs:
           persist-credentials: false
       - name: Run the rig
         working-directory: examples/sandboxed-agent-rig
+        env:
+          RIG_PARALLEL: "1"
         run: ./run.sh
       - name: Print transcripts
         if: always()

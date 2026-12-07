@@ -51,6 +51,39 @@ def test_only_explicit_irrelevant_paths_allow_a_skip() -> None:
         validate(result, "merge_group")
 
 
+def test_pick_runner_skips_when_no_backend_or_frontend_tests_run() -> None:
+    """A PR touching neither backend nor frontend skips pick-runner in ci.yml."""
+    result = needs()
+    result["changes"]["outputs"].update(backend="false", frontend="false")
+    for job, path in JOB_PATHS.items():
+        if path in {"backend", "frontend"}:
+            result[job]["result"] = "skipped"
+    for job in SCANNERS:
+        result[job]["result"] = "skipped"
+    result["pick-runner"]["result"] = "skipped"
+    validate(result, "pull_request")
+    result["pick-runner"]["result"] = "success"
+    with pytest.raises(ValueError, match="pick-runner: expected skipped, got success"):
+        validate(result, "pull_request")
+
+
+@pytest.mark.parametrize("selected", ["backend", "frontend"])
+def test_pick_runner_required_when_one_test_suite_is_selected(selected: str) -> None:
+    """Either selected suite independently requires a runner."""
+    result = needs()
+    unselected = "frontend" if selected == "backend" else "backend"
+    result["changes"]["outputs"][unselected] = "false"
+    for job, path in JOB_PATHS.items():
+        if path == unselected:
+            result[job]["result"] = "skipped"
+    for job in SCANNERS:
+        result[job]["result"] = "skipped"
+    validate(result, "pull_request")
+    result["pick-runner"]["result"] = "skipped"
+    with pytest.raises(ValueError, match="pick-runner: expected success, got skipped"):
+        validate(result, "pull_request")
+
+
 def test_identical_input_results_only_cover_normal_pr_skips() -> None:
     """Keep merge queue validation fresh and reject any actual test failure."""
     result = needs()
