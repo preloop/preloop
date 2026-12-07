@@ -2,7 +2,6 @@
   "name": "preloop-runner-browser-seed",
   "private": true,
   "dependencies": {
-    "playwright-frontend": "npm:playwright@1.65.1",
     "playwright-mcp": "npm:playwright@1.64.0-alpha-1789764292000"
   }
 }

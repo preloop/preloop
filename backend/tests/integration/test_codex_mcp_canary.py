@@ -440,6 +440,8 @@ wire_api = "responses"
 [mcp_servers.preloop]
 url = "{env_info.mcp_url}"
 bearer_token_env_var = "PRELOOP_API_TOKEN"
+required = true
+startup_timeout_sec = 60
 tool_timeout_sec = 60
 """
     )

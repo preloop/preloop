@@ -25,7 +25,7 @@ on Ubuntu 24.04. It includes Python 3.11.18 with venv and Ubuntu's Python
 2.106.1, Docker 29.9.2, Compose 5.5.1, Buildx 0.38.1, Git 2.56.1, Git LFS
 3.4.1, jq 1.7.1, patchelf 0.18.0, GNU tar 1.35, zstd 1.5.5, xz, unzip, gcc 13
 and PostgreSQL 16 client tools. Both
-Chromium revisions from Playwright 1.65.1 and the MCP lockfile's
+Chromium revisions from the frontend lockfile and the MCP lockfile's
 1.64.0-alpha-1789764292000 are included, along with fonts and system libraries.
 The Ubuntu package manifest is `/opt/preloop-tool-seed/ubuntu-packages.tsv`.
 `PRELOOP_TEST_CONCURRENCY=2` matches Web Test Runner's default on a four-CPU
@@ -48,7 +48,7 @@ includes the Node runtime used by JavaScript actions.
 | `backend-plan` | Python, Git, Actions cache and artifacts. |
 | `test-backend` | Python 3.11 + venv, uv 0.13.5, Postgres 16 + pgvector, Go 1.26.11 for CLI integration fixtures, local Docker and artifact tools. The serial group stays serial. |
 | `backend-durations` | Python, JUnit artifacts and Actions cache. |
-| `test-frontend` | Node 22 + npm, Playwright 1.65.1 Chromium and system libraries. |
+| `test-frontend` | Node 22 + npm, frontend-locked Playwright Chromium and system libraries. |
 | `test-runtime-plugins` | Python 3.11 + venv, uv 0.13.5, Node 22 + npm, Git and Bash. |
 | `test-egress-proxy` | Go 1.26.10 from `environments/egress-proxy/go.mod`, Git, gcc for `go test -race`. |
 | `test-browser-profile` | Go 1.26.10, Node 22 + npm, locked Playwright MCP Chromium, Python 3.11 + venv and uv 0.13.5. |

@@ -31,13 +31,14 @@ RUN /usr/local/sbin/preloop-install-tools \
     && rm /usr/local/sbin/preloop-install-tools
 
 COPY package.json package-lock.json /tmp/preloop-browser-seed/
+COPY --from=frontend-lock package.json package-lock.json /tmp/preloop-frontend/
 RUN (cd /tmp/preloop-browser-seed && npm ci --ignore-scripts --no-audit --no-fund) \
-    && node /tmp/preloop-browser-seed/node_modules/playwright-frontend/cli.js install-deps chromium \
-    && for package in playwright-frontend playwright-mcp; do \
-        PLAYWRIGHT_BROWSERS_PATH=/opt/preloop-tool-seed/browsers \
-            node "/tmp/preloop-browser-seed/node_modules/${package}/cli.js" install chromium || exit; \
-    done \
-    && rm -rf /tmp/preloop-browser-seed /var/lib/apt/lists/* /root/.npm /opt/preloop-tool-seed/browsers/.links \
+    && (cd /tmp/preloop-frontend && npm ci --ignore-scripts --no-audit --no-fund) \
+    && node /tmp/preloop-frontend/node_modules/playwright/cli.js install-deps chromium \
+    && export PLAYWRIGHT_BROWSERS_PATH=/opt/preloop-tool-seed/browsers \
+    && node /tmp/preloop-frontend/node_modules/playwright/cli.js install chromium \
+    && node /tmp/preloop-browser-seed/node_modules/playwright-mcp/cli.js install chromium \
+    && rm -rf /tmp/preloop-browser-seed /tmp/preloop-frontend /var/lib/apt/lists/* /root/.npm /opt/preloop-tool-seed/browsers/.links \
     && dpkg-query -W -f='${Package}\t${Version}\n' > /opt/preloop-tool-seed/ubuntu-packages.tsv
 
 COPY entrypoint.sh /usr/local/sbin/preloop-runner

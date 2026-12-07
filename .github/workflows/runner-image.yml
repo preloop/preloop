@@ -5,11 +5,15 @@ on:
     paths:
       - '.github/runner-image/**'
       - '.github/workflows/runner-image.yml'
+      - 'frontend/package.json'
+      - 'frontend/package-lock.json'
   push:
     branches: [main]
     paths:
       - '.github/runner-image/**'
       - '.github/workflows/runner-image.yml'
+      - 'frontend/package.json'
+      - 'frontend/package-lock.json'
   schedule:
     - cron: '23 5 * * 2'
   workflow_dispatch:
@@ -44,7 +48,7 @@ jobs:
         env:
           PRELOOP_DISABLE_TELEMETRY: 'true'
         run: |
-          docker build --pull --platform linux/amd64 -t preloop-uniform:check .github/runner-image
+          docker build --pull --platform linux/amd64 --build-context frontend-lock=frontend -t preloop-uniform:check .github/runner-image
           .github/runner-image/smoke-host.sh preloop-uniform:check
 
   publish:
@@ -68,7 +72,7 @@ jobs:
         env:
           PRELOOP_DISABLE_TELEMETRY: 'true'
         run: |
-          docker build --pull --platform linux/amd64 \
+          docker build --pull --platform linux/amd64 --build-context frontend-lock=frontend \
             --label org.opencontainers.image.source=https://github.com/preloop/preloop \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             -t "$RUNNER_IMAGE:build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" .github/runner-image
