@@ -646,7 +646,7 @@ claude_bin() {
 # which does not touch the credential store, into SEAT_EMAIL and SEAT_ORG.
 # On failure CLAIM_FAILURE says why: claude_not_found or seat_unread.
 seat_claims() {
-	SEAT_EMAIL= SEAT_ORG= CLAIM_FAILURE=claude_not_found
+	SEAT_EMAIL='' SEAT_ORG='' CLAIM_FAILURE=claude_not_found
 	_claude=$(claude_bin) || return 1
 	CLAIM_FAILURE=seat_unread
 	_auth=$("$_claude" auth status --json </dev/null 2>/dev/null) || return 1
