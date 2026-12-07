@@ -56,8 +56,18 @@ ITEM_TOKEN_HEADER = "X-Preloop-Item-Token"
 
 async def _authenticate(
     authorization: Optional[str],
-) -> tuple[PermissionIdentity, dict[str, Any]]:
-    """The agent credential and its account's ``meta_data``; flag enforced."""
+) -> tuple[PermissionIdentity, dict[str, Any], Optional[UUID]]:
+    """The agent credential, its account's ``meta_data`` and its items' user.
+
+    The user is the one the credential was issued for. A durable
+    managed-agent credential authenticates as the agent, so its identity
+    carries no user id; its key row still names that user, and items are
+    owned by the user of the credential that filed them.
+
+    Raises:
+        HTTPException: 401 or 403 when the credential is refused, and 403
+            when the account does not have human items enabled.
+    """
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -75,7 +85,21 @@ async def _authenticate(
                 "message": "Human items are not enabled for this account.",
             },
         )
-    return identity, meta
+    owner = identity.user_id
+    if owner is None:
+        owner = await run_db_off_loop(lambda: _credential_user_id(identity))
+    if owner is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Runtime credential is not issued to a user",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return identity, meta, owner
+
+
+def _credential_user_id(identity: PermissionIdentity) -> Optional[UUID]:
+    with get_session_factory()() as db:
+        return crud_items.credential_user_id(db, identity.api_key_id)
 
 
 def _now() -> datetime:
@@ -136,10 +160,10 @@ def _load(db: Any, item_id: UUID, identity: PermissionIdentity) -> ApprovalReque
     return row
 
 
-def _require_owner(db: Any, row: ApprovalRequest, identity: PermissionIdentity) -> None:
+def _require_owner(db: Any, row: ApprovalRequest, user_id: UUID) -> None:
     """Without the item token, only the item's own user may touch it."""
     owner = crud_items.item_user_id(db, row)
-    if owner is None or owner != identity.user_id:
+    if owner is None or owner != user_id:
         raise HTTPException(status_code=404, detail="Item not found")
 
 
@@ -183,7 +207,7 @@ async def file_item(
         validate_schema_items,
     )
 
-    identity, meta = await _authenticate(authorization)
+    identity, meta, _user_id = await _authenticate(authorization)
     if not await run_db_off_loop(
         lambda: human_items.ask_user_enabled_for(identity, meta)
     ):
@@ -323,7 +347,7 @@ async def list_items(
     A list read never stamps ``last_polled_at``: only a token-bearing read
     of one item is a waiting signal.
     """
-    identity, _meta = await _authenticate(authorization)
+    identity, _meta, user_id = await _authenticate(authorization)
     if status_filter not in (None, "open", "answered"):
         raise HTTPException(status_code=422, detail="status must be open or answered")
 
@@ -333,7 +357,7 @@ async def list_items(
             rows = crud_items.list_for_user(
                 db,
                 account_id=identity.account_id,
-                user_id=identity.user_id,
+                user_id=user_id,
                 status=status_filter,
                 repo_key=human_items.normalize_repo_key(repo_key),
             )
@@ -347,9 +371,9 @@ async def expire_items(
     authorization: Optional[str] = Header(None),
 ) -> HumanItemExpireResult:
     """Apply defaults and holds to the caller's past-due items."""
-    identity, meta = await _authenticate(authorization)
+    identity, meta, user_id = await _authenticate(authorization)
     return await human_items.expire_due_items(
-        account_id=identity.account_id, user_id=identity.user_id, meta_data=meta
+        account_id=identity.account_id, user_id=user_id, meta_data=meta
     )
 
 
@@ -365,7 +389,7 @@ async def get_item(
     stamps ``last_polled_at``, at most once per 15 s per item. A read
     without the token is allowed for the item's own user and stamps nothing.
     """
-    identity, _meta = await _authenticate(authorization)
+    identity, _meta, user_id = await _authenticate(authorization)
 
     def read() -> HumanItemState:
         with get_session_factory()() as db:
@@ -378,7 +402,7 @@ async def get_item(
                 ):
                     db.refresh(row)
             else:
-                _require_owner(db, row, identity)
+                _require_owner(db, row, user_id)
             return _state(db, row, now=now)
 
     return await run_db_off_loop(read)
@@ -406,7 +430,7 @@ async def terminal_answer(
     """
     from preloop.services.approval_service import ApprovalService
 
-    identity, meta = await _authenticate(authorization)
+    identity, meta, _user_id = await _authenticate(authorization)
 
     def precheck() -> tuple[bool, Optional[HumanItemState]]:
         with get_session_factory()() as db:
@@ -447,12 +471,12 @@ async def ack_item(
     item_id: UUID, authorization: Optional[str] = Header(None)
 ) -> HumanItemState:
     """Record that a session picked the answer up. Idempotent."""
-    identity, _meta = await _authenticate(authorization)
+    identity, _meta, user_id = await _authenticate(authorization)
 
     def ack() -> HumanItemState:
         with get_session_factory()() as db:
             row = _load(db, item_id, identity)
-            _require_owner(db, row, identity)
+            _require_owner(db, row, user_id)
             if row.status not in ("approved", "declined"):
                 raise HTTPException(
                     status_code=409,
