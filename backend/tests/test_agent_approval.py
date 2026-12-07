@@ -327,3 +327,117 @@ def test_inventory_dedupes_one_device_across_naive_and_aware_sightings(
     assert claude["device_count"] == 1
     last = datetime.fromisoformat(claude["last_seen_at"].replace("Z", "+00:00"))
     assert last == NOW + timedelta(hours=2)
+
+
+def test_seat_linked_candidate_counts_as_onboarded(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """protects=the compliance "Agents not onboarded" count and the device
+    fleet table read one onboarded rule; fails_when=a candidate a Claude
+    organization seat linked to a managed agent (status still ``new``) is
+    counted as not onboarded; no_claim=runner inventory sightings.
+    """
+    from preloop.models.crud import crud_managed_agent
+
+    agent = crud_managed_agent.upsert_external_agent(
+        db_session,
+        account_id=test_user.account_id,
+        session_source_type="claude_org_device",
+        session_source_id=str(uuid4()),
+        agent_kind="claude_code",
+        display_name="Claude Code",
+    )
+    _candidate(
+        db_session, test_user.account_id, "a", "1.0.0", managed_agent_id=agent.id
+    )
+    _candidate(db_session, test_user.account_id, "b", "1.0.0")
+    response = client.get(INVENTORY)
+    assert response.status_code == 200, response.text
+    claude = response.json()["items"][0]
+    assert claude["device_count"] == 2
+    assert claude["not_onboarded_count"] == 1
+    by_device = {d["device"]: d["onboarded"] for d in claude["devices"]}
+    assert by_device == {"a" * 64: True, "b" * 64: False}
+
+
+def test_candidate_is_onboarded_rule() -> None:
+    """protects=the single onboarded rule; fails_when=a linked or validated
+    candidate reads as not onboarded; no_claim=status validation."""
+    assert models.candidate_is_onboarded("onboarded", None)
+    assert models.candidate_is_onboarded("new", uuid4())
+    assert not models.candidate_is_onboarded("new", None)
+
+
+def _report_key(db: Session, user: models.User) -> models.ApiKey:
+    """Store one synthetic binding key for a Claude organization connection."""
+    from preloop.models.crud import crud_api_key
+
+    token = "pk_" + uuid4().hex + uuid4().hex[:8]
+    key = models.ApiKey(
+        name=f"binding {token[-6:]}",
+        key=token,
+        key_hash=crud_api_key.build_key_hash(token),
+        key_prefix=crud_api_key.build_key_prefix(token),
+        scopes=[],
+        account_id=user.account_id,
+        user_id=user.id,
+    )
+    db.add(key)
+    db.commit()
+    return key
+
+
+def test_inventory_names_report_sources(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """protects=the compliance subtitle credits the reporter that actually
+    sent the reports; fails_when=a Claude Code plugin report is credited to
+    the Preloop CLI; no_claim=per-device reporter labels.
+    """
+    from preloop.models.crud import crud_discovery_device
+
+    assert client.get(INVENTORY).json()["report_sources"] == []
+    connection = models.ClaudeOrgConnection(
+        account_id=test_user.account_id,
+        name="Example Team",
+        claude_organization_uuid=str(uuid4()),
+        api_key_id=_report_key(db_session, test_user).id,
+        allowed_email_domains=[],
+    )
+    db_session.add(connection)
+    db_session.commit()
+    org_device = models.ClaudeOrgDevice(
+        account_id=test_user.account_id,
+        connection_id=connection.id,
+        plugin_device_ref="c" * 64,
+        user_ref="d" * 64,
+        identity_state="claimed",
+        first_seen_at=NOW,
+        last_seen_at=NOW,
+    )
+    db_session.add(org_device)
+    db_session.commit()
+    crud_discovery_device.record_report(
+        db_session,
+        account_id=test_user.account_id,
+        fingerprint="a" * 64,
+        device=None,
+        cli_version=None,
+        reported_by_user_id=test_user.id,
+        reported_by_org_device_id=org_device.id,
+    )
+    db_session.commit()
+    assert client.get(INVENTORY).json()["report_sources"] == ["claude_code_plugin"]
+    crud_discovery_device.record_report(
+        db_session,
+        account_id=test_user.account_id,
+        fingerprint="b" * 64,
+        device=None,
+        cli_version="0.15.0",
+        reported_by_user_id=test_user.id,
+    )
+    db_session.commit()
+    assert client.get(INVENTORY).json()["report_sources"] == [
+        "claude_code_plugin",
+        "cli",
+    ]

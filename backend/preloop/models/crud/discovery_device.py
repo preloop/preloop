@@ -188,15 +188,15 @@ class CRUDDiscoveryDevice:
             item["first_seen_at"] = _earliest(item["first_seen_at"], row.first_seen_at)
             item["last_seen_at"] = _latest(item["last_seen_at"], row.last_seen_at)
             held = item["agents"].get(row.agent_kind)
+            onboarded = models.candidate_is_onboarded(row.status, row.managed_agent_id)
             if held is None or (row.agent_version and not held["version"]):
                 item["agents"][row.agent_kind] = {
                     "agent_kind": row.agent_kind,
                     "version": row.agent_version,
-                    "onboarded": row.status == "onboarded"
-                    or bool(held and held["onboarded"]),
+                    "onboarded": onboarded or bool(held and held["onboarded"]),
                     "enrolled": held["enrolled"] if held else [],
                 }
-            elif row.status == "onboarded":
+            elif onboarded:
                 held["onboarded"] = True
             enrolled = item["agents"][row.agent_kind]["enrolled"]
             if enrolled_name is not None and all(
@@ -792,6 +792,32 @@ class CRUDDiscoveryDevice:
         return self._clear_reported(
             db, model.reported_at.is_not(None), model.reported_at < cutoff
         )
+
+    def report_sources(self, db: Session, *, account_id: UUID) -> list[str]:
+        """Name what sent the latest discovery report of each device.
+
+        A report sent for a Claude organization device came from the Claude
+        Code plugin; every other report came from the Preloop CLI (run by
+        hand or by a runner).
+
+        Args:
+            db: Active session.
+            account_id: Account to read.
+
+        Returns:
+            ``"cli"`` and/or ``"claude_code_plugin"``, sorted; empty when no
+            device has reported.
+        """
+        record = models.DiscoveryDevice
+        plugin = record.reported_by_org_device_id.is_not(None)
+        sources: set[str] = set()
+        for from_plugin in db.scalars(
+            select(plugin)
+            .where(record.account_id == account_id, record.reported_at.is_not(None))
+            .distinct()
+        ):
+            sources.add("claude_code_plugin" if from_plugin else "cli")
+        return sorted(sources)
 
     def clear_reported_for_account(self, db: Session, *, account_id: UUID) -> int:
         """Erase every reported machine detail of an account; caller commits.

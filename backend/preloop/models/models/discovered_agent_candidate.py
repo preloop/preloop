@@ -35,6 +35,26 @@ CANDIDATE_STATUSES: tuple[str, ...] = (
 )
 
 
+def candidate_is_onboarded(status: str, managed_agent_id: object | None) -> bool:
+    """Return whether a discovered agent counts as onboarded.
+
+    This is the one rule every view of a device's agents reads. A candidate
+    is onboarded when an enrollment validated it, or when it is linked to a
+    managed agent: a Claude organization seat links the reported agent
+    without changing its status. Device fleet (enterprise) applies the same
+    rule, so the compliance summary and the fleet table agree.
+
+    Args:
+        status: The candidate's ``status`` column.
+        managed_agent_id: The candidate's managed agent link, if any. The
+            foreign key nulls it when the agent is deleted.
+
+    Returns:
+        True when the agent is onboarded.
+    """
+    return status == CANDIDATE_STATUS_ONBOARDED or managed_agent_id is not None
+
+
 class DiscoveredAgentCandidate(Base):
     """One agent tool seen on one workstation, keyed by salted hashes."""
 
