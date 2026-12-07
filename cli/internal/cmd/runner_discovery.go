@@ -233,6 +233,28 @@ type runnerDiscoveryClient struct {
 	runnerID string
 }
 
+// runnerRouteSuffix maps a runner GET to its /runners/{id}/ route, or "".
+func runnerRouteSuffix(path string) string {
+	route, query, _ := strings.Cut(path, "?")
+	if route != runnerOverlayPath {
+		return ""
+	}
+	suffix := "extension-enforcement/device-overlay"
+	if query != "" {
+		suffix += "?" + query
+	}
+	return suffix
+}
+
+// Get reads a runner-credential route; only the device overlay is one.
+func (c runnerDiscoveryClient) Get(path string, result interface{}) error {
+	suffix := runnerRouteSuffix(path)
+	if suffix == "" {
+		return fmt.Errorf("unsupported runner discovery route")
+	}
+	return c.client.Get(api.RESTPrefix+"/runners/"+c.runnerID+"/"+suffix, result)
+}
+
 func (c runnerDiscoveryClient) Post(path string, body interface{}, result interface{}) error {
 	suffix := ""
 	switch path {

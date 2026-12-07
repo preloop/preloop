@@ -329,6 +329,7 @@
   "GET /api/v1/runners/fleet-summary": "deny",
   "GET /api/v1/runners/{runner_id}": "deny",
   "GET /api/v1/runners/{runner_id}/discovery-policy": "deny",
+  "GET /api/v1/runners/{runner_id}/extension-enforcement/device-overlay": "deny",
   "GET /api/v1/runners/{runner_id}/flow-grants": "deny",
   "GET /api/v1/runners/{runner_id}/session-options": "deny",
   "GET /api/v1/runners/{runner_id}/sessions": "deny",

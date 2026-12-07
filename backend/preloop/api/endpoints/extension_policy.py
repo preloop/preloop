@@ -223,6 +223,22 @@ def device_overlay(
     delivered automatically (for example header-bearing marketplace sources,
     which can carry secrets, or a policy the renderer refuses).
     """
+    return _device_overlay(db, account, platform)
+
+
+def _device_overlay(
+    db: Session, account: models.Account, platform: Platform
+) -> DeviceOverlay:
+    """Build the overlay answer for one account and platform.
+
+    Args:
+        db: Database session.
+        account: The account whose enforcement policy applies.
+        platform: The device platform.
+
+    Returns:
+        What the device should hold at the managed overlay path.
+    """
     policy = _policy(db, account)
     target = TARGETS[platform]
     if not policy.options.deliver_to_devices:
@@ -306,6 +322,36 @@ def report_delivery(
     """
     ensure_permission_in_oss(db, current_user, "manage_agents")
     return _record(db, account.id, agent_kind, payload)
+
+
+@runner_router.get(
+    "/runners/{runner_id}/extension-enforcement/device-overlay",
+    response_model=DeviceOverlay,
+)
+def runner_device_overlay(
+    platform: Platform,
+    context: Annotated[
+        tuple[models.FlowRunner, models.Account, models.User],
+        Depends(_runner_report_context),
+    ],
+    db: Session = Depends(get_db_session),
+) -> DeviceOverlay:
+    """The managed overlay for a resident runner's device.
+
+    The runner authenticates with its own credential, as for its delivery
+    report, so a runner an organization bootstrap installed (it has no user
+    session) also receives the overlay.
+
+    Args:
+        platform: The device platform.
+        context: The runner, its account and registering user.
+        db: Database session.
+
+    Returns:
+        What the device should hold at the managed overlay path.
+    """
+    _, account, _ = context
+    return _device_overlay(db, account, platform)
 
 
 @runner_router.post(

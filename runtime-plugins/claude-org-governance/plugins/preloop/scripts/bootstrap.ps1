@@ -230,7 +230,7 @@ function Test-FileWritable([string]$Path) {
 if (Test-Path -LiteralPath $Target -PathType Leaf) {
     $have = ''
     try {
-        foreach ($tok in ((& $Target --version 2>$null) -join ' ').Split(' ')) {
+        foreach ($tok in ((& $Target version 2>$null) -join ' ').Split(' ')) {
             if ($tok -match '^v?\d+\.\d+') { $have = $tok; break }
         }
     } catch { }
@@ -256,6 +256,11 @@ if (Test-Path -LiteralPath $Target -PathType Leaf) {
 $rc = $LASTEXITCODE
 if ($rc -ne 0) { Fail 'exchange_failed' 'exchange' }
 Remove-Item -LiteralPath (Join-Path $D 'bootstrap-failed') -Force -ErrorAction SilentlyContinue
+# The CLI reported enrolled to the server; keep the local copy in step.
+try {
+    [IO.File]::WriteAllText((Join-Path $D 'bootstrap-state'), 'enrolled')
+    [IO.File]::WriteAllText((Join-Path $D 'bootstrap-reason'), '')
+} catch { }
 Write-BootstrapLog 'exchange' 'ok' ''
 Remove-Item -LiteralPath $lock -Recurse -Force -ErrorAction SilentlyContinue
 exit 0

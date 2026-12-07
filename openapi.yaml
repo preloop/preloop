@@ -2482,6 +2482,66 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/runners/{runner_id}/extension-enforcement/device-overlay:
+    get:
+      tags:
+      - Runner discovery
+      summary: Runner Device Overlay
+      description: "The managed overlay for a resident runner's device.\n\nThe runner\
+        \ authenticates with its own credential, as for its delivery\nreport, so a\
+        \ runner an organization bootstrap installed (it has no user\nsession) also\
+        \ receives the overlay.\n\nArgs:\n    platform: The device platform.\n   \
+        \ context: The runner, its account and registering user.\n    db: Database\
+        \ session.\n\nReturns:\n    What the device should hold at the managed overlay\
+        \ path."
+      operationId: runner_device_overlay_api_v1_runners__runner_id__extension_enforcement_device_overlay_get
+      parameters:
+      - name: runner_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Runner Id
+      - name: platform
+        in: query
+        required: true
+        schema:
+          enum:
+          - darwin
+          - linux
+          - windows
+          type: string
+          title: Platform
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceOverlay'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/runners/{runner_id}/extension-enforcement/deliveries:
     post:
       tags:

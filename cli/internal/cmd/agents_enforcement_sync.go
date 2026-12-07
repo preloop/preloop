@@ -24,6 +24,10 @@ const enforcementOverlayPath = "/agents/extension-policy/claude_code"
 
 var enforcementDeliveryPath = api.RESTPrefix + enforcementOverlayPath + "/deliveries"
 
+// runnerOverlayPath names the overlay a runner reads with its own credential;
+// runnerDiscoveryClient maps it to /runners/{id}/extension-enforcement/...
+var runnerOverlayPath = api.RESTPrefix + enforcementOverlayPath + "/runner-device-overlay"
+
 // deviceOverlay mirrors the server's DeviceOverlay response.
 type deviceOverlay struct {
 	Action             string  `json:"action"`
@@ -263,13 +267,26 @@ var runnerEnforcementState runnerEnforcement
 // reports only when the outcome changes, so a steady state costs one GET.
 // enforcementReporter posts a delivery report; runners use their own
 // credential and route so a report is bound to their device.
+// It also reads the overlay with that credential, so a runner an
+// organization bootstrap installed (no user session) receives it too.
 type enforcementReporter interface {
+	Get(path string, result interface{}) error
 	Post(path string, body interface{}, result interface{}) error
+}
+
+// fetchRunnerOverlay reads the overlay with the runner credential and falls
+// back to the user session (an attended runner without inventory capability).
+func fetchRunnerOverlay(client *api.Client, reporter enforcementReporter, overlay *deviceOverlay) error {
+	err := reporter.Get(runnerOverlayPath+"?platform="+runtime.GOOS, overlay)
+	if err == nil || client == nil {
+		return err
+	}
+	return client.Get(api.RESTPrefix+enforcementOverlayPath+"/device-overlay?platform="+runtime.GOOS, overlay)
 }
 
 func (r *runnerEnforcement) maybeSync(client *api.Client, reporter enforcementReporter, fingerprint string, now time.Time) {
 	r.mu.Lock()
-	if r.running || (!r.last.IsZero() && now.Sub(r.last) < runnerEnforcementEvery) || client == nil || fingerprint == "" {
+	if r.running || (!r.last.IsZero() && now.Sub(r.last) < runnerEnforcementEvery) || reporter == nil || fingerprint == "" {
 		r.mu.Unlock()
 		return
 	}
@@ -282,7 +299,7 @@ func (r *runnerEnforcement) maybeSync(client *api.Client, reporter enforcementRe
 			r.mu.Unlock()
 		}()
 		var overlay deviceOverlay
-		if err := client.Get(api.RESTPrefix+enforcementOverlayPath+"/device-overlay?platform="+runtime.GOOS, &overlay); err != nil {
+		if err := fetchRunnerOverlay(client, reporter, &overlay); err != nil {
 			return
 		}
 		result := applyDeviceOverlay(overlay)

@@ -69,17 +69,21 @@ type orgBootstrapState struct {
 	// BinarySize and PluginHook tell the plugin's shim, without hashing,
 	// that Binary is still the build that wrote them and has the hook
 	// engine. A mismatch makes the shim ask the binary (plugin-hook probe).
-	BinarySize       int64      `json:"binary_size,omitempty"`
-	PluginHook       string     `json:"plugin_hook,omitempty"`
-	CLIVersion       string     `json:"cli_version,omitempty"`
-	RunnerID         string     `json:"runner_id,omitempty"`
-	URL              string     `json:"url,omitempty"`
-	AccountSlug      string     `json:"account_slug,omitempty"`
-	EnrollmentSource string     `json:"enrollment_source,omitempty"`
-	Fingerprint      string     `json:"workstation_fingerprint,omitempty"`
-	DeviceTokenFile  string     `json:"device_token_file,omitempty"`
-	EnrolledAt       *time.Time `json:"enrolled_at,omitempty"`
-	UpdatedAt        time.Time  `json:"updated_at"`
+	BinarySize       int64  `json:"binary_size,omitempty"`
+	PluginHook       string `json:"plugin_hook,omitempty"`
+	CLIVersion       string `json:"cli_version,omitempty"`
+	RunnerID         string `json:"runner_id,omitempty"`
+	URL              string `json:"url,omitempty"`
+	AccountSlug      string `json:"account_slug,omitempty"`
+	EnrollmentSource string `json:"enrollment_source,omitempty"`
+	Fingerprint      string `json:"workstation_fingerprint,omitempty"`
+	DeviceTokenFile  string `json:"device_token_file,omitempty"`
+	// HomeArtifacts names the CLI's own files in ~/.preloop (client id, usage
+	// counters, version check stamp) that did not exist when the bootstrap
+	// first ran. A removal deletes them, and only them.
+	HomeArtifacts []string   `json:"home_artifacts"`
+	EnrolledAt    *time.Time `json:"enrolled_at,omitempty"`
+	UpdatedAt     time.Time  `json:"updated_at"`
 }
 
 // orgBootstrapPolicy is the GET response of the bootstrap route.
@@ -496,6 +500,7 @@ func runOrgBootstrap(opts orgBootstrapOptions, deps orgBootstrapDeps, out io.Wri
 			previous.RunnerID, previous.AccountSlug, previous.Fingerprint, previous.EnrolledAt
 		state.State, state.CLIVersion = previous.State, previous.CLIVersion
 	}
+	state.HomeArtifacts = orgBootstrapHomeArtifacts(previous)
 
 	// Step 3: policy and salt.
 	stepStart = time.Now()
