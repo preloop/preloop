@@ -796,6 +796,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert org_block.down_revision == runner_org_source.revision
     seat_ownership = script.get_revision("20270128_claude_seat_ownership")
     assert seat_ownership.down_revision == org_block.revision
+    execution_notes = script.get_revision("20270129_flow_execution_notes")
+    assert execution_notes.down_revision == seat_ownership.revision
     device_stateless = script.get_revision("20270129_claude_device_stateless")
-    assert device_stateless.down_revision == seat_ownership.revision
+    assert device_stateless.down_revision == execution_notes.revision
     assert script.get_heads() == [device_stateless.revision]

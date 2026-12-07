@@ -95,6 +95,7 @@ export function renderUntrustedMarkdownChecked(
       RETURN_DOM_FRAGMENT: true,
     }
   );
+  if (!fragment) return { html: '', omitted: 1 };
   let omitted = 0;
   for (const entry of DOMPurify.removed as Array<{
     element?: Node;
