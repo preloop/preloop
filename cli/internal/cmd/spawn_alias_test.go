@@ -240,6 +240,7 @@ func TestSpawnRunsCodexWorkerWithParentAndAlias(t *testing.T) {
 	command.SetContext(context.Background())
 	command.Flags().String("session", "", "")
 	command.Flags().String("alias", "api-worker", "")
+	command.Flags().Bool("no-supervise", true, "")
 	var output bytes.Buffer
 	command.SetOut(&output)
 	if err := runSpawn(command, []string{"sh", "-c", `printf '%s|%s' "$PRELOOP_PARENT_SESSION_ID" "$PRELOOP_SESSION_ALIAS"`}); err != nil {

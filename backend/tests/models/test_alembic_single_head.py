@@ -807,6 +807,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         device_stateless.revision,
         load_evidence.revision,
     }
+    supervision = script.get_revision("20270129_session_supervision")
+    assert supervision.down_revision == merged.revision
     plugin_missing = script.get_revision("20270130_org_plugin_missing")
-    assert plugin_missing.down_revision == merged.revision
+    assert plugin_missing.down_revision == supervision.revision
     assert script.get_heads() == [plugin_missing.revision]

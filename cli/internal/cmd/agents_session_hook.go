@@ -82,6 +82,7 @@ type sessionHookEvent struct {
 }
 
 type sessionStartRequest struct {
+	SpawnTicket     string `json:"spawn_ticket,omitempty"`
 	ControlOwned    bool   `json:"control_owned"`
 	SessionID       string `json:"session_id"`
 	Source          string `json:"source,omitempty"`
@@ -318,6 +319,7 @@ func runAgentsSessionHook(cmd *cobra.Command, _ []string) error {
 	itemAnswers := ""
 	if needsRegistration {
 		req := sessionStartRequest{
+			SpawnTicket:     os.Getenv(spawnTicketEnvVar),
 			ControlOwned:    os.Getenv("PRELOOP_CONTROL_OWNED") == "1",
 			SessionID:       externalID,
 			Source:          source,

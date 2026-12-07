@@ -52,12 +52,14 @@ SCOPE_DESCENDANTS = "descendants"
 #: The one wider scope, and the widest that can exist: any target inside the
 #: calling agent's own account. Only reachable through an explicit policy rule.
 SCOPE_ACCOUNT = "account"
+SCOPE_PARENT = "parent"
 
 #: How the target's run relates to the caller's run. Reported to the caller,
 #: recorded in the audit row, and readable by a rule as
 #: ``args.note_target_relation`` so a grant can be narrower than "anyone".
 RELATION_SELF = "self"
 RELATION_DESCENDANT = "descendant"
+RELATION_PARENT = "parent"
 RELATION_ANCESTOR = "ancestor"
 RELATION_SAME_TREE = "same_tree"
 RELATION_UNRELATED = "unrelated"
@@ -394,6 +396,7 @@ def _explain(relation: str) -> str:
     """One clause saying what the target is, for the refusal message."""
     return {
         RELATION_SELF: "the target is the calling run itself",
+        RELATION_PARENT: "the target directly supervised this session",
         RELATION_ANCESTOR: "the target started this run, it is not one of its runs",
         RELATION_SAME_TREE: (
             "the target shares an ancestor with this run but does not descend from it"
@@ -423,8 +426,8 @@ def evaluate_note_scope(
 
     Resolve execution and session relations, then evaluate standard policy with
     the human permission facts. Explicit denies and approval rules apply to
-    every relation. With no matching rule, self and descendants remain allowed;
-    wider reach needs an explicit grant.
+    every relation. With no matching rule, notes to self, descendants and
+    the verified parent of a supervised worker are allowed.
 
     Args:
         db: Database session. Read only here; nothing is written on the
@@ -480,8 +483,11 @@ def evaluate_note_scope(
 
     author_sessions = [s for s in (author_session_ids or []) if s]
     if author_sessions and target_session_id and named_execution_id in (None, ""):
+        from preloop.models.crud import session_supervision
         from preloop.services.agent_session_lineage import session_ancestor_chain
 
+        author_ids = [value for item in author_sessions if (value := _as_uuid(item))]
+        spawns = session_supervision.latest_spawns(db, account_id, author_ids)
         target_chain = session_ancestor_chain(
             db, account_id=account_id, runtime_session_id=target_session_id
         )
@@ -490,8 +496,9 @@ def evaluate_note_scope(
             RELATION_UNRELATED: 1,
             RELATION_SAME_TREE: 2,
             RELATION_ANCESTOR: 3,
-            RELATION_SELF: 4,
-            RELATION_DESCENDANT: 5,
+            RELATION_PARENT: 4,
+            RELATION_SELF: 5,
+            RELATION_DESCENDANT: 6,
         }
         for author_session in author_sessions:
             author_chain = session_ancestor_chain(
@@ -504,7 +511,12 @@ def evaluate_note_scope(
             elif author_chain[0] in target_chain[1:]:
                 candidate = RELATION_DESCENDANT
             elif target_chain[0] in author_chain[1:]:
-                candidate = RELATION_ANCESTOR
+                spawn = spawns.get(author_chain[0])
+                candidate = (
+                    RELATION_PARENT
+                    if spawn is not None and spawn.parent_session_id == target_chain[0]
+                    else RELATION_ANCESTOR
+                )
             elif author_chain[-1] == target_chain[-1]:
                 candidate = RELATION_SAME_TREE
             else:
@@ -555,15 +567,15 @@ def evaluate_note_scope(
             rule_context=rule_context,
         )
     if action == "allow" and (
-        from_rule or relation in (RELATION_SELF, RELATION_DESCENDANT)
+        from_rule or relation in (RELATION_SELF, RELATION_DESCENDANT, RELATION_PARENT)
     ):
         return NoteScopeDecision(
             allowed=True,
-            scope=(
-                SCOPE_DESCENDANTS
-                if relation in (RELATION_SELF, RELATION_DESCENDANT)
-                else SCOPE_ACCOUNT
-            ),
+            scope={
+                RELATION_SELF: SCOPE_DESCENDANTS,
+                RELATION_DESCENDANT: SCOPE_DESCENDANTS,
+                RELATION_PARENT: SCOPE_PARENT,
+            }.get(relation, SCOPE_ACCOUNT),
             relation=relation,
             rule_description=rule_description,
             facts=facts,

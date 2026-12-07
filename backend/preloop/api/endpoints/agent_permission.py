@@ -1561,6 +1561,7 @@ class AgentSessionStartRequest(BaseModel):
     )
     control_owned: Optional[bool] = None
     cwd: Optional[str] = Field(None, max_length=4096, description="Working directory")
+    spawn_ticket: Optional[str] = Field(None, max_length=128)
     parent_session_id: Optional[str] = Field(
         None,
         max_length=64,
@@ -1619,6 +1620,7 @@ class AgentSessionStartResponse(BaseModel):
 def _register_session_start(
     identity: PermissionIdentity, payload: AgentSessionStartRequest
 ) -> Optional[Any]:
+    from preloop.models.crud import session_supervision
     from preloop.services.agent_session_lineage import register_session_start
 
     principal_type = identity.runtime_principal_type
@@ -1626,6 +1628,26 @@ def _register_session_start(
     if not principal_type or not principal_id:
         return None
     with get_session_factory()() as db:
+        parent_id = payload.parent_session_id
+        spawn = None
+        if payload.spawn_ticket:
+            spawn = session_supervision.claimable_spawn(
+                db, identity.account_id, payload.spawn_ticket
+            )
+            if spawn is None:
+                raise HTTPException(409, "Spawn ticket is invalid, expired or closed")
+            parent_id = (
+                str(spawn.parent_session_id) if spawn.parent_session_id else None
+            )
+
+        def claim(session: models.RuntimeSession) -> None:
+            if spawn is not None and not session_supervision.claim_spawn(
+                db, spawn, session
+            ):
+                raise HTTPException(
+                    409, "Spawn ticket is already bound to another session"
+                )
+
         result = register_session_start(
             db,
             account_id=identity.account_id,
@@ -1635,11 +1657,12 @@ def _register_session_start(
             external_session_id=payload.session_id,
             agent_kind=(payload.source or "").strip() or principal_type,
             cwd=(payload.cwd or "").strip() or None,
-            parent_session_id=payload.parent_session_id,
+            parent_session_id=parent_id,
             first_prompt=payload.first_prompt,
-            alias=payload.alias,
+            alias=spawn.alias if spawn is not None else payload.alias,
             actor_user_id=identity.runner_join_actor,
             control_owned=payload.control_owned,
+            before_commit=claim if spawn is not None else None,
         )
         if result is not None and is_prompt_event(payload.hook_event_name):
             try:

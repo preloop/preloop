@@ -135,9 +135,9 @@ def test_cli_children_and_external_targets(client, db_session, account_id):
     )
     assert response.status_code == 201, response.text
     notes = response.json()["notes"]
-    assert len(notes) == 20
+    assert len(notes) == 23
     assert {n["runtime_session_id"] for n in notes} == {
-        w.runtime_session_id for w in workers[-20:]
+        w.runtime_session_id for w in workers
     }
     response = client.post(
         "/api/v1/operator-notes",

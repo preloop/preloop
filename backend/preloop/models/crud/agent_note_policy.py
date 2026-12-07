@@ -9,7 +9,18 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 
-SEED_KEY = "send_note_lineage_policy_v1"
+LEGACY_SEED_KEY = "send_note_lineage_policy_v1"
+SEED_KEY = "send_note_lineage_policy_v2"
+_LEGACY_ALLOW = 'args.note_target_relation in ["descendant", "self"]'
+_ALLOW = 'args.note_target_relation in ["descendant", "self", "parent"]'
+_LEGACY_ALLOW_DESCRIPTION = "Allow notes to this run and the workers it started"
+_ALLOW_DESCRIPTION = (
+    "Allow notes to this run, its supervised workers, and its verified supervisor"
+)
+_APPROVAL_DESCRIPTION = (
+    "Ask the sender's human before contacting another run they can control"
+)
+
 CALLER_APPROVER = "note_caller"
 logger = logging.getLogger(__name__)
 
@@ -29,6 +40,31 @@ def _note_config(db: Session, account_id: Any) -> models.ToolConfiguration | Non
     )
 
 
+def _approval_expression(allowed_relations: str) -> str:
+    return f"!({allowed_relations}) && args.caller_user_can_steer_target"
+
+
+def _upgrade_note_policy(config: models.ToolConfiguration) -> None:
+    """Upgrade untouched defaults while preserving custom rules and edits."""
+    for rule in config.access_rules:
+        if rule.condition_type != "cel":
+            continue
+        if (
+            rule.action == "allow"
+            and rule.condition_expression == _LEGACY_ALLOW
+            and rule.description == _LEGACY_ALLOW_DESCRIPTION
+        ):
+            rule.condition_expression = _ALLOW
+            rule.description = _ALLOW_DESCRIPTION
+        if (
+            rule.action == "require_approval"
+            and rule.condition_expression == _approval_expression(_LEGACY_ALLOW)
+            and rule.description == _APPROVAL_DESCRIPTION
+        ):
+            rule.condition_expression = _approval_expression(_ALLOW)
+    config.custom_config = {**(config.custom_config or {}), SEED_KEY: True}
+
+
 def seed_note_policy(db: Session, *, account_id: Any) -> bool:
     """Seed once, preserving existing rules and subsequent user edits."""
     config = _note_config(db, account_id)
@@ -38,6 +74,10 @@ def seed_note_policy(db: Session, *, account_id: Any) -> bool:
     config = _note_config(db, account_id)
     if config is not None and (config.custom_config or {}).get(SEED_KEY):
         return False
+    if config is not None and (config.custom_config or {}).get(LEGACY_SEED_KEY):
+        _upgrade_note_policy(config)
+        db.flush()
+        return True
     if config is None:
         config = models.ToolConfiguration(
             account_id=account.id,
@@ -78,14 +118,14 @@ def seed_note_policy(db: Session, *, account_id: Any) -> bool:
     rules = [
         (
             "allow",
-            'args.note_target_relation in ["descendant", "self"]',
-            "Allow notes to this run and the workers it started",
+            _ALLOW,
+            _ALLOW_DESCRIPTION,
             None,
         ),
         (
             "require_approval",
-            '!(args.note_target_relation in ["descendant", "self"]) && args.caller_user_can_steer_target',
-            "Ask the sender's human before contacting another run they can control",
+            _approval_expression(_ALLOW),
+            _APPROVAL_DESCRIPTION,
             workflow.id,
         ),
         ("deny", "true", "Deny notes to runs the sender's human cannot control", None),

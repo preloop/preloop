@@ -2318,6 +2318,33 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             )
         return db_obj
 
+    def list_live_children(
+        self,
+        db: Session,
+        *,
+        account_id: str,
+        parent_session_ids: Sequence[uuid.UUID],
+        limit: Optional[int] = None,
+        page_by_creation: bool = False,
+        cursor: Optional[models.RuntimeSession] = None,
+    ) -> list[models.RuntimeSession]:
+        """Resolve open immediate children, including siblings on one agent."""
+        query = db.query(self.model).filter(
+            self.model.account_id == account_id,
+            self.model.parent_session_id.in_(parent_session_ids),
+            self.model.ended_at.is_(None),
+        )
+        if page_by_creation:
+            if cursor is not None:
+                query = query.filter(
+                    tuple_(self.model.created_at, self.model.id)
+                    < (cursor.created_at, cursor.id)
+                )
+            order = self.model.created_at
+        else:
+            order = self.model.started_at
+        return query.order_by(order.desc(), self.model.id.desc()).limit(limit).all()
+
     def get_account_session(
         self, db: Session, *, account_id: str, runtime_session_id: str
     ) -> Optional[RuntimeSession]:
