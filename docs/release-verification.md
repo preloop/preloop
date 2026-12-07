@@ -125,6 +125,27 @@ instance release. To do that, set `PRELOOP_CLI_MANIFEST_FILE` to a file with
 the same schema. A file that does not validate is never served, and the error
 is logged.
 
+### Images built outside the release workflow
+
+The manifest is a build output (it is not in git), so an image built from a
+checkout of the release tag, such as a downstream distribution that adds its
+own plugins, ships without it and answers 404. Organization devices then
+report `failed: no_manifest`. Render it in that build, before the image is
+assembled:
+
+```sh
+sh scripts/fetch-cli-manifest.sh "$(cat VERSION)" \
+  backend/preloop/static/installers/cli-manifest.json
+```
+
+The script downloads the release's `SHA256SUMS` and the six CLI binaries and
+renders with `render-cli-manifest.sh`, so the file is byte-identical to the
+one in the release image and fails on any hash that differs.
+
+On Kubernetes, the Helm chart can serve one without a new image: put the file
+in a ConfigMap, mount it with `extraVolumes`/`extraVolumeMounts`, and point
+`PRELOOP_CLI_MANIFEST_FILE` at it in `extraEnv`.
+
 ## OpenSSF Scorecard
 
 The [Signed-Releases check](https://github.com/ossf/scorecard/blob/main/docs/checks.md#signed-releases)

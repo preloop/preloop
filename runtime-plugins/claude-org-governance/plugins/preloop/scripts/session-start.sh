@@ -26,6 +26,20 @@ if data_writable && [ "$(policy_get notice_pending 2>/dev/null)" = true ]; then
 		printf '%s' "$_key" >"$_d/notice-shown"
 	fi
 fi
+# A claim that could not be sent (no `claude` to read the seat from) is said
+# once per reason, so the person can tell their administrator.
+if data_writable && [ -r "$(data_dir)/claim-failed" ]; then
+	_d=$(data_dir)
+	_why=$(cat "$_d/claim-failed")
+	if [ "$(cat "$_d/claim-failed-shown" 2>/dev/null)" != "$_why" ]; then
+		case "$_why" in
+		claude_not_found) _detail="the Claude Code command (claude) was not found on PATH or in its usual install locations" ;;
+		*) _detail="the signed-in Claude account could not be read (claude auth status)" ;;
+		esac
+		printf '{"systemMessage":%s}\n' "$(json_str "Preloop could not register this device for your organization: $_detail. Details: ~/.preloop/logs/org-bootstrap.jsonl")"
+		printf '%s' "$_why" >"$_d/claim-failed-shown"
+	fi
+fi
 if stateless; then
 	sh "$SCRIPT_DIR/inventory.sh" session_start >/dev/null 2>&1
 	exit 0

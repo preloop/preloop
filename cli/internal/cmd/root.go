@@ -52,7 +52,7 @@ suppressed too, as they depend on the check-in response.`,
 		// Inventory and managed exports skip telemetry and version/cache work,
 		// even when validation rejects conflicting flags. Managed export handles
 		// explicit --register authentication inside its command handler.
-		if isQuietStdioCommand(cmd) || isPluginHookCommand(cmd) || isUnattendedEnrollmentCommand(cmd) || isOrgBootstrapCommand(cmd) || isOfflineInventoryCommand(cmd) || isManagedConfigCommand(cmd) || isAllUsersInventoryCommand(cmd) || isOfflineExtensionsCommand(cmd) || isExtensionsAllUsersCommand(cmd) {
+		if isQuietStdioCommand(cmd) || isPluginHookCommand(cmd) || isUnattendedEnrollmentCommand(cmd) || isOrgBootstrapCommand(cmd) || isOrgBootstrapRunnerCommand(cmd) || isOfflineInventoryCommand(cmd) || isManagedConfigCommand(cmd) || isAllUsersInventoryCommand(cmd) || isOfflineExtensionsCommand(cmd) || isExtensionsAllUsersCommand(cmd) {
 			silenceUsageForRuntimeErrors(cmd)
 			return nil
 		}
@@ -98,6 +98,18 @@ suppressed too, as they depend on the check-in response.`,
 		}
 		return nil
 	},
+}
+
+// isOrgBootstrapRunnerCommand is `runner fg --org-bootstrap`, the service an
+// organization bootstrap installed. It runs unattended, so it never offers an
+// interactive update or calls the public version check; its self-update
+// follows the manifest its instance pins.
+func isOrgBootstrapRunnerCommand(cmd *cobra.Command) bool {
+	if cmd != runnerFgCmd {
+		return false
+	}
+	orgMode, _ := cmd.Flags().GetBool("org-bootstrap")
+	return orgMode
 }
 
 // topLevelCommandName resolves the first-level subcommand a run belongs to

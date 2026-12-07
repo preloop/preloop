@@ -3,9 +3,10 @@ package cmd
 // Removal of an organization bootstrap: `agents bootstrap --remove`,
 // `--opt-out`, and the runner's own response to an offboard frame, a 410 on
 // an inventory route or a revoked credential. Each path ends in the same
-// place: no service, no runner credential, no state directory, and no binary
-// when the bootstrap installed it. Only ~/.preloop/logs/org-bootstrap.jsonl
-// remains (and the opt-out marker after an opt-out).
+// place: no service, no runner credential, no state directory, no CLI files
+// in ~/.preloop that appeared after the bootstrap, and no binary when the
+// bootstrap installed it. Only ~/.preloop/logs/org-bootstrap.jsonl remains
+// (and the opt-out marker after an opt-out).
 
 import (
 	"errors"
@@ -15,10 +16,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/preloop/preloop/cli/internal/api"
+	"github.com/preloop/preloop/cli/internal/config"
+	"github.com/preloop/preloop/cli/internal/telemetry"
+	"github.com/preloop/preloop/cli/internal/version"
 )
 
 // orgRemovalDeps are the service side effects of a removal.
@@ -85,6 +90,9 @@ func removeOrgBootstrap(kind string, fromService bool, out io.Writer) error {
 		logOrgBootstrapStep("remove", orgStateFailed, "other", started)
 		return err
 	}
+	if state != nil {
+		removeOrgBootstrapHomeArtifacts(state.HomeArtifacts)
+	}
 	if kind == orgStateOffboarded {
 		_ = postOrgBootstrapStatus(client, orgStateOffboarded, "")
 	}
@@ -114,6 +122,42 @@ func writeOrgBootstrapOptOutMarker(dir string) error {
 		return fmt.Errorf("could not persist the opt-out marker: %w", err)
 	}
 	return nil
+}
+
+// orgBootstrapHomeArtifactNames are the files any CLI run may leave in
+// ~/.preloop. The bootstrapped runner and hooks create them; a removal must
+// not leave them behind when they were not there before.
+var orgBootstrapHomeArtifactNames = []string{config.ClientIDFile, telemetry.CountersFile, version.LastCheckFile}
+
+// absentOrgBootstrapHomeArtifacts lists the artifact names missing from
+// ~/.preloop now. Never nil, so a recorded empty list is not recomputed.
+func absentOrgBootstrapHomeArtifacts() []string {
+	absent := []string{}
+	home, err := orgBootstrapConfigDir()
+	if err != nil {
+		return absent
+	}
+	for _, name := range orgBootstrapHomeArtifactNames {
+		if _, err := os.Lstat(filepath.Join(home, name)); errors.Is(err, os.ErrNotExist) {
+			absent = append(absent, name)
+		}
+	}
+	return absent
+}
+
+// removeOrgBootstrapHomeArtifacts deletes the recorded artifacts. Names come
+// from the state file, so only the known artifact names are honoured.
+func removeOrgBootstrapHomeArtifacts(names []string) {
+	home, err := orgBootstrapConfigDir()
+	if err != nil {
+		return
+	}
+	for _, name := range names {
+		if !slices.Contains(orgBootstrapHomeArtifactNames, name) {
+			continue
+		}
+		_ = os.Remove(filepath.Join(home, name))
+	}
 }
 
 // clearOrgBootstrapState preserves an opt-out even when the runner is also

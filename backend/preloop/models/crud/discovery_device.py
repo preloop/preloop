@@ -526,6 +526,9 @@ class CRUDDiscoveryDevice:
             current=current,
             profile=("claude_code", device.user_ref),
         )
+        # The runner is the reporter of record from here on; the plugin's own
+        # observations would keep its reference counted as a second device.
+        self._drop_plugin_observations(db, device=device)
         # The shared directory record stays with any remaining profiles or
         # independent CLI reporters. Plugin reports carry no CLI machine details.
         record = self._row(db, account_id=device.account_id, fingerprint=old)
@@ -565,6 +568,76 @@ class CRUDDiscoveryDevice:
                 target.label = record.label
                 target.label_updated_by_user_id = record.label_updated_by_user_id
             db.delete(record)
+        db.flush()
+
+    def _drop_plugin_observations(
+        self, db: Session, *, device: models.ClaudeOrgDevice
+    ) -> None:
+        """Delete the observations this plugin profile filed under its ref."""
+        observation = models.DiscoveryObservation
+        db.execute(
+            delete(observation).where(
+                observation.account_id == device.account_id,
+                observation.workstation_fingerprint == device.plugin_device_ref,
+                observation.source_ref == device.id,
+            )
+        )
+
+    def fold_linked_plugin_profiles(
+        self, db: Session, *, account_id: UUID, fingerprint: str
+    ) -> None:
+        """Make a bootstrapped machine one device with one Claude Code.
+
+        After the exchange the runner reports the Claude Code the plugin had
+        reported, under the CLI's config path hash instead of the plugin's
+        ``user_ref``. When the runner's report holds exactly one Claude Code
+        candidate, the plugin's row merges into it (status, managed agent and
+        first seen carry over) so the seat attribution is kept. Observations
+        the plugin filed under its own reference are dropped, which also
+        repairs devices linked before this ran at exchange time.
+
+        Args:
+            db: Active report transaction.
+            account_id: Reporting account.
+            fingerprint: The runner's workstation fingerprint.
+        """
+        plugin = models.ClaudeOrgDevice
+        devices = list(
+            db.scalars(
+                select(plugin).where(
+                    plugin.account_id == account_id,
+                    plugin.workstation_fingerprint == fingerprint,
+                    plugin.runner_id.is_not(None),
+                )
+            )
+        )
+        candidate = models.DiscoveredAgentCandidate
+        rank = {"new": 0, "ignored": 1, CANDIDATE_STATUS_ONBOARDED: 2}
+        plugin_hashes = {d.user_ref for d in devices}
+        for device in devices:
+            self._drop_plugin_observations(db, device=device)
+            rows = list(
+                db.scalars(
+                    select(candidate).where(
+                        candidate.account_id == account_id,
+                        candidate.workstation_fingerprint == fingerprint,
+                        candidate.agent_kind == "claude_code",
+                    )
+                )
+            )
+            mine = [r for r in rows if r.config_path_hash == device.user_ref]
+            others = [r for r in rows if r.config_path_hash not in plugin_hashes]
+            if len(mine) != 1 or len(others) != 1:
+                continue
+            old, held = mine[0], others[0]
+            if rank.get(old.status, 0) > rank.get(held.status, 0):
+                held.status = old.status
+            held.managed_agent_id = held.managed_agent_id or old.managed_agent_id
+            if old.first_seen_at and (
+                held.first_seen_at is None or old.first_seen_at < held.first_seen_at
+            ):
+                held.first_seen_at = old.first_seen_at
+            db.delete(old)
         db.flush()
 
     def _move_candidates(

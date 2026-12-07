@@ -17,6 +17,20 @@ if (Test-DataWritable) {
         }
     }
 }
+if ((Test-DataWritable) -and (Test-Path -LiteralPath (Join-Path (Get-DataDir) 'claim-failed'))) {
+    # A claim that could not be sent is said once per reason.
+    $d = Get-DataDir
+    $why = Read-Text (Join-Path $d 'claim-failed')
+    if ((Read-Text (Join-Path $d 'claim-failed-shown')) -ne $why) {
+        $detail = 'the signed-in Claude account could not be read (claude auth status)'
+        if ($why -eq 'claude_not_found') {
+            $detail = 'the Claude Code command (claude) was not found on PATH or in its usual install locations'
+        }
+        $msg = "Preloop could not register this device for your organization: $detail. Details: ~/.preloop/logs/org-bootstrap.jsonl"
+        [Console]::Out.Write('{"systemMessage":' + (ConvertTo-JsonString $msg) + "}`n")
+        [IO.File]::WriteAllText((Join-Path $d 'claim-failed-shown'), $why)
+    }
+}
 if (Test-Stateless) {
     # Read-only plugin data: claim, report and fetch the decision set now,
     # within the hook's timeout, so this session's checks have a cache. No

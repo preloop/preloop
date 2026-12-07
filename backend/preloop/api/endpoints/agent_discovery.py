@@ -308,6 +308,13 @@ def record_discovery_report(
             else getattr(current_user, "id", None)
         ),
     )
+    if org_device is None:
+        # A bootstrapped machine's runner now reports what its plugin did.
+        crud_discovery_device.fold_linked_plugin_profiles(
+            db,
+            account_id=account.id,
+            fingerprint=payload.workstation_fingerprint,
+        )
     restricted = isinstance(context, dict) and "device_report" in context
     if payload.replaces_workstation_id and not restricted:
         # Only the holder of the earlier id can name its fingerprint, so a

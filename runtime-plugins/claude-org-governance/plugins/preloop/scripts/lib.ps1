@@ -546,14 +546,34 @@ function Get-DecisionsHeader([string]$Key) {
     return ''
 }
 
-function Get-SeatClaims {
+# Get-ClaudeExe finds Claude Code: on PATH, else its usual install locations
+# (an IDE or an absolute-path launch can run hooks with a reduced PATH).
+function Get-ClaudeExe {
     $cmd = Get-Command claude -ErrorAction SilentlyContinue
-    if ($null -eq $cmd) { return @('', '') }
+    if ($null -ne $cmd) { return [string]$cmd.Source }
+    $h = Get-HomeDir
+    $candidates = @(
+        (Join-Path $h '.local/bin/claude'), (Join-Path $h '.local/bin/claude.exe'),
+        (Join-Path $h '.claude/local/claude'), (Join-Path $h '.claude/local/claude.exe'),
+        (Join-Path $h 'AppData/Roaming/npm/claude.cmd'),
+        '/opt/homebrew/bin/claude', '/usr/local/bin/claude', '/usr/bin/claude')
+    foreach ($c in $candidates) {
+        if (Test-Path -LiteralPath $c -PathType Leaf) { return $c }
+    }
+    return ''
+}
+
+# Get-SeatClaims returns @(email, org id, failure); failure is
+# claude_not_found or seat_unread when the org id could not be read.
+function Get-SeatClaims {
+    $exe = Get-ClaudeExe
+    if (-not $exe) { return @('', '', 'claude_not_found') }
     try {
-        $raw = (& claude auth status --json 2>$null) -join "`n"
+        $raw = (& $exe auth status --json 2>$null) -join "`n"
         $a = $raw | ConvertFrom-Json
-        return @([string]$a.email, [string]$a.orgId)
-    } catch { return @('', '') }
+        if (-not [string]$a.orgId) { return @('', '', 'seat_unread') }
+        return @([string]$a.email, [string]$a.orgId, '')
+    } catch { return @('', '', 'seat_unread') }
 }
 
 # Initialize-Device claims a device token once and stores it. In stateless
@@ -565,6 +585,12 @@ function Initialize-Device {
     $stateless = Test-Stateless
     if (-not $stateless -and (Test-Path -LiteralPath (Join-Path $d 'device.json'))) { return $true }
     $claims = Get-SeatClaims
+    if ($claims[2]) {
+        # The server refuses a claim without the seat's org id (422): say why.
+        Write-BootstrapLog 'claim' 'failed' $claims[2]
+        if (-not $stateless) { try { Write-Text (Join-Path $d 'claim-failed') $claims[2] } catch { } }
+        return $false
+    }
     $body = '{"org":' + (ConvertTo-JsonString (Get-Opt 'ORG')) +
         ',"plugin_device_ref":"' + (Get-PluginDeviceRef) +
         '","user_ref":"' + (Get-UserRef) +
@@ -574,7 +600,13 @@ function Initialize-Device {
         ',"os":"' + (Get-OsName) + '","arch":"' + (Get-ArchName) +
         '","plugin_version":"' + $script:PluginVersion + '"}'
     $r = Invoke-Preloop 'POST' '/api/v1/claude-org/devices/claim' $body (Get-Opt 'ENROLL') 4
-    if ($r.Status -ne 200) { return $false }
+    if ($r.Status -ne 200) {
+        Write-BootstrapLog 'claim' 'failed' 'claim_refused'
+        return $false
+    }
+    foreach ($n in @('claim-failed', 'claim-failed-shown')) {
+        Remove-Item -LiteralPath (Join-Path $d $n) -Force -ErrorAction SilentlyContinue
+    }
     try { $resp = $r.Body | ConvertFrom-Json } catch { return $false }
     if (-not ([string]$resp.token).StartsWith('cod_')) { return $false }
     if ($stateless) {

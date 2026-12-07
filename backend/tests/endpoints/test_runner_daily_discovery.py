@@ -459,6 +459,38 @@ def test_runner_delivery_report_is_bound_to_its_device(
     assert anonymous.status_code == 401
 
 
+def test_runner_reads_the_device_overlay_with_its_own_credential(
+    runner_api: tuple, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A runner (including an org-bootstrapped one) can read its overlay."""
+    from preloop.api.endpoints import extension_policy
+    from preloop.schemas.extension_policy import DeviceOverlay
+
+    client, runner, account = runner_api
+    client.app.include_router(extension_policy.runner_router, prefix="/api/v1")
+    asked: list[tuple[object, str]] = []
+
+    def overlay(db: object, acct: object, platform: str) -> DeviceOverlay:
+        asked.append((acct, platform))
+        return DeviceOverlay(
+            action="remove",
+            platform=platform,
+            target_path="/etc/claude-code/managed-settings.d/preloop.json",
+            reason="off",
+        )
+
+    monkeypatch.setattr(extension_policy, "_device_overlay", overlay)
+    url = f"/api/v1/runners/{runner.id}/extension-enforcement/device-overlay"
+    ok = client.get(
+        url + "?platform=linux",
+        headers={"Authorization": "Bearer synthetic-runner-token"},
+    )
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["action"] == "remove"
+    assert asked == [(account, "linux")]
+    assert client.get(url + "?platform=linux").status_code == 401
+
+
 def test_discovery_status_heartbeat_is_bounded_and_clearable() -> None:
     """The runner view shows last success, next attempt and covered scope."""
     from preloop.api.endpoints.runners import _merge_discovery_status
