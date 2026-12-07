@@ -60,8 +60,14 @@ export class ConfirmDialog extends LitElement {
   static styles = [
     consoleDialogStyles,
     css`
+      /*
+       * Not \`display: contents\`: Playwright's accessibility snapshot (and
+       * some screen readers) drop a shadow host laid out that way, taking
+       * the whole dialog with it. The panel is position: fixed, so a block
+       * host takes no space.
+       */
       :host {
-        display: contents;
+        display: block;
       }
       .message {
         color: var(--sl-color-neutral-800);
@@ -86,10 +92,21 @@ export class ConfirmDialog extends LitElement {
     this.settle(false);
     this.options = options;
     this.settled = false;
-    this.isOpen = true;
-    return new Promise<boolean>((resolve) => {
+    const promise = new Promise<boolean>((resolve) => {
       this.resolver = resolve;
     });
+    if (this.renderRoot.querySelector('sl-dialog')) {
+      this.isOpen = true;
+    } else {
+      // Shoelace only runs its open sequence (initial focus, focus trap
+      // target) when \`open\` changes after the first render; a dialog that is
+      // born open never moves focus. Render it closed once, then open it.
+      const resolver = this.resolver;
+      void this.updateComplete.then(() => {
+        if (this.resolver === resolver && !this.settled) this.isOpen = true;
+      });
+    }
+    return promise;
   }
 
   private settle(confirmed: boolean): void {
@@ -106,6 +123,38 @@ export class ConfirmDialog extends LitElement {
     this.settle(true);
   }
 
+  /**
+   * Shoelace renders its own \`role="dialog"\` panel inside its shadow root,
+   * where the slotted message and footer buttons are not its DOM
+   * descendants and no id in this root can be referenced. The role moves to
+   * the \`sl-dialog\` host instead (see \`render\`), so the title, message and
+   * buttons all resolve within this shadow root; the panel is demoted so
+   * the tree has one dialog node, not two nested ones.
+   */
+  protected updated(): void {
+    const dialog = this.renderRoot.querySelector('sl-dialog') as
+      (HTMLElement & { updateComplete?: Promise<unknown> }) | null;
+    void dialog?.updateComplete?.then(() => {
+      const panel = dialog.shadowRoot?.querySelector('[part~="panel"]');
+      if (!panel || panel.getAttribute('role') === 'none') return;
+      panel.setAttribute('role', 'none');
+      panel.removeAttribute('aria-modal');
+      panel.removeAttribute('aria-labelledby');
+      panel.removeAttribute('aria-label');
+    });
+  }
+
+  /** The least destructive answer takes focus when the dialog opens. */
+  private focusCancel(event: Event): void {
+    if (event.target !== event.currentTarget) return;
+    const cancel = this.renderRoot.querySelector(
+      'sl-button.cancel'
+    ) as HTMLElement | null;
+    if (!cancel) return;
+    event.preventDefault();
+    cancel.focus({ preventScroll: true });
+  }
+
   private cancel(): void {
     this.settled = true;
     this.isOpen = false;
@@ -119,7 +168,18 @@ export class ConfirmDialog extends LitElement {
     return html`
       <sl-dialog
         label=${options.title}
+        role=${this.isOpen ? (variant === 'danger' ? 'alertdialog' : 'dialog') : nothing}
+        aria-modal=${this.isOpen ? 'true' : nothing}
+        aria-labelledby=${this.isOpen ? 'confirm-dialog-title' : nothing}
+        aria-describedby=${
+          this.isOpen
+            ? options.detail
+              ? 'confirm-dialog-message confirm-dialog-detail'
+              : 'confirm-dialog-message'
+            : nothing
+        }
         ?open=${this.isOpen}
+        @sl-initial-focus=${(event: Event) => this.focusCancel(event)}
         @sl-after-hide=${(event: Event) => {
           if (event.target !== event.currentTarget) return;
           this.isOpen = false;
@@ -127,10 +187,15 @@ export class ConfirmDialog extends LitElement {
           if (!this.settled) this.settle(false);
         }}
       >
-        <div class="message">${options.message}</div>
+        <span slot="label" id="confirm-dialog-title">${options.title}</span>
+        <div class="message" id="confirm-dialog-message">
+          ${options.message}
+        </div>
         ${
           options.detail
-            ? html`<div class="detail">${options.detail}</div>`
+            ? html`<div class="detail" id="confirm-dialog-detail">
+                ${options.detail}
+              </div>`
             : nothing
         }
         ${
@@ -144,7 +209,7 @@ export class ConfirmDialog extends LitElement {
               >`
             : nothing
         }
-        <sl-button slot="footer" @click=${() => this.cancel()}>
+        <sl-button slot="footer" class="cancel" @click=${() => this.cancel()}>
           ${options.cancelLabel || 'Cancel'}
         </sl-button>
         <sl-button
