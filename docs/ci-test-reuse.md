@@ -2,7 +2,7 @@
 
 After a suite passes on a PR, a follow-up commit changing only the regular root
 `CHANGELOG.md` content can reuse that result. This avoids another set of database
-shards, frontend tests, plugin tests, or Windows tests just to resolve a changelog
+shards, frontend tests, or runtime plugin tests just to resolve a changelog
 conflict. The CI summary links the actual prior run and explicitly labels reuse.
 
 This is deliberately conservative. The effective checked-out merge tree must be
@@ -25,9 +25,8 @@ changing it to an executable/symlink also invalidates reuse.
 | Manual CI dispatch or “Re-run all jobs” | Fresh tests; manual dispatch does not publish images |
 
 Lint, dependency resolution, advisory scanning and secret scanning retain their
-existing fresh-run behavior. The Windows suite remains informational as before;
-its explicit Build, Vet and Test steps must all have succeeded to reuse it.
-`continue-on-error` at the job level does not establish test success.
+existing fresh-run behavior. The idle-gated nightly runs Windows suites with
+fresh results.
 
 ## Evidence and trust
 
@@ -36,8 +35,8 @@ branch, within 24 hours and a bounded lookup budget. It only accepts the same
 repository and PR. It reads jobs from the exact historical run attempt. Backend
 reuse requires a complete, successful shard matrix, its actual test steps and the
 combined coverage step in `CI`. Frontend reuse requires the complete browser
-matrix and the configuration and CSP checks. Runtime plugin and Windows proof
-each require their named test steps.
+matrix and the configuration and CSP checks. Runtime plugin reuse requires its
+named test steps.
 
 Job names alone are not trusted: a different old workflow could fabricate a
 successful-looking name. The planner first reads GitHub GraphQL
@@ -69,8 +68,7 @@ still-reachable merge commit.
 
 The required `CI` gate verifies that a selected job skipped due to reuse has
 explicit evidence for that suite. Failed or canceled jobs still fail the gate.
-The change-selection summary and CI receipt record the prior-run links,
-including Windows reuse when available.
+The change-selection summary and CI receipt record the prior-run links.
 
 ## Force fresh and limitations
 

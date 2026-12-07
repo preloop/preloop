@@ -230,3 +230,15 @@ def test_release_audit_is_the_windows_publication_gate() -> None:
         assert "!cancelled()" in jobs[job]["if"]
         assert "!contains(needs.*.result, 'failure')" in jobs[job]["if"]
         assert "!contains(needs.*.result, 'skipped')" in jobs[job]["if"]
+
+
+def test_release_rehearsal_accepts_a_successful_empty_manifest() -> None:
+    """Skipped signing and CLI builds must not suppress the rehearsal backend."""
+    jobs = workflow("release.yml")["jobs"]
+    manifest = jobs["cli-manifest"]
+    assert "!cancelled() && !failure()" in manifest["if"]
+    assert "github.event_name == 'pull_request'" in manifest["if"]
+    backend = jobs["build-backend"]
+    assert backend["needs"] == ["cli-manifest"]
+    assert "!cancelled() && needs.cli-manifest.result == 'success'" in backend["if"]
+    assert "github.event_name == 'pull_request'" in backend["if"]

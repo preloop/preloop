@@ -13,9 +13,10 @@
 # whole suite, on the unchanged commit (ci_control.py approve); nothing else
 # is repeated. `main` pushes follow the transitive import graph, or reuse the
 # approved PR's tests when the merged tree is identical. Version tags, the
-# `ci:full` label, full reruns, stacked PRs, the merge queue, the idle-gated
-# nightly run (nightly-idle.yml dispatches tier=nightly) and manual runs run
-# the whole suite. Fuzzing runs only in those full runs; the CLI
+# `ci:full` label, full reruns, stacked PRs, the merge queue and manual runs
+# can select the whole backend inventory. The idle-gated nightly
+# (nightly-idle.yml dispatches tier=nightly) also enables Windows testing.
+# Fuzzing runs only in full runs outside PR and main pushes; the CLI
 # vulnerability scan runs when cli/go.mod or go.sum change and in them. The
 # receipt (ci-selection artifact) records which files ran and why.
 #

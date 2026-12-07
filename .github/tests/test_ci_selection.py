@@ -93,7 +93,7 @@ def test_sensitive_paths_force_every_validation(path: str) -> None:
     ],
 )
 def test_full_event_never_inherits_pr_filters(event: str, ref: str) -> None:
-    """Tags, the merge queue and backstops run the entire inventory."""
+    """Full events select the entire backend inventory and reserve Windows for nightly."""
     result = select(["docs/index.md"], POLICY, INVENTORY, event=event, ref=ref)
     assert all(v == (k != "windows") for k, v in result["live"].items())
     assert result["candidate_tests"] == INVENTORY

@@ -17,9 +17,8 @@ signs open source projects for free.
 - The CI setup is complete. Signing starts working as soon as the SignPath
   secrets and variables from [step 3](#3-add-github-actions-secrets-and-variables)
   exist on the repository.
-- Until then, releases publish **unsigned** Windows binaries. The required
-  [Defender validation](#required-defender-release-validation) must still pass
-  first.
+- Until then, releases publish **unsigned** Windows binaries. Final tags still
+  require a passing [Defender scan](#defender-release-validation).
 - The repository variable `SIGNPATH_SIGNING_REQUIRED` decides whether an
   unsigned release is allowed:
     - Unset, or anything other than `true`: a missing credential gives a
@@ -150,11 +149,12 @@ building:
 For install paths and Defender recovery steps for users, see
 [windows-cli.md](./windows-cli.md).
 
-## Required Defender release validation
+## Defender release validation
 
-The `validate-windows-cli` job runs after signing. The `create-release` job
-waits for it, so no release is created unless the final Windows AMD64 and ARM64
-files pass.
+The `validate-windows-cli` job scans the finalized Windows AMD64 and ARM64
+binaries after the signing job. For final tags, `release-audit` requires the
+scan to pass before publication. For prerelease tags such as `v1.1.0-rc.12`,
+the scan still runs and a scan failure is advisory.
 
 ### Runner setup
 
@@ -169,8 +169,8 @@ The script:
 - waits up to 60 seconds for Defender to apply the change, because Defender
   applies it in the background.
 
-A separate required Windows security test workflow exercises this setup and
-the real scanner on pull requests.
+The idle-gated nightly runs the Windows security workflow, which exercises this
+setup and the real scanner.
 
 The setup adds exactly one exclusion,
 `%SystemDrive%\Users\*\AppData\Local\Temp\provjobd.exe*`, for GitHub's
