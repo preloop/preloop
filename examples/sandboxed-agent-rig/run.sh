@@ -1015,9 +1015,7 @@ RIG-MARKER-PROJECT-SKILL
   call "Reviewed change: runs." '{"name":"Skill","input":{"skill":"release-notes"}}' go
   expect_here "ACK seen=RIG-MARKER-PROJECT-SKILL"
 
-  note "Approve any version, with a reason, for a trusted source: edits keep running."
-  api PUT /agents/extension-approvals/claude_code/skill/release-notes '{"approval_state": "approved", "content_scope": "any"}' | cut -c1-120 | tee -a "$TRANSCRIPT"
-  expect_here "422"
+  note "Approve any version, with an optional reason, for a trusted source: edits keep running."
   api PUT /agents/extension-approvals/claude_code/skill/release-notes '{"approval_state": "approved", "content_scope": "any", "note": "Maintained in this repository"}' | cut -c1-120 | tee -a "$TRANSCRIPT"
   run "$svc" "printf 'Another edit.\n' >> ~/work/.claude/skills/release-notes/SKILL.md; cd ~/work && preloop agents discover --report --project . --device-ref rig-approve-pins --no-onboard-prompt >/dev/null 2>&1; echo reported"
   approval_view skill release-notes | tee -a "$TRANSCRIPT"
