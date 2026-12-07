@@ -244,8 +244,7 @@ def _review_items(fragment: dict[str, Any]) -> list[str]:
         "disableSkillShellExecution",
         "disableSideloadFlags",
     }
-    disabled = [k for k, v in fragment.get("enabledPlugins", {}).items() if v is False]
-    add(REVIEW_RESTRICT, len(restricting & set(fragment)) + (1 if disabled else 0))
+    add(REVIEW_RESTRICT, len(restricting & set(fragment)))
     return [f"{item} ({count})" for item, count in counts.items()]
 
 

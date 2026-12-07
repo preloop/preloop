@@ -298,6 +298,31 @@ def test_changed_paths_bootstraps_on_hosted_capacity() -> None:
     assert load_ci_jobs()["changes"]["runs-on"] == picker.HOSTED
 
 
+def test_light_jobs_have_separate_overflow_capacity() -> None:
+    """Spend hosted capacity first and reserve the light label for small jobs."""
+    picked = picker.routes(
+        {
+            "cli_fast": 2,
+            "backend_plan": 1,
+            "leaf_docs": 1,
+            "frontend": 1,
+            "leaf_fuzz": 1,
+        },
+        1,
+        private=True,
+    )
+    assert picked == {
+        "cli_fast": [picker.HOSTED, picker.LIGHT],
+        "backend_plan": [picker.LIGHT],
+        "leaf_docs": [picker.LIGHT],
+        "frontend": [picker.PRIVATE],
+        "leaf_fuzz": [picker.PRIVATE],
+    }
+    assert picker.routes(
+        {"lint": 1, "backend": 1}, 0, private=True, light_ready=False
+    ) == {"lint": [picker.HOSTED], "backend": [picker.PRIVATE]}
+
+
 def test_queue_estimate_counts_all_hosted_platforms(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -417,6 +442,29 @@ def test_ci_uses_fresh_batches_and_keeps_platform_specific_jobs_hosted() -> None
             assert "runner" in events["workflow_call"]["inputs"]
 
 
+def test_maintainer_updates_do_not_make_dependabot_pull_requests_trusted() -> None:
+    """Check the PR author even when a maintainer triggers a workflow."""
+    jobs = load_ci_jobs()
+    dependabot_guard = (
+        "github.event.pull_request.user.login != 'dependabot[bot]' && "
+        "github.actor != 'dependabot[bot]'"
+    )
+    for name in ("changes", "fast", "pick-runner"):
+        batch = jobs[name]["steps"][-1]["env"]
+        assert dependabot_guard in batch["TRUSTED_SOURCE"], name
+    assert dependabot_guard in jobs["fast"]["steps"][-1]["env"]["CI_BATCH"]
+    for name in (
+        "fast",
+        "recover-capacity",
+        "backend-durations",
+        "cancel-fast-failure",
+        "ci",
+    ):
+        assert jobs[name]["runs-on"] == "ubuntu-24.04", name
+    for name in ("review", "cancel-fast-failure"):
+        assert dependabot_guard in jobs[name]["if"], name
+
+
 def test_backend_jobs_have_isolated_postgres_services() -> None:
     """Every backend job uses a dynamic port so slots can run on one host."""
     jobs = load_ci_jobs()
@@ -493,4 +541,29 @@ def test_review_can_use_the_image_pinned_gh_on_private_runners() -> None:
     assert pin
     assert (
         pin.group() in (REPO_ROOT / ".github/runner-image/install-tools.sh").read_text()
+    )
+
+
+@pytest.mark.parametrize("job_name", ["changes", "pick-runner", "fast"])
+def test_picker_app_token_is_limited_to_trusted_sources(job_name: str) -> None:
+    """Mint credentials only when trusted routing is enabled."""
+    steps = load_ci_jobs()[job_name]["steps"]
+    mint = next(step for step in steps if step.get("id") == "routing-token")
+    pick = next(step for step in steps if step.get("id") == "pick")
+    warning = next(
+        step
+        for step in steps
+        if step.get("name") == "Warn when runner routing falls back"
+    )
+    assert steps.index(mint) < steps.index(warning) < steps.index(pick)
+    assert warning["if"] == "steps.routing-token.outcome == 'failure'"
+    assert "::warning::" in warning["run"]
+    trust = pick["env"]["TRUSTED_SOURCE"].removeprefix("${{ ").removesuffix(" }}")
+    condition = f"vars.CI_ROUTER_APP_CLIENT_ID != '' && ({trust})"
+    assert re.sub(r"\s+", "", mint["if"]) == re.sub(r"\s+", "", condition)
+    assert mint["with"]["permission-actions"] == "read"
+    assert mint["continue-on-error"]
+    assert (
+        pick["env"]["GH_TOKEN"]
+        == "${{ steps.routing-token.outputs.token || github.token }}"
     )

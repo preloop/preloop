@@ -288,6 +288,24 @@ def test_discovery_unavailable_or_keyless_warns() -> None:
     assert keyless.warnings == [composer.WARN_NO_KEY]
 
 
+def test_plugin_denial_does_not_add_a_vendor_review_item() -> None:
+    """protects=disabling a plugin preserves the two discovery review items;
+    fails_when=the preview predicts another review for a disabled plugin;
+    no_claim=other policy combinations or future vendor dialog wording."""
+    overlay = _overlay(
+        [_approval("formatter@example-market")], block_unapproved_plugins=True
+    )
+    block = _compose(["discovery", "overlay"], overlay=overlay)
+    assert block.settings["enabledPlugins"] == {
+        "preloop@preloop": True,
+        "formatter@example-market": False,
+    }
+    assert [item for section in block.sections for item in section.review_items] == [
+        "Load plugins or other code (1)",
+        "Set environment variables (1)",
+    ]
+
+
 def test_overlay_cannot_silently_override_approval() -> None:
     """protects=an explicit plugin denial survives when discovery is off;
     fails_when=the composer erases the denial or emits conflicting instructions;

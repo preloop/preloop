@@ -30,7 +30,6 @@ from preloop.services.prompt_resolvers.trigger_event import TriggerEventResolver
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "preloop-flow-trigger.yml"
 PRESET = REPO_ROOT / "backend" / "presets" / "002-pull-request-reviewer.yaml"
-CLI_FLOW = REPO_ROOT / "cli" / "internal" / "cmd" / "flow.go"
 
 HEAD_SHA = "0123456789abcdef0123456789abcdef01234567"
 
@@ -182,36 +181,10 @@ def test_gate_runs_gh_without_a_checkout() -> None:
     assert "PRELOOP_PROD_REVIEW" in gate["env"]["PROD_REVIEW"]
 
 
-def test_cleanup_parses_the_execution_id_the_cli_prints() -> None:
-    cli_format = re.search(
-        r'"(Triggered flow %s \(execution %s, status %s\)\\n)"', CLI_FLOW.read_text()
-    )
-    assert cli_format, "CLI trigger line changed; update the cleanup step's sed"
-    exec_id = "11111111-2222-4333-8444-555555555555"
-    line = f"Triggered flow abc (execution {exec_id}, status PENDING)\n"
-    script = _steps()["Stop the execution if this job did not finish it"]["run"]
-    sed_expr = re.search(r"sed -n '([^']+)'", script)
-    assert sed_expr
-    out = subprocess.run(
-        ["sed", "-n", sed_expr.group(1)],
-        input="noise\n" + line,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    assert out.stdout.strip() == exec_id
-
-
-def test_cleanup_never_stops_a_terminal_execution() -> None:
-    script = _steps()["Stop the execution if this job did not finish it"]["run"]
-    stop_branch = re.search(r"\n\s*([A-Z|]+)\)\n\s*echo \"Stopping", script)
-    assert stop_branch
-    assert set(stop_branch.group(1).split("|")) == {
-        "RUNNING",
-        "STARTING",
-        "INITIALIZING",
-        "PENDING",
-    }
+def test_review_launcher_submits_without_waiting_for_external_verdict() -> None:
+    """Let the external review status track completion after the job exits."""
+    assert "--payload - --wait=false" in _steps()["trigger"]["run"]
+    assert "Stop the execution if this job did not finish it" not in _steps()
 
 
 def _run_gate(
@@ -401,43 +374,25 @@ EXEC_ID = "11111111-2222-4333-8444-555555555555"
 
 
 def _run_trigger(
-    tmp_path: Path, *, cli_exit: int, statuses: list[str], rerun: bool = False
+    tmp_path: Path, *, cli_exit: int, rerun: bool = False
 ) -> subprocess.CompletedProcess[str]:
-    """Run the trigger step with stubbed ``gh``, ``preloop``, ``curl``, ``sleep``.
-
-    The stub CLI prints the trigger line and exits ``cli_exit``. Each ``curl``
-    read returns the next entry of ``statuses``; ``"ERR"`` is a failed read.
-    """
+    """Run the review submission against a synthetic PR and CLI."""
     if shutil.which("bash") is None or shutil.which("jq") is None:
         pytest.skip("bash and jq are required")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(parents=True)
     (tmp_path / "forge-pr.json").write_text(json.dumps(GITHUB_PR), encoding="utf-8")
-    (tmp_path / "statuses").write_text("\n".join(statuses) + "\n", encoding="utf-8")
-    stubs = {
-        "gh": f"#!/bin/sh\ncat '{tmp_path}/forge-pr.json'\n",
-        "sleep": "#!/bin/sh\nexit 0\n",
-        "curl": (
-            "#!/bin/sh\n"
-            f"f='{tmp_path}/statuses'\n"
-            'next=$(head -n1 "$f"); tail -n +2 "$f" > "$f.n"; mv "$f.n" "$f"\n'
-            '[ -n "$next" ] || exit 7\n'
-            '[ "$next" = ERR ] && exit 92\n'
-            'printf \'{"status":"%s"}\' "$next"\n'
-        ),
-    }
-    for name, body in stubs.items():
-        path = bin_dir / name
-        path.write_text(body, encoding="utf-8")
-        path.chmod(0o755)
+    gh = bin_dir / "gh"
+    gh.write_text(f"#!/bin/sh\ncat '{tmp_path}/forge-pr.json'\n", encoding="utf-8")
+    gh.chmod(0o755)
     cli_dir = tmp_path / "preloop-bin"
     cli_dir.mkdir()
     cli = cli_dir / "preloop"
     cli.write_text(
-        "#!/bin/sh\ncat > /dev/null\n"
+        "#!/bin/sh\n"
+        'test "$6" = "--wait=false" || exit 99\n'
+        "cat > /dev/null\n"
         f"echo 'Triggered flow f (execution {EXEC_ID}, status PENDING)'\n"
-        "echo 'Error: failed to read execution: failed to read response body: "
-        "stream error: stream ID 41; INTERNAL_ERROR; received from peer' >&2\n"
         f"exit {cli_exit}\n",
         encoding="utf-8",
     )
@@ -465,43 +420,15 @@ def _run_trigger(
     )
 
 
-def test_stream_error_on_a_running_execution_waits_for_its_verdict(
-    tmp_path: Path,
-) -> None:
-    # #1683: the CLI lost its poll to a reset stream while the review was
-    # still running; the step must not fail (and so trigger a stop) for that.
-    out = _run_trigger(
-        tmp_path, cli_exit=1, statuses=["ERR", "RUNNING", "ERR", "SUCCEEDED"]
-    )
-    assert out.returncode == 0, out.stdout + out.stderr
-    assert f"Execution {EXEC_ID} SUCCEEDED" in out.stdout
-
-
-def test_stream_error_after_completion_reports_the_success(tmp_path: Path) -> None:
-    out = _run_trigger(tmp_path, cli_exit=1, statuses=["SUCCEEDED"])
-    assert out.returncode == 0, out.stdout + out.stderr
-
-
-@pytest.mark.parametrize("status", ["FAILED", "STOPPED", "TIMEOUT"])
-def test_a_genuinely_failed_execution_still_fails(tmp_path: Path, status: str) -> None:
-    out = _run_trigger(tmp_path, cli_exit=1, statuses=["RUNNING", status])
-    assert out.returncode == 1
-    assert f"ended {status}" in out.stderr
-
-
-def test_unreadable_execution_fails_after_bounded_retries(tmp_path: Path) -> None:
-    out = _run_trigger(tmp_path, cli_exit=1, statuses=["ERR"] * 11)
-    assert out.returncode == 1
-    assert "11 times in a row" in out.stderr
-
-
-def test_cli_success_needs_no_extra_read(tmp_path: Path) -> None:
-    out = _run_trigger(tmp_path, cli_exit=0, statuses=[])
-    assert out.returncode == 0, out.stdout + out.stderr
+@pytest.mark.parametrize("cli_exit", [0, 1])
+def test_review_submission_propagates_cli_exit(tmp_path: Path, cli_exit: int) -> None:
+    """The launcher returns the submission status without polling the flow."""
+    out = _run_trigger(tmp_path, cli_exit=cli_exit)
+    assert out.returncode == cli_exit, out.stdout + out.stderr
 
 
 def test_explicit_rerun_requests_a_full_review(tmp_path: Path) -> None:
-    out = _run_trigger(tmp_path, cli_exit=0, statuses=[], rerun=True)
+    out = _run_trigger(tmp_path, cli_exit=0, rerun=True)
     assert out.returncode == 0, out.stdout + out.stderr
     payload = json.loads((tmp_path / "preloop-payload.json").read_text())
     assert payload["type"] == "pull_request_review_requested"

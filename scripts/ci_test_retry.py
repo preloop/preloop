@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -19,46 +21,61 @@ def report_flake(name: str) -> None:
             handle.write(f"- Passed on retry: {name}\n")
 
 
-def go_test(
-    args: list[str], packages: list[str]
-) -> tuple[int, dict[str, set[str]], dict[str, set[str]], set[str]]:
-    """Run Go tests while recording per-test and per-package results."""
+def read_test_results(
+    lines: Iterable[str],
+) -> tuple[dict[str, set[str]], dict[str, set[str]], set[str]]:
+    """Record case and package results while forwarding the test log."""
     failed: dict[str, set[str]] = {}
     passed: dict[str, set[str]] = {}
     failed_packages: set[str] = set()
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            print(line, end="")
+            continue
+        if output := event.get("Output"):
+            print(output, end="")
+        action, package, case = (
+            event.get(key) for key in ("Action", "Package", "Test")
+        )
+        if not package:
+            continue
+        if action == "fail":
+            failed_packages.add(package)
+            if case:
+                failed.setdefault(package, set()).add(case)
+        elif action == "pass" and case:
+            passed.setdefault(package, set()).add(case)
+    return failed, passed, failed_packages
+
+
+def go_test(
+    args: list[str], packages: list[str]
+) -> tuple[int, dict[str, set[str]], dict[str, set[str]], set[str]]:
+    """Run Go tests and preserve their exit status and retry metadata."""
+    command = ["go", "test", "-json", *args, *packages]
+    if sys.platform == "win32":
+        # A detached Windows test subprocess can inherit the Go stdout handle.
+        # Reading a regular file after Go exits does not wait for that handle.
+        with tempfile.TemporaryFile(
+            mode="w+t", encoding="utf-8", errors="replace"
+        ) as output:
+            result = subprocess.run(command, stdout=output, check=False)
+            output.seek(0)
+            return result.returncode, *read_test_results(output)
     with subprocess.Popen(
-        ["go", "test", "-json", *args, *packages],
-        stdout=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
+        command, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace"
     ) as process:
         assert process.stdout is not None
-        for line in process.stdout:
-            try:
-                event = json.loads(line)
-            except ValueError:
-                print(line, end="")
-                continue
-            if output := event.get("Output"):
-                print(output, end="")
-            action, package, case = (
-                event.get(key) for key in ("Action", "Package", "Test")
-            )
-            if not package:
-                continue
-            if action == "fail":
-                failed_packages.add(package)
-                if case:
-                    failed.setdefault(package, set()).add(case)
-            elif action == "pass" and case:
-                passed.setdefault(package, set()).add(case)
-        return process.wait(), failed, passed, failed_packages
+        results = read_test_results(process.stdout)
+        return process.wait(), *results
 
 
 def go_retry(args: list[str]) -> int:
     """Re-run only failed cases once and preserve build or package failures."""
-    code, failures, _, failed_packages = go_test(args, ["./..."])
+    packages = os.environ.get("PRELOOP_CI_GO_PACKAGES", "").splitlines() or ["./..."]
+    code, failures, _, failed_packages = go_test(args, packages)
     if code != 1 or not failures:
         return code
     result = int(bool(failed_packages - failures.keys()))

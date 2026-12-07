@@ -7,8 +7,9 @@ import os
 from pathlib import Path
 import statistics
 
-from run_backend_shard import JOB_BUDGET, _lpt
+from run_backend_shard import _lpt
 
+JOB_BUDGET = 300
 WORKERS = 2
 SETUP_SECONDS = 45
 UNMEASURED_SECONDS = 2.0
