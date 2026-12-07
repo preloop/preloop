@@ -142,11 +142,12 @@ jobs:
           go-version-file: cli/go.mod
           cache: false
 
-      - name: Prepare Postgres and backend plan
+      - name: Prepare Postgres
         env:
           PRELOOP_CI_POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
+        run: python scripts/ci_postgres.py prepare
+      - name: Initialize database and plan backend shards
         run: |
-          python scripts/ci_postgres.py prepare
           python scripts/init_db.py --force
           python scripts/run_backend_shard.py plan --budget \
             --durations .github/backend-shard-durations.json --out backend-shard-plan.json

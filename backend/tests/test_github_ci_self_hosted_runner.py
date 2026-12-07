@@ -160,6 +160,22 @@ def test_private_canary_reports_available_timings(tmp_path: Path, result: str) -
     assert ("::warning::" in proc.stdout) == (result == "api error")
 
 
+def test_capacity_benchmark_exports_database_url_before_initialization() -> None:
+    """Apply the database URL written to GITHUB_ENV before initializing it."""
+    workflow = REPO_ROOT / ".github/workflows/runner-image.yml"
+    backend = yaml.safe_load(workflow.read_text())["jobs"]["capacity-backend"]
+    steps = backend["steps"]
+    prepare = next(
+        i
+        for i, step in enumerate(steps)
+        if "ci_postgres.py prepare" in step.get("run", "")
+    )
+    initialize = next(
+        i for i, step in enumerate(steps) if "init_db.py --force" in step.get("run", "")
+    )
+    assert prepare < initialize
+
+
 def test_helm_checks_install_pinned_helm_before_rendering() -> None:
     """Use the pinned Helm version rather than the runner image default."""
     steps = load_ci_jobs()["helm-lint"]["steps"]
