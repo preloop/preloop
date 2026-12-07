@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/preloop/preloop/cli/internal/api"
@@ -48,6 +49,7 @@ const (
 	disclosureManagedSettingsLoss = "managed_settings_loss"
 	disclosureApprovalsPause      = "approvals_pause"
 	disclosureDirectMCPBypass     = "direct_mcp_bypass"
+	disclosureBedrockOverridden   = "bedrock_overridden"
 
 	onboardingDocsURL = "https://docs.preloop.ai/guide/cli"
 )
@@ -417,7 +419,13 @@ func planManagedEnrollment(
 		}
 		plannedUpstream = upstream
 		if upstream != nil {
-			plan.Notes = append(plan.Notes, upstream.Notes...)
+			for _, note := range upstream.Notes {
+				// The review shows this one as a disclosure.
+				if note == claudeBedrockOverriddenBySubscriptionNote {
+					continue
+				}
+				plan.Notes = append(plan.Notes, note)
+			}
 		}
 		// When the local agent cannot supply a credential (e.g. Claude Code's
 		// subscription OAuth bundle expired or was rotated away by the
@@ -684,6 +692,13 @@ func describeEnrollmentPlan(state *enrollmentPlanState) agentPlan {
 			})
 			break
 		}
+	}
+	if state.upstream != nil && slices.Contains(state.upstream.Notes, claudeBedrockOverriddenBySubscriptionNote) {
+		plan.Disclosures = append(plan.Disclosures, disclosure{
+			ID:      disclosureBedrockOverridden,
+			Short:   claudeBedrockOverriddenBySubscriptionNote,
+			Consent: true, Agents: []string{name}, DocsURL: onboardingDocsURL,
+		})
 	}
 	if isClaudeCodeAgent(agent) && routed && !state.orgPolicy.remotePolicyPossible() {
 		plan.Disclosures = append(plan.Disclosures, disclosure{

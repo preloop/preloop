@@ -165,6 +165,12 @@ The gateway also needs the AWS region and credentials. A bare foundation ID
 that AWS requires an inference profile for still needs to be corrected; do not
 assume onboarding will choose a routing geography for you.
 
+For Claude Code, a claude.ai subscription login takes precedence over
+`CLAUDE_CODE_USE_BEDROCK`. If Claude Code is signed in to claude.ai (and no
+`ANTHROPIC_API_KEY` is configured), onboarding routes the subscription, turns
+Bedrock off in the managed settings and says so in the review. To route Bedrock
+instead, cancel, run `claude auth logout`, then onboard again.
+
 This behavior requires updated CLI and control plane versions containing the
 Bedrock onboarding fixes. The fixes are pending release; an updated console
 alone does not update the CLI installed on your machine.

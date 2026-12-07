@@ -848,7 +848,11 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		if liveOutcome != nil && liveOutcome.Passed {
 			ui.step(stepProbe, stepStatusOK, "test request through the gateway ("+formatStepSeconds(liveValidationDuration)+")")
 		} else if err != nil || liveOutcome != nil {
-			ui.step(stepProbe, stepStatusFailed, "test request through the gateway")
+			probeDetail := "test request through the gateway"
+			if cause := liveValidationCause(err); cause != "" {
+				probeDetail += ": " + cause
+			}
+			ui.step(stepProbe, stepStatusFailed, probeDetail)
 		}
 		// With --explain this finishes the "Sending..." line; otherwise only
 		// a failure and what to do about it get through.
