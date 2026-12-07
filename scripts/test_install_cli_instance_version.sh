@@ -195,6 +195,15 @@ check "floor: latest downloaded" downloaded 7.7.7
 check "floor: instance not asked" sh -c "! grep -q /api/v1/version '$TEST_ROOT/requests.log'"
 check "floor: no warning" sh -c "! grep -q 'did not report' '$TEST_ROOT/floor.out'"
 
+# 4b. A released server that still pins min and max to itself (1.0.1) also
+# does not choose the binary. The CLI error names PRELOOP_VERSION for that
+# bound; the installer keeps installing the latest release.
+printf '%s\n' '{"server_version":"1.0.1","min_client_version":"1.0.1","max_client_version":"1.0.1"}' > "$TEST_ROOT/version.json"
+run_installer bounded PRELOOP_URL="$STUB_URL"
+rm -f "$TEST_ROOT/version.json"
+check "bounded server: latest downloaded" downloaded 7.7.7
+check "bounded server: instance not asked" sh -c "! grep -q /api/v1/version '$TEST_ROOT/requests.log'"
+
 # 5. No PRELOOP_URL and no configured CLI behaves as before: the default.
 echo "1.4.2" > "$TEST_ROOT/accepts"
 run_installer plain PRELOOP_DEFAULT_VERSION=2.0.0

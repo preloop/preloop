@@ -109,6 +109,9 @@ curl -fsSL https://preloop.ai/install/cli | PRELOOP_URL='http://localhost:3000' 
 The installer installs the latest published CLI. This server accepts any CLI
 at or above 1.0.0 and sets no upper bound, so the CLI does not have to match
 the server version. An explicit `PRELOOP_VERSION=<version>` takes precedence.
+A server that still publishes an upper bound (releases through 1.0.x pin the
+CLI to that exact version) refuses a newer CLI. Its compatibility error
+prints the install command with `PRELOOP_VERSION` set to that bound.
 
 On first install, the script saves the instance URL and offers sign-in
 and agent onboarding through the terminal. To finish later, run
