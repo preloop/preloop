@@ -29,6 +29,7 @@ class SessionSpawn(Base):
     )
     ticket_hash: Mapped[str] = mapped_column(String(64), unique=True)
     ticket_expires_at: Mapped[datetime]
+    supervisor_handoff_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
     alias: Mapped[str] = mapped_column(String(64))
     task: Mapped[str | None] = mapped_column(String(255))
     harness: Mapped[str | None] = mapped_column(String(64))
@@ -40,6 +41,9 @@ class SessionSpawn(Base):
     last_heartbeat_at: Mapped[datetime | None]
     exited_at: Mapped[datetime | None]
     finalized_at: Mapped[datetime | None]
+    owner_alert_due_at: Mapped[datetime | None]
+    owner_alert_pending_state: Mapped[str | None] = mapped_column(String(32))
+    owner_alert_attempts: Mapped[int] = mapped_column(default=0, server_default="0")
     owner_alert_state: Mapped[str | None] = mapped_column(String(32))
     exit_code: Mapped[int | None]
     exit_signal: Mapped[int | None]

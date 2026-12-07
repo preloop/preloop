@@ -186,3 +186,66 @@ def test_stop_unclaimed_process_and_reject_unrelated_runtime(
     tree = endpoint.read_tree(parent_id, request, "parent-token")
     assert tree[1].id == ticket.id
     assert tree[1].supervision_state == "stopped"
+
+
+def test_remote_supervisor_claims_controller_lineage_once(
+    db_session: Session,
+    parent: tuple[agent_permission.PermissionIdentity, UUID],
+    test_user: models.User,
+) -> None:
+    """Only a remote supervisor in the same account can take the process run."""
+    from dataclasses import replace
+
+    conductor, parent_id = parent
+    prepared = endpoint.create_spawn(
+        endpoint.SpawnRequest(parent_session_id=parent_id, alias="review", remote=True),
+        conductor,
+    )
+    remote_key, _ = crud_api_key.create_runtime_key(
+        db_session,
+        name="Remote supervisor",
+        account_id=test_user.account_id,
+        user_id=test_user.id,
+    )
+    worker = replace(
+        conductor,
+        api_key_id=remote_key.id,
+        runtime_session_id=None,
+        runtime_principal_type="codex",
+        runtime_principal_id="remote-worker",
+    )
+    handoff = endpoint.SupervisorHandoff(handoff=prepared.ticket, host="worker-host")
+    with pytest.raises(HTTPException) as foreign:
+        endpoint.handoff_spawn(handoff, replace(worker, account_id=str(uuid4())))
+    assert foreign.value.status_code == 404
+
+    transferred = endpoint.handoff_spawn(handoff, worker)
+    assert transferred.id == prepared.id
+    assert transferred.parent_session_id == parent_id
+    assert transferred.ticket != prepared.ticket
+    with pytest.raises(HTTPException) as replay:
+        endpoint.handoff_spawn(handoff, worker)
+    assert replay.value.status_code == 404
+    assert (
+        session_supervision.claimable_spawn(
+            db_session, conductor.account_id, prepared.ticket
+        )
+        is None
+    )
+
+    claimed = agent_permission._register_session_start(
+        worker,
+        agent_permission.AgentSessionStartRequest(
+            session_id="remote-run",
+            spawn_ticket=transferred.ticket,
+            alias="review",
+        ),
+    )
+    assert claimed is not None
+    assert claimed.parent_session_id == str(parent_id)
+
+    pulse = endpoint.Heartbeat(pid=413, process_group=413)
+    assert not endpoint.heartbeat(prepared.id, pulse, worker).stop_requested
+    with pytest.raises(HTTPException) as previous:
+        endpoint.heartbeat(prepared.id, pulse, conductor)
+    assert previous.value.status_code == 404

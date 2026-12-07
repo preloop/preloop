@@ -11,12 +11,13 @@ import (
 var spawnCmd = &cobra.Command{
 	Use:              "spawn --alias <name> -- <command> [args...]",
 	Short:            "Start a worker with the current session as its parent",
-	Args:             cobra.MinimumNArgs(1),
+	Args:             validateSpawnArgs,
 	RunE:             runSpawn,
 	PersistentPreRun: func(cmd *cobra.Command, _ []string) { silenceUsageForRuntimeErrors(cmd) },
 }
 
 const spawnTicketEnvVar = "PRELOOP_SPAWN_TICKET"
+const supervisorHandoffEnvVar = "PRELOOP_SUPERVISOR_HANDOFF"
 
 func init() {
 	rootCmd.AddCommand(spawnCmd)
@@ -26,7 +27,19 @@ func init() {
 	spawnCmd.Flags().String("harness", "", "Child harness")
 	spawnCmd.Flags().String("model", "", "Requested child model")
 	spawnCmd.Flags().Bool("no-supervise", false, "Pass lineage without supervising the process")
+	spawnCmd.Flags().Bool("prepare-remote", false, "Prepare a one-use supervisor handoff for an enrolled remote host")
+}
 
+func validateSpawnArgs(cmd *cobra.Command, args []string) error {
+	prepare, _ := cmd.Flags().GetBool("prepare-remote")
+	if !prepare {
+		return cobra.MinimumNArgs(1)(cmd, args)
+	}
+	disabled, _ := cmd.Flags().GetBool("no-supervise")
+	if disabled || os.Getenv(supervisorHandoffEnvVar) != "" {
+		return fmt.Errorf("--prepare-remote requires a new supervised spawn")
+	}
+	return cobra.NoArgs(cmd, args)
 }
 
 func spawnEnvironment(sessionID, alias string, inherited []string) ([]string, error) {

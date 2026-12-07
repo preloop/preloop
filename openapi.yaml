@@ -30109,6 +30109,50 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/agents/session-spawns/handoff:
+    post:
+      tags:
+      - Session Supervision
+      summary: Handoff Spawn
+      description: Transfer a spawn to an enrolled supervisor on the destination host.
+      operationId: handoff_spawn_api_v1_agents_session_spawns_handoff_post
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SupervisorHandoff'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransferredSpawn'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/agents/session-spawns/{spawn_id}/heartbeat:
     post:
       tags:
@@ -42447,7 +42491,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -42483,7 +42526,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -42495,7 +42537,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -42578,7 +42619,6 @@ components:
       properties:
         audio:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -42595,7 +42635,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -42606,7 +42645,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -42617,7 +42655,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -42652,7 +42689,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -64955,6 +64991,7 @@ components:
           - type: number
             minimum: 0.0
           - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -64971,6 +65008,7 @@ components:
       properties:
         amount:
           type: string
+          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -75506,6 +75544,10 @@ components:
             format: uuid
           - type: 'null'
           title: Parent Session Id
+        remote:
+          type: boolean
+          title: Remote
+          default: false
         alias:
           type: string
           pattern: ^[A-Za-z0-9._-]{1,64}$
@@ -76661,6 +76703,24 @@ components:
       - tool
       title: SuggestionCheck
       description: An example call and the rules it matches, through the evaluator.
+    SupervisorHandoff:
+      properties:
+        handoff:
+          type: string
+          maxLength: 128
+          minLength: 1
+          title: Handoff
+        host:
+          anyOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Host
+      type: object
+      required:
+      - handoff
+      title: SupervisorHandoff
+      description: Exchange a one-use transfer secret for the child's claim ticket.
     SupportedReleaseCreate:
       properties:
         product_key:
@@ -78698,6 +78758,31 @@ components:
         on that account. Closing is never done by the report, so ``close`` only
 
         accepts ``deny``.'
+    TransferredSpawn:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        ticket:
+          type: string
+          title: Ticket
+        alias:
+          type: string
+          title: Alias
+        parent_session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Parent Session Id
+      type: object
+      required:
+      - id
+      - ticket
+      - alias
+      title: TransferredSpawn
+      description: Return the controller-recorded lineage to the remote supervisor.
     TreeNode:
       properties:
         id:
@@ -79088,6 +79173,7 @@ components:
           - type: number
             minimum: 0.0
           - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

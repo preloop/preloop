@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -16,31 +17,56 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func runSupervisedSpawn(cmd *cobra.Command, args []string) error {
-	cred, parent, err := supervisionOrigin(mustFlagString(cmd, "session"), mustFlagString(cmd, "harness"))
-	if err != nil {
-		return err
+type spawnLaunch struct {
+	ID     string `json:"id"`
+	Ticket string `json:"ticket"`
+	Parent string `json:"parent_session_id,omitempty"`
+	Alias  string `json:"alias,omitempty"`
+}
+
+func requestSpawnLaunch(
+	cmd *cobra.Command, cred permissionHookCredential, parent, handoff string, prepare bool,
+) (spawnLaunch, error) {
+	host, _ := os.Hostname()
+	var spawn spawnLaunch
+	if handoff != "" {
+		payload := map[string]string{"handoff": handoff, "host": host}
+		err := supervisionRequest(cmd.Context(), cred, http.MethodPost, spawnAPIPath+"/handoff", payload, &spawn)
+		return spawn, err
 	}
 	alias := mustFlagString(cmd, "alias")
-	host, _ := os.Hostname()
-	payload := map[string]string{
-		"alias": alias, "host": host,
+	payload := map[string]any{
+		"alias": alias, "host": host, "remote": prepare,
 		"task": mustFlagString(cmd, "task"), "harness": mustFlagString(cmd, "harness"),
 		"model": mustFlagString(cmd, "model"),
 	}
 	if parent != "" {
 		payload["parent_session_id"] = parent
 	}
-	var spawn struct {
-		ID     string `json:"id"`
-		Ticket string `json:"ticket"`
-	}
 	if err := supervisionRequest(cmd.Context(), cred, http.MethodPost, spawnAPIPath, payload, &spawn); err != nil {
+		return spawnLaunch{}, err
+	}
+	spawn.Alias, spawn.Parent = alias, parent
+	return spawn, nil
+}
+
+func runSupervisedSpawn(cmd *cobra.Command, args []string) error {
+	handoff := os.Getenv(supervisorHandoffEnvVar)
+	prepare, _ := cmd.Flags().GetBool("prepare-remote")
+	cred, parent, err := supervisionOrigin(mustFlagString(cmd, "session"), mustFlagString(cmd, "harness"))
+	if err != nil {
 		return err
+	}
+	spawn, err := requestSpawnLaunch(cmd, cred, parent, handoff, prepare)
+	if err != nil {
+		return err
+	}
+	if prepare {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(spawn)
 	}
 
 	child := exec.Command(args[0], args[1:]...)
-	child.Env = supervisedEnvironment(os.Environ(), parent, alias, spawn.Ticket)
+	child.Env = supervisedEnvironment(os.Environ(), spawn.Parent, spawn.Alias, spawn.Ticket)
 	child.Stdin, child.Stdout, child.Stderr = cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()
 	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	child.WaitDelay = 5 * time.Second

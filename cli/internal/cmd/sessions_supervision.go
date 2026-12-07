@@ -71,7 +71,7 @@ func supervisedEnvironment(inherited []string, parent, alias, ticket string) []s
 	for _, entry := range inherited {
 		name, _, _ := strings.Cut(entry, "=")
 		switch name {
-		case spawnTicketEnvVar, parentSessionEnvVar, sessionAliasEnvVar, currentSessionEnvVar, "CODEX_THREAD_ID", "CURSOR_CONVERSATION_ID":
+		case spawnTicketEnvVar, supervisorHandoffEnvVar, parentSessionEnvVar, sessionAliasEnvVar, currentSessionEnvVar, "CODEX_THREAD_ID", "CURSOR_CONVERSATION_ID":
 			continue
 		}
 		env = append(env, entry)

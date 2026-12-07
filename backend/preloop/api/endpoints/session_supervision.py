@@ -62,6 +62,7 @@ class SpawnRequest(BaseModel):
     """Describe an intended supervised process."""
 
     parent_session_id: UUID | None = None
+    remote: bool = False
     alias: str = Field(pattern=r"^[A-Za-z0-9._-]{1,64}$")
     task: str | None = Field(None, max_length=255)
     harness: str | None = Field(None, max_length=64)
@@ -74,6 +75,20 @@ class SpawnTicket(BaseModel):
 
     id: UUID
     ticket: str
+
+
+class SupervisorHandoff(BaseModel):
+    """Exchange a one-use transfer secret for the child's claim ticket."""
+
+    handoff: str = Field(min_length=1, max_length=128)
+    host: str | None = Field(None, max_length=255)
+
+
+class TransferredSpawn(SpawnTicket):
+    """Return the controller-recorded lineage to the remote supervisor."""
+
+    alias: str
+    parent_session_id: UUID | None = None
 
 
 class Heartbeat(BaseModel):
@@ -243,6 +258,30 @@ def create_spawn(payload: SpawnRequest, caller: RuntimeIdentity) -> SpawnTicket:
             **payload.model_dump(),
         )
         return SpawnTicket(id=spawn.id, ticket=ticket)
+
+
+@router.post("/agents/session-spawns/handoff")
+def handoff_spawn(
+    payload: SupervisorHandoff, caller: RuntimeIdentity
+) -> TransferredSpawn:
+    """Transfer a spawn to an enrolled supervisor on the destination host."""
+    with get_session_factory()() as db:
+        result = supervision.receive_supervisor_handoff(
+            db,
+            account_id=caller.account_id,
+            key_id=caller.api_key_id,
+            handoff=payload.handoff,
+            host=payload.host,
+        )
+        if result is None:
+            raise HTTPException(404, "Pending supervisor handoff not found")
+        spawn, ticket = result
+        return TransferredSpawn(
+            id=spawn.id,
+            ticket=ticket,
+            alias=spawn.alias,
+            parent_session_id=spawn.parent_session_id,
+        )
 
 
 def _supervisor_spawn(
@@ -425,6 +464,7 @@ def _finalize_exit(spawn_id: UUID, caller: PermissionIdentity) -> str | None:
         state = supervision.state(spawn, outcome)
         if parent is not None:
             _parent_note(db, spawn, parent, state, outcome)
+        _prepare_owner_notification(db, spawn, state, parent)
         db.commit()
         _publish_state(
             caller.account_id, spawn, state, "runtime_session_supervision_changed"
@@ -432,13 +472,25 @@ def _finalize_exit(spawn_id: UUID, caller: PermissionIdentity) -> str | None:
         return state
 
 
+def _prepare_owner_notification(
+    db: Session,
+    spawn: models.SessionSpawn,
+    state: str,
+    parent: models.RuntimeSession | None = None,
+) -> None:
+    """Let Enterprise persist an alert intent in the exit transaction."""
+    notifier = get_plugin_manager().get_service("session_supervision_notifications")
+    if notifier is not None:
+        notifier.prepare_notification(db, spawn, state, parent)
+
+
 def _queue_owner_notification(
     tasks: BackgroundTasks, account_id: str, spawn_id: UUID
 ) -> None:
-    """Invoke the Enterprise callback when configured."""
+    """Wake Enterprise delivery after the alert intent commits."""
     notifier = get_plugin_manager().get_service("session_supervision_notifications")
     if notifier is not None:
-        tasks.add_task(notifier, account_id, spawn_id)
+        tasks.add_task(notifier.schedule_notification, account_id, spawn_id)
 
 
 @router.post("/agents/session-spawns/{spawn_id}/exit", status_code=204)
@@ -494,15 +546,14 @@ def declare_outcome(
             db,
             spawn.id,
             declared_by=declared_by,
+            commit=False,
             **payload.model_dump(exclude={"ticket", "session_id", "parent_session_id"}),
         )
-        _publish_state(
-            account_id,
-            spawn,
-            supervision.state(spawn, outcome),
-            "runtime_session_outcome_declared",
-        )
-        if payload.state == "needs_owner" and spawn.stop_requested_at is None:
+        state = supervision.state(spawn, outcome)
+        _prepare_owner_notification(db, spawn, state)
+        db.commit()
+        _publish_state(account_id, spawn, state, "runtime_session_outcome_declared")
+        if state in {"needs_owner", "failed", "ended_without_outcome"}:
             _queue_owner_notification(tasks, account_id, spawn.id)
 
 

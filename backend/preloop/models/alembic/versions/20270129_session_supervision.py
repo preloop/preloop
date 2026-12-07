@@ -62,6 +62,7 @@ def upgrade() -> None:
         ),
         sa.Column("ticket_hash", sa.String(64), nullable=False, unique=True),
         sa.Column("ticket_expires_at", sa.DateTime(), nullable=False),
+        sa.Column("supervisor_handoff_hash", sa.String(64), unique=True),
         sa.Column("alias", sa.String(64), nullable=False),
         sa.Column("task", sa.String(255)),
         sa.Column("harness", sa.String(64)),
@@ -74,6 +75,11 @@ def upgrade() -> None:
         sa.Column("exited_at", sa.DateTime()),
         sa.Column("finalized_at", sa.DateTime()),
         sa.Column("owner_alert_state", sa.String(32)),
+        sa.Column("owner_alert_due_at", sa.DateTime()),
+        sa.Column("owner_alert_pending_state", sa.String(32)),
+        sa.Column(
+            "owner_alert_attempts", sa.Integer(), nullable=False, server_default="0"
+        ),
         sa.Column("exit_code", sa.Integer()),
         sa.Column("exit_signal", sa.Integer()),
         sa.Column("stop_requested_at", sa.DateTime()),

@@ -19,20 +19,66 @@ def now() -> datetime:
 
 
 def create_spawn(
-    db: Session, *, account_id: str, supervisor_key_id: UUID, **fields: Any
+    db: Session,
+    *,
+    account_id: str,
+    supervisor_key_id: UUID,
+    remote: bool = False,
+    **fields: Any,
 ) -> tuple[models.SessionSpawn, str]:
     """Record intent before launching the process and issue a claim secret."""
     ticket = token_urlsafe(32)
     spawn = models.SessionSpawn(
         account_id=account_id,
         supervisor_key_id=supervisor_key_id,
-        ticket_hash=sha256(ticket.encode()).hexdigest(),
+        ticket_hash=sha256(
+            (token_urlsafe(32) if remote else ticket).encode()
+        ).hexdigest(),
+        supervisor_handoff_hash=sha256(ticket.encode()).hexdigest() if remote else None,
         ticket_expires_at=now() + timedelta(minutes=15),
         **fields,
     )
     db.add(spawn)
     db.commit()
     return spawn, ticket
+
+
+def receive_supervisor_handoff(
+    db: Session, *, account_id: str, key_id: UUID, handoff: str, host: str | None
+) -> tuple[models.SessionSpawn, str] | None:
+    """Assign the invocation to one enrolled supervisor in the same account."""
+    spawn = db.scalar(
+        select(models.SessionSpawn)
+        .where(
+            models.SessionSpawn.account_id == account_id,
+            models.SessionSpawn.supervisor_handoff_hash
+            == sha256(handoff.encode()).hexdigest(),
+            models.SessionSpawn.ticket_expires_at > now(),
+            models.SessionSpawn.exited_at.is_(None),
+            models.SessionSpawn.runtime_session_id.is_(None),
+        )
+        .with_for_update()
+    )
+    if spawn is None:
+        return None
+    ticket = token_urlsafe(32)
+    spawn.supervisor_key_id = key_id
+    spawn.supervisor_handoff_hash = None
+    spawn.ticket_hash = sha256(ticket.encode()).hexdigest()
+    spawn.ticket_expires_at = now() + timedelta(minutes=15)
+    spawn.host = host
+    db.commit()
+    return spawn, ticket
+
+
+def pending_owner_alerts(db: Session) -> Sequence[tuple[str, UUID]]:
+    """Read persisted notification intents when Enterprise delivery starts."""
+    rows = db.execute(
+        select(models.SessionSpawn.account_id, models.SessionSpawn.id).where(
+            models.SessionSpawn.owner_alert_due_at.is_not(None)
+        )
+    )
+    return [(str(account_id), spawn_id) for account_id, spawn_id in rows]
 
 
 def lock_spawn(
@@ -97,13 +143,18 @@ def claim_spawn(
     return True
 
 
-def append_outcome(db: Session, spawn_id: UUID, **fields: Any) -> models.SessionOutcome:
+def append_outcome(
+    db: Session, spawn_id: UUID, *, commit: bool = True, **fields: Any
+) -> models.SessionOutcome:
     """Append a declaration to the locked invocation."""
     result = models.SessionOutcome(
         spawn_id=spawn_id, created_at=func.clock_timestamp(), **fields
     )
     db.add(result)
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     return result
 
 
