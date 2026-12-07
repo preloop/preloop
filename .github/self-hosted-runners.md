@@ -476,7 +476,7 @@ A missing `CI_RUNNER_READ_TOKEN` disables offline-runner inference.
 `ci-selection` artifact. Security and CI paths widen the job set.
 `scripts/run_backend_shard.py plan --budget` discovers test files from the
 pytest configuration and packs them longest first. The plan includes a
-five-minute predicted wall-time cap with allowances for setup, collection and
+four-minute predicted wall-time cap with allowances for setup, collection and
 cleanup. Most files run whole. When a file exceeds the budget, the planner
 assigns its recorded test nodes to groups and distributes unseen nodes
 across those groups. Regular shards run pytest-xdist with

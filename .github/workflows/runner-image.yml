@@ -94,7 +94,7 @@ jobs:
     if: github.repository == 'preloop/preloop' && github.event_name == 'workflow_dispatch' && inputs.capacity_test
     name: Capacity backend group ${{ matrix.group }} (${{ matrix.runner_type }})
     runs-on: ${{ fromJSON(matrix.runner_type == 'private' && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"') }}
-    timeout-minutes: 25
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -166,7 +166,7 @@ jobs:
     if: github.repository == 'preloop/preloop' && github.event_name == 'workflow_dispatch' && inputs.capacity_test
     name: Capacity CLI Fast (${{ matrix.runner_type }})
     runs-on: ${{ fromJSON(matrix.runner_type == 'private' && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"') }}
-    timeout-minutes: 15
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:

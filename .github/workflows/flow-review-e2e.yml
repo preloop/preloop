@@ -35,7 +35,7 @@ jobs:
     permissions:
       contents: read
     runs-on: ${{ fromJSON(inputs.runner || '"ubuntu-24.04"') }}
-    timeout-minutes: 20
+    timeout-minutes: 10
     services:
       postgres:
         image: pgvector/pgvector:pg16

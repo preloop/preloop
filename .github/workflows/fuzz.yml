@@ -40,7 +40,7 @@ jobs:
       contents: read
     name: Fuzz ${{ matrix.target }}
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.execution_host_tests && fromJSON('["self-hosted","preloop-ci"]') || (fromJSON(inputs.runner_routes || '[]')[strategy.job-index] || fromJSON(inputs.runner || '"ubuntu-24.04"')) }}
-    timeout-minutes: 20
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       max-parallel: ${{ github.event_name == 'workflow_dispatch' && inputs.execution_host_tests && 1 || 2 }}
@@ -62,7 +62,7 @@ jobs:
       GOCACHE: ${{ github.workspace }}/.fuzz-cache
       FUZZ_PACKAGE: ${{ matrix.package }}
       FUZZ_TARGET: ${{ matrix.target }}
-      FUZZ_SECONDS: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.execution_host_tests)) && '60' || '600' }}
+      FUZZ_SECONDS: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.execution_host_tests)) && '60' || '240' }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

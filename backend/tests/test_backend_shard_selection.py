@@ -269,7 +269,7 @@ def test_committed_durations_plan_within_wall_time_budget() -> None:
     inventory = sharding.discover_files(ROOT)
     plan = sharding.budget_plan(inventory, durations, ROOT)
     assert set(_covered(plan)) == set(inventory)
-    assert all(0 < shard["hosted_seconds"] <= 300 for shard in plan["shards"])
+    assert all(0 < shard["hosted_seconds"] <= 240 for shard in plan["shards"])
     split_nodes = [
         node
         for shard in plan["shards"]
@@ -278,7 +278,7 @@ def test_committed_durations_plan_within_wall_time_budget() -> None:
         for node in nodes
     ]
     assert len(set(split_nodes)) == len(split_nodes)
-    assert len(plan["shards"]) < 40
+    assert len(plan["shards"]) < 60
 
 
 def test_planner_exposes_every_shard_to_routing(
@@ -288,7 +288,7 @@ def test_planner_exposes_every_shard_to_routing(
     (file,) = _files(tmp_path, 1)
     monkeypatch.setattr(sharding, "discover_files", lambda root: [file])
     durations = tmp_path / "durations.json"
-    durations.write_text(json.dumps({file: 500}))
+    durations.write_text(json.dumps({file: 400}))
     output = tmp_path / "output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     args = argparse.Namespace(
@@ -305,7 +305,7 @@ def test_planner_exposes_every_shard_to_routing(
 def test_oversize_file_with_no_node_history_fails_the_budget(tmp_path: Path) -> None:
     """The budget guard rejects a file that cannot yet be partitioned."""
     (file,) = _files(tmp_path, 1)
-    with pytest.raises(ValueError, match="exceeds the 300s shard budget"):
+    with pytest.raises(ValueError, match="exceeds the 240s shard budget"):
         sharding.budget_plan([file], {file: 900}, tmp_path)
 
 
@@ -351,7 +351,7 @@ def test_split_file_runs_all_current_nodes_once(tmp_path: Path) -> None:
     assert sorted(collected) == sorted(
         [*durations, *(f"test_split.py::{n}" for n in new)]
     )
-    assert len(plan["shards"]) == 2
+    assert len(plan["shards"]) == 3
 
 
 def test_plan_command_packs_only_selected_files(

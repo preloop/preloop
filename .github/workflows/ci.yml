@@ -256,6 +256,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' }}
     runs-on: ${{ (fromJSON(needs.changes.outputs.routes || '{}').lint[0] || 'ubuntu-24.04') }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -322,7 +323,7 @@ jobs:
     runs-on: ${{ (fromJSON(needs.changes.outputs.routes || '{}').backend_fast[0] || 'ubuntu-24.04') }}
     needs: changes
     if: needs.changes.outputs.backend == 'true'
-    timeout-minutes: 15
+    timeout-minutes: 10
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -433,7 +434,7 @@ jobs:
     permissions:
       contents: read
     runs-on: ${{ (fromJSON(needs.fast.outputs.routes || '{}').test_cli_linux[0] || 'ubuntu-24.04') }}
-    timeout-minutes: 15
+    timeout-minutes: 10
     # The hosted image exports XDG_*; Go treats an empty value as unset, so
     # os.UserConfigDir/UserCacheDir follow the test's sandboxed HOME.
     env:
@@ -679,8 +680,7 @@ jobs:
     runs-on: ${{ (fromJSON(needs.pick-runner.outputs.routes || '{}').backend[strategy.job-index] || 'ubuntu-24.04') }}
     needs: [changes, backend-plan, pick-runner]
     if: ${{ !cancelled() && needs.backend-plan.result == 'success' && needs.pick-runner.result == 'success' && needs.changes.outputs.backend == 'true' }}
-    # Reserve time for database setup and cleanup even when pytest retries.
-    timeout-minutes: 25
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -947,8 +947,7 @@ jobs:
     runs-on: ${{ (fromJSON(needs.pick-runner.outputs.routes || '{}').frontend[strategy.job-index] || 'ubuntu-24.04') }}
     needs: [changes, pick-runner]
     if: ${{ !cancelled() && needs.pick-runner.result == 'success' && needs.changes.outputs.frontend == 'true' }}
-    # The CSP crawl has its own 15-minute deadline after setup and build.
-    timeout-minutes: 25
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -1097,7 +1096,7 @@ jobs:
     runs-on: ${{ (fromJSON(needs.fast.outputs.routes || '{}').test_runtime_plugins[0] || 'ubuntu-24.04') }}
     needs: [changes, fast]
     if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.plugins == 'true') }}
-    timeout-minutes: 30
+    timeout-minutes: 10
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1224,6 +1223,7 @@ jobs:
       contents: read
     name: CLI Tests (Windows)
     runs-on: windows-latest
+    timeout-minutes: 10
     needs: [changes, fast]
     if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.cli == 'true') }}
 
@@ -1269,6 +1269,7 @@ jobs:
       contents: read
     name: Egress Proxy
     runs-on: ${{ (fromJSON(needs.fast.outputs.routes || '{}').test_egress_proxy[0] || 'ubuntu-24.04') }}
+    timeout-minutes: 10
     needs: [changes, fast]
     if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.egress == 'true') }}
     defaults:
@@ -1306,7 +1307,7 @@ jobs:
     runs-on: ${{ (fromJSON(needs.fast.outputs.routes || '{}').test_browser_profile[0] || 'ubuntu-24.04') }}
     needs: [changes, fast]
     if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.browser == 'true') }}
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
