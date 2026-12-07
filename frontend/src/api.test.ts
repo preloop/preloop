@@ -590,6 +590,37 @@ describe('api', () => {
       expect(localStorage.getItem('refreshToken')).to.be.null;
     });
 
+    // protects=a sign-in that lands while an old session's refresh is being
+    // refused (another tab, re-login) survives; fails_when=the stale
+    // rejection wipes the new pair; no_claim=server is stubbed.
+    it('keeps a newer session stored while a stale refresh was refused', async () => {
+      fetchStub.callsFake(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/api/v1/auth/refresh')) {
+          // A fresh sign-in stores a new pair while this refresh is in flight.
+          localStorage.setItem('accessToken', 'fresh-access-token');
+          localStorage.setItem('refreshToken', 'fresh-refresh-token');
+          return new Response(
+            JSON.stringify({ detail: 'Invalid refresh token' }),
+            { status: 401, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(JSON.stringify({}), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      });
+
+      await fetchWithAuth('/api/v1/test').catch(() => undefined);
+      expect(localStorage.getItem('accessToken')).to.equal(
+        'fresh-access-token'
+      );
+      expect(localStorage.getItem('refreshToken')).to.equal(
+        'fresh-refresh-token'
+      );
+      expect(routerGoStub).not.to.have.been.calledWith('/login');
+    });
+
     it('keeps session and retries once when refresh fails transiently', async () => {
       let refreshCalls = 0;
       fetchStub.callsFake(async (input: RequestInfo | URL) => {

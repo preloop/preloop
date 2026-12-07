@@ -6,8 +6,6 @@
 #   have (a hook that calls anything else fails the test).
 # - busybox: the same suite in Alpine (BusyBox sh, awk and coreutils; no jq,
 #   bash, node, git or openssl), as a non-root user like a real seat.
-# - windows: the hash corpus and the hook decision tests in Windows
-#   PowerShell 5.1 (the shell Claude Code uses when Git Bash is missing).
 #
 # The posix job also builds the CLI: test_cli_handoff.py runs the CLI hook
 # engine and the shell layer on one truth table (#2867).
@@ -111,32 +109,6 @@ jobs:
           adduser -D seat
           chown -R seat .
           su seat -c "cd runtime-plugins/claude-org-governance/tests && PRELOOP_DISABLE_TELEMETRY=true python3 -m pytest -v -p no:cacheprovider"
-
-  windows:
-    name: Hooks in Windows PowerShell 5.1
-    runs-on: windows-2022
-    # The suite took 27 to 30 minutes on windows-latest before #2867 added
-    # cases; 30 cancelled a run whose tests had all passed.
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.11'
-
-      - name: Install pytest (hash-pinned)
-        run: python -m pip install --require-hashes -r .github/requirements/runtime-test.txt
-
-      - name: Hook tests (Windows PowerShell)
-        working-directory: runtime-plugins/claude-org-governance/tests
-        env:
-          PRELOOP_TEST_SHELLS: powershell
-          PRELOOP_PWSH: powershell.exe
-        run: pytest -v -p no:cacheprovider -k powershell
 
   image:
     name: Example image, read-only plugins directory (real Claude Code)

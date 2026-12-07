@@ -129,6 +129,6 @@ def test_powershell_tree_hash_equals_cli(
 ) -> None:
     """protects=the PowerShell twin reports the same hash as the CLI for this
     case (criterion 2); fails_when=UTF-8 byte ordering, link resolution or a
-    bound differs from Go; no_claim=on macOS and Linux this runs PowerShell 7;
-    Windows PowerShell 5.1 runs it in the Windows job."""
+    bound differs from Go; no_claim=CI runs PowerShell 7 on Linux only;
+    Windows PowerShell 5.1 is not covered by CI."""
     assert ps_hashes[case] == expected()[case]
