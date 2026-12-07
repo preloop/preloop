@@ -81,7 +81,7 @@ def upstream_tool_name(prefix: Optional[str], exposed_name: str) -> str:
 
 def is_valid_mcp_tool_name(name: str) -> bool:
     """Whether *name* satisfies the MCP tool-name constraint."""
-    return isinstance(name, str) and bool(MCP_TOOL_NAME_PATTERN.match(name))
+    return isinstance(name, str) and bool(MCP_TOOL_NAME_PATTERN.fullmatch(name))
 
 
 def server_order_key(server: Any) -> Tuple[Any, str]:
