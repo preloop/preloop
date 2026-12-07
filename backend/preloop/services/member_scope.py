@@ -351,14 +351,73 @@ def visible_session_ids(
     """
     if can_view_others_work(db, current_user):
         return None
-    visible: set[str] = set()
-    for session_id in dict.fromkeys(str(value) for value in session_ids):
-        exists, owner = crud_runtime_session.owner_user_id_for(
-            db, account_id=current_user.account_id, session_id=session_id
-        )
-        if exists and owner is not None and str(owner) == str(current_user.id):
-            visible.add(session_id)
+    owners = crud_runtime_session.owner_user_ids_for(
+        db, account_id=current_user.account_id, session_ids=session_ids
+    )
+    visible = {
+        session_id
+        for session_id, owner in owners.items()
+        if owner is not None and str(owner) == str(current_user.id)
+    }
     return visible
+
+
+def restrict_search_results(db: Session, current_user: Any, response: Any) -> Any:
+    """Drop other members' sessions from a ``SessionSearchResponse``.
+
+    Args:
+        db: Database session.
+        current_user: Authenticated user.
+        response: The search response, changed in place.
+
+    Returns:
+        The same response.
+    """
+    visible = visible_session_ids(
+        db, current_user, (row.runtime_session_id for row in response.results)
+    )
+    if visible is not None:
+        kept = [r for r in response.results if str(r.runtime_session_id) in visible]
+        if len(kept) != len(response.results):
+            response.results = kept
+            response.total = len(kept)
+    return response
+
+
+def restrict_artifact_search(db: Session, current_user: Any, response: Any) -> Any:
+    """Drop other members' artifacts from an ``ArtifactSearchOut``.
+
+    The facets were counted over the whole account, so for a member kept to
+    their own work they are recounted over the artifacts left on the page
+    and marked truncated.
+
+    Args:
+        db: Database session.
+        current_user: Authenticated user.
+        response: The artifact search response, changed in place.
+
+    Returns:
+        The same response.
+    """
+    visible = visible_session_ids(
+        db, current_user, (item.runtime_session_id for item in response.items)
+    )
+    if visible is None:
+        return response
+    response.items = [
+        item for item in response.items if str(item.runtime_session_id) in visible
+    ]
+    kinds: dict[str, int] = {}
+    sites: dict[str, int] = {}
+    for item in response.items:
+        kinds[item.kind] = kinds.get(item.kind, 0) + 1
+        site = (item.labels or {}).get("site")
+        if site:
+            sites[str(site)] = sites.get(str(site), 0) + 1
+    response.facets.kind = kinds
+    response.facets.site = sites
+    response.facets_truncated = True
+    return response
 
 
 def restrict_session_list(db: Session, current_user: Any, response: Any) -> Any:

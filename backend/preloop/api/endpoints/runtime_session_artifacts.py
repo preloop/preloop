@@ -145,8 +145,14 @@ def deposit_runtime_session_artifact(
 
 
 @require_permission("view_runtime_sessions")
-def _require_view_runtime_sessions(*, current_user: Any, db: Session) -> None:
-    """Endpoint-level permission gate, evaluated for user credentials."""
+def _require_view_runtime_sessions(
+    *, current_user: Any, db: Session, runtime_session_id: Any = None
+) -> None:
+    """Endpoint-level permission gate, evaluated for user credentials.
+
+    Naming ``runtime_session_id`` lets ``require_permission`` apply the
+    own-work rule: another member's session answers 404.
+    """
 
 
 async def _list_auth_context(
@@ -190,7 +196,9 @@ def list_runtime_session_artifacts(
         if auth.runtime_session_id is None:
             user = crud_user.get(db, id=auth.user.id)
             account = crud_account.get(db, id=auth.account_id)
-            _require_view_runtime_sessions(current_user=user, db=db)
+            _require_view_runtime_sessions(
+                current_user=user, db=db, runtime_session_id=session.id
+            )
             require_session_history(
                 db,
                 account=account,
@@ -344,7 +352,9 @@ def get_session_media_sync(
         )
         if auth.runtime_session_id is None:
             _require_view_runtime_sessions(
-                current_user=crud_user.get(db, id=auth.user.id), db=db
+                current_user=crud_user.get(db, id=auth.user.id),
+                db=db,
+                runtime_session_id=session.id,
             )
             require_session_history(
                 db,

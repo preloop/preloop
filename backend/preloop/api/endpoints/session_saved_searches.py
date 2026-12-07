@@ -49,6 +49,7 @@ from preloop.schemas.session_saved_search import (
 )
 from preloop.services import session_saved_search as saved_search_service
 from preloop.services.session_search_fusion import ranking_identity
+from preloop.services.member_scope import restrict_search_results
 from preloop.utils.permissions import (
     ensure_permission_in_oss,
     require_permission,
@@ -242,6 +243,7 @@ def _run(
         paging=paging,
     )
     db.commit()
+    restrict_search_results(db, user, response.search)
     return response
 
 

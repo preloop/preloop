@@ -615,3 +615,192 @@ def test_visible_session_ids_keeps_only_the_callers_sessions(
     assert visible == {str(mine.id)}
     people.set_visibility(True)
     assert member_scope.visible_session_ids(db_session, people.dev, [theirs.id]) is None
+
+
+# --- Session reads outside the decorated REST routes ---------------------
+
+
+def test_with_the_switch_off_the_session_tree_and_stop_hide_other_members(
+    people: People, db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi import HTTPException
+
+    from preloop.api.endpoints import session_supervision
+
+    mine = people.session_of(people.agent(people.dev, "My agent"))
+    theirs = people.session_of(people.agent(people.other_dev, "Their agent"))
+    people.set_visibility(False)
+
+    def not_a_runtime(_db: Session, _token: str) -> None:
+        raise HTTPException(401, "not a runtime credential")
+
+    monkeypatch.setattr(
+        session_supervision, "resolve_permission_identity_in_session", not_a_runtime
+    )
+    monkeypatch.setattr(
+        session_supervision, "get_current_user", lambda **_kwargs: people.dev
+    )
+    for permission in ("view_runtime_sessions", "manage_runtime_sessions"):
+        if permission == "manage_runtime_sessions":
+            # Developers cannot stop sessions at all; give this caller a role
+            # that can, so the visibility rule is what refuses them.
+            monkeypatch.setattr(
+                session_supervision, "user_holds_permission", lambda *_a: True
+            )
+        account_id, caller = session_supervision._session_access(
+            db_session, None, "token", permission, mine.id
+        )
+        assert (account_id, caller) == (str(people.dev.account_id), None)
+        with pytest.raises(HTTPException) as hidden:
+            session_supervision._session_access(
+                db_session, None, "token", permission, theirs.id
+            )
+        assert hidden.value.status_code == 404
+
+
+def test_with_the_switch_off_session_artifacts_hide_other_members(
+    people: People, db_session: Session
+) -> None:
+    from fastapi import HTTPException
+
+    from preloop.api.endpoints import runtime_session_artifacts
+
+    mine = people.session_of(people.agent(people.dev, "My agent"))
+    theirs = people.session_of(people.agent(people.other_dev, "Their agent"))
+    people.set_visibility(False)
+    check = runtime_session_artifacts._require_view_runtime_sessions
+    check(current_user=people.dev, db=db_session, runtime_session_id=mine.id)
+    with pytest.raises(HTTPException) as hidden:
+        check(current_user=people.dev, db=db_session, runtime_session_id=theirs.id)
+    assert hidden.value.status_code == 404
+    people.set_visibility(True)
+    check(current_user=people.dev, db=db_session, runtime_session_id=theirs.id)
+
+
+def test_with_the_switch_off_artifact_search_drops_other_members(
+    people: People, db_session: Session
+) -> None:
+    from types import SimpleNamespace
+
+    mine = people.session_of(people.agent(people.dev, "My agent"))
+    theirs = people.session_of(people.agent(people.other_dev, "Their agent"))
+    people.set_visibility(False)
+
+    def item(session: models.RuntimeSession, site: str) -> Any:
+        return SimpleNamespace(
+            runtime_session_id=str(session.id), kind="screenshot", labels={"site": site}
+        )
+
+    response = SimpleNamespace(
+        items=[item(mine, "example.com"), item(theirs, "example.org")],
+        facets=SimpleNamespace(
+            kind={"screenshot": 2}, site={"example.com": 1, "example.org": 1}
+        ),
+        facets_truncated=False,
+    )
+    member_scope.restrict_artifact_search(db_session, people.dev, response)
+    assert [row.runtime_session_id for row in response.items] == [str(mine.id)]
+    # Counts over the whole account would disclose the other member's work.
+    assert response.facets.kind == {"screenshot": 1}
+    assert response.facets.site == {"example.com": 1}
+    assert response.facets_truncated is True
+
+
+def test_with_the_switch_off_a_saved_search_run_drops_other_members(
+    people: People, db_session: Session
+) -> None:
+    from types import SimpleNamespace
+
+    mine = people.session_of(people.agent(people.dev, "My agent"))
+    theirs = people.session_of(people.agent(people.other_dev, "Their agent"))
+    people.set_visibility(False)
+    response = SimpleNamespace(
+        results=[
+            SimpleNamespace(runtime_session_id=mine.id),
+            SimpleNamespace(runtime_session_id=theirs.id),
+        ],
+        total=2,
+    )
+    member_scope.restrict_search_results(db_session, people.dev, response)
+    assert [row.runtime_session_id for row in response.results] == [mine.id]
+    assert response.total == 1
+
+
+def test_saved_search_runs_apply_the_member_filter() -> None:
+    """The run endpoint passes its answer through the same filter as search."""
+    import inspect
+
+    from preloop.api.endpoints import session_saved_searches
+
+    source = inspect.getsource(session_saved_searches._run)
+    assert "restrict_search_results(db, user, response.search)" in source
+
+
+def test_with_the_switch_off_a_member_cannot_attach_to_another_members_session(
+    people: People, db_session: Session
+) -> None:
+    from preloop.api.endpoints.websockets import _authorize_session_attach
+
+    mine = people.session_of(people.agent(people.dev, "My agent"))
+    theirs = people.session_of(people.agent(people.other_dev, "Their agent"))
+    their_run = people.execution_of(people.other_dev)
+    people.set_visibility(False)
+
+    allowed = _authorize_session_attach(
+        db_session, user=people.dev, runtime_session_id=str(mine.id), execution_id=None
+    )
+    assert "error" not in allowed, allowed
+    refused = _authorize_session_attach(
+        db_session,
+        user=people.dev,
+        runtime_session_id=str(theirs.id),
+        execution_id=None,
+    )
+    assert refused["error"] == 404
+    with_their_run = _authorize_session_attach(
+        db_session,
+        user=people.dev,
+        runtime_session_id=str(mine.id),
+        execution_id=str(their_run.id),
+    )
+    assert with_their_run["error"] == 404
+
+
+def test_session_owners_resolve_in_a_bounded_number_of_queries(
+    people: People, db_session: Session
+) -> None:
+    from sqlalchemy import event
+
+    from preloop.models.crud import crud_runtime_session
+
+    agent = people.agent(people.dev, "My agent")
+    sessions = []
+    for index in range(12):
+        # One agent, many sessions: each source id carries its own suffix.
+        row = models.RuntimeSession(
+            account_id=agent.account_id,
+            session_source_type=agent.session_source_type,
+            session_source_id=f"{agent.session_source_id}:{index}",
+            started_at=_utcnow() - timedelta(minutes=5),
+        )
+        db_session.add(row)
+        sessions.append(row)
+    db_session.flush()
+    statements: list[str] = []
+
+    def count(*_args: Any) -> None:
+        statements.append("x")
+
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        owners = crud_runtime_session.owner_user_ids_for(
+            db_session,
+            account_id=people.dev.account_id,
+            session_ids=[row.id for row in sessions],
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
+    assert set(owners.values()) == {people.dev.id}
+    # One read for the sessions, a couple for their one agent: not per row.
+    assert len(statements) <= 4, len(statements)

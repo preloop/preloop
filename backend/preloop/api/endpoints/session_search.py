@@ -66,6 +66,7 @@ from preloop.schemas.session_find import SessionFindRequest
 from preloop.services.session_find import find_sessions
 from preloop.services import session_search_audit, session_similarity
 from preloop.services.member_scope import (
+    restrict_search_results,
     restrict_session_list,
     visible_session_ids,
 )
@@ -112,17 +113,9 @@ async def search_runtime_sessions(
             actor=actor,
         )
     )
-    visible = await run_db_off_loop(
-        lambda: visible_session_ids(
-            db, current_user, (row.runtime_session_id for row in response.results)
-        )
+    return await run_db_off_loop(
+        lambda: restrict_search_results(db, current_user, response)
     )
-    if visible is not None:
-        kept = [r for r in response.results if str(r.runtime_session_id) in visible]
-        if len(kept) != len(response.results):
-            response.results = kept
-            response.total = len(kept)
-    return response
 
 
 @router.get(

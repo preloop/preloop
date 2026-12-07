@@ -1150,6 +1150,21 @@ def _authorize_session_attach(
         )
         if execution is None:
             return {"error": 404, "detail": "Flow execution not found"}
+    from preloop.services.member_scope import (
+        ensure_execution_visible,
+        ensure_session_visible,
+    )
+
+    # A member kept to their own work may not follow someone else's session,
+    # and gets the same 404 as the REST routes.
+    try:
+        ensure_session_visible(db, user, runtime_session_id)
+        if execution_id is not None:
+            ensure_execution_visible(db, user, execution_id)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        return {"error": 404, "detail": exc.detail}
     try:
         approvals_visible = _approval_read_allowed(current_user=user, db=db)
     except HTTPException as exc:
