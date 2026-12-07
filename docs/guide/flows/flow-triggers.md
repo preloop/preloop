@@ -1355,3 +1355,53 @@ Trigger real events in your tracker (GitHub, GitLab, Jira):
 Watch the run in Preloop; see [Flow Execution](flow-execution.md).
 
 ---
+
+### Native CI webhooks
+
+A webhook-triggered flow can receive GitHub `workflow_run` and `workflow_job`
+deliveries and GitLab Pipeline Hook deliveries at its flow webhook URL.
+Set `trigger_project_ids` to the connected Preloop projects that may launch
+the flow. The tracker credentials must be able to read runs and jobs for
+those projects. Configure the forge to send the flow webhook secret in
+GitHub's signing secret field or GitLab's secret token field.
+
+Use `webhook_config.ci` to enable native CI filtering. An empty object
+accepts any workflow on the configured projects, starting from attempt 1.
+For example:
+
+```json
+{
+  "ci": {
+    "github_min_attempt": 2,
+    "github_workflow_paths": [".github/workflows/ci.yml"],
+    "daily_execution_limit": 4
+  },
+  "concurrency": {"mode": "forward_as_note", "key": "project"}
+}
+```
+
+A launch requires a failed, completed GitHub run at its current attempt, or
+a pipeline still marked failed by GitLab. A GitHub job notification received
+while its parent run is active waits for the workflow completion delivery.
+A later green run on the same workflow and branch, including the same head
+repository for GitHub, supersedes the failure. Preloop verifies this state with
+forge API reads before starting a model. GitHub allows future retries after
+a run completes, so the minimum attempt is a flow policy. Redeliveries of
+the same verified run attempt reuse the existing receipt. The optional daily
+execution limit counts new CI runs since midnight UTC. Combine it with
+per-execution token limits when setting a spend budget.
+
+The normalized trigger payload includes `provider`, `project_id`,
+`repository_slug`, `run_id`, `attempt`, `branch`, `commit`, `run_url`,
+`jobs`, and `status`. Use the job links to obtain additional diagnostic
+evidence. The webhook returns `ignored` for filtered events and
+`forwarded` with a `note_id` and the existing execution ID for updates.
+
+For webhook or tracker triggers, set `webhook_config.concurrency.key` to
+`project` for one active run per repository, or `tracker_object` for one per
+issue or PR. Mode `skip` coalesces the delivery into an active execution.
+Mode `forward_as_note` also stores the event for that execution and delivers
+it through the operator-note gateway on a governed model turn. Native CI
+defaults to project scope and forwarding. PR-review flows can continue to
+use `supersede_on_update` or tracker-scoped mode `supersede` to replace
+an older PR head execution.

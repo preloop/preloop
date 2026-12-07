@@ -201,3 +201,85 @@ def test_short_legacy_secret_is_not_exposed_as_hint(hook: SimpleNamespace) -> No
     fetched = hook.client.get(f"{BASE}/{hook.row.id}")
     assert fetched.json()["webhook_secret_hint"] is None
     assert fetched.json()["webhook_secret_set"] is True
+
+
+def test_native_ci_webhook_rejects_bad_signatures_and_ignores_success(
+    hook: SimpleNamespace,
+) -> None:
+    """Raw forge deliveries are filtered by the endpoint before dispatch."""
+    import hashlib
+    import hmac
+    import json
+
+    hook.row.webhook_config["ci"] = {}
+    hook.row.config_revision = 7
+    path = f"/api/v1/webhooks/flows/{hook.row.id}/{SECRET}"
+    body = json.dumps(
+        {
+            "action": "completed",
+            "repository": {"id": 11},
+            "workflow_run": {
+                "id": 22,
+                "run_attempt": 1,
+                "status": "completed",
+                "conclusion": "success",
+            },
+        }
+    ).encode()
+    headers = {
+        "Content-Type": "application/json",
+        "X-GitHub-Event": "workflow_run",
+        "X-Hub-Signature-256": "sha256=incorrect",
+    }
+    assert hook.client.post(path, content=body, headers=headers).status_code == 403
+    headers["X-Hub-Signature-256"] = (
+        "sha256=" + hmac.new(SECRET.encode(), body, hashlib.sha256).hexdigest()
+    )
+    response = hook.client.post(path, content=body, headers=headers)
+    assert response.status_code == 200
+    assert response.json()["status"] == "ignored"
+    hook.service.trigger_flow.assert_not_awaited()
+
+
+def test_native_ci_webhook_returns_note_receipt(
+    hook: SimpleNamespace, mocker: MockerFixture
+) -> None:
+    """The endpoint exposes the existing run and its forwarded note."""
+    hook.row.webhook_config["ci"] = {}
+    hook.row.config_revision = 7
+    failure = {
+        "provider": "gitlab",
+        "project_id": str(uuid4()),
+        "run_id": 22,
+        "attempt": 1,
+    }
+    mocker.patch(
+        "preloop.services.ci_flow_webhook.admit_delivery",
+        new_callable=AsyncMock,
+        return_value=failure,
+    )
+    execution_id = str(uuid4())
+    hook.service.trigger_flow.return_value = {
+        "id": execution_id,
+        "status": "RUNNING",
+        "note_id": "test-note",
+        "coalesced": True,
+    }
+    response = hook.client.post(
+        f"/api/v1/webhooks/flows/{hook.row.id}/{SECRET}",
+        json={
+            "object_kind": "pipeline",
+            "project": {"id": 11},
+            "object_attributes": {"id": 22, "status": "failed"},
+        },
+        headers={"X-Gitlab-Event": "Pipeline Hook", "X-Gitlab-Token": SECRET},
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "forwarded"
+    assert response.json()["execution_id"] == execution_id
+    assert response.json()["note_id"] == "test-note"
+    assert hook.service.trigger_flow.await_args.kwargs["webhook_revision"] == 7
+    assert (
+        hook.service.trigger_flow.await_args.kwargs["trigger_event_data"]["payload"]
+        == failure
+    )

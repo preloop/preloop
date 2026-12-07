@@ -2941,6 +2941,46 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             .all()
         )
 
+    def lock_webhook_admission(self, db: Session, flow_id: uuid.UUID) -> None:
+        """Serialize one flow's admission decision through its insert or note."""
+        from sqlalchemy import text
+
+        db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"flow_webhook_admission:{flow_id}"},
+        )
+
+    def lock_active_for_webhook(
+        self, db: Session, *, execution_id: uuid.UUID
+    ) -> FlowExecution | None:
+        """Hold an active target through note creation or the skip decision."""
+        return (
+            db.query(FlowExecution)
+            .filter(
+                FlowExecution.id == execution_id,
+                FlowExecution.status.in_(
+                    ("PENDING", "INITIALIZING", "STARTING", "RUNNING")
+                ),
+            )
+            .with_for_update()
+            .populate_existing()
+            .one_or_none()
+        )
+
+    def count_native_ci_starts(
+        self, db: Session, *, flow_id: uuid.UUID, since: datetime
+    ) -> int:
+        """Count native CI execution reservations since the UTC day boundary."""
+        return (
+            db.query(FlowExecution)
+            .filter(
+                FlowExecution.flow_id == flow_id,
+                FlowExecution.start_time >= since,
+                FlowExecution.webhook_delivery_key.like("delivery:native-ci:%"),
+            )
+            .count()
+        )
+
     def get_running_by_flow(
         self,
         db: Session,

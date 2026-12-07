@@ -2120,6 +2120,17 @@ class OpenAIGatewayService:
 
         Costs one indexed lookup when no note exists, which is almost always.
         """
+        key = self.auth_context.api_key
+        context = (key.context_data or {}) if key else {}
+        principal = context.get("runtime_principal") or {}
+        execution_id = context.get("flow_execution_id")
+        execution_target = (
+            {"flow_execution_id": str(execution_id)}
+            if execution_id
+            and principal.get("type") == "flow_execution"
+            and str(principal.get("id")) == str(execution_id)
+            else {}
+        )
         operator_notes.deliver_gateway_notes(
             self.db,
             account_id=str(self.auth_context.account_id),
@@ -2128,6 +2139,7 @@ class OpenAIGatewayService:
             protocol=protocol,
             payload=payload,
             messages=messages,
+            **execution_target,
         )
 
     def _emit_gateway_request_started(
