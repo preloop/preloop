@@ -1,3 +1,5 @@
+import DOMPurify from 'dompurify';
+import { stub } from 'sinon';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import './extension-content';
 import type { ExtensionContentViewer } from './extension-content';
@@ -97,6 +99,18 @@ const text = (el: Element): string =>
   (el.shadowRoot?.textContent ?? '').replace(/\s+/g, ' ');
 
 describe('extension-content-viewer', () => {
+  it('reports omitted content when the sanitizer cannot return a fragment', () => {
+    const sanitize = stub(DOMPurify, 'sanitize').returns(null);
+    try {
+      expect(renderUntrustedMarkdownChecked('# Title')).to.deep.equal({
+        html: '',
+        omitted: 1,
+      });
+    } finally {
+      sanitize.restore();
+    }
+  });
+
   it('renders a skill as Markdown with a raw toggle and its front matter', async () => {
     const { el, reads } = await mount({
       [H2]: content(H2, { files: [file('SKILL.md', SKILL_MD)] }),
