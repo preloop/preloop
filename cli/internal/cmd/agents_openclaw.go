@@ -7611,13 +7611,13 @@ func claudeUsesBedrock(document map[string]interface{}) bool {
 // claudeBedrockOverriddenBySubscriptionNote explains why onboarding ignores
 // CLAUDE_CODE_USE_BEDROCK when a claude.ai login is present.
 const claudeBedrockOverriddenBySubscriptionNote = "Claude Code settings set " +
-	"CLAUDE_CODE_USE_BEDROCK, but this machine is signed in to a claude.ai " +
-	"subscription; routing the subscription login through Preloop. To route " +
-	"Bedrock instead, run `claude auth logout` and onboard again."
+	"CLAUDE_CODE_USE_BEDROCK, but Claude Code is signed in to a claude.ai " +
+	"subscription; Preloop routes the subscription and turns Bedrock off. " +
+	"To keep Bedrock, cancel, run `claude auth logout`, then onboard again."
 
-// claudeHasSubscriptionLogin reports whether Claude Code holds a claude.ai
-// subscription login: an OAuth token in its settings or environment, or a
-// stored login in its credentials file or keychain.
+// claudeHasSubscriptionLogin reports whether the credential Claude Code
+// onboarding would import is a claude.ai subscription login. It uses the
+// same resolver as the import, so detection and import always agree.
 //
 // Args:
 //
@@ -7625,16 +7625,10 @@ const claudeBedrockOverriddenBySubscriptionNote = "Claude Code settings set " +
 //
 // Returns:
 //
-//	bool: true when a subscription OAuth access token is available.
+//	bool: true when the resolved credential is a subscription OAuth token.
 func claudeHasSubscriptionLogin(document map[string]interface{}) bool {
-	if token := resolveConfigSecret(lookupValue(document, "env", "CLAUDE_CODE_OAUTH_TOKEN")); isClaudeCodeOAuthAccessToken(token) {
-		return true
-	}
-	if isClaudeCodeOAuthAccessToken(os.Getenv("CLAUDE_CODE_OAUTH_TOKEN")) {
-		return true
-	}
-	credential, _ := resolveClaudeOAuthCredential()
-	return credential != nil && isClaudeCodeOAuthAccessToken(credential.AccessToken)
+	token, _ := resolveClaudeAuthToken(document)
+	return isClaudeCodeOAuthAccessToken(token)
 }
 
 // looksLikeBedrockModelID reports whether ref is a Bedrock foundation-model

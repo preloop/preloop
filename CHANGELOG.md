@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- CLI: `preloop agents onboard` routes a Claude Code claude.ai subscription
+  login instead of a stale `CLAUDE_CODE_USE_BEDROCK` flag, and the review says
+  so. When live validation fails and routing is reverted, the message names
+  the provider's cause and the fix, and the troubleshooting link prints once.
+
 ## [1.1.0-rc.12] - 2026-12-07
 
 ### Added

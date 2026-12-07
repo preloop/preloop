@@ -40,10 +40,18 @@ func TestClaudeSubscriptionLoginWinsOverStaleBedrockFlag(t *testing.T) {
   }
 }`)
 	writeClaudeLoginFixture(t, home, "sk-ant-oat01-synthetic-login")
+	stubClaudeVersion(t, "")
+	stubAnthropicModels(t, "claude-opus-4-1")
 
 	upstream, err := parseClaudeManagedGatewayUpstream(AgentConfig{Name: "Claude Code", ConfigPath: settings})
 	if err != nil || upstream == nil {
 		t.Fatalf("upstream: %v %v", upstream, err)
+	}
+	if strings.Contains(upstream.ModelIdentifier, "us.anthropic.") || strings.Contains(upstream.ManagedModelAlias, "us.anthropic.") {
+		t.Fatalf("the Bedrock model id must be dropped: %q / %q", upstream.ModelIdentifier, upstream.ManagedModelAlias)
+	}
+	if upstream.ModelIdentifier != "claude-opus-4-1" {
+		t.Fatalf("model = %q, want the subscription default", upstream.ModelIdentifier)
 	}
 	if upstream.ProviderName == "amazon-bedrock" {
 		t.Fatalf("a claude.ai login must not route Bedrock: %#v", upstream.ProviderName)
@@ -66,6 +74,24 @@ func TestClaudeBedrockFlagWithoutLoginStillRoutesBedrock(t *testing.T) {
 	clearClaudeRoutingEnv(t)
 	settings := filepath.Join(home, ".claude", "settings.json")
 	mustWriteRecoveryFile(t, settings, `{"model":"us.anthropic.claude-sonnet-4-5-20250929-v1:0","env":{"CLAUDE_CODE_USE_BEDROCK":"1","AWS_BEARER_TOKEN_BEDROCK":"synthetic-bedrock-token"}}`)
+
+	upstream, err := parseClaudeManagedGatewayUpstream(AgentConfig{Name: "Claude Code", ConfigPath: settings})
+	if err != nil || upstream == nil {
+		t.Fatalf("upstream: %v %v", upstream, err)
+	}
+	if upstream.ProviderName != "amazon-bedrock" {
+		t.Fatalf("provider = %q, want amazon-bedrock", upstream.ProviderName)
+	}
+}
+
+// An API key in settings is what onboarding would import, so a stored
+// login beside it does not switch the seat away from Bedrock.
+func TestClaudeBedrockFlagWithAPIKeyAndLoginStillRoutesBedrock(t *testing.T) {
+	home := testenv.SetTempHome(t)
+	clearClaudeRoutingEnv(t)
+	settings := filepath.Join(home, ".claude", "settings.json")
+	mustWriteRecoveryFile(t, settings, `{"model":"us.anthropic.claude-sonnet-4-5-20250929-v1:0","env":{"CLAUDE_CODE_USE_BEDROCK":"1","ANTHROPIC_API_KEY":"sk-ant-api03-synthetic","AWS_BEARER_TOKEN_BEDROCK":"synthetic-bedrock-token"}}`)
+	writeClaudeLoginFixture(t, home, "sk-ant-oat01-synthetic-login")
 
 	upstream, err := parseClaudeManagedGatewayUpstream(AgentConfig{Name: "Claude Code", ConfigPath: settings})
 	if err != nil || upstream == nil {

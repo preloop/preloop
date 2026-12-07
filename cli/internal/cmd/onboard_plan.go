@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/preloop/preloop/cli/internal/api"
@@ -48,6 +49,7 @@ const (
 	disclosureManagedSettingsLoss = "managed_settings_loss"
 	disclosureApprovalsPause      = "approvals_pause"
 	disclosureDirectMCPBypass     = "direct_mcp_bypass"
+	disclosureBedrockOverridden   = "bedrock_overridden"
 
 	onboardingDocsURL = "https://docs.preloop.ai/guide/cli"
 )
@@ -684,6 +686,13 @@ func describeEnrollmentPlan(state *enrollmentPlanState) agentPlan {
 			})
 			break
 		}
+	}
+	if state.upstream != nil && slices.Contains(state.upstream.Notes, claudeBedrockOverriddenBySubscriptionNote) {
+		plan.Disclosures = append(plan.Disclosures, disclosure{
+			ID:      disclosureBedrockOverridden,
+			Short:   claudeBedrockOverriddenBySubscriptionNote,
+			Consent: true, Agents: []string{name}, DocsURL: onboardingDocsURL,
+		})
 	}
 	if isClaudeCodeAgent(agent) && routed && !state.orgPolicy.remotePolicyPossible() {
 		plan.Disclosures = append(plan.Disclosures, disclosure{
