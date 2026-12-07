@@ -2991,8 +2991,19 @@ paths:
       tags:
       - Agent discovery
       summary: List Extensions
-      description: List present extensions with their account decisions, unknown by
-        default.
+      description: 'List present extensions with their account decisions, unknown
+        by default.
+
+
+        Every item carries ``loaded``: seats whose Claude Code telemetry reported
+
+        loading it in the last 90 days, null when the account has no telemetry
+
+        evidence at all. The account view (``group=extension``) also lists,
+
+        after its device rows and through the same cursor, extensions seen only
+
+        in telemetry (``evidence_only``).'
       operationId: list_extensions_api_v1_agents_discovery_extensions_get
       security:
       - bearerAuth: []
@@ -4294,7 +4305,7 @@ paths:
       tags:
       - Telemetry ingest
       summary: Export Logs
-      description: Ingest an OTLP logs export (``api_request`` and ``api_error`` events).
+      description: 'Ingest an OTLP logs export: usage events and extension load evidence.'
       operationId: export_logs_api_v1_telemetry_otlp_v1_logs_post
       responses:
         '200':
@@ -4889,8 +4900,9 @@ paths:
         in: query
         required: false
         schema:
-          type: boolean
-          default: false
+          anyOf:
+          - type: boolean
+          - type: 'null'
           title: Telemetry
       responses:
         '200':
@@ -5608,6 +5620,332 @@ paths:
           description: No runtime session for this key in your account
         '422':
           description: client_session_id is not a valid session id
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/agents/items:
+    post:
+      tags:
+      - Human Items
+      summary: File Item
+      description: 'File a human item without blocking and return its one-time token.
+
+
+        Same policy, workflow resolution, notifications and approval machinery
+
+        as ``ask_user`` (``require_approval`` in file-only mode). A call the
+
+        account''s rules deny is refused with 403 and a ``code``.'
+      operationId: file_item_api_v1_agents_items_post
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HumanItemCreate'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanItemFiled'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+    get:
+      tags:
+      - Human Items
+      summary: List Items
+      description: 'Open and answered-not-picked-up items for the credential''s user.
+
+
+        A list read never stamps ``last_polled_at``: only a token-bearing read
+
+        of one item is a waiting signal.'
+      operationId: list_items_api_v1_agents_items_get
+      parameters:
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: open | answered
+          title: Status
+        description: open | answered
+      - name: repo_key
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Repo Key
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanItemList'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/agents/items/expire:
+    post:
+      tags:
+      - Human Items
+      summary: Expire Items
+      description: Apply defaults and holds to the caller's past-due items.
+      operationId: expire_items_api_v1_agents_items_expire_post
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanItemExpireResult'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/agents/items/{item_id}:
+    get:
+      tags:
+      - Human Items
+      summary: Get Item
+      description: 'Status of one item, and the answer once decided.
+
+
+        A read that presents the item''s valid token is the waiter''s signal: it
+
+        stamps ``last_polled_at``, at most once per 15 s per item. A read
+
+        without the token is allowed for the item''s own user and stamps nothing.'
+      operationId: get_item_api_v1_agents_items__item_id__get
+      parameters:
+      - name: item_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Item Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      - name: X-Preloop-Item-Token
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Preloop-Item-Token
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanItemState'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/agents/items/{item_id}/terminal-answer:
+    post:
+      tags:
+      - Human Items
+      summary: Terminal Answer
+      description: 'Answer from the terminal dialog; first answer wins.
+
+
+        Accepted only when the item allows terminal answers (an ``ask_user``
+
+        item, one-approval workflow, account switch on), the token matches and
+
+        the item is still pending. Decided under the row lock with
+
+        ``answered_via="terminal"`` and marked unverified. Deliberately skips
+
+        the requester-credential rule and step-up; ``ApprovalService.
+
+        record_terminal_answer`` limits that to one-approval ``ask_user`` rows.
+
+        On conflict returns 409 with the recorded answer and its surface.'
+      operationId: terminal_answer_api_v1_agents_items__item_id__terminal_answer_post
+      parameters:
+      - name: item_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Item Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HumanItemTerminalAnswer'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanItemState'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanItemConflict'
+          description: Conflict
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/agents/items/{item_id}/ack:
+    post:
+      tags:
+      - Human Items
+      summary: Ack Item
+      description: Record that a session picked the answer up. Idempotent.
+      operationId: ack_item_api_v1_agents_items__item_id__ack_post
+      parameters:
+      - name: item_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Item Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanItemState'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
         '403':
           description: Operation or resource denied for restricted CI credentials
         '503':
@@ -30065,332 +30403,6 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
-  /api/v1/agents/items:
-    post:
-      tags:
-      - Human Items
-      summary: File Item
-      description: 'File a human item without blocking and return its one-time token.
-
-
-        Same policy, workflow resolution, notifications and approval machinery
-
-        as ``ask_user`` (``require_approval`` in file-only mode). A call the
-
-        account''s rules deny is refused with 403 and a ``code``.'
-      operationId: file_item_api_v1_agents_items_post
-      parameters:
-      - name: authorization
-        in: header
-        required: false
-        schema:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Authorization
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/HumanItemCreate'
-      responses:
-        '201':
-          description: Successful Response
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HumanItemFiled'
-        '422':
-          description: Validation Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-        '401':
-          description: Invalid or expired credential
-        '403':
-          description: Operation or resource denied for restricted CI credentials
-        '503':
-          description: Credential verification unavailable
-      security:
-      - bearerAuth: []
-      x-restricted-ci: deny
-    get:
-      tags:
-      - Human Items
-      summary: List Items
-      description: 'Open and answered-not-picked-up items for the credential''s user.
-
-
-        A list read never stamps ``last_polled_at``: only a token-bearing read
-
-        of one item is a waiting signal.'
-      operationId: list_items_api_v1_agents_items_get
-      parameters:
-      - name: status
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: string
-          - type: 'null'
-          description: open | answered
-          title: Status
-        description: open | answered
-      - name: repo_key
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Repo Key
-      - name: authorization
-        in: header
-        required: false
-        schema:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Authorization
-      responses:
-        '200':
-          description: Successful Response
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HumanItemList'
-        '422':
-          description: Validation Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-        '401':
-          description: Invalid or expired credential
-        '403':
-          description: Operation or resource denied for restricted CI credentials
-        '503':
-          description: Credential verification unavailable
-      security:
-      - bearerAuth: []
-      x-restricted-ci: deny
-  /api/v1/agents/items/expire:
-    post:
-      tags:
-      - Human Items
-      summary: Expire Items
-      description: Apply defaults and holds to the caller's past-due items.
-      operationId: expire_items_api_v1_agents_items_expire_post
-      parameters:
-      - name: authorization
-        in: header
-        required: false
-        schema:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Authorization
-      responses:
-        '200':
-          description: Successful Response
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HumanItemExpireResult'
-        '422':
-          description: Validation Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-        '401':
-          description: Invalid or expired credential
-        '403':
-          description: Operation or resource denied for restricted CI credentials
-        '503':
-          description: Credential verification unavailable
-      security:
-      - bearerAuth: []
-      x-restricted-ci: deny
-  /api/v1/agents/items/{item_id}:
-    get:
-      tags:
-      - Human Items
-      summary: Get Item
-      description: 'Status of one item, and the answer once decided.
-
-
-        A read that presents the item''s valid token is the waiter''s signal: it
-
-        stamps ``last_polled_at``, at most once per 15 s per item. A read
-
-        without the token is allowed for the item''s own user and stamps nothing.'
-      operationId: get_item_api_v1_agents_items__item_id__get
-      parameters:
-      - name: item_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Item Id
-      - name: authorization
-        in: header
-        required: false
-        schema:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Authorization
-      - name: X-Preloop-Item-Token
-        in: header
-        required: false
-        schema:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: X-Preloop-Item-Token
-      responses:
-        '200':
-          description: Successful Response
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HumanItemState'
-        '422':
-          description: Validation Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-        '401':
-          description: Invalid or expired credential
-        '403':
-          description: Operation or resource denied for restricted CI credentials
-        '503':
-          description: Credential verification unavailable
-      security:
-      - bearerAuth: []
-      x-restricted-ci: deny
-  /api/v1/agents/items/{item_id}/terminal-answer:
-    post:
-      tags:
-      - Human Items
-      summary: Terminal Answer
-      description: 'Answer from the terminal dialog; first answer wins.
-
-
-        Accepted only when the item allows terminal answers (an ``ask_user``
-
-        item, one-approval workflow, account switch on), the token matches and
-
-        the item is still pending. Decided under the row lock with
-
-        ``answered_via="terminal"`` and marked unverified. Deliberately skips
-
-        the requester-credential rule and step-up; ``ApprovalService.
-
-        record_terminal_answer`` limits that to one-approval ``ask_user`` rows.
-
-        On conflict returns 409 with the recorded answer and its surface.'
-      operationId: terminal_answer_api_v1_agents_items__item_id__terminal_answer_post
-      parameters:
-      - name: item_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Item Id
-      - name: authorization
-        in: header
-        required: false
-        schema:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Authorization
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/HumanItemTerminalAnswer'
-      responses:
-        '200':
-          description: Successful Response
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HumanItemState'
-        '409':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HumanItemConflict'
-          description: Conflict
-        '422':
-          description: Validation Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-        '401':
-          description: Invalid or expired credential
-        '403':
-          description: Operation or resource denied for restricted CI credentials
-        '503':
-          description: Credential verification unavailable
-      security:
-      - bearerAuth: []
-      x-restricted-ci: deny
-  /api/v1/agents/items/{item_id}/ack:
-    post:
-      tags:
-      - Human Items
-      summary: Ack Item
-      description: Record that a session picked the answer up. Idempotent.
-      operationId: ack_item_api_v1_agents_items__item_id__ack_post
-      parameters:
-      - name: item_id
-        in: path
-        required: true
-        schema:
-          type: string
-          format: uuid
-          title: Item Id
-      - name: authorization
-        in: header
-        required: false
-        schema:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Authorization
-      responses:
-        '200':
-          description: Successful Response
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HumanItemState'
-        '422':
-          description: Validation Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-        '401':
-          description: Invalid or expired credential
-        '403':
-          description: Operation or resource denied for restricted CI credentials
-        '503':
-          description: Credential verification unavailable
-      security:
-      - bearerAuth: []
-      x-restricted-ci: deny
   /api/v1/chat/connections:
     get:
       tags:
@@ -45312,6 +45324,10 @@ components:
           - type: string
           - type: 'null'
           title: Block Copied Revision
+        telemetry_tool_details:
+          type: boolean
+          title: Telemetry Tool Details
+          default: true
         enrollment_key:
           anyOf:
           - type: string
@@ -45425,10 +45441,16 @@ components:
               - routing
               - discovery
               - overlay
+              - telemetry
             type: array
-            maxItems: 4
+            maxItems: 5
           - type: 'null'
           title: Block Sections
+        telemetry_tool_details:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Telemetry Tool Details
         block_copied_revision:
           anyOf:
           - type: string
@@ -49433,6 +49455,11 @@ components:
           description: 'A hook whose every command is Preloop''s own hook. Approved
             by default: with no account decision it does not need one.'
           default: false
+        loaded:
+          anyOf:
+          - $ref: '#/components/schemas/ExtensionLoaded'
+          - type: 'null'
+          description: Telemetry load evidence; null when the account has none
       type: object
       required:
       - fingerprint
@@ -51427,6 +51454,17 @@ components:
             format: date-time
           - type: 'null'
           title: Last Seen At
+        loaded:
+          anyOf:
+          - $ref: '#/components/schemas/ExtensionLoaded'
+          - type: 'null'
+          description: Telemetry load evidence; null when the account has none
+        evidence_only:
+          type: boolean
+          title: Evidence Only
+          description: 'Seen only in Claude Code telemetry: no device inventory lists
+            it (device_count is 0)'
+          default: false
       type: object
       required:
       - agent_kind
@@ -52268,6 +52306,29 @@ components:
       - collect_enabled
       title: ExtensionInventorySettings
       description: Whether the account collects workstation inventory.
+    ExtensionLoaded:
+      properties:
+        seats:
+          type: integer
+          title: Seats
+          description: Distinct seats whose sessions loaded it in the last 90 days
+        last_loaded_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Loaded At
+          description: Latest load within the last 90 days
+      type: object
+      required:
+      - seats
+      title: ExtensionLoaded
+      description: 'Claude Code telemetry evidence for one extension (issue #2869).
+
+
+        Reported by the seats'' own clients through the ingest key, so it is a
+
+        signal, never a verification.'
     ExtensionMetadata:
       properties:
         kind:
@@ -78626,8 +78687,9 @@ components:
           title: Metadata
           description: 'Small JSON object. Recognized session keys: `session_title`
             (sets the runtime session title), `session_title_default` (fills the title
-            only while it is empty) and `session_summary` (replaces the runtime session
-            summary).'
+            only while it is empty) and `session_summary` (fills the runtime session
+            summary only while it is empty; the gateway summary job owns it after
+            that).'
         transcript:
           anyOf:
           - items:

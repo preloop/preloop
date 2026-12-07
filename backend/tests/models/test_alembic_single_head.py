@@ -800,4 +800,11 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert execution_notes.down_revision == seat_ownership.revision
     device_stateless = script.get_revision("20270129_claude_device_stateless")
     assert device_stateless.down_revision == execution_notes.revision
-    assert script.get_heads() == [device_stateless.revision]
+    load_evidence = script.get_revision("20270129_extension_load_evidence")
+    assert load_evidence.down_revision == execution_notes.revision
+    merged = script.get_revision("20270130_org_evidence_merge")
+    assert set(merged.down_revision) == {
+        device_stateless.revision,
+        load_evidence.revision,
+    }
+    assert script.get_heads() == [merged.revision]

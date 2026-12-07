@@ -539,8 +539,13 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         meta_data: Optional[Dict[str, Any]] = None,
         gateway_subject_id: Optional[Any] = None,
         gateway_subject_user_id: Optional[Any] = None,
+        internal: bool = False,
     ) -> ApiUsage:
         """Log a model gateway request with usage and attribution fields.
+
+        ``internal`` marks a call Preloop made on the account's behalf (the
+        session summary). It describes no client request, so it never claims
+        a client's telemetry row.
 
         ``gateway_subject_id`` names the developer a trusted upstream gateway
         identified. Its spend is recorded under the ``gateway_subject``
@@ -604,7 +609,8 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         # this transaction, keeping its telemetry enrichment on this row.
         from .telemetry_ingest import CRUDTelemetryIngest
 
-        CRUDTelemetryIngest().supersede_for_gateway_row(db, db_obj)
+        if not internal:
+            CRUDTelemetryIngest().supersede_for_gateway_row(db, db_obj)
 
         # Atomically record spend if estimated_cost is present and > 0.
         # Replay and governance analysis have their own purpose-targeted caps.
@@ -3959,8 +3965,10 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
 
         Usage rows exist before optional summary refresh. Flow calls are not
         mirrored into RuntimeSessionActivity, so that store cannot drive a
-        shared summary cadence.
+        shared summary cadence. Internal-purpose rows (the summary and title
+        calls themselves) are not agent traffic and do not move the cadence.
         """
+        purpose = self.model.meta_data.op("->>")(literal_column("'purpose'"))
         return (
             db.query(self.model)
             .filter(
@@ -3969,6 +3977,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 self.model.runtime_session_id == runtime_session_id,
                 self.model.status_code >= 200,
                 self.model.status_code < 300,
+                or_(purpose.is_(None), purpose.notin_(sorted(GATEWAY_USAGE_PURPOSES))),
             )
             .count()
         )

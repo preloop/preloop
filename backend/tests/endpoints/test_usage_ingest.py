@@ -949,6 +949,28 @@ class TestRuntimeSessions:
         assert after_chunks[0].content_hash == before_chunk.content_hash
         assert after_chunks[0].occurred_at == before_chunk.occurred_at
 
+        # A different client summary only fills an empty field: the gateway
+        # summary job is the writer of a session's summary.
+        other_summary = self._lifecycle(
+            "response",
+            "conv-live",
+            "stop:gen-4:0",
+            3,
+            input_tokens=4,
+            output_tokens=6,
+            metadata={
+                "hook_event_name": "stop",
+                "session_summary": "A different client-side summary.",
+            },
+        )
+        assert (
+            client.post(INGEST_URL, json=_payload([other_summary])).json()["accepted"]
+            == 1
+        )
+        db_session.refresh(session)
+        assert session.summary == "That is the whole count; nothing else changed."
+        assert session.summary_updated_at == before_updated_at
+
     def test_identical_title_only_push_does_not_rewrite_the_chunk(
         self, client, db_session, test_user
     ):

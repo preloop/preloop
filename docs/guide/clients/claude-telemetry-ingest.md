@@ -10,7 +10,10 @@ exports and turn them into usage rows, so you see:
   Preloop model gateway;
 - per-request telemetry (session id, prompt id, client, reported cost) on
   the gateway's own usage rows, matched by request;
-- Desktop and terminal sessions grouped with their gateway requests.
+- Desktop and terminal sessions grouped with their gateway requests;
+- which plugins, hooks, MCP servers and skills Claude Code sessions loaded,
+  next to each extension on Compliance (see
+  [Extension load evidence](#extension-load-evidence)).
 
 This page is about telemetry flowing **into** Preloop. For Preloop's own
 traces and metrics flowing out to your collector, see
@@ -21,7 +24,7 @@ traces and metrics flowing out to your collector, see
 | Signal  | Path                                   | Stored                     |
 |---------|----------------------------------------|----------------------------|
 | Metrics | `POST /api/v1/telemetry/otlp/v1/metrics` | cost and token counters    |
-| Logs    | `POST /api/v1/telemetry/otlp/v1/logs`    | `api_request`, `api_error` |
+| Logs    | `POST /api/v1/telemetry/otlp/v1/logs`    | `api_request`, `api_error`, extension load events |
 | Traces  | `POST /api/v1/telemetry/otlp/v1/traces`  | acknowledged, not stored   |
 
 Use `<your Preloop URL>/api/v1/telemetry/otlp` as the exporter base URL; the
@@ -101,13 +104,16 @@ export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <ingest key>"
 Preloop keeps an allowlist and drops everything else before it reaches the
 database. Dropped records are only counted.
 
-**Log events.** Only `claude_code.api_request` and `claude_code.api_error`.
-Of their attributes, only: `request_id`, `client_request_id`, `session.id`,
+**Log events.** Only `claude_code.api_request`, `claude_code.api_error` and
+the four extension load events (`plugin_loaded`, `hook_registered`,
+`mcp_server_connection`, `skill_activated`; see below). Of the usage events'
+attributes, only: `request_id`, `client_request_id`, `session.id`,
 `prompt.id`, `model`, `input_tokens`, `output_tokens`, `cache_read_tokens`,
 `cache_creation_tokens`, `cost_usd`, `duration_ms`, `status_code`,
 `user.email`, `user.id`, `enduser.id`, `enduser.sub`, `user.groups`,
 `identity.source`, `terminal.type`, `service.name`, `service.version`,
 `organization.id`. Every other event (`user_prompt`, `tool_result`,
+`assistant_response`,
 `tool_decision`, `api_request_body`, `api_response_body` and the rest) is
 dropped, as is any other attribute on an allowed event, including a prompt
 text attribute.
@@ -128,6 +134,79 @@ from this endpoint.
     set). Preloop drops them on arrival, but they still leave the developer
     machine and pass through the apps gateway. Enable logs and traces only
     toward destinations whose access controls and retention fit that data.
+
+## Extension load evidence
+
+Claude Code exports one event per enabled plugin, per registered hook, per
+connected MCP server and per activated skill, stamped with the seat's email,
+organization id and session id. Preloop folds them into one row per (seat,
+extension) and shows, on Compliance, how many seats loaded each extension in
+the last 90 days.
+
+| Event | Stored as | Id |
+|---|---|---|
+| `plugin_loaded` | plugin | `<plugin.name>@<marketplace.name>`, with `plugin.version` and `plugin.scope` |
+| `hook_registered` | hook | the hook event (`PreToolUse`, `SessionStart`, ...), with `hook_source` |
+| `mcp_server_connection` | MCP server | `server_name`, with `server_scope`; only `status: connected` |
+| `skill_activated` | skill | `skill.name`, with `skill.source` |
+
+Each row keeps the seat email, extension kind and id, version, scope, first
+and last load time, the number of sessions and the latest session id.
+Nothing else from these events is stored or logged. `tool_decision` is not
+stored: it carries the tool's input. A session counts once per seat and
+extension, so a re-sent export changes nothing. Rows not loaded for 90 days
+are removed by the daily discovery purge.
+
+Without `OTEL_LOG_TOOL_DETAILS=1`, Claude Code withholds extension names
+(`third-party`). Those events are stored under the id `redacted`, so the
+console shows counts and "Name withheld" instead of names. Hooks keep their
+event names either way.
+
+On Compliance the extensions table gains a **Loaded** column once the
+account has any evidence: "2 seats, 3d ago", or "Not in the last 90 days".
+Hooks and MCP servers that only telemetry has seen (no device report lists
+them) appear with the source **Seen in telemetry** and can be approved or
+marked unapproved like any other extension. `GET
+/api/v1/agents/discovery-extensions` returns the same data as `loaded`
+(`null` when the account has no evidence) and `evidence_only`; in the
+account view (`group=extension`) the telemetry-only rows follow the device
+rows through the same `next_cursor`.
+
+### From a Claude organization
+
+Under Settings > Claude organization, the **Claude Code telemetry** section
+adds the exporter variables to the block you paste into claude.ai:
+
+```json
+{
+  "env": {
+    "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+    "OTEL_LOGS_EXPORTER": "otlp",
+    "OTEL_EXPORTER_OTLP_PROTOCOL": "http/json",
+    "OTEL_EXPORTER_OTLP_ENDPOINT": "https://preloop.example.com/api/v1/telemetry/otlp",
+    "OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer <ingest key>",
+    "OTEL_LOG_TOOL_DETAILS": "1"
+  }
+}
+```
+
+The ingest key is minted for the connection when you first pick the section.
+It rotates and revokes with the connection's enrollment key; after a
+revoke, rotating the enrollment key mints a new one while the section is
+selected. Disabling or deleting the connection revokes it, and its evidence
+is kept without a connection. Events posted with it must carry the
+connection's Claude organization id as `organization.id`; others are dropped
+and counted in the response's `partial_success`. "Include tool details"
+(on by default) sets `OTEL_LOG_TOOL_DETAILS`.
+
+!!! warning "What the evidence is, and is not"
+    The ingest key sits in the block every seat receives, so any member can
+    read it and post an event naming any email and any extension. The
+    organization id check does not stop that. Load evidence is labelled as
+    reported by the seat's client: it never verifies a device and never
+    denies anything. With tool details on, Claude Code also sends shell
+    commands and tool inputs to this endpoint; Preloop drops them on
+    arrival, but they leave the device.
 
 ## How usage rows are built (never counted twice)
 

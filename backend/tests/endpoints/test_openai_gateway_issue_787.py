@@ -254,6 +254,15 @@ def test_issue_787_vscode_custom_endpoint_attributes_usage_to_agent(
         )
         .one()
     )
+    # The session summary the gateway runs after the first call is recorded
+    # as its own usage on the agent's session and counts against its budget.
+    summary_cost = sum(
+        float(row.estimated_cost or 0)
+        for row in db_session.query(models.ApiUsage).filter(
+            models.ApiUsage.api_key_id == api_key.id,
+            models.ApiUsage.endpoint == "session-summary",
+        )
+    )
     assert bucket.spend_usd == pytest.approx(
-        chat_usage.estimated_cost + responses_usage.estimated_cost
+        chat_usage.estimated_cost + responses_usage.estimated_cost + summary_cost
     )

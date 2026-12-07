@@ -2092,3 +2092,17 @@ class TestSavingsRollupInvariant:
         service = SessionOptimizationService(MagicMock())
         suggestions = service._local_optimization_suggestions(summary, profile=None)
         assert isinstance(suggestions, list)
+
+
+def test_optimization_gateway_tags_usage_through_the_trusted_purpose() -> None:
+    """Request-body purposes are ignored; the service tags its own usage."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    gateway = SessionOptimizationService(MagicMock())._create_gateway_service(
+        current_user=SimpleNamespace(id=uuid4(), account_id=uuid4()),
+        budget_enforcer=None,
+        runtime_session_id="session",
+    )
+    assert gateway.trusted_usage_purpose == "session_optimization"
