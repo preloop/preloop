@@ -106,6 +106,13 @@ def validate(
                 expected = "success"
             if job == "test-frontend" and tests_only:
                 expected = "skipped"
+        # ci.yml runs pick-runner only when backend or frontend tests run.
+        if (
+            job == "pick-runner"
+            and outputs.get("backend") == "false"
+            and outputs.get("frontend") == "false"
+        ):
+            expected = "skipped"
         if job in SCANNERS and event in {"pull_request", "push"}:
             expected = "skipped"  # independent every-PR and main/tag scanner workflows
         if job == "leaf-claude" and fork and value["result"] in {"success", "skipped"}:
