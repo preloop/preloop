@@ -8,7 +8,7 @@ import { capabilityRoutesFor } from '../../lazy-routes';
 import { hasFleetPermission, type FleetFinding } from '../../device-fleet-api';
 import { fleetExtensionFindings } from '../../test-helpers/fleet-extension-findings';
 import { sampleFleetMap } from '../../test-helpers/fleet-map-graph';
-import './device-fleet-view';
+import { matchesExtensionFilter } from './device-fleet-view';
 
 const device = {
   device_key: 'fp:' + 'a'.repeat(64),
@@ -499,6 +499,18 @@ describe('Device fleet', () => {
     expect(root.querySelectorAll('tbody tr')).to.have.length(0);
     await change('');
     expect(root.querySelectorAll('tbody tr')).to.have.length(1);
+  });
+
+  // protects="None reported" means a fingerprinted device listed nothing;
+  // fails_when=a device without a fingerprint (cell "No fingerprint") is
+  // kept by that filter; no_claim=none beyond protects.
+  it('keeps devices without a fingerprint out of "None reported"', () => {
+    expect(matchesExtensionFilter(undefined, 'none', true)).to.equal(true);
+    expect(matchesExtensionFilter(undefined, 'none', false)).to.equal(false);
+    expect(matchesExtensionFilter(undefined, '', false)).to.equal(true);
+    expect(matchesExtensionFilter(undefined, 'not_allowed', false)).to.equal(
+      false
+    );
   });
 
   // protects=a device with no report reads as none reported, not zero

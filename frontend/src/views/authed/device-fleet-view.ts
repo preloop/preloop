@@ -116,10 +116,12 @@ export const deviceExtensionsHref = (key: string, filter: string): string =>
 /** Whether a device's counts match a list filter value. */
 export function matchesExtensionFilter(
   counts: DeviceExtensionCounts | undefined,
-  filter: string
+  filter: string,
+  fingerprinted = true
 ): boolean {
   if (!filter) return true;
-  if (filter === 'none') return !counts?.total;
+  // A device without a fingerprint cannot report: it is not "none reported".
+  if (filter === 'none') return fingerprinted && !counts?.total;
   if (!counts) return false;
   if (filter === 'needs_decision') return counts.needs_decision > 0;
   if (filter === 'not_allowed') return counts.not_allowed > 0;
@@ -1030,7 +1032,8 @@ export class DeviceFleetView extends LitElement {
         (!this.extensionCounts ||
           matchesExtensionFilter(
             this.deviceExtensions(device),
-            this.extensionFilter
+            this.extensionFilter,
+            deviceFingerprint(device.device_key) !== null
           )) &&
         (!this.governance ||
           (this.governance === 'governed' && device.agents_onboarded > 0) ||

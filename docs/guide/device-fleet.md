@@ -20,7 +20,9 @@ answers 403.
 - **Extensions** (members who can view agents): each device's reported
   extensions, how many need a decision (undecided, changed since approval,
   or content that could not be checked), how many are marked not allowed and
-  still installed, and how many changed since approval. Each number opens the
+  still installed, and how many changed since approval. An extension found
+  in two profiles or projects counts twice, as the device card lists it. Each
+  number opens the
   device page on its Extensions card with that filter applied, and the
   **Extensions** filter narrows the list to devices in one of those states.
   "None reported" means no collector listed any extension on that device;

@@ -376,8 +376,9 @@ class CRUDDiscoveredExtension:
         """Count each device's present extensions by Compliance verdict.
 
         One grouped statement for the whole account, so a fleet list never
-        asks once per device. An identity is counted once per device however
-        many profiles report it, and in every verdict one of its rows is in.
+        asks once per device. Counts are present rows, one per profile, scope
+        and project, which is what the device's Extensions card lists, so a
+        number in the list matches the rows its link opens.
 
         Args:
             db: Active session.
@@ -390,19 +391,16 @@ class CRUDDiscoveredExtension:
             approval, also counted in ``needs_decision``).
         """
         model = models.DiscoveredExtension
-        identity = func.distinct(
-            tuple_(model.agent_kind, model.extension_kind, model.extension_id)
-        )
         state = effective_state_sql()
         query = (
             select(
                 model.workstation_fingerprint,
-                func.count(identity),
-                func.count(identity).filter(
+                func.count(),
+                func.count().filter(
                     state.in_(EXTENSION_VERDICT_STATES["needs_decision"])
                 ),
-                func.count(identity).filter(state == "unapproved"),
-                func.count(identity).filter(state == "content_changed"),
+                func.count().filter(state == "unapproved"),
+                func.count().filter(state == "content_changed"),
             )
             .outerjoin(models.ExtensionApproval, approval_join())
             .where(model.account_id == account_id, model.present.is_(True))

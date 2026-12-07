@@ -1476,11 +1476,50 @@ def test_device_counts_group_present_identities_by_verdict(
             "changed": 0,
         },
     }
-    assert crud_discovered_extension.device_counts(db, account_id=uuid4()) == []
+    # Another account's rows for the same device never leak into this one.
+    other = crud_account.create(db, obj_in={"organization_name": "Example account"})
+    store(db, other.id, report([extension(id="foreign-one")]))
+    other_rows = crud_discovered_extension.device_counts(db, account_id=other.id)
+    assert [(row["fingerprint"], row["total"]) for row in other_rows] == [
+        ("a" * 64, 1)
+    ]
+    assert {
+        row["fingerprint"]: row["total"]
+        for row in crud_discovered_extension.device_counts(db, account_id=account)
+    } == {"a" * 64: 4, "c" * 64: 1}
     # A later complete report without the extensions makes them absent.
     store(db, account, report([], at=NOW + timedelta(minutes=1)))
     rows = crud_discovered_extension.device_counts(db, account_id=account)
     assert [row["fingerprint"] for row in rows] == ["c" * 64]
+
+
+def test_device_counts_match_the_device_card_rows(
+    db_session: Session, test_user: models.User
+) -> None:
+    """protects=the list's number equals the rows the linked device card lists;
+    fails_when=an extension reported by two profiles counts once in the list
+    but twice on the card; no_claim=card rendering.
+    """
+    db, account = db_session, test_user.account_id
+    store(
+        db,
+        account,
+        report([extension(id="shared")], profile_ref="1" * 64),
+    )
+    store(
+        db,
+        account,
+        report([extension(id="shared")], profile_ref="2" * 64),
+    )
+    rows, _ = crud_discovered_extension.list_for_device(
+        db, account_id=account, fingerprint="a" * 64
+    )
+    needing, _ = crud_discovered_extension.list_for_device(
+        db, account_id=account, fingerprint="a" * 64, verdict="needs_decision"
+    )
+    [counts] = crud_discovered_extension.device_counts(db, account_id=account)
+    assert counts["total"] == len(rows) == 2
+    assert counts["needs_decision"] == len(needing) == 2
 
 
 def test_device_counts_is_one_statement(
