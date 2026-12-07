@@ -610,7 +610,9 @@ def select(
         tests = sorted(t for tier in tiers for t in tier)
         order = [t for tier in tiers for t in tier]
         backend_tier = "direct"
-    backend_full = set(tests) >= set(inventory)
+    # A direct selection is capped by the planner, so it never proves the
+    # whole suite even when it names every file.
+    backend_full = backend_tier != "direct" and set(tests) >= set(inventory)
     backend = sorted(set(tests) | (set(SMOKE) & set(inventory)))
     fast: list[str] = []
     fast_reason = "backend not selected"

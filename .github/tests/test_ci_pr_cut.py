@@ -588,3 +588,52 @@ def test_ci_workflow_wires_the_cut() -> None:
         assert "if" in go, name
         init = next(s for s in steps if s.get("name") == "Initialize database")
         assert init["if"] == "steps.schema.outputs.hit != 'true'", name
+
+
+def test_direct_selection_never_claims_the_full_suite() -> None:
+    """Review: a capped direct selection must not skip the approval run."""
+    every = select(["backend/tests/conftest.py"], POLICY, INVENTORY)
+    assert every["backend_tier"] == "direct" and not every["backend_full"]
+
+
+def test_tests_only_rerun_runs_backend_despite_reuse_evidence() -> None:
+    result = needs()
+    result["changes"]["outputs"]["evidence_backend"] = (
+        "https://github.com/o/r/actions/runs/10/attempts/1"
+    )
+    result["backend-plan"]["outputs"] = {"tests_only": "true"}
+    result["test-frontend"]["result"] = "skipped"
+    validate(result, "pull_request")
+    result["test-backend"]["result"] = "skipped"
+    with pytest.raises(ValueError, match="test-backend"):
+        validate(result, "pull_request")
+    jobs = workflow("ci.yml")["jobs"]
+    assert (
+        "needs.backend-plan.outputs.tests_only == 'true'" in jobs["test-backend"]["if"]
+    )
+
+
+def test_template_name_tracks_ai_model_seed() -> None:
+    base = {"OPENAI_API_KEY": "k"}
+    assert ci_postgres.template_name(ROOT, base) != ci_postgres.template_name(
+        ROOT, {**base, "AI_MODEL_NAME": "other"}
+    )
+
+
+def test_same_inputs_accepts_the_pr_head_workflow_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api = reuse.GitHub("o/r", "t")
+    head = "4" * 40
+    monkeypatch.setattr(
+        api,
+        "get",
+        lambda path: {
+            "tree": {"sha": TREE},
+            "parents": [{"sha": PARENT}, {"sha": head}],
+        },
+    )
+    run = {"id": 5, "node_id": "N", "head_sha": head}
+    for executed, ok in ((head, True), (MERGE, True), ("5" * 40, False)):
+        monkeypatch.setattr(api, "executed_commit", lambda r, e=executed: e)
+        assert api.same_inputs(run, MERGE, TREE, PARENT) is ok

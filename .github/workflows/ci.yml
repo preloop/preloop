@@ -281,7 +281,7 @@ jobs:
           TRUSTED_SOURCE: ${{ github.event_name == 'push' || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]') }}
           CI_BATCH: >-
             {
-              "backend": ${{ needs.changes.outputs.evidence_backend == '' && needs.backend-plan.outputs.count || '0' }},
+              "backend": ${{ (needs.changes.outputs.evidence_backend == '' || needs.backend-plan.outputs.tests_only == 'true') && needs.backend-plan.outputs.count || '0' }},
               "frontend": ${{ needs.changes.outputs.evidence_frontend == '' && needs.backend-plan.outputs.tests_only != 'true' && needs.changes.outputs.frontend_count || '0' }}
             }
         run: bash .github/scripts/pick-runners.sh
@@ -881,7 +881,7 @@ jobs:
     name: Backend Tests (${{ matrix.group }}/${{ needs.backend-plan.outputs.count }})
     runs-on: ${{ (fromJSON(needs.pick-runner.outputs.routes || '{}').backend[strategy.job-index] || 'ubuntu-24.04') }}
     needs: [changes, backend-plan, pick-runner]
-    if: ${{ !cancelled() && needs.backend-plan.result == 'success' && needs.pick-runner.result == 'success' && needs.changes.outputs.backend == 'true' && needs.changes.outputs.evidence_backend == '' }}
+    if: ${{ !cancelled() && needs.backend-plan.result == 'success' && needs.pick-runner.result == 'success' && needs.changes.outputs.backend == 'true' && (needs.changes.outputs.evidence_backend == '' || needs.backend-plan.outputs.tests_only == 'true') }}
     # Shards are planned to nine minutes (run_backend_shard.JOB_BUDGET).
     timeout-minutes: 10
     strategy:

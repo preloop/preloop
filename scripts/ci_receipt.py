@@ -101,6 +101,9 @@ def validate(
             expected = "success" if selected == "true" else "skipped"
             if REUSABLE.get(job) in evidence:
                 expected = "skipped"
+            # The tests-only approval rerun always runs the whole backend.
+            if tests_only and REUSABLE.get(job) == "backend" and selected == "true":
+                expected = "success"
             if job == "test-frontend" and tests_only:
                 expected = "skipped"
         if job in SCANNERS and event in {"pull_request", "push"}:

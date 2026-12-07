@@ -252,7 +252,12 @@ class GitHub:
             return False
         if data.get("tree", {}).get("sha") != tree or parents[0].get("sha") != parent:
             return False
-        return self.executed_commit(run) == commit
+        # A pull_request run's workflow file URL names the PR head, the merge
+        # candidate's second parent, or the candidate itself.
+        heads = {commit}
+        if len(parents) == 2 and parents[1].get("sha") == run.get("head_sha"):
+            heads.add(str(run["head_sha"]))
+        return self.executed_commit(run) in heads
 
     def executed_commit(self, run: dict[str, Any]) -> str | None:
         """Return the commit whose workflow file the run executed."""
