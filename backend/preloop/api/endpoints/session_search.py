@@ -67,6 +67,7 @@ from preloop.services.session_find import find_sessions
 from preloop.services import session_search_audit, session_similarity
 from preloop.services.member_scope import (
     restrict_search_results,
+    scope_search_request,
     restrict_session_list,
     visible_session_ids,
 )
@@ -105,6 +106,9 @@ async def search_runtime_sessions(
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     )
+    # A member kept to their own work searches their own sessions only, in
+    # the query itself, so the total and paging stay right.
+    await run_db_off_loop(lambda: scope_search_request(db, current_user, payload))
     response = await run_db_off_loop(
         lambda: session_search_audit.audited_search(
             db,

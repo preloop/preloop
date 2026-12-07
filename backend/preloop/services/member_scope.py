@@ -362,8 +362,84 @@ def visible_session_ids(
     return visible
 
 
+def own_session_principals(
+    db: Session, current_user: Any
+) -> Optional[list[tuple[str, str]]]:
+    """Session principals a member kept to their own work may search over.
+
+    The same principals the sessions list's owner filter uses: each owned
+    agent's source identity and its ``managed_agent`` id.
+
+    Args:
+        db: Database session.
+        current_user: Authenticated user.
+
+    Returns:
+        None when the caller sees everyone's work, else the principals of
+        the agents they own (empty when they own none).
+    """
+    if can_view_others_work(db, current_user):
+        return None
+    from preloop.models.crud import crud_managed_agent
+
+    agents = crud_managed_agent.get_multi(
+        db, account_id=str(current_user.account_id), limit=None
+    )
+    return list(
+        dict.fromkeys(
+            principal
+            for agent in agents
+            if agent.owner_user_id is not None
+            and str(agent.owner_user_id) == str(current_user.id)
+            for principal in (
+                (agent.session_source_type, agent.session_source_id),
+                ("managed_agent", str(agent.id)),
+            )
+        )
+    )
+
+
+def narrow_search_filters(filters: Any, principals: list[tuple[str, str]]) -> None:
+    """Limit a session search filter block to ``principals``, in place.
+
+    The search query itself is narrowed, so ranking, ``total`` and paging
+    all describe the caller's own sessions. A principal filter the caller
+    already set is intersected, never widened.
+
+    Args:
+        filters: ``SessionSearchFilters`` of the request.
+        principals: Principals from :func:`own_session_principals`.
+    """
+    asked = filters.session_principals
+    if asked is None:
+        filters.session_principals = list(principals)
+    else:
+        allowed = set(principals)
+        filters.session_principals = [
+            tuple(principal) for principal in asked if tuple(principal) in allowed
+        ]
+
+
+def scope_search_request(db: Session, current_user: Any, request: Any) -> None:
+    """Narrow a ``SessionSearchRequest`` to the caller's own sessions.
+
+    Args:
+        db: Database session.
+        current_user: Authenticated user.
+        request: The search request, changed in place.
+    """
+    principals = own_session_principals(db, current_user)
+    if principals is not None:
+        narrow_search_filters(request.filters, principals)
+
+
 def restrict_search_results(db: Session, current_user: Any, response: Any) -> Any:
-    """Drop other members' sessions from a ``SessionSearchResponse``.
+    """Drop any other member's session that still reached a search page.
+
+    The query was already narrowed by :func:`scope_search_request`; this is
+    the backstop for a session whose source and principal name different
+    agents. ``total`` and paging are left as the narrowed query reported
+    them, so a client paging by offset neither stops early nor repeats.
 
     Args:
         db: Database session.
@@ -377,10 +453,9 @@ def restrict_search_results(db: Session, current_user: Any, response: Any) -> An
         db, current_user, (row.runtime_session_id for row in response.results)
     )
     if visible is not None:
-        kept = [r for r in response.results if str(r.runtime_session_id) in visible]
-        if len(kept) != len(response.results):
-            response.results = kept
-            response.total = len(kept)
+        response.results = [
+            r for r in response.results if str(r.runtime_session_id) in visible
+        ]
     return response
 
 

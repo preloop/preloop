@@ -706,7 +706,51 @@ def test_with_the_switch_off_artifact_search_drops_other_members(
     assert response.facets_truncated is True
 
 
-def test_with_the_switch_off_a_saved_search_run_drops_other_members(
+def test_with_the_switch_off_search_is_narrowed_in_the_query(
+    people: People, db_session: Session
+) -> None:
+    """Narrowing the query, not the page, keeps total and paging honest."""
+    from preloop.schemas.session_search import SessionSearchRequest
+
+    mine = people.agent(people.dev, "My agent")
+    theirs = people.agent(people.other_dev, "Their agent")
+    people.set_visibility(False)
+    own = {
+        (mine.session_source_type, mine.session_source_id),
+        ("managed_agent", str(mine.id)),
+    }
+
+    request = SessionSearchRequest.model_validate({"query": "example"})
+    member_scope.scope_search_request(db_session, people.dev, request)
+    assert set(request.filters.session_principals or []) == own
+
+    # A principal filter the caller set is intersected, never widened.
+    asked = SessionSearchRequest.model_validate(
+        {
+            "query": "example",
+            "filters": {
+                "session_principals": [
+                    [theirs.session_source_type, theirs.session_source_id],
+                    ["managed_agent", str(mine.id)],
+                ]
+            },
+        }
+    )
+    member_scope.scope_search_request(db_session, people.dev, asked)
+    assert asked.filters.session_principals == [("managed_agent", str(mine.id))]
+
+    # Owning no agents searches nothing rather than everything.
+    nobody = SessionSearchRequest.model_validate({"query": "example"})
+    member_scope.scope_search_request(db_session, people.editor, nobody)
+    assert nobody.filters.session_principals == []
+
+    people.set_visibility(True)
+    open_request = SessionSearchRequest.model_validate({"query": "example"})
+    member_scope.scope_search_request(db_session, people.dev, open_request)
+    assert open_request.filters.session_principals is None
+
+
+def test_the_backstop_keeps_the_search_total(
     people: People, db_session: Session
 ) -> None:
     from types import SimpleNamespace
@@ -719,21 +763,58 @@ def test_with_the_switch_off_a_saved_search_run_drops_other_members(
             SimpleNamespace(runtime_session_id=mine.id),
             SimpleNamespace(runtime_session_id=theirs.id),
         ],
-        total=2,
+        total=40,
     )
     member_scope.restrict_search_results(db_session, people.dev, response)
     assert [row.runtime_session_id for row in response.results] == [mine.id]
-    assert response.total == 1
+    # The narrowed query's total stands: rewriting it to the page length
+    # made offset-paging clients stop after the first page.
+    assert response.total == 40
 
 
-def test_saved_search_runs_apply_the_member_filter() -> None:
-    """The run endpoint passes its answer through the same filter as search."""
+def test_search_and_saved_search_runs_narrow_before_searching(
+    client: TestClient,
+    people: People,
+    as_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import inspect
 
-    from preloop.api.endpoints import session_saved_searches
+    from preloop.api.endpoints import session_saved_searches, session_search
+
+    mine = people.agent(people.dev, "My agent")
+    people.set_visibility(False)
+    seen: list[Any] = []
+
+    def fake_search(_db: Session, *, request: Any, **_kwargs: Any) -> Any:
+        seen.append(request.filters.session_principals)
+        raise RuntimeError("stop after capturing the request")
+
+    monkeypatch.setattr(
+        session_search.session_search_audit, "audited_search", fake_search
+    )
+    as_user(people.dev)
+    with pytest.raises(RuntimeError):
+        client.post(f"{API}/runtime-sessions/search", json={"query": "example"})
+    assert ("managed_agent", str(mine.id)) in set(seen[0])
 
     source = inspect.getsource(session_saved_searches._run)
-    assert "restrict_search_results(db, user, response.search)" in source
+    assert "visible_principals=own_session_principals(db, user)" in source
+
+
+def test_with_the_switch_off_a_member_cannot_follow_another_members_run(
+    people: People, db_session: Session
+) -> None:
+    from preloop.api.endpoints.websockets import _execution_hidden
+
+    mine = people.execution_of(people.dev)
+    theirs = people.execution_of(people.other_dev)
+    people.set_visibility(False)
+    assert _execution_hidden(db_session, people.dev, mine.id) is False
+    assert _execution_hidden(db_session, people.dev, theirs.id) is True
+    assert _execution_hidden(db_session, people.admin, theirs.id) is False
+    people.set_visibility(True)
+    assert _execution_hidden(db_session, people.dev, theirs.id) is False
 
 
 def test_with_the_switch_off_a_member_cannot_attach_to_another_members_session(

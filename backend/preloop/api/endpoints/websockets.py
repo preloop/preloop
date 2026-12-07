@@ -2,7 +2,7 @@ import asyncio
 import json
 import logging
 import uuid
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from preloop.api.auth import get_current_active_user
@@ -317,6 +317,19 @@ async def websocket_endpoint(websocket: WebSocket):
             logger.error(f"Error ending session {session.id}: {type(e).__name__}")
 
 
+def _execution_hidden(db: Session, user: Any, execution_id: Any) -> bool:
+    """Whether the member visibility rule hides this run from ``user``."""
+    from preloop.services.member_scope import ensure_execution_visible
+
+    try:
+        ensure_execution_visible(db, user, execution_id)
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            return True
+        raise
+    return False
+
+
 @router.websocket("/ws/flow-executions/{execution_id}")
 async def flow_execution_websocket(
     websocket: WebSocket,
@@ -367,6 +380,12 @@ async def flow_execution_websocket(
         flow = crud_flow.get(db, id=flow_id)
         if not flow:
             return "missing_flow"
+        if flow.account_id == user.account_id and _execution_hidden(
+            db, user, execution_id
+        ):
+            # A member kept to their own work may not follow another
+            # member's run; the answer matches a missing execution.
+            return None
         return flow.account_id
 
     auth_result = await run_db_async(_load_execution)
