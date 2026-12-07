@@ -765,8 +765,11 @@ async def request_agent_permission(
 
     Returns:
         Tuple of ``(decision, reason, request_id, timed_out)`` where
-        ``decision`` is ``"allow"``, ``"deny"`` or (only with
-        ``flow_execution_id``) ``"park"``, ``request_id`` is set when
+        ``decision`` is ``"allow"``, ``"deny"``, (only with
+        ``flow_execution_id``) ``"park"``, or ``"release"`` when a host
+        that can prompt (:data:`HOST_PROMPT_SOURCES`) escalated a call no
+        rule or flow governs and the account has no approval workflow: the
+        host's own permission prompt decides it. ``request_id`` is set when
         an approval row was created, and ``timed_out`` is True only when the
         deny is the expiry of an unanswered approval rather than a human (or
         policy) judgement. Both remain denials; adapters must not replace

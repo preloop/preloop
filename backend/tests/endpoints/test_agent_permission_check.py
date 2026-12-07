@@ -8,7 +8,7 @@ permission service unchanged, and stamps it into ``tool_input`` as the
 """
 
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from fastapi.testclient import TestClient
 
 import pytest
@@ -1320,3 +1320,29 @@ def test_permission_check_release_defers_to_the_host_prompt(client, db_session):
     assert body["native_hook_released"] is True
     assert body["reason"] == "No approval workflow is configured."
     assert body["request_id"] is None
+
+
+def test_release_leaves_operator_notes_pending(client, db_session):
+    """A released call carries nothing, so a pending note waits for the next one."""
+    token = _issue_opencode_runtime_token(client)
+    decide = AsyncMock(
+        return_value=("release", "No approval workflow is configured.", None, False)
+    )
+    claim = MagicMock(return_value="Operator note")
+
+    with (
+        patch(
+            "preloop.api.endpoints.agent_permission.request_agent_permission", decide
+        ),
+        patch("preloop.api.endpoints.agent_permission._claim_operator_note", claim),
+    ):
+        response = _post_permission_check(
+            client,
+            token,
+            {"source": "claude_code", "tool_name": "Bash", "tool_input": {}},
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["native_hook_released"] is True
+    assert response.json()["operator_note"] is None
+    claim.assert_not_called()

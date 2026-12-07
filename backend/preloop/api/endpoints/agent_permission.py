@@ -1358,7 +1358,9 @@ async def _agent_permission_check(
     # pending for a carrying model transport instead of claiming or spooling
     # a block that the adapter cannot deliver.
     operator_note = None
-    if payload.source not in {
+    # A released call goes back to the host with no carrying output, so a
+    # pending note stays pending for the next call that can carry it.
+    if not released and payload.source not in {
         "opencode",
         "pi",
         "deepseek",

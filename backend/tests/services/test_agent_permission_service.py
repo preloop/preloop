@@ -2500,9 +2500,29 @@ def _empty_account_db() -> AsyncMock:
     return db
 
 
-async def _ask_without_workflow(source: str) -> tuple[Any, AsyncMock, AsyncMock]:
-    """Escalate a Bash call from ``source`` in an account with no workflow."""
+async def _ask_without_workflow(
+    source: str,
+    *,
+    rule_outcome: Any = None,
+    approvals_off: bool = False,
+    workflow: Any = None,
+    **kwargs: Any,
+) -> tuple[Any, AsyncMock, AsyncMock]:
+    """Escalate a Bash call from ``source``; by default the account has no workflow.
+
+    Args:
+        source: Hook source reported by the adapter.
+        rule_outcome: Result of the native access rules, None when none match.
+        approvals_off: Whether native tool approvals are switched off.
+        workflow: A workflow every lookup returns, None for an empty account.
+        **kwargs: Extra ``request_agent_permission`` arguments (flows).
+
+    Returns:
+        The decision tuple, the DB mock and the ``create_and_notify`` mock.
+    """
     db = _empty_account_db()
+    if workflow is not None:
+        db.execute.return_value.scalars.return_value.first.return_value = workflow
     approval = MagicMock()
     approval.id = uuid.uuid4()
     approval.status = "approved"
@@ -2518,7 +2538,19 @@ async def _ask_without_workflow(source: str) -> tuple[Any, AsyncMock, AsyncMock]
         ),
         patch(
             "preloop.services.agent_permission_service.apply_native_access_rules",
-            new=AsyncMock(return_value=None),
+            new=AsyncMock(return_value=rule_outcome),
+        ),
+        patch(
+            "preloop.services.agent_permission_service.native_tool_approvals_disabled",
+            new=AsyncMock(return_value=approvals_off),
+        ),
+        patch(
+            "preloop.services.native_flow_park.pending_park_reason",
+            return_value=None,
+        ),
+        patch(
+            "preloop.services.native_flow_park.resolve_window",
+            return_value=SimpleNamespace(seconds=60),
         ),
     ):
         mock_get_session.return_value.__aenter__.return_value = db
@@ -2537,6 +2569,7 @@ async def _ask_without_workflow(source: str) -> tuple[Any, AsyncMock, AsyncMock]
             tool_input={"command": "ls"},
             agent_reasoning=None,
             client_decision="ask",
+            **kwargs,
         )
     return result, db, mock_service.create_and_notify
 
@@ -2567,4 +2600,43 @@ async def test_no_workflow_keeps_auto_created_workflow_for_runtime_plugins() -> 
 
     assert decision == "allow"
     db.add.assert_called_once()
+    create.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "guard",
+    [
+        {"rule_outcome": ("require_approval", "Rule requires approval", None, {})},
+        {"approvals_off": True},
+        {"flow_id": uuid.uuid4()},
+        {"flow_id": uuid.uuid4(), "flow_execution_id": uuid.uuid4()},
+        {"flow_policy_label": "Example flow"},
+        {
+            "workflow": models.ApprovalWorkflow(
+                id=uuid.uuid4(),
+                name="Standard",
+                approval_type=DEFAULT_APPROVAL_TYPE,
+                timeout_seconds=300,
+            )
+        },
+    ],
+    ids=[
+        "require-approval-rule",
+        "approvals-off",
+        "flow",
+        "flow-execution",
+        "flow-policy",
+        "existing-workflow",
+    ],
+)
+async def test_release_never_bypasses_a_central_gate(guard: dict[str, Any]) -> None:
+    """A rule, a flow, approvals off or any workflow keeps the central path."""
+    (
+        (decision, _reason, _request_id, _timed_out),
+        _db,
+        create,
+    ) = await _ask_without_workflow("claude_code", **guard)
+
+    assert decision != "release"
     create.assert_awaited_once()
