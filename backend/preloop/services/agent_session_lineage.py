@@ -30,6 +30,7 @@ parent must still live in the same account, and the column stays write-once.
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import nullcontext
 
 import logging
 import os
@@ -478,12 +479,15 @@ def register_session_start(
     )
     raced = False
     try:
-        with db.begin_nested():
+        with db.begin_nested() if before_commit is not None else nullcontext():
             session = crud_runtime_session.upsert_by_source(db, **upsert_kwargs)
     except IntegrityError:
         raced = True
-        # Retry an overlapping gateway insert without releasing the ticket
-        # and alias locks acquired by the outer transaction.
+        # Retry an overlapping gateway insert. Supervised starts rolled back
+        # to their savepoint and still hold the ticket and alias locks.
+        if before_commit is None:
+            db.rollback()
+            crud_runtime_session.lock_alias_account(db, account_id=account_id)
         session = crud_runtime_session.upsert_by_source(db, **upsert_kwargs)
     crud_runtime_session.record_start_directory(
         db, session=session, cwd=cwd, control_owned=control_owned
