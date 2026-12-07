@@ -42,6 +42,7 @@ export function mergeGatewaySummaryPreservingBreakdown(
     usage_by_flow: previous.usage_by_flow,
     usage_by_session: previous.usage_by_session,
     usage_by_tool: previous.usage_by_tool,
+    tool_invocations_truncated: previous.tool_invocations_truncated,
     usage_by_agent: previous.usage_by_agent,
     requests_by_day: previous.requests_by_day,
   };
@@ -56,7 +57,8 @@ export function hasUsageBreakdown(
   return (
     (summary.usage_by_session?.length || 0) > 0 ||
     (summary.usage_by_model?.length || 0) > 0 ||
-    (summary.usage_by_agent?.length || 0) > 0
+    (summary.usage_by_agent?.length || 0) > 0 ||
+    summary.tool_invocations_truncated != null
   );
 }
 

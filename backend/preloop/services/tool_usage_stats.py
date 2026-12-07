@@ -259,17 +259,18 @@ class ToolUsageStatsService:
 
     def get_account_tool_invocations(
         self, *, account_id: str, start_date: datetime, end_date: datetime
-    ) -> list[GatewayUsageByTool]:
-        """Return invocation counts by name for the Overview's inventory."""
+    ) -> tuple[list[GatewayUsageByTool], bool]:
+        """Return the top 100 invocation counts and whether any were omitted."""
+        limit = 100
         rows = crud_runtime_session_activity.get_tool_summary_for_account(
             self.db,
             account_id=account_id,
             start_date=start_date,
             end_date=end_date,
-            limit=None,
+            limit=limit + 1,
             group_by_server=False,
         )
-        return [
+        tools = [
             GatewayUsageByTool(
                 tool_name=row["tool_name"],
                 invocation_count=row["call_count"],
@@ -277,9 +278,9 @@ class ToolUsageStatsService:
                 failed_invocations=row["failed_calls"],
                 last_activity_at=row["last_activity_at"],
             )
-            for row in rows
-            if row["tool_name"]
+            for row in rows[:limit]
         ]
+        return tools, len(rows) > limit
 
     def _aggregate_schema_costs(
         self,

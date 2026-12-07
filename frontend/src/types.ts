@@ -1787,6 +1787,7 @@ export interface AccountGatewayUsageSummaryResponse {
    */
   total_sessions?: number | null;
   usage_by_tool?: GatewayUsageByTool[];
+  tool_invocations_truncated?: boolean | null;
   /**
    * Per-agent totals in the period (`breakdown=agents`), by the attribution
    * the agents list and agent detail use, so the three agree.

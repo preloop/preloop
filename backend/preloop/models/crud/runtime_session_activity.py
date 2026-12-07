@@ -2169,13 +2169,13 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         account_id: str,
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
-        limit: Optional[int] = 100,
+        limit: int = 100,
         group_by_server: bool = True,
     ) -> list[dict[str, Any]]:
         """Aggregate tool-call activity for one account.
 
         Group by server and tool name by default. Name-keyed consumers can
-        combine counts across servers. A limit of None returns every group.
+        combine counts across servers.
         """
         server = self.model.server_name if group_by_server else null()
         query = db.query(
@@ -2205,6 +2205,8 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         query = query.group_by(self.model.tool_name)
         if group_by_server:
             query = query.group_by(self.model.server_name)
+        else:
+            query = query.filter(self.model.tool_name != "")
         rows = (
             query.order_by(
                 func.count(self.model.id).desc(), func.max(self.model.timestamp).desc()

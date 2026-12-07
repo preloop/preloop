@@ -6195,16 +6195,18 @@ paths:
           description: Selected breakdowns, repeated for multiple sections. Omitted
             preserves the historical sections (models, flows, sessions, tools, days);
             'agents' is opt-in and returns usage_by_agent, account-wide only (empty
-            when runtime_principal_id is set). 'tool_invocations' returns invocation
-            counts by tool name in usage_by_tool, with no schema costs or agent breakdowns.
-            'tools' takes precedence when both are selected. Ignored when include_breakdown=false.
+            when runtime_principal_id is set). 'tool_invocations' returns up to 100
+            invocation counts by tool name in usage_by_tool, with no schema costs
+            or agent breakdowns. 'tools' takes precedence when both are selected.
+            Ignored when include_breakdown=false.
           title: Breakdown
         description: Selected breakdowns, repeated for multiple sections. Omitted
           preserves the historical sections (models, flows, sessions, tools, days);
           'agents' is opt-in and returns usage_by_agent, account-wide only (empty
-          when runtime_principal_id is set). 'tool_invocations' returns invocation
-          counts by tool name in usage_by_tool, with no schema costs or agent breakdowns.
-          'tools' takes precedence when both are selected. Ignored when include_breakdown=false.
+          when runtime_principal_id is set). 'tool_invocations' returns up to 100
+          invocation counts by tool name in usage_by_tool, with no schema costs or
+          agent breakdowns. 'tools' takes precedence when both are selected. Ignored
+          when include_breakdown=false.
       - name: session_limit
         in: query
         required: false
@@ -36255,6 +36257,12 @@ components:
             $ref: '#/components/schemas/GatewayUsageByTool'
           type: array
           title: Usage By Tool
+        tool_invocations_truncated:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Tool Invocations Truncated
+          description: Whether invocation counts were capped. Only set for tool_invocations.
         usage_by_agent:
           items:
             $ref: '#/components/schemas/GatewayUsageByAgent'

@@ -1701,7 +1701,7 @@ def get_account_gateway_usage_summary(
             "preserves the historical sections (models, flows, sessions, "
             "tools, days); 'agents' is opt-in and returns usage_by_agent, "
             "account-wide only (empty when runtime_principal_id is set). "
-            "'tool_invocations' returns invocation counts by tool name in "
+            "'tool_invocations' returns up to 100 invocation counts by tool name in "
             "usage_by_tool, with no schema costs or agent breakdowns. "
             "'tools' takes precedence when both are selected. "
             "Ignored when include_breakdown=false."

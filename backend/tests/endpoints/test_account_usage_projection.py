@@ -48,7 +48,9 @@ def projection_client(mocker: Any) -> tuple[TestClient, dict[str, Any]]:
         usage.ToolUsageStatsService, "get_account_usage_by_tool", return_value=[]
     )
     spies["tool_invocations"] = mocker.patch.object(
-        usage.ToolUsageStatsService, "get_account_tool_invocations", return_value=[]
+        usage.ToolUsageStatsService,
+        "get_account_tool_invocations",
+        return_value=([], True),
     )
     app = FastAPI()
     app.include_router(account.router, prefix="/api/v1")
@@ -82,6 +84,9 @@ def test_account_projection_executes_selected_queries(
     assert body["total_requests"] == 7
     assert body["token_usage"]["total_tokens"] == 20
     assert body["estimated_cost"] == 0.05
+    assert body["tool_invocations_truncated"] is (
+        True if "tool_invocations" in selected else None
+    )
     for name, spy in spies.items():
         assert spy.call_count == int(name in selected), name
 

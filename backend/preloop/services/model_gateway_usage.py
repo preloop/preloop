@@ -299,6 +299,7 @@ class ModelGatewayUsageService:
             )
         else:
             usage_by_session = []
+        tool_invocations_truncated = None
         if "tools" in selected:
             usage_by_tool = ToolUsageStatsService(self.db).get_account_usage_by_tool(
                 account_id=str(account.id),
@@ -306,7 +307,9 @@ class ModelGatewayUsageService:
                 end_date=end_date,
             )
         elif "tool_invocations" in selected:
-            usage_by_tool = ToolUsageStatsService(self.db).get_account_tool_invocations(
+            usage_by_tool, tool_invocations_truncated = ToolUsageStatsService(
+                self.db
+            ).get_account_tool_invocations(
                 account_id=str(account.id),
                 start_date=start_date,
                 end_date=end_date,
@@ -384,6 +387,7 @@ class ModelGatewayUsageService:
             ],
             total_sessions=total_sessions,
             usage_by_tool=usage_by_tool,
+            tool_invocations_truncated=tool_invocations_truncated,
             usage_by_agent=usage_by_agent,
         )
 

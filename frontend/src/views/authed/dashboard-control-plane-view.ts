@@ -2572,6 +2572,9 @@ export class DashboardView extends AuthedElement {
       );
       if (this.gatewayUsageRange !== range) this.gatewayUsageRange = null;
       this.priorGatewaySummary = priorSummary;
+      this.fetchingGatewaySummary = false;
+      this.settleUsageUpdate({ summary: range });
+      this.loading = false;
       this.rateLimitReport = rateLimitReport;
       this.gatewayInteractions = interactions.items || [];
     } finally {
@@ -5133,6 +5136,8 @@ export class DashboardView extends AuthedElement {
     for (const tool of this.gatewaySummary?.usage_by_tool || []) {
       usage.set(tool.tool_name, tool);
     }
+    const missing =
+      this.gatewaySummary?.tool_invocations_truncated === true ? null : 0;
     return this.tools
       .filter((tool) => tool.is_enabled)
       .map((tool) => {
@@ -5140,8 +5145,8 @@ export class DashboardView extends AuthedElement {
         return {
           name: tool.name,
           server: tool.source_name || 'Built in',
-          calls: used?.invocation_count ?? 0,
-          failed: used?.failed_invocations ?? 0,
+          calls: used?.invocation_count ?? missing,
+          failed: used?.failed_invocations ?? missing,
         };
       });
   }

@@ -169,8 +169,8 @@ export interface InventoryDeviceRow {
 export interface InventoryToolRow {
   name: string;
   server: string;
-  calls: number;
-  failed: number;
+  calls: number | null;
+  failed: number | null;
 }
 
 interface SortOption {
@@ -1129,9 +1129,9 @@ export class InventoryCard extends LitElement {
     }
     const sort = this.sorts.tools;
     if (sort === 'failures') {
-      rows.sort((a, b) => b.failed - a.failed);
+      rows.sort((a, b) => (b.failed ?? -1) - (a.failed ?? -1));
     } else {
-      rows.sort((a, b) => b.calls - a.calls);
+      rows.sort((a, b) => (b.calls ?? -1) - (a.calls ?? -1));
     }
     return rows;
   }
@@ -1796,13 +1796,17 @@ export class InventoryCard extends LitElement {
                           </td>
                           <td class="num" data-label="Calls">
                             ${this.renderUsageCell(
-                              this.formatCompactNumber(row.calls),
+                              row.calls == null
+                                ? '—'
+                                : this.formatCompactNumber(row.calls),
                               this.isUsageLoading('tools')
                             )}
                           </td>
                           <td class="num" data-label="Failed">
                             ${this.renderUsageCell(
-                              this.formatCompactNumber(row.failed),
+                              row.failed == null
+                                ? '—'
+                                : this.formatCompactNumber(row.failed),
                               this.isUsageLoading('tools')
                             )}
                           </td>

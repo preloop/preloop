@@ -2845,6 +2845,23 @@ describe('DashboardView', () => {
       ]);
     });
 
+    it('distinguishes omitted tool counts from a measured zero', async () => {
+      const element = await mountLoaded();
+      const summary = element['gatewaySummary']!;
+      element['gatewaySummary'] = {
+        ...summary,
+        usage_by_tool: [],
+        tool_invocations_truncated: true,
+      };
+      expect(element['inventoryToolRows'][0].calls).to.equal(null);
+      expect(element['inventoryToolRows'][0].failed).to.equal(null);
+      element['gatewaySummary'] = {
+        ...element['gatewaySummary'],
+        tool_invocations_truncated: false,
+      };
+      expect(element['inventoryToolRows'][0].calls).to.equal(0);
+    });
+
     it('does not label cached usage from another range as 30d', async () => {
       const payload = btoa(JSON.stringify({ sub: 'range-cache-tester' }));
       localStorage.setItem('accessToken', `header.${payload}.signature`);
@@ -3563,6 +3580,35 @@ describe('DashboardView', () => {
       } finally {
         releaseOldFold();
         releasePrior();
+      }
+    });
+
+    it('settles the new range when a gateway event supersedes its headline', async () => {
+      const element = await mountLoaded();
+      await waitUntil(() => !element['refreshInFlight']);
+      const usage = element.shadowRoot!.querySelector('usage-card')!;
+      let releaseHeadline = () => {};
+      summaryGate = new Promise<void>((resolve) => {
+        releaseHeadline = resolve;
+      });
+      element['topicRefreshesInFlight'].add('fleet');
+      try {
+        usage.dispatchEvent(
+          new CustomEvent('range-change', {
+            detail: { value: 'last-30' },
+            bubbles: true,
+            composed: true,
+          })
+        );
+        await waitUntil(() => element['usageSeriesRange'] === 'last-30');
+        expect(element['updatingUsage']).to.be.true;
+        summaryGate = null;
+        await element['refreshGatewayFold']();
+        expect(element['updatingUsage']).to.be.false;
+      } finally {
+        element['topicRefreshesInFlight'].delete('fleet');
+        summaryGate = null;
+        releaseHeadline();
       }
     });
 
