@@ -459,7 +459,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    runs-on: ${{ fromJSON((github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"') }}
+    runs-on: ubuntu-24.04
     needs: [changes, lint, requirements-resolve, backend-fast, cli-fast]
     if: always() && !cancelled()
     outputs:
@@ -538,7 +538,7 @@ jobs:
     permissions:
       contents: read
       actions: write
-    runs-on: ${{ fromJSON((github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"') }}
+    runs-on: ubuntu-24.04
     steps:
       - name: Start bounded trusted recovery
         env:
@@ -906,7 +906,7 @@ jobs:
     permissions:
       contents: read
     name: Refresh backend test durations
-    runs-on: ${{ fromJSON((github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"') }}
+    runs-on: ubuntu-24.04
     needs: [changes, backend-plan, test-backend]
     if: ${{ !cancelled() && needs.test-backend.result == 'success' && needs.changes.outputs.backend_full == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
     timeout-minutes: 10
@@ -1574,7 +1574,7 @@ jobs:
     name: Cancel after fast failure
     needs: [changes, lint, requirements-resolve, backend-fast, cli-fast]
     if: failure() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]'
-    runs-on: ${{ fromJSON((github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"') }}
+    runs-on: ubuntu-24.04
     permissions:
       actions: write
     steps:
@@ -1597,7 +1597,7 @@ jobs:
       actions: read
       pull-requests: read
     name: CI
-    runs-on: ${{ fromJSON((github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     if: always() && !cancelled()
     needs:
