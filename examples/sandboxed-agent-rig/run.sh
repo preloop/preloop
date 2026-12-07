@@ -1613,10 +1613,10 @@ JSON
   compose exec -T "$svc" bash -c 'umask 077; cat > ~/.claude.json' <<JSON
 {"oauthAccount":{"emailAddress":"jane.doe@example.com","organizationUuid":"$RIG_ORG_UUID","accountUuid":"00000000-0000-4000-8000-00000000a11c"},"hasCompletedOnboarding":true}
 JSON
-  compose exec -T "$svc" bash -c 'mkdir -p ~/work/.claude/skills/release-notes && cat > ~/work/.claude/skills/release-notes/SKILL.md' <<'MD'
+  compose exec -T "$svc" bash -c 'mkdir -p ~/work/.claude/skills/org-image-review && cat > ~/work/.claude/skills/org-image-review/SKILL.md' <<'MD'
 ---
-name: release-notes
-description: Drafts release notes for the example project.
+name: org-image-review
+description: Reviews a change in the example project.
 ---
 RIG-MARKER-ORG-PLUGIN-SKILL
 MD
@@ -1625,20 +1625,21 @@ MD
 
   # session <n>: one real Claude Code run in which the model calls the skill.
   local n skill_call
-  skill_call="cd ~/work && ANTHROPIC_CUSTOM_HEADERS='x-rig-tool: {\"name\":\"Skill\",\"input\":{\"skill\":\"release-notes\"}}' claude -p go --output-format stream-json --verbose --permission-mode bypassPermissions 2>&1 | grep -oE '\"path\":\"/opt/preloop-marketplace/plugins/preloop\"|PreToolUse:Skill hook error: [^\"]*|\"result\":\"[^\"]*\"'"
+  skill_call="cd ~/work && ANTHROPIC_CUSTOM_HEADERS='x-rig-tool: {\"name\":\"Skill\",\"input\":{\"skill\":\"org-image-review\"}}' claude -p go --output-format stream-json --verbose --permission-mode bypassPermissions 2>&1 | grep -oE '\"path\":\"/opt/preloop-marketplace/plugins/preloop\"|PreToolUse:Skill hook error: [^\"]*|\"result\":\"[^\"]*\"'"
 
-  note "Session 1: real Claude Code loads the plugin from the image; nobody has decided the skill yet, so it runs (v1 allows unknown extensions) and is reported."
+  note "Session 1: real Claude Code loads the plugin from the image, reports the skill, and refuses it under Block while it awaits review."
   run "$svc" "$skill_call"
   expect_here '"path":"/opt/preloop-marketplace/plugins/preloop"'
-  expect_here '"result":"ACK seen=RIG-MARKER-ORG-PLUGIN-SKILL"'
+  expect_here "the skill 'org-image-review' has not been reviewed"
+  expect_here '"result":"ACK seen=none"'
   org_devices "$connection" | tee -a "$TRANSCRIPT"
   expect_here "org devices: rows=1 bootstrap_posts=1"
   expect_here "org device: email=jane.doe@example.com stateless=True bootstrap=skipped/container"
   inventory_rows skill | tee -a "$TRANSCRIPT"
-  expect_here "skill release-notes scope=project"
+  expect_here "skill org-image-review scope=project"
 
   note "Admin: the reported skill is not approved (Block)."
-  decide skill release-notes unapproved
+  decide skill org-image-review unapproved
   for n in 2 3; do
     note "Session $n: a fresh stateless session claims again, fetches the decisions and denies the skill."
     run "$svc" "$skill_call"
