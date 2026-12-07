@@ -87,7 +87,7 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> Path:
 WINDOWS = os.name == "nt"
 
 # Tests whose fakes are sh scripts (the CLI binary, `claude`) or that check
-# POSIX modes; the Windows job runs the rest in Windows PowerShell.
+# POSIX modes; on Windows hosts only the rest runs.
 posix_only = pytest.mark.skipif(WINDOWS, reason="uses sh fakes or POSIX modes")
 
 
