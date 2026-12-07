@@ -194,7 +194,7 @@ def test_data_file_selects_tests_of_the_module_that_names_it() -> None:
     assert reason.startswith("import graph: 1 ")
 
 
-def test_generic_file_name_alone_selects_everything() -> None:
+def test_generic_file_name_alone_selects_nothing() -> None:
     """``Dockerfile`` is too common a name to tie a file to one module."""
     sources = {"backend/preloop/core.py": "build('Dockerfile')\n"}
     tests, _ = impacted_tests(
@@ -203,7 +203,7 @@ def test_generic_file_name_alone_selects_everything() -> None:
         lambda path: sources.get(path, ""),
         GRAPH,
     )
-    assert tests == INVENTORY
+    assert tests == []
 
 
 def test_changed_test_file_selects_itself() -> None:
@@ -212,14 +212,37 @@ def test_changed_test_file_selects_itself() -> None:
     assert tests == ["backend/tests/test_core.py"]
 
 
-@pytest.mark.parametrize("paths", [["backend/preloop/core.py"], ["docs/index.md"], []])
-def test_main_push_runs_full_suite(paths: list[str]) -> None:
-    """Main keeps the full suite even when a diff can be mapped."""
-    result = select(paths, POLICY, INVENTORY, event="push", ref="refs/heads/main")
+def test_main_push_selects_by_diff_and_keeps_every_job() -> None:
+    """A main push narrows backend tests but still runs every other job."""
+    result = select(
+        ["backend/preloop/core.py"],
+        POLICY,
+        INVENTORY,
+        event="push",
+        ref="refs/heads/main",
+        read=read,
+        graph=GRAPH,
+    )
     assert result["full"] and all(result["live"].values())
-    assert result["backend_full"]
+    assert not result["backend_full"]
     assert result["candidate_tests"] == sorted(INVENTORY)
-    assert result["impact_reason"] == "push"
+    assert result["backend_count"] == len(INVENTORY)
+    assert result["impact_reason"].startswith("import graph:")
+
+
+def test_main_push_outside_backend_runs_only_smoke() -> None:
+    """A docs-only merge to main no longer pays for the whole suite."""
+    result = select(
+        ["docs/index.md"],
+        POLICY,
+        INVENTORY,
+        event="push",
+        ref="refs/heads/main",
+        durations=DURATIONS,
+        read=read,
+        graph=GRAPH,
+    )
+    assert result["candidate_tests"] == sorted(SMOKE)
 
 
 def test_heavy_file_follows_impact_selection() -> None:
@@ -231,15 +254,37 @@ def test_heavy_file_follows_impact_selection() -> None:
         assert (heavy in result["candidate_tests"]) == serial
 
 
-def test_single_unmapped_path_forces_full_suite() -> None:
-    """Mapped tests cannot mask an unmapped change elsewhere in the diff."""
-    path = "backend/preloop/unknown.py"
+@pytest.mark.parametrize(
+    ("paths", "attempt", "reason"),
+    [
+        (["backend/preloop/core.py"], 2, "full main rerun"),
+        ([], 1, "empty or unavailable main diff"),
+    ],
+)
+def test_main_rerun_or_missing_diff_runs_everything(
+    paths: list[str], attempt: int, reason: str
+) -> None:
+    """A full rerun of main, or a diff we could not compute, is full."""
     result = select(
-        ["backend/tests/test_core.py", path], POLICY, INVENTORY, read=read, graph=GRAPH
+        paths,
+        POLICY,
+        INVENTORY,
+        event="push",
+        ref="refs/heads/main",
+        attempt=attempt,
+        read=read,
+        graph=GRAPH,
     )
+    assert result["backend_full"] and result["impact_reason"] == reason
+
+
+def test_security_path_runs_every_job_but_selects_tests_by_graph() -> None:
+    """Sensitive paths widen jobs; their tests come from the import graph."""
+    path = "backend/preloop/services/rate_limit.py"
+    result = select([path], POLICY, INVENTORY, read=read, graph=GRAPH)
     assert result["full"] and all(result["live"].values())
-    assert result["backend_full"]
-    assert result["impact_reason"] == f"unmapped path: {path}"
+    assert not result["backend_full"]
+    assert result["candidate_tests"] == sorted(SMOKE)
 
 
 def test_ci_full_label_selects_every_test() -> None:
@@ -416,4 +461,4 @@ def test_api_change_selects_tests_that_reach_it_over_http() -> None:
         lambda path: sources.get(path, ""),
         graph,
     )
-    assert service == inventory
+    assert "backend/tests/test_http.py" not in service

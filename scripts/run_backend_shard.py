@@ -158,7 +158,7 @@ _PARAMS = re.compile(r"\[.*\]$")
 # JUnit totals include worker contention. In two green hosted runs, four
 # xdist workers delivered at least 3.4 case-seconds per wall second before
 # collection. Reserve time for setup, collection and teardown independently.
-JOB_BUDGET = 300
+JOB_BUDGET = 240
 HOSTED_RATE = 3.3
 HOSTED_OVERHEAD = 95
 SQLALCHEMY_CHECK = 12
@@ -330,7 +330,7 @@ def budget_plan(
     durations: dict[str, float],
     root: Path,
 ) -> dict:
-    """Pack every selected file into jobs with a five-minute predicted wall time."""
+    """Pack every selected file into jobs with a four-minute predicted wall time."""
     weights, nodes = file_weights(files, durations, root)
     shards: list[dict] = []
     split_files: list[str] = []
@@ -535,7 +535,9 @@ def main() -> int:
     planner = sub.add_parser("plan", help="write a balanced shard plan")
     size = planner.add_mutually_exclusive_group(required=True)
     size.add_argument("--shards", type=int)
-    size.add_argument("--budget", action="store_true", help="size jobs to 300 seconds")
+    size.add_argument(
+        "--budget", action="store_true", help=f"size jobs to {JOB_BUDGET} seconds"
+    )
     planner.add_argument("--durations", type=Path, required=True)
     planner.add_argument("--out", type=Path, required=True)
     planner.add_argument("--max-ratio", type=float, default=DEFAULT_MAX_RATIO)

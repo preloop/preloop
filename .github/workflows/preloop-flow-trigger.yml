@@ -166,7 +166,7 @@ jobs:
       group: preloop-flow-${{ github.event.pull_request.number || inputs.pr || needs.fork.outputs.pr }}
       cancel-in-progress: true
     runs-on: ${{ fromJSON(inputs.runner || '"ubuntu-24.04"') }}
-    timeout-minutes: 45
+    timeout-minutes: 10
     steps:
       - name: Ensure GitHub CLI is available
         id: gh

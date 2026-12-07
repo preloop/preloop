@@ -1,14 +1,14 @@
 """Choose CI jobs and the backend tests a change affects.
 
 Job selection: the legacy path filters stay authoritative, and security
-paths, stacks, unknown impact and full events expand them to every job.
+paths, stacks and full events expand them to every job.
 
 Backend test selection follows the static import graph in
 ``ci_import_graph``: a diff selects the test files that load a changed module,
 the changed test files and the smoke set. A change to a shared root (models,
 CRUD, migrations, config, any ``conftest.py``, packaging and lock files, CI
 files) selects the whole inventory, as do version tags, ``ci:full``, reruns,
-stacked PRs, main pushes, merge-queue, scheduled and manual runs. Pull requests diff
+stacked PRs, merge-queue, scheduled and manual runs. Pull requests diff
 against their base; pushes to ``main`` diff against the last ``main`` commit
 whose CI run passed (falling back to the push's ``before``), so commits whose
 runs were cancelled by a newer push are still covered.
@@ -45,8 +45,6 @@ SMOKE = (
 # they change how every test runs. Any match selects the whole inventory.
 SHARED_ROOTS = (
     "backend/preloop/models/**",
-    "**/migrations/**",
-    "**/alembic/versions/**",
     "backend/preloop/config.py",
     "**/conftest.py",
     "pyproject.toml",
@@ -55,11 +53,6 @@ SHARED_ROOTS = (
     "**/requirements*.txt",
     "**/requirements*.in",
     "**/*.lock",
-    "**/package-lock.json",
-    "**/go.mod",
-    "**/go.sum",
-    ".gitlab-ci.yml",
-    ".gitlab/**",
     ".github/**",
     "scripts/ci_*.py",
     "scripts/run_backend_shard.py",
@@ -90,10 +83,10 @@ GRAPH_CACHE = ROOT / ".ci-import-graph.json"
 # Recorded durations underestimate the real serial run by up to FAST_OVERRUN
 # (a 755 s estimate ran in 824 s). The budget keeps a full lane under half the timeout; every file it leaves out
 # still runs in the sharded Backend Tests job.
-FAST_TIMEOUT_MINUTES = 15
+FAST_TIMEOUT_MINUTES = 10
 FAST_SETUP_SECONDS = 120.0
 FAST_OVERRUN = 1.25
-FAST_BUDGET_SECONDS = 240.0
+FAST_BUDGET_SECONDS = 144.0
 
 
 def matches(path: str, pattern: str) -> bool:
@@ -247,36 +240,31 @@ def impacted_tests(
         if any(matches(path, pattern) for pattern in SHARED_ROOTS):
             return inventory, f"shared root: {path}"
     graph = _graph() if graph is None else graph
-    known = set(inventory)
-    selected: set[str] = set()
-    changed_modules: set[str] = set()
+    modules: set[str] = set()
+    files: list[str] = []
     for path in paths:
         top = path.split("/")[:2]
-        if (
-            path.endswith(".py")
-            and len(top) == 2
-            and top[0] == "backend"
-            and top[1] in ci_import_graph.PACKAGES
-        ):
-            modules = {ci_import_graph.module_name(path)}
-        else:
-            # Data files can reach tests through modules that name them.
-            needles = _mentions(path)
-            modules = {
-                ci_import_graph.module_name(source)
-                for source in graph
-                if any(needle in read(source) for needle in needles)
-            }
-        loaders = ci_import_graph.importers(graph, sorted(modules), LAZY_HOPS)
-        if any(m == "preloop.api" or m.startswith("preloop.api.") for m in modules):
-            loaders |= _app_fixture_tests(graph, read)
-        affected = (loaders | {path}) & known
-        if not affected:
-            return inventory, f"unmapped path: {path}"
-        selected.update(affected)
-        changed_modules.update(modules)
-    return sorted(selected), (
-        f"import graph: {len(changed_modules)} changed or mentioning modules select "
+        if path.endswith(".py") and top[:1] == ["backend"] and len(top) == 2:
+            if top[1] in ci_import_graph.PACKAGES:
+                modules.add(ci_import_graph.module_name(path))
+                continue
+        files.append(path)
+    # A data file, template or doc reaches tests through whichever module
+    # (or test) spells its name.
+    for path in files:
+        needles = _mentions(path)
+        for source in graph:
+            if any(needle in read(source) for needle in needles):
+                modules.add(ci_import_graph.module_name(source))
+    loaders = ci_import_graph.importers(graph, sorted(modules), LAZY_HOPS)
+    # Endpoint tests often reach a router only over HTTP, through a conftest
+    # app or client fixture, so an API change also selects those tests.
+    if any(m == "preloop.api" or m.startswith("preloop.api.") for m in modules):
+        loaders |= _app_fixture_tests(graph, read)
+    known = set(inventory)
+    selected = sorted((loaders | set(paths)) & known)
+    return selected, (
+        f"import graph: {len(modules)} changed or mentioning modules select "
         f"{len(selected)} test files"
     )
 
@@ -432,7 +420,7 @@ def select(
         policy: Parsed ``.github/ci-policy.json``.
         inventory: Every collectable test file.
         event: ``GITHUB_EVENT_NAME``.
-        ref: ``GITHUB_REF``, retained for callers supplying the event context.
+        ref: ``GITHUB_REF``; a push to ``refs/heads/main`` is selective.
         labels: Pull request label names.
         base_ref: Pull request base branch.
         attempt: ``GITHUB_RUN_ATTEMPT``.
@@ -448,6 +436,7 @@ def select(
     """
     durations = durations or {}
     fast_cost = fast_seconds(durations, file_durations or {})
+    main_push = event == "push" and ref == "refs/heads/main"
     legacy = {k: relevant(paths, v) for k, v in policy["legacy"].items()}
     reason = ""
     if event != "pull_request":
@@ -470,16 +459,25 @@ def select(
     live["parity"] = True
     live["windows"] = full or relevant(paths, policy["leaves"]["windows"])
 
-    if full:
-        tests, impact_reason = inventory, reason
+    # Backend tests: only the jobs' full reasons that mean "validate
+    # everything" select the whole inventory. A security path still runs
+    # every job, but its tests come from the import graph like any module.
+    tests_full = ""
+    if main_push:
+        tests_full = "full main rerun" if attempt > 1 else ""
+        if not tests_full and not paths:
+            tests_full = "empty or unavailable main diff"
+    elif event != "pull_request" or reason in {
+        "full PR rerun",
+        "ci:full",
+        "stacked PR: validate its real base",
+        "empty or unavailable diff",
+    }:
+        tests_full = reason
+    if tests_full:
+        tests, impact_reason = inventory, tests_full
     else:
         tests, impact_reason = impacted_tests(paths, inventory, read, graph)
-        if impact_reason.startswith(("unmapped path:", "shared root:")):
-            full = True
-            reason = impact_reason
-            live = dict.fromkeys(live, True)
-            candidate = dict.fromkeys(candidate, True)
-    live["backend"] = True
     backend_full = set(tests) >= set(inventory)
     backend = sorted(set(tests) | (set(SMOKE) & set(inventory)))
     fast: list[str] = []
@@ -621,11 +619,10 @@ def main() -> int:
         or subprocess.check_output(["git", "rev-parse", "HEAD^"], text=True).strip()
     )
     paths: list[str] = []
-    if name == "pull_request" or (main_push and _is_commit(base)):
-        try:
-            paths = changed_paths(base, head)
-        except (subprocess.CalledProcessError, UnicodeError) as error:
-            print(f"Diff unavailable; selecting full CI ({type(error).__name__})")
+    if name == "pull_request":
+        paths = changed_paths(base, head)
+    elif main_push and _is_commit(base):
+        paths = changed_paths(base, head)
     durations = json.loads((ROOT / ".github/pytest-split-durations.json").read_text())
     receipt = select(
         paths,

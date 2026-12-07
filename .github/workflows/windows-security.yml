@@ -33,6 +33,7 @@ jobs:
       pull-requests: read
     name: Detect Windows paths
     runs-on: ${{ (fromJSON(inputs.runner_routes || '[]')[0] || fromJSON(inputs.runner || '"ubuntu-24.04"')) }}
+    timeout-minutes: 10
     outputs:
       windows: ${{ inputs.full || github.event_name != 'pull_request' || steps.paths.outputs.windows == 'true' }}
     steps:
@@ -115,6 +116,7 @@ jobs:
       contents: read
     name: Windows security script tests
     runs-on: ${{ (fromJSON(inputs.runner_routes || '[]')[1] || fromJSON(inputs.runner || '"ubuntu-24.04"')) }}
+    timeout-minutes: 10
     needs: [changes, windows-first, windows-retry]
     if: always() && !cancelled()
     steps:

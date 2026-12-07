@@ -30,6 +30,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session, object_session
 
 from preloop.models import crud, models
+from preloop.models.schemas.flow import webhook_supersedes_on_update
 from preloop.schemas.ci_execution import EventReviewBinding
 from preloop.services.publication_credentials import (
     PublicationError,
@@ -792,11 +793,11 @@ def validate_event_review_posting(
                 "An event-started review needs each project on that GitHub "
                 "App tracker, with no repository URL."
             )
-    if _webhook_mapping(webhook_config).get("supersede_on_update") is not True:
+    if not webhook_supersedes_on_update(_webhook_mapping(webhook_config)):
         raise ValueError(
-            "An event-started review needs webhook_config.supersede_on_update "
-            "set to true, so a new commit is reviewed instead of being dropped "
-            "behind the run already in progress."
+            "An event-started review needs webhook_config.concurrency.mode "
+            "set to supersede or webhook_config.supersede_on_update set to true, "
+            "so a new commit gets its own review."
         )
 
 

@@ -71,7 +71,7 @@ def test_backend_shards_partition_before_collection() -> None:
     assert "scripts/ci_postgres.py drop" in drop["run"]
     assert backend["services"]["postgres"]["ports"] == ["5432"]
     # A hang bound sized for the slower self-hosted pool, not a speed target.
-    assert backend["timeout-minutes"] <= 25
+    assert backend["timeout-minutes"] == 10
     coverage_upload = next(
         step for step in backend["steps"] if step.get("name") == "Upload coverage data"
     )
@@ -85,7 +85,6 @@ def test_backend_coverage_job_combines_shards_before_floor() -> None:
     jobs = load_ci_jobs()
     coverage = jobs["ci"]
     assert "test-backend-coverage" not in jobs
-    assert '["self-hosted","preloop-ci"]' in coverage["runs-on"]
     assert "changes" in coverage["needs"]
     assert "test-backend" in coverage["needs"]
 

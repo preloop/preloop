@@ -160,6 +160,22 @@ def test_private_canary_reports_available_timings(tmp_path: Path, result: str) -
     assert ("::warning::" in proc.stdout) == (result == "api error")
 
 
+def test_capacity_benchmark_exports_database_url_before_initialization() -> None:
+    """Apply the database URL written to GITHUB_ENV before initializing it."""
+    workflow = REPO_ROOT / ".github/workflows/runner-image.yml"
+    backend = yaml.safe_load(workflow.read_text())["jobs"]["capacity-backend"]
+    steps = backend["steps"]
+    prepare = next(
+        i
+        for i, step in enumerate(steps)
+        if "ci_postgres.py prepare" in step.get("run", "")
+    )
+    initialize = next(
+        i for i, step in enumerate(steps) if "init_db.py --force" in step.get("run", "")
+    )
+    assert prepare < initialize
+
+
 def test_helm_checks_install_pinned_helm_before_rendering() -> None:
     """Use the pinned Helm version rather than the runner image default."""
     steps = load_ci_jobs()["helm-lint"]["steps"]
@@ -174,6 +190,22 @@ def test_helm_checks_install_pinned_helm_before_rendering() -> None:
         for index, step in enumerate(steps)
         if step.get("name") == "Helm render checks (chart lint + CNPG backup wiring)"
     )
+
+
+@pytest.mark.parametrize(
+    "job",
+    (
+        "changes",
+        "fast",
+        "recover-capacity",
+        "backend-durations",
+        "cancel-fast-failure",
+        "ci",
+    ),
+)
+def test_ci_control_jobs_run_on_github_hosted(job: str) -> None:
+    """Keep CI selection, recovery, and aggregation off the private queue."""
+    assert load_ci_jobs()[job]["runs-on"] == "ubuntu-24.04"
 
 
 def test_ci_aggregator_fails_when_pick_runner_fails() -> None:
@@ -262,6 +294,35 @@ def test_routing_uses_only_hosted_and_shared_private_labels(
     ) == {"backend": expected[:1], "frontend": expected[1:], "skipped": []}
 
 
+def test_changed_paths_bootstraps_on_hosted_capacity() -> None:
+    assert load_ci_jobs()["changes"]["runs-on"] == picker.HOSTED
+
+
+def test_light_jobs_have_separate_overflow_capacity() -> None:
+    """Spend hosted capacity first and reserve the light label for small jobs."""
+    picked = picker.routes(
+        {
+            "cli_fast": 2,
+            "backend_plan": 1,
+            "leaf_docs": 1,
+            "frontend": 1,
+            "leaf_fuzz": 1,
+        },
+        1,
+        private=True,
+    )
+    assert picked == {
+        "cli_fast": [picker.HOSTED, picker.LIGHT],
+        "backend_plan": [picker.LIGHT],
+        "leaf_docs": [picker.LIGHT],
+        "frontend": [picker.PRIVATE],
+        "leaf_fuzz": [picker.PRIVATE],
+    }
+    assert picker.routes(
+        {"lint": 1, "backend": 1}, 0, private=True, light_ready=False
+    ) == {"lint": [picker.HOSTED], "backend": [picker.PRIVATE]}
+
+
 def test_queue_estimate_counts_all_hosted_platforms(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -294,6 +355,7 @@ def test_queue_estimate_counts_all_hosted_platforms(
     assert len(calls) == 3
 
 
+@pytest.mark.parametrize("partial", [False, True])
 @pytest.mark.parametrize(
     ("trusted", "api_failure", "attempt", "private"),
     [
@@ -310,6 +372,7 @@ def test_picker_credentials_and_fallback(
     api_failure: bool,
     attempt: str,
     private: bool,
+    partial: bool,
 ) -> None:
     """Only trusted sources check queue pressure, using the workflow read token."""
 
@@ -317,7 +380,7 @@ def test_picker_credentials_and_fallback(
         assert trusted and token == "workflow-token"
         if api_failure:
             raise OSError("queue unavailable")
-        return 2, False
+        return 2, partial
 
     output = tmp_path / "output"
     for key, value in {
@@ -377,6 +440,29 @@ def test_ci_uses_fresh_batches_and_keeps_platform_specific_jobs_hosted() -> None
             callee = yaml.safe_load((REPO_ROOT / workflow).read_text())
             events = callee.get("on", callee.get(True))
             assert "runner" in events["workflow_call"]["inputs"]
+
+
+def test_maintainer_updates_do_not_make_dependabot_pull_requests_trusted() -> None:
+    """Check the PR author even when a maintainer triggers a workflow."""
+    jobs = load_ci_jobs()
+    dependabot_guard = (
+        "github.event.pull_request.user.login != 'dependabot[bot]' && "
+        "github.actor != 'dependabot[bot]'"
+    )
+    for name in ("changes", "fast", "pick-runner"):
+        batch = jobs[name]["steps"][-1]["env"]
+        assert dependabot_guard in batch["TRUSTED_SOURCE"], name
+    assert dependabot_guard in jobs["fast"]["steps"][-1]["env"]["CI_BATCH"]
+    for name in (
+        "fast",
+        "recover-capacity",
+        "backend-durations",
+        "cancel-fast-failure",
+        "ci",
+    ):
+        assert jobs[name]["runs-on"] == "ubuntu-24.04", name
+    for name in ("review", "cancel-fast-failure"):
+        assert dependabot_guard in jobs[name]["if"], name
 
 
 def test_backend_jobs_have_isolated_postgres_services() -> None:
@@ -455,4 +541,29 @@ def test_review_can_use_the_image_pinned_gh_on_private_runners() -> None:
     assert pin
     assert (
         pin.group() in (REPO_ROOT / ".github/runner-image/install-tools.sh").read_text()
+    )
+
+
+@pytest.mark.parametrize("job_name", ["changes", "pick-runner", "fast"])
+def test_picker_app_token_is_limited_to_trusted_sources(job_name: str) -> None:
+    """Mint credentials only when trusted routing is enabled."""
+    steps = load_ci_jobs()[job_name]["steps"]
+    mint = next(step for step in steps if step.get("id") == "routing-token")
+    pick = next(step for step in steps if step.get("id") == "pick")
+    warning = next(
+        step
+        for step in steps
+        if step.get("name") == "Warn when runner routing falls back"
+    )
+    assert steps.index(mint) < steps.index(warning) < steps.index(pick)
+    assert warning["if"] == "steps.routing-token.outcome == 'failure'"
+    assert "::warning::" in warning["run"]
+    trust = pick["env"]["TRUSTED_SOURCE"].removeprefix("${{ ").removesuffix(" }}")
+    condition = f"vars.CI_ROUTER_APP_CLIENT_ID != '' && ({trust})"
+    assert re.sub(r"\s+", "", mint["if"]) == re.sub(r"\s+", "", condition)
+    assert mint["with"]["permission-actions"] == "read"
+    assert mint["continue-on-error"]
+    assert (
+        pick["env"]["GH_TOKEN"]
+        == "${{ steps.routing-token.outputs.token || github.token }}"
     )

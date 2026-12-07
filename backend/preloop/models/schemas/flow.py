@@ -1,5 +1,6 @@
 import json
 import re
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple, Union
 from uuid import UUID
@@ -1533,6 +1534,36 @@ class FlowNotifications(BaseModel):
     )
 
 
+def webhook_supersedes_on_update(config: Mapping[str, Any]) -> bool:
+    """Resolve the explicit supersede policy or its legacy setting."""
+    concurrency = config.get("concurrency")
+    if isinstance(concurrency, Mapping):
+        return concurrency.get("mode") == "supersede"
+    return config.get("supersede_on_update") is True
+
+
+class WebhookConcurrencyConfig(BaseModel):
+    """Policy for simultaneous deliveries of the same webhook resource."""
+
+    mode: Literal["skip", "supersede", "forward_as_note"] = "skip"
+    key: Literal["tracker_object", "project"] = "tracker_object"
+
+    @model_validator(mode="after")
+    def validate_supersede_scope(self) -> "WebhookConcurrencyConfig":
+        """Supersession refers to an older head of the same PR."""
+        if self.mode == "supersede" and self.key != "tracker_object":
+            raise ValueError("Supersede requires a pull or merge request scope")
+        return self
+
+
+class CIWebhookConfig(BaseModel):
+    """Filter raw CI deliveries before any execution starts."""
+
+    github_min_attempt: int = Field(default=1, ge=1)
+    github_workflow_paths: list[str] = Field(default_factory=list)
+    daily_execution_limit: int | None = Field(default=None, ge=1)
+
+
 class WebhookConfig(BaseModel):
     """Configuration for webhook triggers."""
 
@@ -1551,6 +1582,9 @@ class WebhookConfig(BaseModel):
             "for webhook triggers; unset on flows triggered by tracker events)"
         ),
     )
+    concurrency: WebhookConcurrencyConfig | None = None
+    ci: CIWebhookConfig | None = None
+
     azure_review_label: Optional[str] = Field(
         default="preloop-review",
         min_length=1,
@@ -1580,9 +1614,23 @@ class WebhookConfig(BaseModel):
         ),
     )
 
+    @model_validator(mode="after")
+    def validate_ci_scope(self) -> "WebhookConfig":
+        """Native CI events carry a project identity."""
+        if (
+            self.ci is not None
+            and self.concurrency
+            and self.concurrency.key != "project"
+        ):
+            raise ValueError("Native CI concurrency requires project scope")
+        return self
+
 
 class WebhookConfigResponse(BaseModel):
     """Webhook settings on a flow response, without ingress credentials."""
+
+    concurrency: WebhookConcurrencyConfig | None = None
+    ci: CIWebhookConfig | None = None
 
     azure_review_label: Optional[str] = Field(
         default="preloop-review",

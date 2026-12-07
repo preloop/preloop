@@ -135,6 +135,15 @@ COALESCE_EXEMPT_EVENT_TYPES: frozenset = frozenset(
 PR_OBJECT_KINDS: frozenset = frozenset({"pr", "merge_request"})
 
 
+def _configured_concurrency_mode(flow: Any) -> str | None:
+    """Return the explicit concurrency mode, when set."""
+    config = getattr(flow, "webhook_config", None)
+    if not isinstance(config, dict):
+        return None
+    concurrency = config.get("concurrency")
+    return concurrency.get("mode", "skip") if isinstance(concurrency, dict) else None
+
+
 def flow_supersedes_on_update(flow: Any) -> bool:
     """Whether a new head on a pull request stops this flow's older run.
 
@@ -142,8 +151,10 @@ def flow_supersedes_on_update(flow: Any) -> bool:
     Off by default, so a flow that wants every head reviewed keeps today's
     behaviour; the Pull Request Reviewer preset turns it on.
     """
+    from preloop.models.schemas.flow import webhook_supersedes_on_update
+
     config = getattr(flow, "webhook_config", None)
-    return isinstance(config, dict) and config.get("supersede_on_update") is True
+    return isinstance(config, dict) and webhook_supersedes_on_update(config)
 
 
 def flow_handles_pr_close(flow: Any) -> bool:
@@ -1753,6 +1764,7 @@ class FlowTriggerService:
         source_execution: Optional[FlowExecution] = None,
         authorization_context: AuthorizationContext | None = None,
         ci_review_binding: Optional[Dict[str, Any]] = None,
+        apply_webhook_concurrency: bool = False,
     ) -> Any:
         """Create (or reuse) a PENDING execution and hand it to a worker or local task.
 
@@ -1904,6 +1916,15 @@ class FlowTriggerService:
                 if retry_of_execution_id is not None
                 else delivery_key_for_event(event_data)
             )
+            if (
+                apply_webhook_concurrency
+                and source_execution is None
+                and retry_of_execution_id is None
+                and not test_mode
+            ):
+                _, admitted = self._admit_configured_webhook(flow, event_data)
+                if admitted is not None:
+                    return None
             try:
                 execution = crud_flow_execution.create(self.db, obj_in=execution_data)
                 if delivery_key:
@@ -2916,7 +2937,12 @@ class FlowTriggerService:
                     # Check for a running execution with the same repo + commit SHA.
                     # This catches duplicate events for the same commit
                     # (e.g., push + PR update when description is edited).
-                    if commit_sha and account_id:
+                    if (
+                        commit_sha
+                        and account_id
+                        and _configured_concurrency_mode(flow)
+                        not in {"skip", "forward_as_note"}
+                    ):
                         existing = self._find_running_execution_for_commit(
                             flow.id, commit_sha, account_id, repo_key=repo_key
                         )
@@ -3018,6 +3044,8 @@ class FlowTriggerService:
                     if (
                         account_id
                         and event_type not in COALESCE_EXEMPT_EVENT_TYPES
+                        and _configured_concurrency_mode(flow)
+                        not in {"skip", "forward_as_note"}
                         and not is_triage_flow(self.db, flow)
                     ):
                         object_key = self._extract_tracker_object_key(event_data)
@@ -3169,8 +3197,17 @@ class FlowTriggerService:
                         nats_client=nats_client,
                         source_execution=source_execution,
                         ci_review_binding=binding_document,
+                        **(
+                            {"apply_webhook_concurrency": True}
+                            if _configured_concurrency_mode(flow)
+                            in {"skip", "forward_as_note"}
+                            else {}
+                        ),
                     )
-                    if getattr(execution, "status", None) != "FAILED":
+                    if (
+                        execution is not None
+                        and getattr(execution, "status", None) != "FAILED"
+                    ):
                         logger.info(
                             "Flow '%s' (%s) execution initiated", flow.name, flow.id
                         )
@@ -3521,6 +3558,42 @@ class FlowTriggerService:
         logger.info(f"Scheduled execution initiated for flow '{flow.name}' ({flow.id})")
         return "triggered"
 
+    def _admit_configured_webhook(
+        self, flow: Flow, event: Dict[str, Any]
+    ) -> tuple[str | None, Dict[str, Any] | None]:
+        """Run concurrency admission in the transaction that creates the run."""
+        from preloop.models.schemas.flow import (
+            CIWebhookConfig,
+            WebhookConcurrencyConfig,
+        )
+        from preloop.services.flow_webhook_admission import admit
+
+        config = flow.webhook_config or {}
+        concurrency = (
+            WebhookConcurrencyConfig.model_validate(config["concurrency"])
+            if config.get("concurrency") is not None
+            else None
+        )
+        ci = None
+        delivery_key = delivery_key_for_event(event)
+        if event.get("_native_ci"):
+            ci = CIWebhookConfig.model_validate(config["ci"])
+            payload = event["payload"]
+            delivery_key = (
+                f"delivery:native-ci:{payload['project_id']}:"
+                f"{payload['run_id']}:{payload['attempt']}"
+            )
+            if concurrency is None:
+                concurrency = WebhookConcurrencyConfig(
+                    key="project", mode="forward_as_note"
+                )
+        if concurrency is None and ci is None:
+            return delivery_key, None
+        result = admit(self, flow, event, concurrency, ci, delivery_key)
+        if result is not None:
+            self.db.commit()
+        return delivery_key, result
+
     def _require_revision(
         self, flow_id: uuid.UUID, expected: Optional[RevisionCondition]
     ) -> None:
@@ -3566,12 +3639,15 @@ class FlowTriggerService:
         authorization_context: AuthorizationContext | None = None,
         expected_revision: Optional[RevisionCondition] = None,
         evaluate_precheck: bool = False,
+        webhook_revision: int | None = None,
     ) -> Dict[str, Any]:
         """
         Manually trigger a flow execution for testing purposes or as a retry.
 
         Args:
             flow_id: The ID of the flow to trigger
+            webhook_revision: Revision verified by the direct webhook entry
+                point. Enables configured webhook admission.
             test_mode: Whether this is a test execution
             trigger_event_data: Optional custom trigger event data for testing
             retry_of_execution_id: If this is a retry, the ID of the original execution
@@ -3789,6 +3865,24 @@ class FlowTriggerService:
         self._require_revision(flow_id, expected_revision)
         coalesced = False
         triage_flow = is_triage_flow(self.db, flow)
+        delivery_key = None
+        if webhook_revision is not None:
+            current_revision = crud_flow.lock_revision(self.db, flow_id=flow_id)
+            if current_revision is None:
+                self.db.rollback()
+                raise ValueError(f"Flow {flow_id} not found")
+            if current_revision != webhook_revision:
+                self.db.rollback()
+                raise FlowRevisionMismatchError(current_revision)
+            if triage_flow:
+                raise ValueError(
+                    "Webhook concurrency cannot replace issue triage admission"
+                )
+            delivery_key, admitted = self._admit_configured_webhook(
+                flow, trigger_details
+            )
+            if admitted is not None:
+                return admitted
         if triage_flow:
             if (
                 parent_execution_id is not None
@@ -3812,6 +3906,8 @@ class FlowTriggerService:
             trigger_details = execution.trigger_event_details
         else:
             execution = crud_flow_execution.create(self.db, obj_in=execution_data)
+            if delivery_key:
+                execution.webhook_delivery_key = delivery_key
             if conversation is not None:
                 conversations.bind_execution(self.db, conversation, execution.id)
             self.db.commit()

@@ -35,26 +35,20 @@ includes the Node runtime used by JavaScript actions.
 
 | Direct `ci.yml` Linux job | Image and workflow requirements |
 | --- | --- |
-| `changes` | Python, Git, Bash, `gh`, `jq`, tar and Actions cache/artifact tools. |
 | `pick-runner` | Git, Bash, `curl`, `jq`, coreutils `timeout`, Actions REST API. |
 | `requirements-resolve` | Python 3.11 + venv and pip 25.2, hash-pinned locks, `jq`, Docker CLI for changed image recipes on PRs. |
 | `lint` | Python 3.11 + venv, uv 0.13.5, hash-pinned lint/test tools, Node 22 + npm, Git and pre-commit hook toolchains. |
 | `backend-fast` | Python 3.11 + venv, uv 0.13.5, locked dependencies and Postgres 16 with pgvector. |
 | `cli-fast` | Go 1.26.11 from `cli/go.mod`, Git, C toolchain for cgo. |
 | `test-cli-linux` | Go 1.26.11, Git, C toolchain, curl and Bash for installer fixtures. |
-| `fast` | Python standard library. |
-| `recover-capacity` | Bash, `curl`, `jq`, grep and Actions write permission. Only runs when recovery is required. |
 | `helm-lint` | Helm 3.19.0, POSIX shell, Python 3.11 + venv, uv 0.13.5, Docker for the nginx smoke test. |
 | `backend-plan` | Python, Git, Actions cache and artifacts. |
 | `test-backend` | Python 3.11 + venv, uv 0.13.5, Postgres 16 + pgvector, Go 1.26.11 for CLI integration fixtures, local Docker and artifact tools. The serial group stays serial. |
-| `backend-durations` | Python, JUnit artifacts and Actions cache. |
 | `test-frontend` | Node 22 + npm, Playwright 1.65.1 Chromium and system libraries. |
 | `test-runtime-plugins` | Python 3.11 + venv, uv 0.13.5, Node 22 + npm, Git and Bash. |
 | `test-egress-proxy` | Go 1.26.10 from `environments/egress-proxy/go.mod`, Git, gcc for `go test -race`. |
 | `test-browser-profile` | Go 1.26.10, Node 22 + npm, locked Playwright MCP Chromium, Python 3.11 + venv and uv 0.13.5. |
 | `cli-vuln-scan` | Go 1.26.11 and `govulncheck` 1.7.0 installed by the job. |
-| `cancel-fast-failure` | Bash and `curl` with Actions write permission. Only runs for a failing fast gate on a trusted PR. |
-| `ci` | Python 3.11 + venv, coverage from the hashed lock, `jq`, Git, Codecov and Actions artifacts. |
 
 `test-cli-windows` and the Windows and macOS matrix legs use their own OS.
 The called workflows use the following tools and services.
@@ -416,11 +410,23 @@ GitHub can reuse those outputs when a retry skips a successful picker.
    includes queued and running hosted Linux, Windows and macOS jobs from all
    workflows in this repository. If other repositories share the allowance,
    set the variable to the budget available to this repository.
-2. Queue overflow on `[self-hosted, preloop-ci]`. Any eligible private
-   runner may claim the job. The fixed AWS execution, dip and other local
-   runners are always available to claim work before the scaler adds
-   capacity. Pool labels only identify registrations for monitoring and
-   draining, including `preloop-ci-pool-asg` on newly launched instances.
+2. Queue light overflow on `[self-hosted, preloop-ci-light]`. The picker
+   reserves this label for lint, requirements resolution, CLI Fast, plans,
+   docs, Helm lint and workflow lint.
+3. Queue other overflow on `[self-hosted, preloop-ci]`. At rollout,
+   replace `preloop-ci` with `preloop-ci-light` on execution-host runner
+   registrations, including their registration templates. Leave the common
+   label on the general-purpose pools and autoscaled runners. The control
+   jobs that start or close the workflow use GitHub-hosted Ubuntu. Pull
+   requests against a base that predates light routing keep light jobs hosted.
+
+The current GitHub Free plan allows 20 concurrent standard hosted jobs,
+including up to five macOS jobs. Grant a dedicated GitHub App repository
+Actions read and install it on this repository only. Store the App PEM as
+`CI_ROUTER_APP_PRIVATE_KEY`, then set `CI_ROUTER_APP_CLIENT_ID` to the App's
+client ID. The picker requests a repository-scoped token on trusted events.
+If a mint attempt fails, CI emits a warning and takes the snapshot using
+the workflow's repository token.
 
 The shared AWS autoscaler monitors GitHub's `workflow_job: queued` events
 for the common label pair and pending GitLab jobs that match the shared
@@ -429,18 +435,17 @@ runner can take it, then scales in idle AWS capacity. Burst instances
 register on both forges. The external controller checks that work is still
 pending before provisioning and deduplicates events by forge and job ID.
 
-The picker uses the workflow token (Actions read) for one bounded queue
-estimate. GitHub's REST API exposes job labels per run, so the estimate
-reads up to 16 runs' job pages once per batch. A truncated estimate assumes
-hosted is full. A failed API read leaves dynamically routed jobs on hosted
-runners. Use the organization Actions usage view during sustained queue
+The picker uses the App installation token when available and the workflow
+token otherwise. GitHub's REST API exposes job labels per run, so the estimate
+reads up to 16 runs' job pages once per batch. A truncated sample still
+uses the observed demand to allocate hosted slots and logs that the estimate
+is partial. A failed API read leaves dynamically routed jobs on hosted runners. Use the organization Actions usage view during sustained queue
 pressure to verify the default allowance.
 
 Trusted pushes, main's scheduled CI and same-repository pull requests
 excluding Dependabot can route privately. Forks, Dependabot, merge queue
-and manual runs use hosted capacity. For trusted runs the initial selector
-and fixed control jobs use the generic private queue so a saturated hosted
-queue cannot delay routing. Windows installers, Defender and Pester tests,
+and manual runs use hosted capacity. The initial selector and fixed control
+jobs always run on GitHub-hosted Ubuntu. Windows installers, Defender and Pester tests,
 and Windows and macOS parity legs need their corresponding operating systems.
 
 ### Test and runner retries
@@ -477,7 +482,7 @@ A missing `CI_RUNNER_READ_TOKEN` disables offline-runner inference.
 `ci-selection` artifact. Security and CI paths widen the job set.
 `scripts/run_backend_shard.py plan --budget` discovers test files from the
 pytest configuration and packs them longest first. The plan includes a
-five-minute predicted wall-time cap with allowances for setup, collection and
+four-minute predicted wall-time cap with allowances for setup, collection and
 cleanup. Most files run whole. When a file exceeds the budget, the planner
 assigns its recorded test nodes to groups and distributes unseen nodes
 across those groups. Regular shards run pytest-xdist with

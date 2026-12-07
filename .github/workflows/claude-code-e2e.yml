@@ -40,6 +40,7 @@ jobs:
       contents: read
     name: Latest Claude Agent SDK
     runs-on: ${{ fromJSON(inputs.runner || '"ubuntu-24.04"') }}
+    timeout-minutes: 10
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository

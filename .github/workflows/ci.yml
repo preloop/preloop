@@ -64,9 +64,10 @@ jobs:
   # ==========================================================================
 
   changes:
-    # GitHub requires an initial runner before any in-workflow picker can run.
+    # Bootstrap on hosted capacity before the picker can observe the queue.
     name: Detect changed paths
-    runs-on: ${{ fromJSON((github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')) && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
       # Read earlier CI runs to find the last green `main` commit.
@@ -96,6 +97,11 @@ jobs:
       frontend_count: ${{ steps.frontend.outputs.count }}
       frontend_groups: ${{ steps.frontend.outputs.groups }}
       routes: ${{ steps.pick.outputs.routes }}
+      light_ready: ${{ steps.light-pool.outputs.ready }}
+      evidence_backend: ${{ steps.reuse.outputs.evidence_backend }}
+      evidence_frontend: ${{ steps.reuse.outputs.evidence_frontend }}
+      evidence_plugins: ${{ steps.reuse.outputs.evidence_plugins }}
+      evidence_cli: ${{ steps.reuse.outputs.evidence_cli }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -127,12 +133,69 @@ jobs:
           path: ci-selection.json
           retention-days: 30
 
+      - name: Mint read-only token for runner routing
+        id: routing-token
+        if: >-
+          vars.CI_ROUTER_APP_CLIENT_ID != '' &&
+          (github.event_name == 'push' ||
+          (github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
+          (github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]' &&
+          github.actor != 'dependabot[bot]'))
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.CI_ROUTER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CI_ROUTER_APP_PRIVATE_KEY }}
+          permission-actions: read
+      - name: Warn when runner routing falls back
+        if: steps.routing-token.outcome == 'failure'
+        run: >-
+          echo "::warning::Runner routing fell back to the workflow token.
+          Check the GitHub App installation and CI_ROUTER_APP credentials."
+      - name: Verify checkout ${{ github.sha }}
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+
+      - name: Find successful identical-input tests
+        id: reuse
+        if: github.event_name == 'pull_request' && steps.out.outputs.full != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          planner="$(mktemp)"
+          trap 'rm -f "$planner"' EXIT
+          if git show "$BASE_SHA:scripts/ci/reuse_tests.py" > "$planner"; then
+            python3 -I "$planner"
+          else
+            echo "Trusted reuse planner missing on base; running fresh tests."
+          fi
+
+      - name: Check light runner rollout
+        id: light-pool
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # The dedicated runner label is installed when this routing lands.
+          ready=true
+          if [[ -n "$BASE_SHA" ]] &&
+            ! git grep -q '^LIGHT_JOBS = ' "$BASE_SHA" -- .github/scripts/pick_runners.py; then
+            ready=false
+          fi
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+
       - name: Pick runners for the next batch
         id: pick
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.routing-token.outputs.token || github.token }}
           CI_HOSTED_MAX: ${{ vars.CI_HOSTED_MAX }}
-          TRUSTED_SOURCE: ${{ github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
+          CI_LIGHT_READY: ${{ steps.light-pool.outputs.ready }}
+          TRUSTED_SOURCE: ${{ github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]') }}
           CI_BATCH: >-
             {
               "lint": 1,
@@ -165,16 +228,37 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
           sparse-checkout: .github/scripts
+      - name: Mint read-only token for runner routing
+        id: routing-token
+        if: >-
+          vars.CI_ROUTER_APP_CLIENT_ID != '' &&
+          (github.event_name == 'push' ||
+          (github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
+          (github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]' &&
+          github.actor != 'dependabot[bot]'))
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.CI_ROUTER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CI_ROUTER_APP_PRIVATE_KEY }}
+          permission-actions: read
+      - name: Warn when runner routing falls back
+        if: steps.routing-token.outcome == 'failure'
+        run: >-
+          echo "::warning::Runner routing fell back to the workflow token.
+          Check the GitHub App installation and CI_ROUTER_APP credentials."
       - name: Pick runners for the next batch
         id: pick
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.routing-token.outputs.token || github.token }}
           CI_HOSTED_MAX: ${{ vars.CI_HOSTED_MAX }}
-          TRUSTED_SOURCE: ${{ github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
+          TRUSTED_SOURCE: ${{ github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]') }}
           CI_BATCH: >-
             {
-              "backend": ${{ needs.backend-plan.outputs.count || '0' }},
-              "frontend": ${{ needs.changes.outputs.frontend_count || '0' }}
+              "backend": ${{ needs.changes.outputs.evidence_backend == '' && needs.backend-plan.outputs.count || '0' }},
+              "frontend": ${{ needs.changes.outputs.evidence_frontend == '' && needs.changes.outputs.frontend_count || '0' }}
             }
         run: bash .github/scripts/pick-runners.sh
 
@@ -256,6 +340,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' }}
     runs-on: ${{ (fromJSON(needs.changes.outputs.routes || '{}').lint[0] || 'ubuntu-24.04') }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -322,7 +407,7 @@ jobs:
     runs-on: ${{ (fromJSON(needs.changes.outputs.routes || '{}').backend_fast[0] || 'ubuntu-24.04') }}
     needs: changes
     if: needs.changes.outputs.backend == 'true'
-    timeout-minutes: 15
+    timeout-minutes: 10
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -433,7 +518,7 @@ jobs:
     permissions:
       contents: read
     runs-on: ${{ (fromJSON(needs.fast.outputs.routes || '{}').test_cli_linux[0] || 'ubuntu-24.04') }}
-    timeout-minutes: 15
+    timeout-minutes: 10
     # The hosted image exports XDG_*; Go treats an empty value as unset, so
     # os.UserConfigDir/UserCacheDir follow the test's sandboxed HOME.
     env:
@@ -459,7 +544,8 @@ jobs:
     permissions:
       contents: read
       actions: read
-    runs-on: ${{ fromJSON((github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')) && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     needs: [changes, lint, requirements-resolve, backend-fast, cli-fast]
     if: always() && !cancelled()
     outputs:
@@ -483,17 +569,39 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
           sparse-checkout: .github/scripts
+      - name: Mint read-only token for runner routing
+        id: routing-token
+        if: >-
+          vars.CI_ROUTER_APP_CLIENT_ID != '' &&
+          (github.event_name == 'push' ||
+          (github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
+          (github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]' &&
+          github.actor != 'dependabot[bot]'))
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.CI_ROUTER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CI_ROUTER_APP_PRIVATE_KEY }}
+          permission-actions: read
+      - name: Warn when runner routing falls back
+        if: steps.routing-token.outcome == 'failure'
+        run: >-
+          echo "::warning::Runner routing fell back to the workflow token.
+          Check the GitHub App installation and CI_ROUTER_APP credentials."
       - name: Pick runners for the next batch
         id: pick
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.routing-token.outputs.token || github.token }}
           CI_HOSTED_MAX: ${{ vars.CI_HOSTED_MAX }}
-          TRUSTED_SOURCE: ${{ github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
+          CI_LIGHT_READY: ${{ needs.changes.outputs.light_ready }}
+          TRUSTED_SOURCE: ${{ github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]') }}
           CI_BATCH: >-
             {
               "test_cli_linux": ${{ (needs.changes.outputs.cli == 'true') && '1' || '0' }},
               "helm_lint": ${{ (needs.changes.outputs.helm == 'true') && '1' || '0' }},
-              "test_runtime_plugins": ${{ (needs.changes.outputs.plugins == 'true') && '1' || '0' }},
+              "test_runtime_plugins": ${{ (needs.changes.outputs.plugins == 'true' && needs.changes.outputs.evidence_plugins == '') && '1' || '0' }},
               "test_egress_proxy": ${{ (needs.changes.outputs.egress == 'true') && '1' || '0' }},
               "test_browser_profile": ${{ (needs.changes.outputs.browser == 'true') && '1' || '0' }},
               "cli_vuln_scan": 1,
@@ -507,7 +615,7 @@ jobs:
               "leaf_release_validation": ${{ (needs.changes.outputs.release_validation == 'true') && '1' || '0' }},
               "leaf_upgrade": ${{ (needs.changes.outputs.upgrade == 'true') && '1' || '0' }},
               "leaf_claude": ${{ (needs.changes.outputs.claude == 'true') && '1' || '0' }},
-              "review": ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && vars.PRELOOP_PROD_REVIEW == 'enabled') && '1' || '0' }},
+              "review": ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' && vars.PRELOOP_PROD_REVIEW == 'enabled') && '1' || '0' }},
               "full_codeql": ${{ (github.event_name != 'pull_request' && github.event_name != 'push') && '5' || '0' }},
               "full_secret_scan": ${{ (github.event_name != 'pull_request' && github.event_name != 'push') && '1' || '0' }},
               "full_zizmor": ${{ (github.event_name != 'pull_request' && github.event_name != 'push') && '1' || '0' }}
@@ -516,7 +624,7 @@ jobs:
 
   review:
     needs: fast
-    if: ${{ !cancelled() && needs.fast.result == 'success' && (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
+    if: ${{ !cancelled() && needs.fast.result == 'success' && (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]') }}
     permissions:
       contents: read
       pull-requests: read
@@ -538,7 +646,8 @@ jobs:
     permissions:
       contents: read
       actions: write
-    runs-on: ${{ fromJSON((github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')) && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - name: Start bounded trusted recovery
         env:
@@ -567,6 +676,7 @@ jobs:
       contents: read
     name: Helm Chart Checks
     runs-on: ${{ (fromJSON(needs.fast.outputs.routes || '{}').helm_lint[0] || 'ubuntu-24.04') }}
+    timeout-minutes: 10
     needs: [changes, fast]
     if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.helm == 'true') }}
     steps:
@@ -678,9 +788,8 @@ jobs:
     name: Backend Tests (${{ matrix.group }}/${{ needs.backend-plan.outputs.count }})
     runs-on: ${{ (fromJSON(needs.pick-runner.outputs.routes || '{}').backend[strategy.job-index] || 'ubuntu-24.04') }}
     needs: [changes, backend-plan, pick-runner]
-    if: ${{ !cancelled() && needs.backend-plan.result == 'success' && needs.pick-runner.result == 'success' && needs.changes.outputs.backend == 'true' }}
-    # Reserve time for database setup and cleanup even when pytest retries.
-    timeout-minutes: 25
+    if: ${{ !cancelled() && needs.backend-plan.result == 'success' && needs.pick-runner.result == 'success' && needs.changes.outputs.backend == 'true' && needs.changes.outputs.evidence_backend == '' }}
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -906,7 +1015,7 @@ jobs:
     permissions:
       contents: read
     name: Refresh backend test durations
-    runs-on: ${{ fromJSON((github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')) && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"') }}
+    runs-on: ubuntu-24.04
     needs: [changes, backend-plan, test-backend]
     if: ${{ !cancelled() && needs.test-backend.result == 'success' && needs.changes.outputs.backend_full == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
     timeout-minutes: 10
@@ -946,9 +1055,8 @@ jobs:
     name: ${{ matrix.name }}
     runs-on: ${{ (fromJSON(needs.pick-runner.outputs.routes || '{}').frontend[strategy.job-index] || 'ubuntu-24.04') }}
     needs: [changes, pick-runner]
-    if: ${{ !cancelled() && needs.pick-runner.result == 'success' && needs.changes.outputs.frontend == 'true' }}
-    # The CSP crawl has its own 15-minute deadline after setup and build.
-    timeout-minutes: 25
+    if: ${{ !cancelled() && needs.pick-runner.result == 'success' && needs.changes.outputs.frontend == 'true' && needs.changes.outputs.evidence_frontend == '' }}
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -1096,8 +1204,8 @@ jobs:
     name: Runtime Plugin Tests
     runs-on: ${{ (fromJSON(needs.fast.outputs.routes || '{}').test_runtime_plugins[0] || 'ubuntu-24.04') }}
     needs: [changes, fast]
-    if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.plugins == 'true') }}
-    timeout-minutes: 30
+    if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.plugins == 'true') && needs.changes.outputs.evidence_plugins == '' }}
+    timeout-minutes: 10
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1224,8 +1332,9 @@ jobs:
       contents: read
     name: CLI Tests (Windows)
     runs-on: windows-latest
+    timeout-minutes: 10
     needs: [changes, fast]
-    if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.cli == 'true') }}
+    if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.cli == 'true') && needs.changes.outputs.evidence_cli == '' }}
 
     defaults:
       run:
@@ -1269,6 +1378,7 @@ jobs:
       contents: read
     name: Egress Proxy
     runs-on: ${{ (fromJSON(needs.fast.outputs.routes || '{}').test_egress_proxy[0] || 'ubuntu-24.04') }}
+    timeout-minutes: 10
     needs: [changes, fast]
     if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.egress == 'true') }}
     defaults:
@@ -1306,7 +1416,7 @@ jobs:
     runs-on: ${{ (fromJSON(needs.fast.outputs.routes || '{}').test_browser_profile[0] || 'ubuntu-24.04') }}
     needs: [changes, fast]
     if: ${{ !cancelled() && needs.fast.result == 'success' && (needs.changes.outputs.browser == 'true') }}
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1385,6 +1495,7 @@ jobs:
     needs: [fast]
     if: ${{ !cancelled() && needs.fast.result == 'success' }}
     runs-on: ${{ (fromJSON(needs.fast.outputs.routes || '{}').cli_vuln_scan[0] || 'ubuntu-24.04') }}
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: cli
@@ -1573,8 +1684,9 @@ jobs:
   cancel-fast-failure:
     name: Cancel after fast failure
     needs: [changes, lint, requirements-resolve, backend-fast, cli-fast]
-    if: failure() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
-    runs-on: ${{ fromJSON((github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')) && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"') }}
+    if: failure() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       actions: write
     steps:
@@ -1597,8 +1709,8 @@ jobs:
       actions: read
       pull-requests: read
     name: CI
-    runs-on: ${{ fromJSON((github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')) && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"') }}
-    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     if: always() && !cancelled()
     needs:
       - changes

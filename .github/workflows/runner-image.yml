@@ -31,7 +31,7 @@ jobs:
   validate:
     if: (github.event_name == 'pull_request' || github.ref != 'refs/heads/main') && !inputs.capacity_test
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,7 +50,7 @@ jobs:
   publish:
     if: github.repository == 'preloop/preloop' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.capacity_test
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     permissions:
       contents: read
       packages: write
@@ -94,7 +94,7 @@ jobs:
     if: github.repository == 'preloop/preloop' && github.event_name == 'workflow_dispatch' && inputs.capacity_test
     name: Capacity backend group ${{ matrix.group }} (${{ matrix.runner_type }})
     runs-on: ${{ fromJSON(matrix.runner_type == 'private' && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"') }}
-    timeout-minutes: 25
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -142,11 +142,12 @@ jobs:
           go-version-file: cli/go.mod
           cache: false
 
-      - name: Prepare Postgres and backend plan
+      - name: Prepare Postgres
         env:
           PRELOOP_CI_POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
+        run: python scripts/ci_postgres.py prepare
+      - name: Initialize database and plan backend shards
         run: |
-          python scripts/ci_postgres.py prepare
           python scripts/init_db.py --force
           python scripts/run_backend_shard.py plan --budget \
             --durations .github/backend-shard-durations.json --out backend-shard-plan.json
@@ -165,7 +166,7 @@ jobs:
     if: github.repository == 'preloop/preloop' && github.event_name == 'workflow_dispatch' && inputs.capacity_test
     name: Capacity CLI Fast (${{ matrix.runner_type }})
     runs-on: ${{ fromJSON(matrix.runner_type == 'private' && '["self-hosted","preloop-ci"]' || '"ubuntu-24.04"') }}
-    timeout-minutes: 15
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:

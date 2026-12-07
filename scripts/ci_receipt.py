@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import statistics
 import subprocess
 from typing import Any
@@ -42,6 +43,33 @@ JOB_PATHS = {
 }
 SCANNERS = {"full-codeql", "full-secret-scan", "full-zizmor"}
 ALWAYS = {"changes", "pick-runner", "fast", "lint", "cli-vuln-scan"}
+REUSABLE = {
+    "test-backend": "backend",
+    "test-backend-coverage": "backend",
+    "test-frontend": "frontend",
+    "test-runtime-plugins": "plugins",
+    "test-cli-windows": "cli",
+}
+
+
+def reuse_evidence(
+    outputs: dict[str, str], event: str, *, fork: bool
+) -> dict[str, str]:
+    """Report only explicit prior-run evidence on a normal, trusted PR."""
+    evidence = {
+        suite: outputs[f"evidence_{suite}"]
+        for suite in set(REUSABLE.values())
+        if outputs.get(f"evidence_{suite}")
+    }
+    if evidence and (event != "pull_request" or fork or outputs.get("full") != "false"):
+        raise ValueError("This CI run requires fresh validation")
+    for source in evidence.values():
+        if not re.fullmatch(
+            r"https://github\.com/[\w.-]+/[\w.-]+/actions/runs/[1-9]\d*/attempts/[1-9]\d*",
+            source,
+        ):
+            raise ValueError("Invalid identical-input test evidence URL")
+    return evidence
 
 
 def validate(needs: dict[str, Any], event: str, *, fork: bool = False) -> None:
@@ -50,6 +78,7 @@ def validate(needs: dict[str, Any], event: str, *, fork: bool = False) -> None:
     if set(needs) != expected_jobs:
         raise ValueError("Aggregate job inventory differs from the coverage contract")
     outputs = needs["changes"]["outputs"]
+    evidence = reuse_evidence(outputs, event, fork=fork)
     for job, value in needs.items():
         expected = "success"
         if job in JOB_PATHS:
@@ -57,6 +86,8 @@ def validate(needs: dict[str, Any], event: str, *, fork: bool = False) -> None:
             if selected not in {"true", "false"}:
                 raise ValueError(f"Invalid selection output for {job}")
             expected = "success" if selected == "true" else "skipped"
+            if REUSABLE.get(job) in evidence:
+                expected = "skipped"
         if job in SCANNERS and event in {"pull_request", "push"}:
             expected = "skipped"  # independent every-PR and main/tag scanner workflows
         if job == "leaf-claude" and fork and value["result"] in {"success", "skipped"}:
@@ -157,11 +188,9 @@ def fetch_jobs(api: GitHub, run_id: str) -> tuple[list[dict[str, Any]], str | No
 def main() -> None:
     """Fail closed and upload an immutable candidate/timing receipt."""
     needs = json.loads(os.environ["CI_NEEDS"])
-    validate(
-        needs,
-        os.environ["GITHUB_EVENT_NAME"],
-        fork=os.environ.get("CI_FORK") == "true",
-    )
+    event = os.environ["GITHUB_EVENT_NAME"]
+    fork = os.environ.get("CI_FORK") == "true"
+    validate(needs, event, fork=fork)
     api = GitHub(os.environ["GITHUB_REPOSITORY"])
     selection = json.loads(Path("ci-selection.json").read_text())
     jobs, timings_error = fetch_jobs(api, os.environ["GITHUB_RUN_ID"])
@@ -174,6 +203,7 @@ def main() -> None:
             (j["completed_at"] for j in jobs if j["name"] == "CI Fast"), None
         ),
         "results": {k: v["result"] for k, v in needs.items()},
+        "reused_tests": reuse_evidence(needs["changes"]["outputs"], event, fork=fork),
         "full_validation": selection["full"],
         "runner_availability": needs["pick-runner"].get("outputs", {}),
     }
