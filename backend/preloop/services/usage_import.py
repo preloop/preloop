@@ -394,7 +394,8 @@ def sync_runtime_session_for_record(
 
     Title and summary come from record metadata: ``session_title`` always
     wins, ``session_title_default`` only fills an empty title, and
-    ``session_summary`` replaces the summary. Those writes also reconcile
+    ``session_summary`` only fills an empty summary (the gateway summary job
+    is its writer). Those writes also reconcile
     the session's ``session_summary`` search chunk, so a pushed title is
     findable the same way a plugin title is. An opt-in ``transcript`` is
     stored separately via :func:`add_transcript_activities`, after the

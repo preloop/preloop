@@ -255,7 +255,8 @@ class UsageIngestRecord(BaseModel):
             "Small JSON object. Recognized session keys: `session_title` "
             "(sets the runtime session title), `session_title_default` "
             "(fills the title only while it is empty) and `session_summary` "
-            "(replaces the runtime session summary)."
+            "(fills the runtime session summary only while it is empty; the "
+            "gateway summary job owns it after that)."
         ),
     )
     transcript: Optional[List[UsageIngestTranscriptMessage]] = Field(
