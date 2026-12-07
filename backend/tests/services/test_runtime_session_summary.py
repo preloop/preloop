@@ -828,3 +828,98 @@ def test_internal_purpose_row_is_priced_and_skips_session_side_effects(
         )
         == 0
     )
+
+
+@pytest.mark.parametrize(
+    ("client_purpose", "stored"),
+    [
+        (["x"], None),
+        ({"nested": "object"}, None),
+        ("session_summary", None),
+        ("session_title", None),
+        ("replay_validation", "replay_validation"),
+    ],
+)
+def test_client_supplied_purpose_never_drops_or_disguises_usage(
+    db_session: Any, test_user: Any, client_purpose: Any, stored: str | None
+) -> None:
+    """A request body's ``metadata.purpose`` cannot unbill or relabel a call."""
+    from preloop.models.crud import crud_ai_model, crud_api_usage
+
+    model = crud_ai_model.create_with_account(
+        db_session,
+        obj_in={
+            "name": "Example client model",
+            "model_identifier": "example-client",
+            "provider_name": "openai-compatible",
+            "api_endpoint": "https://models.example.com/v1",
+            "api_key": "synthetic-test-key",
+            "model_parameters": {},
+            "meta_data": {
+                "gateway": {"enabled": True, "model_alias": "example-client"},
+                "pricing": {"input_price_per_1k": 0.01, "output_price_per_1k": 0.02},
+            },
+        },
+        account_id=test_user.account_id,
+    )
+    service = OpenAIGatewayService(
+        db_session, ModelGatewayAuthContext(token="test", user=test_user)
+    )
+    service._begin_request_accounting()
+    with patch(
+        "preloop.models.crud.telemetry_ingest.CRUDTelemetryIngest.supersede_for_gateway_row"
+    ) as supersede:
+        service._record_gateway_request(
+            endpoint="/openai/v1/chat/completions",
+            method="POST",
+            status_code=200,
+            duration=0.2,
+            ai_model=model,
+            requested_model="example-client",
+            response_payload=None,
+            upstream_response={
+                "usage": {"prompt_tokens": 1000, "completion_tokens": 0}
+            },
+            endpoint_kind="chat_completions",
+            request_payload={
+                "messages": [{"role": "user", "content": "hi"}],
+                "metadata": {"purpose": client_purpose},
+            },
+        )
+    # Client traffic always offers its row to client telemetry.
+    supersede.assert_called_once()
+    row = (
+        db_session.query(models.ApiUsage)
+        .filter(models.ApiUsage.account_id == test_user.account_id)
+        .one()
+    )
+    assert row.meta_data["purpose"] == stored
+    assert float(row.estimated_cost) == pytest.approx(0.01)
+    if stored is None:
+        # Plain client traffic: billed like any other call. (Replay
+        # validation keeps its existing exclusion from customer spend.)
+        start = datetime(2000, 1, 1, tzinfo=timezone.utc)
+        assert crud_api_usage.get_gateway_spend(
+            db_session, account_id=str(test_user.account_id), start=start
+        ) == pytest.approx(0.01)
+
+
+def test_internal_rows_never_claim_client_telemetry(
+    db_session: Any, test_user: Any
+) -> None:
+    from preloop.models.crud import crud_api_usage
+
+    with patch(
+        "preloop.models.crud.telemetry_ingest.CRUDTelemetryIngest.supersede_for_gateway_row"
+    ) as supersede:
+        crud_api_usage.log_gateway_request(
+            db_session,
+            endpoint="session-summary",
+            method="POST",
+            status_code=200,
+            duration=0.1,
+            account_id=str(test_user.account_id),
+            meta_data={"purpose": "session_summary"},
+            internal=True,
+        )
+    supersede.assert_not_called()

@@ -539,8 +539,13 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         meta_data: Optional[Dict[str, Any]] = None,
         gateway_subject_id: Optional[Any] = None,
         gateway_subject_user_id: Optional[Any] = None,
+        internal: bool = False,
     ) -> ApiUsage:
         """Log a model gateway request with usage and attribution fields.
+
+        ``internal`` marks a call Preloop made on the account's behalf (the
+        session summary). It describes no client request, so it never claims
+        a client's telemetry row.
 
         ``gateway_subject_id`` names the developer a trusted upstream gateway
         identified. Its spend is recorded under the ``gateway_subject``
@@ -604,9 +609,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         # this transaction, keeping its telemetry enrichment on this row.
         from .telemetry_ingest import CRUDTelemetryIngest
 
-        # Internal rows (session summary, titles, ...) describe no client
-        # request, so they never claim a client's telemetry.
-        if (meta_data or {}).get("purpose") not in GATEWAY_USAGE_PURPOSES:
+        if not internal:
             CRUDTelemetryIngest().supersede_for_gateway_row(db, db_obj)
 
         # Atomically record spend if estimated_cost is present and > 0.

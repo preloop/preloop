@@ -303,6 +303,32 @@ _SESSION_SUMMARY_ENDPOINT = "session-summary"
 # Attribution keys that identify one client request, never copied onto rows
 # for work Preloop does on the account's behalf.
 _PER_REQUEST_ATTRIBUTION_KEYS = frozenset({"client_request_id"})
+# Purposes only Preloop writes (via ``internal_purpose`` or the CRUD layer). A
+# request body can never claim them.
+_PRELOOP_ONLY_USAGE_PURPOSES = frozenset({summary_job.USAGE_PURPOSE, "session_title"})
+
+
+def _client_usage_purpose(request_payload: Optional[Dict[str, Any]]) -> Optional[str]:
+    """Return the usage purpose a request body tagged, when it is usable.
+
+    In-process callers (replay validation) tag ``metadata.purpose``. Request
+    bodies are client-controlled, so only a short string is kept, and the
+    purposes only Preloop writes are refused.
+
+    Args:
+        request_payload: Request body as received.
+
+    Returns:
+        The purpose, or ``None`` when absent, not a string, or reserved.
+    """
+    metadata = (request_payload or {}).get("metadata")
+    if not isinstance(metadata, dict):
+        return None
+    purpose = metadata.get("purpose")
+    if not isinstance(purpose, str) or purpose in _PRELOOP_ONLY_USAGE_PURPOSES:
+        return None
+    return purpose[:64]
+
 
 # Anthropic subscription-OAuth passthrough. Anthropic validates
 # subscription-OAuth (Claude Code Pro/Max) requests structurally: the first
@@ -12388,8 +12414,7 @@ class OpenAIGatewayService:
                 "ingest_degraded": ingest_degraded,
                 "upstream_credential_type": self._last_upstream_credential_type,
                 "rate_limit": rate_limit_meta,
-                "purpose": internal_purpose
-                or ((request_payload or {}).get("metadata") or {}).get("purpose"),
+                "purpose": internal_purpose or _client_usage_purpose(request_payload),
                 **(self.gateway_attribution or {}),
                 # Codex upstream transport (#1454): "http" or "ws", and on ws
                 # whether the frame was "incremental" or a "full" resend.
@@ -12401,6 +12426,7 @@ class OpenAIGatewayService:
             gateway_subject_user_id=(
                 gateway_subject.linked_user_id if gateway_subject is not None else None
             ),
+            internal=internal_purpose is not None,
         )
         # Identity does not lazy-load. A refresh that lost the pool expires
         # the row, and reading usage_row.id would check out another connection
