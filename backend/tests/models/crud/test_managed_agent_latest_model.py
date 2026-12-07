@@ -1,0 +1,166 @@
+"""An agent's latest model is a model the agent itself called.
+
+Preloop's own calls (session summaries, titles, governance reviews) are
+recorded under the agent's principal and session, but they run on the model
+Preloop picks for them, usually the account's built-in model. A Claude Code
+agent on its Anthropic subscription read as using that built-in model on the
+console whenever a session summary was its newest gateway row.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any, Optional
+from uuid import uuid4
+
+import pytest
+from sqlalchemy.orm import Session
+
+from preloop.models import models
+from preloop.models.crud import crud_api_usage, crud_managed_agent
+
+NOW = datetime.now(UTC).replace(tzinfo=None)
+
+
+def _set_backfill_ready(db: Session, ready: bool) -> None:
+    state = db.get(models.AgentUsageBackfill, "agents")
+    if state is None:
+        state = models.AgentUsageBackfill(id="agents")
+        db.add(state)
+    state.ready = ready
+    db.flush()
+
+
+def _call(
+    db: Session,
+    user: Any,
+    *,
+    session: models.RuntimeSession,
+    principal_id: str,
+    model_alias: str,
+    provider: str,
+    minutes_ago: float,
+    purpose: Optional[str] = None,
+) -> None:
+    row = crud_api_usage.log_gateway_request(
+        db,
+        endpoint="/anthropic/v1/messages",
+        method="POST",
+        status_code=200,
+        duration=0.1,
+        account_id=str(user.account_id),
+        runtime_session_id=str(session.id),
+        model_alias=model_alias,
+        provider_name=provider,
+        prompt_tokens=100,
+        completion_tokens=10,
+        total_tokens=110,
+        estimated_cost=0.0,
+        runtime_principal_type="claude_code",
+        runtime_principal_id=principal_id,
+        meta_data={"purpose": purpose} if purpose else None,
+    )
+    row.timestamp = NOW - timedelta(minutes=minutes_ago)
+    db.flush()
+
+
+def _agent_with_trailing_summary(
+    db: Session, user: Any, *, own_calls: bool = True
+) -> models.ManagedAgent:
+    base = f"claude-code-{uuid4().hex[:12]}"
+    session = models.RuntimeSession(
+        account_id=user.account_id,
+        session_source_type="claude_code",
+        session_source_id=base,
+        runtime_principal_type="claude_code",
+        runtime_principal_id=base,
+        started_at=NOW - timedelta(hours=1),
+        last_activity_at=NOW,
+    )
+    db.add(session)
+    db.flush()
+    agent = models.ManagedAgent(
+        id=uuid4(),
+        account_id=user.account_id,
+        runtime_session_id=session.id,
+        agent_kind="claude_code",
+        session_source_type="claude_code",
+        session_source_id=base,
+        display_name="Claude Code",
+        enrolled_via="runtime_session_token",
+        lifecycle_state="active",
+        lifecycle_updated_at=NOW,
+        last_seen_at=NOW,
+    )
+    db.add(agent)
+    db.flush()
+    if own_calls:
+        _call(
+            db,
+            user,
+            session=session,
+            principal_id=base,
+            model_alias="anthropic/claude-opus-5-5",
+            provider="anthropic",
+            minutes_ago=5,
+        )
+    # Preloop summarises the session right after the agent's turn, on the
+    # account's built-in model: this is the newest row for the agent.
+    _call(
+        db,
+        user,
+        session=session,
+        principal_id=base,
+        model_alias="builtin/hosted-flash",
+        provider="builtin-provider",
+        minutes_ago=4,
+        purpose="session_summary",
+    )
+    return agent
+
+
+def _reads(db: Session, user: Any, agent: models.ManagedAgent) -> list[Any]:
+    account_id = str(user.account_id)
+    listed = next(
+        item
+        for item in crud_managed_agent.list_for_account(
+            db, account_id=account_id, status="all", limit=100
+        )["items"]
+        if str(item["id"]) == str(agent.id)
+    )
+    summary = crud_managed_agent.get_summary_for_account(
+        db, account_id=account_id, agent_id=str(agent.id)
+    )
+    identity = crud_managed_agent.get_summary_for_account(
+        db, account_id=account_id, agent_id=str(agent.id), include_usage=False
+    )
+    aggregate = crud_managed_agent.get_usage_aggregate_for_account(
+        db, account_id=account_id, agent_id=str(agent.id)
+    )
+    return [listed, summary, identity, aggregate]
+
+
+@pytest.mark.parametrize("stored", [False, True], ids=["live", "stored"])
+def test_a_session_summary_is_not_the_agents_latest_model(
+    db_session: Session, test_user: Any, stored: bool
+) -> None:
+    """The newest row is Preloop's summary; the agent's model is still shown."""
+    _set_backfill_ready(db_session, stored)
+    agent = _agent_with_trailing_summary(db_session, test_user)
+
+    for read in _reads(db_session, test_user, agent):
+        assert read["latest_model_alias"] == "anthropic/claude-opus-5-5"
+        assert read["latest_provider_name"] == "anthropic"
+
+
+@pytest.mark.parametrize("stored", [False, True], ids=["live", "stored"])
+def test_an_agent_with_only_preloop_calls_has_no_latest_model(
+    db_session: Session, test_user: Any, stored: bool
+) -> None:
+    """Preloop's model never stands in for an agent that made no call itself."""
+    _set_backfill_ready(db_session, stored)
+    agent = _agent_with_trailing_summary(db_session, test_user, own_calls=False)
+
+    for read in _reads(db_session, test_user, agent):
+        assert read["latest_model_alias"] is None
+        assert read["latest_provider_name"] is None

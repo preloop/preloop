@@ -696,3 +696,107 @@ func TestClaudeSetupModelChoicesSkipCodexLogin(t *testing.T) {
 		t.Fatalf("unexpected built-in label %q", got)
 	}
 }
+
+func claudeSeatCatalogServer(t *testing.T, models []aiModelResponse) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/ai-models" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(models)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func builtInHostedModel() aiModelResponse {
+	return aiModelResponse{
+		ID:              "builtin",
+		Name:            "Hosted flash",
+		ProviderName:    "deepseek",
+		ModelIdentifier: "hosted-flash",
+		IsBuiltIn:       true,
+		HasAPIKey:       true,
+		MetaData: map[string]interface{}{
+			"gateway": map[string]interface{}{"enabled": true, "model_alias": "deepseek/hosted-flash"},
+		},
+	}
+}
+
+// A Claude Code seat whose login could not be read has no inferred choice.
+// The account's built-in model (another provider) must not become its model.
+func TestClaudeCodeWithoutLoginNeverDefaultsToAnotherProvider(t *testing.T) {
+	server := claudeSeatCatalogServer(t, []aiModelResponse{builtInHostedModel()})
+	client := api.NewClientWithToken(server.URL, "token")
+	var out bytes.Buffer
+	alias, _, err := resolveManagedModelSelection(
+		client, AgentConfig{Name: "Claude Code"}, nil,
+		managedEnrollmentOptions{AutoApprove: true, Output: &out},
+	)
+	if err == nil {
+		t.Fatalf("expected an error, got alias %q", alias)
+	}
+	if alias != "" {
+		t.Fatalf("no model may be chosen, got %q", alias)
+	}
+	for _, hint := range []string{"no Claude login", "--model", "--level native"} {
+		if !strings.Contains(err.Error(), hint) {
+			t.Fatalf("error %q lacks %q", err, hint)
+		}
+	}
+}
+
+func TestClaudeCodeWithoutLoginDefaultsToAnAnthropicAccountModel(t *testing.T) {
+	anthropic := aiModelResponse{
+		ID:              "a1",
+		ProviderName:    "anthropic",
+		ModelIdentifier: "claude-opus-5-5",
+		HasAPIKey:       true,
+		MetaData: map[string]interface{}{
+			"gateway": map[string]interface{}{"model_alias": "anthropic/claude-opus-5-5"},
+		},
+	}
+	server := claudeSeatCatalogServer(t, []aiModelResponse{builtInHostedModel(), anthropic})
+	client := api.NewClientWithToken(server.URL, "token")
+	alias, _, err := resolveManagedModelSelection(
+		client, AgentConfig{Name: "Claude Code"}, nil,
+		managedEnrollmentOptions{AutoApprove: true, Output: io.Discard},
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if alias != "anthropic/claude-opus-5-5" {
+		t.Fatalf("expected the Anthropic model, got %q", alias)
+	}
+}
+
+func TestClaudeCodePickerRequiresAnExplicitChoiceWithoutAnthropicModel(t *testing.T) {
+	choices := []gatewayModelChoice{{Alias: "deepseek/hosted-flash", Label: "Hosted flash  [built-in]"}}
+	if got := defaultManagedModelAlias(AgentConfig{Name: "Claude Code"}, choices); got != "" {
+		t.Fatalf("expected no default, got %q", got)
+	}
+	var out bytes.Buffer
+	_, err := promptForManagedModel(
+		AgentConfig{Name: "Claude Code"}, choices, "", strings.NewReader("\n"), &out,
+	)
+	if err == nil {
+		t.Fatal("a blank answer must not pick another provider's model")
+	}
+	if strings.Contains(out.String(), "(default)") || strings.Contains(out.String(), "blank=") {
+		t.Fatalf("no default may be offered, got %q", out.String())
+	}
+	selected, err := promptForManagedModel(
+		AgentConfig{Name: "Claude Code"}, choices, "", strings.NewReader("1\n"), io.Discard,
+	)
+	if err != nil || selected != "deepseek/hosted-flash" {
+		t.Fatalf("an explicit pick is allowed, got %q, %v", selected, err)
+	}
+}
+
+func TestOtherAgentsKeepTheFirstAccountModelDefault(t *testing.T) {
+	choices := []gatewayModelChoice{{Alias: "deepseek/hosted-flash"}, {Alias: "anthropic/claude-opus-5-5"}}
+	if got := defaultManagedModelAlias(AgentConfig{Name: "Hermes"}, choices); got != "deepseek/hosted-flash" {
+		t.Fatalf("expected first choice, got %q", got)
+	}
+}

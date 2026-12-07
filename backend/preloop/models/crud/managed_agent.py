@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session
 from preloop.utils.agent_kind import normalize_agent_kind
 
 from preloop.models import models
+from preloop.models.gateway_usage import GATEWAY_USAGE_PURPOSES
 from .api_usage import (
     EMPTY_CACHE_SPLIT,
     cache_split_columns,
@@ -130,6 +131,60 @@ def _later(*moments: Optional[datetime]) -> Optional[datetime]:
     """Return the latest of the given timestamps, ignoring missing ones."""
     present = [_coerce_utc(moment) for moment in moments if moment is not None]
     return max(present) if present else None
+
+
+def _agent_traffic_condition() -> Any:
+    """Return a filter that keeps the agent's own gateway calls.
+
+    Preloop's own calls (session summaries, titles, governance reviews) are
+    recorded under the agent's principal and session but run on whatever model
+    Preloop uses for them, usually the account's built-in model. They are not
+    the model the agent uses, so they never decide its "latest model".
+
+    Returns:
+        A NULL-safe SQLAlchemy boolean expression.
+    """
+    purpose = ApiUsage.meta_data["purpose"].astext
+    return or_(purpose.is_(None), purpose.notin_(sorted(GATEWAY_USAGE_PURPOSES)))
+
+
+def _latest_agent_traffic_model(
+    db: Session,
+    *,
+    account_id: str,
+    principal: tuple[str, str],
+    session_ids: Sequence[Any],
+):
+    """Return the model of the newest call the agent itself made.
+
+    Args:
+        db: Active database session.
+        account_id: Account that owns the usage.
+        principal: ``(runtime_principal_type, runtime_principal_id)``.
+        session_ids: Runtime sessions the agent owns.
+
+    Returns:
+        A row with ``model_alias`` and ``provider_name``, or ``None``.
+    """
+    scope = and_(
+        ApiUsage.runtime_principal_type == principal[0],
+        ApiUsage.runtime_principal_id == principal[1],
+    )
+    if session_ids:
+        scope = or_(
+            scope, ApiUsage.runtime_session_id == _session_ids_param(list(session_ids))
+        )
+    return (
+        db.query(ApiUsage.model_alias, ApiUsage.provider_name)
+        .filter(
+            ApiUsage.account_id == account_id,
+            gateway_action_condition(),
+            _agent_traffic_condition(),
+            scope,
+        )
+        .order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc())
+        .first()
+    )
 
 
 def _latest_gateway_usage_for_runtime_session(
@@ -640,6 +695,7 @@ def _read_stored_usage(
     # dependent on session count, so very high cardinality may warrant a
     # separately maintained principal-latest projection after profiling.
     candidates = latest.subquery()
+    latest_usage_ids: dict[tuple[str, str], Any] = {}
     for row in db.execute(
         select(candidates)
         .distinct(
@@ -658,9 +714,61 @@ def _read_stored_usage(
         result["last_request_at"] = row.last_request_at
         result["latest_model_alias"] = row.latest_model_alias
         result["latest_provider_name"] = row.latest_provider_name
+        if row.last_usage_id is not None:
+            latest_usage_ids[(row.owner_type, row.owner_id)] = row.last_usage_id
+    _replace_internal_latest_models(
+        db,
+        account_id=account_id,
+        ownership=ownership,
+        results=results,
+        latest_usage_ids=latest_usage_ids,
+    )
     for result in results.values():
         result["_stored_totals"] = True
     return results
+
+
+def _replace_internal_latest_models(
+    db: Session,
+    *,
+    account_id: str,
+    ownership: _AgentSessionOwnership,
+    results: dict[tuple[str, str], dict[str, Any]],
+    latest_usage_ids: dict[tuple[str, str], Any],
+) -> None:
+    """Swap a stored latest model that came from a Preloop-internal call.
+
+    The stored counters track the newest row of any purpose. When that row is
+    one of Preloop's own calls, the agent's latest model is read from its own
+    newest call instead (one short query per such agent).
+
+    Args:
+        db: Active database session.
+        account_id: Account that owns the usage.
+        ownership: Sessions owned by each principal.
+        results: Aggregates to correct in place.
+        latest_usage_ids: The stored newest usage row id per principal.
+    """
+    if not latest_usage_ids:
+        return
+    internal_ids = {
+        row.id
+        for row in db.query(ApiUsage.id).filter(
+            ApiUsage.id.in_(list(set(latest_usage_ids.values()))),
+            ~_agent_traffic_condition(),
+        )
+    }
+    for principal, usage_id in latest_usage_ids.items():
+        if usage_id not in internal_ids:
+            continue
+        own = _latest_agent_traffic_model(
+            db,
+            account_id=account_id,
+            principal=principal,
+            session_ids=ownership.sessions_by_principal.get(principal, []),
+        )
+        results[principal]["latest_model_alias"] = own.model_alias if own else None
+        results[principal]["latest_provider_name"] = own.provider_name if own else None
 
 
 def _session_ids_param(session_ids: list[Any]) -> Any:
@@ -806,6 +914,18 @@ def _usage_aggregates_for_principals(
         .limit(1)
         .lateral("principal_latest_usage")
     )
+    # The model is the agent's own: Preloop's summaries and reviews recorded
+    # under the principal run on another model and must not stand in for it.
+    latest_model = (
+        select(
+            ApiUsage.model_alias.label("agent_model_alias"),
+            ApiUsage.provider_name.label("agent_provider_name"),
+        )
+        .where(*_principal_usage_filter(), _agent_traffic_condition())
+        .order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc())
+        .limit(1)
+        .lateral("principal_latest_agent_model")
+    )
     # Usage totals include subscription traffic at its recorded marginal cost.
     # Detailed readers also request the API-equivalent estimate. List readers
     # skip that aggregate: extracting its price detoasts historical JSON even
@@ -815,8 +935,13 @@ def _usage_aggregates_for_principals(
         principal_rows.c.principal_id,
         totals,
         latest,
+        latest_model,
     )
-    usage_from = principal_rows.join(totals, true()).outerjoin(latest, true())
+    usage_from = (
+        principal_rows.join(totals, true())
+        .outerjoin(latest, true())
+        .outerjoin(latest_model, true())
+    )
     if include_subscription_usage:
         subscription = (
             select(*_subscription_columns())
@@ -835,8 +960,8 @@ def _usage_aggregates_for_principals(
             continue
         if int(row.request_count or 0):
             _add_usage_totals(results[key], row)
-        results[key]["latest_model_alias"] = row.latest_model_alias
-        results[key]["latest_provider_name"] = row.latest_provider_name
+        results[key]["latest_model_alias"] = row.agent_model_alias
+        results[key]["latest_provider_name"] = row.agent_provider_name
         results[key]["last_request_at"] = row.last_request_at
         if include_subscription_usage:
             _add_subscription(results[key], row)
@@ -911,7 +1036,8 @@ def _usage_aggregates_for_principals(
                         known_principals=ownership.known_principals,
                         start_date=start_date,
                         end_date=end_date,
-                    )
+                    ),
+                    _agent_traffic_condition(),
                 )
                 .distinct(owned.c.owner_type, owned.c.owner_id)
                 .order_by(
@@ -2283,11 +2409,23 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 or session_latest.last_request_at > latest.last_request_at
             ):
                 latest = session_latest
+            latest_fields = latest._asdict() if latest else {}
+            if latest is not None:
+                own = _latest_agent_traffic_model(
+                    db,
+                    account_id=account_id,
+                    principal=(row.session_source_type, row.session_source_id),
+                    session_ids=session_ids,
+                )
+                latest_fields["latest_model_alias"] = own.model_alias if own else None
+                latest_fields["latest_provider_name"] = (
+                    own.provider_name if own else None
+                )
             identity = _PageRow(
                 **{
                     **row._asdict(),
                     "request_count": int(latest is not None),
-                    **(latest._asdict() if latest else {}),
+                    **latest_fields,
                 }
             )
             summary = self._row_to_summary(identity)
