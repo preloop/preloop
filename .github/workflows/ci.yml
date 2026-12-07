@@ -882,11 +882,29 @@ jobs:
       - name: Check runner disk reserve
         if: runner.environment == 'self-hosted'
         shell: bash
+        # Below the reserve, reclaim CI-only space first: stopped containers,
+        # images and build cache unused for 6 h, dangling anonymous volumes and
+        # this slot's leftover tool/work dirs. Only fail if that is not enough;
+        # the host watchdog then takes the runner out of rotation.
         run: |
           set -euo pipefail
-          available=$(df -Pk "$RUNNER_TEMP" | awk 'NR == 2 {print $4}')
-          if [ "${available:-0}" -lt 3145728 ]; then
-            echo "::error::CI disk reserve below 3 GiB"
+          reserve=3145728
+          free_kib() { df -Pk "$RUNNER_TEMP" | awk 'NR == 2 {print $4}'; }
+          available=$(free_kib)
+          if [ "${available:-0}" -ge "$reserve" ]; then exit 0; fi
+          echo "::warning::CI disk reserve below 3 GiB (${available:-0} KiB); reclaiming"
+          if command -v docker >/dev/null && timeout 10 docker info >/dev/null 2>&1; then
+            timeout 300 docker container prune -f --filter until=1h || true
+            timeout 300 docker image prune -af --filter until=6h || true
+            timeout 300 docker builder prune -af --filter until=6h || true
+            timeout 300 docker volume prune -f || true
+          fi
+          find "$RUNNER_TEMP" -mindepth 1 -maxdepth 1 -mmin +360 \
+            -exec rm -rf -- {} + 2>/dev/null || true
+          available=$(free_kib)
+          df -h "$RUNNER_TEMP"
+          if [ "${available:-0}" -lt "$reserve" ]; then
+            echo "::error::CI disk reserve below 3 GiB after reclaim"
             exit 1
           fi
 
