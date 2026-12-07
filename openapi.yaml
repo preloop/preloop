@@ -45648,6 +45648,10 @@ components:
           type: boolean
           title: Has Runner
           default: false
+        stateless:
+          type: boolean
+          title: Stateless
+          default: false
         first_seen_at:
           type: string
           format: date-time
@@ -45656,10 +45660,6 @@ components:
           type: string
           format: date-time
           title: Last Seen At
-        stateless:
-          type: boolean
-          title: Stateless
-          default: false
         last_report_at:
           anyOf:
           - type: string
@@ -45833,14 +45833,6 @@ components:
           type: boolean
           title: Incomplete
           default: false
-      additionalProperties: false
-      type: object
-      required:
-      - fetched
-      - cached_keys
-      - blocks
-      title: ClaudeOrgPolicy
-      description: Local file evidence. Only known key names and restriction IDs cross
         org_plugin:
           anyOf:
           - type: string
@@ -45850,6 +45842,14 @@ components:
             - not_expected
           - type: 'null'
           title: Org Plugin
+      additionalProperties: false
+      type: object
+      required:
+      - fetched
+      - cached_keys
+      - blocks
+      title: ClaudeOrgPolicy
+      description: Local file evidence. Only known key names and restriction IDs cross
         devices.
     ClaudeOrgSeat:
       properties:
@@ -49580,6 +49580,7 @@ components:
           - 4
           - 5
           - 6
+          - 7
           title: Schema Version
           default: 1
         extension_completeness:
@@ -49588,7 +49589,6 @@ components:
             enum:
             - complete
             - partial
-          - 7
             - failed
           - type: 'null'
           title: Extension Completeness
@@ -65155,16 +65155,16 @@ components:
           anyOf:
           - $ref: '#/components/schemas/PluginReportBootstrap'
           - type: 'null'
+        stateless:
+          type: boolean
+          title: Stateless
+          default: false
       additionalProperties: false
       type: object
       required:
       - schema
       - trigger
       title: PluginReport
-        stateless:
-          type: boolean
-          title: Stateless
-          default: false
       description: Body of ``POST /claude-org/devices/report``.
     PluginReportBootstrap:
       properties:
