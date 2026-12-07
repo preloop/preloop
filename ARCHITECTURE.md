@@ -144,6 +144,13 @@ and desktop views separately count persisted rows over a rolling hour. See the
 [Helm extraEnv configuration](helm/preloop/README.md#request-rate-limiting), which
 keeps backend defaults authoritative across deployment methods.
 
+**Subsession supervision.** The CLI records process intent before launch and
+reports process-group liveness and exit to the server. An expiring claim ticket
+binds the invocation to the harness's runtime session. Worker outcomes are
+append-only, and exit finalization persists the parent note in the same
+transaction. The CLI and Sessions tree read the same derived process state.
+An Enterprise callback can notify the tree's owner after an exit.
+
 OpenRouter model configurations can enforce provider routing preferences. Gateway
 usage records include a content-free summary of effective upstream controls and
 the OpenRouter serving host when reported; see the

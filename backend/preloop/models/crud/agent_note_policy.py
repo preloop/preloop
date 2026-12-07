@@ -78,13 +78,13 @@ def seed_note_policy(db: Session, *, account_id: Any) -> bool:
     rules = [
         (
             "allow",
-            'args.note_target_relation in ["descendant", "self"]',
-            "Allow notes to this run and the workers it started",
+            'args.note_target_relation in ["descendant", "self", "parent"]',
+            "Allow notes to this run, its supervised workers, and its verified supervisor",
             None,
         ),
         (
             "require_approval",
-            '!(args.note_target_relation in ["descendant", "self"]) && args.caller_user_can_steer_target',
+            '!(args.note_target_relation in ["descendant", "self", "parent"]) && args.caller_user_can_steer_target',
             "Ask the sender's human before contacting another run they can control",
             workflow.id,
         ),

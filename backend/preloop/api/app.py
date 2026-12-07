@@ -1613,6 +1613,9 @@ def _register_control_plane_routes(
         prefix="/api/v1",
         tags=["Agent Permissions"],
     )
+    from preloop.api.endpoints import session_supervision
+
+    app.include_router(session_supervision.router, prefix="/api/v1")
     # Human items ("Needs you") for the CLI's local MCP bridge.
     from preloop.api.endpoints import agent_items
 

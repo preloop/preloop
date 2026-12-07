@@ -132,7 +132,7 @@ execution is running on.
 
 --alias names an active worker by PRELOOP_SESSION_ALIAS. --external-session-id
 names the harness id. --children latest|all steers live workers spawned by the
-session in PRELOOP_PARENT_SESSION_ID, with a cap of 20.
+session in PRELOOP_PARENT_SESSION_ID.
 
 Spawning workers guide: https://docs.preloop.ai/guide/spawning-workers/
 
@@ -153,7 +153,7 @@ Examples:
 func init() {
 	notesSendCmd.Flags().StringVar(&noteAlias, "alias", "", "spawn-time alias of an active session")
 	notesSendCmd.Flags().StringVar(&noteExternalSessionID, "external-session-id", "", "harness session id, resolved in your account")
-	notesSendCmd.Flags().StringVar(&noteChildren, "children", "", "latest or all live children of PRELOOP_PARENT_SESSION_ID (at most 20)")
+	notesSendCmd.Flags().StringVar(&noteChildren, "children", "", "latest or all live children of PRELOOP_PARENT_SESSION_ID")
 	notesSendCmd.Flags().StringVar(&noteAgentID, "agent", "", "managed agent id to steer, current or next session")
 	notesSendCmd.Flags().StringVar(&noteSessionID, "session", "", "runtime session id, and only that session")
 	notesSendCmd.Flags().StringVar(&noteExecutionID, "execution", "", "flow execution id, resolved to its runtime session")
@@ -209,6 +209,10 @@ func runNotesSend(cmd *cobra.Command, args []string) error {
 		}
 		payload.Children = target.ID
 		payload.ParentSessionID = strings.TrimSpace(os.Getenv(parentSessionEnvVar))
+		external := firstNonEmptyString(os.Getenv("CODEX_THREAD_ID"), os.Getenv("CURSOR_CONVERSATION_ID"), os.Getenv(currentSessionEnvVar))
+		if handoff, ok := readSessionHandoff(external); ok && handoff.ExternalSessionID == external && handoff.RuntimeSessionID != "" {
+			payload.ParentSessionID = handoff.RuntimeSessionID
+		}
 		if payload.ParentSessionID == "" {
 			return errors.New("--children needs PRELOOP_PARENT_SESSION_ID set to the spawning session id")
 		}

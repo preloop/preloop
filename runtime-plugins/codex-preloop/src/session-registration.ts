@@ -37,6 +37,7 @@ export class SessionRegistrar {
         session_id: sessionId, source: this.source, cwd,
         alias: process.env.PRELOOP_SESSION_ALIAS,
         parent_session_id: process.env.PRELOOP_PARENT_SESSION_ID,
+        spawn_ticket: process.env.PRELOOP_SPAWN_TICKET,
       }),
       signal: AbortSignal.timeout(5000),
     });

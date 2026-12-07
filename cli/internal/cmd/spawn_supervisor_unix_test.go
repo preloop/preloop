@@ -1,0 +1,69 @@
+//go:build unix
+
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/spf13/cobra"
+)
+
+func TestSupervisedSpawnReportsProcessExit(t *testing.T) {
+	exits := make(chan map[string]int, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == spawnAPIPath:
+			_, _ = w.Write([]byte(`{"id":"spawn-example","ticket":"worker-ticket"}`))
+		case strings.HasSuffix(r.URL.Path, "/heartbeat"):
+			_, _ = w.Write([]byte(`{"stop_requested":false}`))
+		case strings.HasSuffix(r.URL.Path, "/exit"):
+			var facts map[string]int
+			if err := json.NewDecoder(r.Body).Decode(&facts); err != nil {
+				t.Error(err)
+			}
+			exits <- facts
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("PRELOOP_FLOW_CREDENTIAL_REQUIRED", "1")
+	t.Setenv("PRELOOP_FLOW_API_URL", server.URL)
+	t.Setenv("PRELOOP_FLOW_TOKEN", "test-token")
+	t.Setenv(parentSessionEnvVar, "parent-runtime")
+	t.Setenv(currentSessionEnvVar, "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("CURSOR_CONVERSATION_ID", "")
+
+	command := &cobra.Command{}
+	command.SetContext(context.Background())
+	for _, name := range []string{"session", "alias", "task", "harness", "model"} {
+		command.Flags().String(name, "", "")
+	}
+	var out bytes.Buffer
+	command.SetOut(&out)
+	command.SetErr(&out)
+	err := runSupervisedSpawn(command, []string{"sh", "-c", `printf '%s|%s' "$PRELOOP_PARENT_SESSION_ID" "$PRELOOP_SPAWN_TICKET"; exit 7`})
+	if code := ProcessExitCode(err); code != 7 {
+		t.Fatalf("exit status = %d, want 7 (error %v)", code, err)
+	}
+	if got := out.String(); got != "parent-runtime|worker-ticket" {
+		t.Fatalf("unexpected worker environment: %s", got)
+	}
+	select {
+	case facts := <-exits:
+		if facts["exit_code"] != 7 {
+			t.Fatalf("unexpected exit report: %v", facts)
+		}
+	default:
+		t.Fatal("supervisor returned without reporting exit")
+	}
+}

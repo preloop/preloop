@@ -30065,6 +30065,285 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/agents/session-spawns:
+    post:
+      tags:
+      - Session Supervision
+      summary: Create Spawn
+      description: Record intent before the child starts.
+      operationId: create_spawn_api_v1_agents_session_spawns_post
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SpawnRequest'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SpawnTicket'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/agents/session-spawns/{spawn_id}/heartbeat:
+    post:
+      tags:
+      - Session Supervision
+      summary: Heartbeat
+      description: Record liveness and return any pending stop request.
+      operationId: heartbeat_api_v1_agents_session_spawns__spawn_id__heartbeat_post
+      parameters:
+      - name: spawn_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Spawn Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Heartbeat'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HeartbeatResult'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/agents/session-spawns/{spawn_id}/exit:
+    post:
+      tags:
+      - Session Supervision
+      summary: Report Exit
+      description: Finalize one exit after giving an in-flight declaration time to
+        arrive.
+      operationId: report_exit_api_v1_agents_session_spawns__spawn_id__exit_post
+      parameters:
+      - name: spawn_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Spawn Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExitReport'
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/agents/session-outcome:
+    post:
+      tags:
+      - Session Supervision
+      summary: Declare Outcome
+      description: Append a result declared by its worker, parent, or account operator.
+      operationId: declare_outcome_api_v1_agents_session_outcome_post
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OutcomeRequest'
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/runtime-sessions/{session_id}/tree:
+    get:
+      tags:
+      - Session Supervision
+      summary: Read Tree
+      description: Read the caller's subtree, including children that never registered.
+      operationId: read_tree_api_v1_runtime_sessions__session_id__tree_get
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Session Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TreeNode'
+                title: Response Read Tree Api V1 Runtime Sessions  Session Id  Tree
+                  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/runtime-sessions/{session_id}/stop:
+    post:
+      tags:
+      - Session Supervision
+      summary: Stop Spawn
+      description: Record a deliberate stop for an account operator or parent.
+      operationId: stop_spawn_api_v1_runtime_sessions__session_id__stop_post
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Session Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StopRequest'
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/agents/items:
     post:
       tags:
@@ -37900,6 +38179,12 @@ components:
           - type: 'null'
           title: Cwd
           description: Working directory
+        spawn_ticket:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Spawn Ticket
         parent_session_id:
           anyOf:
           - type: string
@@ -42162,6 +42447,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -42197,6 +42483,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -42208,6 +42495,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -42290,6 +42578,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -42306,6 +42595,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -42316,6 +42606,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -42326,6 +42617,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -42360,6 +42652,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -51274,6 +51567,25 @@ components:
       - eligible
       title: ExecutorEligibility
       description: Credential compatibility, separate from runtime health and availability.
+    ExitReport:
+      properties:
+        exit_code:
+          type: integer
+          maximum: 255.0
+          minimum: 0.0
+          title: Exit Code
+        exit_signal:
+          anyOf:
+          - type: integer
+            maximum: 255.0
+            exclusiveMinimum: 0.0
+          - type: 'null'
+          title: Exit Signal
+      type: object
+      required:
+      - exit_code
+      title: ExitReport
+      description: Exit status from the operating system.
     ExtensionAggregate:
       properties:
         agent_kind:
@@ -58237,6 +58549,32 @@ components:
       - eligible
       title: HarnessRunnerOption
       description: One runner reporting the harness (for the ``runner_id`` pin).
+    Heartbeat:
+      properties:
+        pid:
+          type: integer
+          exclusiveMinimum: 0.0
+          title: Pid
+        process_group:
+          type: integer
+          exclusiveMinimum: 0.0
+          title: Process Group
+      type: object
+      required:
+      - pid
+      - process_group
+      title: Heartbeat
+      description: Process facts reported by the supervising CLI.
+    HeartbeatResult:
+      properties:
+        stop_requested:
+          type: boolean
+          title: Stop Requested
+      type: object
+      required:
+      - stop_requested
+      title: HeartbeatResult
+      description: Return a stop request over the existing supervisor channel.
     HerdrAgent:
       properties:
         multiplexer:
@@ -64270,6 +64608,39 @@ components:
       type: object
       title: OrganizationUpdate
       description: Model for updating an organization.
+    Outcome:
+      properties:
+        state:
+          type: string
+          enum:
+          - clean
+          - needs_owner
+          - failed
+          title: State
+        summary:
+          anyOf:
+          - type: string
+            maxLength: 2000
+          - type: 'null'
+          title: Summary
+        question:
+          anyOf:
+          - type: string
+            maxLength: 1000
+          - type: 'null'
+          title: Question
+        pull_requests:
+          items:
+            type: string
+            maxLength: 512
+          type: array
+          maxItems: 10
+          title: Pull Requests
+      type: object
+      required:
+      - state
+      title: Outcome
+      description: A worker-declared result for this invocation.
     OutcomeBackfill:
       properties:
         status:
@@ -64525,6 +64896,58 @@ components:
       type: object
       title: OutcomeDefinitionPatch
       description: A partial update; a given ``matcher`` replaces the stored one whole.
+    OutcomeRequest:
+      properties:
+        state:
+          type: string
+          enum:
+          - clean
+          - needs_owner
+          - failed
+          title: State
+        summary:
+          anyOf:
+          - type: string
+            maxLength: 2000
+          - type: 'null'
+          title: Summary
+        question:
+          anyOf:
+          - type: string
+            maxLength: 1000
+          - type: 'null'
+          title: Question
+        pull_requests:
+          items:
+            type: string
+            maxLength: 512
+          type: array
+          maxItems: 10
+          title: Pull Requests
+        ticket:
+          anyOf:
+          - type: string
+            maxLength: 128
+            minLength: 1
+          - type: 'null'
+          title: Ticket
+        session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Session Id
+        parent_session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Parent Session Id
+      type: object
+      required:
+      - state
+      title: OutcomeRequest
+      description: Provide a worker capability or name a supervised session.
     OutcomeValue-Input:
       properties:
         amount:
@@ -64532,7 +64955,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -64549,7 +64971,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -71869,6 +72290,11 @@ components:
           - type: string
           - type: 'null'
           title: Parent Session Id
+        supervision_state:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Supervision State
         subagent_role:
           anyOf:
           - type: string
@@ -75072,6 +75498,62 @@ components:
       - message
       title: SlackTestResponse
       description: Whether Slack accepted the test message.
+    SpawnRequest:
+      properties:
+        parent_session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Parent Session Id
+        alias:
+          type: string
+          pattern: ^[A-Za-z0-9._-]{1,64}$
+          title: Alias
+        task:
+          anyOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Task
+        harness:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Harness
+        model:
+          anyOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Model
+        host:
+          anyOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Host
+      type: object
+      required:
+      - alias
+      title: SpawnRequest
+      description: Describe an intended supervised process.
+    SpawnTicket:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        ticket:
+          type: string
+          title: Ticket
+      type: object
+      required:
+      - id
+      - ticket
+      title: SpawnTicket
+      description: Identify a spawn and provide its one-use claim secret.
     SpeechToTextResponse:
       properties:
         text:
@@ -75337,6 +75819,23 @@ components:
       - results
       title: StarterRulesResponse
       description: What each requested starter rule did.
+    StopRequest:
+      properties:
+        parent_session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Parent Session Id
+        reason:
+          anyOf:
+          - type: string
+            maxLength: 1000
+          - type: 'null'
+          title: Reason
+      type: object
+      title: StopRequest
+      description: Request a deliberate process-group stop.
     StoredFile:
       properties:
         path:
@@ -78199,6 +78698,67 @@ components:
         on that account. Closing is never done by the report, so ``close`` only
 
         accepts ``deny``.'
+    TreeNode:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        parent_session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Parent Session Id
+        spawn_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Spawn Id
+        alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Alias
+        supervision_state:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Supervision State
+        task:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Task
+        exit_code:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Exit Code
+        exit_signal:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Exit Signal
+        stop_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Stop Reason
+        exited:
+          type: boolean
+          title: Exited
+          default: false
+        outcome:
+          anyOf:
+          - $ref: '#/components/schemas/Outcome'
+          - type: 'null'
+      type: object
+      required:
+      - id
+      title: TreeNode
+      description: A runtime session or an unclaimed process invocation.
     URLSource:
       properties:
         source:
@@ -78528,7 +79088,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

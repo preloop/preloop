@@ -365,22 +365,14 @@ def live_children(
     *,
     account_id: Any,
     parent_session_ids: Sequence[Any],
-    limit: int = 50,
+    limit: Optional[int] = 50,
 ) -> List[RuntimeSession]:
     """Open sessions whose recorded parent is one of these, newest first."""
     parents = [p for p in (as_uuid(v) for v in parent_session_ids) if p]
     if not parents:
         return []
-    return (
-        db.query(RuntimeSession)
-        .filter(
-            RuntimeSession.account_id == account_id,
-            RuntimeSession.parent_session_id.in_(parents),
-            RuntimeSession.ended_at.is_(None),
-        )
-        .order_by(RuntimeSession.started_at.desc())
-        .limit(limit)
-        .all()
+    return crud_runtime_session.list_live_children(
+        db, account_id=str(account_id), parent_session_ids=parents, limit=limit
     )
 
 

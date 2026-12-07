@@ -81,6 +81,9 @@ class RuntimeSession(Base):
         ForeignKey("runtime_session.id", ondelete="SET NULL"),
         nullable=True,
     )
+    root_session_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        ForeignKey("runtime_session.id", ondelete="SET NULL"), index=True
+    )
     session_reference: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     runtime_principal_type: Mapped[Optional[str]] = mapped_column(
         String(64), nullable=True

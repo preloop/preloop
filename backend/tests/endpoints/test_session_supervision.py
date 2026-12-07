@@ -1,0 +1,188 @@
+"""Supervised exits use the claimed run and produce one parent note."""
+
+from contextlib import nullcontext
+from uuid import UUID, uuid4
+
+import pytest
+from fastapi import BackgroundTasks, HTTPException, Request
+from sqlalchemy.orm import Session
+
+from preloop.api.endpoints import agent_permission
+from preloop.api.endpoints import session_supervision as endpoint
+from preloop.models import models
+from preloop.models.crud import (
+    crud_agent_control_command,
+    crud_api_key,
+    crud_runtime_session,
+    session_supervision,
+)
+from preloop.services.agent_session_lineage import register_session_start
+
+
+@pytest.fixture
+def parent(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> tuple[agent_permission.PermissionIdentity, UUID]:
+    """Build a conductor and route the supervision endpoints to the test DB."""
+    account_id = str(test_user.account_id)
+    key, _ = crud_api_key.create_runtime_key(
+        db_session,
+        name="Supervisor",
+        account_id=test_user.account_id,
+        user_id=test_user.id,
+    )
+    result = register_session_start(
+        db_session,
+        account_id=account_id,
+        principal_type="claude_code",
+        principal_id="conductor",
+        principal_name=None,
+        external_session_id="parent",
+    )
+    assert result is not None
+    parent_id = UUID(result.runtime_session_id)
+    conductor = agent_permission.PermissionIdentity(
+        account_id=account_id,
+        user_id=test_user.id,
+        api_key_id=key.id,
+        managed_agent_id=None,
+        runtime_session_id=parent_id,
+        managed_agent_name="Conductor",
+        runtime_principal_type="claude_code",
+        runtime_principal_id="conductor",
+    )
+
+    def session_factory() -> nullcontext[Session]:
+        return nullcontext(db_session)
+
+    monkeypatch.setattr(endpoint, "get_session_factory", lambda: session_factory)
+    monkeypatch.setattr(
+        agent_permission, "get_session_factory", lambda: session_factory
+    )
+    return conductor, parent_id
+
+
+def test_claim_and_finalize_exit_with_late_outcome(
+    db_session: Session,
+    parent: tuple[agent_permission.PermissionIdentity, UUID],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cross-harness claim receives its late result and one parent note."""
+    conductor, parent_id = parent
+    ticket = endpoint.create_spawn(
+        endpoint.SpawnRequest(parent_session_id=parent_id, alias="review"), conductor
+    )
+    worker = agent_permission.PermissionIdentity(
+        account_id=conductor.account_id,
+        user_id=conductor.user_id,
+        api_key_id=uuid4(),
+        managed_agent_id=None,
+        runtime_session_id=None,
+        managed_agent_name="Worker",
+        runtime_principal_type="codex",
+        runtime_principal_id="worker",
+    )
+    claim = agent_permission._register_session_start(
+        worker,
+        agent_permission.AgentSessionStartRequest(
+            session_id="codex-thread", alias="review", spawn_ticket=ticket.ticket
+        ),
+    )
+    assert claim is not None
+    assert claim.parent_session_id == str(parent_id)
+    child = crud_runtime_session.get_account_session(
+        db_session,
+        account_id=worker.account_id,
+        runtime_session_id=claim.runtime_session_id,
+    )
+    assert child is not None and child.root_session_id == parent_id
+
+    report = endpoint.ExitReport(exit_code=0)
+    assert 0 < endpoint._record_exit(ticket.id, report, conductor) <= 10
+    monkeypatch.setattr(
+        endpoint, "resolve_permission_identity_in_session", lambda *_: worker
+    )
+    endpoint.declare_outcome(
+        endpoint.OutcomeRequest(
+            ticket=ticket.ticket,
+            state="clean",
+            summary="Review finished",
+            pull_requests=["https://example.test/project/pull/42"],
+        ),
+        Request({"type": "http"}),
+        "worker-token",
+        BackgroundTasks(),
+    )
+    assert endpoint._finalize_exit(ticket.id, conductor) == "completed"
+    assert endpoint._record_exit(ticket.id, report, conductor) == 0
+    assert endpoint._finalize_exit(ticket.id, conductor) is None
+
+    notes = crud_agent_control_command.list_notes(
+        db_session, account_id=conductor.account_id, runtime_session_id=parent_id
+    )
+    assert len(notes) == 1
+    assert "Review finished" in notes[0].body
+    assert "https://example.test/project/pull/42" in notes[0].body
+    db_session.refresh(child)
+    assert child.ended_at is not None
+
+    monkeypatch.setattr(
+        endpoint, "resolve_permission_identity_in_session", lambda *_: conductor
+    )
+    tree = endpoint.read_tree(parent_id, Request({"type": "http"}), "parent-token")
+    assert [entry.id for entry in tree] == [parent_id, child.id]
+    assert tree[1].supervision_state == "completed"
+
+
+def test_stop_unclaimed_process_and_reject_unrelated_runtime(
+    db_session: Session,
+    parent: tuple[agent_permission.PermissionIdentity, UUID],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A deliberate stop travels via heartbeat, including before registration."""
+    conductor, parent_id = parent
+    ticket = endpoint.create_spawn(
+        endpoint.SpawnRequest(parent_session_id=parent_id, alias="review"), conductor
+    )
+    assert (
+        session_supervision.claimable_spawn(db_session, str(uuid4()), ticket.ticket)
+        is None
+    )
+    request = Request({"type": "http"})
+    payload = endpoint.StopRequest(
+        parent_session_id=parent_id, reason="Handled elsewhere"
+    )
+    stranger = agent_permission.PermissionIdentity(
+        account_id=conductor.account_id,
+        user_id=conductor.user_id,
+        api_key_id=uuid4(),
+        managed_agent_id=None,
+        runtime_session_id=uuid4(),
+        managed_agent_name="Unrelated",
+        runtime_principal_type="claude_code",
+        runtime_principal_id="conductor",
+    )
+    monkeypatch.setattr(
+        endpoint, "resolve_permission_identity_in_session", lambda *_: stranger
+    )
+    with pytest.raises(HTTPException) as error:
+        endpoint.stop_spawn(ticket.id, payload, request, "stranger-token")
+    assert error.value.status_code == 404
+
+    monkeypatch.setattr(
+        endpoint, "resolve_permission_identity_in_session", lambda *_: conductor
+    )
+    endpoint.stop_spawn(ticket.id, payload, request, "parent-token")
+    assert endpoint.heartbeat(
+        ticket.id, endpoint.Heartbeat(pid=413, process_group=413), conductor
+    ).stop_requested
+    assert (
+        endpoint._record_exit(
+            ticket.id, endpoint.ExitReport(exit_code=143, exit_signal=15), conductor
+        )
+        == 0
+    )
+    assert endpoint._finalize_exit(ticket.id, conductor) == "stopped"
+    tree = endpoint.read_tree(parent_id, request, "parent-token")
+    assert tree[1].id == ticket.id
+    assert tree[1].supervision_state == "stopped"

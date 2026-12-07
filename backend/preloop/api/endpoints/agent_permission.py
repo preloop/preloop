@@ -1560,6 +1560,7 @@ class AgentSessionStartRequest(BaseModel):
     )
     control_owned: Optional[bool] = None
     cwd: Optional[str] = Field(None, max_length=4096, description="Working directory")
+    spawn_ticket: Optional[str] = Field(None, max_length=128)
     parent_session_id: Optional[str] = Field(
         None,
         max_length=64,
@@ -1618,6 +1619,7 @@ class AgentSessionStartResponse(BaseModel):
 def _register_session_start(
     identity: PermissionIdentity, payload: AgentSessionStartRequest
 ) -> Optional[Any]:
+    from preloop.models.crud import session_supervision
     from preloop.services.agent_session_lineage import register_session_start
 
     principal_type = identity.runtime_principal_type
@@ -1625,6 +1627,17 @@ def _register_session_start(
     if not principal_type or not principal_id:
         return None
     with get_session_factory()() as db:
+        parent_id = payload.parent_session_id
+        spawn_id = None
+        if payload.spawn_ticket:
+            spawn = session_supervision.claimable_spawn(
+                db, identity.account_id, payload.spawn_ticket
+            )
+            if spawn is not None:
+                spawn_id = spawn.id
+                parent_id = (
+                    str(spawn.parent_session_id) if spawn.parent_session_id else None
+                )
         result = register_session_start(
             db,
             account_id=identity.account_id,
@@ -1634,12 +1647,21 @@ def _register_session_start(
             external_session_id=payload.session_id,
             agent_kind=(payload.source or "").strip() or principal_type,
             cwd=(payload.cwd or "").strip() or None,
-            parent_session_id=payload.parent_session_id,
+            parent_session_id=parent_id,
             first_prompt=payload.first_prompt,
             alias=payload.alias,
             actor_user_id=identity.runner_join_actor,
             control_owned=payload.control_owned,
         )
+        if spawn_id is not None and result is not None:
+            spawn = session_supervision.lock_spawn(db, identity.account_id, spawn_id)
+            session = crud_runtime_session.get_account_session(
+                db,
+                account_id=identity.account_id,
+                runtime_session_id=result.runtime_session_id,
+            )
+            if spawn is not None and session is not None:
+                session_supervision.claim_spawn(db, spawn, session)
         if result is not None and is_prompt_event(payload.hook_event_name):
             try:
                 record_prompt(
