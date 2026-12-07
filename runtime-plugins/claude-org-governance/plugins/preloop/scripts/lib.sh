@@ -4,7 +4,9 @@
 # Every hook sources this file. It runs under `sh` with only curl, a SHA-256
 # tool (shasum or sha256sum) and the POSIX utilities. No jq, python, node, git
 # or openssl. The scripts never read a credential store, never write outside
-# CLAUDE_PLUGIN_DATA and ~/.preloop, and never touch Claude Code settings.
+# CLAUDE_PLUGIN_DATA and ~/.preloop (in stateless mode, a private
+# ${TMPDIR:-/tmp}/preloop-<device>-<uid> cache instead of CLAUDE_PLUGIN_DATA),
+# and never touch Claude Code settings.
 
 PRELOOP_PLUGIN_VERSION="0.2.0"
 TAB=$(printf '\t')

@@ -155,11 +155,19 @@ try {
         '","claude_code_version":' + (ConvertTo-JsonString $ccVersion) + ',"trigger":"' + $Trigger +
         '","kind_completeness":' + ($completeness | ConvertTo-Json -Compress) + ',"extensions":[' +
         ($ext -join ',') + '],"bootstrap":{"state":"' + $bootState + '","reason":' +
-        (ConvertTo-JsonString (Read-Text (Join-Path $DataDir 'bootstrap-reason'))) + ',"cli_version":null},"stateless":' +
-        (Format-JsonScalar $Stateless) + '}'
+        (ConvertTo-JsonString (Read-Text (Join-Path $DataDir 'bootstrap-reason'))) + ',"cli_version":null}'
+    # Only a stateless device sends the flag: a server from before it
+    # rejects unknown report fields.
+    $statelessField = ''
+    if ($Stateless) { $statelessField = ',"stateless":true' }
+    $body += $statelessField + '}'
     if ($env:PRELOOP_PLUGIN_TEST_CAPTURE) { [IO.File]::WriteAllText($env:PRELOOP_PLUGIN_TEST_CAPTURE, $body) }
 
     $r = Invoke-Preloop 'POST' '/api/v1/claude-org/devices/report' $body '' $HttpTimeout
+    if ($r.Status -eq 422 -and $statelessField) {
+        # An older server: send the same report without the flag.
+        $r = Invoke-Preloop 'POST' '/api/v1/claude-org/devices/report' ($body.Substring(0, $body.Length - $statelessField.Length - 1) + '}') '' $HttpTimeout
+    }
     if ($r.Status -ne 200) { exit 0 }
     $resp = $r.Body | ConvertFrom-Json
     $action = [string](Get-Field $resp 'bootstrap.action')

@@ -225,11 +225,13 @@ func orgPluginStatus(dir string, read func(string) ([]byte, error), expected []s
 		return "not_expected"
 	}
 	var registry struct {
-		Plugins map[string]*skippedPolicyValue `json:"plugins"`
+		Plugins map[string][]json.RawMessage `json:"plugins"`
 	}
+	// An id with no installation record is malformed, as the extension
+	// inventory treats it, so it does not count as installed.
 	if data, err := read(filepath.Join(dir, "plugins", "installed_plugins.json")); err == nil && json.Unmarshal(data, &registry) == nil {
 		for _, id := range expected {
-			if _, ok := registry.Plugins[id]; ok {
+			if len(registry.Plugins[id]) > 0 {
 				return "present"
 			}
 		}

@@ -12,6 +12,7 @@ if stateless; then
 	# temp directory is writable) in cache_dir, and say so in the report.
 	STATELESS=true
 	HTTP_TIMEOUT=4
+	export HTTP_TIMEOUT
 fi
 ensure_device || exit 0
 # D holds policy.json and decisions.tsv; empty when there is nowhere to keep
@@ -34,7 +35,7 @@ EXT=$(mktemp "${TMPDIR:-/tmp}/preloop-ext.XXXXXX" 2>/dev/null) || {
 	[ -z "$LOCK" ] || rm -rf "$LOCK"
 	exit 0
 }
-trap 'rm -rf $LOCK "$EXT"' EXIT INT TERM
+trap 'rm -rf ${LOCK:+"$LOCK"} "$EXT"' EXIT INT TERM
 COUNT=0
 SKILL=complete COMMAND=complete SUBAGENT=complete PLUGIN=complete
 
@@ -168,17 +169,25 @@ CC_VERSION=""
 command -v claude >/dev/null 2>&1 &&
 	CC_VERSION=$(claude --version 2>/dev/null | awk '{print $1; exit}')
 
+# Only a stateless device sends the flag: a server from before it rejects
+# unknown report fields, so a normal device's report stays as it was.
+STATELESS_FIELD=""
+[ "$STATELESS" = true ] && STATELESS_FIELD=',"stateless":true'
 BOOT_STATE=$(cat "$(data_dir)/bootstrap-state" 2>/dev/null)
 BOOT_REASON=$(cat "$(data_dir)/bootstrap-reason" 2>/dev/null)
-BODY=$(printf '{"schema":"preloop.plugin-report.v1","session_id":%s,"rev":%s,"plugin_version":"%s","claude_code_version":%s,"trigger":"%s","kind_completeness":{"skill":"%s","command":"%s","subagent":"%s","plugin":"%s","hook":"failed","mcp_server":"failed"},"extensions":[%s],"bootstrap":{"state":"%s","reason":%s,"cli_version":null},"stateless":%s}' \
+BODY=$(printf '{"schema":"preloop.plugin-report.v1","session_id":%s,"rev":%s,"plugin_version":"%s","claude_code_version":%s,"trigger":"%s","kind_completeness":{"skill":"%s","command":"%s","subagent":"%s","plugin":"%s","hook":"failed","mcp_server":"failed"},"extensions":[%s],"bootstrap":{"state":"%s","reason":%s,"cli_version":null}%s}' \
 	"$(json_str "${CLAUDE_CODE_SESSION_ID:-}")" "$(json_str "$(opt_rev)")" \
 	"$PRELOOP_PLUGIN_VERSION" "$(json_str "$CC_VERSION")" "$TRIGGER" \
 	"$SKILL" "$COMMAND" "$SUBAGENT" "$PLUGIN" \
-	"$(cat "$EXT")" "${BOOT_STATE:-none}" "$(json_str "$BOOT_REASON")" "$STATELESS")
+	"$(cat "$EXT")" "${BOOT_STATE:-none}" "$(json_str "$BOOT_REASON")" "$STATELESS_FIELD")
 # Tests read the exact body that left the device.
 [ -n "${PRELOOP_PLUGIN_TEST_CAPTURE:-}" ] && printf '%s' "$BODY" >"$PRELOOP_PLUGIN_TEST_CAPTURE"
 
 http POST /api/v1/claude-org/devices/report "$BODY"
+if [ "$HTTP_STATUS" = 422 ] && [ -n "$STATELESS_FIELD" ]; then
+	# An older server: send the same report without the flag.
+	http POST /api/v1/claude-org/devices/report "$(printf '%s' "$BODY" | sed 's/,"stateless":true}$/}/')"
+fi
 RESP=$HTTP_BODY
 [ "$HTTP_STATUS" = 200 ] || exit 0
 DUMP=$(printf '%s' "$RESP" | json_dump fields)
@@ -203,7 +212,7 @@ if [ "$(get policy.discovery)" = false ]; then
 	REV="" DEC_AT=""
 elif [ -n "$REV" ] && { [ "$REV" != "$OLD_REV" ] || [ ! -r "$D/decisions.tsv" ]; }; then
 	_tmp="$D/decisions.tsv.tmp.$$"
-	_code=$(curl -sS -m 10 -o "$_tmp" -w '%{http_code}' \
+	_code=$(curl -sS -m "${HTTP_TIMEOUT:-10}" -o "$_tmp" -w '%{http_code}' \
 		-H "Authorization: Bearer $(device_token)" \
 		-H 'Accept: text/tab-separated-values' \
 		"$(opt_url)/api/v1/claude-org/devices/decisions" 2>/dev/null)

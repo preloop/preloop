@@ -363,6 +363,9 @@ func TestClaudeOrgPluginStatus(t *testing.T) {
 		{"managed missing", "", `{"enabledPlugins":{"preloop-strict@preloop":true}}`, "", "missing"},
 		{"managed present", "", `{"enabledPlugins":{"preloop@preloop":true}}`, installed, "present"},
 		{"unreadable registry", `{"enabledPlugins":{"preloop@preloop":true}}`, "", `{"plugins":`, "missing"},
+		// An id with no installation record is malformed (as the extension
+		// inventory treats it), so the plugin is not installed.
+		{"empty install record", `{"enabledPlugins":{"preloop@preloop":true}}`, "", `{"version":2,"plugins":{"preloop@preloop":[]}}`, "missing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()

@@ -144,13 +144,15 @@ def test_stateless_claims_every_session_and_keeps_no_token(device: Device) -> No
 
 
 def test_stateful_report_says_not_stateless(device: Device) -> None:
-    """protects=a writable data directory keeps the C1 behaviour and reports
-    stateless false (criterion 9); fails_when=a normal device is reported as
-    a read-only environment or the token is not stored; no_claim=none beyond
+    """protects=a writable data directory keeps the C1 behaviour and sends the
+    report without the stateless field, so a server from before the field
+    still accepts it (criterion 9); fails_when=a normal device is reported as
+    a read-only environment, sends a field older servers reject, or the token
+    is not stored; no_claim=none beyond
     protects."""
     device.run_script("inventory.sh")
     [body] = reports(device)
-    assert body["stateless"] is False
+    assert "stateless" not in body
     assert (device.data / "device.json").exists()
     assert cache_dirs(device) == []
 
@@ -327,3 +329,56 @@ def test_stateless_bootstrap_skips_read_only(device: Device) -> None:
         session(device)
     assert statuses(device) == [("skipped", "read_only")]
     assert device.server.calls("GET /api/v1/claude-org/devices/cli-manifest") == []
+
+
+def test_stateless_report_retried_without_flag_on_old_server(device: Device) -> None:
+    """protects=a stateless report refused with 422 (a server from before the
+    stateless field forbids unknown fields) is sent again without the field,
+    so the device is still inventoried; fails_when=the report is dropped
+    silently or retried with the same body; no_claim=the fake server answers
+    422 to any body carrying the field, standing in for the old schema."""
+    original = device.server.routes[REPORT]
+
+    def old_server(body: bytes) -> Route:
+        return Route(status=422, body=b"{}") if b'"stateless"' in body else original
+
+    device.server.responders[REPORT] = old_server
+    with read_only(device.data):
+        session(device)
+    bodies = reports(device)
+    assert [("stateless" in b) for b in bodies] == [True, False]
+    assert len(device.server.calls(DECISIONS)) == 1
+
+
+def test_lock_path_with_space_is_not_split(device: Device, tmp_path: Path) -> None:
+    """protects=the inventory lock is removed as one path when the data
+    directory name contains a space; fails_when=the cleanup trap word-splits
+    the path and deletes a different directory (the prefix before the
+    space); no_claim=only the trap's removal is checked, not every path use."""
+    prefix = tmp_path / "plugin"
+    prefix.mkdir()
+    (prefix / "keep").write_text("x")
+    data = tmp_path / "plugin data"
+    device.env["CLAUDE_PLUGIN_DATA"] = str(data)
+    device.data = data
+    assert device.run_script("inventory.sh").code == 0
+    assert (prefix / "keep").exists()
+    assert not (data / "inventory.lock").exists()
+
+
+def test_stateless_session_start_bounded_with_slow_decisions(device: Device) -> None:
+    """protects=in stateless mode every call made by the synchronous
+    SessionStart, the decisions fetch included, uses the short per-call
+    timeout, so the hook finishes well inside its 20 s limit; fails_when=the
+    decisions fetch waits its old 10 s and the hook runs into Claude Code's
+    timeout; no_claim=the delay is scripted on the fake server's decisions
+    route only."""
+    device.server.routes[DECISIONS] = Route(
+        body=device.server.routes[DECISIONS].body,
+        content_type="text/tab-separated-values",
+        delay_s=8,
+    )
+    with read_only(device.data):
+        run = device.run_hook("SessionStart", '{"source":"startup"}')
+    assert run.code == 0
+    assert run.seconds < 7.5

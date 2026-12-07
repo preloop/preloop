@@ -95,8 +95,10 @@ Only in `CLAUDE_PLUGIN_DATA` (`device.json` mode 600, `policy.json`,
 `decisions.tsv`, notice and throttle stamps) and, once the bootstrap starts,
 `~/.preloop` (`org-bootstrap/`, `logs/org-bootstrap.jsonl`) plus the CLI at
 `~/.local/bin/preloop` (Windows: `%LOCALAPPDATA%\Preloop\bin\preloop.exe`).
-The scripts never read a credential store and never write Claude Code
-settings.
+In stateless mode (read-only `CLAUDE_PLUGIN_DATA`) `policy.json` and
+`decisions.tsv` go to `${TMPDIR:-/tmp}/preloop-<plugin_device_ref>-<uid>`
+instead, and no token is written anywhere. The scripts never read a
+credential store and never write Claude Code settings.
 
 ### Read-only and ephemeral environments (#2870)
 
@@ -116,9 +118,10 @@ When `CLAUDE_PLUGIN_DATA` cannot be created or written, the hooks run
   pool name), then the stored random id, then in stateless mode the host
   name.
 
-The bootstrap starter posts each skip once per reason, plugin version and
-block revision. The server also stops answering `start` after a skip that does
-not pass on its own, which is what limits a stateless device to one post.
+Where the plugin data directory is writable, the bootstrap starter posts each
+skip once per reason, plugin version and block revision. A stateless device
+cannot remember that; the server stops answering `start` after a skip that
+does not pass on its own, which is what limits it to one post.
 
 `examples/claude-org-plugin-image` bakes the plugin into an image. Claude Code
 ignores a plugin seed when `~/.claude/plugins` is read-only, so that recipe
