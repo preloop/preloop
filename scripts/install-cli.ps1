@@ -12,7 +12,7 @@
 
     irm https://preloop.ai/install/cli.ps1 | iex
 
-  For a self-hosted instance (installs the CLI version it accepts):
+  For a self-hosted instance (still installs the latest published CLI):
 
     $env:PRELOOP_URL = 'https://preloop.example.com'
     irm https://preloop.ai/install/cli.ps1 | iex
@@ -24,8 +24,8 @@
 
   Environment overrides:
     PRELOOP_REPO      GitHub repo (default: preloop/preloop)
-    PRELOOP_VERSION   Semver without leading v (default: the version the
-                      PRELOOP_URL instance accepts, else latest)
+    PRELOOP_VERSION   Semver without leading v (default: latest published
+                      release; the server version is not used)
     INSTALL_DIR       Install directory (default: %LOCALAPPDATA%\Preloop\bin)
     PRELOOP_URL       Control plane URL for subsequent login
     PRELOOP_CONFIRM   If 1/true, skip interactive prompts
@@ -104,31 +104,6 @@ function Ensure-UserPathEntry {
   return $true
 }
 
-function Get-InstanceClientVersion {
-  <#
-    The newest CLI version the instance accepts (max_client_version from its
-    public /api/v1/version), or $null when it cannot be reached or reports no
-    bound. Sends no X-Client-* headers, so it is not a CLI check-in.
-  #>
-  param([Parameter(Mandatory = $true)][string]$InstanceUrl)
-  try {
-    $info = Invoke-RestMethod -Uri ($InstanceUrl.TrimEnd('/') + '/api/v1/version') -TimeoutSec 10
-  } catch {
-    return $null
-  }
-  # Under StrictMode a missing property throws, so read it through PSObject:
-  # an instance that reports no bound keeps the default version.
-  $accepted = ''
-  if ($null -ne $info) {
-    $bound = $info.PSObject.Properties['max_client_version']
-    if ($bound) { $accepted = [string]$bound.Value }
-  }
-  if ($accepted -match '^v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$') {
-    return $accepted.TrimStart('v')
-  }
-  return $null
-}
-
 function Get-TargetInstanceUrl {
   <#
     The instance this install will sign in to, when known before the download:
@@ -165,25 +140,12 @@ $installDir = if ([string]::IsNullOrWhiteSpace($env:INSTALL_DIR)) {
   $env:INSTALL_DIR.Trim()
 }
 
-# A CLI only works with an instance whose client range includes it. When the
-# CLI will talk to a particular instance, install the version that instance
-# accepts. An explicit PRELOOP_VERSION always wins.
-# The same target is the sign-in default below, so the CLI installed for an
-# existing account's instance also signs in there rather than to Cloud.
+# Latest published CLI. An explicit PRELOOP_VERSION still wins; the server
+# version does not choose the binary. The target below is only where the CLI
+# signs in, so an existing account's instance is not replaced by Cloud.
 $instanceTarget = Get-TargetInstanceUrl -InstallDir $installDir
 if ($instanceTarget) { $instanceTarget = $instanceTarget.TrimEnd('/') }
-$instanceVersion = $null
-$versionTarget = $null
-if ([string]::IsNullOrWhiteSpace($env:PRELOOP_VERSION) -and $instanceTarget) {
-  $versionTarget = $instanceTarget
-  $instanceVersion = Get-InstanceClientVersion -InstanceUrl $versionTarget
-}
-$version = if ($instanceVersion) { $instanceVersion } elseif ([string]::IsNullOrWhiteSpace($env:PRELOOP_VERSION)) { Get-LatestPreloopVersion -Repo $repo } else { $env:PRELOOP_VERSION.Trim().TrimStart('v') }
-if ($instanceVersion) {
-  Write-Host "Installing CLI $version, the version $versionTarget accepts."
-} elseif ($versionTarget) {
-  Write-Host "Installing CLI ${version}: $versionTarget did not report the CLI version it accepts."
-}
+$version = if ([string]::IsNullOrWhiteSpace($env:PRELOOP_VERSION)) { Get-LatestPreloopVersion -Repo $repo } else { $env:PRELOOP_VERSION.Trim().TrimStart('v') }
 
 $asset = "preloop-windows-$arch.exe"
 $tag = "v$version"

@@ -76,8 +76,8 @@ replace the binary in place. `preloop update --check` prints the latest
 version without installing. Use `--version <version>` for an exact release
 and `--yes` for non-interactive runs.
 
-You can also re-run the installer with your console URL. It asks your
-instance which CLI version it accepts and installs that version.
+You can also re-run the installer with your console URL. It installs the
+latest published CLI. The server version does not choose the binary.
 
 ```bash
 curl -fsSL https://preloop.ai/install/cli | PRELOOP_URL='http://localhost:3000' sh

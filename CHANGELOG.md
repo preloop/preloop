@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The server accepts any CLI at or above 1.0.0 and publishes no upper bound:
+  an empty `max_client_version` means a newer CLI is accepted. Installers
+  install the latest published CLI and do not consult the server version. An
+  explicit `PRELOOP_VERSION` still wins, and a release asset stays pinned to
+  that release.
+
 ### Fixed
 
 - CLI: `preloop agents onboard` routes a Claude Code claude.ai subscription

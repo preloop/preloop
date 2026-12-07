@@ -17,7 +17,6 @@ from uuid import UUID
 
 import asyncssh
 
-from preloop.config import SERVER_VERSION
 from preloop.schemas.agent_deployment import AgentDeploymentSSH
 
 
@@ -123,7 +122,6 @@ def installation_script(
         "runtime": runtime,
         "alias": alias,
         "origin": url,
-        "version": SERVER_VERSION,
         "token": token,
         "request_id": str(request_id),
         "cli_url": cli_url,
@@ -163,7 +161,7 @@ else
   deploy_stage=PRELOOP_DEPLOY_DOWNLOAD_FAILED
   curl -fsSL --connect-timeout 20 https://preloop.ai/install/cli -o "$work/install"
   deploy_stage=PRELOOP_DEPLOY_CLI_FAILED
-  PRELOOP_VERSION="${PRELOOP_VERSION:-$deploy_version}" sh "$work/install" </dev/null >"$work/install.log" 2>&1 || { echo PRELOOP_DEPLOY_CLI_FAILED; exit 1; }
+  sh "$work/install" </dev/null >"$work/install.log" 2>&1 || { echo PRELOOP_DEPLOY_CLI_FAILED; exit 1; }
 fi
 deploy_stage=PRELOOP_DEPLOY_RUNTIME_FAILED
 preloop agents install-runtime "$deploy_runtime" --install-only -y </dev/null >"$work/runtime.log" 2>&1 || { echo PRELOOP_DEPLOY_RUNTIME_FAILED; exit 1; }

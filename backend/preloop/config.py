@@ -188,6 +188,7 @@ def _load_product_version(server_version: str, manifest: Path | None = None) -> 
 SERVER_VERSION = _load_release_version()
 PRODUCT_VERSION = _load_product_version(SERVER_VERSION)
 
+# 1.0.0 and newer are accepted. An empty maximum means no upper bound.
 MIN_CLIENT_VERSION = "1.0.0"
 MAX_CLIENT_VERSION = ""
 
