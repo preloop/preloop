@@ -827,10 +827,11 @@ jobs:
           tests_only=false
           if [[ "$EVENT" == pull_request && -n "$SELECTED_ATTEMPT" && "$SELECTED_ATTEMPT" != "$RUN_ATTEMPT" ]]; then
             previous=$((RUN_ATTEMPT - 1))
+            # python, not jq: the planner may run on a light self-hosted runner.
             conclusion=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" \
               -H 'Accept: application/vnd.github+json' \
               "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$previous" |
-              jq -r .conclusion)
+              python3 -c 'import json, sys; print(json.load(sys.stdin).get("conclusion") or "")')
             if [[ "$conclusion" == success ]]; then
               tests_only=true
               python3 scripts/ci_select.py --rerun-full
