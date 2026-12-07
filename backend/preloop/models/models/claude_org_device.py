@@ -20,6 +20,7 @@ from datetime import datetime
 from typing import Optional
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -189,6 +190,11 @@ class ClaudeOrgDevice(Base):
     )
     last_report_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+    #: The latest report came from a plugin without a writable data directory
+    #: (read-only or ephemeral environment, issue #2870).
+    stateless: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
     )
 
     def __repr__(self) -> str:

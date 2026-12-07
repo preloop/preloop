@@ -23,10 +23,20 @@ function Send-Status([string]$State, [string]$Reason, [string]$CliVersion) {
     } catch { }
     $body = '{"bootstrap":{"state":"' + $State + '","reason":' + (ConvertTo-JsonString $Reason) +
         ',"cli_version":' + (ConvertTo-JsonString $CliVersion) + '}}'
-    Invoke-Preloop 'POST' '/api/v1/claude-org/devices/status' $body | Out-Null
+    $script:LastStatus = (Invoke-Preloop 'POST' '/api/v1/claude-org/devices/status' $body).Status
 }
 
-function Skip([string]$Reason) { Send-Status 'skipped' $Reason ''; exit 0 }
+# Skip posts a reason once per reason, plugin version and block revision; the
+# server also stops answering `start` after a skip that does not pass on its
+# own, which is what keeps a stateless device from posting it again.
+function Skip([string]$Reason) {
+    $key = "${Reason}:$($script:PluginVersion):$(Get-Opt 'REV')"
+    $keyFile = Join-Path $D 'bootstrap-skip'
+    if ((Read-Text $keyFile) -eq $key) { exit 0 }
+    Send-Status 'skipped' $Reason ''
+    if ($script:LastStatus -eq 200) { try { [IO.File]::WriteAllText($keyFile, $key) } catch { } }
+    exit 0
+}
 
 function Test-WritableDir([string]$Path) {
     try {
@@ -72,6 +82,9 @@ $ph = Get-PreloopHome
 if (Test-Path -LiteralPath $ph -PathType Container) {
     if (-not (Test-WritableDir $ph)) { Skip 'read_only' }
 } elseif (-not (Test-WritableDir $HomeDir)) { Skip 'read_only' }
+# A read-only plugin data directory holds no device token for the CLI to
+# exchange, and the environment is not one a resident service belongs in.
+if (Test-Stateless) { Skip 'read_only' }
 # PowerShell always has SHA-256 (.NET); no_sha_tool cannot occur here.
 $os = Get-OsName
 if ($os -eq 'windows') {

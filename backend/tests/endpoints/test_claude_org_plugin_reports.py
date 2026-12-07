@@ -874,3 +874,38 @@ def test_project_ref_maps_to_project_ref_hash(client: TestClient, device: dict) 
     rows = _rows(client)
     assert rows[0]["scope"] == "project"
     assert rows[0]["project_ref_hash"] == f"sha256:{ref}"
+
+
+def _listed_stateless(client: TestClient, device: dict) -> bool:
+    page = client.get(f"{API}/{device['org']['id']}/devices").json()
+    (row,) = [i for i in page["items"] if i["id"] == device["device_id"]]
+    return row["stateless"]
+
+
+def test_stateless_report_is_stored_and_latest_wins(
+    client: TestClient, device: dict
+) -> None:
+    """protects=issue #2870 criterion 7: a report with ``stateless: true`` is
+    accepted, the device list shows it, and a later report without it resets
+    the flag; fails_when=the field is refused, not stored, not listed, or
+    sticks after a non-stateless report; no_claim=how the plugin detects a
+    read-only data directory."""
+    assert _listed_stateless(client, device) is False
+    response = _post(client, device, _report([_ext("skill", "s")], stateless=True))
+    assert response.status_code == 200, response.text
+    assert _listed_stateless(client, device) is True
+    response = _post(client, device, _report([_ext("skill", "s")]))
+    assert response.status_code == 200, response.text
+    assert _listed_stateless(client, device) is False
+
+
+def test_stateless_report_still_refuses_unknown_fields(
+    client: TestClient, device: dict
+) -> None:
+    """protects=adding ``stateless`` kept the report body closed to unknown
+    fields; fails_when=a stateless report with an extra field is accepted or
+    stored; no_claim=which fields future plugin versions may add."""
+    body = _report([_ext("skill", "ok")], stateless=True, read_only=True)
+    assert _post(client, device, body).status_code == 422
+    assert _rows(client) == []
+    assert _listed_stateless(client, device) is False

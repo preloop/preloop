@@ -111,6 +111,8 @@ export interface ClaudeOrgDevice {
   plugin_version: string | null;
   cli_version: string | null;
   policy_revision: string | null;
+  /** The latest report came from a plugin with no writable data directory. */
+  stateless?: boolean;
   last_report_at: string | null;
 }
 

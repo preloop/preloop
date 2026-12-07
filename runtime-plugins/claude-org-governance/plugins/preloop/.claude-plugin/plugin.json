@@ -1,6 +1,6 @@
 {
   "name": "preloop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Lists this device's Claude Code extensions for your organization's Preloop instance and applies its extension decisions.",
   "author": {
     "name": "Preloop",

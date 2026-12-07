@@ -45691,6 +45691,10 @@ components:
           type: boolean
           title: Has Runner
           default: false
+        stateless:
+          type: boolean
+          title: Stateless
+          default: false
         first_seen_at:
           type: string
           format: date-time
@@ -45872,6 +45876,15 @@ components:
           type: boolean
           title: Incomplete
           default: false
+        org_plugin:
+          anyOf:
+          - type: string
+            enum:
+            - present
+            - missing
+            - not_expected
+          - type: 'null'
+          title: Org Plugin
       additionalProperties: false
       type: object
       required:
@@ -49615,6 +49628,7 @@ components:
           - 4
           - 5
           - 6
+          - 7
           title: Schema Version
           default: 1
         extension_completeness:
@@ -65223,6 +65237,10 @@ components:
           anyOf:
           - $ref: '#/components/schemas/PluginReportBootstrap'
           - type: 'null'
+        stateless:
+          type: boolean
+          title: Stateless
+          default: false
       additionalProperties: false
       type: object
       required:

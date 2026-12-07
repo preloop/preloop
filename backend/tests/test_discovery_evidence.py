@@ -46,7 +46,7 @@ def envelope(**changes: object) -> dict:
         {"source_ref": str(uuid4())},
         {"last_used_at": NOW.isoformat()},
         {"errors": ["https://example.com"]},
-        {"schema_version": 7},
+        {"schema_version": 8},
     ],
 )
 def test_private_or_unknown_fields_rejected(extra: dict) -> None:
@@ -722,5 +722,39 @@ def test_claude_policy_preserves_only_bounded_facts() -> None:
             ],
         },
     ]:
+        with pytest.raises(ValidationError):
+            DiscoveryEvidence.model_validate(invalid)
+
+
+def test_schema_seven_claude_org_plugin_status() -> None:
+    """Version seven reports whether the org-enabled plugin is installed.
+
+    protects=org_plugin is accepted only with its fixed vocabulary on schema 7;
+    fails_when=schema 6 accepts org_plugin, an unknown value passes, or a
+    schema 7 summary without org_plugin is rejected;
+    no_claim=how the CLI derives the value or the console displays it.
+    """
+    policy = {"fetched": True, "cached_keys": ["enabledPlugins"], "blocks": []}
+    app = {
+        "agent_kind": "claude_code",
+        "config_path_hash": "a" * 64,
+        "completeness": "complete",
+        "extensions": [],
+    }
+
+    def payload(version: int, **extra: object) -> dict:
+        return envelope(
+            schema_version=version,
+            applications=[{**app, "claude_org_policy": {**policy, **extra}}],
+        )
+
+    for value in ["present", "missing", "not_expected"]:
+        observed = DiscoveryEvidence.model_validate(
+            payload(7, org_plugin=value)
+        ).model_dump(mode="json")
+        assert observed["applications"][0]["claude_org_policy"]["org_plugin"] == value
+    assert DiscoveryEvidence.model_validate(payload(7)).schema_version == 7
+    assert DiscoveryEvidence.model_validate(payload(6)).schema_version == 6
+    for invalid in [payload(6, org_plugin="present"), payload(7, org_plugin="other")]:
         with pytest.raises(ValidationError):
             DiscoveryEvidence.model_validate(invalid)
