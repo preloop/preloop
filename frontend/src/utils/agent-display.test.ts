@@ -154,6 +154,18 @@ describe('getAgentStatusChip', () => {
     });
   });
 
+  it('names declined model routing as the agent keeping its own login', () => {
+    const chip = getAgentStatusChip({
+      ...baseAgent,
+      onboarding_state: 'mcp_proxy_only',
+      model_routing_disabled: true,
+      is_active_now: true,
+    });
+    expect(chip.label).to.equal('Own model login');
+    expect(chip.variant).to.equal('neutral');
+    expect(chip.tooltip).to.contain("agent's own login");
+  });
+
   it('never turns a long idle agent amber', () => {
     expect(
       getAgentStatusChip({

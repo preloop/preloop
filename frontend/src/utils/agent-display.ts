@@ -102,6 +102,8 @@ const PARTIAL_ONBOARDING_CHIPS: Record<
   },
 };
 
+export const OWN_MODEL_LOGIN_LABEL = 'Own model login';
+
 /**
  * The single status taxonomy for an agent, shared by the agents list rows,
  * the agent cards, the canvas nodes and the agent detail header so the same
@@ -135,6 +137,20 @@ export function getAgentStatusChip(
   }
   if (agent.onboarding_state === 'incomplete') {
     return { label: 'Not connected', variant: 'warning' };
+  }
+  // Model routing turned off at onboarding is the operator's choice: the
+  // agent keeps its own model login (a Claude subscription, say). "MCP only"
+  // read as if routing were missing.
+  if (
+    agent.onboarding_state === 'mcp_proxy_only' &&
+    agent.model_routing_disabled
+  ) {
+    return {
+      label: OWN_MODEL_LOGIN_LABEL,
+      variant: 'neutral',
+      tooltip:
+        "Model routing turned off at onboarding: tool calls go through Preloop, model calls use the agent's own login or key",
+    };
   }
   const partial = PARTIAL_ONBOARDING_CHIPS[agent.onboarding_state];
   if (partial) {

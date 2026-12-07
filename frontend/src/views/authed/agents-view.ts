@@ -94,6 +94,7 @@ import { getAgentControlState } from '../../utils/agent-control';
 import { renderAgentIcon } from '../../utils/agent-icons';
 import { openTalkWindow } from '../../utils/talk-window';
 import {
+  OWN_MODEL_LOGIN_LABEL,
   REMOVE_AGENT_CONSEQUENCE,
   getAgentSourceLabel,
   getAgentStatusChip,
@@ -2508,7 +2509,9 @@ export class AgentsView extends LitElement {
 
   private getOnboardingLabel(agent: ManagedAgentSummary): string {
     if (agent.onboarding_state === 'fully_onboarded') return 'Fully onboarded';
-    if (agent.onboarding_state === 'mcp_proxy_only') return 'MCP only';
+    if (agent.onboarding_state === 'mcp_proxy_only') {
+      return agent.model_routing_disabled ? OWN_MODEL_LOGIN_LABEL : 'MCP only';
+    }
     if (agent.onboarding_state === 'gateway_only') return 'Gateway only';
     if (agent.onboarding_state === WAITING_FOR_LOCAL_CONFIG) {
       return WAITING_FOR_LOCAL_CONFIG_LABEL;
@@ -2520,6 +2523,12 @@ export class AgentsView extends LitElement {
     if (agent.total_requests > 0) return '';
     if (agent.onboarding_state === 'fully_onboarded') {
       return 'Tool calls and model traffic both flow through Preloop.';
+    }
+    if (
+      agent.onboarding_state === 'mcp_proxy_only' &&
+      agent.model_routing_disabled
+    ) {
+      return "Tool calls flow through Preloop; model calls use the agent's own login, as chosen at onboarding.";
     }
     if (agent.onboarding_state === 'mcp_proxy_only') {
       return 'Tool calls flow through Preloop, but model traffic is still direct.';
@@ -4361,7 +4370,9 @@ export class AgentsView extends LitElement {
                         >${
                           agent!.model_gateway_configured
                             ? 'Configured'
-                            : 'Missing'
+                            : agent!.model_routing_disabled
+                              ? 'Off (own model login)'
+                              : 'Missing'
                         }</span
                       >
                     </div>

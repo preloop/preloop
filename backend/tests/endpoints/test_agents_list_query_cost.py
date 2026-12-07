@@ -177,7 +177,15 @@ def test_list_statement_does_not_group_the_account_usage(
         and "api_usage.runtime_session_id IN" in sql
     ]
     if ready:
-        assert not any("FROM api_usage" in sql for sql in statements), statements
+        # The only usage read is a primary-key lookup of each listed agent's
+        # newest row (is it one of Preloop's own calls?), bounded by the page.
+        usage_reads = [sql for sql in statements if "FROM api_usage" in sql]
+        assert all(
+            sql.startswith("SELECT api_usage.id AS api_usage_id FROM api_usage")
+            and "WHERE api_usage.id IN" in sql
+            for sql in usage_reads
+        ), statements
+        assert len(usage_reads) <= 1, statements
         assert any("agent_usage_total" in sql for sql in statements), statements
     else:
         assert len(usage_by_session) == 1, statements
