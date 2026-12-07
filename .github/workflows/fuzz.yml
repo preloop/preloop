@@ -98,7 +98,7 @@ jobs:
           printf 'target=%s\nseconds=%s\nworkers=%s\n' "$FUZZ_TARGET" "$FUZZ_SECONDS" "$FUZZ_WORKERS" > fuzz-results/budget.txt
           go test "$FUZZ_PACKAGE" -run '^$' \
             -fuzz "^${FUZZ_TARGET}$" -fuzztime "${FUZZ_SECONDS}s" \
-            -fuzzminimizetime 20s -parallel "$FUZZ_WORKERS" -timeout 15m \
+            -fuzzminimizetime 20s -parallel "$FUZZ_WORKERS" -timeout 6m \
             2>&1 | tee fuzz-results/fuzz.log
 
       - name: Retain logs and crashing inputs

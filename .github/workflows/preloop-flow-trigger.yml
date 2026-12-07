@@ -2,7 +2,7 @@
 #
 # This is the reviewer for github.com/preloop/preloop. It replaces the
 # staging.preloop.ai webhook flow: the job talks to https://preloop.ai
-# and waits for the verdict. Disable the staging GitHub trigger when
+# and submits the review. Disable the staging GitHub trigger when
 # PRELOOP_PROD_REVIEW is switched on, or every PR is reviewed twice.
 #
 # Rollout switch: pull request events only call prod when the repository
@@ -20,14 +20,9 @@
 # after applying a label to a head whose CI has already completed.
 # Manual dispatch also respects the open-state, skip-label and CI Fast gates.
 #
-# The CLI blocks while the execution runs (stdin is not a TTY), streams
-# the execution log into this job, and exits non-zero on FAILED, STOPPED
-# or TIMEOUT, so the check goes red when the review does. If the job is
-# cancelled (a newer push supersedes it) or fails while the execution is
-# still running, a cleanup step stops that execution, so a superseded
-# head does not keep a review running. Compute stays where the flow says
-# (hosted, or a private runner via `runner_pool`); this job only
-# triggers and waits. See docs/guide/flows/ci-trigger.md.
+# The job submits the current head and the reviewer publishes the verdict
+# through its own GitHub status. Compute stays on the runner configured by
+# the review flow. See docs/guide/flows/ci-trigger.md.
 #
 # The trigger body mirrors a GitHub webhook event: `source: github`, a
 # normalized `type`, and the pull request under `payload.pull_request`.
@@ -249,7 +244,7 @@ jobs:
         run: |
           set -euo pipefail
           # Label and manual requests may arrive before the CI Fast result.
-          deadline=$(( $(date +%s) + 20 * 60 ))
+          deadline=$(( $(date +%s) + 5 * 60 ))
           while :; do
             pr=$("${GH_BIN:-gh}" api "repos/$GH_REPO/pulls/$PR_NUMBER")
             head=$(jq -r .head.sha <<< "$pr")
@@ -339,7 +334,7 @@ jobs:
             exit 1
           fi
 
-      - name: Trigger the flow and wait for the verdict
+      - name: Submit the review flow
         id: trigger
         if: steps.gate.outputs.skip != 'true' && steps.fast-admission.outputs.reviewed != 'true'
         env:
@@ -424,89 +419,5 @@ jobs:
               ci: {provider: "github-actions", run_url: $run_url}
             }' "$pr_json" > "$payload"
           jq '{type, pr: .payload.pull_request | {number, html_url, head, base}}' "$payload"
-          # Keep the CLI output so the cleanup step can find the execution id.
-          log="${RUNNER_TEMP}/preloop-trigger.log"
-          deadline=$(( $(date +%s) + 40 * 60 ))
-          set +e
-          "${RUNNER_TEMP}/preloop-bin/preloop" flow trigger "$PRELOOP_FLOW" --payload - --timeout 40m \
-            < "$payload" 2>&1 | tee "$log"
-          rc=${PIPESTATUS[0]}
-          set -e
-          if [ "$rc" -eq 0 ]; then
-            exit 0
-          fi
-          # A non-zero exit is the verdict only when the execution ended. A
-          # failed read while polling (a reset HTTP/2 stream, a proxy 5xx)
-          # also exits non-zero with the run still going, and the cleanup
-          # step would then stop a healthy review (#1683). Read the
-          # execution itself and keep waiting on it until it is terminal or
-          # the same 40 minute deadline passes.
-          exec_id=$(sed -n 's/^Triggered flow .* (execution \([0-9a-f-]\{36\}\), status .*/\1/p' "$log" | head -n1)
-          if [ -z "$exec_id" ]; then
-            exit "$rc"
-          fi
-          api="${PRELOOP_URL}/api/v1/flows/executions/${exec_id}"
-          failures=0
-          while :; do
-            if status=$(curl -fsS --max-time 30 -H "Authorization: Bearer ${PRELOOP_TOKEN}" "$api" | jq -er .status); then
-              failures=0
-              case "$status" in
-                SUCCEEDED)
-                  echo "Execution ${exec_id} SUCCEEDED (the CLI exited ${rc} while polling)."
-                  exit 0
-                  ;;
-                FAILED|STOPPED|TIMEOUT|TIMED_OUT|ABORTED|CANCELLED)
-                  echo "Execution ${exec_id} ended ${status}." >&2
-                  exit 1
-                  ;;
-                *) ;;
-              esac
-            else
-              failures=$((failures + 1))
-              if [ "$failures" -gt 10 ]; then
-                echo "Could not read execution ${exec_id} ${failures} times in a row." >&2
-                exit 1
-              fi
-            fi
-            if [ "$(date +%s)" -ge "$deadline" ]; then
-              echo "Execution ${exec_id} timed out after 40m (last status ${status:-unknown})." >&2
-              exit 1
-            fi
-            echo "Execution ${exec_id} is ${status:-unreadable}; still waiting."
-            sleep 15
-          done
-
-      # A cancelled job (superseded by a newer push) or a CLI wait timeout
-      # leaves the prod execution running. Stop it if, and only if, it is
-      # still in a non-terminal state: the stop endpoint marks anything it
-      # is sent as STOPPED, which would overwrite a real FAILED verdict.
-      - name: Stop the execution if this job did not finish it
-        if: (cancelled() || failure()) && steps.gate.outputs.skip == 'false'
-        env:
-          PRELOOP_TOKEN: ${{ secrets.PRELOOP_TOKEN }}
-          PRELOOP_URL: https://preloop.ai
-        run: |
-          set -uo pipefail
-          log="${RUNNER_TEMP}/preloop-trigger.log"
-          exec_id=$(sed -n 's/^Triggered flow .* (execution \([0-9a-f-]\{36\}\), status .*/\1/p' "$log" 2>/dev/null | head -n1)
-          if [ -z "$exec_id" ] || [ -z "${PRELOOP_TOKEN}" ]; then
-            echo "No execution was started; nothing to stop."
-            exit 0
-          fi
-          api="${PRELOOP_URL}/api/v1/flows/executions/${exec_id}"
-          status=$(curl -fsS -H "Authorization: Bearer ${PRELOOP_TOKEN}" "$api" | jq -r .status) || {
-            echo "::warning::Could not read execution ${exec_id}; not stopping it."
-            exit 0
-          }
-          case "$status" in
-            RUNNING|STARTING|INITIALIZING|PENDING)
-              echo "Stopping execution ${exec_id} (status ${status})."
-              curl -fsS -X POST -H "Authorization: Bearer ${PRELOOP_TOKEN}" \
-                -H "Content-Type: application/json" \
-                -d '{"command":"stop"}' "${api}/command" > /dev/null \
-                || echo "::warning::Stopping execution ${exec_id} failed."
-              ;;
-            *)
-              echo "Execution ${exec_id} is ${status}; leaving it."
-              ;;
-          esac
+          "${RUNNER_TEMP}/preloop-bin/preloop" flow trigger "$PRELOOP_FLOW" --payload - --wait=false \
+            < "$payload"

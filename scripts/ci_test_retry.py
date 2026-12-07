@@ -58,7 +58,8 @@ def go_test(
 
 def go_retry(args: list[str]) -> int:
     """Re-run only failed cases once and preserve build or package failures."""
-    code, failures, _, failed_packages = go_test(args, ["./..."])
+    packages = os.environ.get("PRELOOP_CI_GO_PACKAGES", "").splitlines() or ["./..."]
+    code, failures, _, failed_packages = go_test(args, packages)
     if code != 1 or not failures:
         return code
     result = int(bool(failed_packages - failures.keys()))

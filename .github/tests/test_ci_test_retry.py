@@ -121,6 +121,20 @@ def test_pytest_retries_are_reported_by_controller_only(
     assert capsys.readouterr().out.count("::warning::Passed on retry:") == 1
 
 
+def test_go_retry_runs_the_packages_selected_by_the_ci_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep package shards isolated while using the existing retry entry point."""
+    retry = load_script("ci_test_retry")
+    monkeypatch.setenv("PRELOOP_CI_GO_PACKAGES", "./internal/api\n./internal/config")
+    runner = Mock(return_value=(0, {}, {}, set()))
+    monkeypatch.setattr(retry, "go_test", runner)
+    assert retry.go_retry(["-timeout=6m"]) == 0
+    runner.assert_called_once_with(
+        ["-timeout=6m"], ["./internal/api", "./internal/config"]
+    )
+
+
 def test_go_retry_console_accepts_unicode_in_legacy_codepages(tmp_path: Path) -> None:
     """A forwarded Go log line cannot crash the test command on Windows."""
     go = tmp_path / "go"

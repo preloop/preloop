@@ -70,19 +70,19 @@ jobs:
             ip link set lo up
             uid="$1"; gid="$2"; shift 2
             exec setpriv --reuid="$uid" --regid="$gid" --init-groups "$@"
-          ' _ "$(id -u)" "$(id -g)" "$RUNNER_TEMP/discovery.test.exe" -test.run "$DISCOVERY_TESTS" -test.v -test.count=1 -test.timeout=10m
+          ' _ "$(id -u)" "$(id -g)" "$RUNNER_TEMP/discovery.test.exe" -test.run "$DISCOVERY_TESTS" -test.v -test.count=1 -test.timeout=6m
       - name: Test fixtures without external network (self-hosted Linux)
         if: runner.os == 'Linux' && runner.environment == 'self-hosted'
         working-directory: cli/internal/cmd
         shell: bash
         run: |
-          sudo -n /usr/local/sbin/preloop-ci-offline "$RUNNER_TEMP/discovery.test.exe" -test.run "$DISCOVERY_TESTS" -test.v -test.count=1 -test.timeout=10m
+          sudo -n /usr/local/sbin/preloop-ci-offline "$RUNNER_TEMP/discovery.test.exe" -test.run "$DISCOVERY_TESTS" -test.v -test.count=1 -test.timeout=6m
       - name: Test fixtures without external network (macOS)
         if: runner.os == 'macOS'
         working-directory: cli/internal/cmd
         shell: bash
         run: |
-          sandbox-exec -f ../../scripts/discovery-offline.sb "$RUNNER_TEMP/discovery.test.exe" -test.run "$DISCOVERY_TESTS" -test.v -test.count=1 -test.timeout=10m
+          sandbox-exec -f ../../scripts/discovery-offline.sb "$RUNNER_TEMP/discovery.test.exe" -test.run "$DISCOVERY_TESTS" -test.v -test.count=1 -test.timeout=6m
       - name: Test fixtures without external network (Windows)
         if: runner.os == 'Windows'
         working-directory: cli/internal/cmd
@@ -94,7 +94,7 @@ jobs:
           Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True -ErrorAction Stop
           New-NetFirewallRule -DisplayName $rule -Direction Outbound -Program $binary -Action Block -Profile Any -ErrorAction Stop | Out-Null
           try {
-            $testArgs = @('-test.run', $env:DISCOVERY_TESTS, '-test.v', '-test.count=1', '-test.timeout=10m')
+            $testArgs = @('-test.run', $env:DISCOVERY_TESTS, '-test.v', '-test.count=1', '-test.timeout=6m')
             & $binary @testArgs
             if ($LASTEXITCODE -ne 0) { throw "Discovery fixtures failed: $LASTEXITCODE" }
           } finally {

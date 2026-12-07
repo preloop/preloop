@@ -174,7 +174,7 @@ for (const analytics of [false, true]) {
     // video embed iframe and form posts are not exercised), the API's own
     // HTML pages, browsers other than Chromium, and nginx itself (the policy
     // string is read from the nginx template and served by a Node server).
-    test.setTimeout(15 * 60 * 1000);
+    test.setTimeout(4 * 60 * 1000);
     const servers: RunningServer[] = [];
     try {
       let policy = enforcedPolicy();

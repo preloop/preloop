@@ -160,7 +160,8 @@ _PARAMS = re.compile(r"\[.*\]$")
 # collection. Reserve time for setup, collection and teardown independently.
 JOB_BUDGET = 240
 HOSTED_RATE = 3.3
-HOSTED_OVERHEAD = 95
+# Keep extra setup headroom for hosted jobs that restore cold or slow caches.
+HOSTED_OVERHEAD = 115
 SQLALCHEMY_CHECK = 12
 
 

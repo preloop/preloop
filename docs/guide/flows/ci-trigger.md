@@ -95,7 +95,9 @@ that directory to `$GITHUB_PATH` in the install step.
 
 In this repository's **Preloop flow trigger** workflow, choose **Run workflow**
 and enter the pull request number. The workflow reads the current head and
-waits for its **CI Fast** check to pass. You can also add `preloop-review` to an
+waits up to five minutes for its **CI Fast** check to pass. The workflow
+then submits the review, and the separate Preloop status tracks the verdict.
+You can also add `preloop-review` to an
 open pull request from the same repository when automatic reviews are enabled.
 If the label is already present, remove it and add it again.
 
@@ -105,10 +107,10 @@ reviews start when the PR's CI run completes and **CI Fast** passed. For an
 external contributor, apply `preloop-review` to opt in. If the run has already
 completed, use **Run workflow** to request a review for that head.
 
-## Cancelled CI jobs stop the execution
+## Cancelling synchronous CLI runs
 
-When the job is cancelled (a newer push, a closed pull request, or the
-cancel button), the runner sends the CLI SIGINT or SIGTERM. In CI the CLI
+When a CI job waiting in the CLI is cancelled, the runner sends the CLI
+SIGINT or SIGTERM. In CI the CLI
 then stops the execution on the server, prints its id and final status, and
 exits 130 (SIGINT) or 143 (SIGTERM). A run that finished just before the
 signal is reported, not stopped. This is `--stop-on-interrupt`, on by
