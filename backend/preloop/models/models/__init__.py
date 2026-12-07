@@ -27,6 +27,7 @@ from .gateway_identity_provider import (
 )
 from .claude_org_connection import ClaudeOrgConnection
 from .claude_org_device import ClaudeOrgDevice
+from .claude_org_plugin_install import ClaudeOrgPluginInstallFailure
 from .extension_load_evidence import ExtensionLoadEvidence
 from .ci_principal import CiPrincipal
 from .execution_result_grant import ExecutionResultGrant
@@ -344,6 +345,7 @@ __all__ = [
     "GatewayIdentityProviderAudience",
     "ClaudeOrgConnection",
     "ClaudeOrgDevice",
+    "ClaudeOrgPluginInstallFailure",
     "ExtensionLoadEvidence",
     "CiPrincipal",
     "ApiUsage",

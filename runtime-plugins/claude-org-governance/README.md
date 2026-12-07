@@ -40,6 +40,33 @@ in PreToolUse, and refreshes the policy and decision set in a detached
 process from SessionStart; for PreToolUse, an attended `preloop agents onboard` hook already
 exists in settings (then it leaves the decision to it).
 
+### Hooks the organization block registers itself
+
+Claude Code applies the organization's claude.ai settings after it has
+loaded plugins. Plugin hooks therefore miss headless runs (`claude -p`), the
+first session of a fresh container (the plugin installs in the background and
+needs `/reload-plugins`) and seats whose `~/.claude/plugins` is read-only.
+Hooks written into the managed settings run in all three cases (checked
+with Claude Code 2.1.332 against a Team organization). The composed block
+therefore registers SessionStart, PreToolUse, UserPromptExpansion and
+ConfigChange itself (`backend/preloop/services/claude_org_hooks.py`). Each
+command finds `scripts/run-hook.sh` (or the `.ps1` twin) under
+`plugins/cache/preloop/<plugin>/<version>/`, or under
+`$CLAUDE_CODE_PLUGIN_SEED_DIR`, and runs it with the plugin's options,
+`CLAUDE_PLUGIN_ROOT`, `CLAUDE_PLUGIN_DATA` and `PRELOOP_HOOK_ORIGIN=org`.
+The block also sets `PRELOOP_ORG_HOOKS=1`, and the plugin's own
+registrations then exit at once, so each event runs once.
+
+When the scripts are missing, the block's command posts `{org, reason,
+host_ref}` to `POST /api/v1/claude-org/devices/plugin-missing` with the
+enrollment key, at most once per ten minutes. `reason` is `read_only` (the
+plugins directory cannot be written) or `not_installed`, and `host_ref` is a
+hash of the machine, the user id and the connection. SessionStart shows the
+developer one line. PreToolUse and UserPromptExpansion follow the
+connection's fail mode. A PreToolUse from the block that finds no decision
+cache starts the inventory (at most once a minute), because a headless run's
+SessionStart fires before the organization settings arrive.
+
 ### Options
 
 Delivered by `pluginConfigs` in the organization block, read by the scripts as
@@ -53,7 +80,7 @@ on `localhost`, `127.0.0.1`, or `[::1]`.
 
 | Cache state | Result |
 |---|---|
-| Line says `deny` | Denied with the line's reason |
+| Line says `deny` | Denied with the line's reason. Under Block the server writes a deny line for every extension the device reported that nobody has decided on, worded as on the CLI route and with its console link |
 | Line says `allow`, or no line and `unknown=allow` | Allowed, no output |
 | No line and `unknown=deny` | Denied |
 | No cache, cache older than `decision_max_age_s`, or input the hook cannot parse | `open`: allowed. `closed`: denied ("Preloop could not check this extension against your organization's policy.") |

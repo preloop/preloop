@@ -8,7 +8,7 @@
 # ${TMPDIR:-/tmp}/preloop-<device>-<uid> cache instead of CLAUDE_PLUGIN_DATA),
 # and never touch Claude Code settings.
 
-PRELOOP_PLUGIN_VERSION="0.2.0"
+PRELOOP_PLUGIN_VERSION="0.2.1"
 TAB=$(printf '\t')
 NL='
 '
@@ -694,4 +694,19 @@ cache_fresh() {
 	_max=$(policy_get decision_max_age_s) || return 1
 	case "$_at$_max" in *[!0-9]* | '') return 1 ;; esac
 	[ $(($(now_s) - _at)) -le "$_max" ]
+}
+
+# kick_inventory: the organization block's hooks can reach a tool call in a
+# run whose SessionStart they missed (a headless run gets the organization
+# settings after its session started), so an unchecked call from them starts
+# the inventory, at most once a minute.
+kick_inventory() {
+	[ "${PRELOOP_HOOK_ORIGIN:-}" = org ] || return 0
+	data_writable || return 0
+	_k="$(data_dir)/kick.at"
+	_l=$(cat "$_k" 2>/dev/null)
+	case "$_l" in '' | *[!0-9]*) _l=0 ;; esac
+	[ $(($(now_s) - _l)) -ge 60 ] || return 0
+	now_s >"$_k"
+	detach sh "$SCRIPT_DIR/inventory.sh" session_start
 }

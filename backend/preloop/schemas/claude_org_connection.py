@@ -118,6 +118,12 @@ class ClaudeOrgConnectionRead(BaseModel):
     telemetry_tool_details: bool = True
     #: Returned directly on mint and inside the admin-only composed block.
     enrollment_key: str | None = None
+    #: Seats whose plugin could not run in the last 7 days (issue #2872):
+    #: ``read_only`` plugins directories, and sessions that started before
+    #: the plugin was installed.
+    plugin_read_only_seats: int = 0
+    plugin_not_installed_seats: int = 0
+    plugin_missing_last_at: datetime | None = None
 
 
 class ClaudeOrgSeat(BaseModel):
