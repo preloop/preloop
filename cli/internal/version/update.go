@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/term"
 )
 
 const (
@@ -506,12 +508,10 @@ func checksumForAsset(sums, asset string) string {
 	return ""
 }
 
+// defaultStdinIsTerminal asks the terminal driver: /dev/null (a service's
+// stdin) is a character device but not a terminal.
 func defaultStdinIsTerminal() bool {
-	stat, err := os.Stdin.Stat()
-	if err != nil {
-		return false
-	}
-	return stat.Mode()&os.ModeCharDevice != 0
+	return term.IsTerminal(int(os.Stdin.Fd())) //nolint:gosec // fd fits in int
 }
 
 // PromptUpdateYes prints "Update now? [y/N]" and returns whether the user accepted.

@@ -623,13 +623,45 @@ fail_mode() {
 # discovery_off succeeds when the server told this device to go quiet.
 discovery_off() { [ "$(policy_get discovery 2>/dev/null)" = false ]; }
 
-# seat_claims prints "email<TAB>org id" from `claude auth status --json`, which
-# prints the signed-in account without touching the credential store.
+# claude_bin prints the Claude Code executable: the one on PATH, else the
+# per-user and package-manager install locations. Claude Code started by an
+# absolute path or from an IDE can run hooks with a PATH that lacks it.
+claude_bin() {
+	if command -v claude >/dev/null 2>&1; then
+		command -v claude
+		return 0
+	fi
+	for _c in "$HOME/.local/bin/claude" "$HOME/.claude/local/claude" \
+		"$HOME/.npm-global/bin/claude" "$HOME/.bun/bin/claude" \
+		/opt/homebrew/bin/claude /usr/local/bin/claude /usr/bin/claude; do
+		[ -f "$_c" ] && [ -x "$_c" ] && {
+			printf '%s' "$_c"
+			return 0
+		}
+	done
+	return 1
+}
+
+# seat_claims reads the signed-in account from `claude auth status --json`,
+# which does not touch the credential store, into SEAT_EMAIL and SEAT_ORG.
+# On failure CLAIM_FAILURE says why: claude_not_found or seat_unread.
 seat_claims() {
-	command -v claude >/dev/null 2>&1 || return 1
-	_auth=$(claude auth status --json 2>/dev/null) || return 1
-	printf '%s\t%s\n' "$(printf '%s' "$_auth" | json_get email)" \
-		"$(printf '%s' "$_auth" | json_get orgId)"
+	SEAT_EMAIL='' SEAT_ORG='' CLAIM_FAILURE=claude_not_found
+	_claude=$(claude_bin) || return 1
+	CLAIM_FAILURE=seat_unread
+	_auth=$("$_claude" auth status --json </dev/null 2>/dev/null) || return 1
+	SEAT_ORG=$(printf '%s' "$_auth" | json_get orgId)
+	[ -n "$SEAT_ORG" ] || return 1
+	SEAT_EMAIL=$(printf '%s' "$_auth" | json_get email)
+	CLAIM_FAILURE=
+}
+
+# claim_failed reason: a claim that cannot succeed is logged, and kept in the
+# data dir so the next SessionStart tells the person once (session-start.sh).
+claim_failed() {
+	log_jsonl claim failed "$1"
+	if data_writable; then printf '%s' "$1" >"$(data_dir)/claim-failed"; fi
+	return 1
 }
 
 # ensure_device claims a device token once and stores it with mode 600. In
@@ -640,9 +672,11 @@ ensure_device() {
 	_d=$(data_dir)
 	[ -n "${PRELOOP_STATELESS_TOKEN:-}" ] && return 0
 	[ -r "$_d/device.json" ] && return 0
-	_claims=$(seat_claims) || _claims=$TAB
-	_email=${_claims%%"$TAB"*}
-	_corg=${_claims#*"$TAB"}
+	# Without the seat's organization id the server refuses the claim (422):
+	# say why instead of sending it.
+	seat_claims || claim_failed "$CLAIM_FAILURE" || return 1
+	_email=$SEAT_EMAIL
+	_corg=$SEAT_ORG
 	_body=$(printf '{"org":%s,"plugin_device_ref":"%s","user_ref":"%s","seat_email":%s,"claude_org_id":%s,"session_id":%s,"os":"%s","arch":"%s","plugin_version":"%s"}' \
 		"$(json_str "$(opt_org)")" "$(plugin_device_ref)" "$(user_ref)" \
 		"$(json_str "$_email")" "$(json_str "$_corg")" \
@@ -650,7 +684,11 @@ ensure_device() {
 		"$PRELOOP_PLUGIN_VERSION")
 	_resp=$(printf '%s' "$_body" | curl -sS -m 4 -f -X POST \
 		-H "Authorization: Bearer $(opt_enroll)" -H 'Content-Type: application/json' \
-		--data-binary @- "$(opt_url)/api/v1/claude-org/devices/claim" 2>/dev/null) || return 1
+		--data-binary @- "$(opt_url)/api/v1/claude-org/devices/claim" 2>/dev/null) || {
+		log_jsonl claim failed claim_refused
+		return 1
+	}
+	rm -f "$_d/claim-failed" "$_d/claim-failed-shown" 2>/dev/null
 	_tok=$(printf '%s' "$_resp" | json_get token)
 	_id=$(printf '%s' "$_resp" | json_get device_id)
 	case "$_tok" in cod_*) ;; *) return 1 ;; esac

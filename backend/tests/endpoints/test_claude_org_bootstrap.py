@@ -498,3 +498,60 @@ def test_user_runner_unaffected(
     assert response.status_code == 200, response.text
     assert response.json()["enrollment_source"] == "user"
     assert crud_user.get(db_session, id=test_user.id) is not None
+
+
+def test_one_machine_is_one_device_and_one_claude_code_after_bootstrap(
+    real_client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    device_token: str,
+) -> None:
+    """protects=after the exchange and the runner's first report, the machine
+    is one reporting device with one Claude Code candidate, which keeps the
+    seat's managed agent; fails_when=the plugin's observations still count
+    as a second device or Claude Code is listed twice (plugin row plus the
+    runner's row); no_claim=the console's own counting is EE's projection
+    over these rows."""
+    plugin_ref = _device(db_session).plugin_device_ref
+    report = real_client.post(
+        REPORT,
+        json=_report([_ext("skill", "probe-skill")]),
+        headers=_auth(device_token),
+    )
+    assert report.status_code == 200, report.text
+    plugin_row = (
+        db_session.query(models.DiscoveredAgentCandidate)
+        .filter_by(agent_kind="claude_code")
+        .one()
+    )
+    seat_agent = plugin_row.managed_agent_id
+    result = _enrolled(real_client, device_token)
+    runner_report = real_client.post(
+        f"/api/v1/runners/{result['runner_id']}/discovery-reports",
+        json={
+            "workstation_fingerprint": FINGERPRINT,
+            "candidates": [
+                {"agent_kind": "claude_code", "config_path_hash": "c" * 64},
+                {"agent_kind": "opencode", "config_path_hash": "d" * 64},
+            ],
+        },
+        headers=_auth(result["runner_token"]),
+    )
+    assert runner_report.status_code == 202, runner_report.text
+    db_session.expire_all()
+
+    claude_rows = (
+        db_session.query(models.DiscoveredAgentCandidate)
+        .filter_by(account_id=test_user.account_id, agent_kind="claude_code")
+        .all()
+    )
+    assert [
+        (row.workstation_fingerprint, row.config_path_hash) for row in claude_rows
+    ] == [(FINGERPRINT, "c" * 64)]
+    assert claude_rows[0].managed_agent_id == seat_agent
+    leftover = (
+        db_session.query(models.DiscoveryObservation)
+        .filter_by(account_id=test_user.account_id, workstation_fingerprint=plugin_ref)
+        .count()
+    )
+    assert leftover == 0

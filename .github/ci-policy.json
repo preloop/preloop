@@ -155,11 +155,6 @@
       "cli/go.sum",
       ".github/workflows/ci.yml"
     ],
-    "windows": [
-      "cli/**",
-      "scripts/**/*.ps1",
-      ".github/**"
-    ],
     "docs": [
       "docs/**",
       "ARCHITECTURE.md",

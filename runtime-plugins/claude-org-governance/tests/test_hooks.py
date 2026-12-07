@@ -891,7 +891,7 @@ def test_config_change_throttled(device: Device) -> None:
 
 FAKE_CLI = """#!/bin/sh
 echo "$*" >> "$HOME/cli-calls"
-[ "$1" = --version ] && echo "preloop version {version}"
+[ "$1" = version ] && echo "preloop version {version}"
 exit {rc}
 """
 
@@ -1404,3 +1404,102 @@ def test_failed_platform_signature_refused(device: Device) -> None:
     assert statuses(device)[-1] == ("failed", "checksum_mismatch")
     assert not (device.home / "cli-calls").exists()
     assert not (device.home / ".local/bin/preloop").exists()
+
+
+# --- seat claims without `claude` on PATH (launches by absolute path or from
+# an IDE with a reduced PATH) -------------------------------------------------
+
+
+def path_without_claude(device: Device) -> None:
+    """Replace PATH with the allowed tools minus `claude`."""
+    bare = device.root / "no-claude-bin"
+    bare.mkdir(exist_ok=True)
+    for tool in device.bin_dir.iterdir():
+        if tool.name != "claude":
+            (bare / tool.name).symlink_to(tool.resolve())
+    device.env["PATH"] = str(bare)
+
+
+@posix_only
+def test_claim_finds_claude_outside_path(device: Device) -> None:
+    """protects=the claim carries the seat claims when `claude` is installed
+    at its usual per-user location but not on PATH; fails_when=the claim is
+    sent with an empty organization id (the server answers 422 and nothing
+    enrolls); no_claim=other install locations are listed in lib.sh."""
+    path_without_claude(device)
+    local = device.home / ".local/bin"
+    local.mkdir(parents=True)
+    (local / "claude").symlink_to((device.bin_dir / "claude").resolve())
+    assert device.run_script("inventory.sh").code == 0
+    claim = device.server.calls("POST /api/v1/claude-org/devices/claim")[0]
+    assert json.loads(claim.body)["claude_org_id"] == (
+        "00000000-0000-4000-8000-000000000001"
+    )
+
+
+@posix_only
+def test_claim_without_claude_is_reported_not_silent(device: Device) -> None:
+    """protects=when no `claude` can be found the plugin does not send a claim
+    the server must refuse, logs why, and tells the person once at the next
+    session start; fails_when=it posts a claim with an empty organization id,
+    or the failure is visible nowhere, or the message repeats;
+    no_claim=how Claude Code renders systemMessage is checked live."""
+    path_without_claude(device)
+    assert device.run_script("inventory.sh").code == 0
+    assert device.server.calls("POST /api/v1/claude-org/devices/claim") == []
+    log = (device.home / ".preloop/logs/org-bootstrap.jsonl").read_text()
+    assert '"step":"claim"' in log and '"reason":"claude_not_found"' in log
+    first = device.run_hook("SessionStart", '{"source":"startup"}')
+    message = json.loads(first.stdout.splitlines()[0])["systemMessage"]
+    assert "could not register this device" in message
+    assert "claude" in message
+    time.sleep(0.5)
+    second = device.run_hook("SessionStart", '{"source":"startup"}')
+    assert "could not register" not in second.stdout
+
+
+@posix_only
+def test_existing_cli_version_read_with_version_subcommand(device: Device) -> None:
+    """protects=the starter reads an existing CLI's version with `preloop
+    version` (the CLI has no --version flag), so a new enough binary is kept;
+    fails_when=it asks `--version`, reads nothing and replaces the binary;
+    no_claim=none beyond protects."""
+    arm_bootstrap(device)
+    target = device.home / ".local/bin/preloop"
+    target.parent.mkdir(parents=True)
+    real_cli = """#!/bin/sh
+echo "$*" >> "$HOME/cli-calls"
+[ "$1" = version ] && echo "preloop version 1.2.0" && exit 0
+[ "$1" = --version ] && echo "Error: unknown flag: --version" >&2 && exit 1
+exit 0
+"""
+    target.write_text(real_cli)
+    target.chmod(0o755)
+    device.run_script("bootstrap.sh", "start")
+    assert target.read_text() == real_cli
+    calls = (device.home / "cli-calls").read_text().splitlines()
+    assert calls[0] == "version"
+
+
+@posix_only
+def test_bootstrap_state_is_enrolled_after_the_handoff(device: Device) -> None:
+    """protects=after the CLI enrolled, the plugin's own bootstrap-state says
+    enrolled, not running; fails_when=it stays running; no_claim=the CLI
+    reports enrolled to the server itself."""
+    arm_bootstrap(device)
+    device.run_script("bootstrap.sh", "start")
+    assert (device.data / "bootstrap-state").read_text() == "enrolled"
+    assert (device.data / "bootstrap-reason").read_text() == ""
+
+
+@posix_only
+def test_notice_and_claim_failure_share_one_system_message(device: Device) -> None:
+    """protects=when the organization notice and a claim failure are both due,
+    SessionStart prints one JSON document carrying both; fails_when=stdout
+    holds two concatenated documents; no_claim=how Claude Code renders it."""
+    session_and_wait(device)
+    (device.data / "claim-failed").write_text("claude_not_found")
+    run = device.run_hook("SessionStart", '{"source":"startup"}')
+    message = json.loads(run.stdout)["systemMessage"]
+    assert message.startswith("Your organization (Example Org) uses Preloop")
+    assert "could not register this device" in message

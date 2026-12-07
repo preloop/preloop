@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `scripts/fetch-cli-manifest.sh VERSION OUT` renders a published release's
+  CLI manifest for an image built outside the release workflow, which
+  otherwise ships none and leaves organization devices at
+  `failed: no_manifest`.
+- `GET /api/v1/runners/{runner_id}/extension-enforcement/device-overlay`: a
+  runner reads its device's managed overlay with its own credential.
+
 ### Changed
 
 - The server accepts any CLI at or above 1.0.0 and publishes no upper bound:
@@ -16,6 +25,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that release.
 
 ### Fixed
+
+- Claude organization route:
+  - The plugin finds `claude` outside PATH, at its usual install locations.
+    When it cannot read the seat, it sends no claim (the server would refuse
+    it), logs the reason and tells the person once at the next session start.
+  - A bootstrapped machine counts as one device, and Claude Code is listed
+    once: after the exchange, the plugin's observations are dropped and its
+    Claude Code candidate merges into the runner's. The merged candidate
+    keeps the seat's managed agent and owner.
+  - The bootstrap starter reads an existing CLI with `preloop version` (the
+    CLI has no `--version`), so a new enough binary is kept.
+  - The organization runner service no longer runs the interactive update
+    check. More generally, stdin on `/dev/null` is no longer taken for a
+    terminal, so services no longer print `Update now? [y/N]`.
+  - Organization-bootstrapped runners receive the extension overlay; they
+    were refused with 401.
+  - `agents bootstrap --remove` also deletes the CLI's `client_id`, usage
+    counters and version-check stamp when they appeared after the bootstrap.
+  - The plugin's local bootstrap state reads `enrolled` after the handoff.
 
 - CLI: `preloop agents onboard` routes a Claude Code claude.ai subscription
   login instead of a stale `CLAUDE_CODE_USE_BEDROCK` flag, and the review says

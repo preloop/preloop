@@ -212,8 +212,8 @@ def test_changed_test_file_selects_itself() -> None:
     assert tests == ["backend/tests/test_core.py"]
 
 
-def test_main_push_selects_by_diff_and_keeps_every_job() -> None:
-    """A main push narrows backend tests but still runs every other job."""
+def test_main_push_selects_by_diff_and_keeps_regular_jobs() -> None:
+    """A main push narrows backend tests and keeps the regular suites."""
     result = select(
         ["backend/preloop/core.py"],
         POLICY,
@@ -224,9 +224,10 @@ def test_main_push_selects_by_diff_and_keeps_every_job() -> None:
         graph=GRAPH,
     )
     assert result["full"]
-    # Fuzzing is nightly-only; the CLI scan follows go.mod/go.sum.
-    assert not result["live"]["fuzz"] and not result["live"]["vuln"]
-    assert all(v for k, v in result["live"].items() if k not in {"fuzz", "vuln"})
+    # The CLI vulnerability scan follows go.mod/go.sum on main pushes.
+    assert all(
+        v == (k not in {"fuzz", "vuln", "windows"}) for k, v in result["live"].items()
+    )
     assert not result["backend_full"]
     assert result["candidate_tests"] == sorted(INVENTORY)
     assert result["backend_count"] == len(INVENTORY)
@@ -285,8 +286,8 @@ def test_security_path_runs_every_job_but_selects_tests_by_graph() -> None:
     """Sensitive paths widen jobs; their tests come from the import graph."""
     path = "backend/preloop/services/rate_limit.py"
     result = select([path], POLICY, INVENTORY, read=read, graph=GRAPH)
-    assert result["full"] and not result["live"]["fuzz"]
-    assert all(v for k, v in result["live"].items() if k != "fuzz")
+    assert result["full"]
+    assert all(v == (k not in {"fuzz", "windows"}) for k, v in result["live"].items())
     assert not result["backend_full"]
     assert result["candidate_tests"] == sorted(SMOKE)
 

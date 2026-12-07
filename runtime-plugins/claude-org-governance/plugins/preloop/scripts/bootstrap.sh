@@ -195,7 +195,8 @@ version_ge() {
 }
 
 if [ -e "$TARGET" ]; then
-	_have=$("$TARGET" --version </dev/null 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^v?[0-9]+\.[0-9]+/) { print $i; exit } }')
+	# `preloop version` (the CLI has no --version flag).
+	_have=$("$TARGET" version </dev/null 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^v?[0-9]+\.[0-9]+/) { print $i; exit } }')
 	if [ -n "$_have" ] && [ -n "$MIN_VERSION" ] && version_ge "$_have" "$MIN_VERSION"; then
 		rm -f "$TMP"
 		log_jsonl install kept_existing ""
@@ -224,6 +225,9 @@ if [ "$_rc" -ne 0 ]; then
 	fail exchange_failed exchange
 fi
 rm -f "$D/bootstrap-failed"
+# The CLI reported enrolled to the server; keep the local copy in step.
+printf '%s' enrolled >"$D/bootstrap-state" 2>/dev/null
+: >"$D/bootstrap-reason" 2>/dev/null
 log_jsonl exchange ok ""
 rm -rf "$B/lock"
 exit 0

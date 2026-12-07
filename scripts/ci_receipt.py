@@ -23,7 +23,7 @@ JOB_PATHS = {
     "test-runtime-plugins": "plugins",
     "test-egress-proxy": "egress",
     "test-browser-profile": "browser",
-    "test-cli-windows": "cli",
+    "test-cli-windows": "windows",
     "test-cli-linux": "cli",
     "cli-vuln-scan": "vuln",
     **{
@@ -49,7 +49,6 @@ REUSABLE = {
     "test-backend-coverage": "backend",
     "test-frontend": "frontend",
     "test-runtime-plugins": "plugins",
-    "test-cli-windows": "cli",
 }
 
 
