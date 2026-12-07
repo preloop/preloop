@@ -52,6 +52,7 @@ from preloop.services.grant_introspection import GrantResult, grant_introspector
 from preloop.models.crud import crud_account, crud_mcp_server, crud_tool_configuration
 from preloop.services.mcp_tool_collisions import (
     exposed_tool_name,
+    is_valid_mcp_tool_name,
     upstream_tool_name as _upstream_tool_name,
 )
 from preloop.models.db.session import get_db_session as get_db
@@ -1655,18 +1656,7 @@ def _stale_schema_error(
 
 
 def _is_safe_tool_identifier(name: str) -> bool:
-    """Return whether *name* is safe as a proxied tool name in ``internal_name``.
-
-    Tool names are interpolated only inside the ``account_<id>_`` prefix, so
-    they cannot shadow wrapper locals, namespace globals, or builtins. Only
-    identifier syntax and keywords matter here.
-
-    Args:
-        name: Candidate tool name from an upstream MCP server.
-
-    Returns:
-        True if *name* may be used in a generated wrapper function name.
-    """
+    """Return whether *name* is a non-keyword Python identifier."""
     return isinstance(name, str) and name.isidentifier() and not keyword.iskeyword(name)
 
 
@@ -2085,10 +2075,9 @@ class DynamicFastMCP(FastMCP):
                 exposed_name = exposed_tool_name(
                     getattr(mcp_server, "tool_prefix", None), mcp_tool.name
                 )
-                if not _is_safe_tool_identifier(exposed_name):
+                if not is_valid_mcp_tool_name(exposed_name):
                     logger.warning(
-                        "Skipping proxied tool with unsafe name %r; "
-                        "not interpolating into generated wrapper source",
+                        "Skipping proxied tool with unsupported name %r",
                         exposed_name,
                     )
                     continue
@@ -2443,19 +2432,18 @@ class DynamicFastMCP(FastMCP):
 
         Returns:
             Async wrapper function with Context support and explicit parameters,
-            or ``None`` if *tool_name* is not a safe tool identifier.
+            or ``None`` if *tool_name* is unsupported.
         """
         from fastmcp import Context
 
-        if not _is_safe_tool_identifier(tool_name):
+        if not is_valid_mcp_tool_name(tool_name):
             logger.warning(
-                "Skipping proxied tool wrapper for unsafe tool name %r",
+                "Skipping proxied tool wrapper for unsupported tool name %r",
                 tool_name,
             )
             return None
 
-        # Create internal name with namespace to avoid collisions
-        # Sanitize account_id for Python identifier (replace hyphens with underscores)
+        # Match the FastMCP registration key for argument alias lookup.
         safe_account_id = account_id.replace("-", "_")
         internal_name = f"account_{safe_account_id}_{tool_name}"
 
@@ -2518,9 +2506,10 @@ class DynamicFastMCP(FastMCP):
         params = req_params + opt_params
         params_str = ", ".join(params)
 
-        # Names interpolated below were validated as safe generated identifiers.
+        # Only the validated signature is interpolated into the source.
+        # The exposed tool name is passed through the execution namespace.
         wrapper_code = f"""
-async def {internal_name}({params_str}):
+async def proxied_tool_wrapper({params_str}):
     # DEBUG: Log Context availability
     logger.info(f"[WRAPPER] {{tool_name}} called with Context: {{ctx is not None}}")
     if ctx:
@@ -2753,9 +2742,10 @@ async def {internal_name}({params_str}):
 
         # Execute the code to create the function
         exec(wrapper_code, namespace)
-        wrapper = namespace[internal_name]
+        wrapper = namespace["proxied_tool_wrapper"]
 
-        # Set function metadata
+        # FastMCP uses the function name as the registration key.
+        wrapper.__name__ = internal_name
         wrapper.__doc__ = description
         # Store original name and owner for reference
         wrapper._display_name = tool_name  # type: ignore
