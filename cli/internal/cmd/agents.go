@@ -4081,7 +4081,7 @@ func enrichDiscoveredAgentWithRemote(agent AgentConfig, remote *managedAgentSumm
 	currentSnapshot, snapshotErr := deepCopyMap(currentConfig)
 	if snapshotErr == nil && len(state.ManagedConfig) > 0 {
 		sanitizeConfigSnapshot(currentSnapshot)
-		if fields := changedSnapshotFields(state.ManagedConfig, currentSnapshot); len(fields) > 0 {
+		if fields := changedSnapshotFields(expectedManagedSnapshot(state, currentConfig), currentSnapshot); len(fields) > 0 {
 			agent.ConfigDrift = true
 			agent.DriftReasons = append(agent.DriftReasons, "Changed local configuration: "+strings.Join(fields, ", ")+".")
 		}
@@ -4090,6 +4090,23 @@ func enrichDiscoveredAgentWithRemote(agent AgentConfig, remote *managedAgentSumm
 		agent.OnboardingState = "incomplete"
 	}
 	return agent, nil
+}
+
+// expectedManagedSnapshot is the recorded managed configuration plus the
+// subscription hooks that loading the state writes back on its own, so that
+// repair is not reported as a local change.
+func expectedManagedSnapshot(state *localEnrollmentState, current map[string]interface{}) map[string]interface{} {
+	if !claudeSubscriptionHooksRepaired(state) ||
+		!urlPointsAtPreloop(lookupString(current, "env", "ANTHROPIC_BASE_URL"), state.ManagedServerURL) {
+		return state.ManagedConfig
+	}
+	expected, err := deepCopyMap(state.ManagedConfig)
+	if err != nil {
+		return state.ManagedConfig
+	}
+	addClaudeSubscriptionHooks(expected)
+	sanitizeConfigSnapshot(expected)
+	return expected
 }
 
 // Compare the routes this enrollment actually used. An optional gateway
