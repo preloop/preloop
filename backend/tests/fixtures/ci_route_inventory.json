@@ -88,6 +88,7 @@
   "GET /api/v1/agents/discovery-devices/{fingerprint}": "deny",
   "GET /api/v1/agents/discovery-extensions": "deny",
   "GET /api/v1/agents/discovery-extensions/count": "deny",
+  "GET /api/v1/agents/discovery-extensions/device-counts": "deny",
   "GET /api/v1/agents/discovery-extensions/state-counts": "deny",
   "GET /api/v1/agents/discovery-salt": "deny",
   "GET /api/v1/agents/enrollment/identity": "deny",
