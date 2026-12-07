@@ -810,7 +810,6 @@ async def test_note_prepare_intent_survives_declined_approval(
         dynamic_fastmcp_http, "get_current_user_context", lambda: caller
     )
     monkeypatch.setattr(initialize_mcp, "_mcp_caller_session_ids", lambda *a: [])
-    monkeypatch.setattr(session, "get_db_session", lambda: iter([data.factory()]))
     monkeypatch.setattr(
         initialize_mcp, "require_approval", AsyncMock(return_value=(False, "declined"))
     )
@@ -837,7 +836,10 @@ async def test_note_prepare_intent_survives_declined_approval(
     monkeypatch.setattr(agent_send_note, "send_note_from_agent", prepare)
     server = initialize_mcp.initialize_mcp_with_tools()
     tool = await server.get_tool("send_note")
-    assert await tool.fn(text="Example note") == "declined"
+    # MCP setup imports API routes that capture the real session dependency.
+    with monkeypatch.context() as tool_patch:
+        tool_patch.setattr(session, "get_db_session", lambda: iter([data.factory()]))
+        assert await tool.fn(text="Example note") == "declined"
     with data.factory() as observer:
         row = (
             observer.query(models.AuditOutbox)
