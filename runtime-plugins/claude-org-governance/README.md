@@ -98,6 +98,32 @@ Only in `CLAUDE_PLUGIN_DATA` (`device.json` mode 600, `policy.json`,
 The scripts never read a credential store and never write Claude Code
 settings.
 
+### Read-only and ephemeral environments (#2870)
+
+When `CLAUDE_PLUGIN_DATA` cannot be created or written, the hooks run
+**stateless**:
+
+- SessionStart claims a device token on every session, keeps it in memory for
+  that hook run, posts the report with `"stateless": true` and fetches the
+  decision set synchronously (within the hook's 20 s timeout, 4 s per call).
+  No token is written anywhere.
+- The policy and decision set go to `${TMPDIR:-/tmp}/preloop-<plugin_device_ref>-<uid>`
+  (mode 700, owned by the user, not a link), which PreToolUse reads. If
+  there is no such directory, PreToolUse has no cache and the fail mode
+  decides.
+- The notice is not shown. The bootstrap starter reports `skipped: read_only`.
+- Device identity: the machine id, then `PRELOOP_DEVICE_REF` (an image or
+  pool name), then the stored random id, then in stateless mode the host
+  name.
+
+The bootstrap starter posts each skip once per reason, plugin version and
+block revision. The server also stops answering `start` after a skip that does
+not pass on its own, which is what limits a stateless device to one post.
+
+`examples/claude-org-plugin-image` bakes the plugin into an image. Claude Code
+ignores a plugin seed when `~/.claude/plugins` is read-only, so that recipe
+uses a tmpfs, or a `directory` marketplace in endpoint-managed settings.
+
 ## Bootstrap starter
 
 Runs only when the report response says `start`. It skips, and reports the

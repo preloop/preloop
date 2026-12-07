@@ -24,6 +24,7 @@ type claudeOrgPolicy struct {
 	ManagedKeys       []string `json:"managed_keys,omitempty"`
 	Blocks            []string `json:"blocks"`
 	Incomplete        bool     `json:"incomplete,omitempty"`
+	OrgPlugin         string   `json:"org_plugin,omitempty"`
 	remoteUnreadable  bool
 	providerSelected  bool
 	userDisablesHooks bool
@@ -201,6 +202,39 @@ type claudePolicyRules struct {
 	Markets         []claudeMarketplace `json:"strictKnownMarketplaces"`
 	ManagedApproval bool                `json:"-"`
 	SourcesBehavior string              `json:"managedSourcesBehavior"`
+	EnabledPlugins  map[string]bool     `json:"-"`
+}
+
+// Org-enabled Preloop plugin ids, in the marketplace's plugin@marketplace form.
+var preloopOrgPluginIDs = []string{"preloop@preloop", "preloop-strict@preloop"}
+
+func (r claudePolicyRules) enabledPreloopPlugins() []string {
+	var ids []string
+	for _, id := range preloopOrgPluginIDs {
+		if r.EnabledPlugins[id] {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// orgPluginStatus reports whether an org-enabled Preloop plugin is installed
+// in the profile's plugin registry. Only the fixed vocabulary leaves the device.
+func orgPluginStatus(dir string, read func(string) ([]byte, error), expected []string) string {
+	if len(expected) == 0 {
+		return "not_expected"
+	}
+	var registry struct {
+		Plugins map[string]*skippedPolicyValue `json:"plugins"`
+	}
+	if data, err := read(filepath.Join(dir, "plugins", "installed_plugins.json")); err == nil && json.Unmarshal(data, &registry) == nil {
+		for _, id := range expected {
+			if _, ok := registry.Plugins[id]; ok {
+				return "present"
+			}
+		}
+	}
+	return "missing"
 }
 
 func (r *claudePolicyRules) merge(next claudePolicyRules) {
@@ -232,6 +266,12 @@ func (r *claudePolicyRules) merge(next claudePolicyRules) {
 		r.Markets = append(r.Markets, next.Markets...)
 	}
 	r.ManagedApproval = r.ManagedApproval || next.ManagedApproval
+	for id, enabled := range next.EnabledPlugins {
+		if r.EnabledPlugins == nil {
+			r.EnabledPlugins = map[string]bool{}
+		}
+		r.EnabledPlugins[id] = r.EnabledPlugins[id] || enabled
+	}
 }
 
 func readClaudePolicyFile(data []byte, goos string) ([]string, claudePolicyRules, error) {
@@ -258,6 +298,22 @@ func readClaudePolicyFile(data []byte, goos string) ([]string, claudePolicyRules
 	rules.Permissions.Deny = preloopToolDenials(rules.Permissions.Deny)
 	if _, ok := fields["hooks"]; ok {
 		rules.ManagedApproval, _ = managedInventoryHookPresent(data, goos)
+	}
+	if _, ok := fields["enabledPlugins"]; ok {
+		// Only boolean entries enable a plugin; other shapes are ignored.
+		var plugins struct {
+			Enabled map[string]json.RawMessage `json:"enabledPlugins"`
+		}
+		if json.Unmarshal(data, &plugins) == nil {
+			for _, id := range preloopOrgPluginIDs {
+				if string(plugins.Enabled[id]) == "true" {
+					if rules.EnabledPlugins == nil {
+						rules.EnabledPlugins = map[string]bool{}
+					}
+					rules.EnabledPlugins[id] = true
+				}
+			}
+		}
 	}
 	return slices.Compact(keys), rules, err
 }
@@ -424,6 +480,10 @@ func inspectClaudeOrgPolicy(home string, deps inventoryProbeDependencies, manage
 		p.effective.Denied = append(remote.Denied, local.Denied...)
 	}
 	p.userDisablesHooks = p.effective.DisableHooks == nil && user.DisableHooks
+	// A cached remote enablement counts even when local routing stops its use:
+	// the plugin is what the organization expects on this profile.
+	expected := slices.Concat(remote.enabledPreloopPlugins(), local.enabledPreloopPlugins())
+	p.OrgPlugin = orgPluginStatus(dir, read, expected)
 	p.fileIncomplete = p.Incomplete
 	p.summarize()
 	return p
@@ -513,6 +573,18 @@ func (p *claudeOrgPolicy) readDeviceRules(managedPath, goos string) claudePolicy
 	sort.Strings(p.ManagedKeys)
 	p.ManagedKeys = slices.Compact(p.ManagedKeys)
 	return local
+}
+
+// claudeOrgPolicySchema is the evidence schema a policy summary requires:
+// schema 6 introduced the summary and schema 7 its org_plugin status.
+func claudeOrgPolicySchema(p *claudeOrgPolicy) int {
+	switch {
+	case p == nil:
+		return 0
+	case p.OrgPlugin != "":
+		return 7
+	}
+	return 6
 }
 
 func (p *claudeOrgPolicy) remotePolicyPossible() bool {

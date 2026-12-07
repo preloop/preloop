@@ -480,6 +480,14 @@ restrictions on local approvals, the named Preloop MCP server, its tools and
 the plugin marketplace. File inspection cannot establish a live session's
 fetch result or account for an MDM profile or registry policy.
 
+Schema 7 adds `org_plugin` to the same summary. It is `not_expected` when
+neither the cached remote settings nor the device managed settings set
+`enabledPlugins` to `true` for `preloop@preloop` or `preloop-strict@preloop`.
+When one of them does, it is `present` if the profile's
+`plugins/installed_plugins.json` lists that plugin and `missing` otherwise.
+Install paths and versions stay on the device. A server that accepts only
+schema 6 receives the summary without `org_plugin`.
+
 The CLI matches MCP selectors against the configured server name, URL or command
 and arguments locally. Unresolved selectors mark inspection incomplete. Selectors
 and configured targets are excluded from the report. Device and user

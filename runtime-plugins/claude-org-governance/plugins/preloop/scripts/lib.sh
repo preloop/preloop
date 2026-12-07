@@ -6,7 +6,7 @@
 # or openssl. The scripts never read a credential store, never write outside
 # CLAUDE_PLUGIN_DATA and ~/.preloop, and never touch Claude Code settings.
 
-PRELOOP_PLUGIN_VERSION="0.1.0"
+PRELOOP_PLUGIN_VERSION="0.2.0"
 TAB=$(printf '\t')
 NL='
 '
@@ -76,6 +76,31 @@ data_writable() {
 	[ -n "$_d" ] || return 1
 	mkdir -p "$_d" 2>/dev/null || return 1
 	[ -w "$_d" ]
+}
+
+# stateless succeeds when the plugin data directory cannot hold state (a
+# read-only image or plugins mount). Hooks then keep no device token: each
+# SessionStart claims again, reports, and caches the decision set in a temp
+# directory for that session's PreToolUse checks.
+stateless() { ! data_writable; }
+
+# cache_dir prints the directory that holds policy.json and decisions.tsv: the
+# plugin data directory, or in stateless mode a private directory under
+# ${TMPDIR:-/tmp} named for this device and OS user (mode 700, owned by this
+# user, not a link). Fails when there is none; the fail mode then decides.
+cache_dir() {
+	if data_writable; then
+		data_dir
+		return 0
+	fi
+	_cd="${TMPDIR:-/tmp}"
+	_cd="${_cd%/}/preloop-$(plugin_device_ref)-$(id -u)"
+	if [ ! -e "$_cd" ] && [ ! -L "$_cd" ]; then
+		(umask 077 && mkdir "$_cd") 2>/dev/null || return 1
+	fi
+	[ -d "$_cd" ] && [ ! -L "$_cd" ] && [ -O "$_cd" ] && [ -w "$_cd" ] || return 1
+	chmod 700 "$_cd" 2>/dev/null || return 1
+	printf '%s' "$_cd"
 }
 
 now_s() { date +%s; }
@@ -400,9 +425,14 @@ json_get() {
 # --- identity -----------------------------------------------------------------
 
 # machine_id prints a stable id for this machine. Order: systemd/dbus machine
-# id, the macOS platform UUID, then a random id kept in the plugin data dir.
+# id, the macOS platform UUID, PRELOOP_DEVICE_REF (an image or pool name the
+# image owner sets, so every container of it is one device), a random id kept
+# in the plugin data dir, and in stateless mode the host name.
+# PRELOOP_BOOTSTRAP_FS_ROOT relocates the files for tests, as it does the
+# container markers.
 machine_id() {
-	for _f in /etc/machine-id /var/lib/dbus/machine-id; do
+	_fsr=${PRELOOP_BOOTSTRAP_FS_ROOT:-}
+	for _f in "$_fsr/etc/machine-id" "$_fsr/var/lib/dbus/machine-id"; do
 		if [ -r "$_f" ]; then
 			_m=$(tr -d ' \t\r\n' <"$_f")
 			[ -n "$_m" ] && {
@@ -419,9 +449,18 @@ machine_id() {
 			return 0
 		}
 	fi
+	if [ -n "${PRELOOP_DEVICE_REF:-}" ]; then
+		printf 'device-ref:%s' "$PRELOOP_DEVICE_REF"
+		return 0
+	fi
 	_d=$(data_dir)
 	if [ -n "$_d" ] && [ -r "$_d/machine-id" ]; then
 		cat "$_d/machine-id"
+		return 0
+	fi
+	if stateless; then
+		# No place to keep a random id: one row per host name.
+		printf 'hostname:%s' "$(uname -n)"
 		return 0
 	fi
 	_m=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
@@ -459,7 +498,13 @@ arch_name() {
 
 # --- device token and caches --------------------------------------------------
 
+# device_token prints the device token: the one this hook run claimed in
+# stateless mode (never written to disk), else the stored one.
 device_token() {
+	if [ -n "${PRELOOP_STATELESS_TOKEN:-}" ]; then
+		printf '%s' "$PRELOOP_STATELESS_TOKEN"
+		return 0
+	fi
 	_d=$(data_dir)
 	[ -r "$_d/device.json" ] || return 1
 	json_get token <"$_d/device.json"
@@ -473,7 +518,7 @@ write_atomic() {
 
 # policy_get key prints a value from the cached policy.json.
 policy_get() {
-	_d=$(data_dir)
+	_d=$(cache_dir) || return 1
 	[ -r "$_d/policy.json" ] || return 1
 	json_get "$1" <"$_d/policy.json"
 }
@@ -585,11 +630,14 @@ seat_claims() {
 		"$(printf '%s' "$_auth" | json_get orgId)"
 }
 
-# ensure_device claims a device token once and stores it with mode 600.
+# ensure_device claims a device token once and stores it with mode 600. In
+# stateless mode it claims on every call and keeps the token in
+# PRELOOP_STATELESS_TOKEN for this process and its children only; the server
+# replaces the previous token of the same device.
 ensure_device() {
 	_d=$(data_dir)
+	[ -n "${PRELOOP_STATELESS_TOKEN:-}" ] && return 0
 	[ -r "$_d/device.json" ] && return 0
-	data_writable || return 1
 	_claims=$(seat_claims) || _claims=$TAB
 	_email=${_claims%%"$TAB"*}
 	_corg=${_claims#*"$TAB"}
@@ -604,6 +652,11 @@ ensure_device() {
 	_tok=$(printf '%s' "$_resp" | json_get token)
 	_id=$(printf '%s' "$_resp" | json_get device_id)
 	case "$_tok" in cod_*) ;; *) return 1 ;; esac
+	if stateless; then
+		PRELOOP_STATELESS_TOKEN=$_tok
+		export PRELOOP_STATELESS_TOKEN
+		return 0
+	fi
 	printf '{"device_id":%s,"token":%s}\n' "$(json_str "$_id")" "$(json_str "$_tok")" |
 		write_atomic "$_d/device.json"
 	chmod 600 "$_d/device.json"
@@ -620,19 +673,19 @@ decision_lookup() {
 		if ($3 == "allow") allowed = 1
 	}
 	END { if (!found) print (allowed ? "allow\t" : "unknown\t") }
-	' "$(data_dir)/decisions.tsv"
+	' "$(cache_dir)/decisions.tsv"
 }
 
 # decisions_header key prints a field of the decision set's header line.
 decisions_header() {
-	head -n 1 "$(data_dir)/decisions.tsv" 2>/dev/null | tr '\t' '\n' |
+	head -n 1 "$(cache_dir)/decisions.tsv" 2>/dev/null | tr '\t' '\n' |
 		awk -F '=' -v k="$1" '$1 == k { sub(/^[^=]*=/, ""); print; exit }'
 }
 
 # cache_fresh succeeds when the decision set exists and is younger than the
 # policy's decision_max_age_s.
 cache_fresh() {
-	_d=$(data_dir)
+	_d=$(cache_dir) || return 1
 	[ -r "$_d/decisions.tsv" ] && [ -r "$_d/policy.json" ] || return 1
 	head -n 1 "$_d/decisions.tsv" | grep -q '^#preloop.decisions.v1' || return 1
 	_at=$(policy_get decisions_at) || return 1

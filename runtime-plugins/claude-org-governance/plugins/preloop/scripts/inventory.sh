@@ -6,21 +6,35 @@
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 . "$SCRIPT_DIR/lib.sh"
 configured || exit 0
-data_writable || exit 0
+STATELESS=false
+if stateless; then
+	# Read-only plugin data: claim for this run only, keep the cache (if any
+	# temp directory is writable) in cache_dir, and say so in the report.
+	STATELESS=true
+	HTTP_TIMEOUT=4
+fi
 ensure_device || exit 0
-D=$(data_dir)
+# D holds policy.json and decisions.tsv; empty when there is nowhere to keep
+# them, and the report still goes out.
+D=$(cache_dir) || D=""
 TRIGGER=${1:-session_start}
 
-# One run at a time per data directory.
-mkdir "$D/inventory.lock" 2>/dev/null || {
-	_age=$(($(now_s) - $(cat "$D/inventory.lock/at" 2>/dev/null || echo 0)))
-	[ "$_age" -gt 300 ] || exit 0
-}
-now_s >"$D/inventory.lock/at"
-trap 'rm -rf "$D/inventory.lock"' EXIT INT TERM
+LOCK=""
+if [ -n "$D" ]; then
+	# One run at a time per cache directory.
+	mkdir "$D/inventory.lock" 2>/dev/null || {
+		_age=$(($(now_s) - $(cat "$D/inventory.lock/at" 2>/dev/null || echo 0)))
+		[ "$_age" -gt 300 ] || exit 0
+	}
+	now_s >"$D/inventory.lock/at"
+	LOCK="$D/inventory.lock"
+fi
 
-EXT=$(mktemp "${TMPDIR:-/tmp}/preloop-ext.XXXXXX") || exit 0
-trap 'rm -rf "$D/inventory.lock" "$EXT"' EXIT INT TERM
+EXT=$(mktemp "${TMPDIR:-/tmp}/preloop-ext.XXXXXX" 2>/dev/null) || {
+	[ -z "$LOCK" ] || rm -rf "$LOCK"
+	exit 0
+}
+trap 'rm -rf $LOCK "$EXT"' EXIT INT TERM
 COUNT=0
 SKILL=complete COMMAND=complete SUBAGENT=complete PLUGIN=complete
 
@@ -154,13 +168,13 @@ CC_VERSION=""
 command -v claude >/dev/null 2>&1 &&
 	CC_VERSION=$(claude --version 2>/dev/null | awk '{print $1; exit}')
 
-BOOT_STATE=$(cat "$D/bootstrap-state" 2>/dev/null)
-BOOT_REASON=$(cat "$D/bootstrap-reason" 2>/dev/null)
-BODY=$(printf '{"schema":"preloop.plugin-report.v1","session_id":%s,"rev":%s,"plugin_version":"%s","claude_code_version":%s,"trigger":"%s","kind_completeness":{"skill":"%s","command":"%s","subagent":"%s","plugin":"%s","hook":"failed","mcp_server":"failed"},"extensions":[%s],"bootstrap":{"state":"%s","reason":%s,"cli_version":null}}' \
+BOOT_STATE=$(cat "$(data_dir)/bootstrap-state" 2>/dev/null)
+BOOT_REASON=$(cat "$(data_dir)/bootstrap-reason" 2>/dev/null)
+BODY=$(printf '{"schema":"preloop.plugin-report.v1","session_id":%s,"rev":%s,"plugin_version":"%s","claude_code_version":%s,"trigger":"%s","kind_completeness":{"skill":"%s","command":"%s","subagent":"%s","plugin":"%s","hook":"failed","mcp_server":"failed"},"extensions":[%s],"bootstrap":{"state":"%s","reason":%s,"cli_version":null},"stateless":%s}' \
 	"$(json_str "${CLAUDE_CODE_SESSION_ID:-}")" "$(json_str "$(opt_rev)")" \
 	"$PRELOOP_PLUGIN_VERSION" "$(json_str "$CC_VERSION")" "$TRIGGER" \
 	"$SKILL" "$COMMAND" "$SUBAGENT" "$PLUGIN" \
-	"$(cat "$EXT")" "${BOOT_STATE:-none}" "$(json_str "$BOOT_REASON")")
+	"$(cat "$EXT")" "${BOOT_STATE:-none}" "$(json_str "$BOOT_REASON")" "$STATELESS")
 # Tests read the exact body that left the device.
 [ -n "${PRELOOP_PLUGIN_TEST_CAPTURE:-}" ] && printf '%s' "$BODY" >"$PRELOOP_PLUGIN_TEST_CAPTURE"
 
@@ -169,6 +183,17 @@ RESP=$HTTP_BODY
 [ "$HTTP_STATUS" = 200 ] || exit 0
 DUMP=$(printf '%s' "$RESP" | json_dump fields)
 get() { printf '%s\n' "$DUMP" | awk -F '\t' -v p="$1" '$1 == p { sub(/^[^\t]*\t/, ""); print; exit }'; }
+
+case "$(get bootstrap.action)" in
+start | remove) BOOT_ACTION=$(get bootstrap.action) ;;
+*) BOOT_ACTION="" ;;
+esac
+if [ -z "$D" ]; then
+	# Nowhere to cache the policy or decision set: PreToolUse follows the
+	# built-in fail mode. The bootstrap starter still reports its skip.
+	[ -z "$BOOT_ACTION" ] || sh "$SCRIPT_DIR/bootstrap.sh" "$BOOT_ACTION"
+	exit 0
+fi
 
 REV=$(get decisions.revision)
 OLD_REV=$(policy_get revision 2>/dev/null)
@@ -207,8 +232,5 @@ printf '{"discovery":%s,"fail_mode":%s,"decision_max_age_s":%s,"unknown_policy":
 	"$(json_str "$(get bootstrap.action)")" "$(json_str "$(get bootstrap.mode)")" |
 	write_atomic "$D/policy.json"
 
-case "$(get bootstrap.action)" in
-start) sh "$SCRIPT_DIR/bootstrap.sh" start ;;
-remove) sh "$SCRIPT_DIR/bootstrap.sh" remove ;;
-esac
+[ -z "$BOOT_ACTION" ] || sh "$SCRIPT_DIR/bootstrap.sh" "$BOOT_ACTION"
 exit 0

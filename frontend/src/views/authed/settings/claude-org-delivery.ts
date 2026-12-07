@@ -324,7 +324,15 @@ export function deviceTable(
               <td>
                 ${d.workstation_fingerprint ? html`<a href=${deviceHref(d.workstation_fingerprint)}>${label}</a>` : label}${d.device_label ? html`<div class="meta">${[d.os, d.arch].filter(Boolean).join(' / ')}</div>` : nothing}
               </td>
-              <td>${state}${reason ? `: ${reason}` : nothing}</td>
+              <td>
+                ${state}${reason ? `: ${reason}` : nothing}${
+                  d.stateless
+                    ? html`<br /><sl-badge variant="neutral" data-stateless
+                          >Read-only environment</sl-badge
+                        >`
+                    : nothing
+                }
+              </td>
               <td>
                 Plugin ${d.plugin_version ?? '—'}<br />CLI
                 ${d.cli_version ?? '—'}

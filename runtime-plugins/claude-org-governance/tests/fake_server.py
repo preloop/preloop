@@ -78,8 +78,8 @@ class FakePreloop:
         method, path = key.split(" ", 1)
         return [r for r in self.requests if r.method == method and r.path == path]
 
-    def start(self) -> None:
-        """Start serving on a free loopback port."""
+    def start(self, port: int = 0) -> None:
+        """Start serving on loopback, on ``port`` or a free port when 0."""
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -105,7 +105,7 @@ class FakePreloop:
             def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
                 return
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
         self.server.daemon_threads = True
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 

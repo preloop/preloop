@@ -78,7 +78,8 @@
         {"kind": "skill", "id": "release-notes", "scope": "user", "project_ref": null, "version": null, "content_hash": "sha256:1111111111111111111111111111111111111111111111111111111111111111", "content_hash_status": "ok"},
         {"kind": "plugin", "id": "formatter@example-market", "scope": "user", "project_ref": null, "version": "1.4.0", "content_hash": "sha256:2222222222222222222222222222222222222222222222222222222222222222", "content_hash_status": "ok"}
       ],
-      "bootstrap": {"state": "none", "reason": null, "cli_version": null}
+      "bootstrap": {"state": "none", "reason": null, "cli_version": null},
+      "stateless": false
     },
     "enums": {
       "trigger": ["session_start", "config_change"],

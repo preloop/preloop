@@ -45656,6 +45656,10 @@ components:
           type: string
           format: date-time
           title: Last Seen At
+        stateless:
+          type: boolean
+          title: Stateless
+          default: false
         last_report_at:
           anyOf:
           - type: string
@@ -45837,6 +45841,15 @@ components:
       - blocks
       title: ClaudeOrgPolicy
       description: Local file evidence. Only known key names and restriction IDs cross
+        org_plugin:
+          anyOf:
+          - type: string
+            enum:
+            - present
+            - missing
+            - not_expected
+          - type: 'null'
+          title: Org Plugin
         devices.
     ClaudeOrgSeat:
       properties:
@@ -49575,6 +49588,7 @@ components:
             enum:
             - complete
             - partial
+          - 7
             - failed
           - type: 'null'
           title: Extension Completeness
@@ -65147,6 +65161,10 @@ components:
       - schema
       - trigger
       title: PluginReport
+        stateless:
+          type: boolean
+          title: Stateless
+          default: false
       description: Body of ``POST /claude-org/devices/report``.
     PluginReportBootstrap:
       properties:
