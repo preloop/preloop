@@ -483,11 +483,13 @@ class TestPermissionChoice:
         assert "view_approvals" in analyst
         assert "decide_approvals" not in analyst
 
-        # Every role that can view approvals is either a decider or the
-        # read-only analyst, which is exactly the split the gate relies on.
+        # Every role that can view approvals is either a decider or one of
+        # the read-only roles (analyst, and developer, which requests
+        # approvals through its own agents), the split the gate relies on.
+        read_only = {"analyst", "developer"}
         for name, data in roles.items():
             if "view_approvals" in data["permissions"]:
-                assert "decide_approvals" in data["permissions"] or name == "analyst", (
+                assert "decide_approvals" in data["permissions"] or name in read_only, (
                     f"{name} holds view_approvals without decide_approvals"
                 )
 

@@ -118,6 +118,7 @@ from .expected_device import ExpectedDevice
 from .discovered_agent_candidate import (
     AccountDiscoverySalt,
     DiscoveredAgentCandidate,
+    candidate_is_onboarded,
 )
 from .owner_consent import OwnerConsent
 from .runner_flow_grant import RunnerFlowGrant
@@ -403,6 +404,7 @@ __all__ = [
     "HOLD_RESOURCE_TYPES",
     "AccountDiscoverySalt",
     "DiscoveredAgentCandidate",
+    "candidate_is_onboarded",
     "DiscoveryObservation",
     "ExpectedDevice",
     "ManagedAgent",

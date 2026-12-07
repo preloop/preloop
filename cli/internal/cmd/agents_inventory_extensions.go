@@ -390,6 +390,20 @@ func (s *extensionScan) projectHash(project string) string {
 	return extensionHash([]byte(homeRelativeConfigPath(s.home, project)))
 }
 
+// housekeepingSkillDirs are folders that skill sync tools keep inside a skills
+// directory to hold copies of other skills; they are not skills themselves.
+// The organization plugin's inventory.sh and inventory.ps1 skip the same names;
+// runtime-plugins/claude-org-governance/tests/skill-exclusions/cases.json is
+// the shared fixture.
+var housekeepingSkillDirs = []string{"synced"}
+
+// skillDirExcluded reports whether a skills directory entry is housekeeping
+// rather than a skill: a hidden folder such as .trash or .git, or a known
+// housekeeping name.
+func skillDirExcluded(name string) bool {
+	return strings.HasPrefix(name, ".") || slices.Contains(housekeepingSkillDirs, name)
+}
+
 func (r *extensionRoot) localFiles(base, scope, project string, skills bool) {
 	r.withLinkBound(base, func() { r.localFilesIn(base, scope, project, skills) })
 }
@@ -397,6 +411,11 @@ func (r *extensionRoot) localFiles(base, scope, project string, skills bool) {
 func (r *extensionRoot) localFilesIn(base, scope, project string, skills bool) {
 	for _, entry := range r.dirs(base) {
 		path := filepath.Join(base, entry.Name())
+		// Codex's .system container is descended into by localEntry.
+		codexSystem := r.scan.agent == "codex-cli" && base == filepath.Join(".codex", "skills") && entry.Name() == ".system"
+		if skills && !codexSystem && skillDirExcluded(entry.Name()) {
+			continue
+		}
 		kindName := map[bool]string{true: "skill", false: "command"}[skills]
 		// bound is where links inside the extension may lead, origin where
 		// an entry link that leaves the extension directory points.

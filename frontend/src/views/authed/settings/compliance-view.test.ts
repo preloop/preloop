@@ -22,9 +22,10 @@ import {
 } from '../../../compliance-api';
 import sinon from 'sinon';
 import {
-  REPORTED_NOT_ATTESTED,
   ROWS_SHOWN,
   agentUpdate,
+  reportedNotAttested,
+  reporterLabel,
   type ComplianceDeps,
 } from './compliance-view';
 import './compliance-view';
@@ -629,6 +630,115 @@ describe('Compliance view', () => {
     );
   });
 
+  it('names the reporter that actually sent the reports', () => {
+    // protects=the subtitle credits the Claude Code plugin for its own
+    // reports; fails_when=every report is credited to the Preloop CLI;
+    // no_claim=per-device reporter labels.
+    expect(reporterLabel(['cli'])).to.equal('the Preloop CLI');
+    expect(reporterLabel(['claude_code_plugin'])).to.equal(
+      'the Claude Code plugin'
+    );
+    expect(reporterLabel(['claude_code_plugin', 'cli'])).to.equal(
+      'the Preloop CLI or the Claude Code plugin'
+    );
+    expect(reporterLabel([])).to.equal(
+      'the Preloop CLI or the Claude Code plugin'
+    );
+  });
+
+  it('credits plugin-only reports to the Claude Code plugin in the subtitle', async () => {
+    // protects=the header reads the report_sources the server sends;
+    // fails_when=the subtitle still says "the Preloop CLI" for plugin
+    // reports; no_claim=older servers without report_sources.
+    const el = await render(
+      deps({
+        agents: async () =>
+          ({
+            items: [AGENT('claude_code', 'needs_decision')],
+            counts: { needs_decision: 1, approved: 0, not_allowed: 0 },
+            versions_visible: true,
+            report_sources: ['claude_code_plugin'],
+          }) as never,
+      })
+    );
+    const text = el.shadowRoot!.querySelector(
+      '[data-testid="honesty"]'
+    )!.textContent!;
+    expect(text).to.contain('the Claude Code plugin on each device reported');
+    expect(text).not.to.contain('Preloop CLI');
+  });
+
+  it('fits the inventory table, First seen included, in the page column with navigation open', async () => {
+    // protects=at 1440px with the side navigation open (~1125px column)
+    // First seen and the row actions stay inside the table box;
+    // fails_when=the last column ends past the scroll container's edge or
+    // the First seen header wraps; no_claim=narrower columns, where the
+    // container scrolls.
+    const recent = new Date(Date.now() - 86400000).toISOString();
+    const long = (n: number) => `workstation-${n}.example.com`;
+    const d = deps({
+      extensions: sinon.spy(async (state: string) => ({
+        items:
+          state === 'unknown'
+            ? [0, 1, 2].map((i) =>
+                AGG(`example-connector-${i}`, 'unknown', 3, {
+                  extension_kind: 'mcp_server',
+                  details: { name: `Example documentation search ${i}` },
+                  device_refs: FPS.slice(0, 3),
+                  person_ids: [PERSON(1).id, PERSON(2).id],
+                  loaded: { seats: 3, last_loaded_at: recent },
+                })
+              )
+            : [],
+        next_cursor: null,
+      })),
+      directory: async () => ({
+        items: FPS.slice(0, 5).map((fp, i) =>
+          DEVICE(fp, { name: long(i + 1), name_source: 'reported_hostname' })
+        ),
+        versions_visible: true,
+      }),
+    });
+    // Shoelace's theme sizes the buttons and cells as the console does.
+    const theme = document.createElement('link');
+    theme.rel = 'stylesheet';
+    theme.href = '/node_modules/@shoelace-style/shoelace/dist/themes/light.css';
+    const loaded = new Promise((done) => (theme.onload = done));
+    document.head.append(theme);
+    document.documentElement.classList.add('sl-theme-light');
+    await loaded;
+    try {
+      const wrap = await fixture<HTMLElement>(
+        html`<div style="width: 1125px">
+          <compliance-view .deps=${d}></compliance-view>
+        </div>`
+      );
+      const el = wrap.querySelector('compliance-view') as ComplianceView;
+      await waitUntil(
+        () => el.shadowRoot?.querySelector('[data-testid="inventory"] td'),
+        'inventory renders'
+      );
+      const scroll = el.shadowRoot!.querySelector(
+        '.inventory-scroll'
+      ) as HTMLElement;
+      const headers = [...scroll.querySelectorAll('thead th')];
+      const firstSeen = headers.find(
+        (th) => th.textContent!.trim() === 'First seen'
+      )!;
+      const name = headers.find((th) => th.textContent!.trim() === 'Name')!;
+      expect(firstSeen.getBoundingClientRect().height).to.be.at.most(
+        name.getBoundingClientRect().height
+      );
+      const last = headers[headers.length - 1].getBoundingClientRect();
+      expect(last.right).to.be.at.most(
+        scroll.getBoundingClientRect().right + 1
+      );
+    } finally {
+      theme.remove();
+      document.documentElement.classList.remove('sl-theme-light');
+    }
+  });
+
   it('lists one row per item, undecided first, with counts and a page limit', async () => {
     // protects=the owner's complaint (one row per device); fails_when=items
     // repeat per device, undecided extensions are hidden or the table draws
@@ -637,7 +747,7 @@ describe('Compliance view', () => {
     const shadow = el.shadowRoot!;
     expect(
       shadow.querySelector('[data-testid="honesty"]')!.textContent
-    ).to.contain(REPORTED_NOT_ATTESTED);
+    ).to.contain(reportedNotAttested());
     const keys = rows(el);
     expect(keys).to.have.length(ROWS_SHOWN);
     expect(keys[0]).to.equal('agent:cursor');

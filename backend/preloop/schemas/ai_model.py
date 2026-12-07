@@ -1060,7 +1060,7 @@ class AIModelOverviewItem(BaseModel):
 
 
 class AIModelsOverviewResponse(BaseModel):
-    """Batch answer for the Models page and the dashboard inventory tab.
+    """Batch answer for the Models page.
 
     Replaces one request per model per panel with a single response, so
     opening the page costs a fixed number of queries no matter how many
@@ -1078,6 +1078,23 @@ class AIModelsOverviewResponse(BaseModel):
             "request asked for it with include_prior_period."
         ),
     )
+
+
+class AIModelUsageOverviewItem(BaseModel):
+    """Recorded gateway usage for one visible model."""
+
+    ai_model_id: str
+    total_requests: int
+    token_usage: GatewayTokenUsage
+    estimated_cost: float
+
+
+class AIModelsUsageOverviewResponse(BaseModel):
+    """Usage counters for callers that already have a model inventory."""
+
+    period_start: datetime
+    period_end: datetime
+    models: List[AIModelUsageOverviewItem]
 
 
 class AIModelGatewayUsageSummaryResponse(BaseModel):

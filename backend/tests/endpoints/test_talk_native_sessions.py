@@ -479,27 +479,41 @@ def test_resume_refuses_unknown_start_directory(
     assert "original working directory" in response.json()["detail"]["message"]
 
 
-@pytest.mark.parametrize("endpoint", ["note", "prompt"])
-def test_stale_unknown_session_does_not_queue_forever(
-    client: TestClient, db_session: Session, test_user: models.User, endpoint: str
+def test_stale_unknown_session_refuses_a_prompt(
+    client: TestClient, db_session: Session, test_user: models.User
 ) -> None:
-    """Legacy sessions with no owner evidence must not strand new messages."""
+    """A Talk prompt needs a resumable run, so an unconfirmed one is refused."""
     agent, session = native_session(client, db_session, test_user)
     session.control_owned = None
     session.last_activity_at = datetime.now(UTC) - timedelta(days=1)
     db_session.commit()
-    if endpoint == "note":
-        response = client.post(
-            "/api/v1/operator-notes",
-            json={"text": "Continue", "runtime_session_id": str(session.id)},
-        )
-    else:
-        response = client.post(
-            f"/api/v1/agents/{agent.id}/control/prompts",
-            json={"message": "Continue", "target_session_id": str(session.id)},
-        )
+    response = client.post(
+        f"/api/v1/agents/{agent.id}/control/prompts",
+        json={"message": "Continue", "target_session_id": str(session.id)},
+    )
     assert response.status_code == 409, response.text
     assert "confirm" in response.json()["detail"]["message"]
+
+
+def test_stale_unknown_session_queues_a_bounded_note(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A note waits for the run's next hook, and expires if none comes."""
+    _agent, session = native_session(client, db_session, test_user)
+    session.control_owned = None
+    session.last_activity_at = datetime.now(UTC) - timedelta(days=1)
+    db_session.commit()
+    response = client.post(
+        "/api/v1/operator-notes",
+        json={"text": "Continue", "runtime_session_id": str(session.id)},
+    )
+    assert response.status_code == 201, response.text
+    note = response.json()
+    assert note["state"] == "pending" and note["command_id"] is None
+    expires_at = datetime.fromisoformat(note["expires_at"].replace("Z", "+00:00"))
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
+    assert expires_at <= datetime.now(UTC) + timedelta(hours=24, minutes=1)
 
 
 def _pending_note(db: Session, user: models.User, agent: Any, session: Any) -> Any:

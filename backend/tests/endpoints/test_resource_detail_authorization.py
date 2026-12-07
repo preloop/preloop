@@ -143,6 +143,7 @@ def test_owner_detail_checks_resource_view_before_projection(
     "kind,path,key",
     [
         ("ai_model", "/ai-models/overview", "models"),
+        ("ai_model", "/ai-models/overview/usage", "models"),
         ("managed_agent", "/agents/control", "items"),
     ],
 )

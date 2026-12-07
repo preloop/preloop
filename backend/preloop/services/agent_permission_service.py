@@ -20,7 +20,7 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Optional, Tuple
+from typing import Any, Literal, Optional, Tuple, overload
 
 from sqlalchemy import String, and_, cast, func, select
 from sqlalchemy.exc import IntegrityError
@@ -296,13 +296,51 @@ async def _resolve_subject_configured_workflow(
     return workflow
 
 
+#: Hook sources whose adapter honours ``native_hook_released`` by handing
+#: the call back to the host agent's own permission prompt.
+HOST_PROMPT_SOURCES = frozenset({"claude_code", "codex_cli"})
+
+#: Shown to the agent when no workflow exists and the host prompt decides.
+NO_WORKFLOW_RELEASE_REASON = (
+    "No approval workflow is configured in Preloop, so the agent's own "
+    "permission prompt decides this call. Configure a workflow in Preloop "
+    "Console > Approvals to route these requests to Preloop."
+)
+
+
+@overload
+async def resolve_workflow(
+    db: Any,
+    account_id: str,
+    approver_user_id: Optional[uuid.UUID],
+    managed_agent_id: Optional[uuid.UUID] = ...,
+    flow_id: Optional[uuid.UUID] = ...,
+    *,
+    create: Literal[True] = ...,
+) -> models.ApprovalWorkflow: ...
+
+
+@overload
+async def resolve_workflow(
+    db: Any,
+    account_id: str,
+    approver_user_id: Optional[uuid.UUID],
+    managed_agent_id: Optional[uuid.UUID] = ...,
+    flow_id: Optional[uuid.UUID] = ...,
+    *,
+    create: bool,
+) -> models.ApprovalWorkflow | None: ...
+
+
 async def resolve_workflow(
     db: Any,
     account_id: str,
     approver_user_id: Optional[uuid.UUID],
     managed_agent_id: Optional[uuid.UUID] = None,
     flow_id: Optional[uuid.UUID] = None,
-) -> models.ApprovalWorkflow:
+    *,
+    create: bool = True,
+) -> models.ApprovalWorkflow | None:
     """Resolve the approval workflow to use, creating a minimal one if needed.
 
     Prefers the workflow the operator configured for the managed agent
@@ -310,6 +348,17 @@ async def resolve_workflow(
     account default workflow, then any existing workflow, then creates a
     dedicated "Agent Tool Approvals" standard workflow that notifies the
     calling user so the request can reach their devices.
+
+    Args:
+        db: Async database session.
+        account_id: Account the request belongs to.
+        approver_user_id: User to notify when a workflow is created.
+        managed_agent_id: Managed agent whose pin is preferred.
+        flow_id: Flow whose pin is preferred.
+        create: Create the "Agent Tool Approvals" workflow when none exists.
+
+    Returns:
+        The workflow, or None when none exists and ``create`` is False.
     """
     for subject_type, subject_id in _subject_chain(managed_agent_id, flow_id):
         workflow = await _resolve_subject_configured_workflow(
@@ -361,7 +410,7 @@ async def resolve_workflow(
         return workflow
 
     workflow = await _fetch_agent_tool_approvals_workflow(db, account_id)
-    if workflow is not None:
+    if workflow is not None or not create:
         return workflow
 
     workflow = new_native_approval_workflow(account_id, approver_user_id)
@@ -716,8 +765,11 @@ async def request_agent_permission(
 
     Returns:
         Tuple of ``(decision, reason, request_id, timed_out)`` where
-        ``decision`` is ``"allow"``, ``"deny"`` or (only with
-        ``flow_execution_id``) ``"park"``, ``request_id`` is set when
+        ``decision`` is ``"allow"``, ``"deny"``, (only with
+        ``flow_execution_id``) ``"park"``, or ``"release"`` when a host
+        that can prompt (:data:`HOST_PROMPT_SOURCES`) escalated a call no
+        rule or flow governs and the account has no approval workflow: the
+        host's own permission prompt decides it. ``request_id`` is set when
         an approval row was created, and ``timed_out`` is True only when the
         deny is the expiry of an unanswered approval rather than a human (or
         policy) judgement. Both remain denials; adapters must not replace
@@ -876,14 +928,30 @@ async def request_agent_permission(
                 tool_name,
             )
 
+        # Without any workflow, a hook that can defer hands an ordinary
+        # escalation back to the host prompt instead of creating a workflow
+        # whose unanswered requests decline every call (fail closed only
+        # where a rule or policy asked for central approval).
+        may_release = (
+            matched_require is None
+            and not approvals_off
+            and flow_id is None
+            and flow_execution_id is None
+            and not flow_policy_label
+            and source in HOST_PROMPT_SOURCES
+        )
         try:
-            workflow = await resolve_workflow(
+            resolved = await resolve_workflow(
                 db,
                 account_id,
                 user_id,
                 managed_agent_id=managed_agent_id,
                 flow_id=flow_id,
+                create=not may_release,
             )
+            if resolved is None:
+                return ("release", NO_WORKFLOW_RELEASE_REASON, None, False)
+            workflow = resolved
             if matched_require and matched_require[1] is not None:
                 from preloop.models.crud.approval_workflow import (
                     get_approval_workflow_async,

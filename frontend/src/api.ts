@@ -87,6 +87,7 @@ import type {
   FlowGatewayUsageSummaryResponse,
   AIModelGatewayUsageSummaryResponse,
   AIModelsOverviewResponse,
+  AIModelsUsageOverviewResponse,
   ApiKeyGatewayUsageSummaryResponse,
   AIModelRuntimeSessionListResponse,
   AIModelFlowLink,
@@ -434,6 +435,16 @@ async function refreshToken(): Promise<RefreshResult> {
       }
 
       if (!response.ok) {
+        // A new pair stored while this refresh was in flight (a fresh
+        // sign-in, another tab) is a live session: the refusal concerns only
+        // the old one, so keep the new pair instead of signing it out.
+        const current = localStorage.getItem('accessToken');
+        if (
+          current &&
+          localStorage.getItem('refreshToken') !== refreshTokenValue
+        ) {
+          return { token: current, terminal: false };
+        }
         // Definitive rejection (401/403/4xx): session is over.
         console.error(`Token refresh rejected with status ${response.status}`);
         rememberSessionEnd(response.headers.get('X-Session-End-Reason'));
@@ -1584,7 +1595,13 @@ function appendSessionPage(query: URLSearchParams, page?: SessionPage) {
 export async function getAccountGatewayUsageSummary(
   params: GatewayUsageSummaryParams & {
     breakdowns?: (
-      'models' | 'flows' | 'sessions' | 'tools' | 'days' | 'agents'
+      | 'models'
+      | 'flows'
+      | 'sessions'
+      | 'tools'
+      | 'tool_invocations'
+      | 'days'
+      | 'agents'
     )[];
     sessionPage?: SessionPage;
   } = {}
@@ -1599,6 +1616,37 @@ export async function getAccountGatewayUsageSummary(
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/account/gateway-usage/summary${queryString}`
   );
+  if (
+    response.status === 422 &&
+    params.breakdowns?.includes('tool_invocations')
+  ) {
+    // The console and API can be deployed separately. Older servers reject
+    // this selector as an unknown literal before running any aggregates.
+    const body: {
+      detail?: { type?: string; input?: unknown; loc?: unknown[] }[];
+    } | null = await response
+      .clone()
+      .json()
+      .catch(() => null);
+    if (
+      Array.isArray(body?.detail) &&
+      body.detail.length > 0 &&
+      body.detail.every(
+        (error) =>
+          error?.type === 'literal_error' &&
+          error.input === 'tool_invocations' &&
+          error.loc?.[0] === 'query' &&
+          error.loc?.[1] === 'breakdown'
+      )
+    ) {
+      return getAccountGatewayUsageSummary({
+        ...params,
+        breakdowns: params.breakdowns.map((section) =>
+          section === 'tool_invocations' ? 'tools' : section
+        ),
+      });
+    }
+  }
   if (!response.ok) {
     // A period outside the plan's analytics window is a plan fact, not a
     // failure, and the caller has to be able to tell them apart.
@@ -5428,6 +5476,22 @@ export async function getAIModelsOverview(
   );
   if (!response.ok) {
     throw new Error('Failed to fetch AI models overview');
+  }
+  return response.json();
+}
+
+export async function getAIModelsUsageOverview(
+  params: Pick<GatewayUsageSummaryParams, 'startDate' | 'endDate'> = {}
+): Promise<AIModelsUsageOverviewResponse> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/ai-models/overview/usage${buildGatewayUsageQuery(params)}`
+  );
+  if (response.status === 404) {
+    // Older API replicas can still supply all the fields Inventory reads.
+    return getAIModelsOverview(params);
+  }
+  if (!response.ok) {
+    throw new Error('Failed to fetch AI models usage overview');
   }
   return response.json();
 }

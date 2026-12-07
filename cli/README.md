@@ -513,8 +513,10 @@ Use `--state needs_owner --question "..."` for a decision or `--state failed`
 with a summary for a failure. The parent receives a note on exit. Wait returns
 0 when all selected children exit, 2 when it finds a child needing attention,
 and 124 on timeout. `--no-supervise` passes the parent and alias to the child
-without starting a supervisor. Update the server and enrolled hooks before
-using supervision.
+without starting a supervisor. Against a server without supervision (the
+spawn route answers 405 or the router's 404), `preloop spawn` prints a notice
+and starts the worker that way, so it still registers as a child with its
+alias. Update the server and enrolled hooks before using supervision.
 
 For an SSH launch, call `preloop spawn --prepare-remote --alias <name> --harness <kind>`
 on the enrolled controller. The JSON returns the spawn ID, alias, parent

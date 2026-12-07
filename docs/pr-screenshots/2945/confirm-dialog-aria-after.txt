@@ -1,0 +1,27 @@
+# body ariaSnapshot (dialog open)
+- button "Delete agent"
+- alertdialog "Remove agent":
+  - banner:
+    - heading "Remove agent" [level=2]
+    - button "Close"
+  - text: Remove Example Agent from the managed agents list? This also revokes its credentials.
+  - contentinfo:
+    - button "Cancel"
+    - button "Remove"
+# getByRole('alertdialog', { name: 'Remove agent' }) count: 1
+- alertdialog "Remove agent":
+  - banner:
+    - heading "Remove agent" [level=2]
+    - button "Close"
+  - text: Remove Example Agent from the managed agents list? This also revokes its credentials.
+  - contentinfo:
+    - button "Cancel"
+    - button "Remove"
+# cancel button: 1
+# remove button: 1
+# getByRole('dialog', { name: 'Remove agent' }) count: 0
+# panel: {"role":"none","ariaModal":null,"describedBy":null}
+# focused on open: BUTTON part=base text=Cancel
+# result after Escape: false
+# focus after close: trigger
+# CDP alertdialog: name="Remove agent" description="Remove Example Agent from the managed agents list? This also revokes its credentials." modal=true

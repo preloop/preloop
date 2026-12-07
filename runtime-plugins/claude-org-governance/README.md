@@ -191,9 +191,9 @@ Each event has one hook entry with a command that both shells parse:
 The launcher keeps a single entry per event so only one hook runs per call.
 The two decision hooks receive their event name from the hook registration,
 which lets them return the correct denial envelope if stdin is malformed.
-CI runs the registered commands in POSIX sh, PowerShell 7 and Windows
-PowerShell 5.1, and exercises the Git Bash launcher on Windows. The live
-Windows Claude Code run is still open.
+CI runs the registered commands in POSIX sh and PowerShell 7 on Linux.
+Windows PowerShell 5.1 and the Git Bash launcher on Windows are not covered by
+CI, and the live Windows Claude Code run is still open.
 
 ## Layout
 

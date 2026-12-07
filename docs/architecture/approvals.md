@@ -267,6 +267,12 @@ the read-only sandbox, whose shell is disabled, excepted).
 `--approvals`. With no matching rule, recognized native reads return allow before
 creating an approval; subject rules are evaluated even without a tool configuration.
 The auto-created native workflow is not a first-use policy or a starter rule.
+When the account has no approval workflow at all, an escalated call from a
+Claude Code or Codex hook is not held: the endpoint answers
+`native_hook_released` and the agent's own permission prompt decides, so a
+fresh setup does not decline every shell command after the timeout. Matching
+`require_approval` rules, flow executions and runtime plugins still create the
+workflow and wait.
 A pending native approval remains actionable in the console when email is the
 only notification channel or no channel is configured. The hook waits for a
 decision until its deadline. Decline and expiry deny the call. The request

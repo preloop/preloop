@@ -21,7 +21,7 @@ from preloop.utils.agent_kind import (
 UsageBreakdown = Literal["models", "flows", "sessions", "tools", "days", "imported"]
 #: ``agents`` is opt-in: an omitted selection keeps the historical sections.
 GatewayUsageBreakdown = Literal[
-    "models", "flows", "sessions", "tools", "days", "agents"
+    "models", "flows", "sessions", "tools", "tool_invocations", "days", "agents"
 ]
 
 
@@ -646,6 +646,9 @@ class ManagedAgentSummary(BaseModel):
     last_request_at: Optional[datetime] = None
     mcp_proxy_configured: bool = False
     model_gateway_configured: bool = False
+    #: The operator turned model routing off at onboarding: the agent keeps
+    #: calling its provider with its own login or key (a choice, not a gap).
+    model_routing_disabled: bool = False
     onboarding_state: str = "incomplete"
     live_validation_supported: bool = False
     live_validation_passed: Optional[bool] = None
@@ -1530,6 +1533,10 @@ class AccountGatewayUsageSummaryResponse(BaseModel):
         ),
     )
     usage_by_tool: List[GatewayUsageByTool] = Field(default_factory=list)
+    tool_invocations_truncated: Optional[bool] = Field(
+        default=None,
+        description="Whether invocation counts were capped. Only set for tool_invocations.",
+    )
     usage_by_agent: List[GatewayUsageByAgent] = Field(
         default_factory=list,
         description=(

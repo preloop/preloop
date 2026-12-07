@@ -11,7 +11,7 @@ permissions: {}
 
 concurrency:
   # Serialize issue upserts and approval reruns; unrelated work is retained.
-  group: ci-follow-up-${{ github.event.workflow_run.event == 'schedule' && 'nightly' || github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
+  group: ci-follow-up-${{ (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch') && 'nightly' || github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
   cancel-in-progress: false
 
 jobs:
@@ -45,7 +45,12 @@ jobs:
           fi
 
   nightly:
-    if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'schedule'
+    # nightly-idle.yml dispatches the nightly run; ci_control.py checks the
+    # run's receipt says tier=nightly before filing issues.
+    if: >-
+      github.event_name == 'workflow_run' &&
+      (github.event.workflow_run.event == 'schedule' ||
+      github.event.workflow_run.event == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

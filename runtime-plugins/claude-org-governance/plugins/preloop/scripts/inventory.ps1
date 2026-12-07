@@ -74,6 +74,10 @@ try {
                 if ($kind -ne 'skill') {
                     if ($e.Extension -ne '.md') { continue }
                     $id = [IO.Path]::GetFileNameWithoutExtension($e.Name)
+                } elseif ($id.StartsWith('.') -or $id -ceq 'synced') {
+                    # Housekeeping folders (.trash, synced) are not skills; the
+                    # CLI skips the same names (tests/skill-exclusions/cases.json).
+                    continue
                 }
                 $full = $e.FullName
                 $bound = $p

@@ -7,7 +7,7 @@
 # of what a user sees are written to ./out with every key redacted.
 #
 #   ./run.sh              all variants
-#   ./run.sh ro-settings  one variant (writable, ro-settings, ro-native, recreate,
+#   ./run.sh ro-settings  one variant (writable, ro-settings, ro-native, ro-native-applied, recreate,
 #                         ro-everything, wrong-owner, no-login, stale-login,
 #                         subscription-picker, extension-enforcement,
 #                         approve-pins, project-scope, device-identity,
@@ -22,7 +22,7 @@ cd "$(dirname "$0")"
 export PRELOOP_DISABLE_TELEMETRY=true
 VARIANTS=("$@")
 if [ ${#VARIANTS[@]} -eq 0 ]; then
-  VARIANTS=(writable ro-settings ro-native recreate ro-everything wrong-owner no-login stale-login subscription-picker extension-enforcement approve-pins project-scope device-identity team-compose org-hooks org-plugin)
+  VARIANTS=(writable ro-settings ro-native recreate ro-everything wrong-owner no-login stale-login subscription-picker extension-enforcement approve-pins project-scope device-identity team-compose org-hooks org-plugin ro-native-applied)
 fi
 OUT=out
 FAILURES=0
@@ -1059,6 +1059,84 @@ variant_ro_native() {
   note "Giving up here: cancel removes what onboarding created."
   run "$svc" "preloop agents onboard --cancel 'Claude Code'"
   expect_status 0
+}
+
+# --- Native approvals applied by hand, account without a workflow -----------
+# The owner applies the prepared file and resumes. A later report must not
+# call the instructed hooks drift. The account has no approval workflow (a
+# subaccount made after the server started has none), so a shell call Claude
+# would ask about goes back to Claude's own prompt at once instead of creating
+# a workflow and waiting five minutes for nobody. Runs last: it deletes the
+# account's workflows.
+delete_workflows() {
+  compose exec -T -e RIG_TOKEN="$RIG_PRELOOP_TOKEN" preloop python - <<'PY' | tee -a "$TRANSCRIPT"
+import json, os, urllib.request
+
+def call(method, path):
+    request = urllib.request.Request(
+        "http://127.0.0.1:8000/api/v1" + path,
+        method=method,
+        headers={"Authorization": "Bearer " + os.environ["RIG_TOKEN"]},
+    )
+    with urllib.request.urlopen(request, timeout=20) as response:
+        return json.load(response)
+
+found = call("GET", "/approval-workflows")
+for workflow in found:
+    call("DELETE", "/approval-workflows/" + workflow["id"])
+print("deleted approval workflows: %s" % sorted(w["name"] for w in found))
+print("approval workflows: %s" % [w["name"] for w in call("GET", "/approval-workflows")])
+PY
+}
+
+variant_ro_native_applied() {
+  local svc=agent-ro-settings
+  begin ro-native-applied "native approvals applied by hand from a read-only settings file, account without an approval workflow"
+  seed_settings ro-settings ""
+  compose exec -T "$svc" bash -c 'umask 077; cat > ~/.claude/.credentials.json' <<JSON
+{"claudeAiOauth":{"accessToken":"sk-ant-oat01-rig-synthetic-container-login-0001","refreshToken":"sk-ant-ort01-rig-synthetic-refresh-0001","expiresAt":$(( ($(date +%s) + 86400 * 30) * 1000 )),"scopes":["user:inference"],"subscriptionType":"team"}}
+JSON
+  run_tty "$svc" '\nlater\n' "preloop agents onboard 'Claude Code' --level native"
+  expect_status 3
+  expect "Approval hooks: shell commands, file edits"
+  expect "Manual step for Claude Code"
+  host "cp <prepared settings.json from the sandbox> state/ro-settings/claude/settings.json"
+  compose exec -T "$svc" bash -c 'cat "$(ls -d ~/.preloop/manual-setup/* | grep -v -- -offboard | head -1)/settings.json"' > "$OUT/.ro-native-applied.json"
+  python3 - "$OUT/.ro-native-applied.json" state/ro-settings/claude/settings.json <<'PY'
+import sys
+with open(sys.argv[2], "r+") as handle:
+    handle.seek(0)
+    handle.write(open(sys.argv[1]).read())
+    handle.truncate()
+PY
+  rm -f "$OUT/.ro-native-applied.json"
+  run "$svc" "preloop agents onboard --resume 'Claude Code'"
+  expect_status 0
+  expect "✓ Onboarded Claude Code"
+
+  note "A report after the change the owner was asked to make finds no drift."
+  run "$svc" "preloop agents discover --report --device-ref rig-ro-native-applied --no-onboard-prompt"
+  expect_status 0
+  refute "Config drift"
+
+  note "No approval workflow: the shell call Claude would ask about is decided by Claude's own prompt, without a wait."
+  delete_workflows
+  run "$svc" "start=\$(date +%s); timeout 200 env ANTHROPIC_CUSTOM_HEADERS='x-rig-tool: {\"name\":\"Bash\",\"input\":{\"command\":\"touch /home/agent/approval-probe\"}}' claude -p go --output-format stream-json --verbose < /dev/null 2>&1 | grep -oE 'No approval workflow is configured[^.]*' | sort -u; ls ~/approval-probe 2>&1; echo \"elapsed=\$((\$(date +%s) - start))s\""
+  expect "cannot access '/home/agent/approval-probe'"
+  expect "No approval workflow is configured in Preloop"
+  refute "Not logged in"
+  if ! grep -qE '^elapsed=([0-9]|[1-5][0-9])s$' "$TRANSCRIPT"; then
+    echo "RIG FAILURE ($CURRENT): the tool call waited for an approval nobody receives" >&2
+    FAILURES=$((FAILURES + 1))
+  fi
+  delete_workflows
+  expect "approval workflows: []"
+  refute "deleted approval workflows: ['Agent Tool Approvals']"
+
+  run "$svc" "preloop agents offboard 'Claude Code' --yes --server-only --remove-model yes --remove-mcp-servers no"
+  host "cp <original settings> state/ro-settings/claude/settings.json"
+  seed_settings ro-settings ""
+  server_state | tee -a "$TRANSCRIPT"
 }
 
 # --- Recreating the container ----------------------------------------------

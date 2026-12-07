@@ -1,7 +1,6 @@
 """Record seats whose Claude organization plugin could not run (#2872).
 
-Chains onto ``20270129_session_supervision``, which already follows
-``20270130_org_evidence_merge``, so the plugin-missing table is the only head.
+Chains onto ``20270207_developer_scope`` to preserve a single Alembic head.
 """
 
 import sqlalchemy as sa
@@ -10,7 +9,7 @@ from sqlalchemy.dialects import postgresql
 from alembic import op
 
 revision = "20270130_org_plugin_missing"
-down_revision = "20270129_session_supervision"
+down_revision = "20270207_developer_scope"
 branch_labels = None
 depends_on = None
 

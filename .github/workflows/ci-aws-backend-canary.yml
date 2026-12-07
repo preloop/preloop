@@ -48,6 +48,8 @@ jobs:
       PRELOOP_CI_POSTGRES_PASSWORD: test_password
       PRELOOP_CI_MAINTENANCE_DB: postgres
     steps:
+      # Fail fast on purpose: the canary reports pool health, so low disk
+      # must surface here instead of being reclaimed away.
       - name: Check runner disk reserve
         run: |
           available=$(df -Pk "$RUNNER_TEMP" | awk 'NR == 2 {print $4}')

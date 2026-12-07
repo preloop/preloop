@@ -5,7 +5,7 @@ import json
 from typing import Any, AsyncIterator
 import pytest
 from preloop.services.mcp_client_pool import MCPAuthenticationError
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 from mcp import types
@@ -315,7 +315,12 @@ class TestListTools:
 
         assert result == []
 
-    async def test_list_tools_includes_proxied_tools(self, dynamic_mcp, user_context):
+    @pytest.mark.parametrize(
+        "tool_name", ["proxied_tool", "user-keys", "users.read", "class", "1st"]
+    )
+    async def test_list_tools_includes_proxied_tools(
+        self, dynamic_mcp, user_context, tool_name: str
+    ) -> None:
         """Test that proxied tools are included in tool list."""
         dynamic_mcp._user_context_provider = lambda: user_context
 
@@ -325,16 +330,12 @@ class TestListTools:
         mock_mcp_server.id = str(uuid4())
 
         mock_mcp_tool = MagicMock()
-        mock_mcp_tool.name = "proxied_tool"
+        mock_mcp_tool.name = tool_name
         mock_mcp_tool.description = "Proxied Tool"
         mock_mcp_tool.input_schema = {"properties": {}}
 
-        # Create an internal tool that will be "registered"
         safe_account_id = user_context.account_id.replace("-", "_")
-        internal_name = f"account_{safe_account_id}_proxied_tool"
-        registered_tool = Tool(
-            name=internal_name, description="Internal", parameters={}
-        )
+        internal_name = f"account_{safe_account_id}_{tool_name}"
 
         with patch("preloop.services.dynamic_fastmcp.get_db") as mock_get_db:
             mock_db = MagicMock()
@@ -345,18 +346,10 @@ class TestListTools:
                 "preloop.services.mcp_tool_discovery._get_proxied_tools_sync",
                 return_value=[(mock_mcp_server, mock_mcp_tool)],
             ):
-                # Mock super().list_tools to return the "registered" internal tool
-                with patch.object(
-                    FastMCP,
-                    "list_tools",
-                    new=AsyncMock(return_value=[registered_tool]),
-                ):
-                    # Mock tool registration
-                    with patch.object(dynamic_mcp, "tool", return_value=lambda x: x):
-                        result = await dynamic_mcp.list_tools()
+                result = await dynamic_mcp.list_tools()
 
         # Should include proxied tool with original name (not internal name)
-        assert any(t.name == "proxied_tool" for t in result)
+        assert any(t.name == tool_name for t in result)
         # Should NOT include internal name in results
         assert not any(t.name == internal_name for t in result)
 
@@ -1206,17 +1199,18 @@ class TestMCPCallTool:
         assert isinstance(result, ToolResult)
         assert result.content[0].text == "Result"
 
-    async def test_call_proxied_tool_translates_name(self, dynamic_mcp, user_context):
+    @pytest.mark.parametrize("tool_name", ["proxied_tool", "users.read-keys"])
+    async def test_call_proxied_tool_translates_name(
+        self, dynamic_mcp, user_context, tool_name: str
+    ) -> None:
         """Test calling proxied tool translates name."""
         from fastmcp.tools import ToolResult
 
         dynamic_mcp._user_context_provider = lambda: user_context
-        dynamic_mcp._proxied_tool_servers["proxied_tool"] = "server-id"
+        dynamic_mcp._proxied_tool_servers[tool_name] = "server-id"
 
         # Mock list_tools to include the tool
-        available_tools = [
-            Tool(name="proxied_tool", description="Proxied", parameters={})
-        ]
+        available_tools = [Tool(name=tool_name, description="Proxied", parameters={})]
 
         with (
             patch(
@@ -1249,11 +1243,11 @@ class TestMCPCallTool:
                 new=AsyncMock(return_value=mock_result),
                 create=True,
             ) as mock_super:
-                await dynamic_mcp.call_tool("proxied_tool", {})
+                await dynamic_mcp.call_tool(tool_name, {})
 
                 # Verify internal name was used dynamically
                 safe_account_id = user_context.account_id.replace("-", "_")
-                expected_internal_name = f"account_{safe_account_id}_proxied_tool"
+                expected_internal_name = f"account_{safe_account_id}_{tool_name}"
                 mock_super.assert_called_once_with(
                     expected_internal_name,
                     {},
@@ -1268,9 +1262,9 @@ class TestMCPCallTool:
         from fastmcp.tools import ToolResult
 
         dynamic_mcp._user_context_provider = lambda: user_context
-        dynamic_mcp._proxied_tool_servers["proxied_tool"] = "server-id"
+        dynamic_mcp._proxied_tool_servers["users.read-keys"] = "server-id"
         available_tools = [
-            Tool(name="proxied_tool", description="Proxied", parameters={})
+            Tool(name="users.read-keys", description="Proxied", parameters={})
         ]
         audit_service = MagicMock()
         plugin_manager = MagicMock()
@@ -1297,11 +1291,11 @@ class TestMCPCallTool:
                 create=True,
             ),
         ):
-            await dynamic_mcp.call_tool("proxied_tool", {})
+            await dynamic_mcp.call_tool("users.read-keys", {})
 
         audit_service.log_tool_call_async.assert_called_once()
         kwargs = audit_service.log_tool_call_async.call_args.kwargs
-        assert kwargs["tool_name"] == "proxied_tool"
+        assert kwargs["tool_name"] == "users.read-keys"
 
     async def test_call_disabled_builtin_tool_rejected(self, dynamic_mcp, user_context):
         """A builtin tool disabled by ToolConfiguration cannot be invoked by name."""
@@ -2050,7 +2044,7 @@ class TestCreateProxiedToolWrapper:
         )
 
         wrapper = dynamic_mcp._create_proxied_tool_wrapper(
-            tool_name="example_directory_lookup",
+            tool_name="directory.lookup-users",
             account_id=user_context.account_id,
             description="Example directory lookup",
             input_schema={
@@ -2071,6 +2065,7 @@ class TestCreateProxiedToolWrapper:
             {"user_keys": ["Example User"], "labels": ["a", "b"], "limit": 5}
         )
 
+        assert captured["tool_name"] == "directory.lookup-users"
         assert captured["arguments"]["user_keys"] == ["Example User"]
         assert captured["arguments"]["labels"] == ["a", "b"]
         assert captured["arguments"]["limit"] == 5
@@ -2497,9 +2492,9 @@ class TestCreateProxiedToolWrapper:
     @pytest.mark.parametrize(
         "unsafe_name",
         [
-            "user-keys",
             "foo bar",
-            "class",
+            "foo\n",
+            "a." * 65,
             (
                 "t():\n    pass\nraise RuntimeError('injected-wrapper')\n"
                 "async def ignored"
@@ -3334,7 +3329,9 @@ class TestProxiedTransportFailureUsageOutcome:
             dynamic_mcp,
             "list_tools",
             AsyncMock(
-                return_value=[Tool(name="safe_tool", description="Safe", parameters={})]
+                return_value=[
+                    Tool(name="users.read-keys", description="Safe", parameters={})
+                ]
             ),
         )
         monkeypatch.setattr(
@@ -3346,6 +3343,7 @@ class TestProxiedTransportFailureUsageOutcome:
             MagicMock(
                 return_value=MagicMock(
                     name="upstream",
+                    tool_prefix=None,
                     url="http://example.test",
                     auth_type="none",
                     auth_config={},
@@ -3365,22 +3363,25 @@ class TestProxiedTransportFailureUsageOutcome:
         monkeypatch.setattr(dynamic_mcp, "_persist_tool_call_activity", persist)
 
         wrapper = dynamic_mcp._create_proxied_tool_wrapper(
-            tool_name="safe_tool",
+            tool_name="users.read-keys",
             account_id=user_context.account_id,
             description="Safe tool",
             input_schema={"properties": {"ok": {"type": "string"}}},
         )
         safe_account_id = user_context.account_id.replace("-", "_")
-        internal_name = f"account_{safe_account_id}_safe_tool"
+        internal_name = f"account_{safe_account_id}_users.read-keys"
         dynamic_mcp.tool()(wrapper)
         dynamic_mcp._registered_proxied_tools.add(internal_name)
-        dynamic_mcp._proxied_tool_servers["safe_tool"] = "server-123"
+        dynamic_mcp._proxied_tool_servers["users.read-keys"] = "server-123"
 
-        result = await dynamic_mcp.call_tool("safe_tool", {"ok": "yes"})
+        result = await dynamic_mcp.call_tool("users.read-keys", {"ok": "yes"})
 
         assert isinstance(result, ToolResult)
         assert result.is_error
         assert str(error) in result.content[0].text
+        client.call_tool.assert_awaited_once_with(
+            "users.read-keys", {"ok": "yes"}, correlation_id=ANY
+        )
         assert "temporarily unavailable" not in result.content[0].text
         failed_calls = [
             call
@@ -3391,7 +3392,7 @@ class TestProxiedTransportFailureUsageOutcome:
             record_error.assert_called_once()
             assert f"http_{error.status_code}" in record_error.call_args.args[1]
         assert len(failed_calls) == 1
-        assert failed_calls[0].kwargs["client_tool_name"] == "safe_tool"
+        assert failed_calls[0].kwargs["client_tool_name"] == "users.read-keys"
         assert str(error) in (failed_calls[0].kwargs.get("summary") or "")
         assert all(
             call.kwargs.get("status") != "succeeded" for call in persist.call_args_list

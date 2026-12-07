@@ -1962,6 +1962,50 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             for row in rows
         ]
 
+    def get_gateway_usage_totals_for_models(
+        self,
+        db: Session,
+        *,
+        account_id: str,
+        start_date: datetime,
+        end_date: datetime,
+        ai_model_ids: Sequence[str],
+    ) -> dict[str, dict[str, Any]]:
+        """Return recorded gateway request, token and cost totals by model."""
+        if not ai_model_ids:
+            return {}
+
+        rows = (
+            db.query(
+                ApiUsage.ai_model_id,
+                func.count(ApiUsage.id).label("request_count"),
+                func.sum(ApiUsage.prompt_tokens).label("prompt_tokens"),
+                func.sum(ApiUsage.completion_tokens).label("completion_tokens"),
+                func.sum(ApiUsage.total_tokens).label("total_tokens"),
+                func.sum(ApiUsage.estimated_cost).label("estimated_cost"),
+            )
+            .filter(
+                ApiUsage.account_id == account_id,
+                gateway_action_condition(),
+                exclude_customer_overhead_condition(),
+                ApiUsage.timestamp >= start_date,
+                ApiUsage.timestamp < end_date,
+                ApiUsage.ai_model_id.in_(list(ai_model_ids)),
+            )
+            .group_by(ApiUsage.ai_model_id)
+            .all()
+        )
+        return {
+            str(row.ai_model_id): {
+                "request_count": int(row.request_count or 0),
+                "prompt_tokens": int(row.prompt_tokens or 0),
+                "completion_tokens": int(row.completion_tokens or 0),
+                "total_tokens": int(row.total_tokens or 0),
+                "estimated_cost": float(row.estimated_cost or 0.0),
+            }
+            for row in rows
+        }
+
     def get_gateway_usage_by_model(
         self,
         db: Session,

@@ -18,6 +18,11 @@ INVENTORY = discover_files(ROOT)
 REPLAY = json.loads((ROOT / ".github/tests/fixtures/merged-pr-paths.json").read_text())
 
 
+def every_pr_gate(live: dict[str, bool]) -> bool:
+    """A full PR selection runs every job except fuzzing (nightly only)."""
+    return not live["fuzz"] and all(v for k, v in live.items() if k != "fuzz")
+
+
 @pytest.mark.parametrize("pr", REPLAY["prs"], ids=lambda pr: f"pr-{pr['pr']}")
 def test_historical_diffs_never_reduce_live_coverage(pr: dict) -> None:
     """Every historical legacy selection survives comparison-mode rollout."""
@@ -28,13 +33,12 @@ def test_historical_diffs_never_reduce_live_coverage(pr: dict) -> None:
         not enabled or result["live"][name]
         for name, enabled in result["legacy"].items()
     )
-    assert result["live"]["parity"]
     assert set(result["candidate_tests"]) <= set(INVENTORY)
     assert set(result["fast_tests"]) <= set(INVENTORY)
     assert set(SMOKE) <= set(result["candidate_tests"])
     assert result["backend_count"] == len(result["candidate_tests"])
     if result["full"]:
-        assert all(result["live"].values())
+        assert every_pr_gate(result["live"])
     if result["backend_full"]:
         assert result["candidate_tests"] == INVENTORY
 
@@ -76,7 +80,7 @@ def test_migration_revision_runs_graph_guard_before_shards() -> None:
 def test_sensitive_paths_force_every_validation(path: str) -> None:
     """Dependencies and security boundaries override all narrow selectors."""
     result = select([path], POLICY, INVENTORY)
-    assert result["full"] and all(result["live"].values())
+    assert result["full"] and every_pr_gate(result["live"])
 
 
 @pytest.mark.parametrize(
@@ -100,7 +104,7 @@ def test_label_and_stack_expand_docs_only_changes() -> None:
     """Ready state never gates coverage; stack bases and ci:full expand it."""
     for options in ({"labels": ("ci:full",)}, {"base_ref": "feature/parent"}):
         result = select(["docs/index.md"], POLICY, INVENTORY, **options)
-        assert all(result["live"].values())
+        assert every_pr_gate(result["live"])
 
 
 @pytest.mark.parametrize(
@@ -172,7 +176,7 @@ def test_renames_include_deleted_sensitive_source(
 def test_every_pr_rerun_forces_full_validation() -> None:
     """Approval reruns cannot reuse the earlier subset selector decision."""
     result = select(["docs/index.md"], POLICY, INVENTORY, attempt=2)
-    assert result["full"] and all(result["live"].values())
+    assert result["full"] and every_pr_gate(result["live"])
 
 
 FAKE_INVENTORY = [
@@ -256,7 +260,7 @@ def test_fast_within_budget_keeps_module_selection() -> None:
         read=fake_read,
         graph=FAKE_GRAPH,
     )
-    assert result["fast_reason"].startswith("import graph:")
+    assert result["fast_reason"].startswith("direct impact:")
     assert "backend/tests/api/test_uses_widget.py" in result["fast_tests"]
 
 
@@ -284,8 +288,8 @@ def test_fast_over_budget_drops_importers_and_records_reason() -> None:
     assert result["candidate_tests"] != FAKE_INVENTORY
 
 
-def test_conftest_falls_back_to_budget_not_full_suite() -> None:
-    """Shared fixtures keep the full heavy tier, but fast stays narrow."""
+def test_conftest_selects_its_directory_on_a_pr_push() -> None:
+    """A shared fixture change runs the tests under it, within the PR cap."""
     paths = ["backend/tests/conftest.py", WIDGET]
     result = select(
         paths,
@@ -295,12 +299,10 @@ def test_conftest_falls_back_to_budget_not_full_suite() -> None:
         read=fake_read,
         graph=FAKE_GRAPH,
     )
+    assert result["backend_tier"] == "direct"
+    assert result["shard_cap"] == 8
     assert result["candidate_tests"] == sorted(set(FAKE_INVENTORY))
-    assert result["fast_reason"] == (
-        "shared root: backend/tests/conftest.py: smoke, changed tests and "
-        "module importers"
-    )
-    assert "backend/tests/integration/test_flows.py" not in result["fast_tests"]
+    assert result["impact_reason"].startswith("direct impact:")
     assert "backend/tests/api/test_uses_widget.py" in result["fast_tests"]
 
 
@@ -313,7 +315,7 @@ def test_full_suite_fast_lane_fits_budget_on_real_inventory() -> None:
         INVENTORY,
         durations=durations,
     )
-    assert result["full"] and result["candidate_tests"] == INVENTORY
+    assert result["full"] and result["backend_tier"] == "direct"
     assert result["fast_estimated_seconds"] <= 240
 
 

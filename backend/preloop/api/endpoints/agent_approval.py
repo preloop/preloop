@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from preloop.api.auth.jwt import get_current_active_user
 from preloop.api.common import get_account_for_user
 from preloop.models import models
-from preloop.models.crud import crud_agent_approval
+from preloop.models.crud import crud_agent_approval, crud_discovery_device
 from preloop.models.db.session import get_db_session
 from preloop.schemas.agent_approval import (
     AgentApprovalSummary,
@@ -52,7 +52,14 @@ def get_agent_inventory(
     for item in items:
         counts[item["verdict"]] += 1
     return AgentInventory.model_validate(
-        {"items": items, "counts": counts, "versions_visible": versions_visible},
+        {
+            "items": items,
+            "counts": counts,
+            "versions_visible": versions_visible,
+            "report_sources": crud_discovery_device.report_sources(
+                db, account_id=account.id
+            ),
+        },
         from_attributes=True,
     )
 

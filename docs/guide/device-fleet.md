@@ -17,6 +17,16 @@ answers 403.
 - **Devices**: one row per device with independent states for the runner,
   collection, inventory and roster. Each state has its own freshness; none is
   combined into a score.
+- **Extensions** (members who can view agents): each device's reported
+  extensions, how many need a decision (undecided, changed since approval,
+  or content that could not be checked), how many are marked not allowed and
+  still installed, and how many changed since approval. An extension found
+  in two profiles or projects counts twice, as the device card lists it. Each
+  number opens the
+  device page on its Extensions card with that filter applied, and the
+  **Extensions** filter narrows the list to devices in one of those states.
+  "None reported" means no collector listed any extension on that device;
+  "No fingerprint" means the device has no discovery identity to report from.
 - **Device page**: the people, runners and agents tied to one device, its open
   findings and the source observations behind them.
 - **Map**: the same evidence on the [Fleet Map](fleet-map.md).

@@ -1,4 +1,5 @@
-import { expect, aTimeout } from '@open-wc/testing';
+import { expect, aTimeout, waitUntil } from '@open-wc/testing';
+import { sendKeys } from '@web/test-runner-commands';
 
 import {
   confirmDialog,
@@ -136,6 +137,132 @@ describe('confirmDialog', () => {
 
     await clickFooterButton('Cancel');
     await answer;
+  });
+});
+
+describe('confirmDialog accessibility', () => {
+  let trigger: HTMLButtonElement;
+
+  beforeEach(() => {
+    trigger = document.createElement('button');
+    trigger.textContent = 'Delete';
+    document.body.append(trigger);
+    trigger.focus();
+  });
+
+  afterEach(() => {
+    resetConfirmDialogForTests();
+    trigger.remove();
+  });
+
+  async function openDialog(variant?: 'danger' | 'primary') {
+    const answer = confirmDialog({
+      title: 'Remove agent',
+      message: 'Remove the example agent?',
+      detail: 'This also revokes its credentials.',
+      confirmLabel: 'Remove',
+      variant,
+    });
+    const element = dialogElement();
+    await element.updateComplete;
+    const root = element.shadowRoot!;
+    const dialog = root.querySelector('sl-dialog') as HTMLElement & {
+      updateComplete: Promise<unknown>;
+    };
+    await dialog.updateComplete;
+    await waitUntil(
+      () => dialog.hasAttribute('open') && dialog.shadowRoot,
+      'dialog opened'
+    );
+    return { answer, element, root, dialog };
+  }
+
+  function deepActiveElement(): Element | null {
+    let active = document.activeElement;
+    while (active?.shadowRoot?.activeElement)
+      active = active.shadowRoot.activeElement;
+    return active;
+  }
+
+  it('exposes a destructive confirm as a modal alertdialog', async () => {
+    const { answer, root, dialog } = await openDialog('danger');
+    expect(dialog.getAttribute('role')).to.equal('alertdialog');
+    expect(dialog.getAttribute('aria-modal')).to.equal('true');
+
+    const labelId = dialog.getAttribute('aria-labelledby');
+    expect(labelId, 'aria-labelledby is set').to.be.a('string');
+    expect(root.getElementById(labelId!)?.textContent?.trim()).to.equal(
+      'Remove agent'
+    );
+    const described = (dialog.getAttribute('aria-describedby') || '')
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((id) => root.getElementById(id)?.textContent?.trim());
+    expect(described).to.deep.equal([
+      'Remove the example agent?',
+      'This also revokes its credentials.',
+    ]);
+
+    // Only one dialog node: Shoelace's own panel must not nest a second one.
+    const panel = dialog.shadowRoot!.querySelector('[part~="panel"]')!;
+    expect(panel.getAttribute('role')).to.not.equal('dialog');
+
+    await clickFooterButton('Cancel');
+    await answer;
+  });
+
+  it('uses the plain dialog role for non-destructive confirms', async () => {
+    const { answer, dialog } = await openDialog();
+    expect(dialog.getAttribute('role')).to.equal('dialog');
+    await clickFooterButton('Cancel');
+    await answer;
+  });
+
+  it('does not hide the host from the accessibility tree', async () => {
+    const { answer, element } = await openDialog('danger');
+    const display = getComputedStyle(element).display;
+    expect(display).to.not.equal('contents');
+    expect(display).to.not.equal('none');
+    expect(element.getAttribute('aria-hidden')).to.equal(null);
+    await clickFooterButton('Cancel');
+    await answer;
+  });
+
+  it('moves focus to Cancel, cancels on Escape and restores focus', async () => {
+    const { answer, dialog } = await openDialog('danger');
+    const focusedHost = () =>
+      (deepActiveElement()?.getRootNode() as ShadowRoot | null)?.host;
+    await waitUntil(
+      () => focusedHost()?.tagName === 'SL-BUTTON',
+      'focus moved to a footer button'
+    );
+    expect(focusedHost()?.textContent?.trim()).to.equal('Cancel');
+
+    // Focus is trapped: tabbing around never lands back on the page.
+    for (const press of ['Tab', 'Tab', 'Tab', 'Shift+Tab']) {
+      await sendKeys({ press });
+      expect(document.activeElement).to.not.equal(trigger);
+      let node: Node | null = deepActiveElement();
+      while (node && node !== dialog)
+        node = node.parentNode ?? (node as ShadowRoot).host ?? null;
+      expect(node, `${press} keeps focus inside the dialog`).to.equal(dialog);
+    }
+
+    await sendKeys({ press: 'Escape' });
+    expect(await answer).to.equal(false);
+    await waitUntil(() => !dialog.hasAttribute('open'), 'dialog closed');
+    await waitUntil(
+      () => document.activeElement === trigger,
+      'focus restored to the trigger'
+    );
+  });
+
+  it('drops the dialog role once closed', async () => {
+    const { answer, dialog } = await openDialog('danger');
+    await clickFooterButton('Cancel');
+    await answer;
+    await waitUntil(() => !dialog.hasAttribute('open'), 'dialog closed');
+    expect(dialog.hasAttribute('role')).to.equal(false);
   });
 });
 

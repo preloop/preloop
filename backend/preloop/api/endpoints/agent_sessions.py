@@ -27,6 +27,7 @@ from preloop.services.agent_control_dispatch import (
     control_offline_reason,
     session_managed_agent,
 )
+from preloop.services.member_scope import own_work_user_id
 from preloop.utils.permissions import require_permission
 
 router = APIRouter()
@@ -121,6 +122,7 @@ def list_agent_sessions(
         HTTPException: 404 when ``managed_agent_id`` is not the caller's.
     """
     account_id = str(current_user.account_id)
+    own_only = own_work_user_id(db, current_user)
     offset = _decode_cursor(cursor)
     agent_source: Optional[tuple[str, str]] = None
     if managed_agent_id is not None:
@@ -160,6 +162,11 @@ def list_agent_sessions(
                 db, account_id=account_id, session=session
             )
         agent = agents[key]
+        if own_only is not None and (
+            agent is None or str(agent.owner_user_id) != str(own_only)
+        ):
+            # Another member's session, and this account keeps work private.
+            continue
         reason: Optional[str] = "not_installed"
         if agent is not None:
             agent_key = str(agent.id)

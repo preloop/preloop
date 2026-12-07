@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -113,9 +114,9 @@ func supervisionRequest(ctx context.Context, cred permissionHookCredential, meth
 			Detail string `json:"detail"`
 		}
 		if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&message); err == nil && message.Detail != "" {
-			return fmt.Errorf("session supervision: %s (%s)", message.Detail, resp.Status)
+			return &supervisionStatusError{status: resp.StatusCode, detail: message.Detail, err: fmt.Errorf("session supervision: %s (%s)", message.Detail, resp.Status)}
 		}
-		return fmt.Errorf("session supervision %s: API returned %s", method, resp.Status)
+		return &supervisionStatusError{status: resp.StatusCode, err: fmt.Errorf("session supervision %s: API returned %s", method, resp.Status)}
 	}
 	if result == nil {
 		return nil
@@ -405,4 +406,26 @@ func init() {
 	wait.Flags().String("until", "attention", "attention or done")
 	wait.Flags().Duration("timeout", 30*time.Minute, "How long to wait")
 	sessionsCmd.AddCommand(tree, complete, stop, wait)
+}
+
+// supervisionStatusError keeps the HTTP status of a refused supervision call.
+type supervisionStatusError struct {
+	status int
+	detail string
+	err    error
+}
+
+func (e *supervisionStatusError) Error() string { return e.err.Error() }
+func (e *supervisionStatusError) Unwrap() error { return e.err }
+
+// supervisionUnsupported reports a server that predates session supervision:
+// it has no spawn routes, so it answers 405, or the router's bare 404. A 404
+// with any other detail comes from the route itself and is a real refusal.
+func supervisionUnsupported(err error) bool {
+	var status *supervisionStatusError
+	if !errors.As(err, &status) {
+		return false
+	}
+	return status.status == http.StatusMethodNotAllowed ||
+		(status.status == http.StatusNotFound && (status.detail == "" || status.detail == "Not Found"))
 }

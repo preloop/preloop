@@ -22,6 +22,7 @@ from preloop.schemas.runtime_session_artifact import ArtifactSearchOut
 from preloop.services import artifact_search
 from preloop.services.analytics_history import history_cutoff
 from preloop.services.artifact_deposit import LIST_LIMIT_DEFAULT, ArtifactDepositError
+from preloop.services.member_scope import restrict_artifact_search
 from preloop.utils.permissions import require_permission
 
 router = APIRouter()
@@ -73,7 +74,7 @@ def search_artifacts(
     over the whole filter, up to 10000 rows (``facets_truncated``).
     """
     try:
-        return artifact_search.search(
+        found = artifact_search.search(
             db,
             account_id=account.id,
             q=q,
@@ -93,3 +94,4 @@ def search_artifacts(
         )
     except ArtifactDepositError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.code) from None
+    return restrict_artifact_search(db, current_user, found)

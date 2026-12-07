@@ -277,7 +277,7 @@ preloop agents list                     # all managed agents in your account
 
 A successful direct probe verifies the gateway route and accounting; application behavior remains unverified. Only calls routed through the managed MCP entry reach Preloop.
 
-You can also open the **Agents** page in the Preloop Console (`/console/agents`): Claude Code appears as a card with its onboarding state (`Fully onboarded`, `MCP only`, `Gateway only`, `Waiting for local configuration`, or `Incomplete`).
+You can also open the **Agents** page in the Preloop Console (`/console/agents`): Claude Code appears as a card with its onboarding state (`Fully onboarded`, `Own model login`, `MCP only`, `Gateway only`, `Waiting for local configuration`, or `Incomplete`). `Own model login` means model routing was turned off at onboarding (for example `--level native`): tools go through Preloop and Claude Code keeps its own Claude login.
 
 !!! note "Pro/Max subscriptions (OAuth) work too"
     If your Claude Code runs on a Pro/Max subscription instead of an API key, onboarding stores the OAuth credential and the gateway proxies that traffic **byte-faithfully**: Anthropic requires the exact Claude Code request shape, so Preloop forwards it untouched while still applying budgets, governance tool-stripping, and usage recording. Message-level context optimizations do not apply to this traffic, and the credential is bound to this agent's model: other agents cannot use it. If the post-onboarding live check is throttled or refused upstream, the agent shows an **unverified** badge until `preloop agents validate "claude code" --live` passes. Details: [Model Gateway → Subscription OAuth Passthrough](../concepts/model-gateway.md#subscription-oauth-passthrough).

@@ -269,7 +269,8 @@ def test_committed_durations_plan_within_wall_time_budget() -> None:
     inventory = sharding.discover_files(ROOT)
     plan = sharding.budget_plan(inventory, durations, ROOT)
     assert set(_covered(plan)) == set(inventory)
-    assert all(0 < shard["hosted_seconds"] <= 240 for shard in plan["shards"])
+    budget = sharding.JOB_BUDGET
+    assert all(0 < shard["hosted_seconds"] <= budget for shard in plan["shards"])
     split_nodes = [
         node
         for shard in plan["shards"]
@@ -278,7 +279,8 @@ def test_committed_durations_plan_within_wall_time_budget() -> None:
         for node in nodes
     ]
     assert len(set(split_nodes)) == len(split_nodes)
-    assert len(plan["shards"]) < 60
+    # Nine-minute shards for three workers: about two dozen, not ~57.
+    assert 15 <= len(plan["shards"]) <= 30
 
 
 def test_planner_exposes_every_shard_to_routing(
@@ -305,8 +307,8 @@ def test_planner_exposes_every_shard_to_routing(
 def test_oversize_file_with_no_node_history_fails_the_budget(tmp_path: Path) -> None:
     """The budget guard rejects a file that cannot yet be partitioned."""
     (file,) = _files(tmp_path, 1)
-    with pytest.raises(ValueError, match="exceeds the 240s shard budget"):
-        sharding.budget_plan([file], {file: 900}, tmp_path)
+    with pytest.raises(ValueError, match="exceeds the 540s shard budget"):
+        sharding.budget_plan([file], {file: 2000}, tmp_path)
 
 
 def test_split_file_runs_all_current_nodes_once(tmp_path: Path) -> None:

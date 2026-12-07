@@ -97,6 +97,10 @@ scan_config() {
 			_id=${_e##*/}
 			if [ "$_kind" != skill ]; then
 				case "$_id" in *.[mM][dD]) _id=${_id%.*} ;; *) continue ;; esac
+			else
+				# Housekeeping folders (.trash, synced) are not skills; the
+				# CLI skips the same names (tests/skill-exclusions/cases.json).
+				case "$_id" in .* | synced) continue ;; esac
 			fi
 			_full=$_e _bound=$_base
 			if [ -L "$_e" ]; then

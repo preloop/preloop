@@ -204,6 +204,13 @@ from preloop.services.subject_governance import (
     set_account_governance_defaults,
     set_subject_governance,
 )
+from preloop.services.member_scope import (
+    can_manage_any_agent,
+    own_work_user_id,
+    restrict_session_list,
+    ensure_can_manage_agent,
+    ensure_can_manage_agents,
+)
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 from preloop.utils.redaction import redact_dict
 from preloop.schemas.gateway_usage import GatewayUsageBreakdown
@@ -387,6 +394,28 @@ def _live_validation_disables_gateway(validation: dict) -> bool:
         explicit_gateway_unavailable
         or validation.get("live_validation_attempted") is True
     )
+
+
+def _managed_agent_model_routing_disabled(
+    latest_enrollment: Optional[dict], model_gateway_configured: bool
+) -> bool:
+    """Return True when model routing was turned off on purpose at onboarding.
+
+    The CLI records ``model_routing_disabled`` when the operator chose a level
+    without model routing (native, tools, ``--no-model-routing``). Such an
+    agent keeps its own model login; it is not missing a gateway.
+
+    Args:
+        latest_enrollment: The agent's latest enrollment summary.
+        model_gateway_configured: Whether traffic is routed after all.
+
+    Returns:
+        Whether the console should present routing as declined.
+    """
+    if model_gateway_configured or not latest_enrollment:
+        return False
+    validation = _enrollment_section(latest_enrollment, "validation_result")
+    return validation.get("model_routing_disabled") is True
 
 
 def _managed_agent_onboarding_flags(
@@ -991,6 +1020,9 @@ def _enrich_managed_agent_summaries(
                 latest_enrollment_summary
                 and str(latest_enrollment_summary["id"]) in verified_enrollments
             ),
+        )
+        summary["model_routing_disabled"] = _managed_agent_model_routing_disabled(
+            latest_enrollment_summary, summary["model_gateway_configured"]
         )
         (
             summary["live_validation_supported"],
@@ -1701,6 +1733,9 @@ def get_account_gateway_usage_summary(
             "preserves the historical sections (models, flows, sessions, "
             "tools, days); 'agents' is opt-in and returns usage_by_agent, "
             "account-wide only (empty when runtime_principal_id is set). "
+            "'tool_invocations' returns up to 100 invocation counts by tool name in "
+            "usage_by_tool, with no schema costs or agent breakdowns. "
+            "'tools' takes precedence when both are selected. "
             "Ignored when include_breakdown=false."
         ),
     ),
@@ -2177,7 +2212,7 @@ def list_account_managed_agent_model_bindings(
     "/agents/{agent_id}/model-bindings",
     response_model=list[ManagedAgentModelBindingSummary],
 )
-@require_permission("manage_agents")
+@require_permission("manage_own_agents")
 async def replace_account_managed_agent_model_bindings(
     agent_id: str,
     payload: ManagedAgentModelBindingSyncRequest,
@@ -2187,8 +2222,9 @@ async def replace_account_managed_agent_model_bindings(
 ):
     """Replace explicit AI model bindings for one managed agent."""
     await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_agents")
+        lambda: ensure_permission_in_oss(db, current_user, "manage_own_agents")
     )
+    await run_db_off_loop(lambda: ensure_can_manage_agent(db, current_user, agent_id))
     agent = crud_managed_agent.get_for_account(
         db, account_id=str(account.id), agent_id=agent_id
     )
@@ -2503,7 +2539,7 @@ async def get_account_managed_agent_governance(
     "/agents/{agent_id}/governance",
     response_model=SubjectGovernanceResponse,
 )
-@require_permission("manage_agents")
+@require_permission("manage_own_agents")
 async def update_account_managed_agent_governance(
     agent_id: str,
     payload: SubjectGovernanceConfig,
@@ -2512,8 +2548,9 @@ async def update_account_managed_agent_governance(
     db: Session = Depends(get_db_session),
 ):
     await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_agents")
+        lambda: ensure_permission_in_oss(db, current_user, "manage_own_agents")
     )
+    await run_db_off_loop(lambda: ensure_can_manage_agent(db, current_user, agent_id))
     agent = crud_managed_agent.get_visible_target(
         db, account_id=str(account.id), agent_id=agent_id
     )
@@ -2550,7 +2587,7 @@ async def update_account_managed_agent_governance(
     response_model=ManagedAgentSummary,
     status_code=status.HTTP_201_CREATED,
 )
-@require_permission("manage_agents")
+@require_permission("manage_own_agents")
 async def create_account_managed_agent(
     payload: ManagedAgentRegisterRequest,
     account: Annotated[Account, Depends(get_account_for_user)],
@@ -2584,7 +2621,7 @@ async def create_account_managed_agent(
         The managed-agent summary for the newly registered agent.
     """
     await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_agents")
+        lambda: ensure_permission_in_oss(db, current_user, "manage_own_agents")
     )
     agent = crud_managed_agent.create_custom_agent(
         db,
@@ -2652,7 +2689,7 @@ async def list_account_managed_agent_credentials(
     response_model=ManagedAgentCredentialCreateResponse,
     status_code=status.HTTP_201_CREATED,
 )
-@require_permission("manage_agents")
+@require_permission("manage_own_agents")
 async def create_account_managed_agent_credential(
     agent_id: str,
     payload: ManagedAgentCredentialCreateRequest,
@@ -2662,8 +2699,9 @@ async def create_account_managed_agent_credential(
 ):
     """Create a durable credential for one managed agent."""
     await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_agents")
+        lambda: ensure_permission_in_oss(db, current_user, "manage_own_agents")
     )
+    await run_db_off_loop(lambda: ensure_can_manage_agent(db, current_user, agent_id))
     # Match decommission and membership issuance lock order before reading state.
     billing.lock_account(db, str(account.id))
     agent = crud_managed_agent.get_for_account(
@@ -2759,7 +2797,7 @@ async def create_account_managed_agent_credential(
     "/agents/{agent_id}/credentials/{credential_id}",
     response_model=ManagedAgentCredentialSummary,
 )
-@require_permission("manage_agents")
+@require_permission("manage_own_agents")
 async def revoke_account_managed_agent_credential(
     agent_id: str,
     credential_id: str,
@@ -2769,8 +2807,9 @@ async def revoke_account_managed_agent_credential(
 ):
     """Revoke one durable credential for a managed agent."""
     await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_agents")
+        lambda: ensure_permission_in_oss(db, current_user, "manage_own_agents")
     )
+    await run_db_off_loop(lambda: ensure_can_manage_agent(db, current_user, agent_id))
     credential = crud_managed_agent_credential.revoke_for_agent(
         db,
         account_id=str(account.id),
@@ -2829,7 +2868,7 @@ async def list_account_managed_agent_enrollments(
     response_model=ManagedAgentEnrollmentSummary,
     status_code=status.HTTP_201_CREATED,
 )
-@require_permission("manage_agents")
+@require_permission("manage_own_agents")
 async def create_account_managed_agent_enrollment(
     agent_id: str,
     payload: ManagedAgentEnrollmentCreateRequest,
@@ -2839,8 +2878,9 @@ async def create_account_managed_agent_enrollment(
 ):
     """Persist one enrollment record for a managed agent."""
     await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_agents")
+        lambda: ensure_permission_in_oss(db, current_user, "manage_own_agents")
     )
+    await run_db_off_loop(lambda: ensure_can_manage_agent(db, current_user, agent_id))
     agent = crud_managed_agent.get_for_account(
         db, account_id=str(account.id), agent_id=agent_id
     )
@@ -3086,7 +3126,7 @@ def _emit_agent_onboarded(
     "/agents/{agent_id}/enrollments/{enrollment_id}/validate",
     response_model=ManagedAgentEnrollmentSummary,
 )
-@require_permission("manage_agents")
+@require_permission("manage_own_agents")
 async def validate_account_managed_agent_enrollment(
     agent_id: str,
     enrollment_id: str,
@@ -3104,8 +3144,9 @@ async def validate_account_managed_agent_enrollment(
     leaves it pending. A cancelled or expired one is refused with 409.
     """
     await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_agents")
+        lambda: ensure_permission_in_oss(db, current_user, "manage_own_agents")
     )
+    await run_db_off_loop(lambda: ensure_can_manage_agent(db, current_user, agent_id))
     # Locked so a resume cannot interleave with a cancel or the expiry sweep.
     existing = crud_managed_agent_enrollment.get_for_agent(
         db,
@@ -3171,7 +3212,7 @@ async def validate_account_managed_agent_enrollment(
     "/agents/{agent_id}/enrollments/{enrollment_id}/restore",
     response_model=ManagedAgentEnrollmentSummary,
 )
-@require_permission("manage_agents")
+@require_permission("manage_own_agents")
 async def restore_account_managed_agent_enrollment(
     agent_id: str,
     enrollment_id: str,
@@ -3182,8 +3223,9 @@ async def restore_account_managed_agent_enrollment(
 ):
     """Persist restore state for one managed-agent enrollment."""
     await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_agents")
+        lambda: ensure_permission_in_oss(db, current_user, "manage_own_agents")
     )
+    await run_db_off_loop(lambda: ensure_can_manage_agent(db, current_user, agent_id))
     existing = crud_managed_agent_enrollment.get_for_agent(
         db,
         account_id=str(account.id),
@@ -3232,7 +3274,7 @@ async def restore_account_managed_agent_enrollment(
 
 
 @router.patch("/agents/{agent_id}", response_model=ManagedAgentSummary)
-@require_permission("manage_agents")
+@require_permission("manage_own_agents")
 async def update_account_managed_agent(
     agent_id: str,
     update: ManagedAgentUpdateRequest,
@@ -3243,7 +3285,11 @@ async def update_account_managed_agent(
 ):
     """Update managed-agent ownership or lifecycle controls."""
     await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_agents")
+        lambda: ensure_permission_in_oss(db, current_user, "manage_own_agents")
+    )
+    await run_db_off_loop(lambda: ensure_can_manage_agent(db, current_user, agent_id))
+    manages_any_agent = await run_db_off_loop(
+        lambda: can_manage_any_agent(db, current_user)
     )
     # Match credential issuance and the CRUD lifecycle transition lock order.
     billing.lock_account(db, str(account.id))
@@ -3274,6 +3320,11 @@ async def update_account_managed_agent(
     set_display_name = "display_name" in update.model_fields_set
     set_tags = "tags" in update.model_fields_set
     owner_user_id = None
+    if set_owner and not manages_any_agent:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only members who manage all agents can change an agent's owner",
+        )
     if set_owner and update.owner_user_id:
         owner = crud_user.get(db, id=update.owner_user_id)
         if owner is None or str(owner.account_id) != str(account.id):
@@ -3474,7 +3525,7 @@ async def update_account_managed_agent(
 
 
 @router.delete("/agents/{agent_id}", status_code=status.HTTP_200_OK)
-@require_permission("manage_agents")
+@require_permission("manage_own_agents")
 async def delete_account_managed_agent(
     agent_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
@@ -3484,8 +3535,9 @@ async def delete_account_managed_agent(
 ):
     """Remove one managed-agent registry entry without touching the actual agent."""
     await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_agents")
+        lambda: ensure_permission_in_oss(db, current_user, "manage_own_agents")
     )
+    await run_db_off_loop(lambda: ensure_can_manage_agent(db, current_user, agent_id))
     agent = crud_managed_agent.get_for_account(
         db, account_id=str(account.id), agent_id=agent_id, for_update=True
     )
@@ -3596,7 +3648,7 @@ def _finish_onboarding_cleanup(
     "/agents/{agent_id}/enrollments/{enrollment_id}/cancel",
     response_model=ManagedAgentEnrollmentCancelResponse,
 )
-@require_permission("manage_agents")
+@require_permission("manage_own_agents")
 def cancel_account_managed_agent_enrollment(
     agent_id: str,
     enrollment_id: str,
@@ -3614,7 +3666,8 @@ def cancel_account_managed_agent_enrollment(
     never used, or decommissioned when it is left without a usable key, and
     the enrollment becomes ``cancelled``. All of it commits together.
     """
-    ensure_permission_in_oss(db, current_user, "manage_agents")
+    ensure_permission_in_oss(db, current_user, "manage_own_agents")
+    ensure_can_manage_agent(db, current_user, agent_id)
     account_id = str(account.id)
     # Same lock order as credential issuance: account, then agent rows.
     billing.lock_account(db, account_id)
@@ -3678,7 +3731,7 @@ def cancel_account_managed_agent_enrollment(
     "/agents/{agent_id}/onboarding-rollback",
     response_model=ManagedAgentOnboardingRollbackResponse,
 )
-@require_permission("manage_agents")
+@require_permission("manage_own_agents")
 def rollback_account_managed_agent_onboarding(
     agent_id: str,
     payload: ManagedAgentOnboardingRollbackRequest,
@@ -3695,7 +3748,8 @@ def rollback_account_managed_agent_onboarding(
     decommissioned or kept by the same rules. Ids that do not belong to the
     account and the agent are ignored.
     """
-    ensure_permission_in_oss(db, current_user, "manage_agents")
+    ensure_permission_in_oss(db, current_user, "manage_own_agents")
+    ensure_can_manage_agent(db, current_user, agent_id)
     account_id = str(account.id)
     result = onboarding_cleanup.cleanup_onboarding_resources(
         db,
@@ -3792,7 +3846,7 @@ def get_account_managed_agent_manual_setup(
     "/agents/{agent_id}/rekey",
     response_model=ManagedAgentRekeyResponse,
 )
-@require_permission("manage_agents")
+@require_permission("manage_own_agents")
 async def rekey_account_managed_agent(
     agent_id: str,
     body: ManagedAgentRekeyRequest,
@@ -3802,8 +3856,9 @@ async def rekey_account_managed_agent(
 ):
     """Rewrite one managed agent's durable principal id and dependent rows."""
     await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_agents")
+        lambda: ensure_permission_in_oss(db, current_user, "manage_own_agents")
     )
+    await run_db_off_loop(lambda: ensure_can_manage_agent(db, current_user, agent_id))
     identity = None
     if body.principal_identity is not None:
         identity = PrincipalIdentity(
@@ -3864,7 +3919,7 @@ async def rekey_account_managed_agent(
     "/agents/{survivor_id}/merge",
     response_model=ManagedAgentMergeResponse,
 )
-@require_permission("manage_agents")
+@require_permission("manage_own_agents")
 async def merge_account_managed_agents(
     survivor_id: str,
     body: ManagedAgentMergeRequest,
@@ -3874,7 +3929,12 @@ async def merge_account_managed_agents(
 ):
     """Merge a duplicate managed agent into a survivor (dry-run capable)."""
     await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_agents")
+        lambda: ensure_permission_in_oss(db, current_user, "manage_own_agents")
+    )
+    await run_db_off_loop(
+        lambda: ensure_can_manage_agents(
+            db, current_user, [survivor_id, body.duplicate_agent_id]
+        )
     )
     try:
         survivor, duplicate, counts = merge_managed_agents(
@@ -4007,9 +4067,14 @@ async def list_account_runtime_sessions(
                     + ", ".join(sorted(ARTIFACT_KINDS))
                 ),
             )
+    # Members kept to their own work see only their agents' sessions,
+    # whatever owner filter they asked for.
+    own_only = await run_db_off_loop(lambda: own_work_user_id(db, current_user))
+    if own_only is not None:
+        owner_user_id = own_only
     # Off the loop on purpose: the console polls this path, and a saturated
     # pool must not stall the liveness probe. See preloop.api.loop_safety.
-    return await run_db_off_loop(
+    listed = await run_db_off_loop(
         lambda: RuntimeSessionExplorerService(db).list_account_sessions(
             account=account,
             query=query,
@@ -4032,6 +4097,11 @@ async def list_account_runtime_sessions(
             workspace_id=workspace_id,
             owner_user_id=str(owner_user_id) if owner_user_id else None,
         )
+    )
+    if own_only is None:
+        return listed
+    return await run_db_off_loop(
+        lambda: restrict_session_list(db, current_user, listed)
     )
 
 
@@ -4102,8 +4172,11 @@ def search_account_runtime_session_identity(
                     + ", ".join(sorted(ARTIFACT_KINDS))
                 ),
             )
+    own_only = own_work_user_id(db, current_user)
+    if own_only is not None:
+        owner_user_id = own_only
     # FastAPI dispatches this synchronous database handler on its worker pool.
-    return RuntimeSessionExplorerService(db).list_account_sessions(
+    listed = RuntimeSessionExplorerService(db).list_account_sessions(
         account=account,
         query=query,
         session_source_type=session_source_type,
@@ -4122,6 +4195,9 @@ def search_account_runtime_session_identity(
         has_artifacts=has_artifacts,
         owner_user_id=str(owner_user_id) if owner_user_id else None,
     )
+    if own_only is None:
+        return listed
+    return restrict_session_list(db, current_user, listed)
 
 
 @router.get(

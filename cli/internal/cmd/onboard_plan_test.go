@@ -326,3 +326,22 @@ func TestApplyDoesWhatThePlanShowed(t *testing.T) {
 		})
 	}
 }
+
+// The review for approval hooks says which calls go to Preloop, what an
+// unanswered request does, and what happens before any workflow exists.
+func TestPlanApprovalsDisclosureSaysWhatApprovalsDo(t *testing.T) {
+	f := newClaudeSubscriptionFixture(t)
+	setStdinTerminal(t, true)
+	plan := planFixture(t, f, managedEnrollmentOptions{Approvals: true})
+	var short string
+	for _, item := range plan.allDisclosures() {
+		if item.ID == disclosureApprovalsPause {
+			short = item.Short
+		}
+	}
+	for _, want := range []string{"would ask you about", "declined", "no approval workflow", "own prompt"} {
+		if !strings.Contains(short, want) {
+			t.Errorf("approvals disclosure misses %q: %q", want, short)
+		}
+	}
+}

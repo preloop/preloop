@@ -507,8 +507,10 @@ func buildManualApplyPlan(in *manualEnrollmentInputs) (manualApplyPlan, []string
 	configProbe := report.probeFor(writeRoleConfig)
 	configWritable := configProbe != nil && configProbe.Writable && !in.Opts.ForceManual
 	primaryUntouched := in.Opts.Level == "tools" && !in.Opts.RemoveApprovals && isClaudeCodeAgent(agent) && !isClaudeCodeUserMCPConfig(agent)
+	plan.intended = finalDocument
 	if primaryUntouched {
 		// The user-scope MCP file is the only Claude target at this level.
+		plan.intended = original
 	} else if configWritable {
 		// Only a side file is blocked: the main configuration is written
 		// as usual and the side files are handed over.
@@ -739,7 +741,7 @@ func prepareManualStep(in *manualEnrollmentInputs) (step *manualStep, done bool,
 			DiscoveredConfig: in.Plan.SanitizedDiscovered,
 			ManagedConfig:    managedConfig,
 			BackupMetadata:   backupMetadata,
-			ValidationResult: map[string]interface{}{"manual_apply": true, "model_routing": in.Plan.ManagedModelAlias != ""},
+			ValidationResult: manualPendingValidation(in.Plan.ManagedModelAlias != "", in.Opts.NoModelRouting),
 			RestoreAvailable: backupState != nil,
 		}.withDeviceLink(in.Client, agent),
 	)
@@ -770,6 +772,12 @@ func prepareManualStep(in *manualEnrollmentInputs) (step *manualStep, done bool,
 	if stateWritable {
 		if backupState != nil {
 			backupState.EnrollmentID = enrollment.ID
+			// Compare later reads with what the person was asked to write,
+			// not with the document before hooks were added or removed.
+			if intended, copyErr := deepCopyMap(plan.intended); copyErr == nil && intended != nil {
+				sanitizeConfigSnapshot(intended)
+				backupState.ManagedConfig = intended
+			}
 			if err := saveLocalEnrollmentState(backupState); err != nil {
 				printManualLine(output, "  Warning: could not save the local enrollment state: %v", err)
 			}
@@ -841,4 +849,15 @@ func prepareManualStep(in *manualEnrollmentInputs) (step *manualStep, done bool,
 		in.Step(stepManual, stepStatusWaiting, "your turn: "+files)
 	}
 	return step, false, nil
+}
+
+// manualPendingValidation is the validation a pending manual setup starts
+// with. Turning model routing off is recorded as the operator's choice, so the
+// console can say the agent keeps its own model login rather than "MCP only".
+func manualPendingValidation(routesModel, routingDisabled bool) map[string]interface{} {
+	result := map[string]interface{}{"manual_apply": true, "model_routing": routesModel}
+	if routingDisabled {
+		result["model_routing_disabled"] = true
+	}
+	return result
 }

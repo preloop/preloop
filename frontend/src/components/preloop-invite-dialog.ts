@@ -15,6 +15,16 @@ import { roleLabel } from '../utils/role-label';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+/**
+ * Permission names of a role. ``GET /roles`` returns permission objects
+ * (``{id, name, description}``); plain names are accepted as well.
+ */
+export function permissionNames(role: Role): string[] {
+  return (role.permissions || [])
+    .map((entry) => (typeof entry === 'string' ? entry : entry?.name))
+    .filter((name): name is string => Boolean(name));
+}
+
 /** One address the last send could not invite, and why. */
 interface FailedInvite {
   email: string;
@@ -142,18 +152,34 @@ export class PreloopInviteDialog extends LitElement {
     }
   }
 
-  get showPermissionWarning(): boolean {
+  /**
+   * What the selected roles leave the invited people unable to do with
+   * agents, or null when nothing worth a warning is missing.
+   *
+   * Onboarding an agent needs ``manage_agents`` (every agent in the account)
+   * or ``manage_own_agents`` (the agents the person owns, as the Developer
+   * role grants). Flow permissions play no part in it.
+   */
+  get agentAccessWarning(): string | null {
     if (!this.advancedRolesEnabled || this.selectedRoleIds.length === 0)
-      return false;
-    const selectedRoles = this.roles.filter((r) =>
-      this.selectedRoleIds.includes(r.id)
+      return null;
+    const granted = new Set(
+      this.roles
+        .filter((r) => this.selectedRoleIds.includes(r.id))
+        .flatMap((r) => permissionNames(r))
     );
-    const hasSufficient = selectedRoles.some(
-      (r) =>
-        (r.permissions || []).includes('create_flows') ||
-        (r.permissions || []).includes('execute_flows')
-    );
-    return !hasSufficient;
+    if (granted.has('manage_agents') || granted.has('manage_own_agents'))
+      return null;
+    const developer = this.roles.find((r) => r.name === 'developer');
+    const hint = developer
+      ? ` Add the ${roleLabel(developer.name)} role to let them onboard and manage their own agents.`
+      : '';
+    return `With these roles, the people you invite can't onboard agents or add their own.${hint}`;
+  }
+
+  /** Kept for callers that only need to know whether to warn. */
+  get showPermissionWarning(): boolean {
+    return this.agentAccessWarning !== null;
   }
 
   /**
@@ -366,10 +392,14 @@ export class PreloopInviteDialog extends LitElement {
           ${
             this.showPermissionWarning
               ? html`
-                  <sl-alert variant="neutral" open class="warning-alert">
+                  <sl-alert
+                    variant="neutral"
+                    open
+                    class="warning-alert"
+                    data-testid="invite-agent-access-warning"
+                  >
                     <sl-icon slot="icon" name="info-circle"></sl-icon>
-                    These roles can't create or run flows, so the people you
-                    invite won't be able to onboard or add agents.
+                    ${this.agentAccessWarning}
                   </sl-alert>
                 `
               : ''

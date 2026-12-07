@@ -239,7 +239,28 @@ export interface ExtensionFilters {
   person_id?: string;
   /** Only approvals from before Approve pinned content. */
   approval_mode?: 'legacy_any_version';
+  /** Only rows in this Compliance verdict, e.g. every state needing a decision. */
+  verdict?: 'needs_decision' | 'not_allowed' | 'approved';
   cursor?: string;
+}
+
+/** One device's present extensions by verdict; `changed` is inside `needs_decision`. */
+export interface DeviceExtensionCounts {
+  fingerprint: string;
+  total: number;
+  needs_decision: number;
+  not_allowed: number;
+  changed: number;
+}
+
+/** Every device's extension counts in one request, keyed by fingerprint. */
+export async function getDeviceExtensionCounts(): Promise<
+  Map<string, DeviceExtensionCounts>
+> {
+  const page = await request<{ items: DeviceExtensionCounts[] }>(
+    '/discovery-extensions/device-counts'
+  );
+  return new Map(page.items.map((row) => [row.fingerprint, row]));
 }
 export interface ExtensionDecision {
   approval_state: ExtensionApprovalState;

@@ -632,6 +632,27 @@ def inventory_report(device: Device) -> dict:
     return json.loads(capture.read_text(encoding="utf-8"))
 
 
+# Shared with the CLI's agents_inventory_skill_exclusions_test.go.
+SKILL_EXCLUSIONS = json.loads(
+    (Path(__file__).parent / "skill-exclusions" / "cases.json").read_text()
+)
+
+
+def test_inventory_skips_housekeeping_skill_folders(device: Device) -> None:
+    """protects=housekeeping folders such as synced and .trash in a skills
+    directory are not reported as skills, the same set the CLI skips;
+    fails_when=a case of the shared skill-exclusions fixture is reported when
+    excluded or missing when not; no_claim=Claude Code's own loader rules."""
+    for case in SKILL_EXCLUSIONS["cases"]:
+        device.write(f".claude/skills/{case['name']}/SKILL.md", "Skill")
+        device.write(f".claude/skills/{case['name']}/nested/SKILL.md", "Nested")
+    report = inventory_report(device)
+    reported = {row["id"] for row in report["extensions"] if row["kind"] == "skill"}
+    expected = {c["name"] for c in SKILL_EXCLUSIONS["cases"] if not c["excluded"]}
+    assert reported == expected
+    assert report["kind_completeness"]["skill"] == "complete"
+
+
 def test_inventory_backslash_id_round_trips(device: Device) -> None:
     """A backslash is preserved in the reported id."""
     plugin_id = r"foo\bar@example-market"

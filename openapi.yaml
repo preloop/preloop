@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Preloop API
   description: REST API for Preloop issue tracking management
-  version: 1.1.0-rc.11
+  version: 1.1.0-rc.12
 paths:
   /api/v1/overview/bootstrap:
     get:
@@ -2243,7 +2243,12 @@ paths:
       tags:
       - Extension enforcement
       summary: Preview Policy
-      description: Render a reviewable drop-in; vendor-console delivery remains unverified.
+      description: 'Render a reviewable drop-in; vendor-console delivery remains unverified.
+
+
+        Read-only: members who onboard their own agents render it to apply the
+
+        account''s extension policy on their machine.'
       operationId: preview_policy_api_v1_agents_extension_policy__agent_kind__managed_settings_get
       security:
       - bearerAuth: []
@@ -2909,6 +2914,34 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/agents/discovery-extensions/device-counts:
+    get:
+      tags:
+      - Agent discovery
+      summary: Count Extensions By Device
+      description: 'Count each device''s present extensions by verdict, in one query.
+
+
+        Backs the Device fleet list, which shows every device''s summary without
+
+        one inventory request per device.'
+      operationId: count_extensions_by_device_api_v1_agents_discovery_extensions_device_counts_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceExtensionCountList'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/agents/extension-decisions:
     get:
       tags:
@@ -3123,6 +3156,20 @@ paths:
             format: uuid
           - type: 'null'
           title: Person Id
+      - name: verdict
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - needs_decision
+            - not_allowed
+            - approved
+            type: string
+          - type: 'null'
+          description: Only rows whose effective state is in this Compliance verdict
+          title: Verdict
+        description: Only rows whose effective state is in this Compliance verdict
       - name: approval_mode
         in: query
         required: false
@@ -3867,6 +3914,69 @@ paths:
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/account/member-visibility:
+    get:
+      tags:
+      - Account
+      summary: Get Member Visibility
+      description: "Return the account's visibility switch; readable by every member.\n\
+        \nArgs:\n    account: Caller's account.\n    current_user: Caller.\n    db:\
+        \ Database session.\n\nReturns:\n    The switch and whether it currently lets\
+        \ the caller see others' work."
+      operationId: get_member_visibility_api_v1_account_member_visibility_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberVisibilitySettings'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+    put:
+      tags:
+      - Account
+      summary: Update Member Visibility
+      description: "Turn the visibility switch on or off; audited when it changes.\n\
+        \nArgs:\n    payload: New value.\n    account: Caller's account.\n    current_user:\
+        \ Caller.\n    db: Database session.\n\nReturns:\n    The switch after the\
+        \ change."
+      operationId: update_member_visibility_api_v1_account_member_visibility_put
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemberVisibilityUpdate'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberVisibilitySettings'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/agents/extension-content/missing:
     post:
@@ -6231,6 +6341,7 @@ paths:
               - flows
               - sessions
               - tools
+              - tool_invocations
               - days
               - agents
               type: string
@@ -6238,12 +6349,18 @@ paths:
           description: Selected breakdowns, repeated for multiple sections. Omitted
             preserves the historical sections (models, flows, sessions, tools, days);
             'agents' is opt-in and returns usage_by_agent, account-wide only (empty
-            when runtime_principal_id is set). Ignored when include_breakdown=false.
+            when runtime_principal_id is set). 'tool_invocations' returns up to 100
+            invocation counts by tool name in usage_by_tool, with no schema costs
+            or agent breakdowns. 'tools' takes precedence when both are selected.
+            Ignored when include_breakdown=false.
           title: Breakdown
         description: Selected breakdowns, repeated for multiple sections. Omitted
           preserves the historical sections (models, flows, sessions, tools, days);
           'agents' is opt-in and returns usage_by_agent, account-wide only (empty
-          when runtime_principal_id is set). Ignored when include_breakdown=false.
+          when runtime_principal_id is set). 'tool_invocations' returns up to 100
+          invocation counts by tool name in usage_by_tool, with no schema costs or
+          agent breakdowns. 'tools' takes precedence when both are selected. Ignored
+          when include_breakdown=false.
       - name: session_limit
         in: query
         required: false
@@ -19167,6 +19284,54 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AIModelsOverviewResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/ai-models/overview/usage:
+    get:
+      tags:
+      - AI Models
+      summary: Get AI Models Usage Overview
+      description: Return recorded requests, tokens and cost for each visible model.
+      operationId: get_ai_models_usage_overview_api_v1_ai_models_overview_usage_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: start_date
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Start Date
+      - name: end_date
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: End Date
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AIModelsUsageOverviewResponse'
         '422':
           description: Validation Error
           content:
@@ -36019,6 +36184,27 @@ components:
       type: object
       title: AIModelUpdate
       description: Schema for updating an existing AIModel entry. All fields are optional.
+    AIModelUsageOverviewItem:
+      properties:
+        ai_model_id:
+          type: string
+          title: Ai Model Id
+        total_requests:
+          type: integer
+          title: Total Requests
+        token_usage:
+          $ref: '#/components/schemas/GatewayTokenUsage'
+        estimated_cost:
+          type: number
+          title: Estimated Cost
+      type: object
+      required:
+      - ai_model_id
+      - total_requests
+      - token_usage
+      - estimated_cost
+      title: AIModelUsageOverviewItem
+      description: Recorded gateway usage for one visible model.
     AIModelUsedByResponse:
       properties:
         agents:
@@ -36088,7 +36274,7 @@ components:
       - period_start
       - period_end
       title: AIModelsOverviewResponse
-      description: 'Batch answer for the Models page and the dashboard inventory tab.
+      description: 'Batch answer for the Models page.
 
 
         Replaces one request per model per panel with a single response, so
@@ -36096,6 +36282,28 @@ components:
         opening the page costs a fixed number of queries no matter how many
 
         models an account has configured.'
+    AIModelsUsageOverviewResponse:
+      properties:
+        period_start:
+          type: string
+          format: date-time
+          title: Period Start
+        period_end:
+          type: string
+          format: date-time
+          title: Period End
+        models:
+          items:
+            $ref: '#/components/schemas/AIModelUsageOverviewItem'
+          type: array
+          title: Models
+      type: object
+      required:
+      - period_start
+      - period_end
+      - models
+      title: AIModelsUsageOverviewResponse
+      description: Usage counters for callers that already have a model inventory.
     AccessRuleCreate:
       properties:
         action:
@@ -36526,6 +36734,12 @@ components:
             $ref: '#/components/schemas/GatewayUsageByTool'
           type: array
           title: Usage By Tool
+        tool_invocations_truncated:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Tool Invocations Truncated
+          description: Whether invocation counts were capped. Only set for tool_invocations.
         usage_by_agent:
           items:
             $ref: '#/components/schemas/GatewayUsageByAgent'
@@ -37784,6 +37998,14 @@ components:
         versions_visible:
           type: boolean
           title: Versions Visible
+        report_sources:
+          items:
+            type: string
+            enum:
+            - cli
+            - claude_code_plugin
+          type: array
+          title: Report Sources
       type: object
       required:
       - items
@@ -37957,7 +38179,8 @@ components:
         native_hook_released:
           type: boolean
           title: Native Hook Released
-          description: Operator released this local hook; defer to host permissions.
+          description: 'Defer to host permissions: an operator released this local
+            hook, or no approval workflow exists for an escalated call.'
           default: false
         decision:
           type: string
@@ -49533,6 +49756,45 @@ components:
       title: DeviceDelivery
       description: A stored report, marked current when it matches today's rendered
         bytes.
+    DeviceExtensionCountList:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/DeviceExtensionCounts'
+          type: array
+          title: Items
+      type: object
+      required:
+      - items
+      title: DeviceExtensionCountList
+      description: Per-device extension counts for the account; devices without any
+        omitted.
+    DeviceExtensionCounts:
+      properties:
+        fingerprint:
+          type: string
+          title: Fingerprint
+        total:
+          type: integer
+          title: Total
+        needs_decision:
+          type: integer
+          title: Needs Decision
+        not_allowed:
+          type: integer
+          title: Not Allowed
+        changed:
+          type: integer
+          title: Changed
+      type: object
+      required:
+      - fingerprint
+      - total
+      - needs_decision
+      - not_allowed
+      - changed
+      title: DeviceExtensionCounts
+      description: One device's present extensions, counted by Compliance verdict.
     DeviceLabelUpdate:
       properties:
         label:
@@ -62832,6 +63094,10 @@ components:
           type: boolean
           title: Model Gateway Configured
           default: false
+        model_routing_disabled:
+          type: boolean
+          title: Model Routing Disabled
+          default: false
         onboarding_state:
           type: string
           title: Onboarding State
@@ -63326,6 +63592,34 @@ components:
 
 
         Offboarding a member leaves these working; admins review or rotate them.'
+    MemberVisibilitySettings:
+      properties:
+        members_view_others_work:
+          type: boolean
+          title: Members View Others Work
+          description: Members can view other people's sessions and flow executions.
+            When off, a member sees only their own unless a role grants view_others_work;
+            owners and admins always see everything.
+        caller_views_others_work:
+          type: boolean
+          title: Caller Views Others Work
+          description: Whether the caller currently sees other people's work.
+      type: object
+      required:
+      - members_view_others_work
+      - caller_views_others_work
+      title: MemberVisibilitySettings
+      description: The account's visibility switch and what it means for the caller.
+    MemberVisibilityUpdate:
+      properties:
+        members_view_others_work:
+          type: boolean
+          title: Members View Others Work
+      type: object
+      required:
+      - members_view_others_work
+      title: MemberVisibilityUpdate
+      description: New value for the account's visibility switch.
     MfaStatus:
       properties:
         totp_enabled:

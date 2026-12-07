@@ -784,7 +784,10 @@ class AgentPermissionCheckResponse(BaseModel):
 
     native_hook_released: bool = Field(
         default=False,
-        description="Operator released this local hook; defer to host permissions.",
+        description=(
+            "Defer to host permissions: an operator released this local hook, "
+            "or no approval workflow exists for an escalated call."
+        ),
     )
     decision: str = Field(..., description="'allow' or 'deny'")
     reason: str = ""
@@ -1332,6 +1335,10 @@ async def _agent_permission_check(
     parked = decision == "park"
     if parked:
         decision = "deny"
+    # No approval workflow exists: the host agent's own prompt decides.
+    released = decision == "release"
+    if released:
+        decision = "allow"
     # Claim after the decision, so a Cursor ask response is never called delivered.
     # Copilot has no note carrier. Codex PermissionRequest and Cursor before*
     # hooks defer until carrying output, or become terminal when the run ends.
@@ -1352,7 +1359,9 @@ async def _agent_permission_check(
     # pending for a carrying model transport instead of claiming or spooling
     # a block that the adapter cannot deliver.
     operator_note = None
-    if payload.source not in {
+    # A released call goes back to the host with no carrying output, so a
+    # pending note stays pending for the next call that can carry it.
+    if not released and payload.source not in {
         "opencode",
         "pi",
         "deepseek",
@@ -1397,6 +1406,7 @@ async def _agent_permission_check(
         ):
             outcome, decided_by = None, None
     return AgentPermissionCheckResponse(
+        native_hook_released=released,
         decision=decision,
         reason=reason,
         request_id=request_id,

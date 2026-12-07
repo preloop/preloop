@@ -272,4 +272,72 @@ describe('PreloopInviteDialog', () => {
     expect(posts()).to.deep.equal(['jane@example.com']);
     expect((element as any).successMessage).to.equal('Sent 1 invitation.');
   });
+
+  // protects=the founder's question: which role lets a person onboard their
+  // own agents. fails_when=the warning reads permission objects as strings
+  // (it then fires for every role, Owner included) or names flows as the
+  // reason. no_claim=server stubbed; enforcement is covered by backend tests.
+  describe('agent access warning', () => {
+    const perms = (...names: string[]) =>
+      names.map((name, index) => ({ id: `p-${index}`, name, description: '' }));
+    const roles = [
+      { id: 'owner', name: 'owner', permissions: perms('manage_agents') },
+      {
+        id: 'developer',
+        name: 'developer',
+        permissions: perms('manage_own_agents', 'report_discovery'),
+      },
+      { id: 'editor', name: 'editor', permissions: perms('manage_agents') },
+      {
+        id: 'executor',
+        name: 'executor',
+        permissions: perms('execute_flows', 'view_agents'),
+      },
+      { id: 'viewer', name: 'viewer', permissions: perms('view_agents') },
+    ];
+
+    async function mountWithRoles(): Promise<PreloopInviteDialog> {
+      fetchStub = sinon
+        .stub(window, 'fetch')
+        .callsFake(async (input: RequestInfo | URL) => {
+          const url = typeof input === 'string' ? input : input.toString();
+          if (url.includes('/api/v1/features'))
+            return json({ features: { rbac: true } });
+          if (url.includes('/api/v1/teams'))
+            return json({ teams: [], total: 0 });
+          if (url.includes('/api/v1/roles')) return json({ roles });
+          return json({ detail: 'Unhandled' }, 500);
+        });
+      const element = await fixture<PreloopInviteDialog>(
+        html`<preloop-invite-dialog open></preloop-invite-dialog>`
+      );
+      await waitUntil(() => (element as any).roles.length === roles.length);
+      return element;
+    }
+
+    async function select(element: PreloopInviteDialog, ids: string[]) {
+      (element as any).selectedRoleIds = ids;
+      await element.updateComplete;
+      return element.shadowRoot!.querySelector(
+        '[data-testid="invite-agent-access-warning"]'
+      );
+    }
+
+    it('stays quiet for roles that can onboard agents', async () => {
+      const element = await mountWithRoles();
+      expect(await select(element, ['owner'])).to.not.exist;
+      expect(await select(element, ['developer'])).to.not.exist;
+      expect(await select(element, ['editor', 'executor'])).to.not.exist;
+    });
+
+    it('names the real consequence and offers Developer', async () => {
+      const element = await mountWithRoles();
+      const alert = await select(element, ['executor', 'viewer']);
+      expect(alert).to.exist;
+      const text = alert!.textContent!.replace(/\s+/g, ' ');
+      expect(text).to.contain("can't onboard agents");
+      expect(text).to.contain('Developer');
+      expect(text).to.not.contain('flows');
+    });
+  });
 });

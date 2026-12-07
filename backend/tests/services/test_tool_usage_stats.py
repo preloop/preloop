@@ -92,3 +92,59 @@ def test_get_account_usage_by_tool_merges_invocations_and_schema_cost(
     assert row.avg_cost_per_invocation > 0
     assert len(row.usage_by_agent) == 1
     assert row.usage_by_agent[0].invocation_count == 1
+
+    compact, truncated = ToolUsageStatsService(db_session).get_account_tool_invocations(
+        account_id=str(account_id),
+        start_date=now - timedelta(days=1),
+        end_date=now,
+    )
+    assert not truncated
+    assert compact[0].invocation_count == row.invocation_count
+    assert compact[0].successful_invocations == row.successful_invocations
+    assert compact[0].failed_invocations == row.failed_invocations
+    assert compact[0].schema_injections == 0
+    assert compact[0].usage_by_agent == []
+
+    # Inventory looks up rows by exact tool name. Calls to the same name on
+    # a second server belong in that same row, and the upper bound is exclusive.
+    for timestamp in (now - timedelta(minutes=1), now):
+        crud_runtime_session_activity.log_tool_call(
+            db_session,
+            account_id=account_id,
+            runtime_session_id=runtime_session.id,
+            tool_name="search_issues",
+            server_name="second-server",
+            status="failed",
+            timestamp=timestamp,
+        )
+    compact, truncated = ToolUsageStatsService(db_session).get_account_tool_invocations(
+        account_id=str(account_id),
+        start_date=now - timedelta(days=1),
+        end_date=now,
+    )
+    assert not truncated
+    assert len(compact) == 1
+    assert compact[0].tool_name == "search_issues"
+    assert compact[0].invocation_count == 2
+    assert compact[0].successful_invocations == 1
+    assert compact[0].failed_invocations == 1
+
+    for index in range(100):
+        crud_runtime_session_activity.log_tool_call(
+            db_session,
+            account_id=account_id,
+            runtime_session_id=runtime_session.id,
+            tool_name=f"other_tool_{index}",
+            server_name="second-server",
+            status="success",
+            timestamp=now - timedelta(minutes=1),
+        )
+    compact, truncated = ToolUsageStatsService(db_session).get_account_tool_invocations(
+        account_id=str(account_id),
+        start_date=now - timedelta(days=1),
+        end_date=now,
+    )
+    assert truncated
+    assert len(compact) == 100
+    assert compact[0].tool_name == "search_issues"
+    assert compact[0].invocation_count == 2

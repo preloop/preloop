@@ -617,3 +617,21 @@ func TestClaudeBuiltInPreviewMatchesAppliedFamilyPins(t *testing.T) {
 		t.Fatal("binding a built-in wrote to the model catalog")
 	}
 }
+
+// protects=choosing approval hooks (choice 2) says in the review what they
+// do; fails_when=the native review omits which calls go to Preloop or what
+// an unanswered request does; no_claim=the wording of other levels.
+func TestNativeReviewSaysWhatApprovalHooksDo(t *testing.T) {
+	f := newClaudeSubscriptionFixture(t)
+	f.home.agent.RuntimeState = string(agentRuntimeStatePresent)
+	sel := testSelection("native")
+	sel.setLevel("native")
+	real := newRealOnboardRun(t, f, []AgentConfig{f.home.agent}, sel, "", true)
+	real.run.showReview(real.run.plan())
+	output := real.out.String()
+	for _, want := range []string{"Review setup (native)", "Approval hooks: shell commands", "nobody answers is declined"} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("the native review misses %q:\n%s", want, output)
+		}
+	}
+}

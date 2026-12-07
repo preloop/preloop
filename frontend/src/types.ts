@@ -904,6 +904,8 @@ export interface ManagedAgentSummary {
   last_request_at: string | null;
   mcp_proxy_configured: boolean;
   model_gateway_configured: boolean;
+  /** Model routing was turned off at onboarding (own model login). */
+  model_routing_disabled?: boolean;
   onboarding_state:
     | 'fully_onboarded'
     | 'mcp_proxy_only'
@@ -1788,6 +1790,7 @@ export interface AccountGatewayUsageSummaryResponse {
    */
   total_sessions?: number | null;
   usage_by_tool?: GatewayUsageByTool[];
+  tool_invocations_truncated?: boolean | null;
   /**
    * Per-agent totals in the period (`breakdown=agents`), by the attribution
    * the agents list and agent detail use, so the three agree.
@@ -2223,6 +2226,19 @@ export interface AIModelAliasFailure {
   failed_requests_since?: number | null;
 }
 
+export interface AIModelUsageOverviewItem {
+  ai_model_id: string;
+  total_requests: number;
+  token_usage: GatewayTokenUsage;
+  estimated_cost: number;
+}
+
+export interface AIModelsUsageOverviewResponse {
+  period_start: string;
+  period_end: string;
+  models: AIModelUsageOverviewItem[];
+}
+
 export interface AIModelOverviewItem {
   ai_model_id: string;
   model_name: string;
@@ -2655,12 +2671,19 @@ export interface InvitationListResponse {
 }
 
 // Role Management Types
+export interface RolePermission {
+  id: string;
+  name: string;
+  description?: string | null;
+}
+
 export interface Role {
   id: string;
   name: string;
   description: string | null;
   is_system_role: boolean;
-  permissions: string[];
+  /** ``GET /roles`` returns permission objects; older callers used names. */
+  permissions: Array<string | RolePermission>;
 }
 
 export interface RoleListResponse {

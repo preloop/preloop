@@ -29,6 +29,7 @@ from preloop.schemas.discovery_device import (
 )
 from preloop.services.harness_inventory import viewer_is_account_admin
 from preloop.utils.audit import log_config_change
+from preloop.services.member_scope import ensure_can_manage_device
 from preloop.utils.permissions import (
     ensure_permission_in_oss,
     require_permission,
@@ -125,7 +126,7 @@ def get_discovery_device(
 @router.put(
     "/agents/discovery-devices/{fingerprint}/label", response_model=DiscoveryDevice
 )
-@require_permission("manage_agents")
+@require_permission("manage_own_agents")
 def set_discovery_device_label(
     payload: DeviceLabelUpdate,
     account: Annotated[models.Account, Depends(get_account_for_user)],
@@ -134,11 +135,14 @@ def set_discovery_device_label(
     db: Session = Depends(get_db_session),
 ) -> DiscoveryDevice:
     """Name a device for everyone on the account, or clear its name."""
-    ensure_permission_in_oss(db, current_user, "manage_agents")
+    ensure_permission_in_oss(db, current_user, "manage_own_agents")
     if not crud_discovery_device.known(
         db, account_id=account.id, fingerprint=fingerprint
     ):
         raise HTTPException(status_code=404, detail="Device not found")
+    ensure_can_manage_device(
+        db, current_user, account_id=account.id, fingerprint=fingerprint
+    )
     previous, label = crud_discovery_device.set_label(
         db,
         account_id=account.id,
