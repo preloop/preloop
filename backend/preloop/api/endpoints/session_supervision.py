@@ -28,6 +28,7 @@ from preloop.models.crud import session_supervision as supervision
 from preloop.models.db.session import get_session_factory
 from preloop.plugins import get_plugin_manager
 from preloop.services import operator_notes
+from preloop.services.member_scope import ensure_session_visible
 from preloop.services.account_realtime import (
     ACCOUNT_TOPIC_RUNTIME_SESSIONS,
     build_account_event,
@@ -179,9 +180,17 @@ class TreeNode(BaseModel):
 
 
 def _session_access(
-    db: Session, request: Request, token: str, permission: str
+    db: Session,
+    request: Request,
+    token: str,
+    permission: str,
+    session_id: UUID | None = None,
 ) -> tuple[str, PermissionIdentity | None]:
-    """Authorize a runtime or an account operator for this session action."""
+    """Authorize a runtime or an account operator for this session action.
+
+    A member kept to their own work gets 404 for another member's
+    ``session_id``, as on every other session route.
+    """
     try:
         runtime = resolve_permission_identity_in_session(db, token)
     except HTTPException as error:
@@ -192,6 +201,8 @@ def _session_access(
             raise HTTPException(
                 403, f"Insufficient permissions: {permission}"
             ) from error
+        if session_id is not None:
+            ensure_session_visible(db, user, session_id)
         return str(user.account_id), None
     return runtime.account_id, runtime
 
@@ -563,7 +574,7 @@ def read_tree(session_id: UUID, request: Request, token: Token) -> list[TreeNode
     """Read the caller's subtree, including children that never registered."""
     with get_session_factory()() as db:
         account_id, caller = _session_access(
-            db, request, token, "view_runtime_sessions"
+            db, request, token, "view_runtime_sessions", session_id
         )
         if caller is not None:
             _own_session(db, caller, session_id)
@@ -628,9 +639,15 @@ def stop_spawn(
     """Record a deliberate stop for an account operator or parent."""
     with get_session_factory()() as db:
         account_id, caller = _session_access(
-            db, request, token, "manage_runtime_sessions"
+            db, request, token, "manage_runtime_sessions", session_id
         )
         spawn = _named_spawn(db, account_id, session_id)
+        if caller is None and spawn.parent_session_id is not None:
+            # A spawn that never registered has no session of its own; its
+            # parent's owner decides who may stop it.
+            _session_access(
+                db, request, token, "manage_runtime_sessions", spawn.parent_session_id
+            )
         _require_parent(db, caller, payload.parent_session_id, spawn)
         if spawn.exited_at is not None:
             raise HTTPException(409, "The process has already exited")

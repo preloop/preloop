@@ -7,12 +7,17 @@
 # a workflow `on.pull_request.paths` skip made stacked PRs look clean because
 # no checks ran at all. `main` pushes and tags run every job.
 #
-# Backend Tests run only the test files the diff can affect (static import
-# graph, scripts/ci_select.py) on PRs and on `main` pushes, in as many shards
-# as that selection needs. Version tags, the `ci:full` label, full reruns,
-# stacked PRs, the merge queue, the nightly schedule and manual runs run the
-# whole suite. The receipt (ci-selection artifact) records
-# which files ran and why.
+# Backend Tests on a PR push run only the direct impact of the diff (changed
+# tests, test_<module> files, importers up to two hops; scripts/ci_select.py),
+# capped at eight shards. Approval re-runs only the backend shards, with the
+# whole suite, on the unchanged commit (ci_control.py approve); nothing else
+# is repeated. `main` pushes follow the transitive import graph, or reuse the
+# approved PR's tests when the merged tree is identical. Version tags, the
+# `ci:full` label, full reruns, stacked PRs, the merge queue, the idle-gated
+# nightly run (nightly-idle.yml dispatches tier=nightly) and manual runs run
+# the whole suite. Fuzzing runs only in those full runs; the CLI
+# vulnerability scan runs when cli/go.mod or go.sum change and in them. The
+# receipt (ci-selection artifact) records which files ran and why.
 #
 # Make the `CI` aggregator the required check. Individual shards may be
 # skipped; skipped-because-paths-did-not-change is success, a red shard is not.
@@ -38,9 +43,15 @@ on:
     types: [opened, synchronize, reopened]
   merge_group:
     types: [checks_requested]
-  schedule:
-    - cron: '37 2 * * *'
+  # The nightly full run is dispatched by nightly-idle.yml only while no
+  # other CI work is queued or running, so it never competes with PRs.
   workflow_dispatch:
+    inputs:
+      tier:
+        description: full (manual) or nightly (idle-gated backstop)
+        type: choice
+        options: [full, nightly]
+        default: full
 
 concurrency:
   # Cancel superseded PR work and superseded `main` pushes. A `main` run
@@ -84,6 +95,11 @@ jobs:
       requirements: ${{ steps.out.outputs.requirements }}
       full: ${{ steps.out.outputs.full }}
       parity: ${{ steps.out.outputs.parity }}
+      vuln: ${{ steps.out.outputs.vuln }}
+      fast_needs_go: ${{ steps.out.outputs.fast_needs_go }}
+      # A tests-only approval rerun does not re-run this job, so this stays
+      # the first attempt's number while github.run_attempt moves on.
+      attempt: ${{ steps.out.outputs.attempt }}
       windows: ${{ steps.out.outputs.windows }}
       docs: ${{ steps.out.outputs.docs }}
       fuzz: ${{ steps.out.outputs.fuzz }}
@@ -120,6 +136,7 @@ jobs:
         id: out
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          CI_TIER: ${{ inputs.tier }}
         run: python3 scripts/ci_select.py
       - name: Plan frontend browser shards
         if: steps.out.outputs.frontend == 'true'
@@ -138,7 +155,7 @@ jobs:
         if: >-
           vars.CI_ROUTER_APP_CLIENT_ID != '' &&
           (github.event_name == 'push' ||
-          (github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
+          ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') ||
           (github.event_name == 'pull_request' &&
           github.event.pull_request.head.repo.full_name == github.repository &&
           github.event.pull_request.user.login != 'dependabot[bot]' &&
@@ -159,12 +176,18 @@ jobs:
           EXPECTED_SHA: ${{ github.sha }}
         run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
 
+      # A PR reuses its own identical-tree passes. A `main` push reuses the
+      # approved PR run whose merge candidate had this exact tree and base.
       - name: Find successful identical-input tests
         id: reuse
-        if: github.event_name == 'pull_request' && steps.out.outputs.full != 'true'
+        if: >-
+          (github.event_name == 'pull_request' && steps.out.outputs.full != 'true') ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1)
         env:
           GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          # The planner always comes from trusted code: the PR's base, or the
+          # pushed `main` commit itself.
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
         run: |
           set -euo pipefail
           [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
@@ -195,7 +218,7 @@ jobs:
           GH_TOKEN: ${{ steps.routing-token.outputs.token || github.token }}
           CI_HOSTED_MAX: ${{ vars.CI_HOSTED_MAX }}
           CI_LIGHT_READY: ${{ steps.light-pool.outputs.ready }}
-          TRUSTED_SOURCE: ${{ github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]') }}
+          TRUSTED_SOURCE: ${{ github.event_name == 'push' || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]') }}
           CI_BATCH: >-
             {
               "lint": 1,
@@ -222,6 +245,7 @@ jobs:
     outputs:
       routes: ${{ steps.pick.outputs.routes }}
       private_backend: ${{ steps.pick.outputs.private_backend }}
+      tests_only: ${{ needs.backend-plan.outputs.tests_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -233,7 +257,7 @@ jobs:
         if: >-
           vars.CI_ROUTER_APP_CLIENT_ID != '' &&
           (github.event_name == 'push' ||
-          (github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
+          ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') ||
           (github.event_name == 'pull_request' &&
           github.event.pull_request.head.repo.full_name == github.repository &&
           github.event.pull_request.user.login != 'dependabot[bot]' &&
@@ -254,11 +278,11 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.routing-token.outputs.token || github.token }}
           CI_HOSTED_MAX: ${{ vars.CI_HOSTED_MAX }}
-          TRUSTED_SOURCE: ${{ github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]') }}
+          TRUSTED_SOURCE: ${{ github.event_name == 'push' || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]') }}
           CI_BATCH: >-
             {
-              "backend": ${{ needs.changes.outputs.evidence_backend == '' && needs.backend-plan.outputs.count || '0' }},
-              "frontend": ${{ needs.changes.outputs.evidence_frontend == '' && needs.changes.outputs.frontend_count || '0' }}
+              "backend": ${{ (needs.changes.outputs.evidence_backend == '' || needs.backend-plan.outputs.tests_only == 'true') && needs.backend-plan.outputs.count || '0' }},
+              "frontend": ${{ needs.changes.outputs.evidence_frontend == '' && needs.backend-plan.outputs.tests_only != 'true' && needs.changes.outputs.frontend_count || '0' }}
             }
         run: bash .github/scripts/pick-runners.sh
 
@@ -450,7 +474,9 @@ jobs:
         with:
           retry-tests: 'true'
 
+      # Only the CLI-fixture tests build Go; skip the toolchain otherwise.
       - name: Set up Go for CLI integration fixtures
+        if: needs.changes.outputs.fast_needs_go != 'false'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: cli/go.mod
@@ -461,16 +487,28 @@ jobs:
           PRELOOP_CI_POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
         run: python scripts/ci_postgres.py prepare
 
+      - name: Restore initialised schema template
+        id: schema
+        run: python scripts/ci_postgres.py restore-template
+
       - name: Initialize database
+        if: steps.schema.outputs.hit != 'true'
         run: python scripts/init_db.py --force
+
+      - name: Save initialised schema template
+        if: steps.schema.outputs.hit != 'true'
+        run: python scripts/ci_postgres.py save-template
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-selection
+      # Fast files are left out of the shard plan, so their coverage joins
+      # the shards' in the aggregate.
       - name: Run smoke and affected whole-file unit tests
         env:
           PYTHONPATH: ${{ github.workspace }}/scripts
           PYTEST_ADDOPTS: --reruns 1 -p ci_pytest_retry
+          COVERAGE_FILE: coverage-data.fast
         run: python scripts/ci_select.py --run-fast
       - name: Drop CI database
         if: always() && steps.setup-python.outcome == 'success'
@@ -482,6 +520,14 @@ jobs:
           overwrite: true
           name: fast-test-results
           path: fast-test-results.xml
+      - name: Retain fast coverage data
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          overwrite: true
+          name: backend-coverage-fast
+          path: coverage-data.fast
+          include-hidden-files: true
+          if-no-files-found: ignore
 
   cli-fast:
     name: CLI Fast
@@ -574,7 +620,7 @@ jobs:
         if: >-
           vars.CI_ROUTER_APP_CLIENT_ID != '' &&
           (github.event_name == 'push' ||
-          (github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
+          ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') ||
           (github.event_name == 'pull_request' &&
           github.event.pull_request.head.repo.full_name == github.repository &&
           github.event.pull_request.user.login != 'dependabot[bot]' &&
@@ -596,7 +642,7 @@ jobs:
           GH_TOKEN: ${{ steps.routing-token.outputs.token || github.token }}
           CI_HOSTED_MAX: ${{ vars.CI_HOSTED_MAX }}
           CI_LIGHT_READY: ${{ needs.changes.outputs.light_ready }}
-          TRUSTED_SOURCE: ${{ github.event_name == 'push' || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]') }}
+          TRUSTED_SOURCE: ${{ github.event_name == 'push' || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]') }}
           CI_BATCH: >-
             {
               "test_cli_linux": ${{ (needs.changes.outputs.cli == 'true') && '1' || '0' }},
@@ -604,7 +650,7 @@ jobs:
               "test_runtime_plugins": ${{ (needs.changes.outputs.plugins == 'true' && needs.changes.outputs.evidence_plugins == '') && '1' || '0' }},
               "test_egress_proxy": ${{ (needs.changes.outputs.egress == 'true') && '1' || '0' }},
               "test_browser_profile": ${{ (needs.changes.outputs.browser == 'true') && '1' || '0' }},
-              "cli_vuln_scan": 1,
+              "cli_vuln_scan": ${{ (needs.changes.outputs.vuln == 'true') && '1' || '0' }},
               "leaf_parity": ${{ (needs.changes.outputs.parity == 'true') && '1' || '0' }},
               "leaf_windows": ${{ (needs.changes.outputs.windows == 'true') && '2' || '0' }},
               "leaf_docs": ${{ (needs.changes.outputs.docs == 'true') && '1' || '0' }},
@@ -729,9 +775,15 @@ jobs:
   # Plan the shards once per run so every shard reads the same partition.
   # Restore recorded case times from main, with a committed fallback.
   # The five-minute plan shapes the matrix independently of runner assignment.
+  #
+  # ci_control.py approve re-runs only this job (and its dependants) on an
+  # approved, green, unchanged commit: a tests-only rerun. It then plans the
+  # whole inventory and rewrites the receipt; nothing else is repeated.
   backend-plan:
     permissions:
       contents: read
+      # Read the previous attempt's conclusion to recognise a tests-only rerun.
+      actions: read
     name: Plan backend shards
     runs-on: ${{ (fromJSON(needs.changes.outputs.routes || '{}').backend_plan[0] || 'ubuntu-24.04') }}
     needs: changes
@@ -741,6 +793,8 @@ jobs:
       count: ${{ steps.plan.outputs.count }}
       groups: ${{ steps.plan.outputs.groups }}
       compatibility_group: ${{ steps.plan.outputs.compatibility_group }}
+      tests_only: ${{ steps.rerun.outputs.tests_only }}
+      backend_full: ${{ steps.rerun.outputs.tests_only == 'true' && 'true' || needs.changes.outputs.backend_full }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -757,6 +811,41 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-selection
+      # `changes` did not run in this attempt, and the previous attempt was
+      # green: this is the approval's tests-only rerun of the same commit.
+      # A "re-run failed jobs" follows a red attempt and keeps its plan.
+      - name: Recognise a tests-only approval rerun
+        id: rerun
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SELECTED_ATTEMPT: ${{ needs.changes.outputs.attempt }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          RUN_ID: ${{ github.run_id }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          tests_only=false
+          if [[ "$EVENT" == pull_request && -n "$SELECTED_ATTEMPT" && "$SELECTED_ATTEMPT" != "$RUN_ATTEMPT" ]]; then
+            previous=$((RUN_ATTEMPT - 1))
+            # python, not jq: the planner may run on a light self-hosted runner.
+            conclusion=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" \
+              -H 'Accept: application/vnd.github+json' \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$previous" |
+              python3 -c 'import json, sys; print(json.load(sys.stdin).get("conclusion") or "")')
+            if [[ "$conclusion" == success ]]; then
+              tests_only=true
+              python3 scripts/ci_select.py --rerun-full
+            fi
+          fi
+          echo "tests_only=$tests_only" >> "$GITHUB_OUTPUT"
+      - name: Retain the approval-time full selection receipt
+        if: steps.rerun.outputs.tests_only == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          overwrite: true
+          name: ci-selection
+          path: ci-selection.json
+          retention-days: 30
       - name: Plan shards within the wall-time budget
         id: plan
         run: |
@@ -774,6 +863,10 @@ jobs:
           name: backend-shard-plan
           path: backend-shard-plan.json
           retention-days: 7
+      # Evidence for main-push reuse (scripts/ci/reuse_tests.py): only a run
+      # that planned the whole inventory can stand in for main's own tests.
+      - name: Record backend scope ${{ (steps.rerun.outputs.tests_only == 'true' || needs.changes.outputs.backend_full == 'true') && 'full' || 'selective' }}
+        run: 'true'
 
   # Subprocess-heavy files run in serial groups. Each regular
   # group runs its planned files with pytest-xdist (--dist worksteal),
@@ -788,7 +881,8 @@ jobs:
     name: Backend Tests (${{ matrix.group }}/${{ needs.backend-plan.outputs.count }})
     runs-on: ${{ (fromJSON(needs.pick-runner.outputs.routes || '{}').backend[strategy.job-index] || 'ubuntu-24.04') }}
     needs: [changes, backend-plan, pick-runner]
-    if: ${{ !cancelled() && needs.backend-plan.result == 'success' && needs.pick-runner.result == 'success' && needs.changes.outputs.backend == 'true' && needs.changes.outputs.evidence_backend == '' }}
+    if: ${{ !cancelled() && needs.backend-plan.result == 'success' && needs.pick-runner.result == 'success' && needs.changes.outputs.backend == 'true' && (needs.changes.outputs.evidence_backend == '' || needs.backend-plan.outputs.tests_only == 'true') }}
+    # Shards are planned to nine minutes (run_backend_shard.JOB_BUDGET).
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -928,7 +1022,19 @@ jobs:
         with:
           retry-tests: 'true'
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: backend-shard-plan
+
+      - name: Read this shard's toolchain needs
+        id: needs
+        env:
+          SHARD_GROUP: ${{ matrix.group }}
+        run: python scripts/run_backend_shard.py shard-needs --plan backend-shard-plan.json --group "$SHARD_GROUP"
+
+      # Only shards holding CLI-fixture tests build Go.
       - name: Set up Go for CLI integration fixtures
+        if: steps.needs.outputs.go != 'false'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: cli/go.mod
@@ -939,12 +1045,19 @@ jobs:
           PRELOOP_CI_POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
         run: python scripts/ci_postgres.py prepare
 
+      # A persistent runner keeps the initialised schema of this commit's
+      # inputs as a template; later shards copy it instead of migrating.
+      - name: Restore initialised schema template
+        id: schema
+        run: python scripts/ci_postgres.py restore-template
+
       - name: Initialize database
+        if: steps.schema.outputs.hit != 'true'
         run: python scripts/init_db.py --force
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: backend-shard-plan
+      - name: Save initialised schema template
+        if: steps.schema.outputs.hit != 'true'
+        run: python scripts/ci_postgres.py save-template
 
       - name: Select self-hosted shard workers
         id: shard-workers
@@ -1036,7 +1149,7 @@ jobs:
     name: Refresh backend test durations
     runs-on: ubuntu-24.04
     needs: [changes, backend-plan, test-backend]
-    if: ${{ !cancelled() && needs.test-backend.result == 'success' && needs.changes.outputs.backend_full == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+    if: ${{ !cancelled() && needs.test-backend.result == 'success' && needs.changes.outputs.backend_full == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1051,13 +1164,24 @@ jobs:
           # A pattern that matches one artifact extracts it without the
           # per-artifact directory, so merge every shard into one layout.
           merge-multiple: true
+      # Backend Fast files are not in the shards; keep their timings too.
+      - name: Download fast test results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: fast-test-results
+          path: fast-results
       - name: Convert JUnit times to node durations
         env:
           SHARDS: ${{ needs.backend-plan.outputs.count }}
         run: |
           mkdir -p .ci-durations
+          extra=()
+          if [ -f fast-results/fast-test-results.xml ]; then
+            extra=(--extra fast-results/fast-test-results.xml)
+          fi
           python3 scripts/ci_refresh_durations.py test-results --shards "$SHARDS" \
-            --out .ci-durations/pytest-durations.json
+            "${extra[@]}" --out .ci-durations/pytest-durations.json
       - name: Save durations for pull requests
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -1074,7 +1198,9 @@ jobs:
     name: ${{ matrix.name }}
     runs-on: ${{ (fromJSON(needs.pick-runner.outputs.routes || '{}').frontend[strategy.job-index] || 'ubuntu-24.04') }}
     needs: [changes, pick-runner]
-    if: ${{ !cancelled() && needs.pick-runner.result == 'success' && needs.changes.outputs.frontend == 'true' && needs.changes.outputs.evidence_frontend == '' }}
+    # A tests-only approval rerun re-runs this job only because it follows
+    # pick-runner; the frontend already passed on this commit.
+    if: ${{ !cancelled() && needs.pick-runner.result == 'success' && needs.changes.outputs.frontend == 'true' && needs.changes.outputs.evidence_frontend == '' && needs.pick-runner.outputs.tests_only != 'true' }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -1499,8 +1625,10 @@ jobs:
     permissions:
       contents: read
     name: CLI Vulnerability Scan
-    needs: [fast]
-    if: ${{ !cancelled() && needs.fast.result == 'success' }}
+    needs: [changes, fast]
+    # cli/go.mod or go.sum changed, or a full run (nightly picks up new
+    # advisories without a diff).
+    if: ${{ !cancelled() && needs.fast.result == 'success' && needs.changes.outputs.vuln == 'true' }}
     runs-on: ${{ (fromJSON(needs.fast.outputs.routes || '{}').cli_vuln_scan[0] || 'ubuntu-24.04') }}
     timeout-minutes: 10
     defaults:
@@ -1762,6 +1890,13 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
+      # Names the tested commit in this attempt too: a tests-only approval
+      # rerun does not re-run Detect changed paths (reuse_tests.py).
+      - name: Verify checkout ${{ github.sha }}
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+
       - name: Cache pip
         if: needs.changes.outputs.backend == 'true' && needs.test-backend.result == 'success'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1794,17 +1929,31 @@ jobs:
 
       # A selective run covers only what the diff can affect, so the 60%
       # floor applies to whole-suite runs (tags, ci:full, nightly, ...).
+      # Exactly this attempt's shards, plus Backend Fast when its files were
+      # left out of the shard plan. A tests-only approval rerun puts every
+      # file back in the shards and does not re-run Backend Fast.
       - name: Combine coverage and enforce floor
         if: needs.changes.outputs.backend == 'true' && needs.test-backend.result == 'success'
         env:
           SHARDS: ${{ needs.backend-plan.outputs.count }}
-          BACKEND_FULL: ${{ needs.changes.outputs.backend_full }}
+          BACKEND_FULL: ${{ needs.backend-plan.outputs.backend_full }}
         run: |
-          mapfile -t coverage_files < <(find coverage-shards -name 'coverage-data.*' -type f | sort)
-          if [ ${#coverage_files[@]} -ne "$SHARDS" ]; then
-            echo "Expected $SHARDS shard coverage files, found ${#coverage_files[@]}"
-            find coverage-shards -type f -print
-            exit 1
+          coverage_files=()
+          for group in $(seq 1 "$SHARDS"); do
+            if [ ! -f "coverage-shards/coverage-data.$group" ]; then
+              echo "Missing coverage data for shard $group of $SHARDS"
+              find coverage-shards -type f -print
+              exit 1
+            fi
+            coverage_files+=("coverage-shards/coverage-data.$group")
+          done
+          fast_deduped=$(jq -r '.fast_deduped // false' ci-selection.json)
+          if [ "$fast_deduped" = true ]; then
+            if [ ! -f coverage-shards/coverage-data.fast ]; then
+              echo "Missing Backend Fast coverage data"
+              exit 1
+            fi
+            coverage_files+=(coverage-shards/coverage-data.fast)
           fi
           coverage combine "${coverage_files[@]}"
           coverage xml -o coverage.xml
@@ -1817,7 +1966,7 @@ jobs:
 
       - name: Upload coverage
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
-        if: needs.changes.outputs.backend == 'true' && needs.test-backend.result == 'success' && needs.changes.outputs.backend_full == 'true' && (github.event_name == 'push' || github.event_name == 'schedule')
+        if: needs.changes.outputs.backend == 'true' && needs.test-backend.result == 'success' && needs.changes.outputs.backend_full == 'true' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         with:
           files: ./coverage.xml
           fail_ci_if_error: false

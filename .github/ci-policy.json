@@ -144,7 +144,16 @@
       "**/*.go",
       "**/go.mod",
       "**/go.sum",
+      "backend/preloop/schemas/agent_discovery*.py",
+      "backend/preloop/schemas/discovery*.py",
+      "backend/preloop/schemas/discovered_*.py",
+      "backend/preloop/api/endpoints/agent_discovery*.py",
       ".github/**"
+    ],
+    "vuln": [
+      "cli/go.mod",
+      "cli/go.sum",
+      ".github/workflows/ci.yml"
     ],
     "windows": [
       "cli/**",

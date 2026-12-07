@@ -95,18 +95,21 @@ def test_backend_coverage_job_combines_shards_before_floor() -> None:
     script = step_script(coverage, "Combine coverage and enforce floor")
     assert "coverage combine" in script
     assert "--fail-under=60" in script
-    assert '-ne "$SHARDS"' in script
+    assert 'for group in $(seq 1 "$SHARDS")' in script
     assert 'if [ "$BACKEND_FULL" = "true" ]' in script
+    # Backend Fast files leave the shard plan; their coverage joins in.
+    assert "coverage-shards/coverage-data.fast" in script
+    assert ".fast_deduped" in script
     step = next(
         s
         for s in coverage["steps"]
         if s.get("name") == "Combine coverage and enforce floor"
     )
+    # The tests-only approval rerun sets backend_full on the planner.
     assert step["env"] == {
         "SHARDS": "${{ needs.backend-plan.outputs.count }}",
-        "BACKEND_FULL": "${{ needs.changes.outputs.backend_full }}",
+        "BACKEND_FULL": "${{ needs.backend-plan.outputs.backend_full }}",
     }
-    assert "coverage-data.*" in script
 
 
 def test_coverage_lock_matches_app_dev_lock() -> None:

@@ -142,7 +142,7 @@ def _audit_policy_change(
         422: {"description": "Unsafe marketplace lockout"},
     },
 )
-@require_permission("manage_agents")
+@require_permission("manage_own_agents")
 def preview_policy(
     agent_kind: Literal["claude_code"],
     account: Annotated[models.Account, Depends(get_account_for_user)],
@@ -150,8 +150,12 @@ def preview_policy(
     current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> RenderedOverlay:
-    """Render a reviewable drop-in; vendor-console delivery remains unverified."""
-    ensure_permission_in_oss(db, current_user, "manage_agents")
+    """Render a reviewable drop-in; vendor-console delivery remains unverified.
+
+    Read-only: members who onboard their own agents render it to apply the
+    account's extension policy on their machine.
+    """
+    ensure_permission_in_oss(db, current_user, "manage_own_agents")
     row = policies.get(db, account_id=account.id, agent_kind=agent_kind)
     policy = EnforcementPolicy.model_validate(row) if row else EnforcementPolicy()
     approvals = crud_extension_approval.list_all(db, account_id=account.id)

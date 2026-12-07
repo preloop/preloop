@@ -736,6 +736,22 @@ class CRUDDiscoveryDevice:
             )
         )
 
+    def reported_by(
+        self, db: Session, *, account_id: UUID, fingerprint: str
+    ) -> UUID | None:
+        """The user whose credential sent the device's latest report.
+
+        Args:
+            db: Active session.
+            account_id: Account to read.
+            fingerprint: Device fingerprint.
+
+        Returns:
+            The reporting user's id, or None when unknown or not a person.
+        """
+        row = self._row(db, account_id=account_id, fingerprint=fingerprint)
+        return row.reported_by_user_id if row is not None else None
+
     def record_report(
         self,
         db: Session,

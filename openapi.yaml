@@ -2243,7 +2243,12 @@ paths:
       tags:
       - Extension enforcement
       summary: Preview Policy
-      description: Render a reviewable drop-in; vendor-console delivery remains unverified.
+      description: 'Render a reviewable drop-in; vendor-console delivery remains unverified.
+
+
+        Read-only: members who onboard their own agents render it to apply the
+
+        account''s extension policy on their machine.'
       operationId: preview_policy_api_v1_agents_extension_policy__agent_kind__managed_settings_get
       security:
       - bearerAuth: []
@@ -3970,6 +3975,69 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/account/member-visibility:
+    get:
+      tags:
+      - Account
+      summary: Get Member Visibility
+      description: "Return the account's visibility switch; readable by every member.\n\
+        \nArgs:\n    account: Caller's account.\n    current_user: Caller.\n    db:\
+        \ Database session.\n\nReturns:\n    The switch and whether it currently lets\
+        \ the caller see others' work."
+      operationId: get_member_visibility_api_v1_account_member_visibility_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberVisibilitySettings'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+    put:
+      tags:
+      - Account
+      summary: Update Member Visibility
+      description: "Turn the visibility switch on or off; audited when it changes.\n\
+        \nArgs:\n    payload: New value.\n    account: Caller's account.\n    current_user:\
+        \ Caller.\n    db: Database session.\n\nReturns:\n    The switch after the\
+        \ change."
+      operationId: update_member_visibility_api_v1_account_member_visibility_put
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemberVisibilityUpdate'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberVisibilitySettings'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/agents/extension-content/missing:
     post:
       tags:
@@ -5403,6 +5471,50 @@ paths:
           description: Rate limited
         '409':
           description: '`device_limit`'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/claude-org/devices/plugin-missing:
+    post:
+      tags:
+      - Claude organization devices
+      summary: Post Plugin Missing
+      description: 'Record a seat whose plugin scripts were missing at session start.
+
+
+        The composed block''s own hooks send this when Claude Code could not
+
+        install the plugin (a read-only plugins directory) or had not yet (a
+
+        fresh container''s first session), so the admin sees the seats that are
+
+        not governed. Authenticated with the org enrollment key because such a
+
+        seat never claimed a device token.'
+      operationId: post_plugin_missing_api_v1_claude_org_devices_plugin_missing_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClaudeOrgPluginMissing'
+        required: true
+      responses:
+        '204':
+          description: Successful Response
+        '401':
+          description: Invalid, inactive or replaced credential
+        '403':
+          description: '`org_mismatch` or `discovery_disabled`'
+        '429':
+          description: Rate limited
         '422':
           description: Validation Error
           content:
@@ -45877,6 +45989,20 @@ components:
           - type: string
           - type: 'null'
           title: Enrollment Key
+        plugin_read_only_seats:
+          type: integer
+          title: Plugin Read Only Seats
+          default: 0
+        plugin_not_installed_seats:
+          type: integer
+          title: Plugin Not Installed Seats
+          default: 0
+        plugin_missing_last_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Plugin Missing Last At
       type: object
       required:
       - id
@@ -46346,6 +46472,45 @@ components:
       - offboarding
       title: ClaudeOrgOffboardResult
       description: How many devices an offboard request changed.
+    ClaudeOrgPluginMissing:
+      properties:
+        org:
+          type: string
+          format: uuid
+          title: Org
+        reason:
+          type: string
+          enum:
+          - read_only
+          - not_installed
+          title: Reason
+        host_ref:
+          anyOf:
+          - type: string
+            pattern: ^[0-9a-f]{64}$
+          - type: 'null'
+          title: Host Ref
+        claude_code_version:
+          anyOf:
+          - type: string
+            maxLength: 32
+          - type: 'null'
+          title: Claude Code Version
+      additionalProperties: false
+      type: object
+      required:
+      - org
+      - reason
+      title: ClaudeOrgPluginMissing
+      description: "What the block's own hook sends when the plugin's scripts are\
+        \ missing.\n\nSent with the organization enrollment key at session start,\
+        \ because a\nseat without the plugin has no device token (issue #2872).\n\n\
+        Attributes:\n    org: Connection id the block names; must be the key's connection.\n\
+        \    reason: ``read_only`` when the plugins directory cannot be written,\n\
+        \        ``not_installed`` when it can but the plugin was not there yet.\n\
+        \    host_ref: Hex SHA-256 of the connection, host and OS user, or None\n\
+        \        on a seat without a hashing tool.\n    claude_code_version: ``CLAUDE_CODE_VERSION``\
+        \ if the seat has it."
     ClaudeOrgPolicy:
       properties:
         fetched:
@@ -63487,6 +63652,34 @@ components:
 
 
         Offboarding a member leaves these working; admins review or rotate them.'
+    MemberVisibilitySettings:
+      properties:
+        members_view_others_work:
+          type: boolean
+          title: Members View Others Work
+          description: Members can view other people's sessions and flow executions.
+            When off, a member sees only their own unless a role grants view_others_work;
+            owners and admins always see everything.
+        caller_views_others_work:
+          type: boolean
+          title: Caller Views Others Work
+          description: Whether the caller currently sees other people's work.
+      type: object
+      required:
+      - members_view_others_work
+      - caller_views_others_work
+      title: MemberVisibilitySettings
+      description: The account's visibility switch and what it means for the caller.
+    MemberVisibilityUpdate:
+      properties:
+        members_view_others_work:
+          type: boolean
+          title: Members View Others Work
+      type: object
+      required:
+      - members_view_others_work
+      title: MemberVisibilityUpdate
+      description: New value for the account's visibility switch.
     MfaStatus:
       properties:
         totp_enabled:

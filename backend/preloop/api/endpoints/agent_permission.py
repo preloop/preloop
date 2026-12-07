@@ -15,7 +15,6 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any, Dict, List, Literal, Optional, Sequence
-from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Response, status
@@ -1006,9 +1005,11 @@ def extension_review_url(base_url: str, decision: Any) -> str:
     Returns:
         The absolute URL of the extension's Compliance page.
     """
-    parts = (decision.agent_kind, decision.extension_kind, decision.extension_id)
-    path = "/".join(quote(str(part), safe="") for part in parts)
-    return f"{base_url}/console/settings/compliance/extensions/{path}"
+    from preloop.services.extension_runtime_deny import review_url
+
+    return review_url(
+        base_url, decision.agent_kind, decision.extension_kind, decision.extension_id
+    )
 
 
 def _unapproved_extension_reason(

@@ -7,7 +7,7 @@
 # block, so an execution policy that forbids script files does not stop them.
 
 $ErrorActionPreference = 'Stop'
-$script:PluginVersion = '0.2.0'
+$script:PluginVersion = '0.2.1'
 # A stateless parent hands its token to the bootstrap starter it runs.
 $script:StatelessToken = [string]$env:PRELOOP_STATELESS_TOKEN
 $script:ScriptDir = Join-Path $env:CLAUDE_PLUGIN_ROOT 'scripts'
@@ -622,4 +622,25 @@ function Initialize-Device {
         ',"token":' + (ConvertTo-JsonString $resp.token) + "}`n")
     if (-not $script:OnWindows) { & chmod 600 $path }
     return $true
+}
+
+# The organization block registers the same events itself and runs these
+# scripts with PRELOOP_HOOK_ORIGIN=org; with it present, this plugin's own
+# registration steps aside so each event runs once.
+function Test-OrgHooksDefer {
+    return ($env:PRELOOP_ORG_HOOKS -eq '1' -and $env:PRELOOP_HOOK_ORIGIN -ne 'org')
+}
+
+# An unchecked call from the organization block's hooks starts the inventory
+# at most once a minute: a headless run gets the organization settings after
+# its session started, so their SessionStart never ran.
+function Start-KickInventory {
+    if ($env:PRELOOP_HOOK_ORIGIN -ne 'org' -or -not (Test-DataWritable)) { return }
+    $k = Join-Path (Get-DataDir) 'kick.at'
+    $last = 0
+    try { $last = [int64]([IO.File]::ReadAllText($k).Trim()) } catch {}
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    if ($now - $last -lt 60) { return }
+    [IO.File]::WriteAllText($k, [string]$now)
+    Start-Detached 'inventory.ps1' @('session_start')
 }

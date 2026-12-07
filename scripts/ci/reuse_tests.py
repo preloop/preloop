@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Reuse recent successful same-PR tests only for identical effective inputs."""
+"""Reuse recent successful tests only for identical effective inputs.
+
+A pull request reuses its own earlier passes of an identical tree. A push to
+``main`` reuses the approved PR run whose merge candidate had exactly the
+pushed tree and first parent (the merge did not move ``main``): that run's
+backend suite counts only when it planned the whole inventory (the
+approval-time full run).
+"""
 
 from __future__ import annotations
 
@@ -128,9 +135,18 @@ def proven_suites(jobs: list[dict[str, Any]]) -> set[str]:
     return proven
 
 
+FULL_SCOPE = ("Plan backend shards", "Record backend scope full")
+
+
 def tested_commit(jobs: list[dict[str, Any]]) -> str | None:
-    """Read GitHub-evaluated SHA metadata, backed by successful checkout checking."""
+    """Read GitHub-evaluated SHA metadata, backed by successful checkout checking.
+
+    A tests-only approval rerun does not re-run ``Detect changed paths``; the
+    aggregate ``CI`` job verifies the same checkout in every attempt.
+    """
     candidates = [job for job in jobs if job.get("name") == "Detect changed paths"]
+    if not candidates:
+        candidates = [job for job in jobs if job.get("name") == "CI"]
     if len(candidates) != 1:
         return None
     job = candidates[0]
@@ -217,6 +233,58 @@ class GitHub:
             commit,
         )
         return git("show", f"{commit}:{WORKFLOW}") == git("show", f"HEAD:{WORKFLOW}")
+
+    def same_inputs(
+        self, run: dict[str, Any], commit: str, tree: str, parent: str
+    ) -> bool:
+        """Whether a PR run executed this workflow on exactly ``tree``/``parent``.
+
+        The run's merge commit may be gone from refs after the merge, so its
+        tree and first parent come from the API, not a fetch. The executed
+        workflow file must belong to that same commit, so its bytes equal
+        the pushed commit's.
+        """
+        if not SHA.fullmatch(commit) or not SHA.fullmatch(tree):
+            return False
+        data = self.get(f"git/commits/{commit}")
+        parents = data.get("parents")
+        if not isinstance(parents, list) or not parents:
+            return False
+        if data.get("tree", {}).get("sha") != tree or parents[0].get("sha") != parent:
+            return False
+        # A pull_request run's workflow file URL names the PR head, the merge
+        # candidate's second parent, or the candidate itself.
+        heads = {commit}
+        if len(parents) == 2 and parents[1].get("sha") == run.get("head_sha"):
+            heads.add(str(run["head_sha"]))
+        return self.executed_commit(run) in heads
+
+    def executed_commit(self, run: dict[str, Any]) -> str | None:
+        """Return the commit whose workflow file the run executed."""
+        query = "query($id: ID!) { node(id: $id) { ... on WorkflowRun { databaseId file { path repositoryFileUrl } } } }"
+        request = Request(
+            "https://api.github.com/graphql",
+            data=json.dumps(
+                {"query": query, "variables": {"id": run["node_id"]}}
+            ).encode(),
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        result = self.read_json(request)
+        if result.get("errors"):
+            return None
+        node = result.get("data", {}).get("node", {})
+        source = node.get("file", {})
+        if node.get("databaseId") != run["id"] or source.get("path") != WORKFLOW:
+            return None
+        match = re.fullmatch(
+            rf"https://github\.com/{re.escape(self.repo)}/blob/([0-9a-f]{{40}})/{re.escape(WORKFLOW)}",
+            source.get("repositoryFileUrl", ""),
+        )
+        return match[1] if match else None
 
     def matching_fingerprint(self, commit: str, digest: str) -> bool:
         """Fetch the actual historic merge commit and independently hash its tree.
@@ -320,9 +388,111 @@ def find_reuse(
     return evidence
 
 
+def full_backend(jobs: list[dict[str, Any]]) -> bool:
+    """Whether this attempt's backend shards ran the whole inventory."""
+    name, step = FULL_SCOPE
+    matches = [job for job in jobs if job.get("name") == name]
+    return len(matches) == 1 and successful(matches[0], (step,))
+
+
+def merged_run(run: dict[str, Any], repo: str, current_run: int, now: datetime) -> bool:
+    """Accept only green same-repo PR runs of this workflow from the last 3 days."""
+    stamp = str(run.get("updated_at") or run.get("created_at") or "")
+    updated = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    return (
+        type(run.get("id")) is int
+        and run["id"] != current_run
+        and type(run.get("run_attempt")) is int
+        and run["run_attempt"] >= 1
+        and run.get("event") == "pull_request"
+        and run.get("path") == WORKFLOW
+        and run.get("status") == "completed"
+        and run.get("conclusion") == "success"
+        and run.get("repository", {}).get("full_name") == repo
+        and run.get("head_repository", {}).get("full_name") == repo
+        and now - timedelta(hours=72) <= updated <= now
+    )
+
+
+def find_main_reuse(
+    api: GitHub, current_run: int, tree: str, parent: str, now: datetime
+) -> dict[str, str]:
+    """Find the approved PR run that tested exactly this ``main`` commit's inputs.
+
+    Args:
+        api: Read-only GitHub client.
+        current_run: This run's id, never its own evidence.
+        tree: Tree id of the pushed ``main`` commit.
+        parent: First parent of the pushed commit (``main`` before the merge).
+        now: Current time.
+
+    Returns:
+        Suite name to the URL of the attempt whose jobs proved it.
+    """
+    started = time.monotonic()
+    evidence: dict[str, str] = {}
+    query = urlencode({"event": "pull_request", "status": "success", "per_page": 30})
+    runs = records(api.get(f"actions/workflows/ci.yml/runs?{query}"), "workflow_runs")
+    for run in runs[:30]:
+        if time.monotonic() - started >= 90 or evidence:
+            break
+        if not merged_run(run, api.repo, current_run, now):
+            continue
+        found: dict[str, str] = {}
+        for attempt in range(run["run_attempt"], 0, -1):
+            response = api.get(
+                f"actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page=100"
+            )
+            jobs = records(response, "jobs")
+            if response.get("total_count") != len(jobs) or len(jobs) > 100:
+                continue
+            if any(job.get("run_id") != run["id"] for job in jobs):
+                continue
+            commit = tested_commit(jobs)
+            if not commit or not api.same_inputs(run, commit, tree, parent):
+                continue
+            suites = proven_suites(jobs) - found.keys()
+            if not full_backend(jobs):
+                suites.discard("backend")
+            url = (
+                f"https://github.com/{api.repo}/actions/runs/{run['id']}"
+                f"/attempts/{attempt}"
+            )
+            found.update(dict.fromkeys(suites, url))
+        evidence = found
+    return evidence
+
+
 def plan(event: dict[str, Any], env: dict[str, str], digest: str) -> dict[str, str]:
-    """Force fresh main/tag/manual/rerun/fork jobs; API errors also mean fresh."""
+    """Force fresh tag/manual/rerun/fork jobs; API errors also mean fresh."""
     repo = env["GITHUB_REPOSITORY"]
+    if (
+        env.get("GITHUB_EVENT_NAME") == "push"
+        and env.get("GITHUB_REF") == "refs/heads/main"
+    ):
+        if env.get("GITHUB_RUN_ATTEMPT", "1") != "1":
+            return {}
+        try:
+            tree = git("rev-parse", "HEAD^{tree}").decode().strip()
+            parent = git("rev-parse", "HEAD^1").decode().strip()
+            return find_main_reuse(
+                GitHub(repo, env["GH_TOKEN"]),
+                int(env["GITHUB_RUN_ID"]),
+                tree,
+                parent,
+                datetime.now(timezone.utc),
+            )
+        except (
+            URLError,
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            subprocess.SubprocessError,
+        ):
+            print("CI reuse evidence unavailable or invalid; running fresh tests.")
+            return {}
     pr = event.get("pull_request", {})
     if (
         env.get("GITHUB_EVENT_NAME") != "pull_request"

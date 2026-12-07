@@ -25,6 +25,7 @@ JOB_PATHS = {
     "test-browser-profile": "browser",
     "test-cli-windows": "cli",
     "test-cli-linux": "cli",
+    "cli-vuln-scan": "vuln",
     **{
         f"leaf-{key.replace('_', '-')}": key
         for key in (
@@ -42,7 +43,7 @@ JOB_PATHS = {
     },
 }
 SCANNERS = {"full-codeql", "full-secret-scan", "full-zizmor"}
-ALWAYS = {"changes", "pick-runner", "fast", "lint", "cli-vuln-scan"}
+ALWAYS = {"changes", "pick-runner", "fast", "lint"}
 REUSABLE = {
     "test-backend": "backend",
     "test-backend-coverage": "backend",
@@ -53,15 +54,21 @@ REUSABLE = {
 
 
 def reuse_evidence(
-    outputs: dict[str, str], event: str, *, fork: bool
+    outputs: dict[str, str], event: str, *, fork: bool, main_push: bool = False
 ) -> dict[str, str]:
-    """Report only explicit prior-run evidence on a normal, trusted PR."""
+    """Report only explicit prior-run evidence on a trusted PR or main push.
+
+    A normal PR reuses its own identical-tree passes. A push to ``main``
+    reuses the approved PR run whose merge candidate had the same tree and
+    base (``scripts/ci/reuse_tests.py``).
+    """
     evidence = {
         suite: outputs[f"evidence_{suite}"]
         for suite in set(REUSABLE.values())
         if outputs.get(f"evidence_{suite}")
     }
-    if evidence and (event != "pull_request" or fork or outputs.get("full") != "false"):
+    pr_reuse = event == "pull_request" and not fork and outputs.get("full") == "false"
+    if evidence and not (pr_reuse or (main_push and event == "push")):
         raise ValueError("This CI run requires fresh validation")
     for source in evidence.values():
         if not re.fullmatch(
@@ -72,13 +79,19 @@ def reuse_evidence(
     return evidence
 
 
-def validate(needs: dict[str, Any], event: str, *, fork: bool = False) -> None:
+def validate(
+    needs: dict[str, Any], event: str, *, fork: bool = False, main_push: bool = False
+) -> None:
     """Reject missing results and unexplained skips as well as explicit reds."""
     expected_jobs = set(JOB_PATHS) | SCANNERS | ALWAYS
     if set(needs) != expected_jobs:
         raise ValueError("Aggregate job inventory differs from the coverage contract")
     outputs = needs["changes"]["outputs"]
-    evidence = reuse_evidence(outputs, event, fork=fork)
+    evidence = reuse_evidence(outputs, event, fork=fork, main_push=main_push)
+    # The approval's tests-only rerun re-runs the frontend matrix only as a
+    # dependant of pick-runner; it skips, having passed on this commit.
+    plan_outputs = needs.get("backend-plan", {}).get("outputs") or {}
+    tests_only = event == "pull_request" and plan_outputs.get("tests_only") == "true"
     for job, value in needs.items():
         expected = "success"
         if job in JOB_PATHS:
@@ -87,6 +100,11 @@ def validate(needs: dict[str, Any], event: str, *, fork: bool = False) -> None:
                 raise ValueError(f"Invalid selection output for {job}")
             expected = "success" if selected == "true" else "skipped"
             if REUSABLE.get(job) in evidence:
+                expected = "skipped"
+            # The tests-only approval rerun always runs the whole backend.
+            if tests_only and REUSABLE.get(job) == "backend" and selected == "true":
+                expected = "success"
+            if job == "test-frontend" and tests_only:
                 expected = "skipped"
         if job in SCANNERS and event in {"pull_request", "push"}:
             expected = "skipped"  # independent every-PR and main/tag scanner workflows
@@ -190,7 +208,8 @@ def main() -> None:
     needs = json.loads(os.environ["CI_NEEDS"])
     event = os.environ["GITHUB_EVENT_NAME"]
     fork = os.environ.get("CI_FORK") == "true"
-    validate(needs, event, fork=fork)
+    main_push = event == "push" and os.environ.get("GITHUB_REF") == "refs/heads/main"
+    validate(needs, event, fork=fork, main_push=main_push)
     api = GitHub(os.environ["GITHUB_REPOSITORY"])
     selection = json.loads(Path("ci-selection.json").read_text())
     jobs, timings_error = fetch_jobs(api, os.environ["GITHUB_RUN_ID"])
@@ -203,7 +222,9 @@ def main() -> None:
             (j["completed_at"] for j in jobs if j["name"] == "CI Fast"), None
         ),
         "results": {k: v["result"] for k, v in needs.items()},
-        "reused_tests": reuse_evidence(needs["changes"]["outputs"], event, fork=fork),
+        "reused_tests": reuse_evidence(
+            needs["changes"]["outputs"], event, fork=fork, main_push=main_push
+        ),
         "full_validation": selection["full"],
         "runner_availability": needs["pick-runner"].get("outputs", {}),
     }

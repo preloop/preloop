@@ -2,6 +2,7 @@
 # No network: the decision comes from the cached set.
 param([string]$ExpectedEvent = 'PreToolUse')
 . ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $env:CLAUDE_PLUGIN_ROOT 'scripts/lib.ps1'))))
+if (Test-OrgHooksDefer) { exit 0 }
 if (-not (Test-Configured)) { exit 0 }
 $stdinText = [Console]::In.ReadToEnd()
 $env:PRELOOP_PLUGIN_HOOK_EVENT = $ExpectedEvent
@@ -65,7 +66,7 @@ if ($event -eq 'UserPromptExpansion') {
 }
 
 if (-not $id -or $kinds.Count -eq 0) { exit 0 }
-if (-not (Test-CacheFresh)) { Stop-Unchecked }
+if (-not (Test-CacheFresh)) { Start-KickInventory; Stop-Unchecked }
 
 $r = Find-Decision $kinds $id
 if ($r[0] -eq 'deny') { Write-Deny $r[1] }

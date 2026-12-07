@@ -3283,6 +3283,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         sort_by: str = "start_time",
         eager_load: bool = False,
         lightweight: bool = False,
+        owner_user_id: Optional[Any] = None,
         **filters,
     ) -> List[FlowExecution]:
         """Get multiple flow executions with optional filtering.
@@ -3297,6 +3298,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             started_after: Only runs that started at or after this instant.
             ended_after: Only runs that ended at or after this instant.
             sort_by: start_time (default) or end_time for newest completed runs.
+            owner_user_id: Only runs of flows this user created.
         """
         if sort_by not in {"start_time", "end_time"}:
             raise ValueError("sort_by must be start_time or end_time")
@@ -3389,6 +3391,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             search=search,
             started_after=started_after,
             ended_after=ended_after,
+            owner_user_id=owner_user_id,
             filters=filters,
         )
 
@@ -3448,6 +3451,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         search: Optional[str] = None,
         started_after: Optional[datetime] = None,
         ended_after: Optional[datetime] = None,
+        owner_user_id: Optional[Any] = None,
         **filters,
     ) -> int:
         """How many executions match the filters, ignoring the page window.
@@ -3464,6 +3468,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             search=search,
             started_after=started_after,
             ended_after=ended_after,
+            owner_user_id=owner_user_id,
             filters=filters,
         )
         return query.count()
@@ -3479,15 +3484,19 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         search: Optional[str] = None,
         started_after: Optional[datetime] = None,
         ended_after: Optional[datetime] = None,
+        owner_user_id: Optional[Any] = None,
         filters: Optional[Dict[str, Any]] = None,
     ):
         """The list filters, shared by the page query and its count."""
         # Filter by account_id through the Flow relationship. Search reads the
         # flow name, so it needs the same join even without an account.
-        if account_id or search:
+        if account_id or search or owner_user_id:
             query = query.join(Flow)
         if account_id:
             query = query.filter(Flow.account_id == account_id)
+        if owner_user_id:
+            # A run belongs to the member who created its flow.
+            query = query.filter(Flow.created_by_user_id == owner_user_id)
 
         if flow_id:
             query = query.filter(FlowExecution.flow_id == flow_id)
@@ -3522,6 +3531,38 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 query = query.filter(getattr(FlowExecution, key) == value)
 
         return query
+
+    def owner_user_id_for(
+        self, db: Session, *, account_id: Any, execution_id: Any
+    ) -> tuple[bool, Optional[uuid.UUID]]:
+        """Whether an execution exists in the account, and whose it is.
+
+        A run belongs to the member who created its flow.
+
+        Args:
+            db: Database session.
+            account_id: Account the execution must belong to.
+            execution_id: Execution id; a malformed id reads as missing.
+
+        Returns:
+            ``(exists, owner_user_id)``.
+        """
+        try:
+            execution_uuid = uuid.UUID(str(execution_id))
+        except ValueError:
+            return False, None
+        row = (
+            db.query(Flow.created_by_user_id)
+            .join(FlowExecution, FlowExecution.flow_id == Flow.id)
+            .filter(
+                FlowExecution.id == execution_uuid,
+                Flow.account_id == account_id,
+            )
+            .first()
+        )
+        if row is None:
+            return False, None
+        return True, row[0]
 
     def get_resume_chain_cost_totals(
         self,

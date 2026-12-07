@@ -11,7 +11,7 @@
 #                         ro-everything, wrong-owner, no-login, stale-login,
 #                         subscription-picker, extension-enforcement,
 #                         approve-pins, project-scope, device-identity,
-#                         team-compose, org-plugin,
+#                         team-compose, org-hooks, org-plugin,
 #                         discovery-freshness)
 #   KEEP=1 ./run.sh       leave the stack running afterwards
 #
@@ -22,7 +22,7 @@ cd "$(dirname "$0")"
 export PRELOOP_DISABLE_TELEMETRY=true
 VARIANTS=("$@")
 if [ ${#VARIANTS[@]} -eq 0 ]; then
-  VARIANTS=(writable ro-settings ro-native recreate ro-everything wrong-owner no-login stale-login subscription-picker extension-enforcement approve-pins project-scope device-identity team-compose org-plugin ro-native-applied)
+  VARIANTS=(writable ro-settings ro-native recreate ro-everything wrong-owner no-login stale-login subscription-picker extension-enforcement approve-pins project-scope device-identity team-compose org-hooks org-plugin ro-native-applied)
 fi
 OUT=out
 FAILURES=0
@@ -91,6 +91,14 @@ expect() {
 expect_here() {
   if ! tail -n +"${NOTE_LINE:-1}" "$TRANSCRIPT" | grep -qF -- "$1"; then
     echo "RIG FAILURE ($CURRENT): section does not contain: $1" >&2
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+
+# refute_here <text>: <text> must not appear since the last note.
+refute_here() {
+  if tail -n +"${NOTE_LINE:-1}" "$TRANSCRIPT" | grep -qF -- "$1"; then
+    echo "RIG FAILURE ($CURRENT): section must not contain: $1" >&2
     FAILURES=$((FAILURES + 1))
   fi
 }
@@ -222,13 +230,14 @@ start_stack() {
   seed_settings team ""
   seed_settings recreate ""
   # The organization plugin image bakes the marketplace built from this
-  # checkout (compose additional_contexts).
+  # checkout (compose additional_contexts). The org-hooks variant serves the
+  # same tree as a local git marketplace.
   sh ../../runtime-plugins/claude-org-governance/build/build-marketplace.sh state/marketplace
   compose build --quiet
   compose up -d --wait postgres nats mock-anthropic preloop
   compose up -d --wait \
     agent-writable agent-ro-settings agent-ro-everything agent-wrong-owner agent-no-login agent-stale-login \
-    agent-extensions agent-team agent-recreate agent-device
+    agent-extensions agent-team agent-recreate agent-device agent-org
 }
 
 begin() {
@@ -1424,6 +1433,93 @@ JSON
   expect_here "offboarded"
 }
 
+# --- Claude organization route without the CLI (issue #2872) -----------------
+# The composed block from Settings > Claude organization is installed as the
+# container's managed settings (claude.ai delivers it to a Team seat; the
+# timing of that delivery was checked against a real Team organization). The
+# block registers the plugin's hooks itself, so real Claude Code is governed in
+# `claude -p`, on its first run, and with a read-only ~/.claude/plugins.
+ORG_UUID=00000000-0000-4000-8000-0000000000a1
+
+# org_seat <fail mode> <block|warn> <rw|ro>: a fresh account, connection and
+# seat home, with the account's mode and the plugins directory as given.
+org_seat() {
+  bootstrap_user
+  compose exec -T -e RIG_TOKEN="$RIG_PRELOOP_TOKEN" preloop python - "$ORG_UUID" "$1" "$2" \
+    < org/setup_org.py > state/org.json
+  python3 -c "import json; print(json.dumps(json.load(open('state/org.json'))['settings'], indent=2))" \
+    | compose exec -T -u 0 agent-org bash -c 'mkdir -p /etc/claude-code && cat > /etc/claude-code/managed-settings.json && chmod 644 /etc/claude-code/managed-settings.json; rm -rf /home/agent/.claude/plugins /home/agent/.preloop/claude-org /tmp/preloop-plugin-missing-*'
+  if [ "$3" = ro ]; then
+    compose exec -T -u 0 agent-org install -d -o root -g root -m 755 /home/agent/.claude/plugins
+  fi
+}
+
+# org_server: what Settings > Claude organization shows for the connection.
+org_server() {
+  compose exec -T -e RIG_TOKEN="$RIG_PRELOOP_TOKEN" preloop python -c "
+import json, os, urllib.request
+cid = json.load(open('/dev/stdin'))['connection']
+def get(path):
+    request = urllib.request.Request('http://127.0.0.1:8000/api/v1' + path, headers={'Authorization': 'Bearer ' + os.environ['RIG_TOKEN']})
+    with urllib.request.urlopen(request, timeout=20) as response:
+        return json.load(response)
+row = [c for c in get('/account/claude-org-connections') if c['id'] == cid][0]
+devices = get('/account/claude-org-connections/' + cid + '/devices').get('items', [])
+print('org server: devices=%d read_only_seats=%d not_installed_seats=%d' % (len(devices), row['plugin_read_only_seats'], row['plugin_not_installed_seats']))
+" < state/org.json
+}
+
+ORG_SKILL_CALL="rm -f /tmp/org.debug; ANTHROPIC_CUSTOM_HEADERS='x-rig-tool: {\"name\":\"Skill\",\"input\":{\"skill\":\"deploy-check\"}}' claude -p 'Run the deploy-check skill.' --output-format text --debug-file /tmp/org.debug </dev/null; grep -E 'Hook [A-Za-z]+(:[A-Za-z]+)? \\([A-Za-z]+\\) success' /tmp/org.debug | grep -oE '(Blocked by Preloop|Preloop could not check|Preloop: the organization plugin)[^\"\\\\]*' | sort -u"
+
+variant_org_hooks() {
+  local svc=agent-org
+  begin org-hooks "Claude organization route, no CLI: headless runs, first run, read-only plugins directory, image seed"
+  compose exec -T "$svc" bash < org/prepare_seat.sh 2>&1 | redact | tee -a "$TRANSCRIPT"
+
+  note "Block, plugins directory writable, headless runs. The first run installs the plugin mid-run and starts the inventory."
+  org_seat open block rw
+  run "$svc" "$ORG_SKILL_CALL"
+  expect_here "Preloop: the organization plugin is still installing on this seat"
+  sleep 5
+  note "The second headless run refuses the skill nobody has decided on, worded as on the CLI route, with its console link."
+  run "$svc" "$ORG_SKILL_CALL"
+  expect_here "ACK seen=none"
+  expect_here "Blocked by Preloop: the skill 'deploy-check' has not been reviewed for this account yet, and this account blocks extensions nobody has approved. The tool did not run. Ask an administrator to review it in Console > Extensions (http://preloop:8000/console/settings/compliance/extensions/claude_code/skill/deploy-check)"
+  org_server | tee -a "$TRANSCRIPT"
+  expect_here "org server: devices=1 read_only_seats=0 not_installed_seats=1"
+
+  note "Image owner: bake the installed plugin into a seed directory (the image build step)."
+  compose exec -T -u 0 "$svc" bash -c 'rm -rf /opt/claude-seed && cp -a /home/agent/.claude/plugins /opt/claude-seed && rm -rf /opt/claude-seed/data && chown -R root:root /opt/claude-seed && chmod -R a+rX,go-w /opt/claude-seed'
+
+  note "Warn: the same skill runs and the device still reports."
+  org_seat open warn rw
+  run "$svc" "$ORG_SKILL_CALL"
+  sleep 5
+  run "$svc" "$ORG_SKILL_CALL"
+  expect_here "ACK seen=RIG-MARKER-DEPLOY-CHECK"
+  refute_here "has not been reviewed"
+
+  note "~/.claude/plugins read-only, no seed, fail mode closed: the seat is told, the console counts it, extension calls are refused."
+  org_seat closed block ro
+  run "$svc" "$ORG_SKILL_CALL"
+  expect_here "Preloop: the organization plugin could not install on this seat (the Claude Code plugins directory is read-only)"
+  expect_here "Preloop could not check this extension: the organization plugin is not installed on this seat."
+  expect_here "ACK seen=none"
+  sleep 2
+  org_server | tee -a "$TRANSCRIPT"
+  expect_here "org server: devices=0 read_only_seats=1 not_installed_seats=0"
+
+  note "~/.claude/plugins read-only with the plugin in CLAUDE_CODE_PLUGIN_SEED_DIR: governed from the first headless run."
+  org_seat open block ro
+  run "$svc" "export CLAUDE_CODE_PLUGIN_SEED_DIR=/opt/claude-seed; $ORG_SKILL_CALL"
+  sleep 5
+  run "$svc" "export CLAUDE_CODE_PLUGIN_SEED_DIR=/opt/claude-seed; $ORG_SKILL_CALL"
+  expect_here "Blocked by Preloop: the skill 'deploy-check' has not been reviewed"
+  refute_here "could not install"
+  org_server | tee -a "$TRANSCRIPT"
+  expect_here "org server: devices=1 read_only_seats=0 not_installed_seats=0"
+}
+
 # --- The organization plugin in a read-only container (#2870) -------------
 # Recipe B: no claude.ai organization settings reach the container, so the
 # image owner mounts the connection's block as managed-settings.json with the
@@ -1486,11 +1582,17 @@ created = call("POST", base, {"name": "Example Org", "claude_organization_uuid":
 patched = call("PATCH", base + "/" + created["id"], {"discovery_enabled": True, "bootstrap_mode": "auto"})
 print("enrollment key returned once:", bool(patched.get("enrollment_key")), file=sys.stderr)
 block = call("GET", base + "/" + created["id"] + "/managed-settings?discovery=true&tools=false&routing=false&overlay=false")
-settings = block["composed_settings"]
-# Recipe B: the image's directory marketplace instead of the GitHub source,
-# and the forwarded loopback address instead of the stack-internal URL.
-settings["extraKnownMarketplaces"]["preloop"] = {
-    "source": {"source": "directory", "path": "/opt/preloop-marketplace"}
+# Recipe B uses plugin-native hooks from the image's directory marketplace.
+# Copy the plugin settings and use the forwarded loopback address.
+composed = block["composed_settings"]
+settings = {
+    "extraKnownMarketplaces": {
+        "preloop": {
+            "source": {"source": "directory", "path": "/opt/preloop-marketplace"}
+        }
+    },
+    "enabledPlugins": composed["enabledPlugins"],
+    "pluginConfigs": composed["pluginConfigs"],
 }
 for config in settings["pluginConfigs"].values():
     config["options"]["url"] = "http://127.0.0.1:8000"
@@ -1511,10 +1613,10 @@ JSON
   compose exec -T "$svc" bash -c 'umask 077; cat > ~/.claude.json' <<JSON
 {"oauthAccount":{"emailAddress":"jane.doe@example.com","organizationUuid":"$RIG_ORG_UUID","accountUuid":"00000000-0000-4000-8000-00000000a11c"},"hasCompletedOnboarding":true}
 JSON
-  compose exec -T "$svc" bash -c 'mkdir -p ~/work/.claude/skills/release-notes && cat > ~/work/.claude/skills/release-notes/SKILL.md' <<'MD'
+  compose exec -T "$svc" bash -c 'mkdir -p ~/work/.claude/skills/org-image-review && cat > ~/work/.claude/skills/org-image-review/SKILL.md' <<'MD'
 ---
-name: release-notes
-description: Drafts release notes for the example project.
+name: org-image-review
+description: Reviews a change in the example project.
 ---
 RIG-MARKER-ORG-PLUGIN-SKILL
 MD
@@ -1523,20 +1625,21 @@ MD
 
   # session <n>: one real Claude Code run in which the model calls the skill.
   local n skill_call
-  skill_call="cd ~/work && ANTHROPIC_CUSTOM_HEADERS='x-rig-tool: {\"name\":\"Skill\",\"input\":{\"skill\":\"release-notes\"}}' claude -p go --output-format stream-json --verbose --permission-mode bypassPermissions 2>&1 | grep -oE '\"path\":\"/opt/preloop-marketplace/plugins/preloop\"|PreToolUse:Skill hook error: [^\"]*|\"result\":\"[^\"]*\"'"
+  skill_call="cd ~/work && ANTHROPIC_CUSTOM_HEADERS='x-rig-tool: {\"name\":\"Skill\",\"input\":{\"skill\":\"org-image-review\"}}' claude -p go --output-format stream-json --verbose --permission-mode bypassPermissions 2>&1 | grep -oE '\"path\":\"/opt/preloop-marketplace/plugins/preloop\"|PreToolUse:Skill hook error: [^\"]*|\"result\":\"[^\"]*\"'"
 
-  note "Session 1: real Claude Code loads the plugin from the image; nobody has decided the skill yet, so it runs (v1 allows unknown extensions) and is reported."
+  note "Session 1: real Claude Code loads the plugin from the image, reports the skill, and refuses it under Block while it awaits review."
   run "$svc" "$skill_call"
   expect_here '"path":"/opt/preloop-marketplace/plugins/preloop"'
-  expect_here '"result":"ACK seen=RIG-MARKER-ORG-PLUGIN-SKILL"'
+  expect_here "the skill 'org-image-review' has not been reviewed"
+  expect_here '"result":"ACK seen=none"'
   org_devices "$connection" | tee -a "$TRANSCRIPT"
   expect_here "org devices: rows=1 bootstrap_posts=1"
   expect_here "org device: email=jane.doe@example.com stateless=True bootstrap=skipped/container"
   inventory_rows skill | tee -a "$TRANSCRIPT"
-  expect_here "skill release-notes scope=project"
+  expect_here "skill org-image-review scope=project"
 
   note "Admin: the reported skill is not approved (Block)."
-  decide skill release-notes unapproved
+  decide skill org-image-review unapproved
   for n in 2 3; do
     note "Session $n: a fresh stateless session claims again, fetches the decisions and denies the skill."
     run "$svc" "$skill_call"

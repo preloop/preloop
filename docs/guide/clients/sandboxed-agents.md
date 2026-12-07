@@ -467,13 +467,26 @@ If you used the environment-variable form, also remove `ANTHROPIC_BASE_URL` and 
 | `... configuration is not writable from here and manual setup is not available for this agent yet` | Read-only configuration is not supported yet for that agent | Nothing was changed. Make the file writable for the onboarding run |
 | Exit status 3 | Not a failure: the command is waiting for a manual step (apply the block, or remove it when offboarding) | Make the change, then run the command that was printed. A resume that finds problems, and any real failure, exits with status 1 |
 
+## Claude Team seats without the CLI
+
+A container signed in to a Claude Team or Enterprise seat can be governed by
+the organization's managed settings alone (**Settings > Claude
+organization**), with no file in the container to change. That route needs
+`~/.claude/plugins` to be writable, or the plugin baked into the image with
+`CLAUDE_CODE_PLUGIN_SEED_DIR`. A read-only plugins directory without the
+seed leaves the seat unchecked, and the console lists it as "plugin could not
+install (read-only)". Use the Preloop CLI as described above for those
+containers. See
+[Claude Code: headless runs, containers and read-only plugin directories](claude-code.md#headless-runs-containers-and-read-only-plugin-directories).
+
 ## Organization delivery in read-only images
 
 If your organization delivers the Preloop plugin from claude.ai (Settings >
-Claude organization), a container whose `~/.claude/plugins` is read-only gets
-**no plugin, no hook and no error**. Claude still answers, and the device
-never appears under Devices, so nothing tells you the container is not
-covered.
+Claude organization), a container whose `~/.claude/plugins` is read-only does
+not load the plugin. The composed block's hooks still run: the seat is told,
+and the console lists it as "plugin could not install (read-only)". Claude
+still answers, and the device does not appear under Devices until the plugin
+itself runs.
 
 **Check:** run `claude plugin list` in the container. If `preloop@preloop` is
 missing, the plugin was not installed. If the CLI is in the image,
@@ -487,13 +500,15 @@ nothing enables it).
 has a Dockerfile and two tested recipes:
 
 - **A, organization login:** a plugin seed (`CLAUDE_CODE_PLUGIN_SEED_DIR`)
-  with an empty tmpfs on `~/.claude/plugins`. A seed alone is ignored when the
-  plugins directory is read-only.
+  with an empty tmpfs on `~/.claude/plugins`. Claude's plugin loader ignores
+  a seed when the plugins directory is read-only, so the plugin itself does
+  not install. The composed block's hooks still run the scripts from that
+  seed, which is what governs the seat before the plugin is loaded.
 - **B, endpoint-managed settings:** the marketplace as a directory in the
   image and the plugin's options in a `managed-settings.json` you mount at run
   time. This works with the plugins directory read-only, as long as the
-directory holds an empty `data/preloop-preloop/` (without it, Claude Code
-skips the plugin's hooks).
+  directory holds an empty `data/preloop-preloop/` (without it, Claude Code
+  skips the plugin's hooks).
 
 In both recipes the image holds no key; the options arrive at run time.
 

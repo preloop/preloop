@@ -822,6 +822,38 @@ describe('Claude organization settings', () => {
     ).to.match(/2 seats routed · last just now/);
   });
 
+  it('lists seats whose plugin could not install as not checked', async () => {
+    rows = [
+      {
+        ...row,
+        plugin_read_only_seats: 2,
+        plugin_not_installed_seats: 1,
+        plugin_missing_last_at: new Date().toISOString(),
+      },
+    ];
+    const el = await view();
+    const warning = el.shadowRoot!.querySelector('[data-plugin-read-only]')!;
+    expect(warning.getAttribute('role')).to.equal('status');
+    expect(warning.textContent!.replace(/\s+/g, ' ')).to.include(
+      '2 seats: plugin could not install (read-only ~/.claude/plugins). Extensions on them are not checked.'
+    );
+    expect(
+      el
+        .shadowRoot!.querySelector('[data-plugin-not-installed]')!
+        .textContent!.replace(/\s+/g, ' ')
+    ).to.include('1 seat started a session before the plugin was installed');
+  });
+
+  it('shows nothing about the plugin when every seat has it', async () => {
+    const el = await view();
+    expect(el.shadowRoot!.querySelector('[data-plugin-read-only]')).to.equal(
+      null
+    );
+    expect(
+      el.shadowRoot!.querySelector('[data-plugin-not-installed]')
+    ).to.equal(null);
+  });
+
   it('takes the org UUID out of a pasted admin URL', async () => {
     rows = [];
     const el = await view();

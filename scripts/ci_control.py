@@ -223,10 +223,18 @@ def approve_full(api: GitHub, number: int) -> str:
     commit = api.request(f"git/commits/{tested}")
     if [p["sha"] for p in commit["parents"]] != [base, head]:
         return "tested candidate does not contain the current head and real base"
-    if selection.get("full") is True and selection.get("backend_full") is True:
-        return "this head/base already passed the full PR selection"
+    if selection.get("backend_full") is True:
+        return "this head/base already passed the full backend suite"
     if run["run_attempt"] > 1:
         return "an existing rerun has no green full-selection receipt"
+    # Every job already passed on this exact commit; only the backend suite
+    # ran a subset. Re-run only the shard planner, which re-runs its
+    # dependants (the shards and the aggregate) with the whole inventory.
+    planners = [j for j in jobs if j["name"] == "Plan backend shards"]
+    if not planners or all(j.get("conclusion") == "skipped" for j in planners):
+        return "no backend tests are selected for this change; nothing to re-run"
+    if len(planners) != 1 or planners[0].get("conclusion") != "success":
+        return "the backend shard plan is not green"
     fresh = api.request(f"pulls/{number}")
     if (
         fresh["state"] != "open"
@@ -244,8 +252,8 @@ def approve_full(api: GitHub, number: int) -> str:
         return "CI changed before full validation"
     # Reruns retain the PR ref, read-only fork token and PR-scoped caches.
     # Never dispatch default-branch code that checks out an arbitrary PR SHA.
-    api.request(f"actions/runs/{run['id']}/rerun", {}, method="POST")
-    return "requested full rerun of the approved PR merge candidate"
+    api.request(f"actions/jobs/{planners[0]['id']}/rerun", {}, method="POST")
+    return "requested the full backend suite on the approved PR merge candidate"
 
 
 def failing_tests(log: str) -> list[str]:
@@ -292,16 +300,24 @@ def nightly_issue(
 
 
 def follow_up_nightly(api: GitHub, run_id: int) -> str:
-    """Open/update exactly one issue per failed job from a scheduled main run."""
+    """Open/update exactly one issue per failed job from a nightly main run.
+
+    The nightly run is dispatched by ``nightly-idle.yml`` (``tier=nightly``);
+    a scheduled run from before that move counts too.
+    """
     run = api.request(f"actions/runs/{run_id}")
     if (
         run["path"] != ".github/workflows/ci.yml"
-        or run["event"] != "schedule"
+        or run["event"] not in {"schedule", "workflow_dispatch"}
         or run["head_branch"] != "main"
         or run["status"] != "completed"
         or run["head_repository"]["full_name"] != api.repository
     ):
         return "not a completed trusted nightly"
+    if run["event"] == "workflow_dispatch":
+        selection = read_selection(api, run_id)
+        if not selection or selection.get("tier") != "nightly":
+            return "not a completed trusted nightly"
     jobs = api.pages(f"actions/runs/{run_id}/jobs", "jobs")
     failed = [
         j for j in jobs if j["conclusion"] in {"failure", "timed_out", "cancelled"}
@@ -315,7 +331,8 @@ def follow_up_nightly(api: GitHub, run_id: int) -> str:
     prior = [
         r
         for r in previous
-        if r["created_at"] < run["created_at"] and r["event"] in {"push", "schedule"}
+        if r["created_at"] < run["created_at"]
+        and r["event"] in {"push", "schedule", "workflow_dispatch"}
     ]
     prior = sorted(prior, key=lambda r: r["created_at"], reverse=True)[:30]
     previous_jobs: dict[int, list[dict[str, Any]]] = {}

@@ -36,8 +36,10 @@ const (
 
 // onboardRun is the state of one run.
 type onboardRun struct {
-	client  *api.Client
-	baseURL string
+	// troubleshootingShown is set once the troubleshooting link is printed.
+	troubleshootingShown bool
+	client               *api.Client
+	baseURL              string
 	// discovered is every agent found; candidates are the ones this run may
 	// set up, in the order they are shown.
 	discovered []AgentConfig
@@ -1165,7 +1167,7 @@ func (r *onboardRun) finish(plan onboardPlan, outcomes []agentOnboardingOutcome,
 	if !r.sel.Explain {
 		for _, o := range outcomes {
 			if o.Status == agentOnboardingStatusFailed {
-				fmt.Fprintln(r.output, "Troubleshooting:", troubleshootingDocsURL)
+				r.printTroubleshootingFooterOnce()
 				break
 			}
 		}
@@ -1348,8 +1350,18 @@ func (r *onboardRun) printSummaryTable(attempted []agentOnboardingOutcome) {
 		}
 	}
 	if anyFailed {
-		printTroubleshootingFooter(r.output)
+		r.printTroubleshootingFooterOnce()
 	}
+}
+
+// printTroubleshootingFooterOnce prints the troubleshooting link unless this
+// run already printed it.
+func (r *onboardRun) printTroubleshootingFooterOnce() {
+	if r.troubleshootingShown {
+		return
+	}
+	r.troubleshootingShown = true
+	printTroubleshootingFooter(r.output)
 }
 
 type reviewDecision int

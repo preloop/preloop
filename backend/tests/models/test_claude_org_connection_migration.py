@@ -40,10 +40,16 @@ def test_downgrade_then_upgrade_restores_the_model_shape(db_session):
     seats = _load_migration(
         MIGRATION_PATH.with_name("20270128_claude_seat_ownership.py")
     )
+    plugin_missing = _load_migration(
+        MIGRATION_PATH.with_name("20270130_org_plugin_missing.py")
+    )
     evidence = _load_migration(
         MIGRATION_PATH.with_name("20270129_extension_load_evidence.py")
     )
     with Operations.context(MigrationContext.configure(connection)):
+        # Both tables reference claude_org_connection, so they step down
+        # before it and come back after the connection exists again.
+        plugin_missing.downgrade()
         evidence.downgrade()
         seats.downgrade()
         block.downgrade()
@@ -59,6 +65,7 @@ def test_downgrade_then_upgrade_restores_the_model_shape(db_session):
         block.upgrade()
         seats.upgrade()
         evidence.upgrade()
+        plugin_missing.upgrade()
 
     inspector = inspect(connection)
     columns = {c["name"] for c in inspector.get_columns("claude_org_connection")}

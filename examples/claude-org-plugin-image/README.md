@@ -89,8 +89,11 @@ mount them read-only at run time:
 ```
 
 Copy `url`, `org`, `enroll` and `rev` from the block on **Settings > Claude
-organization**. Recipe B needs the marketplace inside the image, so build with
-`--build-context marketplace=...`.
+organization** into the plugin settings above. Recipe B uses the hooks
+registered by the directory plugin. The full organization block sets
+`PRELOOP_ORG_HOOKS=1` to hand those events to its own hooks, which look for
+scripts in the plugin cache or seed. Recipe B needs the marketplace inside
+the image, so build with `--build-context marketplace=...`.
 
 The read-only directory must already contain an empty data directory for
 each enabled plugin. Claude Code creates `~/.claude/plugins/data/<plugin>`

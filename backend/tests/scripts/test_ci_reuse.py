@@ -291,8 +291,10 @@ class ReuseTests(unittest.TestCase):
             for step in workflow["jobs"]["changes"]["steps"]
             if step.get("id") == "reuse"
         )
+        # A main push runs the pushed (already merged, trusted) planner.
         self.assertEqual(
-            step["env"]["BASE_SHA"], "${{ github.event.pull_request.base.sha }}"
+            step["env"]["BASE_SHA"],
+            "${{ github.event.pull_request.base.sha || github.sha }}",
         )
         self.assertIn('git show "$BASE_SHA:scripts/ci/reuse_tests.py"', step["run"])
         self.assertIn('python3 -I "$planner"', step["run"])

@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from sqlalchemy import (
     String,
@@ -224,6 +224,125 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
     """CRUD helpers for shared runtime session identities."""
 
     ACTIVE_WINDOW = timedelta(minutes=10)
+
+    def owner_user_id_for(
+        self, db: Session, *, account_id: Any, session_id: Any
+    ) -> tuple[bool, Optional[uuid.UUID]]:
+        """Whether a session exists in the account, and whose it is.
+
+        A session belongs to the owner of the managed agent it ran as, found
+        the way ``session_managed_agent`` finds it: the session's own source,
+        then its runtime principal, ignoring a ``:suffix`` on the id. A
+        principal of type ``managed_agent`` names the agent by id.
+
+        Args:
+            db: Database session.
+            account_id: Account the session must belong to.
+            session_id: Session id; a malformed id reads as missing.
+
+        Returns:
+            ``(exists, owner_user_id)``; the owner is None when no managed
+            agent with an owner claims the session.
+        """
+        try:
+            session_uuid = uuid.UUID(str(session_id))
+        except ValueError:
+            return False, None
+        owners = self.owner_user_ids_for(
+            db, account_id=account_id, session_ids=[session_uuid]
+        )
+        if str(session_uuid) not in owners:
+            return False, None
+        return True, owners[str(session_uuid)]
+
+    def owner_user_ids_for(
+        self, db: Session, *, account_id: Any, session_ids: Iterable[Any]
+    ) -> dict[str, Optional[uuid.UUID]]:
+        """Owners of many sessions at once, resolved as ``owner_user_id_for``.
+
+        The sessions load in one query and each distinct agent identity is
+        looked up once, so a page of sessions run by a few agents costs a
+        few queries rather than several per row.
+
+        Args:
+            db: Database session.
+            account_id: Account the sessions must belong to.
+            session_ids: Session ids; malformed ids are skipped.
+
+        Returns:
+            Owner (or None) by session id string, for the sessions that
+            exist in the account.
+        """
+        from .managed_agent import crud_managed_agent
+
+        uuids: list[uuid.UUID] = []
+        for value in session_ids:
+            try:
+                uuids.append(uuid.UUID(str(value)))
+            except ValueError:
+                continue
+        if not uuids:
+            return {}
+        rows = (
+            db.query(
+                RuntimeSession.id,
+                RuntimeSession.session_source_type,
+                RuntimeSession.session_source_id,
+                RuntimeSession.runtime_principal_type,
+                RuntimeSession.runtime_principal_id,
+            )
+            .filter(
+                RuntimeSession.id.in_(set(uuids)),
+                RuntimeSession.account_id == account_id,
+            )
+            .all()
+        )
+        agents: dict[tuple[str, str], Any] = {}
+
+        def agent_for(kind: str, identity: str) -> Any:
+            # Sessions of one agent differ only in their ``:suffix``, so the
+            # cache key drops it unless the id names the agent directly.
+            key = (
+                kind,
+                identity if kind == "managed_agent" else identity.split(":", 1)[0],
+            )
+            if key in agents:
+                return agents[key]
+            agent = None
+            if kind == "managed_agent":
+                try:
+                    agent_uuid = uuid.UUID(identity)
+                except ValueError:
+                    agent_uuid = None
+                if agent_uuid is not None:
+                    agent = crud_managed_agent.get_for_account(
+                        db, account_id=str(account_id), agent_id=str(agent_uuid)
+                    )
+            if agent is None:
+                agent = crud_managed_agent.get_by_source(
+                    db,
+                    account_id=str(account_id),
+                    session_source_type=kind,
+                    session_source_id=identity.split(":", 1)[0],
+                )
+            agents[key] = agent
+            return agent
+
+        owners: dict[str, Optional[uuid.UUID]] = {}
+        for row_id, source_type, source_id, principal_type, principal_id in rows:
+            owner = None
+            for kind, identity in (
+                (source_type, source_id),
+                (principal_type, principal_id),
+            ):
+                if not kind or not identity:
+                    continue
+                agent = agent_for(str(kind), str(identity))
+                if agent is not None:
+                    owner = agent.owner_user_id
+                    break
+            owners[str(row_id)] = owner
+        return owners
 
     def lock_active_note_target(
         self, db: Session, *, account_id: Any, runtime_session_id: Any
