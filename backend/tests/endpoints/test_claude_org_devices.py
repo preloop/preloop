@@ -872,3 +872,57 @@ def test_deleting_connection_kills_keys_and_tokens(
     assert _status(client, token, "running").status_code == 401
     assert _claim(client, org["key"], _claim_body(org["id"])).status_code == 401
     assert crud_api_key.get_by_key(db_session, key=token).is_active is False
+
+
+# --------------------------------------------------------------------------
+# Seats whose plugin could not run (issue #2872)
+# --------------------------------------------------------------------------
+
+MISSING = "/api/v1/claude-org/devices/plugin-missing"
+
+
+def _missing(org_id: str, **overrides: Any) -> dict[str, Any]:
+    return {"org": org_id, "reason": "read_only", "host_ref": _ref("h"), **overrides}
+
+
+def test_plugin_missing_is_recorded_and_shown_on_the_connection(
+    real_client: TestClient, client: TestClient, org: dict
+) -> None:
+    """protects=issue #2872 gap 4: a seat whose plugins directory is read-only
+    reports it with the enrollment key; the connection then shows one
+    read-only seat (a repeat from the same host does not add one) and one
+    not-installed seat from another host; fails_when=the seat stays invisible
+    or is counted twice; no_claim=the console rendering (frontend tests)."""
+    headers = {"Authorization": f"Bearer {org['key']}"}
+    for body in (
+        _missing(org["id"]),
+        _missing(org["id"]),
+        _missing(org["id"], reason="not_installed", host_ref=_ref("other")),
+    ):
+        response = real_client.post(MISSING, headers=headers, json=body)
+        assert response.status_code == 204, response.text
+    rows = client.get(API).json()
+    row = next(r for r in rows if r["id"] == org["id"])
+    assert row["plugin_read_only_seats"] == 1
+    assert row["plugin_not_installed_seats"] == 1
+    assert row["plugin_missing_last_at"] is not None
+
+
+def test_plugin_missing_refuses_another_connection_and_device_tokens(
+    real_client: TestClient, client: TestClient, org: dict
+) -> None:
+    """protects=the route stays confined: the key of this connection cannot
+    report for another one, a device token cannot use the route, and a bad
+    reason is 422; fails_when=a key reports for any org or a device token
+    is accepted; no_claim=none beyond protects."""
+    headers = {"Authorization": f"Bearer {org['key']}"}
+    other = _missing("00000000-0000-4000-8000-0000000000ff")
+    assert real_client.post(MISSING, headers=headers, json=other).status_code == 403
+    bad = _missing(org["id"], reason="something")
+    assert real_client.post(MISSING, headers=headers, json=bad).status_code == 422
+    token = _claim(client, org["key"], _claim_body(org["id"])).json()["token"]
+    device = {"Authorization": f"Bearer {token}"}
+    assert (
+        real_client.post(MISSING, headers=device, json=_missing(org["id"])).status_code
+        == 403
+    )

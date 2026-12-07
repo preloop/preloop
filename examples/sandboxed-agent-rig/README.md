@@ -26,6 +26,7 @@ Guide for users: [Sandboxed and containerised agents](../../docs/guide/clients/s
 | `subscription-picker` | writable home, then the read-only bind mount | writable volume | done inside the container (credentials file), settings name no model, account has an API-key model | the subscription login is the proposed model ahead of the account's API-key model; cancelling changes nothing |
 | `device-identity` | writable volume | writable volume, no `/etc/machine-id` | none (API key upstream) | onboarding sends its extension report without `--device-ref`; a root saved with `agents discover projects add .` is scanned by `agents extensions` with no flag; a later report under `--device-ref` folds the onboarding device into it and the runner joins it, so the account holds one device and Claude Code is not counted as not onboarded; real Claude Code answers |
 | `team-compose` | read-only bind mount; the image is `examples/claude-team-compose` with the Preloop hook bundle in managed settings | writable volumes (home and `~/.preloop`) | a Team login, pointed at the mock | the managed hook refuses a tool call before onboarding; native onboarding with no manual step; `status --check` ok; the same tool call runs; a stale overlay fails the check until `enforcement sync` |
+| `org-hooks` | writable volume | writable volume | a synthetic Team login (email and organization for the plugin's claim), pointed at the mock | the Claude organization route with no CLI: the composed block from **Settings > Claude organization** installed as managed settings, this checkout's plugin served from a local git marketplace. Under Block a skill nobody decided on is refused in `claude -p` with the CLI's wording and console link; the first run installs the plugin mid-run and is counted as `not_installed`; under Warn it runs; with `~/.claude/plugins` read-only the seat is told, the console counts a `read_only` seat and closed mode refuses the call; with the plugin baked into `CLAUDE_CODE_PLUGIN_SEED_DIR` the same read-only seat is governed from its first run |
 
 `./run.sh discovery-freshness` (not in the default set; it takes about eight
 minutes) starts a resident runner in the writable container, includes a project
@@ -43,7 +44,7 @@ typical host user.
 
 ```bash
 ./run.sh                 # all variants
-./run.sh ro-settings     # one variant (writable, ro-settings, ro-native, recreate, ro-everything, wrong-owner, no-login, stale-login, subscription-picker, extension-enforcement, approve-pins, project-scope, device-identity, team-compose)
+./run.sh ro-settings     # one variant (writable, ro-settings, ro-native, recreate, ro-everything, wrong-owner, no-login, stale-login, subscription-picker, extension-enforcement, approve-pins, project-scope, device-identity, team-compose, org-hooks)
 KEEP=1 ./run.sh          # leave the stack up to look around
 RIG_SUBNET=172.31.239.0/24 RIG_TAG=rig2 COMPOSE_PROJECT_NAME=rig2 ./run.sh  # beside another rig
 ```

@@ -467,6 +467,18 @@ If you used the environment-variable form, also remove `ANTHROPIC_BASE_URL` and 
 | `... configuration is not writable from here and manual setup is not available for this agent yet` | Read-only configuration is not supported yet for that agent | Nothing was changed. Make the file writable for the onboarding run |
 | Exit status 3 | Not a failure: the command is waiting for a manual step (apply the block, or remove it when offboarding) | Make the change, then run the command that was printed. A resume that finds problems, and any real failure, exits with status 1 |
 
+## Claude Team seats without the CLI
+
+A container signed in to a Claude Team or Enterprise seat can be governed by
+the organization's managed settings alone (**Settings > Claude
+organization**), with no file in the container to change. That route needs
+`~/.claude/plugins` to be writable, or the plugin baked into the image with
+`CLAUDE_CODE_PLUGIN_SEED_DIR`. A read-only plugins directory without the
+seed leaves the seat unchecked, and the console lists it as "plugin could not
+install (read-only)". Use the Preloop CLI as described above for those
+containers. See
+[Claude Code: headless runs, containers and read-only plugin directories](claude-code.md#headless-runs-containers-and-read-only-plugin-directories).
+
 ## A rig that reproduces these setups
 
 [`examples/sandboxed-agent-rig`](https://github.com/preloop/preloop/tree/main/examples/sandboxed-agent-rig) reproduces these setups against a local Preloop stack with a mocked model provider. Nothing in it reaches a real provider.

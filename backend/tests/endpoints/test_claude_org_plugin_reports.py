@@ -497,6 +497,101 @@ def test_unapproved_skill_is_the_only_deny_line(
     assert "internal note text" not in response.text
 
 
+def test_block_denies_reported_extensions_nobody_decided(
+    client: TestClient, db_session: Session, test_user: models.User, device: dict
+) -> None:
+    """protects=issue #2872 gap 1: under Block an extension the device reported
+    with no decision is denied with the shared undecided reason and the console
+    link, as the CLI route words it; built-ins never reported, the managed MCP
+    server, a definition of an approved plugin and the namesake of a decided
+    skill stay allowed; fails_when=an undecided skill runs under Block or Block
+    breaks a built-in; no_claim=the hook's lookup (plugin tests)."""
+    _runtime_deny(db_session, test_user)
+    for kind, ident in (
+        ("plugin", "formatter@example-market"),
+        ("skill", "release-notes"),
+    ):
+        _decide(db_session, test_user, kind, ident, "approved", content_scope="any")
+    body = _report(
+        [
+            _ext("skill", "deploy-check"),
+            _ext("subagent", "helper"),
+            _ext("mcp_server", "preloop"),
+            _ext("skill", "formatter:fmt"),
+            _ext("command", "release-notes"),
+            _ext("plugin", "other@example-market"),
+        ]
+    )
+    response = _post(client, device, body)
+    assert response.status_code == 200, response.text
+    assert response.json()["decisions"]["changed"] is True
+    tsv = client.get(DECISIONS, headers={**device["auth"], **TSV})
+    lines = _tsv_lines(tsv.text)
+    assert "unknown=allow" in tsv.text.splitlines()[0].split("\t")
+    from preloop.config import settings
+
+    root = ((settings.preloop_url or "").strip() or "http://testserver").rstrip("/")
+    base = f"{root}/console/settings/compliance/extensions/claude_code"
+    hint = (
+        "The tool did not run. Ask an administrator to review it in Console > "
+        "Extensions ({url}) before asking Claude to retry."
+    )
+    skill = (
+        "Blocked by Preloop: the skill 'deploy-check' has not been reviewed for "
+        "this account yet, and this account blocks extensions nobody has approved."
+    )
+    agent = (
+        "Blocked by Preloop: the custom subagent 'helper' has not been reviewed "
+        "for this account yet, and this account blocks extensions nobody has "
+        "approved."
+    )
+    assert sorted(lines) == sorted(
+        [
+            "plugin\tformatter@example-market\tallow\t",
+            "skill\trelease-notes\tallow\t",
+            "skill\tdeploy-check\tdeny\t"
+            + skill
+            + " "
+            + hint.format(url=f"{base}/skill/deploy-check"),
+            "subagent\thelper\tdeny\t"
+            + agent
+            + " "
+            + hint.format(url=f"{base}/subagent/helper"),
+        ]
+    )
+    as_json = client.get(DECISIONS, headers=device["auth"]).json()
+    denied = {e["id"]: e for e in as_json["entries"] if e["decision"] == "deny"}
+    assert set(denied) == {"deploy-check", "helper"}
+    # Approving it removes the deny line; the next fetch says so.
+    _decide(
+        db_session, test_user, "skill", "deploy-check", "approved", content_scope="any"
+    )
+    again = _tsv_lines(client.get(DECISIONS, headers={**device["auth"], **TSV}).text)
+    assert "skill\tdeploy-check\tallow\t" in again
+
+
+def test_warn_allows_and_reports_undecided_extensions(
+    client: TestClient, db_session: Session, test_user: models.User, device: dict
+) -> None:
+    """protects=issue #2872 gap 1 (Warn): with runtime deny off the undecided
+    skill is reported as a row and gets no deny line; fails_when=Warn blocks a
+    call or drops the report; no_claim=the fleet finding (fleet tests)."""
+    _runtime_deny(db_session, test_user, on=False)
+    response = _post(client, device, _report([_ext("skill", "deploy-check")]))
+    assert response.status_code == 200, response.text
+    assert {r["extension_id"] for r in _rows(client)} >= {"deploy-check"}
+    tsv = client.get(DECISIONS, headers={**device["auth"], **TSV})
+    assert _tsv_lines(tsv.text) == []
+
+
+def test_denial_messages_fixture_mirrors_the_source() -> None:
+    """protects=one source of truth for the denial wording: the fixture the CLI
+    tests read equals extension_runtime_deny.MESSAGES; fails_when=the server
+    and the CLI word a denial differently; no_claim=none beyond protects."""
+    fixture = json.loads((FIXTURES / "denial_messages.json").read_text())
+    assert fixture == extension_runtime_deny.MESSAGES
+
+
 @pytest.mark.parametrize(
     ("kind", "ident"),
     [

@@ -266,7 +266,11 @@ def respond(
         The report response.
     """
     decisions = extension_decision_set.build(
-        db, device=device, org_name=connection.name, discovery=discovery
+        db,
+        device=device,
+        org_name=connection.name,
+        discovery=discovery,
+        base_url=base_url,
     )
     try:
         block, _ = compose_connection_block(db, connection, base_url)

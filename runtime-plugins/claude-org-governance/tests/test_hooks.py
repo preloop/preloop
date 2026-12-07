@@ -134,6 +134,55 @@ def test_unknown_denied_by_policy(device: Device, event: str) -> None:
 
 
 @pytest.mark.parametrize("event", EVENTS)
+def test_own_registration_steps_aside_for_org_hooks(device: Device, event: str) -> None:
+    """protects=issue #2872: with the organization block's hooks present
+    (PRELOOP_ORG_HOOKS=1) the plugin's own registration does nothing, so a
+    call is decided once, by the block's hook; fails_when=both run;
+    no_claim=the block's command (backend tests)."""
+    device.cache(decisions())
+    device.env["PRELOOP_ORG_HOOKS"] = "1"
+    run = device.run_hook(event, call(event, "release-notes"))
+    assert (run.code, run.stdout) == (0, "")
+    session = device.run_hook("SessionStart", "{}")
+    assert (session.code, session.stdout) == (0, "")
+    time.sleep(1)
+    assert device.server.calls("POST /api/v1/claude-org/devices/claim") == []
+
+
+@pytest.mark.parametrize("event", EVENTS)
+def test_org_origin_still_decides(device: Device, event: str) -> None:
+    """protects=issue #2872: scripts started by the block's hook
+    (PRELOOP_HOOK_ORIGIN=org) decide as before; fails_when=the step-aside
+    check also silences the block's own run; no_claim=none beyond protects."""
+    device.cache(decisions())
+    device.env.update(PRELOOP_ORG_HOOKS="1", PRELOOP_HOOK_ORIGIN="org")
+    run = device.run_hook(event, call(event, "release-notes"))
+    assert verdict(event, run.stdout) == ("deny", "Not approved by Example Org")
+
+
+@pytest.mark.parametrize("origin", ["org", ""])
+def test_unchecked_call_from_org_hooks_starts_inventory(
+    device: Device, origin: str
+) -> None:
+    """protects=issue #2872 (headless): a headless run gets the organization
+    settings after its session started, so the block's SessionStart never
+    ran; the first unchecked call from the block's hook starts the inventory
+    and later calls are decided; a plugin registration does not;
+    fails_when=a headless seat stays unchecked for the whole run;
+    no_claim=Claude Code's ordering (live run, report)."""
+    device.data.mkdir(parents=True, exist_ok=True)
+    if origin:
+        device.env["PRELOOP_HOOK_ORIGIN"] = origin
+    run = device.run_hook("PreToolUse", call("PreToolUse", "release-notes"))
+    assert (run.code, run.stdout) == (0, "")
+    reported = device.wait_for(
+        lambda: bool(device.server.calls("POST /api/v1/claude-org/devices/report")),
+        timeout=10 if origin else 3,
+    )
+    assert reported is bool(origin)
+
+
+@pytest.mark.parametrize("event", EVENTS)
 @pytest.mark.parametrize("state", ["missing", "stale"])
 def test_no_usable_cache_fail_open(device: Device, event: str, state: str) -> None:
     """protects=with fail mode open a missing or expired cache never blocks;

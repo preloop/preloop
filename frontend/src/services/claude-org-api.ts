@@ -33,6 +33,11 @@ export interface ClaudeOrgConnection {
   allow_device_opt_out?: boolean;
   seat_count?: number;
   last_seat_at?: string | null;
+  /** Seats whose plugins directory is read-only (last 7 days). */
+  plugin_read_only_seats?: number;
+  /** Seats where a session started before the plugin was installed. */
+  plugin_not_installed_seats?: number;
+  plugin_missing_last_at?: string | null;
   auto_invite?: boolean;
   invite_claimed?: boolean;
   seat_invitation_domains?: string[] | null;

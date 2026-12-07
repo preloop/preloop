@@ -182,6 +182,17 @@ services:
       - extensions-claude:/home/agent/.claude
       - extensions-preloop:/home/agent/.preloop
 
+  # The Claude organization route (issue #2872): no Preloop CLI onboarding.
+  # The composed block is installed as managed settings, and the organization
+  # plugin comes from this checkout's marketplace (state/marketplace, built
+  # by run.sh) instead of github.com/preloop/claude-plugins.
+  agent-org:
+    <<: *agent
+    environment: *agent-env
+    volumes:
+      - org-claude:/home/agent/.claude
+      - ./state/marketplace:/opt/preloop-marketplace:ro
+
   # One container, one device: no /etc/machine-id, ~/.preloop writable.
   agent-device:
     <<: *agent
@@ -250,6 +261,7 @@ volumes:
   extensions-claude:
   extensions-preloop:
   device-claude:
+  org-claude:
   device-preloop:
   writable-claude:
   writable-preloop:

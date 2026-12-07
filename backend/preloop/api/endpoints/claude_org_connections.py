@@ -11,7 +11,7 @@ update and delete write audit rows.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, List, Literal, Optional
 from uuid import UUID
 
@@ -28,6 +28,7 @@ from preloop.models.crud import (
     crud_audit_log,
     crud_claude_org_connection,
     crud_claude_org_device,
+    crud_claude_org_plugin_install,
     crud_discovery_device,
     crud_gateway_subject,
     crud_user,
@@ -161,6 +162,7 @@ def _read_connection(
     connection: models.ClaudeOrgConnection,
     failure: tuple[int, str | None, datetime, int | None, str | None] | None,
     seats: tuple[int, datetime] | None = None,
+    missing: Any = None,
 ) -> ClaudeOrgConnectionRead:
     """Add the latest routing failure and the seats seen to the admin response.
 
@@ -181,7 +183,27 @@ def _read_connection(
     if seats is not None:
         result.seat_count, latest = seats
         result.last_seat_at = _utc(latest)
+    if missing is not None:
+        result.plugin_read_only_seats = missing.read_only
+        result.plugin_not_installed_seats = missing.not_installed
+        last = missing.last_seen_at
+        result.plugin_missing_last_at = _utc(last) if last else None
     return result
+
+
+#: How far back seats whose plugin could not run are counted.
+PLUGIN_MISSING_WINDOW = timedelta(days=7)
+
+
+def _missing_summaries(
+    db: Session, account_id: Any, connections: list[models.ClaudeOrgConnection]
+) -> dict[str, Any]:
+    return crud_claude_org_plugin_install.summaries(
+        db,
+        account_id=account_id,
+        connection_ids=[row.id for row in connections],
+        since=datetime.now(timezone.utc) - PLUGIN_MISSING_WINDOW,
+    )
 
 
 def _seat_summaries(
@@ -207,11 +229,13 @@ def list_claude_org_connections(
         api_key_ids=[row.api_key_id for row in connections],
     )
     seats = _seat_summaries(db, current_user.account_id, connections)
+    missing = _missing_summaries(db, current_user.account_id, connections)
     return [
         _read_connection(
             row,
             failures.get(str(row.api_key_id)),
             seats.get(str(row.api_key_id)),
+            missing.get(str(row.id)),
         )
         for row in connections
     ]
@@ -337,10 +361,12 @@ def update_claude_org_connection(
         db, account_id=current_user.account_id, api_key_ids=[connection.api_key_id]
     )
     seats = _seat_summaries(db, current_user.account_id, [connection])
+    missing = _missing_summaries(db, current_user.account_id, [connection])
     result = _read_connection(
         connection,
         failures.get(str(connection.api_key_id)),
         seats.get(str(connection.api_key_id)),
+        missing.get(str(connection.id)),
     )
     if enrollment_key is not None:
         result.enrollment_key = enrollment_key

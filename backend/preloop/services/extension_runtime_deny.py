@@ -21,6 +21,7 @@ installed with ``--fail-open``.
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Mapping, Protocol
+from urllib.parse import quote
 
 SKILL_TOOLS = frozenset({"Skill", "SlashCommand"})
 AGENT_TOOLS = frozenset({"Agent", "Task"})
@@ -30,6 +31,68 @@ KIND_LABELS = {
     "command": "command",
     "subagent": "custom subagent",
 }
+
+#: The wording every governed route uses for a denied extension. This is the
+#: source; ``tests/fixtures/claude_org_plugin/denial_messages.json`` mirrors it
+#: (a test keeps them equal) and the CLI's tests check its hook against that
+#: fixture, so the plugin, the CLI hook and the server say the same thing.
+MESSAGES: dict[str, str] = {
+    "undecided": (
+        "Blocked by Preloop: the {label} '{id}' has not been reviewed for this "
+        "account yet, and this account blocks extensions nobody has approved."
+    ),
+    "review_hint": (
+        "The tool did not run. Ask an administrator to review it in "
+        "Console > Extensions ({url}) before asking Claude to retry."
+    ),
+}
+
+
+def undecided_reason(kind: str, extension_id: str) -> str:
+    """Why a call to an extension nobody has decided on is denied under Block.
+
+    Args:
+        kind: Extension kind (``skill``, ``command``, ``subagent`` or
+            ``mcp_server``).
+        extension_id: The extension's id.
+
+    Returns:
+        The user-facing reason, without the console link.
+    """
+    label = KIND_LABELS.get(kind, kind)
+    return MESSAGES["undecided"].format(label=label, id=extension_id)
+
+
+def review_url(base_url: str, agent_kind: str, kind: str, extension_id: str) -> str:
+    """Console page where an administrator decides on one extension.
+
+    Args:
+        base_url: Public Preloop URL.
+        agent_kind: Approval agent kind, e.g. ``claude_code``.
+        kind: Extension kind.
+        extension_id: Extension id.
+
+    Returns:
+        The absolute URL of the extension's Compliance page.
+    """
+    parts = (agent_kind, kind, extension_id)
+    path = "/".join(quote(str(part), safe="") for part in parts)
+    return f"{base_url.rstrip('/')}/console/settings/compliance/extensions/{path}"
+
+
+def with_review_hint(reason: str, url: str | None) -> str:
+    """Append the CLI's "review it in Console > Extensions" sentence.
+
+    Args:
+        reason: The denial reason.
+        url: The extension's console page, or None to leave the reason as is.
+
+    Returns:
+        The reason a hook shows when it cannot attach a separate link.
+    """
+    if not url:
+        return reason
+    return f"{reason} {MESSAGES['review_hint'].format(url=url)}"
 
 
 class Decision(Protocol):

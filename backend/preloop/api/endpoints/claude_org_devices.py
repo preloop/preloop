@@ -36,10 +36,12 @@ from preloop.models.crud import (
     crud_account,
     crud_api_key,
     crud_claude_org_connection,
+    crud_claude_org_plugin_install,
     crud_user,
 )
 from preloop.models.db.session import get_db_session
 from preloop.schemas.claude_org_device import (
+    ClaudeOrgPluginMissing,
     ClaudeOrgDeviceClaim,
     CliManifest,
     ClaudeOrgDeviceClaimResult,
@@ -223,6 +225,49 @@ def claim_device(
 
 
 @router.post(
+    "/plugin-missing",
+    status_code=204,
+    responses={
+        **_REFUSALS,
+        403: {"description": "`org_mismatch` or `discovery_disabled`"},
+    },
+)
+def post_plugin_missing(
+    payload: ClaudeOrgPluginMissing,
+    enrollment_key: models.ApiKey = Depends(org_enrollment_key),
+    db: Session = Depends(get_db_session),
+) -> Response:
+    """Record a seat whose plugin scripts were missing at session start.
+
+    The composed block's own hooks send this when Claude Code could not
+    install the plugin (a read-only plugins directory) or had not yet (a
+    fresh container's first session), so the admin sees the seats that are
+    not governed. Authenticated with the org enrollment key because such a
+    seat never claimed a device token.
+    """
+    context = enrollment_key.context_data or {}
+    connection_id = context.get(devices.CONNECTION_CONTEXT)
+    if str(payload.org) != str(connection_id):
+        raise HTTPException(403, detail={"code": "org_mismatch"})
+    connection = crud_claude_org_connection.get_in_account(
+        db, connection_id=connection_id, account_id=enrollment_key.account_id
+    )
+    if connection is None or not connection.enabled:
+        raise HTTPException(403, detail={"code": "discovery_disabled"})
+    crud_claude_org_plugin_install.record(
+        db,
+        account_id=connection.account_id,
+        connection_id=connection.id,
+        host_ref=payload.host_ref or "unknown",
+        reason=payload.reason,
+        claude_code_version=payload.claude_code_version,
+        now=datetime.now(timezone.utc),
+    )
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.post(
     "/status",
     response_model=ClaudeOrgDeviceStatusResult,
     responses={
@@ -287,6 +332,7 @@ def _reporter(db: Session, device: models.ClaudeOrgDevice) -> models.User:
 
 def post_plugin_report(
     payload: PluginReport,
+    request: Request,
     device: models.ClaudeOrgDevice = Depends(current_device),
     db: Session = Depends(get_db_session),
 ) -> PluginReportResult:
@@ -356,7 +402,7 @@ def post_plugin_report(
         discovery=discovery,
         first_report=first_report,
         seat_rev=payload.rev,
-        base_url=(settings.preloop_url or "").strip() or str(request.base_url),
+        base_url=_public_base_url(request),
         now=now,
     )
     return result
@@ -376,6 +422,11 @@ router.add_api_route(
 )
 
 
+def _public_base_url(request: Request) -> str:
+    """The instance URL devices and console links use."""
+    return ((settings.preloop_url or "").strip() or str(request.base_url)).rstrip("/")
+
+
 @router.get(
     "/decisions",
     response_model=DecisionSetJson,
@@ -389,6 +440,7 @@ router.add_api_route(
     },
 )
 def get_decisions(
+    request: Request,
     device: models.ClaudeOrgDevice = Depends(current_device),
     db: Session = Depends(get_db_session),
     accept: Optional[str] = Header(default=None),
@@ -406,6 +458,7 @@ def get_decisions(
         device=device,
         org_name=connection.name,
         discovery=plugin_report.discovery_on(connection, account),
+        base_url=_public_base_url(request),
     )
     etag = f'"{decisions.revision}"'
     if device.decision_revision != decisions.revision:

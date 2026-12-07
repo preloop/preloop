@@ -80,9 +80,19 @@ def test_tools_and_discovery_have_exactly_their_keys() -> None:
         "extraKnownMarketplaces",
         "enabledPlugins",
         "pluginConfigs",
+        "hooks",
         "env",
     }
-    assert settings["env"] == {"CLAUDE_CODE_SYNC_PLUGIN_INSTALL": "1"}
+    assert settings["env"] == {
+        "CLAUDE_CODE_SYNC_PLUGIN_INSTALL": "1",
+        "PRELOOP_ORG_HOOKS": "1",
+    }
+    assert set(settings["hooks"]) == {
+        "SessionStart",
+        "PreToolUse",
+        "UserPromptExpansion",
+        "ConfigChange",
+    }
     assert settings["managedMcpServers"]["preloop"]["url"] == f"{BASE}/mcp/v1"
     assert settings["extraKnownMarketplaces"] == {
         "preloop": {
@@ -102,11 +112,14 @@ def test_tools_and_discovery_have_exactly_their_keys() -> None:
         "extraKnownMarketplaces",
         "enabledPlugins",
         "pluginConfigs",
+        "hooks",
         "env.CLAUDE_CODE_SYNC_PLUGIN_INSTALL",
+        "env.PRELOOP_ORG_HOOKS",
     ]
     assert discovery.review_items == [
+        "Run commands (1)",
         "Load plugins or other code (1)",
-        "Set environment variables (1)",
+        "Set environment variables (2)",
     ]
     assert block.warnings == []
 
@@ -126,6 +139,7 @@ def test_every_section_merges_env_variable_by_variable() -> None:
         "ANTHROPIC_BASE_URL": f"{BASE}/anthropic",
         "ANTHROPIC_CUSTOM_HEADERS": f"X-Preloop-Claude-Org: {HEADER}",
         "CLAUDE_CODE_SYNC_PLUGIN_INSTALL": "1",
+        "PRELOOP_ORG_HOOKS": "1",
     }
     assert block.settings["enabledPlugins"] == {
         "preloop@preloop": True,

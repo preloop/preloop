@@ -1,5 +1,6 @@
 # SessionStart (PowerShell twin of session-start.sh). No network in the hook.
 . ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $env:CLAUDE_PLUGIN_ROOT 'scripts/lib.ps1'))))
+if (Test-OrgHooksDefer) { exit 0 }
 if (-not (Test-Configured)) { exit 0 }
 Invoke-CliHandoff 'session-start' ''
 if (Test-DataWritable) {

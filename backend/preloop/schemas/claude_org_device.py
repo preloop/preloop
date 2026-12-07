@@ -50,6 +50,29 @@ def _printable(value: Optional[str]) -> Optional[str]:
     return value
 
 
+class ClaudeOrgPluginMissing(BaseModel):
+    """What the block's own hook sends when the plugin's scripts are missing.
+
+    Sent with the organization enrollment key at session start, because a
+    seat without the plugin has no device token (issue #2872).
+
+    Attributes:
+        org: Connection id the block names; must be the key's connection.
+        reason: ``read_only`` when the plugins directory cannot be written,
+            ``not_installed`` when it can but the plugin was not there yet.
+        host_ref: Hex SHA-256 of the connection, host and OS user, or None
+            on a seat without a hashing tool.
+        claude_code_version: ``CLAUDE_CODE_VERSION`` if the seat has it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    org: uuid.UUID
+    reason: Literal["read_only", "not_installed"]
+    host_ref: Optional[str] = Field(default=None, pattern=_HEX64)
+    claude_code_version: Optional[str] = Field(default=None, max_length=32)
+
+
 class ClaudeOrgDeviceClaim(BaseModel):
     """What the plugin sends to claim a device token.
 

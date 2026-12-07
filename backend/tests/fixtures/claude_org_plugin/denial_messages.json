@@ -1,0 +1,4 @@
+{
+  "undecided": "Blocked by Preloop: the {label} '{id}' has not been reviewed for this account yet, and this account blocks extensions nobody has approved.",
+  "review_hint": "The tool did not run. Ask an administrator to review it in Console > Extensions ({url}) before asking Claude to retry."
+}

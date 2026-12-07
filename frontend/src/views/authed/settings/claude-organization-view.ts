@@ -514,6 +514,40 @@ export class ClaudeOrganizationView extends LitElement {
     >`;
   }
 
+  /**
+   * Seats the block's hooks reported without the plugin (issue #2872): a
+   * read-only plugins directory is not governed until the image changes.
+   */
+  private pluginMissing(connection: ClaudeOrgConnection) {
+    const readOnly = connection.plugin_read_only_seats ?? 0;
+    const pending = connection.plugin_not_installed_seats ?? 0;
+    if (!readOnly && !pending) return nothing;
+    const seats = (n: number) => `${n} ${n === 1 ? 'seat' : 'seats'}`;
+    return html`${
+      readOnly
+        ? html`<p class="warning" role="status" data-plugin-read-only>
+            ${seats(readOnly)}: plugin could not install (read-only
+            <code>~/.claude/plugins</code>). Extensions on
+            ${readOnly === 1 ? 'it are' : 'them are'} not checked. Make the
+            directory writable, bake the plugin into the image, or use the
+            Preloop CLI.
+            <a
+              href="https://docs.preloop.ai/guide/clients/sandboxed-agents/"
+              target="_blank"
+              >How</a
+            >
+          </p>`
+        : nothing
+    }${
+      pending
+        ? html`<span class="meta" data-plugin-not-installed
+            >${seats(pending)} started a session before the plugin was installed
+            (for example a fresh container)</span
+          >`
+        : nothing
+    }`;
+  }
+
   private renderConnection(connection: ClaudeOrgConnection) {
     const selected = connection.id === this.selectedId;
     return html`<li
@@ -531,7 +565,7 @@ export class ClaudeOrganizationView extends LitElement {
                 : 'All email domains'
             }</span
           >
-          ${this.seatSummary(connection)}
+          ${this.seatSummary(connection)} ${this.pluginMissing(connection)}
         </div>
         <div class="actions">
           <sl-switch

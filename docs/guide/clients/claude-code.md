@@ -443,6 +443,38 @@ apply fresh cached allow and deny decisions, and a cached organization policy
 sets the fail mode when the decision data is unavailable. Enable one build
 per organization.
 
+### Headless runs, containers and read-only plugin directories
+
+Claude Code applies the organization's managed settings after it has loaded
+its plugins. Hooks that only the plugin registers would therefore miss
+`claude -p` and other headless runs, the first session of a fresh container
+(the plugin installs in the background and Claude Code asks for
+`/reload-plugins`), and seats that cannot install plugins at all. The block
+from Preloop registers the plugin's hooks itself, and Claude Code runs those
+in all three cases:
+
+| Seat | What happens |
+|---|---|
+| Interactive session, plugin installed | The block's hooks run the plugin's scripts. The plugin's own registration steps aside (`PRELOOP_ORG_HOOKS=1`), so each call is checked once. |
+| `claude -p`, or the first session of a fresh container | Extension calls are checked once the plugin's files are on disk. Until then they follow **If Preloop cannot be reached**, and the first call starts the inventory. |
+| Image with the plugin baked in (`CLAUDE_CODE_PLUGIN_SEED_DIR`) | Checked from the first call: the block's hooks also look in the seed directory. |
+| `~/.claude/plugins` read-only, plugin not in the image | Not checked. The seat tells the developer, and **Settings > Claude organization** lists it as "plugin could not install (read-only)". |
+
+`CLAUDE_CODE_SYNC_PLUGIN_INSTALL` in the block does not help a first run:
+Claude Code reads it only in headless runs, and before the organization's
+settings arrive. To make `claude -p` wait for the plugin in a container, set
+`CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1` in the image's environment, or bake the
+plugin into the image. A container whose `~/.claude/plugins` must stay
+read-only needs the plugin in the image's seed directory, or the Preloop CLI
+([Sandboxed and containerised agents](sandboxed-agents.md)).
+
+Under **Block** (Settings > Compliance), an extension that a seat reported
+and nobody has decided on yet is refused with the same wording as on the CLI
+route, and a link to its page in **Extensions**. Built-in subagents and
+commands that no seat reports are not affected. A definition created during
+a session is checked from the next report, at most a minute after the change.
+Under **Warn** it runs and is reported.
+
 ### Seat model routing
 
 The routing block adds `ANTHROPIC_BASE_URL` and an
