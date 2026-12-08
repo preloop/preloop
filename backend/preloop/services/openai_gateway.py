@@ -297,8 +297,6 @@ MAX_REASONING_BUFFER_BYTES = MAX_ENCRYPTED_REASONING_CHARS
 
 _RUNTIME_SESSION_ACTIVITY_TOUCH_MIN_INTERVAL = timedelta(seconds=30)
 _RUNTIME_SESSION_SUMMARY_REFRESH_EVERY_REQUESTS = 10
-# Usage rows for the summary call carry this purpose so spend views and
-# budgets count them while session traffic counts and search leave them out.
 # Attribution keys that identify one client request, never copied onto rows
 # for work Preloop does on the account's behalf.
 _PER_REQUEST_ATTRIBUTION_KEYS = frozenset({"client_request_id"})
