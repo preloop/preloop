@@ -1,4 +1,5 @@
 import { html, nothing, render } from 'lit';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
 import { getAgentOffboardFlows } from '../api';
@@ -17,7 +18,8 @@ export async function confirmAgentOffboard(
   try {
     return await confirmOffboardPlan(
       name,
-      await getAgentOffboardFlows(agentId)
+      await getAgentOffboardFlows(agentId),
+      (cursor) => getAgentOffboardFlows(agentId, cursor)
     );
   } catch (error) {
     showToast(
@@ -30,7 +32,8 @@ export async function confirmAgentOffboard(
 
 export async function confirmOffboardPlan(
   name: string,
-  plan: OffboardFlowPlan
+  plan: OffboardFlowPlan,
+  loadAgentPage?: (cursor: string) => Promise<OffboardFlowPlan>
 ): Promise<ManagedAgentUpdateRequest | null> {
   const content = document.createElement('div');
   const selection: { action: 'keep' | 'disable' | 'retarget' } = {
@@ -38,6 +41,29 @@ export async function confirmOffboardPlan(
   };
   const usesAgent = plan.flows.some((flow) => flow.uses_agent);
   const usesModel = plan.flows.some((flow) => flow.uses_model);
+  const agents = [...plan.agents];
+  let agentCursor = plan.next_agent_cursor;
+  let loading = false;
+  async function loadMore(): Promise<void> {
+    if (!loadAgentPage || !agentCursor || loading) return;
+    loading = true;
+    draw();
+    try {
+      const page = await loadAgentPage(agentCursor);
+      agents.push(...page.agents);
+      agentCursor = page.next_agent_cursor;
+    } catch (error) {
+      showToast(
+        error instanceof Error
+          ? error.message
+          : 'Could not load replacement agents.',
+        'danger'
+      );
+    } finally {
+      loading = false;
+      draw();
+    }
+  }
   const targets = {
     agent_id: plan.agents[0]?.id,
     model_id: plan.models[0]?.id,
@@ -89,7 +115,20 @@ export async function confirmOffboardPlan(
             >Retarget affected flows</sl-option
           >
         </sl-select>
-        ${selection.action === 'retarget' && usesAgent ? selectTarget('agent_id', 'Replacement agent', plan.agents) : nothing}
+        ${selection.action === 'retarget' && usesAgent ? selectTarget('agent_id', 'Replacement agent', agents) : nothing}
+        ${
+          selection.action === 'retarget' &&
+          usesAgent &&
+          agentCursor &&
+          loadAgentPage
+            ? html`<sl-button
+                data-testid="more-agents"
+                ?loading=${loading}
+                @click=${loadMore}
+                >Load more agents</sl-button
+              >`
+            : nothing
+        }
         ${selection.action === 'retarget' && usesModel ? selectTarget('model_id', 'Replacement model', plan.models) : nothing}
       `,
       content

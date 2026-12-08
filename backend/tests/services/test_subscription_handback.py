@@ -376,7 +376,9 @@ def test_agent_removal_requires_handback(
     model = _subscription_model(db_session, test_user.account_id, agent)
     response = client.delete(f"/api/v1/agents/{agent.id}")
     assert response.status_code == 409
-    assert "offboard" in response.text
+    detail = response.json()["detail"]
+    assert "offboard <agent> --remove-model yes" in detail
+    assert "--flow-action disable" in detail and "--flow-action retarget" in detail
     assert crud.crud_managed_agent.get(db_session, id=agent.id)
     assert model.credentials_secret_id
 

@@ -1,11 +1,11 @@
 """Plan flow changes before an agent or its subscription leaves service."""
 
 from copy import deepcopy
+from datetime import UTC, datetime
 from typing import Any, Iterator
+from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy.orm import Session
-
 from preloop.models import crud, models, schemas
 from preloop.plugins.account_hooks import (
     VISIBLE_AI_MODEL,
@@ -21,16 +21,18 @@ from preloop.schemas.gateway_usage import (
 )
 from preloop.services.agent_control_dispatch import (
     CONTROL_NEW_SESSION_UNSUPPORTED_KINDS,
-    agent_has_control_config,
+    SUPPORTED_CONTROL_AGENT_KINDS,
+    control_enrollment_verified,
 )
-from preloop.services.agent_control_presence import control_heartbeat_is_fresh
+from preloop.services.agent_control_presence import AGENT_CONTROL_PRESENCE_TTL
 from preloop.services.ai_model_usage_links import can_access_consumers
 from preloop.services.built_in_models import built_in_models_enabled
-from preloop.services.runner_service import unwrap_agent_config
 from preloop.services.host_exec import HARNESS_SERVER_FALLBACK_AGENT_TYPE
 from preloop.services.hosted_spend_guard import hosted_model_selectable
 from preloop.services.model_routing import model_usable_for_agent
+from preloop.services.runner_service import unwrap_agent_config
 from preloop.services.subscription_flow_use import flow_may_use_subscription
+from sqlalchemy.orm import Session
 
 
 def _model_slots(config: dict[str, Any]) -> Iterator[dict[str, Any]]:
@@ -79,32 +81,55 @@ def offboard_fallback_keys(
     return keys
 
 
+AGENT_PAGE_SIZE = 100
+
+
 def _agent_targets(
-    db: Session, user: models.User, agent: models.ManagedAgent
-) -> list[OffboardTarget]:
-    """Use the same control and new-session requirements as persistent execution."""
+    db: Session,
+    user: models.User,
+    agent: models.ManagedAgent,
+    *,
+    after: UUID | None,
+    target_id: UUID | None,
+) -> tuple[list[OffboardTarget], UUID | None]:
+    """Page verified new-session targets, reading enrollments in batches."""
     if not can_access_consumers(db, user, "view_agents"):
-        return []
-    result = []
-    after = None
-    while batch := crud.crud_managed_agent.list_batch_after(
-        db, account_id=str(user.account_id), after_id=after
+        return [], None
+    result: list[OffboardTarget] = []
+    cutoff = (datetime.now(UTC) - AGENT_CONTROL_PRESENCE_TTL).replace(tzinfo=None)
+    limit = AGENT_PAGE_SIZE + 1
+    while batch := crud.crud_managed_agent.list_offboard_targets(
+        db,
+        source=agent,
+        supported_kinds=SUPPORTED_CONTROL_AGENT_KINDS
+        - CONTROL_NEW_SESSION_UNSUPPORTED_KINDS,
+        heartbeat_since=cutoff,
+        after_id=after,
+        target_id=target_id,
+        limit=limit,
     ):
-        after = batch[-1].id
-        for row in filter_viewable(db, user, VISIBLE_MANAGED_AGENT, batch):
-            if (
-                row.id != agent.id
-                and row.lifecycle_state == "active"
-                and row.agent_kind not in CONTROL_NEW_SESSION_UNSUPPORTED_KINDS
-                and row.others_may_start_sessions != "deny"
-                and (row.owner_user_id or row.others_may_start_sessions == "allow")
-                and control_heartbeat_is_fresh(row.control_last_heartbeat_at)
-                and agent_has_control_config(
-                    db, account_id=str(user.account_id), agent=row
+        visible = filter_viewable(db, user, VISIBLE_MANAGED_AGENT, batch)
+        latest = crud.crud_managed_agent_enrollment.list_latest_by_agents(
+            db,
+            account_id=str(user.account_id),
+            agent_ids=[str(row.id) for row in visible],
+        )
+        for row in visible:
+            picks = latest[str(row.id)]
+            if any(
+                control_enrollment_verified(enrollment)
+                for enrollment in (
+                    picks.get("cli_managed_config") or picks.get("any"),
+                    picks.get("runtime_plugin_control"),
                 )
             ):
+                if len(result) == AGENT_PAGE_SIZE:
+                    return result, result[-1].id
                 result.append(OffboardTarget(id=row.id, name=row.display_name))
-    return sorted(result, key=lambda row: (row.name.casefold(), row.id))
+        if len(batch) < limit:
+            break
+        after = batch[-1].id
+    return result, None
 
 
 def _affected_models(
@@ -167,6 +192,8 @@ def offboard_flows(
     user: models.User,
     agent: models.ManagedAgent,
     choice: OffboardFlowChoice | None = None,
+    *,
+    agent_cursor: UUID | None = None,
 ) -> OffboardFlowPlan:
     """Preview dependencies or apply the reviewed choice within the caller's transaction."""
     catalog = crud.crud_ai_model.get_selectable_for_account(
@@ -227,10 +254,17 @@ def offboard_flows(
             )
         )
     plan.flows.sort(key=lambda row: (row.name.casefold(), row.id))
-    if plan.can_edit and any(row.uses_agent for row in plan.flows):
-        plan.agents = _agent_targets(db, user, agent)
+    need_targets = plan.can_edit and (choice is None or choice.action == "retarget")
+    if need_targets and any(row.uses_agent for row in plan.flows):
+        plan.agents, plan.next_agent_cursor = _agent_targets(
+            db,
+            user,
+            agent,
+            after=agent_cursor,
+            target_id=choice.agent_id if choice else None,
+        )
     if (
-        plan.can_edit
+        need_targets
         and model_flows
         and can_access_consumers(db, user, "view_ai_models")
     ):

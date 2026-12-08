@@ -1,5 +1,10 @@
 import { expect, waitUntil } from '@open-wc/testing';
-import { confirmOffboardPlan } from './agent-offboard-dialog';
+import type SlButton from '@shoelace-style/shoelace/dist/components/button/button.js';
+import sinon from 'sinon';
+import {
+  confirmAgentOffboard,
+  confirmOffboardPlan,
+} from './agent-offboard-dialog';
 import { answerConfirmDialog } from '../utils/test-confirm-dialog';
 import type { OffboardFlowPlan } from '../types';
 
@@ -21,6 +26,45 @@ const plan: OffboardFlowPlan = {
 };
 
 describe('agent offboard dialog', () => {
+  it('can select a replacement from the next agent page', async () => {
+    localStorage.setItem('accessToken', 'example-session');
+    const fetch = sinon.stub(window, 'fetch').callsFake(async (url) =>
+      Response.json(
+        String(url).includes('agent_cursor=first')
+          ? {
+              ...plan,
+              agents: [{ id: 'later', name: 'Second workstation' }],
+            }
+          : { ...plan, next_agent_cursor: 'first' }
+      )
+    );
+    try {
+      const result = confirmAgentOffboard('source', 'Example workstation');
+      await waitUntil(() =>
+        document
+          .querySelector('confirm-dialog')
+          ?.shadowRoot?.querySelector('sl-dialog[open]')
+      );
+      const root = document.querySelector('confirm-dialog')!.shadowRoot!;
+      const select = root.querySelector('sl-select') as HTMLSelectElement;
+      select.value = 'retarget';
+      select.dispatchEvent(new CustomEvent('sl-change'));
+      const more = root.querySelector<SlButton>('[data-testid="more-agents"]')!;
+      await more.updateComplete;
+      more.click();
+      await waitUntil(() => root.querySelector('sl-option[value="later"]'));
+      const agents = root.querySelector(
+        '[label="Replacement agent"]'
+      ) as HTMLSelectElement;
+      agents.value = 'later';
+      agents.dispatchEvent(new CustomEvent('sl-change'));
+      await answerConfirmDialog(true);
+      expect((await result)?.offboard_flows?.agent_id).to.equal('later');
+    } finally {
+      fetch.restore();
+      localStorage.removeItem('accessToken');
+    }
+  });
   for (const action of ['cancel', 'keep', 'disable', 'retarget']) {
     it(`applies the ${action} choice`, async () => {
       const result = confirmOffboardPlan('Example workstation', plan);

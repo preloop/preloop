@@ -205,3 +205,67 @@ def test_legacy_wrapped_fallback_selects_sibling_by_identifier(
     db_session.commit()
     plan = client.get(f"/api/v1/agents/{source.id}/offboard-flows").json()
     assert [row["id"] for row in plan["flows"] if row["uses_model"]] == [str(flow.id)]
+
+
+def test_offboard_agent_picker_pages(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Continue past a page and accept an eligible replacement from a later page."""
+    from datetime import UTC, datetime
+    from unittest.mock import patch
+
+    from preloop.services import agent_offboard_flows
+
+    monkeypatch.setattr(agent_offboard_flows, "AGENT_PAGE_SIZE", 1)
+    account = test_user.account_id
+    source = _agent(db_session, account, test_user.id, "source")
+    model = _subscription_model(db_session, account, source)
+    flow = _flow(db_session, account, test_user.id, model)
+    flow.ai_model_id = None
+    flow.agent_config = {
+        "execution_path": "persistent",
+        "target_agent_id": str(source.id),
+    }
+    for index in range(2):
+        target = _agent(db_session, account, test_user.id, f"target-{index}")
+        target.control_last_heartbeat_at = datetime.now(UTC).replace(tzinfo=None)
+        crud.crud_managed_agent_enrollment.create_for_agent(
+            db_session,
+            account_id=account,
+            agent_id=target.id,
+            created_by_user_id=test_user.id,
+            enrollment_type="cli_managed_config",
+            validation_result={"control_channel_configured": True},
+        )
+    db_session.commit()
+    path = f"/api/v1/agents/{source.id}"
+    with patch.object(
+        crud.crud_managed_agent_enrollment,
+        "get_latest_for_agent_by_type",
+        side_effect=AssertionError("per-agent enrollment lookup"),
+    ):
+        first = client.get(f"{path}/offboard-flows").json()
+        assert len(first["agents"]) == 1 and first["next_agent_cursor"]
+        second = client.get(
+            f"{path}/offboard-flows",
+            params={"agent_cursor": first["next_agent_cursor"]},
+        ).json()
+        assert len(second["agents"]) == 1 and second["next_agent_cursor"] is None
+        target_id = second["agents"][0]["id"]
+        assert target_id != first["agents"][0]["id"]
+    result = client.patch(
+        path,
+        json={
+            "offboard_flows": {
+                "action": "retarget",
+                "flow_ids": [str(flow.id)],
+                "agent_id": target_id,
+            }
+        },
+    )
+    assert result.status_code == 200
+    db_session.refresh(flow)
+    assert flow.agent_config["target_agent_id"] == target_id

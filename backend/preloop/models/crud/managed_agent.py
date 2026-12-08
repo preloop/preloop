@@ -1297,6 +1297,36 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             query = query.filter(ManagedAgent.id > after_id)
         return query.order_by(ManagedAgent.id).limit(limit).all()
 
+    def list_offboard_targets(
+        self,
+        db: Session,
+        *,
+        source: ManagedAgent,
+        supported_kinds: set[str],
+        heartbeat_since: datetime,
+        after_id: UUID | None,
+        target_id: UUID | None,
+        limit: int,
+    ) -> list[ManagedAgent]:
+        """Page active, connected candidates before checking enrollment and visibility."""
+        query = db.query(ManagedAgent).filter(
+            ManagedAgent.account_id == source.account_id,
+            ManagedAgent.id != source.id,
+            ManagedAgent.lifecycle_state == "active",
+            ManagedAgent.agent_kind.in_(supported_kinds),
+            ManagedAgent.control_last_heartbeat_at >= heartbeat_since,
+            or_(
+                ManagedAgent.others_may_start_sessions == "allow",
+                (ManagedAgent.others_may_start_sessions == "ask_me")
+                & ManagedAgent.owner_user_id.is_not(None),
+            ),
+        )
+        if target_id is not None:
+            query = query.filter(ManagedAgent.id == target_id)
+        if after_id is not None:
+            query = query.filter(ManagedAgent.id > after_id)
+        return query.order_by(ManagedAgent.id).limit(limit).all()
+
     def governed_owner_ids(
         self,
         db: Session,

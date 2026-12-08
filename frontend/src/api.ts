@@ -3031,10 +3031,14 @@ export async function cancelAgentPendingEnrollment(
 }
 
 export async function getAgentOffboardFlows(
-  agentId: string
+  agentId: string,
+  agentCursor?: string
 ): Promise<import('./types').OffboardFlowPlan> {
+  const query = agentCursor
+    ? `?agent_cursor=${encodeURIComponent(agentCursor)}`
+    : '';
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/agents/${encodeURIComponent(agentId)}/offboard-flows`
+    `${REST_API_PREFIX}/agents/${encodeURIComponent(agentId)}/offboard-flows${query}`
   );
   if (!response.ok) throw new Error('Could not load affected flows.');
   return response.json();

@@ -1165,6 +1165,7 @@ export interface OffboardFlowPlan {
   })[];
   models: OffboardTarget[];
   agents: OffboardTarget[];
+  next_agent_cursor?: string | null;
   can_edit: boolean;
   hidden_flows: number;
   handback_pending: boolean;

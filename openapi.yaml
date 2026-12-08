@@ -7861,6 +7861,15 @@ paths:
           type: string
           format: uuid
           title: Agent Id
+      - name: agent_cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Agent Cursor
       responses:
         '200':
           description: Successful Response
@@ -64578,6 +64587,12 @@ components:
             $ref: '#/components/schemas/OffboardTarget'
           type: array
           title: Agents
+        next_agent_cursor:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Next Agent Cursor
         models:
           items:
             $ref: '#/components/schemas/OffboardTarget'

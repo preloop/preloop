@@ -31,6 +31,7 @@ type offboardFlow struct {
 }
 
 type offboardFlowPlan struct {
+	NextAgentCursor string           `json:"next_agent_cursor"`
 	HandbackPending bool             `json:"handback_pending"`
 	Flows           []offboardFlow   `json:"flows"`
 	Agents          []offboardTarget `json:"agents"`
@@ -59,7 +60,12 @@ func (opts offboardFlowOptions) validate() error {
 	return nil
 }
 
-func selectOffboardTarget(reader *bufio.Reader, writer io.Writer, kind, requested string, targets []offboardTarget, interactive bool) (string, error) {
+// An empty selection asks the caller to load the next page.
+func selectOffboardTarget(reader *bufio.Reader, writer io.Writer, kind, requested string, targets []offboardTarget, interactive, hasMore bool) (string, error) {
+	if requested != "" && hasMore {
+		// The server checks an explicit ID directly, including IDs on later pages.
+		return requested, nil
+	}
 	for index, target := range targets {
 		if requested == target.ID {
 			return requested, nil
@@ -72,12 +78,20 @@ func selectOffboardTarget(reader *bufio.Reader, writer io.Writer, kind, requeste
 	if !interactive || requested != "" {
 		return "", fmt.Errorf("pass an eligible %s ID with --target-%s", kind, kind)
 	}
-	fmt.Fprintf(writer, "Replacement %s (number): ", kind) //nolint:errcheck
+	prompt := "number"
+	if hasMore {
+		prompt += " or 'more' for the next page"
+	}
+	fmt.Fprintf(writer, "Replacement %s (%s): ", kind, prompt) //nolint:errcheck
 	line, err := reader.ReadString('\n')
 	if err != nil {
 		return "", err
 	}
-	number, err := strconv.Atoi(strings.TrimSpace(line))
+	answer := strings.TrimSpace(line)
+	if hasMore && strings.EqualFold(answer, "more") {
+		return "", nil
+	}
+	number, err := strconv.Atoi(answer)
 	if err != nil || number < 1 || number > len(targets) {
 		return "", fmt.Errorf("invalid %s selection", kind)
 	}
@@ -87,13 +101,10 @@ func selectOffboardTarget(reader *bufio.Reader, writer io.Writer, kind, requeste
 func chooseOffboardFlows(client *api.Client, agentID string, opts offboardFlowOptions, input *bufio.Reader, out io.Writer) (offboardFlowChoice, error) {
 	choice := offboardFlowChoice{Action: opts.action}
 	var plan offboardFlowPlan
-	path := api.RESTPrefix + "/agents/" + url.PathEscape(agentID)
-	err := client.Get(path+"/offboard-flows", &plan)
+	path := api.RESTPrefix + "/agents/" + url.PathEscape(agentID) + "/offboard-flows"
+	err := client.Get(path, &plan)
 	if api.IsStatus(err, http.StatusNotFound) && (opts.action == "" || opts.action == "keep" || opts.action == "cancel") {
 		fmt.Fprintln(out, "This server cannot preview affected flows. Update the server to manage them during offboarding.") //nolint:errcheck
-		if choice.Action == "" {
-			choice.Action = "keep"
-		}
 		return choice, nil
 	}
 	if err != nil {
@@ -123,25 +134,23 @@ func chooseOffboardFlows(client *api.Client, agentID string, opts offboardFlowOp
 	if len(plan.Flows) == 0 && plan.Hidden == 0 {
 		return choice, nil
 	}
-	if choice.Action == "" {
+	if choice.Action == "" && opts.interactive {
 		choice.Action = "keep"
-		if opts.interactive {
-			prompt := "keep stored models and credential, or cancel"
-			if plan.CanEdit {
-				prompt += ", disable, or retarget"
-			}
-			fmt.Fprintf(out, "Flow action (%s) [keep]: ", prompt) //nolint:errcheck
-			line, err := input.ReadString('\n')
-			if err != nil {
-				return choice, errors.New("no flow action received; offboarding cancelled")
-			}
-			if value := strings.ToLower(strings.TrimSpace(line)); value != "" {
-				choice.Action = value
-			}
+		prompt := "keep stored models and credential, or cancel"
+		if plan.CanEdit {
+			prompt += ", disable, or retarget"
+		}
+		fmt.Fprintf(out, "Flow action (%s) [keep]: ", prompt) //nolint:errcheck
+		line, err := input.ReadString('\n')
+		if err != nil {
+			return choice, errors.New("no flow action received; offboarding cancelled")
+		}
+		if value := strings.ToLower(strings.TrimSpace(line)); value != "" {
+			choice.Action = value
 		}
 	}
 	switch choice.Action {
-	case "cancel", "keep":
+	case "", "cancel", "keep":
 		return choice, nil
 	case "disable", "retarget":
 		if !plan.CanEdit {
@@ -152,13 +161,24 @@ func chooseOffboardFlows(client *api.Client, agentID string, opts offboardFlowOp
 	}
 	if choice.Action == "retarget" {
 		if needsAgent {
-			choice.AgentID, err = selectOffboardTarget(input, out, "agent", opts.agentID, plan.Agents, opts.interactive)
-			if err != nil {
-				return choice, err
+			page := plan
+			for {
+				choice.AgentID, err = selectOffboardTarget(input, out, "agent", opts.agentID, page.Agents, opts.interactive, page.NextAgentCursor != "")
+				if err != nil {
+					return choice, err
+				}
+				if choice.AgentID != "" {
+					break
+				}
+				cursor := page.NextAgentCursor
+				page = offboardFlowPlan{}
+				if err := client.Get(path+"?agent_cursor="+url.QueryEscape(cursor), &page); err != nil {
+					return choice, fmt.Errorf("could not load replacement agents: %w", err)
+				}
 			}
 		}
 		if needsModel {
-			choice.ModelID, err = selectOffboardTarget(input, out, "model", opts.modelID, plan.Models, opts.interactive)
+			choice.ModelID, err = selectOffboardTarget(input, out, "model", opts.modelID, plan.Models, opts.interactive, false)
 			if err != nil {
 				return choice, err
 			}

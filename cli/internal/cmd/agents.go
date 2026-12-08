@@ -2924,7 +2924,7 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 	}
 	if detail != nil {
 		fmt.Printf(
-			"  Archived managed agent: %s (decommissioned; run 'preloop agents remove %s' to delete it permanently)\n",
+			"  Archived managed agent: %s (decommissioned; after handing back any retained subscription, run 'preloop agents remove %s' to delete it permanently)\n",
 			detail.Agent.ID,
 			detail.Agent.ID,
 		)

@@ -1060,6 +1060,7 @@ class OffboardFlowPlan(BaseModel):
 
     flows: list[OffboardFlow]
     agents: list[OffboardTarget]
+    next_agent_cursor: UUID | None = None
     models: list[OffboardTarget]
     can_edit: bool
     hidden_flows: int

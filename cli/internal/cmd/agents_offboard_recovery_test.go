@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,6 +35,7 @@ type offboardRecoveryFixture struct {
 	modelDeleted                               bool
 	checkInitialConfig                         bool
 	credentialType, storePath                  string
+	previewStatus                              int
 	plan                                       offboardFlowPlan
 	choice                                     offboardFlowChoice
 	models                                     []aiModelResponse
@@ -122,6 +125,9 @@ func newOffboardRecoveryFixture(t *testing.T, kinds ...string) *offboardRecovery
 			f.deletes += max(1, len(f.models))
 			_ = json.NewEncoder(w).Encode(map[string]any{"removed_models": []string{"Subscription"}})
 		case strings.HasSuffix(r.URL.Path, "/offboard-flows"):
+			if f.previewStatus != 0 {
+				w.WriteHeader(f.previewStatus)
+			}
 			_ = json.NewEncoder(w).Encode(f.plan)
 		case r.Method == http.MethodPatch:
 			var body struct {
@@ -728,6 +734,9 @@ func TestOffboardKeepSharedLogin(t *testing.T) {
 			out := captureStdout(t, func() error {
 				return executeOffboard(f.agent, true, policy, offboardCleanupNo, offboardFlowOptions{})
 			})
+			if strings.Contains(out, "to delete it permanently") && !strings.Contains(out, "handing back") {
+				t.Fatal("unconditional permanent removal hint for retained subscription")
+			}
 			if f.exports != 0 || f.deletes != 0 || f.archives != 1 || !strings.Contains(out, "Keeping") {
 				t.Fatalf("keep performed exports=%d deletes=%d archives=%d", f.exports, f.deletes, f.archives)
 			}
@@ -779,5 +788,60 @@ func TestOffboardNewSharedConsumerKeepsCredential(t *testing.T) {
 	})
 	if f.deletes != 0 || f.archives != 1 || !strings.Contains(out, "New review") {
 		t.Fatal("offboard did not preserve the new consumer")
+	}
+}
+
+func TestOffboardExplicitHandback(t *testing.T) {
+	for _, scenario := range []string{"old-server", "pending", "shared-consumer"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newOffboardRecoveryFixture(t, "claude")
+			f.plan.Flows = []offboardFlow{{offboardTarget: offboardTarget{ID: "flow", Name: "Scheduled review"}, UsesAgent: true}}
+			switch scenario {
+			case "old-server":
+				f.previewStatus = http.StatusNotFound
+			case "pending":
+				f.plan.HandbackPending = true
+			case "shared-consumer":
+				f.plan.Flows[0].UsesModel = true
+				f.exportStatus = http.StatusConflict
+				f.exportBody = `{"detail":{"code":"model_in_use","can_keep_credential":true}}`
+			}
+			out := captureStdout(t, func() error {
+				return executeOffboard(f.agent, true, offboardCleanupYes, offboardCleanupNo, offboardFlowOptions{})
+			})
+			if f.exports != 1 || f.archives != 1 {
+				t.Fatalf("explicit hand-back skipped: %s", out)
+			}
+			if (scenario == "shared-consumer") != (f.deletes == 0) {
+				t.Fatal("shared-credential safeguards lost")
+			}
+		})
+	}
+}
+
+func TestOffboardLaterAgentPage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("agent_cursor") == "first" {
+			fmt.Fprint(w, `{"agents":[{"id":"second","name":"Second machine"}]}`) //nolint:errcheck
+			return
+		}
+		fmt.Fprint(w, `{"flows":[{"id":"flow","uses_agent":true}],"can_edit":true,"agents":[{"id":"first","name":"First machine"}],"next_agent_cursor":"first"}`) //nolint:errcheck
+	}))
+	defer server.Close()
+	client := api.NewClientWithToken(server.URL, "synthetic-session")
+	for _, interactive := range []bool{false, true} {
+		opts := offboardFlowOptions{action: "retarget", interactive: interactive}
+		if !interactive {
+			opts.agentID = "second"
+		}
+		input := bufio.NewReader(strings.NewReader("more\n1\n"))
+		var output bytes.Buffer
+		choice, err := chooseOffboardFlows(client, "source", opts, input, &output)
+		if err != nil || choice.AgentID != "second" {
+			t.Fatalf("later replacement selection: id=%q err=%v", choice.AgentID, err)
+		}
+		if interactive && !strings.Contains(output.String(), "Second machine") {
+			t.Error("later replacement was not shown")
+		}
 	}
 }

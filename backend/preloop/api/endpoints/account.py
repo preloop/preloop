@@ -3279,6 +3279,7 @@ async def restore_account_managed_agent_enrollment(
 @require_permission("manage_own_agents")
 def preview_agent_offboard_flows(
     agent_id: UUID,
+    agent_cursor: UUID | None = None,
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> OffboardFlowPlan:
@@ -3290,7 +3291,7 @@ def preview_agent_offboard_flows(
     )
     if agent is None:
         raise HTTPException(404, "Managed agent not found")
-    return offboard_flows(db, current_user, agent)
+    return offboard_flows(db, current_user, agent, agent_cursor=agent_cursor)
 
 
 @router.patch("/agents/{agent_id}", response_model=ManagedAgentSummary)
@@ -3577,8 +3578,9 @@ async def delete_account_managed_agent(
         raise HTTPException(
             409,
             detail="This agent holds a subscription login. Run preloop agents "
-            "offboard on the enrolled machine before removing the agent. "
-            "Its local login can only be restored on that machine.",
+            "offboard <agent> --remove-model yes on the enrolled machine "
+            "before removing the agent. If flows still use this login, "
+            "choose --flow-action disable or --flow-action retarget.",
         )
 
     display_name = agent.display_name
