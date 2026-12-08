@@ -37,6 +37,14 @@ class ClaudeOrgConnectionCreate(BaseModel):
         description="The organization UUID shown by `claude` /status or the admin URL"
     )
     allowed_email_domains: list[str] = Field(default_factory=list, max_length=50)
+    transfer: bool = Field(
+        default=False,
+        description=(
+            "Connect even though the organization is connected in another "
+            "Preloop account. That connection is disabled once a seat "
+            "enrolls through this one."
+        ),
+    )
 
     _uuid = field_validator("claude_organization_uuid")(_org_uuid)
     _dom = field_validator("allowed_email_domains")(_domains)

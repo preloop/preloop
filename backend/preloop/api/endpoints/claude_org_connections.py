@@ -243,18 +243,37 @@ def list_claude_org_connections(
     ]
 
 
+#: 409 code when the organization is connected in another account.
+CONNECTED_ELSEWHERE = "connected_in_another_account"
+
+
 @router.post(
     "",
     response_model=ClaudeOrgConnectionRead,
     status_code=status.HTTP_201_CREATED,
-    responses={409: {"description": "Organization already connected to this account"}},
+    responses={
+        409: {
+            "description": (
+                "Organization already connected to this account, or connected "
+                "in another account and ``transfer`` was not confirmed "
+                "(``detail.code`` is ``connected_in_another_account``)"
+            )
+        }
+    },
 )
 def create_claude_org_connection(
     payload: ClaudeOrgConnectionCreate,
     current_user: models.User = Depends(require_account_admin),
     db: Session = Depends(get_db_session),
 ) -> ClaudeOrgConnectionRead:
-    """Connect a Claude organization; one organization maps to one account."""
+    """Connect a Claude organization; one organization maps to one account.
+
+    When another account already has the organization connected, the admin
+    must confirm the transfer. The other connection keeps working until a
+    seat enrolls through this one (see
+    :func:`claude_org_devices.retire_superseded_connections`), so knowing an
+    organization's UUID is not enough to disconnect it from its owner.
+    """
     if crud_claude_org_connection.get_for_account_org(
         db,
         account_id=current_user.account_id,
@@ -262,6 +281,23 @@ def create_claude_org_connection(
     ):
         raise HTTPException(
             status_code=409, detail="This Claude organization is already connected"
+        )
+    if not payload.transfer and crud_claude_org_connection.enabled_elsewhere(
+        db,
+        account_id=current_user.account_id,
+        claude_organization_uuid=payload.claude_organization_uuid,
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": CONNECTED_ELSEWHERE,
+                "message": (
+                    "This Claude organization is connected in another Preloop "
+                    "account. If you connect it here, that connection is "
+                    "turned off and its devices are offboarded as soon as a "
+                    "seat enrolls with this account's managed settings."
+                ),
+            },
         )
     api_key, _secret = crud_api_key.create_runtime_key(
         db,

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Optional
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -107,6 +108,35 @@ class CRUDClaudeOrgConnection(CRUDBase[ClaudeOrgConnection]):
                 == claude_organization_uuid,
             )
         ).scalar_one_or_none()
+
+    def enabled_elsewhere(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        claude_organization_uuid: str,
+        created_before: Optional[datetime] = None,
+    ) -> list[ClaudeOrgConnection]:
+        """Enabled connections of the same Claude organization in other accounts.
+
+        Args:
+            db: Database session.
+            account_id: The account to leave out.
+            claude_organization_uuid: Claude organization UUID.
+            created_before: Only connections created before this moment.
+
+        Returns:
+            The connections, oldest first.
+        """
+        query = select(ClaudeOrgConnection).where(
+            ClaudeOrgConnection.account_id != account_id,
+            func.lower(ClaudeOrgConnection.claude_organization_uuid)
+            == claude_organization_uuid.lower(),
+            ClaudeOrgConnection.enabled.is_(True),
+        )
+        if created_before is not None:
+            query = query.where(ClaudeOrgConnection.created_at < created_before)
+        return list(db.scalars(query.order_by(ClaudeOrgConnection.created_at)))
 
     def create_for_account(
         self,

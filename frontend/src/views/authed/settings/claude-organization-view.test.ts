@@ -872,6 +872,67 @@ describe('Claude organization settings', () => {
     expect(posted).to.deep.include({ claude_organization_uuid: ORG });
   });
 
+  // protects=an org connected in another account needs an explicit second click that sends transfer; fails_when=the warning is shown as a plain error or the retry omits transfer; no_claim=the server's handover.
+  it('asks before connecting an organization another account holds', async () => {
+    rows = [];
+    const bodies: Record<string, unknown>[] = [];
+    fetchStub.callsFake(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input);
+        if (
+          init?.method === 'POST' &&
+          !/\/(devices|enrollment-key)\//.test(path)
+        ) {
+          const body = JSON.parse(init.body as string);
+          bodies.push(body);
+          if (!body.transfer)
+            return json(
+              {
+                detail: {
+                  code: 'connected_in_another_account',
+                  message:
+                    'This Claude organization is connected in another Preloop account.',
+                },
+              },
+              409
+            );
+          posted = body;
+          return json({ ...row, id: 'conn-2', ...body }, 201);
+        }
+        if (path.endsWith('/features'))
+          return json({ features: { rbac: false } });
+        return json(rows);
+      }
+    );
+    const el = await view();
+    const inputs = el.shadowRoot!.querySelectorAll('sl-input');
+    (inputs[0] as HTMLInputElement).value = 'Example Team';
+    inputs[0].dispatchEvent(new Event('sl-input'));
+    (inputs[1] as HTMLInputElement).value = ORG;
+    inputs[1].dispatchEvent(new Event('sl-input'));
+    await el.updateComplete;
+    el.shadowRoot!.querySelector('form')!.dispatchEvent(
+      new Event('submit', { cancelable: true })
+    );
+    await settle();
+    await el.updateComplete;
+    const warning = el.shadowRoot!.querySelector('[data-transfer-warning]');
+    expect(warning?.textContent).to.contain('another Preloop account');
+    expect(el.shadowRoot!.querySelector('.form-error')).to.equal(null);
+    expect(posted).to.equal(undefined);
+    (
+      el.shadowRoot!.querySelector(
+        '[data-action="connect-transfer"]'
+      ) as HTMLElement
+    ).click();
+    await settle();
+    expect(bodies).to.have.length(2);
+    expect(bodies[1]).to.deep.include({
+      claude_organization_uuid: ORG,
+      transfer: true,
+    });
+  });
+
   it('refuses text without a UUID before calling the server', async () => {
     rows = [];
     const el = await view();
