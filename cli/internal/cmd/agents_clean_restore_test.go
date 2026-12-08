@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/preloop/preloop/cli/internal/api"
 	"github.com/spf13/cobra"
 )
 
@@ -437,5 +438,83 @@ func TestReactivationRetainsUnfinishedLocalCleanup(t *testing.T) {
 				t.Fatal("reactivation adopted an unfinished local write as its baseline")
 			}
 		}
+	}
+}
+
+func TestDeferredProbeWithMissingGeminiLauncher(t *testing.T) {
+	for _, passed := range []bool{false, true} {
+		t.Run(map[bool]string{true: "accepted", false: "refused"}[passed], func(t *testing.T) {
+			f := newClaudeSubscriptionFixture(t)
+			path := filepath.Join(f.home.home, ".gemini", "settings.json")
+			original := `{"security":{"auth":{"selectedType":"gemini-api-key"}},"model":{"name":"gemini-2.5-flash"}}`
+			mustWriteRecoveryFile(t, path, original)
+			t.Setenv("GEMINI_API_KEY", "synthetic-gemini-api-key")
+			agent := AgentConfig{Name: "Gemini CLI", ConfigPath: path, deferredProbe: &enrollmentProbeTransaction{}}
+			f.home.agent = agent
+			opts := managedEnrollmentOptions{NoAgentControl: true, AutoApprove: true, DeferLiveValidate: true}
+			_, err := runOnboardFixture(t, f, opts, "")
+			var skip *managedLauncherSkippedError
+			if !errors.As(err, &skip) || agent.deferredProbe.finish == nil {
+				t.Fatalf("expected partial enrollment awaiting its probe, got %v", err)
+			}
+			probed := false
+			oldRunner := deferredLiveValidationRunner
+			t.Cleanup(func() { deferredLiveValidationRunner = oldRunner })
+			deferredLiveValidationRunner = func(_ *api.Client, a AgentConfig, seed map[string]interface{}) (*managedLiveValidationOutcome, error) {
+				live, err := readLocalEnrollmentState(a)
+				data, readErr := os.ReadFile(path)
+				probed = err == nil && live.EnrollmentID != "" && readErr == nil && string(data) != original
+				outcome := &managedLiveValidationOutcome{Attempted: true, Passed: passed, ValidationResult: seed}
+				if !passed {
+					seed["live_validation_status"] = "failed"
+					return outcome, errors.New("mock upstream refusal")
+				}
+				return outcome, nil
+			}
+			runDeferredLiveValidationsParallel(f.rig.client(), []AgentConfig{agent}, io.Discard)
+			if !probed {
+				t.Fatal("the gateway probe ran after the partial enrollment had already been rolled back")
+			}
+			_, err = readLocalEnrollmentState(agent)
+			data, readErr := os.ReadFile(path)
+			if readErr != nil || passed && (err != nil || string(data) == original) || !passed && (!errors.Is(err, os.ErrNotExist) || string(data) != original) {
+				t.Fatal("the final configuration does not match the probe result")
+			}
+		})
+	}
+}
+
+func TestLocalRecoveryWithUnrelatedCorruptRecord(t *testing.T) {
+	f := newCodexAPIKeyFixture(t)
+	agent := f.home.agent
+	original, err := os.ReadFile(agent.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := managedEnrollmentOptions{Level: "tools", NoModelRouting: true, NoAgentControl: true, AutoApprove: true, SkipLiveValidate: true}
+	if _, err := runOnboardFixture(t, f, opts, ""); err != nil {
+		t.Fatal(err)
+	}
+	path, err := localEnrollmentStatePath(agent.Name, agent.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWriteRecoveryFile(t, filepath.Join(filepath.Dir(path), "other.json"), "{broken")
+	for _, doctor := range []bool{true, false} {
+		cmd := &cobra.Command{}
+		cmd.Flags().Bool("yes", true, "")
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		if err := runLocalAgentCleanup(cmd, []string{agent.Name}, !doctor, doctor); err != nil {
+			t.Fatalf("unrelated broken record blocked local recovery: %v", err)
+		}
+	}
+	data, err := os.ReadFile(agent.ConfigPath)
+	if err != nil || !bytes.Equal(data, original) {
+		t.Fatal("healthy enrollment was not restored")
+	}
+	mustWriteRecoveryFile(t, path, "{broken")
+	if err := inspectLocalAgent(agent, "", false, true, true, io.Discard, nil); err == nil {
+		t.Fatal("a corrupt record for the selected agent must be reported")
 	}
 }

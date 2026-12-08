@@ -2553,7 +2553,7 @@ func runAgentsOffboard(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	discovered, err = withRecordedAgentPaths(discovered)
+	discovered, err = withRecordedAgentPaths(discovered, cmd.ErrOrStderr())
 	if err != nil {
 		return err
 	}

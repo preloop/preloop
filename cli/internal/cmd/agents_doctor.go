@@ -30,7 +30,7 @@ func runLocalAgentCleanup(cmd *cobra.Command, args []string, clean, doctor bool)
 	if err != nil {
 		return err
 	}
-	agents, err = withRecordedAgentPaths(agents)
+	agents, err = withRecordedAgentPaths(agents, cmd.ErrOrStderr())
 	if err != nil {
 		return err
 	}
@@ -66,7 +66,7 @@ func runLocalAgentCleanup(cmd *cobra.Command, args []string, clean, doctor bool)
 
 // Discovery can miss an installation whose config was removed, or choose a
 // different file when a side registration was created during setup.
-func withRecordedAgentPaths(agents []AgentConfig) ([]AgentConfig, error) {
+func withRecordedAgentPaths(agents []AgentConfig, warnings io.Writer) ([]AgentConfig, error) {
 	dir, err := config.GetConfigDir()
 	if err != nil {
 		return nil, err
@@ -86,11 +86,11 @@ func withRecordedAgentPaths(agents []AgentConfig) ([]AgentConfig, error) {
 		}
 		var record localEnrollmentState
 		raw, err := os.ReadFile(filepath.Join(dir, file.Name()))
-		if err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(raw, &record); err != nil {
-			return nil, fmt.Errorf("invalid local enrollment record %s", file.Name())
+		if err != nil || json.Unmarshal(raw, &record) != nil {
+			// A selected installation still reads its own record during
+			// cleanup. An unrelated unreadable record must not block it.
+			fmt.Fprintf(warnings, "Warning: could not read local enrollment record %s; skipping it during discovery.\n", file.Name())
+			continue
 		}
 		if record.ConfigPath != "" && record.AgentName != "" {
 			if !slices.ContainsFunc(recorded, func(a AgentConfig) bool { return a.Name == record.AgentName && a.ConfigPath == record.ConfigPath }) {

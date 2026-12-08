@@ -228,7 +228,9 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 	rollback.restoreLocal = func() error { return errors.Join(files.rollback(), ledger.rollback()) }
 	rollback.armed = true
 	defer func() {
-		if retErr == nil || !rollback.armed {
+		// A missing launcher is a partial success. An outstanding gateway
+		// probe still owns the decision to commit or undo this enrollment.
+		if !rollback.armed || ignoreLauncherSkipped(retErr) == nil {
 			return
 		}
 		var pendingErr *manualApplyPendingError
@@ -301,7 +303,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		// Revoke the replaced key only once the new one is installed, so a
 		// failed refresh leaves the agent with the key it already had.
 		defer func() {
-			if retErr != nil || opts.DeferLiveValidate && agent.deferredProbe != nil && agent.deferredProbe.finish != nil || replaced == nil || replaced.ID == credentialResp.Credential.ID {
+			if ignoreLauncherSkipped(retErr) != nil || opts.DeferLiveValidate && agent.deferredProbe != nil && agent.deferredProbe.finish != nil || replaced == nil || replaced.ID == credentialResp.Credential.ID {
 				return
 			}
 			if err := revokeManagedCredential(client, managedAgent.ID, replaced.ID); err != nil {

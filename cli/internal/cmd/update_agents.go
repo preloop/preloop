@@ -257,7 +257,7 @@ func updateAgentIntegrationsFromState(cmd *cobra.Command) error {
 				if opts.DeferLiveValidate {
 					entry.agent.deferredProbe = &enrollmentProbeTransaction{}
 				}
-				if err := refreshInstalledAgent(entry.agent, opts); err != nil {
+				if err := ignoreLauncherSkipped(refreshInstalledAgent(entry.agent, opts)); err != nil {
 					failures = append(failures, fmt.Errorf("%s: %w", resolveAgentDisplayName(entry.agent), err))
 				} else if opts.DeferLiveValidate {
 					routed = append(routed, entry.agent)
