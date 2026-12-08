@@ -439,7 +439,7 @@ func planManagedEnrollment(
 		if planServerReuse {
 			plan.Notes = append(
 				plan.Notes,
-				serverGatewayCredentialReuseNote(agent, upstream.ManagedModelAlias),
+				serverGatewayCredentialReuseNote(agent, upstream),
 			)
 		}
 		if upstream != nil && (upstream.CanRouteThroughGateway() || planServerReuse) {

@@ -170,6 +170,7 @@ func preferExistingGatewayCustody(client *api.Client, agent AgentConfig, upstrea
 	result.CredentialPayload = nil
 	result.SourceAgent = "account-ai-model"
 	result.AllowServerCredentialReuse = true
+	result.localCredentialSuperseded = true
 	return &result
 }
 
