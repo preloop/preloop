@@ -21,6 +21,18 @@ function atLeast(version, floor) {
   return true;
 }
 
+test("pinned Pi lockfile does not install malleable @stablelib/ed25519", () => {
+  // GHSA-x3ff-w252-2g7j: verify() accepted S >= L through 2.0.2.
+  // standardwebhooks 1.4.2 no longer depends on the package.
+  const versions = versionsOf("@stablelib/ed25519");
+  for (const version of versions) {
+    assert.ok(
+      atLeast(version, "2.1.0"),
+      `@stablelib/ed25519 ${version} is malleable`,
+    );
+  }
+});
+
 test("pinned Pi lockfile has no minimatch below 11.0.8", () => {
   // 11.0.1 fixed GHSA-g3hv-75wg-m249. 11.0.8 fixes the December 2026
   // advisories: GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75, GHSA-c859-jr93-m5j4.

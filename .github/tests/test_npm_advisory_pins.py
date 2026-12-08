@@ -4,6 +4,7 @@ Dependabot alerts 493, 494, and 499 were minimatch 11.0.3 in the Pi
 harness install. Alert 498 was ws 8.21.3 in the DeepSeek harness install.
 Alert 495 was tar 7.5.22 in the ClawHub publish CLI. The frontend dev
 server also resolved ws 7.5.13, which is the same ws advisory.
+Alert 651 was @stablelib/ed25519 1.0.3 in the Pi harness install.
 """
 
 from __future__ import annotations
@@ -56,6 +57,12 @@ def _vulnerable_tar(version: tuple[int, ...]) -> bool:
     return (7, 5, 22) <= version < (8, 0, 0)
 
 
+def _vulnerable_stablelib_ed25519(version: tuple[int, ...]) -> bool:
+    # GHSA-x3ff-w252-2g7j. verify() accepts a second signature for the same
+    # message when S >= L. Fixed in 2.1.0.
+    return version <= (2, 0, 2)
+
+
 def test_lockfiles_resolve_patched_minimatch() -> None:
     """protects=minimatch stays at 11.0.8 or newer wherever it is installed;
     fails_when=the Pi harness lock resolves 11.0.3 again.
@@ -94,5 +101,18 @@ def test_lockfiles_resolve_patched_tar() -> None:
         f"{path} resolves tar {version}"
         for path, version in found
         if _vulnerable_tar(_version(version))
+    ]
+    assert vulnerable == []
+
+
+def test_lockfiles_omit_malleable_stablelib_ed25519() -> None:
+    """protects=@stablelib/ed25519 stays off 2.0.2 and older;
+    fails_when=the Pi harness lock resolves 1.0.3 again.
+    """
+    found = _lockfile_versions("@stablelib/ed25519")
+    vulnerable = [
+        f"{path} resolves @stablelib/ed25519 {version}"
+        for path, version in found
+        if _vulnerable_stablelib_ed25519(_version(version))
     ]
     assert vulnerable == []
