@@ -546,7 +546,7 @@ class CRUDDiscoveryDevice:
             seat email is claimed, not yet verified; and when each
             fingerprint enrolled its inventory-only runner.
         """
-        from preloop.models.crud.claude_org_seat import device_owner_id
+        from preloop.models.crud.claude_org_seat import device_owner_ids
 
         org, runner = models.ClaudeOrgDevice, models.FlowRunner
         query = (
@@ -565,8 +565,10 @@ class CRUDDiscoveryDevice:
         owners: dict[str, set[UUID]] = {}
         claimed: set[tuple[str, UUID]] = set()
         enrolled_at: dict[str, datetime] = {}
-        for row, runner_created in db.execute(query):
-            owner = device_owner_id(db, row)
+        rows = list(db.execute(query).tuples())
+        owner_of = device_owner_ids(db, [row for row, _ in rows])
+        for row, runner_created in rows:
+            owner = owner_of[row.id]
             keys = {
                 key
                 for key in (row.plugin_device_ref, row.workstation_fingerprint)

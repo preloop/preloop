@@ -319,6 +319,9 @@ def _ps_waiter(plugin: str) -> str:
         "if ($go) { $a = @{FilePath=[Diagnostics.Process]::GetCurrentProcess().MainModule.FileName; "
         "ArgumentList=@('-NoProfile', '-NonInteractive', '-EncodedCommand', "
         f"'{encoded}')}}; "
+        # Its own output files: an inherited stdout would keep Claude Code
+        # reading the hook until the waiter ends.
+        "$a.RedirectStandardOutput = $q + '.out'; $a.RedirectStandardError = $q + '.err'; "
         "if ($IsWindows -ne $false) { $a.WindowStyle = 'Hidden' }; "
         "try { Start-Process @a | Out-Null } catch {} } }; "
     )

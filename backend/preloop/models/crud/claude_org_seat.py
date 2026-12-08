@@ -167,6 +167,57 @@ def device_owner_id(db: Session, device: models.ClaudeOrgDevice) -> UUID | None:
     return connection_admin_id(db, device.connection_id)
 
 
+def device_owner_ids(
+    db: Session, devices: list[models.ClaudeOrgDevice]
+) -> dict[UUID, UUID | None]:
+    """:func:`device_owner_id` for many devices in two queries.
+
+    Args:
+        db: Database session.
+        devices: The devices.
+
+    Returns:
+        Owner user id (or None) per device id.
+    """
+    if not devices:
+        return {}
+    member_ids = {d.member_user_id for d in devices if d.member_user_id}
+    user = models.User
+    members = (
+        {
+            row.id: row.account_id
+            for row in db.execute(
+                select(user.id, user.account_id).where(
+                    user.id.in_(member_ids), user.is_active.is_(True)
+                )
+            )
+        }
+        if member_ids
+        else {}
+    )
+    connection, key = models.ClaudeOrgConnection, models.ApiKey
+    admins: dict[UUID, UUID | None] = {
+        connection_id: admin_id
+        for connection_id, admin_id in db.execute(
+            select(connection.id, key.user_id)
+            .join(key, connection.api_key_id == key.id)
+            .where(connection.id.in_({d.connection_id for d in devices}))
+        )
+    }
+    owners: dict[UUID, UUID | None] = {}
+    for d in devices:
+        member = d.member_user_id
+        if (
+            d.identity_state != "rejected"
+            and member is not None
+            and members.get(member) == d.account_id
+        ):
+            owners[d.id] = member
+        else:
+            owners[d.id] = admins.get(d.connection_id)
+    return owners
+
+
 def credit_runner(db: Session, device: models.ClaudeOrgDevice) -> None:
     """Register the device's inventory-only runner to the device's owner.
 
@@ -257,6 +308,29 @@ def attribute_member(db: Session, member: models.User) -> None:
         .where(
             models.DiscoveryDevice.account_id == account,
             models.DiscoveryDevice.reported_by_org_device_id.in_(ids),
+        )
+        .values(reported_by_user_id=member.id)
+    )
+    # A bootstrapped machine's runner reports under the workstation
+    # fingerprint and credited the connecting admin until now.
+    admins = (
+        select(models.ApiKey.user_id)
+        .join(
+            models.ClaudeOrgConnection,
+            models.ClaudeOrgConnection.api_key_id == models.ApiKey.id,
+        )
+        .where(models.ClaudeOrgConnection.account_id == account)
+    )
+    db.execute(
+        update(models.DiscoveryDevice)
+        .where(
+            models.DiscoveryDevice.account_id == account,
+            models.DiscoveryDevice.workstation_fingerprint.in_(
+                select(device.workstation_fingerprint).where(
+                    *matching, device.runner_id.is_not(None)
+                )
+            ),
+            models.DiscoveryDevice.reported_by_user_id.in_(admins),
         )
         .values(reported_by_user_id=member.id)
     )

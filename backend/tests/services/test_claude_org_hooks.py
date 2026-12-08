@@ -438,6 +438,48 @@ def test_first_session_registers_once_the_plugin_lands(home: Path, shell: str) -
     assert log.read_text().splitlines() == [f"inventory session_start|org|{data}"]
 
 
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="needs PowerShell 7")
+def test_powershell_waiter_registers_once_the_plugin_lands(home: Path) -> None:
+    """protects=Windows first-session enrollment: the PowerShell half of the
+    block's SessionStart starts one hidden waiter, a second session start
+    does not add another, and the waiter runs the plugin's inventory once
+    the plugin is installed; fails_when=the encoded waiter, its lock or
+    Start-Process breaks, or it runs twice; no_claim=Windows Claude Code."""
+    log = home.parent / "ran.log"
+    env = {
+        **os.environ,
+        "USERPROFILE": str(home),
+        "HOME": str(home),
+        "TMPDIR": str(home.parent) + "/",
+    }
+    command = _command(_block(), "SessionStart")
+    for _ in range(2):
+        result = subprocess.run(
+            ["pwsh", "-NoProfile", "-Command", command],
+            input="{}",
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=60,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        assert "registered in the background" in result.stdout
+    time.sleep(0.5)
+    assert not log.exists()
+    scripts = home / ".claude" / "plugins" / "cache" / "preloop" / "preloop"
+    scripts = scripts / "0.2.3" / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "inventory.ps1").write_text(
+        "param($t) Add-Content -LiteralPath '"
+        + str(log)
+        + "' -Value ($t + '|' + $env:PRELOOP_HOOK_ORIGIN)"
+    )
+    _wait(log.exists, timeout=30)
+    time.sleep(4)
+    assert log.read_text().splitlines() == ["session_start|org"]
+
+
 @pytest.mark.parametrize("shell", SHELLS)
 def test_session_start_returns_while_the_waiter_runs(home: Path, shell: str) -> None:
     """protects=session start latency: the waiter is detached from the hook's

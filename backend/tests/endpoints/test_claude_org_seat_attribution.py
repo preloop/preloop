@@ -14,6 +14,7 @@ wrong result it rejects) and ``no_claim`` (what green does not prove).
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -268,6 +269,72 @@ def test_member_joining_later_takes_over_runner(
     db_session.commit()
     db_session.expire_all()
     assert _org_runners(db_session)[0].registered_by_user_id == member.id
+
+
+def test_member_joining_after_a_runner_report_replaces_the_admin(
+    real_client: TestClient,
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    org: dict,
+) -> None:
+    """protects=a runner report credited the admin, then the seat's member
+    joins: the directory lists only the member, without waiting for another
+    report; fails_when=the admin stays listed next to the member;
+    no_claim=the invitation flow that calls attribution."""
+    _runner_report(real_client, _enroll(real_client, org, MEMBER_EMAIL))
+    admin = _admin(db_session)
+    assert _people(client) == [(admin.email, False)]
+    member = _member(db_session, test_user)
+    attribute_member(db_session, member)
+    db_session.commit()
+    db_session.expire_all()
+    assert _people(client) == [(MEMBER_EMAIL, True)]
+
+
+def test_directory_owner_lookup_does_not_grow_with_devices(
+    real_client: TestClient,
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    org: dict,
+) -> None:
+    """protects=the directory resolves organization device owners in bulk;
+    fails_when=each extra device adds owner queries (N+1);
+    no_claim=absolute query counts of the rest of the directory."""
+    from sqlalchemy import event
+
+    _member(db_session, test_user)
+    _runner_report(real_client, _enroll(real_client, org, MEMBER_EMAIL))
+
+    def queries() -> int:
+        count = 0
+
+        def tick(*_: Any) -> None:
+            nonlocal count
+            count += 1
+
+        engine = db_session.get_bind()
+        event.listen(engine, "before_cursor_execute", tick)
+        try:
+            assert client.get(DIRECTORY).status_code == 200
+        finally:
+            event.remove(engine, "before_cursor_execute", tick)
+        return count
+
+    one = queries()
+    for n in range(3):
+        extra = _claim(
+            real_client,
+            org["key"],
+            _claim_body(
+                org["id"],
+                plugin_device_ref=hashlib.sha256(f"m{n}".encode()).hexdigest(),
+                seat_email=f"seat{n}@example.com",
+            ),
+        )
+        assert extra.status_code == 200, extra.text
+    assert queries() == one
 
 
 def test_rejected_seat_falls_back_to_admin(
