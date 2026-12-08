@@ -139,7 +139,7 @@ class EventReviewBinding(BaseModel):
     )
 
     version: Literal[2]
-    source: Literal["tracker_event"]
+    source: Literal["tracker_event", "operator_recovery"]
     account_id: UUID
     flow_id: UUID
     tracker_id: UUID
@@ -171,6 +171,21 @@ class EventReviewBinding(BaseModel):
     fork_label_event_id: str | None = Field(
         default=None, strict=True, pattern=r"^[1-9][0-9]*$", max_length=64
     )
+
+    recovery_requested_by: UUID | None = None
+
+    @model_validator(mode="after")
+    def validate_recovery_source(self) -> "EventReviewBinding":
+        """Require a recorded operator for recovery and exclude fork reviews."""
+        if self.source == "operator_recovery":
+            if (
+                self.recovery_requested_by is None
+                or self.fork_label_event_id is not None
+            ):
+                raise ValueError("Invalid operator recovery provenance")
+        elif self.recovery_requested_by is not None:
+            raise ValueError("Tracker events do not have a recovery operator")
+        return self
 
     @field_validator("version", mode="before")
     @classmethod

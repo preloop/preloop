@@ -1585,6 +1585,26 @@ run; see [Post for some of a shared flow's projects](#post-for-some-of-a-shared-
 There is no separate rate limit for this route. The threat model is in the [platform-posted review
 architecture page](../../architecture/platform-posted-review.md).
 
+### Recover a failed GitHub App review
+
+After fixing the failure, an account operator with permission to edit flows
+can open the failed execution and choose **Recover GitHub App review**. The API
+equivalent is `POST /api/v1/flows/executions/{execution_id}/recover-native-review`
+with no request body. It returns the new execution ID and status. Each
+original execution allows one recovery. Repeating the request returns the
+same recovery if it is active or succeeded. If that recovery ended
+unsuccessfully, the API returns HTTP 409 with its execution ID.
+
+This action applies to a finished, failed hosted App review without a captured result.
+The PR must still be open in the original repository, with the original head,
+base commit, base branch and draft state. The original GitHub App installation
+and flow configuration must still admit the review. An active review of that
+PR or a successful review of the same candidate in the flow prevents recovery.
+Fork reviews cannot use this action. The recovered execution uses the same
+read-only checkout and publication checks, and records the originating
+execution and the requesting operator. Generic **Retry run** remains for
+other execution types.
+
 ### Posting modes
 
 | Mode | Stored as | What is posted |

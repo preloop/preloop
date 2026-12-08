@@ -15,6 +15,7 @@ from sqlalchemy import (
     cast,
     case,
     column,
+    exists,
     func,
     literal,
     literal_column,
@@ -2948,6 +2949,49 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         db.execute(
             text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
             {"key": f"flow_webhook_admission:{flow_id}"},
+        )
+
+    def find_native_review_recovery(
+        self, db: Session, *, flow_id: uuid.UUID, recovery_key: str
+    ) -> FlowExecution | None:
+        """Find the execution reserved for an original App review."""
+        return (
+            db.query(FlowExecution)
+            .filter(
+                FlowExecution.flow_id == flow_id,
+                FlowExecution.webhook_delivery_key == recovery_key,
+            )
+            .one_or_none()
+        )
+
+    def has_competing_bound_review(
+        self,
+        db: Session,
+        *,
+        flow_id: uuid.UUID,
+        project_id: uuid.UUID,
+        pr_number: int,
+        head_sha: str,
+        base_sha: str,
+    ) -> bool:
+        """Protect active PR work and an existing verdict for the exact candidate."""
+        binding = FlowExecution.ci_review_binding
+        return bool(
+            db.query(
+                exists().where(
+                    FlowExecution.flow_id == flow_id,
+                    binding["project_id"].astext == str(project_id),
+                    binding["pr_number"].astext == str(pr_number),
+                    or_(
+                        FlowExecution.status.in_(self.RESOURCE_ACTIVE_STATUSES),
+                        and_(
+                            FlowExecution.status.in_(("SUCCEEDED", "COMPLETED")),
+                            binding["head_sha"].astext == head_sha,
+                            binding["base_sha"].astext == base_sha,
+                        ),
+                    ),
+                )
+            ).scalar()
         )
 
     def lock_active_for_webhook(

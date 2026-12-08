@@ -528,6 +528,38 @@ async def build_event_review_binding(
     return EventReviewDecision(binding=binding)
 
 
+def native_review_recovery_source(
+    execution: models.FlowExecution,
+) -> EventReviewBinding | None:
+    """Identify an original, failed, resultless same-repository App review."""
+    if (
+        execution.status not in {"FAILED", "ERROR", "TIMEOUT", "TIMED_OUT"}
+        or execution.end_time is None
+        or execution.result is not None
+        or execution.retry_of_execution_id is not None
+        or execution.ci_principal_id is not None
+        or execution.initiating_ci_key_id is not None
+        or execution.flow_revision is None
+    ):
+        return None
+    try:
+        binding = EventReviewBinding.model_validate(execution.ci_review_binding)
+    except ValidationError:
+        return None
+    if (
+        binding.source != "tracker_event"
+        or binding.fork_label_event_id is not None
+        or execution.webhook_delivery_key != f"delivery:{binding.delivery_id}"
+    ):
+        return None
+    return binding
+
+
+def native_review_recovery_key(execution_id: UUID) -> str:
+    """Reserve one operator recovery per original signed event execution."""
+    return f"delivery:event-review-recovery:{execution_id}"
+
+
 def authorize_event_review(
     db: Session, execution: models.FlowExecution
 ) -> EventReviewBinding:
@@ -561,9 +593,29 @@ def authorize_event_review(
         or execution.parent_execution_id is not None
         or execution.root_execution_id is not None
         or execution.batch_id is not None
-        or execution.retry_of_execution_id is not None
         or (execution.delegation_depth or 0) != 0
     ):
+        raise PlatformReviewError("admission_revoked")
+    if binding.source == "operator_recovery":
+        if execution.retry_of_execution_id is None or (
+            execution.webhook_delivery_key
+            != native_review_recovery_key(execution.retry_of_execution_id)
+        ):
+            raise PlatformReviewError("admission_revoked")
+        original = crud.crud_flow_execution.get(
+            db, id=execution.retry_of_execution_id, account_id=binding.account_id
+        )
+        source = native_review_recovery_source(original) if original else None
+        if (
+            source is None
+            or source
+            != binding.model_copy(
+                update={"source": "tracker_event", "recovery_requested_by": None}
+            )
+            or original.flow_revision != execution.flow_revision
+        ):
+            raise PlatformReviewError("admission_revoked")
+    elif execution.retry_of_execution_id is not None:
         raise PlatformReviewError("admission_revoked")
     flow = crud.crud_flow.get(db, id=binding.flow_id, account_id=binding.account_id)
     if (
@@ -574,6 +626,13 @@ def authorize_event_review(
         or binding.event_type not in list(flow.trigger_event_types or [])
         or str(binding.project_id)
         not in [str(item) for item in (flow.trigger_project_ids or [])]
+        or (
+            binding.source == "operator_recovery"
+            and (
+                flow.config_revision != execution.flow_revision
+                or flow.runner_pool != "server"
+            )
+        )
         or not project_in_posting_scope(flow.git_clone_config, binding.project_id)
     ):
         raise PlatformReviewError("admission_revoked")
@@ -648,6 +707,18 @@ def _live_matches(binding: EventReviewBinding, pull: Mapping[str, Any]) -> bool:
     )
 
 
+def native_review_recovery_matches(
+    binding: EventReviewBinding, pull: Mapping[str, Any]
+) -> bool:
+    """Keep the original candidate, including its base and draft admission."""
+    return (
+        pull.get("state") == "open"
+        and pull.get("draft") is binding.draft
+        and _live_matches(binding, pull)
+        and (_mapping(pull.get("base")) or {}).get("sha") == binding.base_sha
+    )
+
+
 async def ensure_event_review_admission(
     db: Session, *, execution: models.FlowExecution
 ) -> None:
@@ -689,7 +760,12 @@ async def ensure_event_review_admission(
     pull = await read_pull_request_for_event(
         tracker, binding.repository_identifier, binding.pr_number
     )
-    if not _live_matches(binding, pull):
+    matches = (
+        native_review_recovery_matches(binding, pull)
+        if binding.source == "operator_recovery"
+        else _live_matches(binding, pull)
+    )
+    if not matches:
         raise EventReviewDeniedError("provider_disagrees")
     if binding.fork_label_event_id is not None:
         application = await read_fork_review_label_application(

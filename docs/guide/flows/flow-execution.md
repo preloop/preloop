@@ -471,8 +471,11 @@ curl -X POST 'https://<your-preloop-host>/api/v1/flows/executions/{execution_id}
 - For a controller-owned review or CI continuation, open the publishing run's
   follow-up preview. For a conversation continuation, send the request again in
   the conversation. To repeat a paused run that continued with an approval or
-  child results, retry the original run from the start. Read-only reviews
-  require their configured tracker event or restricted CI identity.
+  child results, retry the original run from the start.
+- Read-only reviews require their configured tracker event or restricted CI
+  identity. Account operators who can edit flows can use
+  [Recover GitHub App review](restricted-ci.md#recover-a-failed-github-app-review)
+  on an eligible failed App review.
 
 ---
 

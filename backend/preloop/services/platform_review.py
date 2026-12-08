@@ -2400,11 +2400,11 @@ async def _confirm_status(
         ) from None
 
 
-async def _fork_publication_refusal(
+async def _live_event_publication_refusal(
     tracker: models.Tracker,
     binding: ReviewBinding,
 ) -> str | None:
-    """Re-read a fork's opt-in immediately before a provider write.
+    """Recheck a fork opt-in or an operator recovery before a provider write.
 
     Args:
         tracker: Base repository's GitHub App tracker.
@@ -2416,14 +2416,14 @@ async def _fork_publication_refusal(
     Raises:
         PlatformReviewError: A transient read failure requires a retry.
     """
-    if (
-        not isinstance(binding, EventReviewBinding)
-        or binding.fork_label_event_id is None
+    if not isinstance(binding, EventReviewBinding) or (
+        binding.fork_label_event_id is None and binding.source != "operator_recovery"
     ):
         return None
     from preloop.services.event_review import (
         EventReviewDeniedError,
         EventReviewUnavailableError,
+        native_review_recovery_matches,
         read_fork_review_label_application,
         read_pull_request_for_event,
     )
@@ -2432,6 +2432,12 @@ async def _fork_publication_refusal(
         pull = await read_pull_request_for_event(
             tracker, binding.repository_identifier, binding.pr_number
         )
+        if binding.source == "operator_recovery":
+            return (
+                None
+                if native_review_recovery_matches(binding, pull)
+                else "candidate_changed"
+            )
         application = await read_fork_review_label_application(
             tracker, binding.repository_identifier, binding.pr_number, pull
         )
@@ -2521,7 +2527,9 @@ async def _post_review(
         return {
             "review_state": STATE_SKIPPED,
             "review_reason": refusal,
-            **({"_fork_refused": True} if refusal == "fork_label_missing" else {}),
+            **(
+                {"_live_event_refused": True} if refusal == "fork_label_missing" else {}
+            ),
         }
     if row.attempts > 1:
         # A previous attempt may have posted and then lost its claim. The
@@ -2555,12 +2563,12 @@ async def _post_review(
         "body": body,
         "event": event,
     }
-    refusal = await _fork_publication_refusal(tracker, binding)
+    refusal = await _live_event_publication_refusal(tracker, binding)
     if refusal is not None:
         return {
             "review_state": STATE_SKIPPED,
             "review_reason": refusal,
-            "_fork_refused": True,
+            "_live_event_refused": True,
         }
     try:
         created = await github.create_review({**payload, "comments": comments})
@@ -2569,12 +2577,12 @@ async def _post_review(
             raise
         # An inline position GitHub does not accept must not cost the review:
         # every finding is in the body already.
-        refusal = await _fork_publication_refusal(tracker, binding)
+        refusal = await _live_event_publication_refusal(tracker, binding)
         if refusal is not None:
             return {
                 "review_state": STATE_SKIPPED,
                 "review_reason": refusal,
-                "_fork_refused": True,
+                "_live_event_refused": True,
             }
         created = await github.create_review(payload)
     review_id = str(created.get("id")) if isinstance(created, Mapping) else ""
@@ -2606,7 +2614,7 @@ async def _post_status(
         "description": (plan.status_description or "")[:140],
         "target_url": target_url,
     }
-    refusal = await _fork_publication_refusal(tracker, binding)
+    refusal = await _live_event_publication_refusal(tracker, binding)
     if refusal is not None:
         return {"status_state": STATE_SKIPPED, "status_reason": refusal}
     created = await github.create_status(payload)
@@ -2959,11 +2967,14 @@ async def _publish_claimed(
     )
     if (
         isinstance(binding, EventReviewBinding)
-        and binding.fork_label_event_id is not None
+        and (
+            binding.fork_label_event_id is not None
+            or binding.source == "operator_recovery"
+        )
         and (want_review or want_status)
     ):
         crud.crud_ci_execution.release_read(db)
-        refusal = await _fork_publication_refusal(tracker, binding)
+        refusal = await _live_event_publication_refusal(tracker, binding)
         if refusal is not None:
             values: dict[str, Any] = {
                 "state": STATE_POSTED
@@ -3042,7 +3053,7 @@ async def _publish_claimed(
                             plan=plan,
                             schema=getattr(flow, "result_schema", None),
                         )
-                        if values.pop("_fork_refused", False) and want_status:
+                        if values.pop("_live_event_refused", False) and want_status:
                             want_status = False
                             row = record(
                                 db,
@@ -3411,7 +3422,7 @@ async def publish_platform_review(
 
 
 def review_source(execution: Any) -> str | None:
-    """Which route admitted the run: ``tracker_event`` or ``restricted_ci``.
+    """Identify the route that admitted the review.
 
     Args:
         execution: Flow execution row.
@@ -3422,8 +3433,9 @@ def review_source(execution: Any) -> str | None:
     binding = getattr(execution, "ci_review_binding", None)
     if not isinstance(binding, Mapping):
         return None
-    if binding.get("version") == 2 and binding.get("source") == "tracker_event":
-        return "tracker_event"
+    source = binding.get("source")
+    if binding.get("version") == 2 and source in ("tracker_event", "operator_recovery"):
+        return source
     if binding.get("version") == 1:
         return "restricted_ci"
     return None
@@ -3438,7 +3450,7 @@ def _record_posted_by(
     separate route fact.
     """
     facts: dict[str, Any] = {POSTED_BY_FACT: posted_by}
-    if source in {"tracker_event", "restricted_ci"}:
+    if source in {"tracker_event", "operator_recovery", "restricted_ci"}:
         facts[SOURCE_FACT] = source
     try:
         crud.crud_flow_execution.record_completion_evidence(
@@ -3903,7 +3915,7 @@ async def preview_refinalized_publication(
             isinstance(binding, EventReviewBinding)
             and binding.fork_label_event_id is not None
         ):
-            refusal = await _fork_publication_refusal(tracker, binding)
+            refusal = await _live_event_publication_refusal(tracker, binding)
             if refusal:
                 return refused(refusal)
     except PlatformReviewError as error:

@@ -7194,6 +7194,20 @@ export async function sendCommandToExecution(
   }
 }
 
+export async function recoverNativeReview(
+  executionId: string
+): Promise<{ id: string }> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/flows/executions/${encodeURIComponent(executionId)}/recover-native-review`,
+    { method: 'POST' }
+  );
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(error.detail || 'Failed to recover the GitHub App review');
+  }
+  return response.json();
+}
+
 export async function retryFlowExecution(executionId: string): Promise<any> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/flows/executions/${executionId}/retry`,

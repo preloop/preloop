@@ -66,10 +66,14 @@ describe('execution-platform-review', () => {
   const q = (element: Element, selector: string): any =>
     element.shadowRoot!.querySelector(selector);
 
-  it('renders the source line for an event run and a CI run', async () => {
+  it('renders the source of each admitted review', async () => {
     const eventRun = await mount(record({ source: 'tracker_event' }));
     expect(q(eventRun, '[data-source]').textContent.trim()).to.equal(
       'Started by a pull request event'
+    );
+    const recovery = await mount(record({ source: 'operator_recovery' }));
+    expect(q(recovery, '[data-source]').textContent.trim()).to.equal(
+      'GitHub App review recovered by an operator'
     );
     const ciRun = await mount(record({ source: 'restricted_ci' }));
     expect(q(ciRun, '[data-source]').textContent.trim()).to.equal(

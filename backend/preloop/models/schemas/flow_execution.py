@@ -478,6 +478,7 @@ class ExecutionEffectiveRequest(BaseModel):
 
 
 class FlowExecutionResponse(FlowExecutionBase, ExecutionModelProjection):
+    native_review_recoverable: bool = False
     refinalization: Optional[Dict[str, Any]] = Field(
         None,
         description="Controller audit mark: when and by whom this stored review was re-finalized.",

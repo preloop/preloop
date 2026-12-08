@@ -132,6 +132,10 @@ export class ExecutionPlatformReview extends LitElement {
       return html`<dt>Started by</dt>
         <dd data-source>Started by a pull request event</dd>`;
     }
+    if (record.source === 'operator_recovery') {
+      return html`<dt>Started by</dt>
+        <dd data-source>GitHub App review recovered by an operator</dd>`;
+    }
     if (record.source === 'restricted_ci') {
       return html`<dt>Started by</dt>
         <dd data-source>Started by a restricted CI identity</dd>`;

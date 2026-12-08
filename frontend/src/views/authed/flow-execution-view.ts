@@ -30,6 +30,7 @@ import {
   getFlowExecutionHostSessions,
   getFlowExecutionGatewayEvent,
   retryFlowExecution,
+  recoverNativeReview,
 } from '../../api';
 import type { HostExecSessionsResponse } from '../../api';
 import type {
@@ -50,7 +51,7 @@ import {
   canRetryExecution,
   confirmRetryExecution,
 } from '../../actions/flow-execution-actions';
-import { showToast } from '../../components/confirm-dialog';
+import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import '../../components/resource-actions.ts';
 import '../../components/operator-note-composer.ts';
 import {
@@ -156,6 +157,7 @@ interface ExecutionUpstreamRoute {
 }
 
 interface FlowExecution {
+  native_review_recoverable?: boolean;
   agent_type?: string | null;
   pull_request?:
     import('../../delivery-reports-api').ExecutionPullRequest | null;
@@ -4757,6 +4759,16 @@ ${execution.resolved_input_prompt}</pre>
             onRetry: () => void this.retryExecution(),
           })}
         ></resource-actions>
+        ${
+          execution.native_review_recoverable && this.canEditFlows
+            ? html`<sl-button
+                size="small"
+                ?loading=${this.isRetrying}
+                @click=${() => void this.recoverAppReview()}
+                >Recover GitHub App review</sl-button
+              >`
+            : nothing
+        }
         <sl-dropdown hoist>
           <sl-icon-button
             slot="trigger"
@@ -5260,6 +5272,32 @@ ${log.payload.content}</pre>
       this.execution,
       this.flow?.git_clone_config?.publication_mode === 'read_only'
     );
+  }
+
+  private async recoverAppReview() {
+    if (!this.executionId || this.isRetrying) return;
+    this.isRetrying = true;
+    try {
+      const confirmed = await confirmDialog({
+        title: 'Recover GitHub App review',
+        message: 'Start a fresh review of the original pull request candidate?',
+        detail:
+          'Preloop checks that the pull request is still open, its head and base are unchanged, and the original admission still applies.',
+        confirmLabel: 'Recover review',
+        cancelLabel: 'Cancel',
+        variant: 'primary',
+      });
+      if (!confirmed) return;
+      const result = await recoverNativeReview(this.executionId);
+      window.location.href = `/console/flows/executions/${result.id}`;
+    } catch (error) {
+      showToast(
+        error instanceof Error ? error.message : 'Failed to recover the review',
+        'danger'
+      );
+    } finally {
+      this.isRetrying = false;
+    }
   }
 
   async retryExecution() {
