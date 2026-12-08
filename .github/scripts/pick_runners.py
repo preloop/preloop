@@ -9,19 +9,6 @@ from urllib.request import Request, urlopen
 HOSTED = "ubuntu-24.04"
 COMMON = "preloop-ci"
 PRIVATE = ["self-hosted", COMMON]
-LIGHT = ["self-hosted", "preloop-ci-light"]
-LIGHT_JOBS = frozenset(
-    {
-        "lint",
-        "requirements",
-        "cli_fast",
-        "backend_plan",
-        "test_picker",
-        "helm_lint",
-        "leaf_docs",
-        "full_zizmor",
-    }
-)
 HOSTED_MAX = 20
 MAX_RUNS = 16
 ACTIVE = {"queued", "waiting", "pending", "requested", "in_progress"}
@@ -32,17 +19,19 @@ def routes(
     hosted_free: int,
     *,
     private: bool,
-    light_ready: bool = True,
 ) -> dict[str, list[str | list[str]]]:
-    """Assign each job in order, spending observed capacity once per batch."""
+    """Assign each job in order, spending observed capacity once per batch.
+
+    Every overflow job goes to the common private label. A label of its own
+    for small jobs was carried only by the runners on the production
+    execution host; when those were removed (2026-12-08) nothing durable
+    carried it, and a job queued on a label no runner has waits forever.
+    """
     result: dict[str, list[str | list[str]]] = {}
     for name, count in batch.items():
         result[name] = []
-        is_light = name in LIGHT_JOBS
-        overflow_route = LIGHT if is_light else PRIVATE
-        can_overflow = private and (light_ready or not is_light)
         for _ in range(count):
-            picked = HOSTED if hosted_free > 0 or not can_overflow else overflow_route
+            picked = HOSTED if hosted_free > 0 or not private else PRIVATE
             result[name].append(picked)
             hosted_free -= 1
     return result
@@ -111,12 +100,7 @@ def main() -> None:
             print(f"Hosted demand: {hosted}/{cap}. Partial sample: {truncated}.")
         except (OSError, ValueError, KeyError, TypeError):
             print("::warning::Hosted capacity snapshot unavailable; using hosted.")
-    selected = routes(
-        batch,
-        free,
-        private=private,
-        light_ready=os.environ.get("CI_LIGHT_READY", "true") == "true",
-    )
+    selected = routes(batch, free, private=private)
     overflow = any(route == PRIVATE for group in selected.values() for route in group)
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         output.write(f"routes={json.dumps(selected, separators=(',', ':'))}\n")
