@@ -292,6 +292,50 @@ def test_member_joining_after_a_runner_report_replaces_the_admin(
     assert _people(client) == [(MEMBER_EMAIL, True)]
 
 
+def test_runner_extension_follows_seat_owner_changes(
+    real_client: TestClient,
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    org: dict,
+) -> None:
+    """protects=the person filter follows member join and rejection offline;
+    fails_when=runner evidence stays with the previous owner;
+    no_claim=observations from unrelated reporting sources.
+    """
+    from tests.test_extension_inventory import EXTENSIONS, extension, report
+
+    enrolled = _enroll(real_client, org, MEMBER_EMAIL)
+    payload = report([extension()], at=datetime.now(timezone.utc))
+    payload["workstation_fingerprint"] = FINGERPRINT
+    response = real_client.post(
+        f"/api/v1/runners/{enrolled['runner_id']}/discovery-reports",
+        json=payload,
+        headers=_auth(enrolled["runner_token"]),
+    )
+    assert response.status_code == 202, response.text
+
+    def extensions_for(person: models.User) -> list[str]:
+        response = client.get(EXTENSIONS, params={"person_id": str(person.id)})
+        assert response.status_code == 200, response.text
+        return [item["extension_id"] for item in response.json()["items"]]
+
+    admin = _admin(db_session)
+    assert extensions_for(admin) == ["reviewer@community"]
+    member = _member(db_session, test_user)
+    attribute_member(db_session, member)
+    db_session.commit()
+    assert extensions_for(member) == ["reviewer@community"]
+    assert extensions_for(admin) == []
+
+    device = db_session.get(models.ClaudeOrgDevice, enrolled["claim"]["device_id"])
+    assert device is not None
+    devices_service.reject_device(db_session, device=device, actor_id=test_user.id)
+    db_session.commit()
+    assert extensions_for(admin) == ["reviewer@community"]
+    assert extensions_for(member) == []
+
+
 def test_directory_owner_lookup_does_not_grow_with_devices(
     real_client: TestClient,
     client: TestClient,

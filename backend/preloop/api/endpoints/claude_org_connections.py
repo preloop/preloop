@@ -266,13 +266,10 @@ def create_claude_org_connection(
     current_user: models.User = Depends(require_account_admin),
     db: Session = Depends(get_db_session),
 ) -> ClaudeOrgConnectionRead:
-    """Connect a Claude organization; one organization maps to one account.
+    """Connect a Claude organization to the current account.
 
-    When another account already has the organization connected, the admin
-    must confirm the transfer. The other connection keeps working until a
-    seat enrolls through this one (see
-    :func:`claude_org_devices.retire_superseded_connections`), so knowing an
-    organization's UUID is not enough to disconnect it from its owner.
+    The destination admin confirms when the organization is already connected
+    elsewhere. Only an admin of the previous account can retire its connection.
     """
     if crud_claude_org_connection.get_for_account_org(
         db,
@@ -293,9 +290,9 @@ def create_claude_org_connection(
                 "code": CONNECTED_ELSEWHERE,
                 "message": (
                     "This Claude organization is connected in another Preloop "
-                    "account. If you connect it here, that connection is "
-                    "turned off and its devices are offboarded as soon as a "
-                    "seat enrolls with this account's managed settings."
+                    "account. To move seats here, apply this account's managed "
+                    "settings in Claude. Ask an admin of the previous account "
+                    "to disable its connection when the move is complete."
                 ),
             },
         )

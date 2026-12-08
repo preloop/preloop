@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any, Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -115,28 +114,30 @@ class CRUDClaudeOrgConnection(CRUDBase[ClaudeOrgConnection]):
         *,
         account_id: Any,
         claude_organization_uuid: str,
-        created_before: Optional[datetime] = None,
-    ) -> list[ClaudeOrgConnection]:
-        """Enabled connections of the same Claude organization in other accounts.
+    ) -> bool:
+        """Check for an active connection without loading another account's data.
 
         Args:
             db: Database session.
-            account_id: The account to leave out.
-            claude_organization_uuid: Claude organization UUID.
-            created_before: Only connections created before this moment.
+            account_id: Account requesting the new connection.
+            claude_organization_uuid: Organization to connect.
 
         Returns:
-            The connections, oldest first.
+            Whether the destination admin should confirm the connection.
         """
-        query = select(ClaudeOrgConnection).where(
-            ClaudeOrgConnection.account_id != account_id,
-            func.lower(ClaudeOrgConnection.claude_organization_uuid)
-            == claude_organization_uuid.lower(),
-            ClaudeOrgConnection.enabled.is_(True),
+        connection = models.ClaudeOrgConnection
+        return bool(
+            db.scalar(
+                select(
+                    exists().where(
+                        connection.account_id != account_id,
+                        func.lower(connection.claude_organization_uuid)
+                        == claude_organization_uuid.lower(),
+                        connection.enabled.is_(True),
+                    )
+                )
+            )
         )
-        if created_before is not None:
-            query = query.where(ClaudeOrgConnection.created_at < created_before)
-        return list(db.scalars(query.order_by(ClaudeOrgConnection.created_at)))
 
     def create_for_account(
         self,

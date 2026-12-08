@@ -348,9 +348,10 @@ and uses each seat's Claude subscription.
    Enter the Claude organization ID and any email domains to accept for
    model routing. If another Preloop account already has the organization
    connected, Preloop warns you first and connects only after you choose
-   **Connect anyway**. The other account's connection keeps working until a
-   seat enrolls with this account's managed settings; it is then turned off
-   and its devices are asked to offboard.
+   **Connect anyway**. To move seats, apply the new account's managed
+   settings in Claude. After confirming the seats report to the new account,
+   have an admin of the previous account disable its connection to retire
+   its credentials and request offboarding of its devices.
 2. Select **Tools** for Preloop MCP tool rules, approvals, and audit.
    Select **Discovery and enforcement** to include the organization plugin
    and choose its bootstrap and failure behavior. **Apply approvals in

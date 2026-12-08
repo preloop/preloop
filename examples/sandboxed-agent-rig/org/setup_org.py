@@ -45,8 +45,8 @@ def main() -> None:
     connection = call(
         "POST",
         "/account/claude-org-connections",
-        # Each variant connects the same synthetic organization from a fresh
-        # account, which is a transfer from the previous variant's account.
+        # Each variant uses a fresh account and explicitly confirms reuse
+        # of the same synthetic organization.
         {
             "name": "Example Team",
             "claude_organization_uuid": org_uuid,

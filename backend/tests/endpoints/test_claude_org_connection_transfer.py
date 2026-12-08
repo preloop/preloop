@@ -1,10 +1,8 @@
 # ruff: noqa: F811 (fixtures shared from test_claude_org_devices)
 """One Claude organization, two Preloop accounts.
 
-The organization UUID alone proves nothing, so a second account connecting
-it must confirm a transfer, and the first account's connection keeps
-working until a seat actually enrolls through the second one's managed
-settings (which only the Claude organization's admin can deliver).
+An admin must confirm when adding a connection for an organization already
+connected elsewhere. Each account controls its own credentials and devices.
 
 Every test names its card: ``protects`` (the observable), ``fails_when`` (the
 wrong result it rejects) and ``no_claim`` (what green does not prove).
@@ -25,7 +23,6 @@ from preloop.models.crud import (
     crud_claude_org_connection,
     crud_user,
 )
-from preloop.models.models.audit_log import AuditLog
 from preloop.services import claude_org_devices as devices_service
 from tests.endpoints.test_claude_org_devices import (  # noqa: F401
     API,
@@ -84,18 +81,7 @@ def _elsewhere(db: Session, age: timedelta) -> dict[str, Any]:
         db, connection=connection, owner_id=admin.id, actor_id=admin.id
     )
     db.commit()
-    return {"connection": connection, "key": enrollment, "account": account}
-
-
-def _superseded(db: Session, account_id: Any) -> list[AuditLog]:
-    return (
-        db.query(AuditLog)
-        .filter_by(
-            account_id=account_id,
-            action=devices_service.AUDIT_CONNECTION_SUPERSEDED,
-        )
-        .all()
-    )
+    return {"connection": connection, "key": enrollment}
 
 
 def test_connecting_an_org_another_account_holds_needs_transfer(
@@ -113,21 +99,20 @@ def test_connecting_an_org_another_account_holds_needs_transfer(
     detail = response.json()["detail"]
     assert detail["code"] == "connected_in_another_account"
     assert "another Preloop account" in detail["message"]
+    assert "admin of the previous account" in detail["message"]
     db_session.refresh(other["connection"])
     assert other["connection"].enabled is True
 
 
-def test_transfer_hands_over_once_a_seat_enrolls(
+def test_enrollment_preserves_the_other_accounts_connection_and_devices(
     client: TestClient,
     real_client: TestClient,
     db_session: Session,
 ) -> None:
-    """protects=with transfer confirmed the connection is created, the other
-    account's connection keeps working until a seat claims through the new
-    one, and is then disabled with its devices told to offboard and an audit
-    row in its own account; fails_when=the other connection is disabled at
-    creation (anyone knowing the UUID could disconnect the owner) or never;
-    no_claim=gateway routing after the handover."""
+    """protects=an account controls retirement of its own credentials and seats;
+    fails_when=enrollment through a confirmed connection retires another
+    account's device or keys; no_claim=delivery of managed settings.
+    """
     other = _elsewhere(db_session, timedelta(days=1))
     earlier = _claim(
         real_client,
@@ -139,15 +124,15 @@ def test_transfer_hands_over_once_a_seat_enrolls(
     mine = _connect(client, transfer=True)
     db_session.refresh(other["connection"])
     assert other["connection"].enabled is True
-    assert _superseded(db_session, other["account"].id) == []
 
     claim = _claim(real_client, _enable(client, mine["id"]), _claim_body(mine["id"]))
     assert claim.status_code == 200, claim.text
     db_session.expire_all()
-    assert other["connection"].enabled is False
+    assert other["connection"].enabled is True
     device = db_session.get(models.ClaudeOrgDevice, earlier.json()["device_id"])
-    assert device.offboard_requested_at is not None
-    assert len(_superseded(db_session, other["account"].id)) == 1
+    assert device is not None and device.offboard_requested_at is None
+    token = db_session.get(models.ApiKey, device.api_key_id)
+    assert token is not None and token.is_active
     current = crud_claude_org_connection.get(db_session, id=mine["id"])
     assert current is not None and current.enabled is True
 

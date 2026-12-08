@@ -4745,18 +4745,12 @@ paths:
       - Claude Organization Connections
       - Claude Organization Connections
       summary: Create Claude Org Connection
-      description: 'Connect a Claude organization; one organization maps to one account.
+      description: 'Connect a Claude organization to the current account.
 
 
-        When another account already has the organization connected, the admin
+        The destination admin confirms when the organization is already connected
 
-        must confirm the transfer. The other connection keeps working until a
-
-        seat enrolls through this one (see
-
-        :func:`claude_org_devices.retire_superseded_connections`), so knowing an
-
-        organization''s UUID is not enough to disconnect it from its owner.'
+        elsewhere. Only an admin of the previous account can retire its connection.'
       operationId: create_claude_org_connection_api_v1_account_claude_org_connections_post
       requestBody:
         content:
@@ -45873,8 +45867,8 @@ components:
           type: boolean
           title: Transfer
           description: Connect even though the organization is connected in another
-            Preloop account. That connection is disabled once a seat enrolls through
-            this one.
+            Preloop account. An admin of that account must disable its connection
+            to complete the transfer.
           default: false
       type: object
       required:

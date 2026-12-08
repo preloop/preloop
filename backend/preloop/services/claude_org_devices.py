@@ -82,7 +82,6 @@ AUDIT_KEY_MINTED = "claude_org_enrollment_key_minted"
 AUDIT_KEY_ROTATED = "claude_org_enrollment_key_rotated"
 AUDIT_KEY_REVOKED = "claude_org_enrollment_key_revoked"
 AUDIT_TELEMETRY_KEY_MINTED = "claude_org_telemetry_key_minted"
-AUDIT_CONNECTION_SUPERSEDED = "claude_org_connection_superseded"
 
 
 def utcnow() -> datetime:
@@ -502,7 +501,6 @@ def claim_device(
         now=now,
     )
     _deactivate_token(db, previous_token)
-    retire_superseded_connections(db, connection=connection)
     _key, token = crud_api_key.create_runtime_key(
         db,
         name=f"Claude organization device {str(device.id)[:8]}",
@@ -842,54 +840,6 @@ def retire_connection_credentials(
     request_offboard(
         db, devices=devices, actor_id=actor_id, reason=OFFBOARD_CONNECTION_RETIRED
     )
-
-
-def retire_superseded_connections(
-    db: Session, *, connection: models.ClaudeOrgConnection
-) -> int:
-    """Disable older connections of the same Claude organization elsewhere.
-
-    The organization UUID alone proves nothing, so connecting it in a second
-    account does not touch the first. A device claim does: the enrollment
-    key reaches a seat only inside the managed settings the Claude
-    organization's own admin pasted. Once a seat claims through this
-    connection, older enabled connections of the same organization in other
-    accounts are disabled, their keys and device tokens retired and their
-    devices asked to offboard, with an audit row in each of those accounts.
-    A newer connection is never disabled by an older one, so a seat still
-    running a cached copy of the previous block cannot take it back.
-
-    Args:
-        db: Database session (not committed).
-        connection: The connection a device just claimed through.
-
-    Returns:
-        How many connections were disabled.
-    """
-    older = crud_claude_org_connection.enabled_elsewhere(
-        db,
-        account_id=connection.account_id,
-        claude_organization_uuid=connection.claude_organization_uuid,
-        created_before=connection.created_at,
-    )
-    for other in older:
-        crud_claude_org_connection.update_connection(
-            db, connection=other, fields={"enabled": False}, commit=False
-        )
-        retire_connection_credentials(db, connection=other, actor_id=None)
-        _audit_connection(
-            db,
-            other,
-            None,
-            AUDIT_CONNECTION_SUPERSEDED,
-            {"reason": "connected_in_another_account"},
-        )
-    if older:
-        from preloop.services import gateway_claude_seat_auth
-
-        # Seat requests resolve the connection through this cache.
-        gateway_claude_seat_auth.default_profile_cache.clear()
-    return len(older)
 
 
 # --------------------------------------------------------------------------

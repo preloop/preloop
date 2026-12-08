@@ -41,8 +41,8 @@ class ClaudeOrgConnectionCreate(BaseModel):
         default=False,
         description=(
             "Connect even though the organization is connected in another "
-            "Preloop account. That connection is disabled once a seat "
-            "enrolls through this one."
+            "Preloop account. An admin of that account must disable its connection "
+            "to complete the transfer."
         ),
     )
 

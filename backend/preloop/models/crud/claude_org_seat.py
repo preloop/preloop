@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import String, cast, func, literal, select, union_all, update
+from sqlalchemy import Select, String, cast, func, literal, select, union_all, update
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -225,18 +225,41 @@ def credit_runner(db: Session, device: models.ClaudeOrgDevice) -> None:
         db: Database session (not committed).
         device: The device whose owner may have changed.
     """
-    owner = device_owner_id(db, device)
-    if owner is None:
-        return
+    _credit_org_runners(db, device.account_id, [device.id], device_owner_id(db, device))
+
+
+def _credit_org_runners(
+    db: Session,
+    account_id: UUID,
+    device_ids: Select[tuple[UUID]] | list[UUID],
+    owner_id: UUID | None,
+) -> None:
+    """Update inventory runner registrants and the evidence they already sent.
+
+    Args:
+        db: Database session in the ownership change transaction.
+        account_id: Account whose seats changed.
+        device_ids: Organization devices whose runners should be re-credited.
+        owner_id: New owner, or None to clear evidence of a rejected claim.
+    """
     runner = models.FlowRunner
-    db.execute(
-        update(runner)
-        .where(
-            runner.account_id == device.account_id,
-            runner.claude_org_device_id == device.id,
-            runner.enrollment_source == INVENTORY_ONLY_SOURCE,
+    matching = (
+        runner.account_id == account_id,
+        runner.claude_org_device_id.in_(device_ids),
+        runner.enrollment_source == INVENTORY_ONLY_SOURCE,
+    )
+    if owner_id is not None:
+        db.execute(
+            update(runner).where(*matching).values(registered_by_user_id=owner_id)
         )
-        .values(registered_by_user_id=owner)
+    observation = models.DiscoveryObservation
+    db.execute(
+        update(observation)
+        .where(
+            observation.account_id == account_id,
+            observation.source_ref.in_(select(runner.id).where(*matching)),
+        )
+        .values(owner_user_id=owner_id)
     )
 
 
@@ -270,15 +293,7 @@ def attribute_member(db: Session, member: models.User) -> None:
         return
     ids = select(device.id).where(*matching)
     db.execute(update(device).where(*matching).values(member_user_id=member.id))
-    db.execute(
-        update(models.FlowRunner)
-        .where(
-            models.FlowRunner.account_id == account,
-            models.FlowRunner.enrollment_source == INVENTORY_ONLY_SOURCE,
-            models.FlowRunner.claude_org_device_id.in_(ids),
-        )
-        .values(registered_by_user_id=member.id)
-    )
+    _credit_org_runners(db, account, ids, member.id)
     db.execute(
         update(models.ManagedAgent)
         .where(

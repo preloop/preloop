@@ -47,11 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     attended enrollment on it is no longer listed. Existing runners are
     re-credited by a migration.
   - Connecting a Claude organization that another Preloop account has
-    connected now asks for confirmation. The other account's connection
-    keeps working until a seat enrolls with the new account's managed
-    settings, and is then turned off, its devices asked to offboard and the
-    handover recorded in its audit log. An older connection never turns off
-    a newer one.
+    connected now asks for confirmation. To move seats, apply the new
+    managed settings in Claude. An admin of the previous account can
+    then disable its connection and offboard its devices.
   - `preloop agents onboard --dry-run` no longer says local Claude Code
     credentials "could not be resolved" right after resolving them; it says
     the credential already stored in the account is kept instead.
