@@ -63,8 +63,8 @@ if ($Case) {
       }
       throw 'Fixture instance is unreachable.'
     }
-    if ($Uri -eq 'https://api.github.com/repos/example/fixture/releases/latest') {
-      return [pscustomobject]@{ tag_name = 'v1.2.3' }
+    if ($Uri -eq 'https://api.github.com/repos/example/fixture/releases?per_page=1') {
+      return @([pscustomobject]@{ tag_name = 'v1.2.3-rc.12'; prerelease = $true })
     }
     throw "Unexpected request: $Uri"
   }
@@ -72,7 +72,7 @@ if ($Case) {
   function Invoke-WebRequest {
     param([string]$Uri, [string]$OutFile, [switch]$UseBasicParsing)
     $expectedTag = if ($Case.StartsWith('success-instance-') -and $Case -ne 'success-instance-explicit') {
-      'v1.2.3'
+      'v1.2.3-rc.12'
     } else {
       'v1.1.0-rc.1'
     }
@@ -206,22 +206,22 @@ public static class InstallerFixture {
       $lookups = if (Test-Path -LiteralPath $lookupLog) { Get-Content -LiteralPath $lookupLog -Raw } else { '' }
       switch ($testCase) {
         'success-instance-version' {
-          Assert-True ($lookups.Contains('releases/latest')) "$testCase did not install the latest release."
+          Assert-True ($lookups.Contains('releases?per_page=1')) "$testCase did not install the latest release."
           Assert-True (-not $lookups.Contains('/api/v1/version')) "$testCase asked the instance for a CLI version."
           Assert-True (-not $stdout.Contains('did not report')) "$testCase warned that the instance omitted a version."
           Assert-True (-not $stdout.Contains('accepts.')) "$testCase claimed the instance chose the CLI."
         }
         'success-instance-unreachable' {
-          Assert-True ($lookups.Contains('releases/latest')) "$testCase did not install the latest release."
+          Assert-True ($lookups.Contains('releases?per_page=1')) "$testCase did not install the latest release."
           Assert-True (-not $stdout.Contains('did not report')) "$testCase warned about an unreachable instance."
         }
         'success-instance-unbounded' {
-          Assert-True ($lookups.Contains('releases/latest')) "$testCase did not install the latest release."
+          Assert-True ($lookups.Contains('releases?per_page=1')) "$testCase did not install the latest release."
           Assert-True (-not $lookups.Contains('/api/v1/version')) "$testCase used the unbounded version response."
           Assert-True (-not $stdout.Contains('did not report')) "$testCase treated an empty maximum as no answer."
         }
         'success-instance-account' {
-          Assert-True ($lookups.Contains('releases/latest')) "$testCase did not install the latest release."
+          Assert-True ($lookups.Contains('releases?per_page=1')) "$testCase did not install the latest release."
           Assert-True (-not $lookups.Contains('/api/v1/version')) "$testCase asked the account's instance for a CLI version."
           Assert-True ($stdout.Contains('Preloop instance: https://preloop.example.com (PRELOOP_CONFIRM)')) "$testCase did not sign in to the account's instance."
         }

@@ -34,7 +34,7 @@ def test_instance_installer_default(
         return
     # CLI scripts install the latest published release, not this server.
     assert SERVER_VERSION not in content
-    assert "releases/latest" in content
+    assert "releases?per_page=1" in content
     if path.endswith(".ps1"):
         assert "Get-InstanceClientVersion" not in content
         assert "{ Get-LatestPreloopVersion -Repo $repo } else" in content

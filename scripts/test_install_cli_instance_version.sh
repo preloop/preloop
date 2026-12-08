@@ -3,7 +3,7 @@
 #
 # A script fetched from one host may install a CLI for another instance
 # (PRELOOP_URL, or the account of a CLI that is already configured). The CLI
-# must be a version that instance accepts, so the installer asks the instance.
+# defaults to the latest published release, including release candidates.
 #
 # Everything is local: a stub instance on 127.0.0.1, a curl wrapper that
 # answers GitHub release URLs with a fixture binary, and a temporary HOME and
@@ -91,7 +91,11 @@ for arg in "\$@"; do
   prev="\$arg"
 done
 case "\$url" in
-  https://api.github.com/*)
+  "https://api.github.com/repos/example/fixture/releases?per_page=1")
+    echo "\$url" >> "$TEST_ROOT/github.log"
+    printf '[{"tag_name": "v2.1.0-rc.12", "prerelease": true}]\n'
+    ;;
+  https://api.github.com/repos/example/fixture/releases/latest)
     echo "\$url" >> "$TEST_ROOT/github.log"
     printf '{"tag_name": "v7.7.7"}\n'
     ;;
@@ -191,7 +195,7 @@ check "unreachable: no warning" sh -c "! grep -q 'did not report' '$TEST_ROOT/un
 printf '%s\n' '{"server_version":"9.9.9","min_client_version":"1.0.0","max_client_version":""}' > "$TEST_ROOT/version.json"
 run_installer floor PRELOOP_URL="$STUB_URL"
 rm -f "$TEST_ROOT/version.json"
-check "floor: latest downloaded" downloaded 7.7.7
+check "floor: latest downloaded" downloaded 2.1.0-rc.12
 check "floor: instance not asked" sh -c "! grep -q /api/v1/version '$TEST_ROOT/requests.log'"
 check "floor: no warning" sh -c "! grep -q 'did not report' '$TEST_ROOT/floor.out'"
 
@@ -201,7 +205,7 @@ check "floor: no warning" sh -c "! grep -q 'did not report' '$TEST_ROOT/floor.ou
 printf '%s\n' '{"server_version":"1.0.1","min_client_version":"1.0.1","max_client_version":"1.0.1"}' > "$TEST_ROOT/version.json"
 run_installer bounded PRELOOP_URL="$STUB_URL"
 rm -f "$TEST_ROOT/version.json"
-check "bounded server: latest downloaded" downloaded 7.7.7
+check "bounded server: latest downloaded" downloaded 2.1.0-rc.12
 check "bounded server: instance not asked" sh -c "! grep -q /api/v1/version '$TEST_ROOT/requests.log'"
 
 # 5. No PRELOOP_URL and no configured CLI behaves as before: the default.
@@ -213,7 +217,7 @@ check "plain: no note" sh -c "! grep -q '^Installing CLI' '$TEST_ROOT/plain.out'
 
 # 6. Unpinned script (from the repository) with no target: latest release.
 run_installer latest
-check "latest: GitHub latest downloaded" downloaded 7.7.7
+check "latest: GitHub release candidate downloaded" downloaded 2.1.0-rc.12
 
 # 7. PRELOOP_URL equal to the instance that served the script: its pin holds.
 sed "s#^installer_instance_url=''#installer_instance_url='$STUB_URL'#" "$INSTALLER" > "$TEST_ROOT/served.sh"

@@ -90,7 +90,8 @@ resolve_version() {
     return
   fi
 
-  latest_json="$(curl -fsSL "https://api.github.com/repos/${PRELOOP_REPO}/releases/latest")"
+  # GitHub's /releases/latest excludes prereleases. The public list includes them.
+  latest_json="$(curl -fsSL "https://api.github.com/repos/${PRELOOP_REPO}/releases?per_page=1")" || return 1
   version="$(printf '%s' "$latest_json" | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
   if [ -z "$version" ]; then
     echo "Could not determine the latest Preloop release" >&2

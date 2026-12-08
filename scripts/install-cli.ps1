@@ -80,8 +80,9 @@ Download from https://github.com/preloop/preloop/releases if you need a manual i
 
 function Get-LatestPreloopVersion {
   param([Parameter(Mandatory = $true)][string]$Repo)
-  $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest"
-  $tag = [string]$release.tag_name
+  # GitHub's /releases/latest excludes prereleases. The public list includes them.
+  $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases?per_page=1"
+  $tag = [string]($releases | Select-Object -First 1).tag_name
   if ([string]::IsNullOrWhiteSpace($tag)) {
     throw "Could not determine the latest Preloop release from GitHub."
   }
