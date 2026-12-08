@@ -2328,6 +2328,43 @@ async def test_native_review_recovery_survives_flow_edits(
 
 
 @pytest.mark.asyncio
+async def test_native_review_recovery_refuses_an_edit_during_the_request(
+    client: TestClient,
+    db_session: Session,
+    test_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    quiet_dispatch: None,
+) -> None:
+    """The run is not reserved under settings the request never checked."""
+    from preloop.services import native_review_recovery
+
+    world = world_for(db_session, test_user)
+    arm(monkeypatch, world)
+    original = (await deliver(world, _event(world, world.projects[0])))[0]
+    _fail_without_result(world, original)
+    dispatched = _stub_recovery_dispatch(monkeypatch)
+    read = native_review_recovery.read_pull_request_for_event
+
+    async def read_then_edit(*args: Any, **kwargs: Any) -> Any:
+        pull = await read(*args, **kwargs)
+        _edit_flow(world)
+        return pull
+
+    monkeypatch.setattr(
+        native_review_recovery, "read_pull_request_for_event", read_then_edit
+    )
+    route = f"/api/v1/flows/executions/{original.id}/recover-native-review"
+    refused = client.post(route)
+    assert refused.status_code == 409, refused.text
+    assert "Request it again" in refused.json()["detail"]
+    assert len(_rows(db_session, world.flow)) == 1
+    assert dispatched == []
+
+    monkeypatch.setattr(native_review_recovery, "read_pull_request_for_event", read)
+    assert client.post(route).status_code == 200
+
+
+@pytest.mark.asyncio
 async def test_native_review_recovery_repeats_after_a_resultless_recovery(
     client: TestClient,
     db_session: Session,
