@@ -1618,8 +1618,14 @@ agent container was never started; `runner_error`: the container was lost),
 Preloop starts the same recovery itself, with no operator. The recovery is a
 new execution with a fresh timeout budget and passes every check above. It
 is tried up to `NATIVE_REVIEW_AUTOMATIC_RECOVERIES` times per review
-(default 2, operator recoveries included; 0 turns it off). The failed run
-posts its error status first, and the recovery replaces it when it posts.
+(default 2, operator recoveries included; 0 turns it off). This applies
+only while the flow's posting mode is automatic and the project is in the
+posting scope; a flow that posts manually is recovered by an operator. The
+recovery starts once the failed run's publication is final: its
+`incomplete_state` status is posted, or the flow sets none. If that status
+is still waiting for a retry, the recovery waits for it, so a late failure
+status never lands after the recovery's result. A recovery that could not
+be started (the provider was unreachable) is tried again for 30 minutes.
 The execution page shows such a run as recovered by Preloop after a runner
 failure. Failures of the flow or of the reviewer (a timeout after the agent
 started, a failed setup command, an error verdict) are not rerun

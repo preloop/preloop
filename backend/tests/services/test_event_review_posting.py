@@ -2495,6 +2495,206 @@ async def test_automatic_recovery_respects_admission(
     assert len(_rows(db_session, world.flow)) == 1
 
 
+def _finish_through_publication(
+    monkeypatch: pytest.MonkeyPatch, world: SimpleNamespace
+) -> Any:
+    """Run the completion path and the sweep on the test's own session."""
+    from preloop.models.db import session as db_session_module
+
+    monkeypatch.setattr(db_session_module, "get_db_session", lambda: iter([world.db]))
+    monkeypatch.setattr(world.db, "close", lambda: None)
+
+    async def finished(execution: Any) -> None:
+        await platform_review.publish_finished_execution(
+            account_id=world.account.id, execution_id=execution.id
+        )
+
+    return finished
+
+
+def _post_failed_runs_as_errors(world: SimpleNamespace) -> None:
+    config = deepcopy(world.flow.git_clone_config)
+    config["platform_review"]["status"]["incomplete_state"] = "error"
+    world.flow.git_clone_config = config
+    world.db.commit()
+
+
+def _status_states(github: FakeGitHub) -> list[str]:
+    return [status["state"] for posted in github.statuses.values() for status in posted]
+
+
+@pytest.mark.asyncio
+async def test_completion_recovers_a_runner_failure_once_its_status_is_posted(
+    db_session: Session,
+    test_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    quiet_dispatch: None,
+) -> None:
+    """The failed status goes out first, then exactly one recovery starts."""
+    world = world_for(db_session, test_user)
+    _post_failed_runs_as_errors(world)
+    arm(monkeypatch, world)
+    original = (await deliver(world, _event(world, world.projects[0])))[0]
+    github = publish_github(world, monkeypatch)
+    dispatched = _stub_recovery_dispatch(monkeypatch)
+    finished = _finish_through_publication(monkeypatch, world)
+
+    _fail_as(world, original, "runner_unavailable")
+    await finished(original)
+    assert publication(world, original).state == "status_only"
+    assert _status_states(github) == ["error"]
+    assert len(dispatched) == 1
+    # A repeated completion, and the sweep, start nothing more.
+    await finished(original)
+    await platform_review.sweep_platform_reviews()
+    assert len(dispatched) == 1
+    assert len(_rows(db_session, world.flow)) == 2
+
+
+@pytest.mark.asyncio
+async def test_no_recovery_starts_while_the_failed_status_is_still_to_be_posted(
+    db_session: Session,
+    test_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    quiet_dispatch: None,
+) -> None:
+    """A pending retry could post the failure after the recovery's result."""
+    world = world_for(db_session, test_user)
+    _post_failed_runs_as_errors(world)
+    arm(monkeypatch, world)
+    original = (await deliver(world, _event(world, world.projects[0])))[0]
+    github = publish_github(world, monkeypatch)
+    dispatched = _stub_recovery_dispatch(monkeypatch)
+    finished = _finish_through_publication(monkeypatch, world)
+    project = world.projects[0]
+    head = original.ci_review_binding["head_sha"]
+    github.fail[("POST", f"/repos/{project.slug}/statuses/{head}")] = [503] * 20
+
+    _fail_as(world, original, "runner_unavailable")
+    await finished(original)
+    row = publication(world, original)
+    assert row.state != "status_only" and row.retryable is True
+    assert dispatched == []
+
+    # The retry posts the failed status; only then does the recovery start.
+    github.fail.clear()
+    row.next_attempt_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
+        seconds=1
+    )
+    db_session.commit()
+    await platform_review.sweep_platform_reviews()
+    assert publication(world, original).state == "status_only"
+    assert _status_states(github) == ["error"]
+    assert len(dispatched) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_starts_a_recovery_a_provider_outage_dropped(
+    db_session: Session,
+    test_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    quiet_dispatch: None,
+) -> None:
+    """One unreachable provider read does not lose the automatic recovery."""
+    world = world_for(db_session, test_user)
+    _post_failed_runs_as_errors(world)
+    arm(monkeypatch, world)
+    original = (await deliver(world, _event(world, world.projects[0])))[0]
+    publish_github(world, monkeypatch)
+    dispatched = _stub_recovery_dispatch(monkeypatch)
+    finished = _finish_through_publication(monkeypatch, world)
+    from preloop.services import native_review_recovery
+    from preloop.services.event_review import EventReviewUnavailableError
+
+    read = native_review_recovery.read_pull_request_for_event
+
+    async def unreachable(*args: Any, **kwargs: Any) -> Any:
+        raise EventReviewUnavailableError()
+
+    _fail_as(world, original, "runner_unavailable")
+    await finished(original)
+    assert len(dispatched) == 1
+    [recovery] = [
+        row
+        for row in _rows(db_session, world.flow)
+        if row.retry_of_execution_id == original.id
+    ]
+
+    # The recovery's runner fails as well and GitHub is down when it ends.
+    _fail_as(world, recovery, "runner_error")
+    monkeypatch.setattr(
+        native_review_recovery, "read_pull_request_for_event", unreachable
+    )
+    await finished(recovery)
+    assert publication(world, recovery).state == "status_only"
+    assert len(dispatched) == 1
+    await platform_review.sweep_platform_reviews()
+    assert len(dispatched) == 1
+
+    monkeypatch.setattr(native_review_recovery, "read_pull_request_for_event", read)
+    await platform_review.sweep_platform_reviews()
+    assert len(dispatched) == 2
+    assert len(_rows(db_session, world.flow)) == 3
+    # Recovered: the next sweeps leave it alone.
+    await platform_review.sweep_platform_reviews()
+    assert len(dispatched) == 2
+
+
+@pytest.mark.asyncio
+async def test_completion_recovers_when_the_flow_posts_nothing_for_a_failed_run(
+    db_session: Session,
+    test_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    quiet_dispatch: None,
+) -> None:
+    """Without an ``incomplete_state`` there is no failed status to wait for."""
+    world = world_for(db_session, test_user)
+    arm(monkeypatch, world)
+    original = (await deliver(world, _event(world, world.projects[0])))[0]
+    github = publish_github(world, monkeypatch)
+    dispatched = _stub_recovery_dispatch(monkeypatch)
+    finished = _finish_through_publication(monkeypatch, world)
+
+    _fail_as(world, original, "runner_unavailable")
+    await finished(original)
+    row = publication(world, original)
+    assert (row.state, row.reason) == ("skipped", "run_not_succeeded")
+    assert _status_states(github) == []
+    assert len(dispatched) == 1
+    await platform_review.sweep_platform_reviews()
+    assert len(dispatched) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["manual", "out_of_scope", "other_failure"])
+async def test_completion_does_not_recover_what_would_not_be_published(
+    db_session: Session,
+    test_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    quiet_dispatch: None,
+    case: str,
+) -> None:
+    world = world_for(
+        db_session, test_user, mode="manual" if case == "manual" else "automatic"
+    )
+    arm(monkeypatch, world)
+    original = (await deliver(world, _event(world, world.projects[0])))[0]
+    publish_github(world, monkeypatch)
+    dispatched = _stub_recovery_dispatch(monkeypatch)
+    finished = _finish_through_publication(monkeypatch, world)
+    if case == "out_of_scope":
+        config = deepcopy(world.flow.git_clone_config)
+        config["platform_review"]["project_ids"] = [str(uuid4())]
+        world.flow.git_clone_config = config
+        db_session.commit()
+
+    _fail_as(world, original, "timeout" if case == "other_failure" else "runner_error")
+    await finished(original)
+    await platform_review.sweep_platform_reviews()
+    assert dispatched == []
+    assert len(_rows(db_session, world.flow)) == 1
+
+
 @pytest.mark.asyncio
 async def test_native_review_recovery_repeats_after_a_resultless_recovery(
     client: TestClient,

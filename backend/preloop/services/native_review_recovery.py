@@ -291,6 +291,15 @@ async def recover_runner_failure(
         )
         if original is None:
             return None
+    reserved = executions.list_native_review_recoveries(
+        db,
+        flow_id=original.flow_id,
+        recovery_key=native_review_recovery_key(original.id),
+    )
+    if len(reserved) >= limit:
+        return None
+    # An unreachable provider is not caught here: the caller logs it and the
+    # publication sweep asks again while the failure is recent.
     try:
         row, created = await recover_native_review(
             db, original=original, operator=None, attempt_limit=limit

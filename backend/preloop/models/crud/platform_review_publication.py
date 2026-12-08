@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import secrets
 from datetime import datetime, timedelta, timezone
+from collections.abc import Collection
 from typing import Any, Optional, Sequence
 from uuid import UUID
 
-from sqlalchemy import DateTime, and_, case, cast, func, or_
+from sqlalchemy import DateTime, and_, case, cast, exists, func, or_
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from preloop.models import models
 from preloop.models.models.platform_review_publication import (
@@ -309,6 +310,66 @@ class CRUDPlatformReviewPublication:
                 enabled.is_(True),
                 or_(mode.is_(None), mode != "manual"),
                 execution.end_time >= since,
+            )
+            .order_by(execution.end_time.asc())
+            .limit(max(1, min(limit, 100)))
+            .all()
+        )
+        return [(row[0], row[1]) for row in rows]
+
+    def unrecovered_runner_failures(
+        self,
+        db: Session,
+        *,
+        categories: Collection[str],
+        finished_within: timedelta,
+        limit: int = 20,
+    ) -> list[tuple[UUID, UUID]]:
+        """Runner-failed App reviews with a final publication and no rerun.
+
+        The completion path starts a recovery right after the failed run's
+        publication is final (its status posted, or nothing to post). This finds the runs where that did not happen (the
+        provider was unreachable, the worker stopped in between), so a sweep
+        can try again. A run stops being returned once a later recovery of
+        the same original exists, or after ``finished_within``.
+
+        Args:
+            db: Database session.
+            categories: Failure categories that mean the runner lost the run.
+            finished_within: Only consider runs finished within this lookback.
+            limit: Maximum number of executions returned.
+
+        Returns:
+            ``(account_id, execution_id)`` pairs, oldest first.
+        """
+        model = models.PlatformReviewPublication
+        execution = models.FlowExecution
+        flow = models.Flow
+        later = aliased(models.FlowExecution)
+        mode: Any = flow.git_clone_config[("platform_review", "mode")].as_string()
+        original = func.coalesce(execution.retry_of_execution_id, execution.id)
+        rows = (
+            db.query(flow.account_id, execution.id)
+            .join(flow, flow.id == execution.flow_id)
+            .join(model, model.execution_id == execution.id)
+            .filter(
+                model.state.in_((STATE_STATUS_ONLY, STATE_SKIPPED)),
+                model.reason == "run_not_succeeded",
+                model.retryable.is_(False),
+                execution.failure_category.in_(tuple(categories)),
+                execution.ci_principal_id.is_(None),
+                execution.ci_review_binding["source"].astext.in_(
+                    ("tracker_event", "operator_recovery")
+                ),
+                execution.ci_review_binding["version"].astext == "2",
+                execution.end_time.isnot(None),
+                execution.end_time >= _now() - finished_within,
+                or_(mode.is_(None), mode != "manual"),
+                ~exists().where(
+                    later.retry_of_execution_id == original,
+                    later.id != execution.id,
+                    later.created_at > execution.created_at,
+                ),
             )
             .order_by(execution.end_time.asc())
             .limit(max(1, min(limit, 100)))
