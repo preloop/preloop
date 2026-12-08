@@ -224,6 +224,8 @@ jobs:
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
+          # Excludes test suites: about half the Python extraction time.
+          config-file: ./.github/codeql/codeql-config.yml
           # Shared self-hosted runners have a smaller memory/CPU budget than
           # GitHub-hosted runners. Init carries these limits into analyze.
           # One-job AWS pool instances have 8 GiB to themselves; 2560 MiB ran
