@@ -2512,6 +2512,107 @@ def _finish_through_publication(
     return finished
 
 
+def _recovery_attempt_due(world: SimpleNamespace, execution: Any) -> None:
+    """Let the clock reach the execution's next recovery attempt."""
+    row = publication(world, execution)
+    row.next_attempt_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
+        seconds=1
+    )
+    world.db.commit()
+
+
+@pytest.mark.asyncio
+async def test_recovery_attempts_double_from_when_the_status_became_final(
+    db_session: Session,
+    test_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    quiet_dispatch: None,
+) -> None:
+    """Attempts fall 0, 1, 2, 4, 8 and 16 minutes after the final publication."""
+    world = world_for(db_session, test_user)
+    arm(monkeypatch, world)
+    original = (await deliver(world, _event(world, world.projects[0])))[0]
+    publish_github(world, monkeypatch)
+    _fail_as(world, original, "runner_unavailable")
+    await post(world, original)
+    # Finished 40 minutes ago; its publication only became final just now.
+    original.end_time = datetime.now(timezone.utc) - timedelta(minutes=40)
+    db_session.commit()
+    store = crud.crud_platform_review_publication
+    row = publication(world, original)
+    assert (row.state, row.retryable) == ("skipped", False)
+
+    def now() -> datetime:
+        return datetime.now(timezone.utc).replace(tzinfo=None)
+
+    def claim_at(minutes_after_final: float) -> float | None:
+        """Claim as if that long had passed; minutes to the next attempt."""
+        row.claimed_at = now() - timedelta(minutes=minutes_after_final)
+        db_session.commit()
+        if not store.claim_recovery_attempt(db_session, execution_id=original.id):
+            return None
+        db_session.commit()
+        db_session.refresh(row)
+        return round((row.next_attempt_at - now()).total_seconds() / 60, 1)
+
+    def candidates() -> list[Any]:
+        from preloop.services.native_review_recovery import (
+            AUTOMATIC_RECOVERY_CATEGORIES,
+        )
+
+        return store.unrecovered_runner_failures(
+            db_session,
+            categories=AUTOMATIC_RECOVERY_CATEGORIES,
+            finished_within=platform_review.RECOVERY_RETRY_WINDOW,
+        )
+
+    # A late publication still gets its first attempt and the whole window.
+    assert candidates() == [(world.account.id, original.id)]
+    assert claim_at(0) == 1.0
+    assert candidates() == []
+    # Not due yet: nobody else may take it.
+    assert claim_at(0.5) is None
+    gaps = []
+    for elapsed in (1, 2, 4, 8, 16):
+        row.next_attempt_at = now() - timedelta(seconds=1)
+        gaps.append(claim_at(elapsed))
+    assert gaps == [1.0, 2.0, 4.0, 8.0, 16.0]
+    # Past the window it is no longer offered.
+    row.next_attempt_at = None
+    row.claimed_at = now() - timedelta(minutes=31)
+    db_session.commit()
+    assert candidates() == []
+
+
+@pytest.mark.asyncio
+async def test_a_failing_recovery_claim_does_not_end_the_sweep(
+    db_session: Session,
+    test_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    quiet_dispatch: None,
+) -> None:
+    world = world_for(db_session, test_user)
+    arm(monkeypatch, world)
+    original = (await deliver(world, _event(world, world.projects[0])))[0]
+    publish_github(world, monkeypatch)
+    dispatched = _stub_recovery_dispatch(monkeypatch)
+    finished = _finish_through_publication(monkeypatch, world)
+
+    def broken(*args: Any, **kwargs: Any) -> bool:
+        raise RuntimeError("database unavailable")
+
+    store = crud.crud_platform_review_publication
+    claim = store.claim_recovery_attempt
+    monkeypatch.setattr(store, "claim_recovery_attempt", broken)
+    _fail_as(world, original, "runner_unavailable")
+    await finished(original)
+    assert await platform_review.sweep_platform_reviews() == 1
+    assert dispatched == []
+    monkeypatch.setattr(store, "claim_recovery_attempt", claim)
+    await platform_review.sweep_platform_reviews()
+    assert len(dispatched) == 1
+
+
 def _post_failed_runs_as_errors(world: SimpleNamespace) -> None:
     config = deepcopy(world.flow.git_clone_config)
     config["platform_review"]["status"]["incomplete_state"] = "error"
@@ -2632,8 +2733,22 @@ async def test_the_sweep_starts_a_recovery_a_provider_outage_dropped(
     assert len(dispatched) == 1
 
     monkeypatch.setattr(native_review_recovery, "read_pull_request_for_event", read)
+    # The attempt is spaced out: sweeps before it is due ask for nothing, on
+    # this replica or any other, because the claim is on the row.
+    row = publication(world, recovery)
+    assert row.next_attempt_at is not None and row.retryable is False
+    store = crud.crud_platform_review_publication
+    assert store.claim_recovery_attempt(db_session, execution_id=recovery.id) is False
+    await platform_review.sweep_platform_reviews()
+    assert len(dispatched) == 1
+
+    _recovery_attempt_due(world, recovery)
     await platform_review.sweep_platform_reviews()
     assert len(dispatched) == 2
+    # Each claim moves the next attempt further out.
+    assert publication(world, recovery).next_attempt_at > datetime.now(
+        timezone.utc
+    ).replace(tzinfo=None) + timedelta(seconds=50)
     assert len(_rows(db_session, world.flow)) == 3
     # Recovered: the next sweeps leave it alone.
     await platform_review.sweep_platform_reviews()

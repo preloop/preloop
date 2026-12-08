@@ -3801,10 +3801,39 @@ async def publish_finished_execution(*, account_id: Any, execution_id: Any) -> N
         outcome = await publish_platform_review(
             session, account_id=account_id, execution_id=execution_id
         )
-        if _failed_status_settled(outcome):
+        if _failed_status_settled(outcome) and _claim_recovery_attempt(
+            session, execution_id
+        ):
             await _recover_runner_failure(session, account_id, execution_id)
     finally:
         session.close()
+
+
+def _claim_recovery_attempt(session: Session, execution_id: Any) -> bool:
+    """Take this recovery's next attempt; False when another one holds it.
+
+    The claim is one atomic update of the publication row, so API replicas
+    sweeping at the same time make one attempt between them and a restart
+    keeps the schedule. Each claim pushes the next attempt out by the time
+    since the publication became final, which spaces attempts about 1, 2, 4,
+    8 and 16 minutes after it inside :data:`RECOVERY_RETRY_WINDOW`. A claim
+    that fails is logged and counts as not taken.
+    """
+    try:
+        claimed = crud.crud_platform_review_publication.claim_recovery_attempt(
+            session, execution_id=execution_id
+        )
+        session.commit()
+    except Exception as error:
+        # One execution's claim must not end a sweep over the others.
+        session.rollback()
+        logger.error(
+            "Automatic review recovery claim failed for %s: %s",
+            execution_id,
+            type(error).__name__,
+        )
+        return False
+    return claimed
 
 
 def _failed_status_settled(outcome: Mapping[str, Any] | None) -> bool:
@@ -3904,7 +3933,9 @@ async def sweep_platform_reviews(limit: int = 20) -> int:
                 session.rollback()
                 logger.error("Platform review sweep failed for %s", execution_id)
                 continue
-            if _failed_status_settled(outcome):
+            if _failed_status_settled(outcome) and _claim_recovery_attempt(
+                session, execution_id
+            ):
                 await _recover_runner_failure(session, account_id, execution_id)
     finally:
         session.close()
