@@ -327,8 +327,7 @@ func TestApplyDoesWhatThePlanShowed(t *testing.T) {
 	}
 }
 
-// The review for approval hooks says which calls go to Preloop, what an
-// unanswered request does, and what happens before any workflow exists.
+// The approval hook disclosure describes the starter setting and enforced requests.
 func TestPlanApprovalsDisclosureSaysWhatApprovalsDo(t *testing.T) {
 	f := newClaudeSubscriptionFixture(t)
 	setStdinTerminal(t, true)
@@ -339,7 +338,7 @@ func TestPlanApprovalsDisclosureSaysWhatApprovalsDo(t *testing.T) {
 			short = item.Short
 		}
 	}
-	for _, want := range []string{"would ask you about", "declined", "no approval workflow", "own prompt"} {
+	for _, want := range []string{"shell commands", "auto-approve escalations", "Explicit rules still apply", "declined"} {
 		if !strings.Contains(short, want) {
 			t.Errorf("approvals disclosure misses %q: %q", want, short)
 		}

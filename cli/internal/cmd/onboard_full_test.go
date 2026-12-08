@@ -18,12 +18,12 @@ func TestReleaseDefaultsForFullOnboarding(t *testing.T) {
 			t.Fatal(err)
 		}
 		opts, ok := run.appliedOpts[agent.Name]
-		if !ok || opts.Approvals || opts.NoUsageHooks || !opts.ImportMCPServers ||
+		if !ok || !opts.Approvals || opts.NoUsageHooks || !opts.ImportMCPServers ||
 			opts.NoModelRouting != (agent.Name == "Cursor") || opts.NoAgentControl && agent.Name != "Cursor" ||
-			run.reports != 1 || run.runners != 0 {
+			run.reports != 1 || run.runners != 1 {
 			t.Errorf("%s did not receive its release defaults", agent.Name)
 		}
-		for _, line := range []string{"1. Full onboarding", "Choose [1/2/3, default 1]", "runner on this machine? [y/N]"} {
+		for _, line := range []string{"1. Full onboarding", "Choose [1/2/3, default 1]", "Preloop runner on this machine? [Y/n]"} {
 			if !strings.Contains(run.out.String(), line) {
 				t.Errorf("missing %q", line)
 			}
@@ -111,26 +111,42 @@ func TestSpendEditorCanSelectFull(t *testing.T) {
 	}
 }
 
-func TestFullReplayPreservesApprovalChoicePerAgent(t *testing.T) {
-	agents := threeAgents()[:2]
-	fake := newFakeOnboardRun(t, agents, defaultOnboardSelection(), "", false)
-	path, err := approvalHookConfigPath(permissionSourceClaudeCode)
+func TestFullOnboardingDefaultReviewGolden(t *testing.T) {
+	t.Setenv(discoveryReportEnv, "")
+	agent := threeAgents()[0]
+	sel, _, err := onboardSelectionFromFlags(selectionFlagsCommand(t), []string{"claude-code"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustWriteRecoveryFile(t, path, `{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"preloop `+permissionHookCommandMarker+` claude-code"}]}]}}`)
-	commands, _ := fake.run.againCommands(fake.run.plan())
-	if len(commands) != 2 {
-		t.Fatalf("mixed hook settings require separate commands, got %v", commands)
+	fake := newFakeOnboardRun(t, []AgentConfig{agent}, sel, "\n\n\n", false)
+	fake.run.namedSelection = true
+	if err := fake.run.execute(); err != nil {
+		t.Fatal(err)
 	}
-	for _, command := range commands {
-		args := strings.Fields(strings.TrimPrefix(command, "preloop agents onboard "))
-		repeat, ids, err := onboardSelectionFromFlags(selectionFlagsCommand(t, args...), nil)
-		if err != nil || len(ids) != 1 {
-			t.Fatalf("invalid repeat command: %s (%v)", command, err)
-		}
-		if !repeat.Full || (repeat.Approvals != nil && *repeat.Approvals) != (ids[0] == "claude-code") {
-			t.Errorf("repeat changed the agent's hook setting: %s", command)
-		}
+	output := strings.ReplaceAll(fake.out.String(), runtimePrincipalIDForAgent(agent), "<runtime ID>")
+	assertOnboardGolden(t, "review_default_full.golden", output)
+}
+
+func TestFullOnboardingOptOutsKeepModelRouting(t *testing.T) {
+	agent := threeAgents()[0]
+	sel, _, err := onboardSelectionFromFlags(selectionFlagsCommand(t, "--no-approvals", "--no-runner"), []string{"claude-code"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeOnboardRun(t, []AgentConfig{agent}, sel, "", true)
+	plan := fake.run.plan()
+	again, _ := fake.run.againCommand(plan)
+	repeated, _, err := onboardSelectionFromFlags(
+		selectionFlagsCommand(t, strings.Fields(strings.TrimSuffix(strings.TrimPrefix(again, "preloop agents onboard "), " --yes"))...), nil)
+	if err != nil || repeated.runnerEnabled() || !repeated.ModelRouting || !repeated.RemoveApprovals {
+		t.Fatalf("repeat command did not preserve the opt-outs: %s (%v)", again, err)
+	}
+	if err := fake.run.execute(); err != nil {
+		t.Fatal(err)
+	}
+	opts, ok := fake.appliedOpts[agent.Name]
+	if !ok || opts.Approvals || !opts.RemoveApprovals || opts.NoModelRouting || fake.runners != 0 {
+		t.Fatalf("opt-outs did not preserve model routing: applied=%v approvals=%v remove=%v routing=%v runners=%d",
+			ok, opts.Approvals, opts.RemoveApprovals, !opts.NoModelRouting, fake.runners)
 	}
 }

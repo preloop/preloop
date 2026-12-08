@@ -15,12 +15,13 @@ from preloop.models.crud import crud_account, crud_user, crud_user_role
 from preloop.models.models.user import User
 from preloop.models.models.account import Account
 from preloop.api.auth.permissions import has_permission
+from preloop.services.subject_governance import get_account_governance_defaults
 
 
 class TestRegistrationWithOwnerRole:
     """Test that registration automatically assigns Owner role."""
 
-    def test_register_assigns_owner_role(self, db_session: Session):
+    def test_register_assigns_owner_role(self, db_session: Session) -> None:
         """Test that new user automatically gets Owner role during registration."""
         from preloop.api.app import create_app
         from fastapi.testclient import TestClient
@@ -68,6 +69,9 @@ class TestRegistrationWithOwnerRole:
         assert user is not None, "User was not created in database"
         assert user.username == username
         assert user.email == email
+        assert user.account is not None
+        defaults = get_account_governance_defaults(user.account.meta_data or {})
+        assert defaults["native_tool_approvals"] == "off"
 
         # Verify Owner role was assigned
         user_roles = crud_user_role.get_by_user(db_session, user_id=user.id)

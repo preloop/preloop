@@ -67,6 +67,16 @@ class CRUDAccount(CRUDBase[Account]):
         obj_data.setdefault("created", current_time)
         obj_data.setdefault("last_updated", current_time)
 
+        # Enable the recording-only path for escalations on new accounts.
+        # Explicit native rules and per-subject settings still take precedence.
+        metadata = dict(obj_data.get("meta_data") or {})
+        governance = dict(metadata.get("subject_governance") or {})
+        defaults = dict(governance.get("account_defaults") or {})
+        defaults.setdefault("native_tool_approvals", "off")
+        governance["account_defaults"] = defaults
+        metadata["subject_governance"] = governance
+        obj_data["meta_data"] = metadata
+
         from preloop.plugins import get_plugin_manager
 
         account = super().create(db=db, obj_in=obj_data, commit=False)

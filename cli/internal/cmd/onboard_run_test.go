@@ -574,8 +574,8 @@ func TestEveryChoiceHasAFlag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !defaults.Full || !defaults.ModelRouting || !defaults.AgentControl || !defaults.ReportExtensions || defaults.Approvals != nil ||
-		defaults.Runner != nil || defaults.Explain || defaults.Plain || defaults.Name != "" || defaults.Model != "" || len(named) != 0 {
+	if !defaults.Full || !defaults.ModelRouting || !defaults.AgentControl || !defaults.ReportExtensions || defaults.Approvals == nil || !*defaults.Approvals ||
+		!defaults.runnerEnabled() || defaults.Explain || defaults.Plain || defaults.Name != "" || defaults.Model != "" || len(named) != 0 {
 		t.Fatalf("defaults: %+v named=%v", defaults, named)
 	}
 	cases := []struct {
@@ -588,6 +588,9 @@ func TestEveryChoiceHasAFlag(t *testing.T) {
 		{[]string{"--no-model-routing"}, func(s onboardSelection, _ []string) bool { return !s.ModelRouting }},
 		{[]string{"--no-agent-control"}, func(s onboardSelection, _ []string) bool { return !s.AgentControl }},
 		{[]string{"--approvals"}, func(s onboardSelection, _ []string) bool { return s.Approvals != nil && *s.Approvals }},
+		{[]string{"--no-approvals"}, func(s onboardSelection, _ []string) bool {
+			return s.ModelRouting && s.Approvals != nil && !*s.Approvals
+		}},
 		{[]string{"--approvals=false"}, func(s onboardSelection, _ []string) bool { return s.Approvals != nil && !*s.Approvals }},
 		{[]string{"--no-report-extensions"}, func(s onboardSelection, _ []string) bool { return !s.ReportExtensions }},
 		{[]string{"--report-extensions=false"}, func(s onboardSelection, _ []string) bool { return !s.ReportExtensions }},
@@ -607,7 +610,7 @@ func TestEveryChoiceHasAFlag(t *testing.T) {
 	if err != nil || len(named) != 1 || named[0] != "Claude Code" {
 		t.Errorf("positional name: %v %v", named, err)
 	}
-	for _, bad := range [][]string{{"--runner", "--no-runner"}, {"--report-extensions", "--no-report-extensions"}, {"--flow-execution-consent", "sometimes"}} {
+	for _, bad := range [][]string{{"--runner", "--no-runner"}, {"--approvals", "--no-approvals"}, {"--report-extensions", "--no-report-extensions"}, {"--flow-execution-consent", "sometimes"}} {
 		if _, _, err := onboardSelectionFromFlags(selectionFlagsCommand(t, bad...), nil); err == nil {
 			t.Errorf("%v should be refused", bad)
 		}
@@ -689,11 +692,7 @@ func TestAgainCommandOmitsYesForASubscriptionLogin(t *testing.T) {
 	assertOnboardGolden(t, "review_one_agent.golden", strings.ReplaceAll(output, runtimePrincipalIDForAgent(threeAgents()[0]), "<runtime ID>"))
 }
 
-// protects=approval hooks are opt-in everywhere; fails_when=a run enables
-// them for any supported agent without --approvals, whether a question is
-// asked or not; no_claim=keeping gates that are already installed in an
-// interactive review is TestInteractiveReviewKeepsInstalledApprovalGates.
-func TestRunNeverEnablesApprovalsWithoutTheFlag(t *testing.T) {
+func TestToolsLevelLeavesApprovalsOff(t *testing.T) {
 	for _, auto := range []bool{false, true} {
 		for _, name := range []string{"Cursor", "Claude Code", "Codex CLI", "Copilot CLI"} {
 			typed := "\n"
@@ -711,52 +710,6 @@ func TestRunNeverEnablesApprovalsWithoutTheFlag(t *testing.T) {
 				t.Fatalf("%s auto=%v: approval hooks on without the flag", name, auto)
 			}
 		}
-	}
-}
-
-// protects=pressing Enter on a re-onboard does not remove approval gates
-// that are installed; fails_when=an interactive review of an agent with
-// gates plans approvals off, or --yes (which must not change) plans them
-// on, or an explicit --approvals=false is overridden; no_claim=the hook
-// file is written by hand in the shape the installer uses.
-func TestInteractiveReviewKeepsInstalledApprovalGates(t *testing.T) {
-	agent := AgentConfig{Name: "Claude Code", ConfigPath: "/tmp/synthetic/settings.json", IsOnboarded: true, RuntimeState: string(agentRuntimeStatePresent), AuthState: string(agentAuthStateReady)}
-	install := func(t *testing.T) {
-		t.Helper()
-		path, err := approvalHookConfigPath(permissionSourceClaudeCode)
-		if err != nil {
-			t.Fatal(err)
-		}
-		mustWriteRecoveryFile(t, path, `{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"preloop `+permissionHookCommandMarker+` claude-code"}]}]}}`)
-	}
-	interactive := newFakeOnboardRun(t, []AgentConfig{agent}, defaultOnboardSelection(), "\n\n", false)
-	install(t)
-	if err := interactive.run.execute(); err != nil {
-		t.Fatal(err)
-	}
-	if !interactive.appliedOpts["Claude Code"].Approvals {
-		t.Fatalf("installed gates were dropped by pressing Enter:\n%s", interactive.out.String())
-	}
-
-	underYes := newFakeOnboardRun(t, []AgentConfig{agent}, defaultOnboardSelection(), "", true)
-	install(t)
-	if err := underYes.run.execute(); err != nil {
-		t.Fatal(err)
-	}
-	if underYes.appliedOpts["Claude Code"].Approvals {
-		t.Fatal("--yes without --approvals must keep removing gates, as before")
-	}
-
-	sel := defaultOnboardSelection()
-	no := false
-	sel.Approvals = &no
-	explicit := newFakeOnboardRun(t, []AgentConfig{agent}, sel, "\n\n", false)
-	install(t)
-	if err := explicit.run.execute(); err != nil {
-		t.Fatal(err)
-	}
-	if explicit.appliedOpts["Claude Code"].Approvals {
-		t.Fatal("--approvals=false was overridden")
 	}
 }
 

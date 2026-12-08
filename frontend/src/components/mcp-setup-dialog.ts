@@ -267,8 +267,8 @@ export class MCPSetupDialog extends LitElement {
       </section>
       <sl-details summary="Full onboarding with the Preloop CLI">
         <p>
-          Set up tools, model budgets and supported console control for this
-          agent.
+          Set up tools, model budgets, and supported approval hooks and console
+          control for this agent. Install a Preloop runner on its machine.
         </p>
         ${this.renderCommand(cliInstallCommand(origin, agentName), 'Copy install command')}
         <p>Already installed?</p>

@@ -4,9 +4,11 @@ Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless state
 
 Run the installer on the machine where your agents run. After you sign in, choose how much to set up. Each choice is an onboarding *level*:
 
-1. **Full onboarding** (default) connects tools, imports eligible existing remote MCP servers, routes supported models for budgets, and enables supported live console control. Fresh approval gates start off. Use the review editor to enable them. Cursor gets usage hooks. The optional runner question defaults to No.
+1. **Full onboarding** (default) connects tools, imports eligible existing remote MCP servers, routes supported models for budgets, enables supported live console control and native approval hooks, and installs a Preloop runner on the host. Pass `--no-approvals` or `--no-runner` to skip either step, subject to your organization’s runner policy.
 2. **Tools and approval hooks** (`--level native`) connects MCP tools and checks built-in actions such as shell commands and file edits.
 3. **MCP tools only** (`--level tools`) adds the Preloop MCP server and turns on remote control (prompts from the console; needs Node.js 20+ and npm, opt out with `--no-agent-control`). Configure its tools and rules in **Console → Tools**.
+
+New accounts start by auto-approving and recording escalated native tool calls. Local denials and explicit Preloop rules still apply. An admin can change the native tool approval default in **Console → Approvals**.
 
 Every level reports the agents and extensions found on the machine by default.
 The review shows the counts before setup. Skip with `--no-report-extensions`,
@@ -138,7 +140,7 @@ preloop policy apply <file>    # Apply a policy
 preloop approvals pending      # List approvals waiting on you
 ```
 
-To undo setup, run the offboard command printed in the receipt (`preloop agents offboard <name>`). Run `preloop runner setup` if you also want to run flows on this machine. For the meaning of each level and every flag, see [Onboarding levels](cli.md#onboarding-levels).
+To undo setup, run the offboard command printed in the receipt (`preloop agents offboard <name>`). If you skipped the Preloop runner, run `preloop runner setup` to add it later. For the meaning of each level and every flag, see [Onboarding levels](cli.md#onboarding-levels).
 
 ---
 

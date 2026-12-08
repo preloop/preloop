@@ -1079,9 +1079,9 @@ agent.invoke(
         </div>
 
         <p class="wizard-copy">
-          Full onboarding connects tools, routes supported models for budgets
-          and enables console control. You can also choose MCP with built-in
-          approval hooks or MCP only.
+          Full onboarding connects tools, enables supported approval hooks and
+          console control, routes supported models for budgets, and installs a
+          Preloop runner on this machine.
         </p>
 
         ${this.renderActions(!this.hideBack)}

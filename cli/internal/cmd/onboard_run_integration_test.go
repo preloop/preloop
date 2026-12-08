@@ -99,6 +99,38 @@ func TestUnattendedToolsOutcomes(t *testing.T) {
 	}
 }
 
+func TestDefaultOnboardingAppliesGatewayHooksAndRunner(t *testing.T) {
+	rig := newManualRigServer(t)
+	home := newManualRigHome(t)
+	f := onboardFixture{rig: rig, home: home}
+	agent := normalizeDiscoveredAgent(AgentConfig{
+		Name: "Claude Code", ConfigPath: home.settings, RuntimeState: string(agentRuntimeStatePresent),
+	})
+	sel, _, err := onboardSelectionFromFlags(selectionFlagsCommand(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	real := newRealOnboardRun(t, f, []AgentConfig{agent}, sel, "", true)
+	// The host service check must be independent of the test machine.
+	real.run.runnerInstalled = false
+	if err := real.run.execute(); err != nil {
+		t.Fatalf("%v\n%s", err, real.out)
+	}
+	state, err := loadLocalEnrollmentState(agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hooks := checkAgentHooks(agent, state); hooks.State != checkOK {
+		t.Fatalf("default approval hook status: %+v", hooks)
+	}
+	if state.ModelRoutingDisabled || real.runners != 1 {
+		t.Fatalf("default onboarding did not apply gateway and runner:\n%s", real.out)
+	}
+	if !strings.Contains(real.out.String(), "See model spend:") {
+		t.Fatalf("missing model spend receipt:\n%s", real.out)
+	}
+}
+
 // protects=a subscription login is refused under --yes before anything is
 // created; fails_when=the single-agent command returns another error, or
 // any request that is not a GET is sent; no_claim=the fake API stands in
@@ -629,7 +661,7 @@ func TestNativeReviewSaysWhatApprovalHooksDo(t *testing.T) {
 	real := newRealOnboardRun(t, f, []AgentConfig{f.home.agent}, sel, "", true)
 	real.run.showReview(real.run.plan())
 	output := real.out.String()
-	for _, want := range []string{"Review setup (native)", "Approval hooks: shell commands", "nobody answers is declined"} {
+	for _, want := range []string{"Review setup (native)", "Approval hooks: Preloop checks shell commands", "auto-approve escalations"} {
 		if !strings.Contains(output, want) {
 			t.Fatalf("the native review misses %q:\n%s", want, output)
 		}

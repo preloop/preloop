@@ -302,7 +302,8 @@ describe('PreloopDeployWizard custom agent path', () => {
       ).to.include(
         `https://preloop.ai/install/cli | PRELOOP_URL='${window.location.origin}' sh`
       );
-      expect(restored.shadowRoot!.textContent).to.include('Full onboarding');
+      expect(restored.shadowRoot!.textContent).to.include('approval hooks');
+      expect(restored.shadowRoot!.textContent).to.include('Preloop runner');
     } finally {
       history.replaceState(history.state, '', url);
     }

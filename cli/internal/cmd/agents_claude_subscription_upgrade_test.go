@@ -131,10 +131,14 @@ func TestClaudeSubscriptionSyncWorksOutsideEnrollmentVersionRange(t *testing.T) 
 	}
 }
 
-func TestFreshClaudeDefaultEnrollsWithSyncOnlyToolHook(t *testing.T) {
+func TestFreshClaudeApprovalOptOutKeepsSubscriptionSyncHooks(t *testing.T) {
 	f := newClaudeSubscriptionFixture(t)
 	f.home.agent.RuntimeState = string(agentRuntimeStatePresent)
-	real := newRealOnboardRun(t, f, []AgentConfig{f.home.agent}, testSelection("full"), strings.Repeat("\n", 8), false)
+	sel, _, err := onboardSelectionFromFlags(selectionFlagsCommand(t, "--no-approvals", "--no-runner", "--no-report-extensions"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	real := newRealOnboardRun(t, f, []AgentConfig{f.home.agent}, sel, strings.Repeat("\n", 8), false)
 	real.run.single = true
 	real.run.base.SkipLiveValidate = true
 	real.run.base.LiveValidate = false
@@ -147,11 +151,11 @@ func TestFreshClaudeDefaultEnrollsWithSyncOnlyToolHook(t *testing.T) {
 	}
 	for _, event := range append([]string{"SessionStart", "UserPromptSubmit"}, claudeSubscriptionToolHookEvents...) {
 		if len(asArrayValue(lookupValue(doc, "hooks", event))) != 1 {
-			t.Fatalf("default enrollment needs one %s hook", event)
+			t.Fatalf("subscription sync needs one %s hook", event)
 		}
 	}
 	if nativeApprovalGatesInstalled(f.home.agent) {
-		t.Fatal("default enrollment must leave approvals off")
+		t.Fatal("approval opt-out must leave approval hooks off")
 	}
 }
 

@@ -179,17 +179,19 @@ preloop agents onboard --unattended \
 
 | Level | What changes |
 | --- | --- |
-| **Full onboarding** (`full`, default) | Connects MCP, imports eligible remote MCP servers and routes supported models for costs, budgets and model rules. Enables console control for supported agents. Fresh native approval gates start off. An interactive re-enrollment keeps installed gates. Cursor gets usage hooks. |
-| **Tools and approval hooks** (`native`) | Adds MCP and hooks for built-in tools such as shell commands and file edits. With no matching rule, a client denial stands, recognized reads and client-allowed calls proceed, and other calls ask for approval. |
+| **Full onboarding** (`full`, default) | Connects MCP, imports eligible remote MCP servers and routes supported models for costs, budgets and model rules. Enables supported console control and built-in approval hooks, and installs a Preloop runner on the host. |
+| **Tools and approval hooks** (`native`) | Adds MCP and hooks for built-in tools such as shell commands and file edits. With no matching rule, a client denial stands, recognized reads and client-allowed calls proceed, and other calls follow the account’s native approval setting. |
 | **MCP tools only** (`tools`) | Adds the Preloop MCP entry with an undo backup and turns on remote control. The servers, rules, approvals and audit in your console apply to calls through that entry. `--no-agent-control` leaves remote control off. |
 
 At a terminal, choose a level and name the agents to configure. A run started
 with an agent name or `--agents` reviews that selection directly. Otherwise,
 enter agent numbers. Pressing Enter at an empty selection ends setup.
-The full path asks about the optional runner (default No). At the review,
+Full onboarding defaults to installing a Preloop runner. Its default flow execution consent is to ask before running a flow. At the review,
 press Enter to confirm, `n` to cancel, `e` to edit or `?` for details.
 Every level includes the [machine's extension inventory](agent-discovery-reporting.md)
 unless the account or machine opts out.
+
+New accounts auto-approve and record escalated native tool calls by default. Local denials and explicit Preloop rules still apply. An admin can change **Native tool approvals (account default)** in **Console → Approvals**.
 
 When a model login cannot be used, full onboarding offers to continue for
 that agent without model routing. For scripts, `--allow-model-fallback`
@@ -202,16 +204,17 @@ tool-scoped API key. See [Connect your MCP client](getting-started/connect-mcp-c
 
 | Script option | Effect |
 | --- | --- |
-| `--level full` | Restore the full setup defaults. Use `--approvals` with this level to enable built-in approval gates. |
+| `--level full` | Use the full setup defaults, including built-in approval hooks and a Preloop runner. |
 | `--level tools`, `--no-model-routing` | MCP entry and remote control, no model routing |
 | `--level native`, `--governance-only`, `--approvals` | MCP entry and built-in tool checks |
+| `--no-approvals` | Skip or remove built-in approval hooks while keeping the rest of full or spend setup. |
 | `--level spend`, `--model <alias>` | Explicit model-and-hooks setup for compatibility. Console control can be added separately. Pass `--approvals=false` to remove native approval gates explicitly. |
 | `--agents <id,id>`, or one positional agent | Limit the selection. `--all` selects runnable agents. With explicit `--agent-control` it also refreshes outdated console control for previously connected agents whose executable could not be verified. |
 | `--name <text>` | Choose the display name for a single agent |
 | `--import-mcp` | Import supported existing remote MCP servers. Full onboarding does this by default; use `--import-mcp=false` to skip. |
 | `--agent-control` | Enable sending prompts to supported agents from the console. Also available later with `preloop agents control enable "<agent>"`. The Agent Control plugin needs Node.js 20 or newer and npm. Every level except `native` (`full`, `tools` and `spend`) enables control by default, also under `--yes`. Use `--no-agent-control` to skip. |
 | `--report-extensions` or `PRELOOP_DISCOVERY_REPORT=1` | Send a device and extension inventory for console review. Full onboarding sends this by default. Disable with `--no-report-extensions` or `PRELOOP_DISCOVERY_REPORT=0`. `--no-extension-content` omits redacted extension text. |
-| `--runner` | Install the flow runner. A runner can also be added later with `preloop runner setup`. Organization runner requirements still apply. |
+| `--runner`, `--no-runner` | Include or skip Preloop runner setup. Full onboarding includes it by default. Organization runner requirements still apply. You can install it later with `preloop runner setup`. |
 | `--verbose`, `--explain` | Print detailed planning and results |
 | `--dry-run` | Preview without applying |
 

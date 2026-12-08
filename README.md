@@ -42,7 +42,7 @@ No SDK and no changes to agent code. Works with Claude Code, Codex CLI, OpenCode
 curl -fsSL https://preloop.ai/install/cli | sh
 ```
 
-Run it in a terminal on macOS, Linux or WSL. The installer signs you in to Preloop Cloud (there is a free plan), lists the agents it finds on the machine and offers to onboard them. It backs up each agent's settings first and prints the undo command. Windows PowerShell: `irm https://preloop.ai/install/cli.ps1 | iex`.
+Run it in a terminal on macOS, Linux or WSL. The installer signs you in to Preloop Cloud (there is a free plan), lists the agents it finds on the machine and offers to onboard them. Full onboarding sets up supported approval hooks and model spend tracking, plus a Preloop runner on the host. It backs up each agent's settings first and prints the undo command. Windows PowerShell: `irm https://preloop.ai/install/cli.ps1 | iex`.
 
 <p align="center">
   <img alt="Preloop onboarding local agents: Claude Code, Codex CLI, Cursor, Gemini CLI, Hermes and OpenClaw appear on the agents canvas as they connect" src="frontend/public/assets/screenshots/quickstart/dark/agents-onboarding.webp" style="width: 100%; max-width: 720px; border-radius: 12px;" />
