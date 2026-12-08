@@ -377,11 +377,7 @@ Cancelled the pending setup for Claude Code.
   This machine: /home/agent/.claude/settings.json does not point at Preloop; nothing to change.
 ```
 
-When the read-only file already holds the Preloop hooks and nothing else of the setup, cancel leaves them in place: they hold no key, and onboarding again reuses them without a new owner step. Until then, Claude Code refuses the tool calls it would ask permission for. Remove the `hooks` block only if the machine will not be onboarded again.
-
-```text
-  This machine: the Preloop hooks in /home/agent/.claude/settings.json can stay: they hold no key, and onboarding again reuses them.
-```
+If a read-only file still contains hooks after cancellation, the CLI identifies the file and keeps its recovery record. Make the file writable or edit it on the host. Finish local cleanup with `preloop agents offboard "Claude Code" --local-only`.
 
 When `~/.preloop` is not writable, add `--resume-token <token>` so the CLI knows which setup to cancel.
 
@@ -438,10 +434,11 @@ Manual removal for Claude Code
   This machine: you removed the Preloop block from /home/jane/.claude/settings.json (checked).
 ```
 
-Two flags cover the cases where the machine cannot be put back fully:
+These flags control local cleanup and login recovery.
 
 | Flag | Effect |
 |------|--------|
+| `--local-only` | Restores the recorded local changes offline. Run regular offboard when connected to recover any server-held login and revoke the enrollment key. |
 | `--server-only` | Removes the Preloop side even though the file still holds the Preloop block. The result reads `NOT offboarded on this machine; the Preloop side was removed`, and the command exits non-zero. The key in the file no longer works, so the agent fails until you remove the block |
 | `--no-login-restore` | Skips writing the live subscription login back to this machine. Use it when the credentials file is read-only or shared. The login Preloop holds is discarded: sign in again afterwards with `claude auth login --claudeai` |
 

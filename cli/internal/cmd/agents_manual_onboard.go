@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bufio"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -61,7 +60,8 @@ type onboardingRollback struct {
 	credentialIDs []string
 	armed         bool
 	// restoreLocal undoes local writes made before the failure.
-	restoreLocal func() error
+	restoreLocal       func() error
+	createdDuringApply *onboardingCreatedResources
 }
 
 // snapshotOnboardingPriorState records the agent and the models that exist
@@ -115,8 +115,10 @@ func (r *onboardingRollback) run(output io.Writer, cause error) {
 		return
 	}
 	r.armed = false
+	localOK := true
 	if r.restoreLocal != nil {
 		if err := r.restoreLocal(); err != nil {
+			localOK = false
 			printManualLine(output, "  Local cleanup: could not restore the previous configuration: %v", err)
 		} else {
 			printManualLine(output, "  Local cleanup: previous configuration restored.")
@@ -125,7 +127,12 @@ func (r *onboardingRollback) run(output io.Writer, cause error) {
 	if r.agentID == "" {
 		return
 	}
-	created := r.created()
+	created := onboardingCreatedResources{}
+	if r.createdDuringApply != nil {
+		created = *r.createdDuringApply
+	} else {
+		created = r.created()
+	}
 	if created.empty() {
 		return
 	}
@@ -149,7 +156,7 @@ func (r *onboardingRollback) run(output io.Writer, cause error) {
 	if agentOutcome == "" {
 		agentOutcome = "kept"
 	}
-	if response.reportRetainedSubscriptions(output) {
+	if response.reportRetainedSubscriptions(output) || !localOK {
 		printManualLine(output, "  Server cleanup: removed %d agent key(s) and %d model(s); agent %s.", response.Removed.Credentials, response.Removed.AIModels, agentOutcome)
 		return
 	}
@@ -160,80 +167,6 @@ func (r *onboardingRollback) run(output io.Writer, cause error) {
 		response.Removed.AIModels,
 		agentOutcome,
 	)
-}
-
-// snapshotLocalFilesForRollback records the files onboarding is about to
-// write as they are now, and returns a function that puts them back. It
-// restores this run's starting point, not the pre-Preloop backup, so undoing
-// a failed re-onboarding leaves the previous working enrollment intact.
-func snapshotLocalFilesForRollback(agent AgentConfig, opts managedEnrollmentOptions) func() error {
-	type snapshot struct {
-		path    string
-		data    []byte
-		existed bool
-		mode    os.FileMode
-	}
-	paths := []string{agent.ConfigPath}
-	// Approval and usage hooks live in their own file for some agents, and
-	// the hook reads a credential file under ~/.preloop. Both would keep
-	// pointing at a revoked key if they were not put back.
-	if source := permissionSourceForAgent(agent); (opts.Level != "tools" || opts.RemoveApprovals) && source != "" && !isExtensionHarness(agent) {
-		if hookPath, err := approvalHookConfigPath(source); err == nil && hookPath != "" {
-			paths = append(paths, hookPath)
-		}
-		if credentialPath, err := permissionHookCredentialPath(agent); err == nil && credentialPath != "" {
-			paths = append(paths, credentialPath)
-		}
-	}
-	if isClaudeCodeAgent(agent) {
-		paths = append(paths, claudeUserConfigPath(agent))
-		if !opts.NoAgentControl {
-			paths = append(paths, claudeControlConfigPath())
-		}
-	} else if isCodexCLIAgent(agent) && !opts.NoAgentControl {
-		paths = append(paths, codexControlConfigPath())
-	}
-	var snapshots []snapshot
-	seen := map[string]bool{}
-	for _, path := range paths {
-		cleaned := filepath.Clean(path)
-		if seen[cleaned] {
-			continue
-		}
-		seen[cleaned] = true
-		item := snapshot{path: path, mode: 0o600}
-		if info, err := os.Stat(path); err == nil {
-			data, readErr := os.ReadFile(path)
-			if readErr != nil {
-				// Unreadable: leave it alone rather than guess its content.
-				continue
-			}
-			item.data, item.existed, item.mode = data, true, info.Mode().Perm()
-		}
-		snapshots = append(snapshots, item)
-	}
-	return func() error {
-		var failures []string
-		for _, item := range snapshots {
-			var err error
-			if item.existed {
-				current, readErr := os.ReadFile(item.path)
-				if readErr == nil && string(current) == string(item.data) {
-					continue
-				}
-				err = os.WriteFile(item.path, item.data, item.mode)
-			} else if removeErr := os.Remove(item.path); removeErr != nil && !os.IsNotExist(removeErr) {
-				err = removeErr
-			}
-			if err != nil {
-				failures = append(failures, fmt.Sprintf("%s: %v", item.path, err))
-			}
-		}
-		if len(failures) > 0 {
-			return errors.New(strings.Join(failures, "; "))
-		}
-		return nil
-	}
 }
 
 // manualApplySupported reports whether agent's configuration can be handed
@@ -363,6 +296,8 @@ func resolveManualBundleDir(
 // manualEnrollmentInputs carries the state executeManagedEnrollment has built
 // by the time it would write local files.
 type manualEnrollmentInputs struct {
+	priorLedger            configImage
+	files                  configSnapshot
 	ImportedServers        []string
 	Client                 *api.Client
 	Agent                  AgentConfig
@@ -699,7 +634,8 @@ func prepareManualStep(in *manualEnrollmentInputs) (step *manualStep, done bool,
 
 	var backupState *localEnrollmentState
 	if stateWritable {
-		backupState, err = createLocalEnrollmentBackup(agent, in.ConfigExisted, in.OriginalBytes, in.Plan)
+		fresh := in.Rollback.priorAgent != nil && in.Rollback.priorAgent.LifecycleState == "decommissioned"
+		backupState, err = enrollmentBackup(agent, in.ConfigExisted, in.OriginalBytes, in.Plan, fresh)
 		if err != nil {
 			return nil, false, err
 		}
@@ -718,6 +654,27 @@ func prepareManualStep(in *manualEnrollmentInputs) (step *manualStep, done bool,
 	plan, notes, err := buildManualApplyPlan(in)
 	if err != nil {
 		return nil, false, err
+	}
+
+	if backupState != nil {
+		writes, err := in.files.writes()
+		if err != nil {
+			return nil, false, err
+		}
+		for _, file := range plan.Files {
+			if file.full == nil {
+				continue
+			}
+			before, ok := in.files[file.Path]
+			if !ok {
+				continue
+			}
+			data := []byte(renderConfigBlock(file.Format, file.full) + "\n")
+			writes = append(writes, configWrite{file.Path, before, configImage{true, data, before.Mode}})
+		}
+		if err := storeConfigWrites(backupState, writes); err != nil {
+			return nil, false, err
+		}
 	}
 
 	managedConfig := mergeStringMaps(in.Plan.SanitizedManaged, map[string]interface{}{
@@ -772,6 +729,7 @@ func prepareManualStep(in *manualEnrollmentInputs) (step *manualStep, done bool,
 	if stateWritable {
 		if backupState != nil {
 			backupState.EnrollmentID = enrollment.ID
+			backupState.PendingPrior = &in.priorLedger
 			// Compare later reads with what the person was asked to write,
 			// not with the document before hooks were added or removed.
 			if intended, copyErr := deepCopyMap(plan.intended); copyErr == nil && intended != nil {

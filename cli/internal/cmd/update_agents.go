@@ -254,6 +254,9 @@ func updateAgentIntegrationsFromState(cmd *cobra.Command) error {
 						opts.AllowedModels = governanceAllowedModels(governance.Config)
 					}
 				}
+				if opts.DeferLiveValidate {
+					entry.agent.deferredProbe = &enrollmentProbeTransaction{}
+				}
 				if err := refreshInstalledAgent(entry.agent, opts); err != nil {
 					failures = append(failures, fmt.Errorf("%s: %w", resolveAgentDisplayName(entry.agent), err))
 				} else if opts.DeferLiveValidate {

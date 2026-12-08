@@ -135,14 +135,3 @@ func forgetRevokedLocalKey(agent AgentConfig, tokenSHA256 string) {
 		_ = removeClaudeCodeManagedMCPServer(agent)
 	}
 }
-
-// onlyPreloopHooksRemain is true when the Preloop hook commands are all that
-// is left of the setup in the file. They hold no key.
-func onlyPreloopHooksRemain(agent AgentConfig, baseURL string) bool {
-	doc, err := loadJSONDocument(agent.ConfigPath)
-	if err != nil {
-		return false
-	}
-	references := preloopReferencesIn(agent, doc, baseURL)
-	return len(references) == 1 && references[0] == "hooks (Preloop hook commands)"
-}
