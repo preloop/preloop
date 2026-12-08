@@ -269,6 +269,13 @@ older server that does not know the field gets the report again without it.
 The console shows the latest values on the device page; an admin can set a
 label that overrides the hostname everywhere in the console.
 
+Choose **Delete device** on that page to erase its discovery reports, discovered
+agents, extension inventory and fleet findings. This also detaches the discovery
+fingerprint from any runner registration. The API accepts
+`DELETE /api/v1/agents/discovery-devices/{fingerprint}` with `manage_agents`
+permission and records the deletion in the audit log. A new report can add the
+device again.
+
 The API also accepts optional `candidates[].agent_version`; the current CLI
 report builder does not populate it. Optional evidence fields and the exact
 hash inputs are documented in the [collector field inventory](endpoint-coverage.md#fields-and-data-paths).

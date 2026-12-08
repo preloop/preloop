@@ -53,6 +53,7 @@ function deps(overrides: Partial<DeviceDetailDeps> = {}): DeviceDetailDeps {
       }) as never,
     access: async () => ({ view: true, manage: true }),
     fleet: async () => ({ view: false }),
+    deleteDevice: sinon.stub().resolves(),
     setLabel: sinon
       .stub()
       .resolves({ ...DEVICE, label: 'Build box', name: 'Build box' }),
@@ -165,6 +166,35 @@ describe('compliance-device-view', () => {
       deps({ access: async () => ({ view: true, manage: false }) })
     );
     expect(q(viewer, '[data-testid="device-label"]')).to.equal(null);
+  });
+
+  it('asks before deleting the selected device and clears the detail on success', async () => {
+    const d = deps();
+    const el = await render(d);
+    q(el, 'sl-button.delete-device')!.click();
+    await waitUntil(() =>
+      document
+        .querySelector('confirm-dialog')
+        ?.shadowRoot?.querySelector('sl-dialog[open]')
+    );
+    const dialog = document.querySelector('confirm-dialog')!;
+    expect(dialog.textContent || dialog.shadowRoot!.textContent).to.contain(
+      'findings'
+    );
+    expect((d.deleteDevice as sinon.SinonStub).called).to.equal(false);
+    (
+      dialog.shadowRoot!.querySelector(
+        'sl-button[variant="danger"]'
+      ) as HTMLElement
+    ).click();
+    await waitUntil(() => q(el, '[data-testid="not-found"]'));
+    expect((d.deleteDevice as sinon.SinonStub).firstCall.args).to.deep.equal([
+      FP,
+    ]);
+    const viewer = await render(
+      deps({ access: async () => ({ view: true, manage: false }) })
+    );
+    expect(q(viewer, 'sl-button.delete-device')).to.equal(null);
   });
 
   it('links the fleet page only with fleet access', async () => {

@@ -1752,12 +1752,10 @@ class TestApiKeyEndpoints:
 
         try:
             with patch("preloop.api.auth.router.crud_api_key") as mock_crud:
-                mock_crud.get_by_id_and_user.return_value = None
+                mock_crud.delete_for_owner.return_value = False
 
                 response = client.delete(f"/auth/api-keys/{uuid.uuid4()}")
 
-            # The endpoint catches Exception and returns 500
-            # But HTTP 404 gets raised before that
-            assert response.status_code in [404, 500]
+            assert response.status_code == 404
         finally:
             app.dependency_overrides.clear()
