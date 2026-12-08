@@ -933,6 +933,19 @@ describe('Claude organization settings', () => {
     });
   });
 
+  // protects=the transfer warning is visible when the form sits in the collapsed "Connect another organization" section; fails_when=the section stays closed and hides it; no_claim=none.
+  it('opens the add-another section to show the transfer warning', async () => {
+    const el = await view();
+    const section = el.shadowRoot!.querySelector(
+      'sl-details.add-another'
+    ) as HTMLElement & { open: boolean };
+    expect(section.open).to.equal(false);
+    (el as unknown as { transferWarning: string }).transferWarning =
+      'This Claude organization is connected in another Preloop account.';
+    await el.updateComplete;
+    expect(section.open).to.equal(true);
+  });
+
   it('refuses text without a UUID before calling the server', async () => {
     rows = [];
     const el = await view();

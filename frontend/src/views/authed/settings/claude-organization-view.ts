@@ -960,7 +960,7 @@ export class ClaudeOrganizationView extends LitElement {
               <sl-details
                 class="card add-another"
                 summary="Connect another organization"
-                ?open=${!!this.formError}
+                ?open=${!!this.formError || !!this.transferWarning}
                 >${this.renderForm()}</sl-details
               >`
           : nothing
