@@ -37,6 +37,13 @@ FAILURES=0
 
 compose() { docker compose "$@"; }
 
+# Defaults identify the sandbox by its short hostname.
+claude_display_name() {
+  local host
+  host=$(compose exec -T "$1" hostname -s | tr '[:upper:]' '[:lower:]')
+  printf 'Claude Code on %s' "$host"
+}
+
 # Keys never reach a transcript, even throwaway ones from the local stack.
 redact() {
   sed -E \
@@ -321,6 +328,8 @@ JSON
 variant_ro_settings() {
   local svc=agent-ro-settings
   begin ro-settings "settings.json bind-mounted read-only from the host, ~/.preloop writable, login done inside the container"
+  local display_name
+  display_name=$(claude_display_name "$svc")
   # "A login done inside the container": a synthetic credentials file the
   # mock accepts. This is setup, not part of what the user types.
   compose exec -T "$svc" bash -c 'umask 077; cat > ~/.claude/.credentials.json' <<JSON
@@ -346,8 +355,8 @@ JSON
   expect "copy this prepared file over it (it keeps the file's other settings):"
   expect "Saved (mode 0600, contains the agent key):"
   expect "To merge by hand or apply it another way: --explain."
-  expect "Waiting for local configuration: Claude Code is NOT onboarded yet."
-  expect 'Finish:  preloop agents onboard --resume "Claude Code"'
+  expect "Waiting for local configuration: $display_name is NOT onboarded yet."
+  expect "Finish:  preloop agents onboard --resume \"$display_name\""
   refute "Alternative A"
   refute "export ANTHROPIC_API_KEY"
   expect_key_blocks 0
@@ -421,7 +430,7 @@ SH
   expect "Manual removal for Claude Code"
   expect "replace it with the prepared file, or make the changes below"
   expect "Nothing has been changed in Preloop yet"
-  expect 'Repeat:  preloop agents offboard "Claude Code"'
+  expect "Repeat:  preloop agents offboard \"$display_name\""
   refute "✓ Offboarded"
   host "cp <complete result from the sandbox> state/ro-settings/claude/settings.json"
   compose exec -T "$svc" bash -c 'cat ~/.preloop/manual-setup/*-offboard/settings.json' > "$OUT/.ro-settings.offboard.json"
@@ -1072,11 +1081,13 @@ trap cleanup EXIT
 variant_ro_native() {
   local svc=agent-ro-settings
   begin ro-native "native tool governance, settings.json bind-mounted read-only, no managed hook in the image"
+  local display_name
+  display_name=$(claude_display_name "$svc")
   run_tty "$svc" '\nlater\n' "preloop agents onboard 'Claude Code' --level native"
   expect_status 3
   expect "Manual step for Claude Code"
   expect "copy this prepared file over it (it keeps the file's other settings):"
-  expect 'Finish:  preloop agents onboard --resume "Claude Code"'
+  expect "Finish:  preloop agents onboard --resume \"$display_name\""
   refute '"hooks"'
   expect_key_blocks 0
   expect_manual_step_rows 39
@@ -1376,6 +1387,8 @@ PY
 variant_project_scope() {
   local svc=agent-extensions
   begin project-scope "project skills are inventoried from onboarding and from a report run in the project"
+  local display_name
+  display_name=$(claude_display_name "$svc")
   compose exec -T "$svc" bash -c 'umask 077; cat > ~/.claude/settings.json' <<'JSON'
 {
   "model": "claude-sonnet-4-5",
