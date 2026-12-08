@@ -161,6 +161,61 @@ async def test_sweep_respects_ownership_and_failed_retention(
 
 
 @pytest.mark.asyncio
+async def test_start_is_observed_from_the_agent_container_not_the_image(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pulled image with the container still waiting has not started."""
+    from types import SimpleNamespace as Record
+
+    from kubernetes_asyncio.client.rest import ApiException
+
+    agent = ContainerAgentExecutor("fixture", {}, "image", use_kubernetes=True)
+    agent._k8s_core_api = AsyncMock()
+    status = AsyncMock(return_value="STARTING")
+    monkeypatch.setattr(agent, "_read_status", status)
+    assert agent.start_observed is None
+
+    def pod(**state: object) -> Record:
+        fields = {"running": None, "terminated": None, "waiting": None, **state}
+        return Record(
+            items=[
+                Record(
+                    status=Record(
+                        container_statuses=[
+                            Record(name="agent", state=Record(**fields))
+                        ]
+                    )
+                )
+            ]
+        )
+
+    await agent.get_status("fixture")
+    assert agent.start_observed is False
+
+    # Image ready, so the Job reads as RUNNING, but the container is waiting.
+    status.return_value = "RUNNING"
+    agent._k8s_core_api.list_namespaced_pod.return_value = pod(
+        waiting=Record(reason="ContainerCreating")
+    )
+    await agent.get_status("fixture")
+    assert agent.start_observed is False
+
+    agent._k8s_core_api.list_namespaced_pod.side_effect = ApiException(status=500)
+    await agent.get_status("fixture")
+    assert agent.start_observed is None
+
+    agent._k8s_core_api.list_namespaced_pod.side_effect = None
+    agent._k8s_core_api.list_namespaced_pod.return_value = pod(running=Record())
+    await agent.get_status("fixture")
+    assert agent.start_observed is True
+
+    # Settled: later reads do not ask the API server again.
+    calls = agent._k8s_core_api.list_namespaced_pod.await_count
+    await agent.get_status("fixture")
+    assert agent._k8s_core_api.list_namespaced_pod.await_count == calls
+
+
+@pytest.mark.asyncio
 async def test_kubelet_pull_timeout_reports_reason_and_stops_job(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -279,6 +279,52 @@ async def test_one_deadline_covers_startup_monitoring_and_retries(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("starts", [False, True, None])
+async def test_a_container_that_never_starts_is_a_runner_failure(
+    db_session, flow, clock, starts
+):
+    """A pod stuck before start is not reported as the flow's timeout.
+
+    ``None`` is a monitor that never learned either way (it resumed after a
+    handoff with the budget already spent): it must not claim no work ran.
+    """
+    executor = _slow_executor(clock, [])
+    executor.start_observed = starts
+    executor.pull_wait_reason = None
+    status = AgentStatus.STARTING if starts is False else AgentStatus.RUNNING
+
+    async def get_status(_reference):
+        clock.advance(SLOW_STATUS)
+        return status
+
+    executor.get_status = AsyncMock(side_effect=get_status)
+    orchestrator = _orchestrator(db_session, flow)
+
+    with (
+        patch(
+            "preloop.services.flow_orchestrator.create_executor_for_execution",
+            return_value=executor,
+        ),
+        patch.object(orchestrator_module.settings, "flow_execution_max_attempts", 1),
+    ):
+        await orchestrator.run()
+
+    row = orchestrator.execution_log
+    db_session.refresh(row)
+    assert row.status == "FAILED"
+    executor.stop.assert_awaited()
+    if starts is not False:
+        assert row.failure_category == "timeout"
+        assert "timed out after" in row.error_message
+        return
+    assert row.failure_category == "runner_unavailable"
+    assert "did not start the agent container" in row.error_message
+    assert "timeout_seconds will not help" in row.error_message
+    assert row.result is None
+    assert len(_milestones(orchestrator, "agent_never_started")) == 1
+
+
+@pytest.mark.asyncio
 async def test_slow_status_calls_spend_the_budget(db_session, flow, clock):
     """Time inside status calls counts: the run ends near the deadline."""
     status_calls: List[datetime] = []

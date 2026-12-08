@@ -10359,6 +10359,36 @@ class FlowExecutionOrchestrator:
                     "result": None,
                 }
 
+            # A container that never left STARTING did no work: there is no
+            # artifact to capture and the flow's budget was not the problem.
+            # An image pull still in progress keeps its own message below.
+            if getattr(agent_executor, "start_observed", None) is False and not getattr(
+                agent_executor, "pull_wait_reason", None
+            ):
+                from preloop.services.flow_failure_messages import (
+                    AGENT_NEVER_STARTED,
+                )
+
+                self.execution_logger.log_milestone(
+                    "agent_never_started", {"elapsed_seconds": elapsed}
+                )
+                try:
+                    await agent_executor.stop(session_reference)
+                except Exception as error:
+                    logger.warning(
+                        "Could not remove the unstarted agent %s: %s",
+                        session_reference,
+                        type(error).__name__,
+                    )
+                return {
+                    "status": "FAILED",
+                    "failure_category": "runner_unavailable",
+                    "error_message": AGENT_NEVER_STARTED.format(wait_seconds=elapsed),
+                    "actions_taken": self.execution_logger.get_actions_taken(),
+                    "mcp_usage_logs": self.execution_logger.get_mcp_usage_logs(),
+                    "result": None,
+                }
+
             try:
                 self._record_completion(
                     finalization_started_at=datetime.now(timezone.utc).isoformat()

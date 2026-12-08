@@ -46,6 +46,11 @@ RUNNER_UNAVAILABLE = (
     "No runner in pool {pool!r} picked up this execution after {wait_seconds} seconds. "
     "Check that a runner is online and eligible for this pool."
 )
+AGENT_NEVER_STARTED = (
+    "The runner did not start the agent container within {wait_seconds} seconds, "
+    "so no work ran. This is a runner startup failure, not this flow's "
+    "timeout: raising timeout_seconds will not help."
+)
 CI_AUTHORIZATION_DENIED = "Restricted CI authorization denied"
 CI_FLOW_DENIED = "Restricted CI flow denied"
 CI_REVIEW_DENIED = "Restricted CI review denied"
@@ -59,6 +64,7 @@ FAILURE_MESSAGE_CATEGORIES: dict[str, str] = {
     NATIVE_RESULT_SCHEMA_REQUIRED: "flow_config",
     AGENT_REPORTED_FAILURE: "agent_reported_failure",
     RUNNER_UNAVAILABLE: "runner_unavailable",
+    AGENT_NEVER_STARTED: "runner_unavailable",
     AGENT_TOOL_LOOP: "agent_tool_loop",
     CI_AUTHORIZATION_DENIED: "ci_authorization",
     CI_FLOW_DENIED: "ci_authorization",
