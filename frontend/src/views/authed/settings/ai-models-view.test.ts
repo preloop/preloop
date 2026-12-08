@@ -1,3 +1,4 @@
+import { invalidateApiCaches } from '../../../api';
 import { formatUsd } from '../../../utils/money';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
@@ -19,9 +20,11 @@ describe('AIModelsView', () => {
   let subscribeStub: sinon.SinonStub;
   let overviewGate: Promise<void> | null;
   let catalogueGate: Promise<void> | null;
+  let accountId: string;
 
   beforeEach(() => {
     overviewGate = catalogueGate = null;
+    accountId = 'models-account';
     localStorage.removeItem('preloop.models.view_mode');
     localStorage.setItem('accessToken', 'test-access-token');
     localStorage.setItem('refreshToken', 'test-refresh-token');
@@ -33,7 +36,7 @@ describe('AIModelsView', () => {
         return new Response(
           JSON.stringify({
             id: 'models-reader',
-            account_id: 'models-account',
+            account_id: accountId,
             permissions: null,
           }),
           {
@@ -150,6 +153,7 @@ describe('AIModelsView', () => {
           .textContent
       ).to.contain('Refreshing model data');
       expect(element['modelOverview'].size).to.equal(0);
+      expect(element['getPricingSourceLabel']('model-1')).to.equal('—');
       release();
       await waitUntil(() => element['modelOverview'].size > 0);
     } finally {
@@ -198,6 +202,30 @@ describe('AIModelsView', () => {
       reopened?.remove();
       release();
     }
+  });
+
+  it('keeps an open edit and its rows across a same-identity token refresh', async () => {
+    const element = await fixture<AIModelsView>(
+      html`<ai-models-view></ai-models-view>`
+    );
+    await waitUntil(() => !element['refreshing']);
+    const model = element.modelTable.rows[0];
+    element.openEditModal(model);
+    expect(element['isModalOpen']).to.be.true;
+
+    const before = fetchStub.callCount;
+    localStorage.setItem('accessToken', 'rotated-models-token');
+    invalidateApiCaches();
+    await waitUntil(
+      () => fetchStub.callCount > before && !element['refreshInFlight']
+    );
+    expect(element['isModalOpen']).to.be.true;
+    expect(element['editingModel']?.id).to.equal(model.id);
+
+    accountId = 'different-account';
+    invalidateApiCaches();
+    await waitUntil(() => !element['refreshInFlight']);
+    expect(element['isModalOpen']).to.be.false;
   });
 
   it('pages the model list at ten by default (#1585)', async () => {

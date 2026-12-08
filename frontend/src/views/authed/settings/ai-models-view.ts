@@ -34,6 +34,7 @@ import {
   readConsoleSnapshot,
   removeConsoleSnapshots,
   writeConsoleSnapshot,
+  type ConsoleSnapshotScope,
 } from '../../../utils/console-snapshot';
 
 import {
@@ -229,6 +230,8 @@ export class AIModelsView extends LitElement {
   @state() private usageReady = false;
   @state() private usageUnavailable = false;
   private fetchGeneration = 0;
+  private snapshotScope: Promise<ConsoleSnapshotScope | null> =
+    Promise.resolve(null);
   private unsubscribeSnapshotReset: (() => void) | null = null;
 
   @state()
@@ -547,25 +550,48 @@ export class AIModelsView extends LitElement {
     this.narrowViewport = this.narrowViewportSubscription.matches;
     this.unsubscribeSnapshotReset = onApiCachesInvalidated(() => {
       const generation = ++this.fetchGeneration;
-      this.refreshInFlight = false;
-      this.models = [];
-      this.modelOverview = new Map();
-      this.isLoading = true;
-      this.catalogueFromSnapshot = false;
-      this.usageFromSnapshot = false;
-      this.usageReady = false;
-      this.priorFleetSpend = null;
-      this.priorFleetSpendWindow = null;
-      this.dismissals = [];
-      this.dismissalsSupported = false;
-      this.closeModal();
-      queueMicrotask(() => {
-        if (this.isConnected && this.fetchGeneration === generation)
-          void this.fetchModels();
+      if (!localStorage.getItem('accessToken')) {
+        this.resetIdentity();
+        this.refreshInFlight = false;
+        this.refreshing = false;
+        return;
+      }
+
+      // Invalidation also fires after routine token rotation. Resolve the
+      // new profile after the API finishes clearing its cached identity.
+      this.refreshInFlight = true;
+      const previous = this.snapshotScope;
+      queueMicrotask(async () => {
+        const [before, after] = await Promise.all([
+          previous,
+          getConsoleSnapshotScope(),
+        ]);
+        if (!this.isConnected || this.fetchGeneration !== generation) return;
+        if (!after || after.owner !== before?.owner) this.resetIdentity();
+        this.refreshInFlight = false;
+        void this.fetchModels();
       });
     });
     void this.fetchModels();
     this.connectRealtime();
+  }
+
+  private resetIdentity(): void {
+    this.snapshotScope = Promise.resolve(null);
+    this.models = [];
+    this.modelOverview = new Map();
+    this.isLoading = true;
+    this.catalogueFromSnapshot = false;
+    this.usageFromSnapshot = false;
+    this.usageReady = false;
+    this.priorFleetSpend = null;
+    this.priorFleetSpendWindow = null;
+    this.dismissals = [];
+    this.dismissalsSupported = false;
+    this.closeModal();
+    this.isDeleteConfirmOpen = false;
+    this.modelToDelete = null;
+    this.deleteRefusal = null;
   }
 
   disconnectedCallback(): void {
@@ -635,6 +661,7 @@ export class AIModelsView extends LitElement {
     this.usageUnavailable = false;
 
     const scope = getConsoleSnapshotScope(['view_ai_models']);
+    this.snapshotScope = scope;
     const priorWindow = this.getOverviewParams(1).startDate.slice(0, 10);
     const wantPrior =
       !options.preserveLoadingState &&
@@ -1076,8 +1103,10 @@ export class AIModelsView extends LitElement {
         return 'Priced by model config';
       case 'catalog':
         return 'Priced from catalog';
-      default:
+      case 'none':
         return 'No price set';
+      default:
+        return '—';
     }
   }
 
