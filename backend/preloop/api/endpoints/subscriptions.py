@@ -9,7 +9,7 @@ reason, so an empty page says why it is empty.
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Dict, List, Optional
+from typing import Annotated, Dict, List, Optional
 
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
@@ -18,12 +18,15 @@ from preloop.api.auth import get_current_active_user
 from preloop.api.common import get_account_for_user
 from preloop.models.crud import (
     crud_copilot_import_connection,
-    crud_subscription_quota,
+    provider_subscription,
     crud_user,
 )
 from preloop.models.db.session import get_db_session
-from preloop.models.models import Account, User
+from preloop.models import models
 from preloop.schemas.subscription_quota import (
+    ProviderSeatRead,
+    ProviderSubscriptionRead,
+    SubscriptionIdentity,
     SubscriptionAgent,
     SubscriptionListResponse,
     SubscriptionModel,
@@ -70,7 +73,7 @@ _CURSOR_NOTE = (
 )
 
 
-def _person(user: Optional[User]) -> Optional[SubscriptionPerson]:
+def _person(user: Optional[models.User]) -> Optional[SubscriptionPerson]:
     if user is None:
         return None
     return SubscriptionPerson(
@@ -81,8 +84,8 @@ def _person(user: Optional[User]) -> Optional[SubscriptionPerson]:
 @router.get("", response_model=SubscriptionListResponse)
 @require_permission("view_cost")
 def list_subscriptions(
-    account: Annotated[Account, Depends(get_account_for_user)],
-    current_user: User = Depends(get_current_active_user),
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> SubscriptionListResponse:
     """List every subscription login on the account with its latest quota.
@@ -96,23 +99,20 @@ def list_subscriptions(
         One row per stored subscription credential that a model uses, and a
         coverage note per provider.
     """
-    entries = [
-        entry
-        for entry in crud_subscription_quota.list_subscriptions(
-            db, account_id=account.id
-        )
-        if entry["models"] and entry["credential_type"] in _PROVIDERS
-    ]
-    users: Dict[str, Optional[User]] = {}
-
-    def user_for(user_id: Any) -> Optional[User]:
-        if user_id is None:
-            return None
-        key = str(user_id)
-        if key not in users:
-            users[key] = crud_user.get(db, key, account_id=str(account.id))
-        return users[key]
-
+    entries = provider_subscription.list_for_account(db, account.id)
+    user_ids = {
+        agent["owner_user_id"] for entry in entries for agent in entry["agents"]
+    }
+    user_ids.update(entry["quota"].last_user_id for entry in entries if entry["quota"])
+    user_ids.update(entry["subscription"].owner_user_id for entry in entries)
+    user_ids.update(entry["seat"].assigned_user_id for entry in entries)
+    user_ids.discard(None)
+    users = {
+        u.id: _person(u)
+        for u in crud_user.get_by_ids(db, account_id=str(account.id), user_ids=user_ids)
+    }
+    groups: dict[str, ProviderSubscriptionRead] = {}
+    seats: dict[str, ProviderSeatRead] = {}
     rows: List[SubscriptionRead] = []
     counts: Dict[str, int] = {"anthropic": 0, "openai-codex": 0}
     for entry in entries:
@@ -122,7 +122,7 @@ def list_subscriptions(
         agents = []
         owners: Dict[str, SubscriptionPerson] = {}
         for agent in sorted(entry["agents"], key=lambda a: a["name"] or ""):
-            owner = _person(user_for(agent["owner_user_id"]))
+            owner = users.get(agent["owner_user_id"])
             if owner is not None:
                 owners[owner.id] = owner
             agents.append(
@@ -137,7 +137,7 @@ def list_subscriptions(
         quota = entry["quota"]
         quota_read = None
         if quota is not None:
-            last_user = _person(user_for(quota.last_user_id))
+            last_user = users.get(quota.last_user_id)
             quota_read = SubscriptionQuotaRead(
                 source=quota.source,
                 status=quota.status,
@@ -149,12 +149,40 @@ def list_subscriptions(
                 last_agent_name=quota.last_agent_name,
             )
         secret = entry["secret"]
+        sub, seat, login = entry["subscription"], entry["seat"], entry["login"]
+        sub_id, seat_id = str(sub.id), str(seat.id)
+        if sub_id not in groups:
+            groups[sub_id] = ProviderSubscriptionRead(
+                id=sub_id,
+                provider=sub.provider,
+                provider_label=label,
+                plan_label=sub.plan_label,
+                plan_source=sub.plan_source,
+                origin=sub.origin,
+                owner=users.get(sub.owner_user_id),
+            )
+        if seat_id not in seats:
+            seats[seat_id] = ProviderSeatRead(
+                id=seat_id,
+                email=seat.email,
+                assigned_user=users.get(seat.assigned_user_id),
+                identity_source=seat.identity_source,
+            )
+            groups[sub_id].seats.append(seats[seat_id])
+        seats[seat_id].login_ids.append(str(secret.id))
         rows.append(
             SubscriptionRead(
                 id=str(secret.id),
                 provider=provider,
                 provider_label=label,
-                plan=None,
+                plan=sub.plan_label,
+                subscription_id=sub_id,
+                seat_id=seat_id,
+                identity=SubscriptionIdentity(
+                    email=seat.email,
+                    source=seat.identity_source,
+                    status=login.identity_status,
+                ),
                 credential_status=secret.status,
                 owners=list(owners.values()),
                 models=[
@@ -198,4 +226,8 @@ def list_subscriptions(
             note=_CURSOR_NOTE,
         ),
     ]
-    return SubscriptionListResponse(subscriptions=rows, providers=providers)
+    return SubscriptionListResponse(
+        subscriptions=rows,
+        providers=providers,
+        provider_subscriptions=list(groups.values()),
+    )

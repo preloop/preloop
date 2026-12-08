@@ -67911,6 +67911,79 @@ components:
       - next_after
       title: ProposalPage
       description: One bounded page of proposals visible to the operator.
+    ProviderSeatRead:
+      properties:
+        id:
+          type: string
+          title: Id
+        email:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Email
+        assigned_user:
+          anyOf:
+          - $ref: '#/components/schemas/SubscriptionPerson'
+          - type: 'null'
+        identity_source:
+          type: string
+          title: Identity Source
+        login_ids:
+          items:
+            type: string
+          type: array
+          title: Login Ids
+          description: Credential secret reference ids.
+      type: object
+      required:
+      - id
+      - email
+      - assigned_user
+      - identity_source
+      title: ProviderSeatRead
+      description: A provider identity and the credentials attached to it.
+    ProviderSubscriptionRead:
+      properties:
+        id:
+          type: string
+          title: Id
+        provider:
+          type: string
+          title: Provider
+        provider_label:
+          type: string
+          title: Provider Label
+        plan_label:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Plan Label
+        plan_source:
+          type: string
+          title: Plan Source
+        origin:
+          type: string
+          title: Origin
+        owner:
+          anyOf:
+          - $ref: '#/components/schemas/SubscriptionPerson'
+          - type: 'null'
+        seats:
+          items:
+            $ref: '#/components/schemas/ProviderSeatRead'
+          type: array
+          title: Seats
+      type: object
+      required:
+      - id
+      - provider
+      - provider_label
+      - plan_label
+      - plan_source
+      - origin
+      - owner
+      title: ProviderSubscriptionRead
+      description: A provider billing relationship within the current account.
     PruneRequest:
       properties:
         older_than_days:
@@ -76990,8 +77063,33 @@ components:
       - removed_models
       title: SubscriptionHandbackResult
       description: Family model names and the credential removed on confirmation.
+    SubscriptionIdentity:
+      properties:
+        email:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Email
+        source:
+          type: string
+          title: Source
+        status:
+          type: string
+          title: Status
+      type: object
+      required:
+      - email
+      - source
+      - status
+      title: SubscriptionIdentity
+      description: Identity evidence for one login.
     SubscriptionListResponse:
       properties:
+        provider_subscriptions:
+          items:
+            $ref: '#/components/schemas/ProviderSubscriptionRead'
+          type: array
+          title: Provider Subscriptions
         subscriptions:
           items:
             $ref: '#/components/schemas/SubscriptionRead'
@@ -77004,6 +77102,7 @@ components:
           title: Providers
       type: object
       required:
+      - provider_subscriptions
       - subscriptions
       - providers
       title: SubscriptionListResponse
@@ -77166,6 +77265,14 @@ components:
           - type: 'null'
           title: Plan
           description: Plan name; null when the provider does not say.
+        subscription_id:
+          type: string
+          title: Subscription Id
+        seat_id:
+          type: string
+          title: Seat Id
+        identity:
+          $ref: '#/components/schemas/SubscriptionIdentity'
         credential_status:
           type: string
           title: Credential Status
@@ -77199,6 +77306,9 @@ components:
       - id
       - provider
       - provider_label
+      - subscription_id
+      - seat_id
+      - identity
       - credential_status
       - owners
       - models

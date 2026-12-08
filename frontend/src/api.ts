@@ -10997,7 +10997,29 @@ export interface SubscriptionPerson {
   name: string;
 }
 
+export interface ProviderSubscriptionSeat {
+  id: string;
+  email: string | null;
+  assigned_user: SubscriptionPerson | null;
+  identity_source: string;
+  login_ids: string[];
+}
+
+export interface ProviderSubscription {
+  id: string;
+  provider: string;
+  provider_label: string;
+  plan_label: string | null;
+  plan_source: string;
+  origin: string;
+  owner: SubscriptionPerson | null;
+  seats: ProviderSubscriptionSeat[];
+}
+
 export interface SubscriptionRow {
+  subscription_id?: string;
+  seat_id?: string;
+  identity?: { email: string | null; source: string; status: string };
   id: string;
   provider: string;
   provider_label: string;
@@ -11034,6 +11056,7 @@ export interface SubscriptionProviderNote {
 }
 
 export interface SubscriptionListResponse {
+  provider_subscriptions?: ProviderSubscription[];
   subscriptions: SubscriptionRow[];
   providers: SubscriptionProviderNote[];
 }

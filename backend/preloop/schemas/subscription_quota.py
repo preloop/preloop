@@ -56,6 +56,39 @@ class SubscriptionModel(BaseModel):
     name: str
 
 
+class SubscriptionIdentity(BaseModel):
+    """Identity evidence for one login."""
+
+    email: str | None
+    source: str
+    status: str
+
+
+class ProviderSeatRead(BaseModel):
+    """A provider identity and the credentials attached to it."""
+
+    id: str
+    email: str | None
+    assigned_user: SubscriptionPerson | None
+    identity_source: str
+    login_ids: list[str] = Field(
+        default_factory=list, description="Credential secret reference ids."
+    )
+
+
+class ProviderSubscriptionRead(BaseModel):
+    """A provider billing relationship within the current account."""
+
+    id: str
+    provider: str
+    provider_label: str
+    plan_label: str | None
+    plan_source: str
+    origin: str
+    owner: SubscriptionPerson | None
+    seats: list[ProviderSeatRead] = Field(default_factory=list)
+
+
 class SubscriptionRead(BaseModel):
     """One subscription login stored on the account."""
 
@@ -65,6 +98,9 @@ class SubscriptionRead(BaseModel):
     plan: Optional[str] = Field(
         None, description="Plan name; null when the provider does not say."
     )
+    subscription_id: str
+    seat_id: str
+    identity: SubscriptionIdentity
     credential_status: str
     owners: List[SubscriptionPerson]
     models: List[SubscriptionModel]
@@ -88,5 +124,6 @@ class SubscriptionProviderNote(BaseModel):
 class SubscriptionListResponse(BaseModel):
     """Every subscription on the account, plus per-provider coverage."""
 
+    provider_subscriptions: list[ProviderSubscriptionRead]
     subscriptions: List[SubscriptionRead]
     providers: List[SubscriptionProviderNote]

@@ -89,7 +89,11 @@ class CRUDSubscriptionQuota(CRUDBase[models.SubscriptionQuota]):
         )
 
     def list_subscriptions(
-        self, db: Session, *, account_id: Union[uuid.UUID, str]
+        self,
+        db: Session,
+        *,
+        account_id: Union[uuid.UUID, str],
+        with_identity: bool = False,
     ) -> List[Dict[str, Any]]:
         """Every subscription credential on the account with what uses it.
 
@@ -103,20 +107,36 @@ class CRUDSubscriptionQuota(CRUDBase[models.SubscriptionQuota]):
             ``agents`` (active bound agents with owner and host) and
             ``quota`` (the latest observation, or None).
         """
-        secrets = (
-            db.execute(
-                select(models.SecretReference)
-                .where(
-                    models.SecretReference.account_id == account_id,
-                    models.SecretReference.meta_data["credential_type"].astext.in_(
-                        SUBSCRIPTION_CREDENTIAL_TYPES
-                    ),
-                )
-                .order_by(models.SecretReference.created_at)
+        secret_model = models.SecretReference
+        query = (
+            select(secret_model)
+            .where(
+                secret_model.account_id == account_id,
+                secret_model.meta_data["credential_type"].astext.in_(
+                    SUBSCRIPTION_CREDENTIAL_TYPES
+                ),
             )
-            .scalars()
-            .all()
+            .order_by(secret_model.created_at, secret_model.id)
         )
+        if with_identity:
+            login, seat, sub = (
+                models.ProviderSubscriptionLogin,
+                models.ProviderSubscriptionSeat,
+                models.ProviderSubscription,
+            )
+            query = (
+                query.add_columns(login, seat, sub)
+                .join(login, login.secret_reference_id == secret_model.id)
+                .join(seat, seat.id == login.seat_id)
+                .join(sub, sub.id == seat.subscription_id)
+                .where(
+                    login.account_id == account_id,
+                    seat.account_id == account_id,
+                    sub.account_id == account_id,
+                )
+            )
+        records = db.execute(query).all()
+        secrets = [row[0] for row in records]
         if not secrets:
             return []
         secret_ids = [secret.id for secret in secrets]
@@ -177,6 +197,11 @@ class CRUDSubscriptionQuota(CRUDBase[models.SubscriptionQuota]):
             }
             for secret in secrets
         }
+        if with_identity:
+            for secret, login_row, seat_row, subscription in records:
+                result[secret.id].update(
+                    login=login_row, seat=seat_row, subscription=subscription
+                )
         for ai_model in ai_models:
             if ai_model.credentials_secret_id in result:
                 result[ai_model.credentials_secret_id]["models"].append(ai_model)
