@@ -583,7 +583,7 @@ describe('ApiKeysView', () => {
     ).map((element_) => (element_ as any).actions as { id: string }[]);
     expect(actionLists.length).to.equal(2);
     expect(actionLists[0].map((action) => action.id)).to.deep.equal(['revoke']);
-    expect(actionLists[1]).to.deep.equal([]);
+    expect(actionLists[1].map((action) => action.id)).to.deep.equal(['delete']);
   });
 
   it('revokes every selected key from the bulk bar after listing them', async () => {

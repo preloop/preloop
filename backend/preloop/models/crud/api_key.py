@@ -967,6 +967,17 @@ class CRUDApiKey(CRUDBase[ApiKey]):
             query = query.filter(User.account_id == account_id)
         return int(query.scalar() or 0)
 
+    def delete_for_owner(
+        self, db: Session, *, key_id: Any, user_id: Any, account_id: Any
+    ) -> bool:
+        """Delete a personal key and let its database foreign keys cascade."""
+        query = self._legacy_only(db.query(ApiKey)).filter(
+            ApiKey.id == key_id,
+            ApiKey.user_id == user_id,
+            ApiKey.account_id == account_id,
+        )
+        return bool(query.delete(synchronize_session=False))
+
     def get_by_id_and_user(
         self,
         db: Session,

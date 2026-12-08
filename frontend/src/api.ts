@@ -3046,13 +3046,23 @@ export async function updateAccountAgent(
 }
 
 export async function removeAccountAgent(
-  agentId: string
+  agentId: string,
+  { detachSubscriptions = false }: { detachSubscriptions?: boolean } = {}
 ): Promise<{ message: string }> {
-  const response = await fetchWithAuth(`${REST_API_PREFIX}/agents/${agentId}`, {
-    method: 'DELETE',
-  });
+  const query = detachSubscriptions ? '?detach_subscriptions=true' : '';
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/agents/${agentId}${query}`,
+    {
+      method: 'DELETE',
+    }
+  );
   if (!response.ok) {
-    throw new Error('Failed to remove managed agent');
+    const body = await response.json().catch(() => ({}));
+    throw new Error(
+      typeof body.detail === 'string'
+        ? body.detail
+        : 'Failed to remove managed agent'
+    );
   }
   return response.json();
 }

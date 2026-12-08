@@ -2503,30 +2503,21 @@ def delete_api_key(
     Raises:
         HTTPException: If the key doesn't exist or doesn't belong to the user.
     """
-    session = db
-
     try:
-        # Get the key using CRUD layer
-        key = crud_api_key.get_by_id_and_user(
-            session, key_id=key_id, username=current_user.username
-        )
-
-        if not key:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="API key not found",
-            )
-
-        # Delete the key
-        session.delete(key)
-        session.commit()
-    except Exception as e:
-        session.rollback()
-        logger.error(f"Error deleting API key: {type(e).__name__}")
+        if not crud_api_key.delete_for_owner(
+            db,
+            key_id=key_id,
+            user_id=current_user.id,
+            account_id=current_user.account_id,
+        ):
+            raise HTTPException(status_code=404, detail="API key not found")
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Error deleting API key",
-        )
+            status_code=409,
+            detail="The key is still referenced and could not be deleted.",
+        ) from exc
 
 
 @router.get("/api-usage", response_model=ApiUsageStatistics)
