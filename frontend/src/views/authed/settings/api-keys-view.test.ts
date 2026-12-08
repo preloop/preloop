@@ -121,6 +121,46 @@ describe('ApiKeysView', () => {
     localStorage.clear();
   });
 
+  it('shows the reason the API refused key deletion', async () => {
+    const element = await fixture<ApiKeysView>(
+      html`<api-keys-view></api-keys-view>`
+    );
+    await waitUntil(() => !(element as any).isLoading);
+    const reason = 'The key is still referenced and could not be deleted.';
+    fetchStub
+      .withArgs(
+        '/api/v1/auth/api-keys/key-1',
+        sinon.match({ method: 'DELETE' })
+      )
+      .resolves(
+        new Response(JSON.stringify({ detail: reason }), { status: 409 })
+      );
+    const action = element.shadowRoot!.querySelector(
+      'resource-actions'
+    ) as HTMLElement & {
+      actions: { onClick: () => void }[];
+    };
+    action.actions[0].onClick();
+    await waitUntil(() =>
+      document
+        .querySelector('confirm-dialog')
+        ?.shadowRoot?.querySelector('sl-dialog[open]')
+    );
+    (
+      document
+        .querySelector('confirm-dialog')!
+        .shadowRoot!.querySelector(
+          '[data-testid="confirm-dialog-confirm"]'
+        ) as HTMLElement
+    ).click();
+    await waitUntil(() =>
+      [...document.querySelectorAll('sl-alert')].some((alert) =>
+        alert.textContent?.includes(reason)
+      )
+    );
+    resetConfirmDialogForTests();
+  });
+
   it('pages keys at 25 by default (#1585)', async () => {
     const element = await fixture<ApiKeysView>(
       html`<api-keys-view></api-keys-view>`

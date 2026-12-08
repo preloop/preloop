@@ -5118,7 +5118,10 @@ export async function deleteApiKey(keyId: string) {
     }
   );
   if (!response.ok) {
-    throw new Error('Failed to delete API key');
+    const body = await response.json().catch(() => ({}));
+    throw new Error(
+      typeof body.detail === 'string' ? body.detail : 'Failed to delete API key'
+    );
   }
 }
 
