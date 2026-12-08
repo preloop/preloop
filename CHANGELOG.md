@@ -30,6 +30,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Claude organization route:
+  - A seat registers in the session where Claude Code installs the plugin:
+    when the organization block's session start finds no plugin yet, it
+    leaves a background waiter that runs the plugin's inventory (claim,
+    report, bootstrap) as soon as the plugin lands, instead of waiting for a
+    later session. Paste the block again to pick this up.
+  - The one-time organization notice is no longer used up by a headless run
+    (`claude -p`, the Agent SDK), and when the policy arrives after session
+    start it is shown on the next prompt (plugin 0.2.3).
+  - A seat whose claimed email matches an active account member is credited
+    to that member: the device's runner, its Claude Code agent and its
+    reports, in Device fleet, Compliance, the device, extension and agent
+    pages and the Compliance export, with a "claimed" badge until the seat is
+    verified. The connecting admin is credited only when no member matches.
+    Once a machine enrolls through the organization, the owner of an earlier
+    attended enrollment on it is no longer listed. Existing runners are
+    re-credited by a migration.
+  - Connecting a Claude organization that another Preloop account has
+    connected now asks for confirmation. The other account's connection
+    keeps working until a seat enrolls with the new account's managed
+    settings, and is then turned off, its devices asked to offboard and the
+    handover recorded in its audit log. An older connection never turns off
+    a newer one.
+  - `preloop agents onboard --dry-run` no longer says local Claude Code
+    credentials "could not be resolved" right after resolving them; it says
+    the credential already stored in the account is kept instead.
   - The plugin finds `claude` outside PATH, at its usual install locations.
     When it cannot read the seat, it sends no claim (the server would refuse
     it), logs the reason and tells the person once at the next session start.
