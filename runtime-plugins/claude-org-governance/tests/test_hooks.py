@@ -472,7 +472,8 @@ def test_attended_cli_hooks_own_the_decision(device: Device) -> None:
 
 def test_session_only_attended_hooks_leave_the_decision(device: Device) -> None:
     """protects=an attended onboard with built-in approval hooks off writes only
-    the `agents permission-hook session` and `session-end` hooks; they decide
+    the `agents permission-hook session`, `session-end`, `stop` and
+    `activity` hooks; they decide
     nothing, so the plugin still denies an unapproved skill; fails_when=the
     plugin stands down and the skill runs; no_claim=managed-settings paths are
     not exercised here."""
@@ -500,6 +501,28 @@ def test_session_only_attended_hooks_leave_the_decision(device: Device) -> None:
                                     "type": "command",
                                     "command": f"{preloop} agents permission-hook "
                                     "session-end --source claude-code",
+                                }
+                            ]
+                        }
+                    ],
+                    "Stop": [
+                        {
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": f"{preloop} agents permission-hook "
+                                    "stop --source claude-code",
+                                }
+                            ]
+                        }
+                    ],
+                    "PostToolUse": [
+                        {
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": f"{preloop} agents permission-hook "
+                                    "activity --source claude-code",
                                 }
                             ]
                         }

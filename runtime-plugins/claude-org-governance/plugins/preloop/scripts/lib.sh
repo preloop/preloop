@@ -579,14 +579,15 @@ cli_handoff() {
 
 # cli_hooks_present succeeds when user or managed settings already hold the
 # approval hook of an attended `preloop agents onboard` (its ownership
-# marker). The session hooks it writes with approval hooks off
-# (`permission-hook session`, `session-end`) decide nothing and do not count.
+# marker). The lifecycle hooks it keeps with approval hooks off
+# (`permission-hook session`, `session-end`, `stop`, `activity`) decide nothing
+# and do not count.
 cli_hooks_present() {
 	for _f in "$(claude_config_dir)/settings.json" \
 		"/Library/Application Support/ClaudeCode/managed-settings.json" \
 		/etc/claude-code/managed-settings.json; do
 		if [ -r "$_f" ] &&
-			sed 's/agents permission-hook session//g' "$_f" 2>/dev/null |
+			sed -e 's/agents permission-hook session//g' -e 's/agents permission-hook stop//g' -e 's/agents permission-hook activity//g' "$_f" 2>/dev/null |
 			grep -q 'agents permission-hook'; then
 			return 0
 		fi

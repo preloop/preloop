@@ -470,9 +470,9 @@ func TestPluginHookPreToolUseMakesNoNetworkCall(t *testing.T) {
 	}
 }
 
-// An attended onboard with built-in approval hooks off writes only the session
-// hooks (`agents permission-hook session` and `session-end`). They make no
-// extension decision, so the plugin must keep making it.
+// An attended onboard with built-in approval hooks off keeps only the lifecycle
+// hooks (`agents permission-hook session`, `session-end`, `stop`, `activity`).
+// They make no extension decision, so the plugin must keep making it.
 func TestPluginHookKeepsDecisionWhenOnlySessionHooksPresent(t *testing.T) {
 	f := newPluginHookFixture(t)
 	decisions := "#preloop.decisions.v1\trevision=sha256:x\tunknown=allow\nskill\trelease-notes\tdeny\tNot approved\n"
@@ -480,6 +480,8 @@ func TestPluginHookKeepsDecisionWhenOnlySessionHooksPresent(t *testing.T) {
 	f.write(t, filepath.Join(f.home, ".claude", "settings.json"), `{"hooks":{`+
 		`"SessionStart":[{"hooks":[{"type":"command","command":"/usr/local/bin/preloop agents permission-hook session --source claude-code"}]}],`+
 		`"SessionEnd":[{"hooks":[{"type":"command","command":"/usr/local/bin/preloop agents permission-hook session-end --source claude-code"}]}],`+
+		`"Stop":[{"hooks":[{"type":"command","command":"/usr/local/bin/preloop agents permission-hook stop --source claude-code"}]}],`+
+		`"PostToolUse":[{"hooks":[{"type":"command","command":"/usr/local/bin/preloop agents permission-hook activity --source claude-code"}]}],`+
 		`"PreToolUse":[{"hooks":[{"type":"command","command":"/usr/local/bin/preloop agents subscription-sync"}]}]}}`)
 	input := pluginHookCallInput("PreToolUse", "release-notes")
 	if got := pluginHookVerdictOf(t, f.preToolUse(t, input)); got[0] != "deny" {
