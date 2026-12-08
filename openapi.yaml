@@ -77231,6 +77231,12 @@ components:
           title: Idle Days
           description: Whole days since the last reading, or creation if unread. Null
             under one day.
+        is_idle:
+          type: boolean
+          title: Is Idle
+          description: Whether the login sorts after active logins and shows the idle
+            badge.
+          readOnly: true
       type: object
       required:
       - id
@@ -77240,6 +77246,7 @@ components:
       - owners
       - models
       - agents
+      - is_idle
       title: SubscriptionRead
       description: One subscription login stored on the account.
     SubscriptionUsageSummary:

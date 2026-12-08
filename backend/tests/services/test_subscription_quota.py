@@ -3,15 +3,16 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from threading import Barrier
+from threading import Barrier, Event
 from typing import Any
-from uuid import UUID
 from unittest.mock import MagicMock, patch
+from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import ORMExecuteState, Session
 
 from preloop.models import models
 from preloop.models.crud import (
@@ -496,6 +497,49 @@ def test_partial_read_keeps_unexpired_and_undated_windows(
     }
 
 
+@pytest.mark.parametrize(
+    "provider, first, later",
+    [
+        (
+            "anthropic",
+            _window("7d", 30) | {"window_minutes": 10080},
+            _window("5h", 10) | {"window_minutes": 300},
+        ),
+        (
+            "openai-codex",
+            _window("secondary", 30) | {"window_minutes": 300},
+            _window("primary", 10) | {"window_minutes": 10080},
+        ),
+    ],
+)
+def test_merge_keeps_provider_window_order(
+    db_session: Session,
+    test_user: models.User,
+    provider: str,
+    first: dict[str, Any],
+    later: dict[str, Any],
+) -> None:
+    """protects=provider order; fails_when=late keys append; no_claim=window labels."""
+    secret = _secret(db_session, test_user.account_id)
+    now = datetime.now(timezone.utc)
+    for window, at in [(first, now - timedelta(minutes=1)), (later, now)]:
+        crud_subscription_quota.record_observation(
+            db_session,
+            account_id=test_user.account_id,
+            secret_reference_id=secret.id,
+            provider=provider,
+            source="gateway_headers",
+            windows=[window],
+            status=None,
+            details=None,
+            observed_at=at,
+        )
+    (row,) = crud_subscription_quota.get_multi(
+        db_session, secret_reference_id=secret.id
+    )
+    assert [w["key"] for w in row.windows] == [later["key"], first["key"]]
+
+
 def test_late_read_updates_only_older_windows(
     db_session: Session, test_user: models.User
 ) -> None:
@@ -556,13 +600,20 @@ def test_concurrent_first_writes_merge_windows(db_engine: Engine) -> None:
         secret = _secret(db, account.id)
         account_id, secret_id = account.id, secret.id
         db.commit()
-        start = Barrier(2)
+        both_inserting = Event()
+        before_insert = Barrier(2, action=both_inserting.set, timeout=10)
         now = datetime.now(timezone.utc)
 
         def write(at: datetime, used: int, key: str) -> None:
             """Race two independent PostgreSQL transactions on the same credential."""
             with Session(db_engine) as writer:
-                start.wait(timeout=10)
+
+                @event.listens_for(writer, "do_orm_execute")
+                def await_first_inserts(execution: ORMExecuteState) -> None:
+                    """Both writers have observed a missing row before either inserts."""
+                    if execution.is_insert:
+                        before_insert.wait()
+
                 _record(
                     writer,
                     account_id,
@@ -579,6 +630,7 @@ def test_concurrent_first_writes_merge_windows(db_engine: Engine) -> None:
                 new = pool.submit(write, now, 90, "5h")
                 old.result()
                 new.result()
+            assert both_inserting.is_set()
             (row,) = crud_subscription_quota.get_multi(
                 db, secret_reference_id=secret_id
             )
@@ -678,4 +730,5 @@ def test_endpoint_idle_sort_and_creation_fallback(
     rows = client.get("/api/v1/account/subscriptions").json()["subscriptions"]
     assert [r["id"] for r in rows] == [ids[2], ids[3], ids[0], ids[1]]
     assert [r["idle_days"] for r in rows] == [None, 13, 20, 14]
+    assert [r["is_idle"] for r in rows] == [False, False, True, True]
     assert rows[-1]["last_reading_at"] is None

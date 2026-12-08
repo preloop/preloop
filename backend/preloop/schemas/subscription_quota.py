@@ -3,7 +3,9 @@
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
+
+IDLE_AFTER_DAYS = 14
 
 
 class SubscriptionQuotaWindow(BaseModel):
@@ -85,6 +87,12 @@ class SubscriptionRead(BaseModel):
             "Null under one day."
         ),
     )
+
+    @computed_field
+    @property
+    def is_idle(self) -> bool:
+        """Whether the login sorts after active logins and shows the idle badge."""
+        return self.idle_days is not None and self.idle_days >= IDLE_AFTER_DAYS
 
 
 class SubscriptionProviderNote(BaseModel):

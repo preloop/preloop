@@ -153,7 +153,8 @@ describe('SubscriptionsView', () => {
 
   async function renderQuotaFixture(
     windows: Record<string, unknown>[],
-    idleDays: number | null = null
+    idleDays: number | null = null,
+    isIdle = false
   ): Promise<SubscriptionsView> {
     stub({
       subscriptions: [
@@ -165,6 +166,7 @@ describe('SubscriptionsView', () => {
           models: [],
           owners: [],
           idle_days: idleDays,
+          is_idle: isIdle,
           quota: windows.length
             ? {
                 windows,
@@ -203,11 +205,18 @@ describe('SubscriptionsView', () => {
 
   // protects=idle login signal; fails_when=neutral badge absent or pending copy shown; no_claim=last refresh.
   it('marks an unread login idle at fourteen whole days', async () => {
-    const el = await renderQuotaFixture([], 14);
+    const el = await renderQuotaFixture([], 14, true);
     const badge = el.shadowRoot!.querySelector('[data-subscription] sl-badge');
     expect(badge?.textContent?.trim()).to.equal('No traffic for 14 days');
     expect(badge?.getAttribute('variant')).to.equal('neutral');
     expect(text(el)).not.to.include('No quota reported yet');
+  });
+
+  // protects=server idle decision; fails_when=badge uses a separate cutoff; no_claim=server policy.
+  it('uses the idle classification returned by the API', async () => {
+    const el = await renderQuotaFixture([], 14, false);
+    expect(text(el)).not.to.include('No traffic for');
+    expect(text(el)).to.include('No quota reported yet');
   });
 
   // protects=raw key on hover; fails_when=only the label survives; no_claim=models in scope.

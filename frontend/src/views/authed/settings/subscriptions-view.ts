@@ -23,8 +23,6 @@ import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 const WARNING_STATUSES = new Set(['allowed_warning', 'warning']);
 const LIMITED_STATUSES = new Set(['rejected', 'blocked', 'exceeded']);
 
-const IDLE_DAYS = 14;
-
 const SOURCE_LABELS: Record<string, string> = {
   gateway_headers: 'Gateway headers',
 };
@@ -184,8 +182,7 @@ export class SubscriptionsView extends LitElement {
   private renderQuota(row: SubscriptionRow) {
     const quota = row.quota;
     if (!quota) {
-      if ((row.idle_days ?? 0) >= IDLE_DAYS)
-        return html`<span class="muted">—</span>`;
+      if (row.is_idle) return html`<span class="muted">—</span>`;
       return html`<span class="muted"
         >No quota reported yet. It appears after the next request this login
         makes through the gateway.</span
@@ -237,7 +234,7 @@ export class SubscriptionsView extends LitElement {
             <strong>${row.provider_label}</strong>
             <span class="muted">${row.plan ?? 'Plan not reported'}</span>
             ${
-              (row.idle_days ?? 0) >= IDLE_DAYS
+              row.is_idle
                 ? html`<sl-badge class="chip" variant="neutral" pill
                     >No traffic for ${row.idle_days} days</sl-badge
                   >`

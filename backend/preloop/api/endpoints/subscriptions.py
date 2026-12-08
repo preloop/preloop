@@ -194,7 +194,7 @@ def list_subscriptions(
             )
         )
 
-    rows.sort(key=lambda row: (row.idle_days or 0) >= 14)
+    rows.sort(key=lambda row: row.is_idle)
     copilot = crud_copilot_import_connection.get_for_account(db, account_id=account.id)
     providers = [
         SubscriptionProviderNote(

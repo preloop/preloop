@@ -11029,6 +11029,7 @@ export interface SubscriptionRow {
   created_at: string | null;
   last_reading_at: string | null;
   idle_days: number | null;
+  is_idle: boolean;
 }
 
 export interface SubscriptionProviderNote {

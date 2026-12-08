@@ -51,6 +51,12 @@ def _merge_windows(
         if observed_at >= stored.observed_at
         or not _has_reset(window, stored.observed_at)
     )
+    # Match the parser order even when a shorter window or primary slot
+    # first appears on a later response.
+    if stored.provider == "anthropic":
+        merged.sort(key=lambda w: (w.get("window_minutes") or float("inf"), w["key"]))
+    else:
+        merged.sort(key=lambda w: w["key"])
     return merged
 
 
