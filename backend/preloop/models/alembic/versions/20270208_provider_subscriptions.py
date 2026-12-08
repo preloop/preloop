@@ -210,6 +210,33 @@ def upgrade() -> None:
         "provider_subscription_login",
         ["seat_id"],
     )
+    # The original detected assignment can be non-null. Remember a subsequent
+    # operator reassignment, including clearing it, independently of audit retention.
+    op.execute("""
+        CREATE FUNCTION mark_provider_assignment_edited() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            NEW.assignment_edited := true;
+            RETURN NEW;
+        END $$;
+    """)
+    for table, field in (
+        ("provider_subscription", "owner_user_id"),
+        ("provider_subscription_seat", "assigned_user_id"),
+    ):
+        op.add_column(
+            table,
+            sa.Column(
+                "assignment_edited",
+                sa.Boolean(),
+                server_default=sa.false(),
+                nullable=False,
+            ),
+        )
+        op.execute(f"""
+            CREATE TRIGGER mark_{table}_assignment BEFORE UPDATE OF {field} ON {table}
+            FOR EACH ROW WHEN (OLD.{field} IS DISTINCT FROM NEW.{field} AND pg_trigger_depth() = 0)
+            EXECUTE FUNCTION mark_provider_assignment_edited();
+        """)
     # The login FK also fires this trigger when a credential is deleted by
     # another writer. Lock the parents before checking their remaining children.
     op.execute("""
@@ -226,14 +253,16 @@ def upgrade() -> None:
             PERFORM id FROM provider_subscription_seat WHERE id = OLD.seat_id FOR UPDATE;
             DELETE FROM provider_subscription_seat s
                 WHERE id = OLD.seat_id AND identity_source <> 'manual'
-                AND seat_tier IS NULL AND price_amount IS NULL
+                AND NOT assignment_edited AND seat_tier IS NULL AND price_amount IS NULL
                 AND EXISTS (SELECT FROM provider_subscription p
                             WHERE p.id = parent_id AND p.origin = 'detected')
                 AND NOT EXISTS (SELECT FROM provider_subscription_login l
                                 WHERE l.seat_id = s.id);
             DELETE FROM provider_subscription p
                 WHERE id = parent_id AND origin = 'detected'
-                AND plan_source <> 'manual' AND price_source <> 'manual'
+                AND NOT assignment_edited AND plan_source <> 'manual' AND price_source <> 'manual'
+                AND billing_period = 'monthly' AND currency = 'USD'
+                AND (price_basis = 'flat' OR price_source = 'list')
                 AND seats_purchased IS NULL AND note IS NULL
                 AND started_on IS NULL AND ended_on IS NULL
                 AND NOT EXISTS (SELECT FROM provider_subscription_seat s
@@ -306,3 +335,4 @@ def downgrade() -> None:
     op.execute("DROP FUNCTION cleanup_provider_login_parents()")
     op.drop_table("provider_subscription_seat")
     op.drop_table("provider_subscription")
+    op.execute("DROP FUNCTION IF EXISTS mark_provider_assignment_edited()")

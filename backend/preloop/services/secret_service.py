@@ -1134,7 +1134,9 @@ class SecretService:
             ai_model.credentials_secret.encrypted_value = encrypt_value(
                 json.dumps(next_payload)
             )
-            ai_model.credentials_secret.last_verified_at = datetime.now(timezone.utc)
+            now = datetime.now(timezone.utc)
+            self._mark_rotated(ai_model.credentials_secret, now)
+            ai_model.credentials_secret.last_verified_at = now
             ai_model.credentials_secret.meta_data = {
                 **(
                     ai_model.credentials_secret.meta_data

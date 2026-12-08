@@ -1,11 +1,20 @@
 """Persistence contracts for detected subscriptions."""
 
-from uuid import UUID
+from uuid import UUID, uuid4
+from decimal import Decimal
+
+import pytest
+from sqlalchemy.exc import IntegrityError
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud import (
+    crud_ai_model,
+    crud_managed_agent,
+    crud_managed_agent_ai_model_binding,
+)
 from preloop.models.crud import provider_subscription as subscriptions
 
 
@@ -48,6 +57,17 @@ def test_attach_groups_and_moves(db_session: Session, test_user: models.User) ->
     subscriptions.attach_login(db, account, ids[3], identity)
     db.expire_all()
     assert db.get(models.ProviderSubscription, old_id) is None
+    changed = db.scalars(
+        select(models.AuditLog).where(
+            models.AuditLog.resource_id == str(ids[3]),
+            models.AuditLog.action == "subscription.identity_changed",
+        )
+    ).one()
+    assert changed.details == {
+        "seat_id": str(seats[0].id),
+        "subscription_id": str(seats[0].subscription_id),
+        "source": "token_claims",
+    }
     assert (
         len(
             db.scalars(
@@ -89,3 +109,137 @@ def test_placeholder_moves_and_delete_cascades(
     db.flush()
     db.expire_all()
     assert db.get(models.ProviderSubscription, new) is None
+
+
+def test_foreign_credentials_and_unique_keys(
+    db_session: Session, test_user: models.User
+) -> None:
+    """protects: account isolation and database uniqueness / fails_when: repeated
+    identities can produce duplicate seats or logins / no_claim: provider calls.
+    """
+    db, account = db_session, test_user.account_id
+    key = login(db, account)
+    identity = subscriptions.ProviderIdentity(
+        "openai", "billing", "member", None, "token_claims"
+    )
+    with pytest.raises(ValueError):
+        subscriptions.attach_login(db, uuid4(), key, identity)
+    seat = subscriptions.attach_login(db, account, key, identity)
+    repeats = [
+        models.ProviderSubscription(
+            account_id=account, provider="openai", external_ref="billing"
+        ),
+        models.ProviderSubscriptionSeat(
+            account_id=account,
+            subscription_id=seat.subscription_id,
+            external_account_ref="member",
+            identity_source="token_claims",
+        ),
+        models.ProviderSubscriptionLogin(
+            account_id=account,
+            seat_id=seat.id,
+            secret_reference_id=key,
+            identity_status="resolved",
+        ),
+    ]
+    for repeat in repeats:
+        with pytest.raises(IntegrityError), db.begin_nested():
+            db.add(repeat)
+            db.flush()
+
+
+def test_manual_seat_price_survives(
+    db_session: Session, test_user: models.User
+) -> None:
+    """protects: manual seat edits / fails_when: removing the last credential
+    deletes a priced seat / no_claim: price calculation.
+    """
+    db, account = db_session, test_user.account_id
+    key = login(db, account)
+    seat = subscriptions.attach_login(
+        db,
+        account,
+        key,
+        subscriptions.ProviderIdentity(
+            "openai", "billing", "member", None, "token_claims"
+        ),
+    )
+    seat.price_amount = Decimal("10")
+    seat_id, sub_id = seat.id, seat.subscription_id
+    db.flush()
+    db.delete(db.get(models.SecretReference, key))
+    db.flush()
+    db.expire_all()
+    assert db.get(models.ProviderSubscriptionSeat, seat_id).price_amount == Decimal(
+        "10"
+    )
+    assert db.get(models.ProviderSubscription, sub_id)
+
+
+def test_single_bound_owner_is_assigned_once(
+    db_session: Session, test_user: models.User
+) -> None:
+    """protects: stable fallback assignment / fails_when: agent ownership changes
+    the seat assignee / no_claim: inferred ownership for unbound logins.
+    """
+    db, account = db_session, test_user.account_id
+    key = login(db, account)
+    model = crud_ai_model.create_with_account(
+        db,
+        account_id=str(account),
+        obj_in={
+            "name": "Shared model",
+            "provider_name": "openai-codex",
+            "model_identifier": "gpt-5.4",
+            "credentials_secret_id": key,
+        },
+    )
+    agent = crud_managed_agent.create_custom_agent(
+        db, account_id=account, display_name="Desktop", owner_user_id=test_user.id
+    )
+    crud_managed_agent_ai_model_binding.ensure_active_binding(
+        db,
+        account_id=str(account),
+        agent_id=str(agent.id),
+        ai_model_id=str(model.id),
+        gateway_alias="codex",
+        config_key="local",
+    )
+    identity = subscriptions.ProviderIdentity(
+        "openai", "billing", "member", None, "token_claims"
+    )
+    seat = subscriptions.attach_login(db, account, key, identity)
+    assert seat.assigned_user_id == test_user.id
+    agent.owner_user_id = None
+    db.flush()
+    assert (
+        subscriptions.attach_login(db, account, key, identity).assigned_user_id
+        == test_user.id
+    )
+
+
+def test_reassigned_seat_survives_last_credential(
+    db_session: Session, test_user: models.User
+) -> None:
+    """protects: manual assignment / fails_when: an empty edited seat disappears
+    / no_claim: manual price editing.
+    """
+    db, account = db_session, test_user.account_id
+    key = login(db, account)
+    seat = subscriptions.attach_login(
+        db,
+        account,
+        key,
+        subscriptions.ProviderIdentity(
+            "openai", "billing", "member", test_user.email, "token_claims"
+        ),
+    )
+    seat_id, sub_id = seat.id, seat.subscription_id
+    assert seat.assigned_user_id == test_user.id
+    seat.assigned_user_id = None
+    db.flush()
+    db.delete(db.get(models.SecretReference, key))
+    db.flush()
+    db.expire_all()
+    assert db.get(models.ProviderSubscriptionSeat, seat_id).assignment_edited
+    assert db.get(models.ProviderSubscription, sub_id)

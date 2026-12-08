@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Union
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from preloop.models import models
 from .base import CRUDBase
@@ -125,7 +125,11 @@ class CRUDSubscriptionQuota(CRUDBase[models.SubscriptionQuota]):
                 models.ProviderSubscription,
             )
             query = (
-                query.add_columns(login, seat, sub)
+                query.options(
+                    defer(secret_model.encrypted_value),
+                    defer(secret_model.external_ref),
+                )
+                .add_columns(login, seat, sub)
                 .join(login, login.secret_reference_id == secret_model.id)
                 .join(seat, seat.id == login.seat_id)
                 .join(sub, sub.id == seat.subscription_id)

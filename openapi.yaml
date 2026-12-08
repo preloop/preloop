@@ -13885,8 +13885,8 @@ paths:
       summary: List Subscriptions
       description: "List every subscription login on the account with its latest quota.\n\
         \nArgs:\n    account: The caller's account.\n    current_user: The caller.\n\
-        \    db: Database session.\n\nReturns:\n    One row per stored subscription\
-        \ credential that a model uses, and a\n    coverage note per provider."
+        \    db: Database session.\n\nReturns:\n    The stored logins, their subscription\
+        \ and seat membership, and provider coverage."
       operationId: list_subscriptions_api_v1_account_subscriptions_get
       responses:
         '200':
@@ -67964,6 +67964,11 @@ components:
         origin:
           type: string
           title: Origin
+        unresolved_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Unresolved Reason
         owner:
           anyOf:
           - $ref: '#/components/schemas/SubscriptionPerson'

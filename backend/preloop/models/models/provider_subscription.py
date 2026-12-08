@@ -5,6 +5,7 @@ from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
@@ -72,6 +73,7 @@ class ProviderSubscription(Base):
     seats_purchased: Mapped[int | None] = mapped_column(Integer())
     started_on: Mapped[date | None] = mapped_column(Date())
     ended_on: Mapped[date | None] = mapped_column(Date())
+    assignment_edited: Mapped[bool] = mapped_column(Boolean, server_default="false")
     owner_user_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("user.id", ondelete="SET NULL")
     )
@@ -109,6 +111,7 @@ class ProviderSubscriptionSeat(Base):
     email: Mapped[str | None] = mapped_column(String(320))
     seat_tier: Mapped[str | None] = mapped_column(String(32))
     price_amount: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    assignment_edited: Mapped[bool] = mapped_column(Boolean, server_default="false")
     assigned_user_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("user.id", ondelete="SET NULL")
     )

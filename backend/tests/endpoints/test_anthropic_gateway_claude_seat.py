@@ -30,6 +30,7 @@ from preloop.models.models.api_usage import ApiUsage
 from preloop.models.models.audit_log import AuditLog
 from preloop.models.models.claude_org_connection import ClaudeOrgConnection
 from preloop.models.models.gateway_subject import GatewaySubject
+from preloop.services import claude_profile
 from preloop.services import gateway_claude_seat_auth as seat
 from preloop.services.gateway_claude_seat_auth import SeatProfile, SeatProfileCache
 from preloop.services.secret_service import ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE
@@ -100,7 +101,7 @@ class StubProfiles:
 @pytest.fixture
 def profiles(monkeypatch: pytest.MonkeyPatch) -> StubProfiles:
     stub = StubProfiles()
-    monkeypatch.setattr(seat.httpx, "get", stub)
+    monkeypatch.setattr(claude_profile.httpx, "get", stub)
     monkeypatch.setattr(seat, "default_profile_cache", SeatProfileCache())
     return stub
 

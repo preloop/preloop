@@ -1,11 +1,4 @@
-"""Subscriptions settings page: every subscription login and its quota.
-
-A subscription is a stored subscription-OAuth credential (Claude Code or
-ChatGPT/Codex). Its quota windows are whatever the provider last reported in
-the response headers of a request the gateway proxied; nothing here calls a
-provider. Providers whose quota Preloop cannot see are listed with the
-reason, so an empty page says why it is empty.
-"""
+"""Provider subscriptions, their seats, and the reported quota for each stored login."""
 
 from __future__ import annotations
 
@@ -96,8 +89,7 @@ def list_subscriptions(
         db: Database session.
 
     Returns:
-        One row per stored subscription credential that a model uses, and a
-        coverage note per provider.
+        The stored logins, their subscription and seat membership, and provider coverage.
     """
     entries = provider_subscription.list_for_account(db, account.id)
     user_ids = {
@@ -152,6 +144,14 @@ def list_subscriptions(
         sub, seat, login = entry["subscription"], entry["seat"], entry["login"]
         sub_id, seat_id = str(sub.id), str(seat.id)
         if sub_id not in groups:
+            reason = None
+            if seat.identity_source == "none":
+                if login.identity_failures >= 7:
+                    reason = "Identity lookup paused after seven attempts. Renew the login to try again."
+                elif login.identity_status == "failed":
+                    reason = "The login identity could not be read. Preloop retries after a day."
+                else:
+                    reason = "The login is waiting for its identity lookup."
             groups[sub_id] = ProviderSubscriptionRead(
                 id=sub_id,
                 provider=sub.provider,
@@ -160,6 +160,7 @@ def list_subscriptions(
                 plan_source=sub.plan_source,
                 origin=sub.origin,
                 owner=users.get(sub.owner_user_id),
+                unresolved_reason=reason,
             )
         if seat_id not in seats:
             seats[seat_id] = ProviderSeatRead(

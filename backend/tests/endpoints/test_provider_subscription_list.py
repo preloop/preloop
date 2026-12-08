@@ -2,6 +2,8 @@
 
 from typing import Any
 
+import pytest
+from preloop.plugins import account_hooks
 from fastapi.testclient import TestClient
 from sqlalchemy import event
 from sqlalchemy.orm import Session
@@ -36,6 +38,26 @@ def test_each_login_once_with_bounded_queries(
         subscriptions.attach_login(
             db_session, test_user.account_id, secret.id, identity
         )
+    for i, secret in enumerate(secrets[3:23]):
+        email = f"member{i}@example.com"
+        db_session.add(
+            models.User(
+                account_id=test_user.account_id,
+                email=email,
+                username=f"member-{i}",
+                hashed_password="synthetic",
+                is_active=True,
+            )
+        )
+        db_session.flush()
+        subscriptions.attach_login(
+            db_session,
+            test_user.account_id,
+            secret.id,
+            subscriptions.ProviderIdentity(
+                "openai", f"plan-{i}", f"member-{i}", email, "token_claims"
+            ),
+        )
     queries: list[str] = []
 
     def record(conn: Any, cursor: Any, statement: str, *args: Any) -> None:
@@ -56,9 +78,7 @@ def test_each_login_once_with_bounded_queries(
     ]
     assert len(login_ids) == 200 and set(login_ids) == ids
     assert len(groups) == 198
-    actual = next(
-        g for g in groups if g["seats"][0]["identity_source"] == "token_claims"
-    )
+    actual = next(g for g in groups if len(g["seats"][0]["login_ids"]) == 3)
     assert actual["owner"]["id"] == str(test_user.id)
     assert actual["seats"][0]["assigned_user"] == actual["owner"]
     rows = {r["id"]: r for r in data["subscriptions"]}
@@ -71,3 +91,30 @@ def test_each_login_once_with_bounded_queries(
             "status": "resolved",
         }
     assert 4 <= len(queries) <= 12
+
+
+def test_view_cost_denial_hides_identity(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """protects: permission on seat email / fails_when: denied callers receive it
+    / no_claim: an installation's role configuration.
+    """
+    seen: list[str] = []
+
+    def authorizer(
+        ctx: account_hooks.AuthorizationContext, action: str, resource: Any
+    ) -> account_hooks.Decision:
+        seen.append(action)
+        return (
+            account_hooks.Decision("deny")
+            if action == "view_cost"
+            else account_hooks.ALLOW
+        )
+
+    monkeypatch.setattr(account_hooks, "_authorizer", authorizer)
+    response = client.get("/api/v1/account/subscriptions")
+    assert response.status_code == 403
+    assert "view_cost" in seen
+    assert (
+        "email" not in response.text and "provider_subscriptions" not in response.text
+    )

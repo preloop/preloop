@@ -11012,6 +11012,7 @@ export interface ProviderSubscription {
   plan_label: string | null;
   plan_source: string;
   origin: string;
+  unresolved_reason?: string | null;
   owner: SubscriptionPerson | null;
   seats: ProviderSubscriptionSeat[];
 }

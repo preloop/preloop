@@ -2,6 +2,7 @@ import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import {
   getSubscriptions,
+  type ProviderSubscriptionSeat,
   type SubscriptionListResponse,
   type SubscriptionProviderNote,
   type SubscriptionQuotaWindow,
@@ -99,6 +100,15 @@ export class SubscriptionsView extends LitElement {
       }
       td {
         vertical-align: top;
+      }
+      .group-heading {
+        text-align: left;
+        background: var(--sl-color-neutral-50);
+        border-block-start: 1px solid var(--console-hairline);
+      }
+      .group-heading .muted {
+        margin-inline-start: var(--sl-spacing-small);
+        font-weight: normal;
       }
       td.owner {
         min-width: 120px;
@@ -212,15 +222,25 @@ export class SubscriptionsView extends LitElement {
     </div>`;
   }
 
-  private renderRow(row: SubscriptionRow) {
+  private renderRow(
+    row: SubscriptionRow,
+    seat?: ProviderSubscriptionSeat,
+    first = true
+  ) {
     const quota = row.quota;
     const owners = row.owners.map((o) => o.name).join(', ');
     return html`
       <tr data-subscription=${row.id}>
         <td>
           <div class="stack">
-            <strong>${row.provider_label}</strong>
-            <span class="muted">${row.plan ?? 'Plan not reported'}</span>
+            ${
+              seat
+                ? html`<span>${row.models[0]?.name ?? 'Stored login'}</span>`
+                : html`<strong>${row.provider_label}</strong
+                    ><span class="muted"
+                      >${row.plan ?? 'Plan not reported'}</span
+                    >`
+            }
             ${
               row.credential_status !== 'active'
                 ? html`<sl-badge class="chip" variant="danger" pill
@@ -231,18 +251,20 @@ export class SubscriptionsView extends LitElement {
           </div>
         </td>
         <td>${this.renderUsedBy(row)}</td>
-        <td class="owner">
-          ${
-            owners ||
-            html`<span class="muted"
-              >${
-                quota?.last_user_name
-                  ? `Last used by ${quota.last_user_name}`
-                  : 'Unknown'
-              }</span
-            >`
-          }
-        </td>
+        ${
+          seat
+            ? first
+              ? html`<td class="owner" rowspan=${seat.login_ids.length}>
+                  <div class="stack">
+                    <span>${seat.assigned_user?.name ?? 'Unassigned'}</span>
+                    ${seat.email ? html`<span class="muted seat-email">${seat.email}</span>` : nothing}
+                  </div>
+                </td>`
+              : nothing
+            : html`<td class="owner">
+                ${owners || html`<span class="muted">${quota?.last_user_name ? `Last used by ${quota.last_user_name}` : 'Unknown'}</span>`}
+              </td>`
+        }
         <td>${this.renderQuota(row)}</td>
         <td>
           ${
@@ -260,6 +282,41 @@ export class SubscriptionsView extends LitElement {
         </td>
       </tr>
     `;
+  }
+
+  private renderGroups(data: SubscriptionListResponse) {
+    if (!data.provider_subscriptions) {
+      return html`<tbody>
+        ${data.subscriptions.map((row) => this.renderRow(row))}
+      </tbody>`;
+    }
+    const rows = new Map(data.subscriptions.map((row) => [row.id, row]));
+    return data.provider_subscriptions.map(
+      (group) =>
+        html` <tbody>
+          <tr data-group=${group.id}>
+            <th
+              class="group-heading"
+              scope="rowgroup"
+              colspan="5"
+              title=${group.unresolved_reason ?? ''}
+            >
+              ${group.provider_label} ·
+              ${group.unresolved_reason ? 'Identity not resolved' : (group.plan_label ?? 'Plan not known')}
+              <span class="muted"
+                >${group.seats.length}
+                ${group.seats.length === 1 ? 'seat' : 'seats'}</span
+              >
+            </th>
+          </tr>
+          ${group.seats.map((seat) =>
+            seat.login_ids.map((id, i) => {
+              const row = rows.get(id);
+              return row ? this.renderRow(row, seat, i === 0) : nothing;
+            })
+          )}
+        </tbody>`
+    );
   }
 
   private renderProviderNotes(providers: SubscriptionProviderNote[]) {
@@ -318,18 +375,16 @@ export class SubscriptionsView extends LitElement {
                         : html`<table class="styled-table">
                             <thead>
                               <tr>
-                                <th>Subscription</th>
+                                <th>
+                                  ${this.data.provider_subscriptions ? 'Login' : 'Subscription'}
+                                </th>
                                 <th>Used by</th>
                                 <th>Owner</th>
                                 <th>Quota windows</th>
                                 <th>Last updated</th>
                               </tr>
                             </thead>
-                            <tbody>
-                              ${this.data.subscriptions.map((row) =>
-                                this.renderRow(row)
-                              )}
-                            </tbody>
+                            ${this.renderGroups(this.data)}
                           </table>`
                     }
                   </sl-card>

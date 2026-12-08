@@ -151,6 +151,78 @@ describe('SubscriptionsView', () => {
     expect(text(el)).to.contain('What each provider reports');
   });
 
+  it('groups logins and spans the Owner cell for each seat', async () => {
+    // protects: grouped rows and seat ownership / fails_when: owners repeat
+    // or a pending login disappears / no_claim: provider lookup or quota.
+    const rows = ['one', 'two', 'three', 'pending'].map((id) => ({
+      id,
+      provider_label: 'Claude',
+      models: [],
+      agents: [],
+      owners: [],
+      credential_status: 'active',
+      quota: null,
+    }));
+    const first = {
+      id: 'alpha',
+      email: 'seat@example.com',
+      assigned_user: null,
+      identity_source: 'provider_profile',
+      login_ids: ['one', 'three'],
+    };
+    stub({
+      subscriptions: rows,
+      providers: [],
+      provider_subscriptions: [
+        {
+          id: 'team',
+          provider_label: 'Claude',
+          plan_label: null,
+          seats: [
+            first,
+            { ...first, id: 'beta', email: null, login_ids: ['two'] },
+          ],
+        },
+        {
+          id: 'placeholder',
+          provider_label: 'Claude',
+          plan_label: null,
+          unresolved_reason: 'The identity lookup failed.',
+          seats: [
+            {
+              ...first,
+              id: 'unknown',
+              email: null,
+              identity_source: 'none',
+              login_ids: ['pending'],
+            },
+          ],
+        },
+      ],
+    });
+    const el = await fixture<SubscriptionsView>(
+      html`<subscriptions-view></subscriptions-view>`
+    );
+    await waitUntil(() => text(el).includes('No enrolled agent'));
+    const root = el.shadowRoot!;
+    expect(
+      [...root.querySelectorAll('tr[data-subscription]')].map((r) =>
+        r.getAttribute('data-subscription')
+      )
+    ).to.deep.equal(['one', 'three', 'two', 'pending']);
+    expect(root.querySelectorAll('td.owner').length).to.equal(3);
+    expect(root.querySelector('td.owner')?.getAttribute('rowspan')).to.equal(
+      '2'
+    );
+    expect(text(el)).to.contain('seat@example.com');
+    expect(text(el)).to.contain('2 seats');
+    expect(text(el)).to.contain('Unassigned');
+    expect(text(el)).to.contain('Plan not known');
+    const unresolved = root.querySelector('[data-group="placeholder"] th')!;
+    expect(unresolved.textContent).to.contain('Identity not resolved');
+    expect(unresolved.getAttribute('title')).to.contain('lookup failed');
+  });
+
   it('tones windows by status and use', () => {
     const base = {
       key: '5h',

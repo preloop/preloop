@@ -85,6 +85,7 @@ class ProviderSubscriptionRead(BaseModel):
     plan_label: str | None
     plan_source: str
     origin: str
+    unresolved_reason: str | None = None
     owner: SubscriptionPerson | None
     seats: list[ProviderSeatRead] = Field(default_factory=list)
 
