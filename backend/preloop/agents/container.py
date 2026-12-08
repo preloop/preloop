@@ -1413,10 +1413,13 @@ class ContainerAgentExecutor(AgentExecutor):
         self._last_pull_report = -30
         self.pull_wait_reason: str | None = None
         self._pull_failure: str | None = None
-        #: False until a status read sees the agent past STARTING. A run that
-        #: spends its whole budget here never started: the monitor reports a
-        #: runner failure, not the flow's timeout.
-        self.start_observed = False
+        #: Whether this executor has seen the agent container itself start.
+        #: None until a status read settles it either way (a monitor that
+        #: resumes after a handoff knows nothing yet), False while reads show
+        #: it has not started, True from the first read that shows it running
+        #: or finished. A run that spends its whole budget at False did no
+        #: work: the monitor reports a runner failure, not the flow's timeout.
+        self.start_observed: bool | None = None
         self.check_launch_claim: Callable[[], None] | None = None
         self.pull_progress: Callable[[int], Awaitable[None]] | None = None
         self._docker_client: Optional[aiodocker.Docker] = None
@@ -2616,9 +2619,49 @@ class ContainerAgentExecutor(AgentExecutor):
             Agent status
         """
         status = await self._read_status(session_reference)
-        if status != AgentStatus.STARTING:
-            self.start_observed = True
+        if self.start_observed is not True:
+            self.start_observed = await self._container_started(
+                session_reference, status
+            )
         return status
+
+    async def _container_started(
+        self, session_reference: str, status: AgentStatus
+    ) -> bool | None:
+        """Decide from one status read whether the agent container started.
+
+        A Kubernetes Job reads as RUNNING as soon as its image is ready, while
+        the container may still be waiting in ContainerCreating, so the pod's
+        own container state decides there.
+
+        Args:
+            session_reference: Container ID or Job name.
+            status: The status just read for it.
+
+        Returns:
+            True when it started, False when it has not, None when this read
+            cannot tell.
+        """
+        if status == AgentStatus.STARTING:
+            return False
+        if status == AgentStatus.SUCCEEDED or not self.use_kubernetes:
+            return True
+        if status != AgentStatus.RUNNING:
+            return None
+        try:
+            pods = await self._k8s_core_api.list_namespaced_pod(
+                namespace=self.agent_namespace,
+                label_selector=f"job-name={session_reference}",
+            )
+        except ApiException:
+            return None
+        for pod in pods.items:
+            for item in pod.status.container_statuses or []:
+                if item.name == "agent" and (
+                    item.state.running or item.state.terminated
+                ):
+                    return True
+        return False
 
     async def _read_status(self, session_reference: str) -> AgentStatus:
         """Read the runtime's current status for a container or Job."""

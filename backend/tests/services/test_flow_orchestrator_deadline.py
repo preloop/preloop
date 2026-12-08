@@ -279,15 +279,19 @@ async def test_one_deadline_covers_startup_monitoring_and_retries(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("starts", [False, True])
+@pytest.mark.parametrize("starts", [False, True, None])
 async def test_a_container_that_never_starts_is_a_runner_failure(
     db_session, flow, clock, starts
 ):
-    """A pod stuck before start is not reported as the flow's timeout."""
+    """A pod stuck before start is not reported as the flow's timeout.
+
+    ``None`` is a monitor that never learned either way (it resumed after a
+    handoff with the budget already spent): it must not claim no work ran.
+    """
     executor = _slow_executor(clock, [])
     executor.start_observed = starts
     executor.pull_wait_reason = None
-    status = AgentStatus.RUNNING if starts else AgentStatus.STARTING
+    status = AgentStatus.STARTING if starts is False else AgentStatus.RUNNING
 
     async def get_status(_reference):
         clock.advance(SLOW_STATUS)
@@ -309,7 +313,7 @@ async def test_a_container_that_never_starts_is_a_runner_failure(
     db_session.refresh(row)
     assert row.status == "FAILED"
     executor.stop.assert_awaited()
-    if starts:
+    if starts is not False:
         assert row.failure_category == "timeout"
         assert "timed out after" in row.error_message
         return
