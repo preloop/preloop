@@ -129,3 +129,31 @@ func TestOrgBootstrapRemoveOnAnUpgradedStateDeletesArtifacts(t *testing.T) {
 		}
 	}
 }
+
+// protects=a file the runner wrote right after enrolling counts as its artifact
+// even when the filesystem mtime trails time.Now() (Linux coarse clock);
+// fails_when=an mtime a few milliseconds before EnrolledAt is treated as
+// pre-existing; no_claim=files older than the skew window.
+func TestOrgBootstrapHomeArtifactsToleratesCoarseMtime(t *testing.T) {
+	newOrgTestFixture(t)
+	home, err := orgBootstrapConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	enrolled := time.Now()
+	path := filepath.Join(home, config.ClientIDFile)
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lagged := enrolled.Add(-10 * time.Millisecond)
+	if err := os.Chtimes(path, lagged, lagged); err != nil {
+		t.Fatal(err)
+	}
+	got := orgBootstrapHomeArtifacts(&orgBootstrapState{EnrolledAt: &enrolled})
+	if !slices.Contains(got, config.ClientIDFile) {
+		t.Fatalf("artifacts = %v, want %s", got, config.ClientIDFile)
+	}
+}
