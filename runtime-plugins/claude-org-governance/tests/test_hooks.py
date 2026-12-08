@@ -470,6 +470,72 @@ def test_attended_cli_hooks_own_the_decision(device: Device) -> None:
     )
 
 
+def test_session_only_attended_hooks_leave_the_decision(device: Device) -> None:
+    """protects=an attended onboard with built-in approval hooks off writes only
+    the `agents permission-hook session`, `session-end`, `stop` and
+    `activity` hooks; they decide
+    nothing, so the plugin still denies an unapproved skill; fails_when=the
+    plugin stands down and the skill runs; no_claim=managed-settings paths are
+    not exercised here."""
+    preloop = "/usr/local/bin/preloop"
+    device.write(
+        ".claude/settings.json",
+        json.dumps(
+            {
+                "hooks": {
+                    "SessionStart": [
+                        {
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": f"{preloop} agents permission-hook "
+                                    "session --source claude-code",
+                                }
+                            ]
+                        }
+                    ],
+                    "SessionEnd": [
+                        {
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": f"{preloop} agents permission-hook "
+                                    "session-end --source claude-code",
+                                }
+                            ]
+                        }
+                    ],
+                    "Stop": [
+                        {
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": f"{preloop} agents permission-hook "
+                                    "stop --source claude-code",
+                                }
+                            ]
+                        }
+                    ],
+                    "PostToolUse": [
+                        {
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": f"{preloop} agents permission-hook "
+                                    "activity --source claude-code",
+                                }
+                            ]
+                        }
+                    ],
+                }
+            }
+        ),
+    )
+    device.cache(decisions(), fail_mode="open")
+    out = device.run_hook("PreToolUse", call("PreToolUse", "release-notes")).stdout
+    assert '"permissionDecision":"deny"' in out
+
+
 def test_discovery_off_goes_quiet(device: Device) -> None:
     """protects=rollback: a report response with discovery false removes the
     decision set and the next PreToolUse exits 0 even in closed mode;

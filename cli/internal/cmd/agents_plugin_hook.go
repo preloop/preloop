@@ -503,8 +503,19 @@ func pluginHookFailMode(env pluginHookEnv, policy *pluginHookPolicy) string {
 	return "open"
 }
 
+// pluginHookLifecycleHookMarkers start the lifecycle hooks an attended
+// onboard writes, and keeps when approval hooks are off: `session` (also
+// `session-end`), `stop` and `activity`. They decide nothing about
+// extensions, so they do not count as attended.
+var pluginHookLifecycleHookMarkers = [][]byte{
+	[]byte("agents permission-hook session"),
+	[]byte("agents permission-hook stop"),
+	[]byte("agents permission-hook activity"),
+}
+
 // pluginHookAttendedHooksPresent mirrors the shell layer's cli_hooks_present:
-// user or managed settings already hold an `agents permission-hook` hook.
+// user or managed settings already hold an `agents permission-hook` approval
+// hook. The lifecycle hooks alone do not count.
 func pluginHookAttendedHooksPresent(home string) bool {
 	paths := []string{
 		filepath.Join(claudeStatusDir(home), "settings.json"),
@@ -516,7 +527,13 @@ func pluginHookAttendedHooksPresent(home string) bool {
 	}
 	for _, path := range paths {
 		data, err := os.ReadFile(path) //nolint:gosec
-		if err == nil && bytes.Contains(data, []byte("agents permission-hook")) {
+		if err != nil {
+			continue
+		}
+		for _, marker := range pluginHookLifecycleHookMarkers {
+			data = bytes.ReplaceAll(data, marker, nil)
+		}
+		if bytes.Contains(data, []byte(permissionHookCommandMarker)) {
 			return true
 		}
 	}
