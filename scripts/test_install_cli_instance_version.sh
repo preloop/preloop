@@ -3,7 +3,7 @@
 #
 # A script fetched from one host may install a CLI for another instance
 # (PRELOOP_URL, or the account of a CLI that is already configured). The CLI
-# must be a version that instance accepts, so the installer asks the instance.
+# defaults to the latest published release, including release candidates.
 #
 # Everything is local: a stub instance on 127.0.0.1, a curl wrapper that
 # answers GitHub release URLs with a fixture binary, and a temporary HOME and
@@ -91,16 +91,31 @@ for arg in "\$@"; do
   prev="\$arg"
 done
 case "\$url" in
-  https://api.github.com/*)
+  "https://api.github.com/repos/example/fixture/releases?per_page=10&page=1")
     echo "\$url" >> "$TEST_ROOT/github.log"
-    printf '{"tag_name": "v7.7.7"}\n'
+    printf '%s\n' '[' '  {"tag_name": "v2.2.0-beta.1"},' '  {"tag_name": "v2.1.1"}' ']'
+    ;;
+  "https://api.github.com/repos/example/fixture/releases?per_page=10&page=2")
+    echo "\$url" >> "$TEST_ROOT/github.log"
+    printf '%s\n' '[' '  {"tag_name": "v2.1.0-rc.12"},' '  {"tag_name": "v2.0.0"}' ']'
     ;;
   https://github.com/*/SHA256SUMS)
     cp "$TEST_ROOT/fixture-sha256sums" "\$out"
     ;;
   https://github.com/*)
-    echo "\$url" >> "$TEST_ROOT/github.log"
-    cp "$TEST_ROOT/fixture-preloop" "\$out"
+    if [ "\$1" = "-sSI" ]; then
+      case "\$url" in
+        */v2.1.1/*) printf 404 ;;
+        */v2.1.0-rc.12/*)
+          if [ "\${FIXTURE_FINAL:-}" = 1 ]; then printf 404; else printf 302; fi
+          ;;
+        */v2.0.0/*) printf 302 ;;
+        *) exit 7 ;;
+      esac
+    else
+      echo "\$url" >> "$TEST_ROOT/github.log"
+      cp "$TEST_ROOT/fixture-preloop" "\$out"
+    fi
     ;;
   http://127.0.0.1:*)
     exec "$REAL_CURL" "\$@"
@@ -177,6 +192,7 @@ check "no missing-version warning" sh -c "! grep -q 'did not report' '$TEST_ROOT
 # 2. An explicit PRELOOP_VERSION wins and the instance is not asked.
 run_installer explicit PRELOOP_DEFAULT_VERSION=2.0.0 PRELOOP_URL="$STUB_URL" PRELOOP_VERSION=v1.0.2
 check "explicit version downloaded" downloaded 1.0.2
+check "explicit version: no GitHub release lookup" sh -c "! grep -q api.github.com '$TEST_ROOT/github.log'"
 check "explicit version: instance not asked" sh -c "! grep -q /api/v1/version '$TEST_ROOT/requests.log'"
 check "explicit version: no note" sh -c "! grep -q '^Installing CLI' '$TEST_ROOT/explicit.out'"
 
@@ -191,7 +207,7 @@ check "unreachable: no warning" sh -c "! grep -q 'did not report' '$TEST_ROOT/un
 printf '%s\n' '{"server_version":"9.9.9","min_client_version":"1.0.0","max_client_version":""}' > "$TEST_ROOT/version.json"
 run_installer floor PRELOOP_URL="$STUB_URL"
 rm -f "$TEST_ROOT/version.json"
-check "floor: latest downloaded" downloaded 7.7.7
+check "floor: latest downloaded" downloaded 2.1.0-rc.12
 check "floor: instance not asked" sh -c "! grep -q /api/v1/version '$TEST_ROOT/requests.log'"
 check "floor: no warning" sh -c "! grep -q 'did not report' '$TEST_ROOT/floor.out'"
 
@@ -201,7 +217,7 @@ check "floor: no warning" sh -c "! grep -q 'did not report' '$TEST_ROOT/floor.ou
 printf '%s\n' '{"server_version":"1.0.1","min_client_version":"1.0.1","max_client_version":"1.0.1"}' > "$TEST_ROOT/version.json"
 run_installer bounded PRELOOP_URL="$STUB_URL"
 rm -f "$TEST_ROOT/version.json"
-check "bounded server: latest downloaded" downloaded 7.7.7
+check "bounded server: latest downloaded" downloaded 2.1.0-rc.12
 check "bounded server: instance not asked" sh -c "! grep -q /api/v1/version '$TEST_ROOT/requests.log'"
 
 # 5. No PRELOOP_URL and no configured CLI behaves as before: the default.
@@ -213,7 +229,9 @@ check "plain: no note" sh -c "! grep -q '^Installing CLI' '$TEST_ROOT/plain.out'
 
 # 6. Unpinned script (from the repository) with no target: latest release.
 run_installer latest
-check "latest: GitHub latest downloaded" downloaded 7.7.7
+check "latest: GitHub release candidate downloaded" downloaded 2.1.0-rc.12
+run_installer latest_final FIXTURE_FINAL=1
+check "latest final: GitHub final release downloaded" downloaded 2.0.0
 
 # 7. PRELOOP_URL equal to the instance that served the script: its pin holds.
 sed "s#^installer_instance_url=''#installer_instance_url='$STUB_URL'#" "$INSTALLER" > "$TEST_ROOT/served.sh"

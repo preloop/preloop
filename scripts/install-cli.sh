@@ -90,13 +90,35 @@ resolve_version() {
     return
   fi
 
-  latest_json="$(curl -fsSL "https://api.github.com/repos/${PRELOOP_REPO}/releases/latest")"
-  version="$(printf '%s' "$latest_json" | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
-  if [ -z "$version" ]; then
-    echo "Could not determine the latest Preloop release" >&2
-    exit 1
-  fi
-  echo "${version#v}"
+  # The public release list includes release candidates and excludes drafts.
+  page=1
+  while :; do
+    releases="$(curl -fsSL "https://api.github.com/repos/${PRELOOP_REPO}/releases?per_page=10&page=${page}")" || return 1
+    tags="$(printf '%s\n' "$releases" | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p')"
+    [ -n "$tags" ] || break
+
+    for tag in $tags; do
+      if ! printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?(\+[0-9A-Za-z.-]+)?$'; then
+        continue
+      fi
+      asset_url="https://github.com/${PRELOOP_REPO}/releases/download/${tag}/${ASSET}"
+      status="$(curl -sSI -o /dev/null -w '%{http_code}' "$asset_url")" || return 1
+      case "$status" in
+        200|302)
+          echo "${tag#v}"
+          return
+          ;;
+        404) ;;
+        *)
+          echo "Could not check the CLI asset for ${tag} (HTTP ${status})." >&2
+          return 1
+          ;;
+      esac
+    done
+    page=$((page + 1))
+  done
+  echo "Could not find a published Preloop release with ${ASSET}." >&2
+  return 1
 }
 
 resolve_install_dir() {
@@ -161,10 +183,10 @@ fi
 
 # Latest published CLI. PRELOOP_VERSION, or a release-asset pin in
 # PRELOOP_DEFAULT_VERSION, still wins. The server version is not consulted.
+ASSET="preloop-${OS}-${ARCH}${EXT}"
 VERSION="$(resolve_version)"
 TAG="v${VERSION}"
 
-ASSET="preloop-${OS}-${ARCH}${EXT}"
 URL="https://github.com/${PRELOOP_REPO}/releases/download/${TAG}/${ASSET}"
 CHECKSUMS_URL="https://github.com/${PRELOOP_REPO}/releases/download/${TAG}/SHA256SUMS"
 
