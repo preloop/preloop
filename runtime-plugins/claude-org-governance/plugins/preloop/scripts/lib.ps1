@@ -7,7 +7,7 @@
 # block, so an execution policy that forbids script files does not stop them.
 
 $ErrorActionPreference = 'Stop'
-$script:PluginVersion = '0.2.1'
+$script:PluginVersion = '0.2.2'
 # A stateless parent hands its token to the bootstrap starter it runs.
 $script:StatelessToken = [string]$env:PRELOOP_STATELESS_TOKEN
 $script:ScriptDir = Join-Path $env:CLAUDE_PLUGIN_ROOT 'scripts'
@@ -453,7 +453,9 @@ function Test-CliHooksPresent {
     foreach ($f in $files) {
         if (-not $f) { continue }
         $t = Read-Text $f
-        if ($t -and $t.Contains('agents permission-hook')) { return $true }
+        # The session hooks (`permission-hook session`, `session-end`) of an
+        # onboard with approval hooks off decide nothing and do not count.
+        if ($t -and $t.Replace('agents permission-hook session', '').Contains('agents permission-hook')) { return $true }
     }
     return $false
 }

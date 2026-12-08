@@ -1,6 +1,6 @@
 {
   "name": "preloop-strict",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Lists this device's Claude Code extensions for your organization's Preloop instance and applies its extension decisions. Fails closed: an extension call is blocked when the check cannot run.",
   "author": {
     "name": "Preloop",

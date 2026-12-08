@@ -8,7 +8,7 @@
 # ${TMPDIR:-/tmp}/preloop-<device>-<uid> cache instead of CLAUDE_PLUGIN_DATA),
 # and never touch Claude Code settings.
 
-PRELOOP_PLUGIN_VERSION="0.2.1"
+PRELOOP_PLUGIN_VERSION="0.2.2"
 TAB=$(printf '\t')
 NL='
 '
@@ -577,13 +577,17 @@ cli_handoff() {
 	exec "$_bin" agents plugin-hook "$1"
 }
 
-# cli_hooks_present succeeds when user or managed settings already hold a hook
-# from an attended `preloop agents onboard` (its ownership marker).
+# cli_hooks_present succeeds when user or managed settings already hold the
+# approval hook of an attended `preloop agents onboard` (its ownership
+# marker). The session hooks it writes with approval hooks off
+# (`permission-hook session`, `session-end`) decide nothing and do not count.
 cli_hooks_present() {
 	for _f in "$(claude_config_dir)/settings.json" \
 		"/Library/Application Support/ClaudeCode/managed-settings.json" \
 		/etc/claude-code/managed-settings.json; do
-		if [ -r "$_f" ] && grep -q 'agents permission-hook' "$_f" 2>/dev/null; then
+		if [ -r "$_f" ] &&
+			sed 's/agents permission-hook session//g' "$_f" 2>/dev/null |
+			grep -q 'agents permission-hook'; then
 			return 0
 		fi
 	done

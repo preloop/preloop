@@ -470,6 +470,28 @@ func TestPluginHookPreToolUseMakesNoNetworkCall(t *testing.T) {
 	}
 }
 
+// An attended onboard with built-in approval hooks off writes only the session
+// hooks (`agents permission-hook session` and `session-end`). They make no
+// extension decision, so the plugin must keep making it.
+func TestPluginHookKeepsDecisionWhenOnlySessionHooksPresent(t *testing.T) {
+	f := newPluginHookFixture(t)
+	decisions := "#preloop.decisions.v1\trevision=sha256:x\tunknown=allow\nskill\trelease-notes\tdeny\tNot approved\n"
+	f.seedPluginCache(t, &decisions, "open", false, nil)
+	f.write(t, filepath.Join(f.home, ".claude", "settings.json"), `{"hooks":{`+
+		`"SessionStart":[{"hooks":[{"type":"command","command":"/usr/local/bin/preloop agents permission-hook session --source claude-code"}]}],`+
+		`"SessionEnd":[{"hooks":[{"type":"command","command":"/usr/local/bin/preloop agents permission-hook session-end --source claude-code"}]}],`+
+		`"PreToolUse":[{"hooks":[{"type":"command","command":"/usr/local/bin/preloop agents subscription-sync"}]}]}}`)
+	input := pluginHookCallInput("PreToolUse", "release-notes")
+	if got := pluginHookVerdictOf(t, f.preToolUse(t, input)); got[0] != "deny" {
+		t.Fatalf("session-only attended hooks took the decision: %v", got)
+	}
+	f.write(t, filepath.Join(f.home, ".claude", "settings.json"),
+		`{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"/usr/local/bin/preloop agents permission-hook --source claude-code"}]}]}}`)
+	if got := f.preToolUse(t, input); got != "" {
+		t.Fatalf("plugin also decided next to the approval hook: %s", got)
+	}
+}
+
 func TestPluginHookDefersToProgramFilesManagedSettings(t *testing.T) {
 	f := newPluginHookFixture(t)
 	programFiles := filepath.Join(f.home, "Program Files")
