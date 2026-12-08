@@ -453,7 +453,9 @@ function Test-CliHooksPresent {
     foreach ($f in $files) {
         if (-not $f) { continue }
         $t = Read-Text $f
-        if ($t -and $t.Contains('agents permission-hook')) { return $true }
+        # The lifecycle hooks (`permission-hook session`, `session-end`, `stop`,
+        # `activity`) of an onboard with approval hooks off decide nothing.
+        if ($t -and $t.Replace('agents permission-hook session', '').Replace('agents permission-hook stop', '').Replace('agents permission-hook activity', '').Contains('agents permission-hook')) { return $true }
     }
     return $false
 }

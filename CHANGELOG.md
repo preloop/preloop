@@ -55,6 +55,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `preloop agents onboard --dry-run` no longer says local Claude Code
     credentials "could not be resolved" right after resolving them; it says
     the credential already stored in the account is kept instead.
+  - The plugin (0.2.2) and the CLI keep applying the organization's
+    extension decisions on a device that an earlier `preloop agents onboard`
+    left with only its lifecycle hooks (`agents permission-hook session`,
+    `session-end`, `stop` and `activity`, kept when built-in approval hooks
+    are off). Those hooks
+    decide nothing, but the plugin took them for an attended approval hook
+    and stood down, so Block let an unapproved skill run.
   - The plugin finds `claude` outside PATH, at its usual install locations.
     When it cannot read the seat, it sends no claim (the server would refuse
     it), logs the reason and tells the person once at the next session start.
