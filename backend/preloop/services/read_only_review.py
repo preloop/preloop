@@ -540,6 +540,13 @@ async def prepare_read_only_review(
         context["read_only_review"] = True
         context["git_credentials_map"] = {}
         return None
+    if (
+        isinstance(binding, EventReviewBinding)
+        and binding.source == "operator_recovery"
+    ):
+        from preloop.services.event_review import ensure_event_review_admission
+
+        await ensure_event_review_admission(db, execution=execution)
     async with httpx.AsyncClient() as client:
         lease = await mint_repository_lease(tracker, url, write=False, client=client)
     if (

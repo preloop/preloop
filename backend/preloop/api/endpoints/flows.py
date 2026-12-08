@@ -1868,6 +1868,14 @@ def read_flow_execution(
         db, account_id=current_user.account_id, execution=execution
     )
     execution.platform_review = _platform_review_with_links(db, execution)
+    from preloop.services.event_review import native_review_recovery_source
+
+    execution.native_review_recoverable = (
+        execution.flow is not None
+        and execution.flow.runner_pool == "server"
+        and execution.flow.config_revision == execution.flow_revision
+        and native_review_recovery_source(execution) is not None
+    )
     from preloop.services.execution_refinalize import refinalization_mark
 
     execution.refinalization = refinalization_mark(execution)
@@ -4501,6 +4509,79 @@ def evaluate_flow_precheck(
         error_message=outcome.error_message,
         document=document,
     )
+
+
+@router.post("/flows/executions/{execution_id}/recover-native-review")
+@require_permission("edit_flows")
+async def recover_native_review_execution(
+    *,
+    db: Session = Depends(get_db),
+    execution_id: uuid.UUID,
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """Recover a failed, resultless GitHub App review on its original candidate."""
+    from preloop.services.event_review import (
+        EventReviewDeniedError,
+        EventReviewUnavailableError,
+    )
+    from preloop.services.flow_trigger_service import FlowDispatchError
+    from preloop.services.native_review_recovery import recover_native_review
+    from preloop.services.platform_review import PlatformReviewError
+
+    await run_db_off_loop(
+        lambda: ensure_permission_in_oss(db, current_user, "edit_flows")
+    )
+    original = crud_flow_execution.get(
+        db, id=execution_id, account_id=current_user.account_id
+    )
+    if original is None:
+        raise HTTPException(404, "Execution not found")
+    try:
+        result, created = await recover_native_review(
+            db, original=original, operator=current_user
+        )
+    except FlowHaltActiveError:
+        raise _halted_response()
+    except PermissionError as error:
+        raise HTTPException(403, str(error)) from error
+    except EventReviewUnavailableError:
+        raise HTTPException(503, "GitHub review verification is unavailable.") from None
+    except (EventReviewDeniedError, PlatformReviewError) as error:
+        messages = {
+            "provider_disagrees": "The original pull request candidate is no longer open and unchanged on GitHub.",
+            "flow_revision_changed": "The flow configuration changed since the original review.",
+            "competing_review_exists": "An active review for this pull request or a successful review of this candidate already exists.",
+        }
+        raise HTTPException(
+            409,
+            messages.get(
+                error.reason, f"Native review recovery refused ({error.reason})."
+            ),
+        ) from None
+    except ModelCredentialsRejectedError as error:
+        raise HTTPException(409, error.to_detail()) from error
+    except (ModelRoutingError, RunnerCapabilityError) as error:
+        raise HTTPException(422, str(error)) from error
+    except FlowDispatchError as error:
+        logger.warning(
+            "Native review recovery %s was reserved; immediate dispatch failed",
+            error.execution_id,
+        )
+        result = {
+            "id": error.execution_id,
+            "status": error.execution_status,
+            "flow_id": str(original.flow_id),
+        }
+        created = True
+    if created:
+        log_config_change(
+            db,
+            user=current_user,
+            config_type="flow_execution",
+            action="native_review_recovered",
+            new_value={**result, "retry_of_execution_id": str(execution_id)},
+        )
+    return result
 
 
 @router.post("/flows/executions/{execution_id}/retry")

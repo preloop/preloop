@@ -9,6 +9,14 @@ commit that was reviewed. The run itself never holds a credential that can
 write to GitHub.
 
 User guide: [Restricted CI: Review and status posted by Preloop](../guide/flows/restricted-ci.md#review-and-status-posted-by-preloop).
+
+Operator recovery records a separate source on the App binding, with the
+original execution as retry lineage and the operator account user as
+requester. A transactional reservation admits one recovery per originating
+execution. Dispatch, lease issuance and publication require the original
+candidate and current App admission, including a live check for a closed or
+changed pull request.
+
 Operator surfaces: the flow page card **Post review on the pull request**
 (`frontend/src/components/flow-platform-review-card.ts`), the execution page
 section **Posted on the pull request**

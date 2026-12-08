@@ -243,9 +243,8 @@ class CRUDPlatformReviewPublication:
         """Finished executions of automatic-mode flows no attempt has claimed.
 
         A restricted CI run is selected when its binding and its principal
-        are both set. An event-started run is selected when the binding
-        source is ``tracker_event``, the version is 2, and the principal is
-        null.
+        are both set. A native App run is selected when the version-2 binding
+        records a tracker event or an operator recovery and has no principal.
 
         Covers a run that reached a terminal status outside the worker that
         would have published it (an operator stop, a crashed worker). Only
@@ -295,7 +294,9 @@ class CRUDPlatformReviewPublication:
                     ),
                     and_(
                         execution.ci_principal_id.is_(None),
-                        execution.ci_review_binding["source"].astext == "tracker_event",
+                        execution.ci_review_binding["source"].astext.in_(
+                            ("tracker_event", "operator_recovery")
+                        ),
                         execution.ci_review_binding["version"].astext == "2",
                     ),
                 ),

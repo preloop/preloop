@@ -363,11 +363,9 @@ class CRUDCiExecution:
     def reject_event_dispatch(
         self, db: Session, *, execution: models.FlowExecution
     ) -> None:
-        """Fail a pending tracker-event review that lost launch admission.
+        """Fail a pending App review that lost launch admission.
 
-        Updates only a row whose binding source is ``tracker_event`` and
-        whose CI principal is null. The sentence is not the restricted-CI
-        admission sentence.
+        Only App bindings without a CI principal can use this transition.
 
         Args:
             db: Database session.
@@ -379,7 +377,7 @@ class CRUDCiExecution:
             models.FlowExecution.status.in_(["PENDING", "STARTING", "INITIALIZING"]),
             models.FlowExecution.ci_principal_id.is_(None),
             models.FlowExecution.initiating_ci_key_id.is_(None),
-            stored["source"].astext == "tracker_event",
+            stored["source"].astext.in_(("tracker_event", "operator_recovery")),
             stored["version"].astext == "2",
         ).update(
             {

@@ -43,7 +43,7 @@ export interface PlatformReviewRecord {
   /** How the review reached the pull request; null when not recorded. */
   posted_by?: 'automatic' | 'manual' | 'none' | null;
   /** Which route admitted the run. Absent on records from before this field. */
-  source?: 'tracker_event' | 'restricted_ci' | null;
+  source?: 'tracker_event' | 'operator_recovery' | 'restricted_ci' | null;
   status:
     | 'pending'
     | 'publishing'

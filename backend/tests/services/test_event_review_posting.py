@@ -2171,3 +2171,134 @@ async def test_fork_authorization_is_rechecked_immediately_before_each_write(
     else:
         assert row.retryable is False
         assert outcome["review"] == ("posted" if phase == "review" else "skipped")
+
+
+def _fail_without_result(world: SimpleNamespace, execution: Any) -> None:
+    CRUDBase(models.FlowExecution).update(
+        world.db,
+        db_obj=execution,
+        obj_in={
+            "status": "FAILED",
+            "end_time": datetime.now(timezone.utc),
+            "failure_category": "timeout",
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_native_review_recovery_reserves_one_audited_app_run(
+    client: TestClient,
+    db_session: Session,
+    test_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    quiet_dispatch: None,
+) -> None:
+    from preloop.services.event_review import ensure_event_review_admission
+
+    world = world_for(db_session, test_user)
+    broker = arm(monkeypatch, world)
+    project = world.projects[0]
+    original = (await deliver(world, _event(world, project)))[0]
+    _fail_without_result(world, original)
+    dispatched = []
+
+    async def nats() -> Any:
+        return SimpleNamespace()
+
+    async def dispatch(execution_id: Any) -> None:
+        dispatched.append(str(execution_id))
+
+    monkeypatch.setattr("preloop.services.native_review_recovery.get_nats_client", nats)
+    monkeypatch.setattr(
+        "preloop.services.flow_execution_dispatcher.dispatch_execute", dispatch
+    )
+    source_route = f"/api/v1/flows/executions/{original.id}"
+    assert client.get(source_route).json()["native_review_recoverable"] is True
+    route = f"{source_route}/recover-native-review"
+    response = client.post(route)
+    assert response.status_code == 200, response.text
+    repeated = client.post(route)
+    assert repeated.json() == response.json()
+    assert dispatched == [response.json()["id"]]
+    recovery = next(
+        row for row in _rows(db_session, world.flow) if row.id != original.id
+    )
+    assert recovery.retry_of_execution_id == original.id
+    assert recovery.ci_review_binding["source"] == "operator_recovery"
+    assert recovery.ci_review_binding["recovery_requested_by"] == str(test_user.id)
+    assert recovery.ci_principal_id is None
+    assert "delivery_id" not in recovery.trigger_event_details
+    await ensure_event_review_admission(db_session, execution=recovery)
+    assert platform_review.review_source(recovery) == "operator_recovery"
+
+    closed = _document(project)
+    closed["state"] = "closed"
+    broker.add(str(project.identifier), 7, closed)
+    with pytest.raises(EventReviewDeniedError, match="provider_disagrees"):
+        await ensure_event_review_admission(db_session, execution=recovery)
+    with pytest.raises(EventReviewDeniedError, match="provider_disagrees"):
+        await prepare_read_only_review(db_session, world.flow, recovery, {})
+    crud.crud_ci_execution.reject_event_dispatch(db_session, execution=recovery)
+    assert recovery.status == "FAILED"
+    github = publish_github(world, monkeypatch)
+    github.pulls[(project.slug, 7)]["state"] = "closed"
+    recovery = finish(world, recovery)
+    assert (world.account.id, recovery.id) in (
+        crud.crud_platform_review_publication.unclaimed_execution_ids(
+            db_session, finished_within=timedelta(hours=1)
+        )
+    )
+    await post(world, recovery)
+    assert github.reviews == {}
+    assert github.statuses == {}
+    assert (
+        client.post(
+            f"/api/v1/flows/executions/{recovery.id}/recover-native-review"
+        ).status_code
+        == 409
+    )
+
+
+@pytest.mark.parametrize(
+    "change", ["closed", "head", "base", "fork", "revoked", "successful", "active"]
+)
+@pytest.mark.asyncio
+async def test_native_review_recovery_refuses_ineligible_candidates(
+    change: str,
+    client: TestClient,
+    db_session: Session,
+    test_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    quiet_dispatch: None,
+) -> None:
+    world = world_for(db_session, test_user)
+    broker = arm(monkeypatch, world)
+    project = world.projects[0]
+    original = (await deliver(world, _event(world, project)))[0]
+    _fail_without_result(world, original)
+    if change in {"successful", "active"}:
+        rows = await deliver(world, _event(world, project))
+        competing = next(row for row in rows if row.id != original.id)
+        if change == "successful":
+            finish(world, competing)
+    elif change == "revoked":
+        world.flow.trigger_project_ids = []
+        db_session.commit()
+    else:
+        candidate = _document(
+            project,
+            sha=OTHER if change == "head" else HEAD,
+            base=OTHER if change == "base" else BASE,
+            fork=change == "fork",
+        )
+        if change == "closed":
+            candidate["state"] = "closed"
+        broker.add(str(project.identifier), 7, candidate)
+
+    response = client.post(
+        f"/api/v1/flows/executions/{original.id}/recover-native-review"
+    )
+    assert response.status_code == 409, response.text
+    assert len(_rows(db_session, world.flow)) == (
+        2 if change in {"successful", "active"} else 1
+    )

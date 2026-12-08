@@ -26272,6 +26272,47 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/flows/executions/{execution_id}/recover-native-review:
+    post:
+      tags:
+      - Flows
+      summary: Recover Native Review Execution
+      description: Recover a failed, resultless GitHub App review on its original
+        candidate.
+      operationId: recover_native_review_execution_api_v1_flows_executions__execution_id__recover_native_review_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: execution_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Execution Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Recover Native Review Execution Api V1 Flows Executions  Execution
+                  Id  Recover Native Review Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/flows/executions/{execution_id}/retry:
     post:
       tags:
@@ -55607,6 +55648,10 @@ components:
           title: Estimated Cost
           description: Estimated cost in USD for this execution
           default: 0.0
+        native_review_recoverable:
+          type: boolean
+          title: Native Review Recoverable
+          default: false
         refinalization:
           anyOf:
           - additionalProperties: true
