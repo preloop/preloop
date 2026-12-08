@@ -19250,6 +19250,15 @@ paths:
           title: Default Only
         description: Only the models marked default. Use this when a caller only needs
           to know whether a default model exists, rather than reading the whole catalog.
+      - name: include_executor_eligibility
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Include executor-specific eligibility for pickers.
+          default: true
+          title: Include Executor Eligibility
+        description: Include executor-specific eligibility for pickers.
       responses:
         '200':
           description: Successful Response

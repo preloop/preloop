@@ -100,6 +100,12 @@ quiet-account/busy-gateway fallback round trip, at the cost of one speculative
 read when the newest day already fills the feed; subsequent pagination keeps
 its existing bounds.
 
+The Models catalogue paints independently of request, session, and spend
+analytics. Its list request skips executor eligibility, which pickers still
+receive. Models and Cost use compact localStorage snapshots keyed by the
+verified account, user, permissions, and applicable time window. A refresh
+status stays visible until fresh figures arrive. Sign-out clears snapshots.
+
 Agent detail reads identity, session pages and spend independently through
 `GET /agents/{id}?lightweight=true`. `include=` returns enriched identity and
 recency without historical usage totals (`agent.usage_computed=false`);

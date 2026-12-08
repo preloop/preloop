@@ -17,8 +17,11 @@ describe('AIModelsView', () => {
   let fetchStub: sinon.SinonStub;
   let connectStub: sinon.SinonStub;
   let subscribeStub: sinon.SinonStub;
+  let overviewGate: Promise<void> | null;
+  let catalogueGate: Promise<void> | null;
 
   beforeEach(() => {
+    overviewGate = catalogueGate = null;
     localStorage.removeItem('preloop.models.view_mode');
     localStorage.setItem('accessToken', 'test-access-token');
     localStorage.setItem('refreshToken', 'test-refresh-token');
@@ -27,13 +30,21 @@ describe('AIModelsView', () => {
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/auth/users/me')) {
-        return new Response(JSON.stringify({ permissions: null }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
+        return new Response(
+          JSON.stringify({
+            id: 'models-reader',
+            account_id: 'models-account',
+            permissions: null,
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }
+        );
       }
 
-      if (url === '/api/v1/ai-models') {
+      if (url === '/api/v1/ai-models?include_executor_eligibility=false') {
+        if (catalogueGate) await catalogueGate;
         return new Response(
           JSON.stringify([
             {
@@ -61,6 +72,7 @@ describe('AIModelsView', () => {
       }
 
       if (url.startsWith('/api/v1/ai-models/overview')) {
+        if (overviewGate) await overviewGate;
         return new Response(
           JSON.stringify({
             period_start: '2026-02-09T00:00:00Z',
@@ -122,6 +134,70 @@ describe('AIModelsView', () => {
     subscribeStub.restore();
     localStorage.removeItem('preloop.models.view_mode');
     localStorage.clear();
+  });
+
+  it('shows catalogue rows before analytics on the first visit', async () => {
+    let release!: () => void;
+    overviewGate = new Promise((resolve) => (release = resolve));
+    try {
+      const element = await fixture<AIModelsView>(
+        html`<ai-models-view></ai-models-view>`
+      );
+      await waitUntil(() => element.modelTable.rows.length > 0);
+      expect(element.modelTable.rows[0].name).to.equal('Claude Sonnet Primary');
+      expect(
+        element.shadowRoot!.querySelector('[data-testid="models-refresh"]')!
+          .textContent
+      ).to.contain('Refreshing model data');
+      expect(element['modelOverview'].size).to.equal(0);
+      release();
+      await waitUntil(() => element['modelOverview'].size > 0);
+    } finally {
+      release();
+    }
+  });
+
+  it('restores saved model rows and usage while both live reads are held', async () => {
+    const first = await fixture<AIModelsView>(
+      html`<ai-models-view></ai-models-view>`
+    );
+    await waitUntil(() =>
+      Object.keys(localStorage).some((key) =>
+        key.endsWith('models:v1:usage:30d')
+      )
+    );
+    first.remove();
+    let release!: () => void;
+    catalogueGate = overviewGate = new Promise(
+      (resolve) => (release = resolve)
+    );
+    let reopened: AIModelsView | undefined;
+    try {
+      const element = await fixture<AIModelsView>(
+        html`<ai-models-view></ai-models-view>`
+      );
+      reopened = element;
+      await waitUntil(
+        () =>
+          element.modelTable.rows.length > 0 &&
+          element['modelOverview'].size > 0
+      );
+      expect(
+        element.shadowRoot!.querySelector('[data-testid="models-refresh"]')!
+          .textContent
+      ).to.contain('Showing saved models');
+      expect(element['catalogueFromSnapshot']).to.be.true;
+      release();
+      await waitUntil(
+        () =>
+          element.shadowRoot!.querySelector(
+            '[data-testid="models-refresh"]'
+          ) === null
+      );
+    } finally {
+      reopened?.remove();
+      release();
+    }
   });
 
   it('pages the model list at ten by default (#1585)', async () => {
@@ -286,13 +362,13 @@ describe('AIModelsView', () => {
     expect(cellText.indexOf('·')).to.be.lessThan(cellText.indexOf('$12.34'));
   });
 
-  it('hides the toolbar when a refresh fails with models still loaded', async () => {
+  it('keeps the last good list and toolbar when a refresh fails', async () => {
     const element = (await fixture(
       html`<ai-models-view></ai-models-view>`
     )) as AIModelsView;
 
     await waitUntil(
-      () => !(element as any).isLoading,
+      () => !element['refreshing'],
       'AI models view did not finish loading'
     );
     await element.updateComplete;
@@ -301,7 +377,8 @@ describe('AIModelsView', () => {
     (element as any).error = 'Failed to refresh models';
     await element.updateComplete;
 
-    expect(element.shadowRoot?.querySelector('list-toolbar')).to.equal(null);
+    expect(element.shadowRoot?.querySelector('list-toolbar')).to.exist;
+    expect(element.modelTable.rows).to.have.lengthOf(1);
     expect(element.shadowRoot?.querySelector('sl-alert')).to.exist;
   });
 
@@ -349,7 +426,7 @@ describe('AIModelsView', () => {
     fetchStub = sinon.stub(window, 'fetch');
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url === '/api/v1/ai-models') {
+      if (url === '/api/v1/ai-models?include_executor_eligibility=false') {
         return new Response(
           JSON.stringify([
             {
@@ -417,7 +494,7 @@ describe('AIModelsView', () => {
     fetchStub = sinon.stub(window, 'fetch');
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url === '/api/v1/ai-models') {
+      if (url === '/api/v1/ai-models?include_executor_eligibility=false') {
         return new Response(
           JSON.stringify([
             {
@@ -910,7 +987,7 @@ describe('AIModelsView attention dismissals', () => {
           return json(record);
         }
 
-        if (url === '/api/v1/ai-models') {
+        if (url === '/api/v1/ai-models?include_executor_eligibility=false') {
           return json([
             {
               id: 'model-1',

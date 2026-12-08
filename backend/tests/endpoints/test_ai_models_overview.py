@@ -200,6 +200,27 @@ def test_overview_reports_usage_sessions_and_pricing(
     assert quiet_row["last_request_at"] is None
 
 
+def test_model_list_can_skip_executor_eligibility(
+    client, db_session: Session, test_user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from preloop.services import model_executor_eligibility
+
+    model = _make_model(db_session, test_user, "catalogue-model")
+    db_session.commit()
+
+    def unexpected_eligibility(*args: object, **kwargs: object) -> None:
+        pytest.fail("The catalogue request must skip executor eligibility")
+
+    monkeypatch.setattr(
+        model_executor_eligibility,
+        "model_executor_eligibilities",
+        unexpected_eligibility,
+    )
+    response = client.get("/api/v1/ai-models?include_executor_eligibility=false")
+    assert response.status_code == 200, response.text
+    assert any(row["id"] == str(model.id) for row in response.json())
+
+
 def test_overview_reports_an_active_price_override(
     client, db_session: Session, test_user: User
 ) -> None:

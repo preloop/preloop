@@ -2006,6 +2006,32 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             for row in rows
         }
 
+    def sum_gateway_model_cost(
+        self,
+        db: Session,
+        *,
+        account_id: str,
+        start_date: datetime,
+        end_date: datetime,
+        ai_model_ids: Sequence[str],
+    ) -> float:
+        """Sum recorded cost for the selected models and account window."""
+        if not ai_model_ids:
+            return 0.0
+        total = (
+            db.query(func.sum(ApiUsage.estimated_cost))
+            .filter(
+                ApiUsage.account_id == account_id,
+                gateway_action_condition(),
+                exclude_customer_overhead_condition(),
+                ApiUsage.timestamp >= start_date,
+                ApiUsage.timestamp < end_date,
+                ApiUsage.ai_model_id.in_(list(ai_model_ids)),
+            )
+            .scalar()
+        )
+        return float(total or 0)
+
     def get_gateway_usage_by_model(
         self,
         db: Session,

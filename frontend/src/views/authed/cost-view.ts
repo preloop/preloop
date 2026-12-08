@@ -2,6 +2,13 @@ import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
 import { parseUTCDate } from '../../utils/date';
 import { formatUsd, formatUsdExact } from '../../utils/money';
+import {
+  getConsoleSnapshotScope,
+  readConsoleSnapshot,
+  removeConsoleSnapshot,
+  writeConsoleSnapshot,
+} from '../../utils/console-snapshot';
+import { costSnapshotUnavailable } from '../../utils/cost-snapshot';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import { EditPermissions } from '../../controllers/edit-permissions';
 import '../../components/hosted-allowance';
@@ -32,6 +39,7 @@ import {
   getUsers,
   getModelPriceOverrides,
   getToolCostFlags,
+  onApiCachesInvalidated,
   repriceCost,
   syncProviderBillingConnection,
   type BudgetPolicy,
@@ -220,6 +228,18 @@ const DATE_RANGE_OPTIONS: { value: DateRangePreset; label: string }[] = [
   { value: 'last-90', label: '90d' },
 ];
 
+type CostHeadlineSnapshot = Pick<
+  CostAnalyticsSummaryResponse,
+  | 'period_start'
+  | 'period_end'
+  | 'total_requests'
+  | 'successful_requests'
+  | 'failed_requests'
+  | 'estimated_cost'
+  | 'token_usage'
+  | 'budget'
+> & { fetched_at: string };
+
 export { ceilToMinute };
 
 @customElement('cost-view')
@@ -338,6 +358,10 @@ export class CostView extends AuthedElement {
   @state() private budgetContextReady = false;
   @state() private pricingContextReady = false;
   private loadGeneration = 0;
+  @state() private usingSnapshot = false;
+  private snapshotWindow: string | null = null;
+  private renderedRange: DateRangePreset | null = null;
+  private unsubscribeSnapshotReset?: () => void;
   private currentPeriod: DateRangeParams | null = null;
   /**
    * The window this load asked for, known before any answer: the chart draws
@@ -767,7 +791,14 @@ export class CostView extends AuthedElement {
          overrides) is not an answer about the range, so it stays live: no
          opacity here on the wrapper, which would group the side column into
          the fade. */
-        .results.is-updating > *:not(.column-layout),
+        .refresh-status {
+          display: flex;
+          align-items: center;
+          gap: var(--sl-spacing-small);
+          color: var(--sl-color-neutral-600);
+        }
+
+        .results.is-updating > *:not(.column-layout, .refresh-status),
         .results.is-updating .main-column {
           opacity: 0.6;
           pointer-events: none;
@@ -900,6 +931,12 @@ export class CostView extends AuthedElement {
       'panel'
     );
     this.readUrlPeriod();
+    this.unsubscribeSnapshotReset = onApiCachesInvalidated(() => {
+      if (!this.usingSnapshot) return;
+      this.usingSnapshot = false;
+      this.summary = null;
+      this.loadedAt = null;
+    });
     window.addEventListener('popstate', this.restoreUrlPeriod);
     void this.load();
     void this.loadCopilotConnection();
@@ -974,6 +1011,8 @@ export class CostView extends AuthedElement {
 
   disconnectedCallback() {
     ++this.loadGeneration;
+    this.unsubscribeSnapshotReset?.();
+    this.unsubscribeSnapshotReset = undefined;
     window.removeEventListener('popstate', this.restoreUrlPeriod);
     window.removeEventListener('keydown', this.onExpandedKeydown);
     super.disconnectedCallback();
@@ -1149,6 +1188,27 @@ export class CostView extends AuthedElement {
     void this.load();
   };
 
+  private costSnapshotWindow(
+    range: DateRangePreset,
+    period: DateRangeParams
+  ): string {
+    if (this.digestPeriod || range === 'last-month') {
+      return JSON.stringify([
+        this.digestPeriod ? 'digest' : range,
+        period.startDate,
+        period.endDate,
+      ]);
+    }
+    // Calendar presets can only reuse the same day, week or month. A rolling
+    // snapshot keeps its actual dates and may be reused across page visits.
+    return JSON.stringify([
+      range,
+      range.startsWith('last-')
+        ? Intl.DateTimeFormat().resolvedOptions().timeZone
+        : period.startDate,
+    ]);
+  }
+
   private async load() {
     const generation = ++this.loadGeneration;
     const range = this.selectedRange;
@@ -1162,6 +1222,17 @@ export class CostView extends AuthedElement {
     this.error = null;
     this.previousRangeSummary = null;
     this.currentPeriod = null;
+    if (
+      this.usingSnapshot ||
+      this.digestPeriod ||
+      this.digestAccountId ||
+      this.digestBlocked
+    ) {
+      this.summary = null;
+      this.loadedAt = null;
+    }
+    this.usingSnapshot = false;
+    this.snapshotWindow = null;
     // A digest link waits for the account check below: a window it is
     // about to block starts no read.
     this.requestedPeriod =
@@ -1177,8 +1248,11 @@ export class CostView extends AuthedElement {
     this.budgetContextReady = false;
     this.pricingContextReady = false;
     this.overrideRemoved = null;
-    if (this.digestPeriod || this.digestAccountId || this.digestBlocked)
-      this.summary = null;
+    const scope = this.digestBlocked
+      ? Promise.resolve(null)
+      : getConsoleSnapshotScope(['view_cost']);
+    let snapshotKey: string | null = null;
+    let settled = false;
     try {
       if (this.digestBlocked) {
         this.loading = false;
@@ -1203,8 +1277,24 @@ export class CostView extends AuthedElement {
         }
       }
       if (!this.requestedPeriod) this.requestedPeriod = { ...period };
-      void this.loadContext(generation);
-      void this.loadAccountingFindings(generation);
+      this.snapshotWindow = this.costSnapshotWindow(range, period);
+      snapshotKey = 'cost-headline:v1:' + this.snapshotWindow;
+      const key = snapshotKey;
+      void scope.then((owner) => {
+        if (settled || generation !== this.loadGeneration) return;
+        const snapshot = readConsoleSnapshot<CostHeadlineSnapshot>(owner, key);
+        if (!snapshot?.token_usage) return;
+        this.usingSnapshot = true;
+        this.renderedRange = range;
+        this.summary = {
+          ...snapshot,
+          requests_by_day: [],
+          usage_by_model: [],
+          usage_by_flow: [],
+          usage_by_session: [],
+        };
+        this.loadedAt = snapshot.fetched_at;
+      });
       // First paint waits only for the totals. The comparison window and
       // the visible tab's breakdowns are separate reads that fill their
       // cards as they arrive, so the slowest section never holds the page.
@@ -1215,10 +1305,11 @@ export class CostView extends AuthedElement {
         ...period,
         includeBreakdown: false,
       });
-      if (previousPeriod)
-        void this.loadPreviousRange(previousPeriod, generation);
       const summary = await headline;
+      settled = true;
       if (generation !== this.loadGeneration) return;
+      this.usingSnapshot = false;
+      this.renderedRange = range;
       this.summary = summary;
       this.readyBreakdowns = new Set();
       this.currentPeriod = this.digestPeriod
@@ -1227,14 +1318,42 @@ export class CostView extends AuthedElement {
             startDate: summary.period_start,
             endDate: summary.period_end,
           };
-      this.loadedAt = summary.fetched_at ?? new Date().toISOString();
+      const fetchedAt = summary.fetched_at ?? new Date().toISOString();
+      this.loadedAt = fetchedAt;
+      void scope.then((owner) => {
+        if (generation !== this.loadGeneration) return;
+        writeConsoleSnapshot<CostHeadlineSnapshot>(owner, key, {
+          period_start: summary.period_start,
+          period_end: summary.period_end,
+          total_requests: summary.total_requests,
+          successful_requests: summary.successful_requests,
+          failed_requests: summary.failed_requests,
+          estimated_cost: summary.estimated_cost,
+          token_usage: summary.token_usage,
+          budget: summary.budget,
+          fetched_at: fetchedAt,
+        });
+      });
       this.loading = false;
+      void this.loadContext(generation);
+      void this.loadAccountingFindings(generation);
+      if (previousPeriod)
+        void this.loadPreviousRange(previousPeriod, generation);
       void this.loadTab(this.activeTab, generation);
       if (summary.imported_usage?.event_count)
         void this.loadTab('imported', generation);
     } catch (error) {
       if (generation !== this.loadGeneration) return;
-      this.summary = null;
+      if (costSnapshotUnavailable(error)) {
+        settled = true;
+        const key = snapshotKey;
+        if (key) void scope.then((owner) => removeConsoleSnapshot(owner, key));
+        this.usingSnapshot = false;
+        this.summary = null;
+        this.loadedAt = null;
+        this.requestedPeriod = null;
+      }
+      if (!this.usingSnapshot) this.summary = null;
       this.error =
         error instanceof Error
           ? error.message
@@ -1633,7 +1752,7 @@ export class CostView extends AuthedElement {
   private rangeChipLabel(): string {
     return this.digestPeriod
       ? 'Digest period'
-      : timeRangeShortLabel(this.selectedRange);
+      : timeRangeShortLabel(this.renderedRange ?? this.selectedRange);
   }
 
   /**
@@ -1689,7 +1808,13 @@ export class CostView extends AuthedElement {
   }
 
   private getProjectedPeriodCost(): number | null {
-    if (!this.summary || this.digestPeriod) return null;
+    if (
+      !this.summary ||
+      this.digestPeriod ||
+      this.usingSnapshot ||
+      (this.loading && this.renderedRange !== this.selectedRange)
+    )
+      return null;
     const now = new Date();
     if (this.selectedRange === 'today') {
       const dayStart = new Date(this.getDateParams('today').startDate);
@@ -1746,6 +1871,9 @@ export class CostView extends AuthedElement {
   }
 
   private spendComparisonDetail(): string {
+    if (this.usingSnapshot) return 'Saved totals';
+    if (this.loading && this.renderedRange !== this.selectedRange)
+      return 'Updating totals';
     if (this.digestPeriod) return 'Gateway estimate for this interval';
     const previousCost = this.previousRangeSummary?.estimated_cost;
     if (previousCost === null || previousCost === undefined) {
@@ -2012,7 +2140,8 @@ export class CostView extends AuthedElement {
         <div class="metric-card">
           <div class="metric-label">
             ${
-              !this.digestPeriod && this.selectedRange === 'this-month'
+              !this.digestPeriod &&
+              (this.renderedRange ?? this.selectedRange) === 'this-month'
                 ? 'Month to date'
                 : `$ est. · ${this.rangeChipLabel()}`
             }
@@ -4592,6 +4721,20 @@ export class CostView extends AuthedElement {
                   aria-busy=${updating ? 'true' : 'false'}
                 >
                   ${
+                    updating
+                      ? html`<div role="status" class="refresh-status">
+                          <sl-spinner></sl-spinner>
+                          <span
+                            >${
+                              this.usingSnapshot
+                                ? 'Showing saved totals while refreshing…'
+                                : 'Refreshing cost totals…'
+                            }</span
+                          >
+                        </div>`
+                      : nothing
+                  }
+                  ${
                     hasAnswer
                       ? html`${this.renderMetrics()}
                         ${this.renderUnpricedNotice()}
@@ -4614,11 +4757,12 @@ export class CostView extends AuthedElement {
                     (this.currentPeriod ?? this.requestedPeriod)
                       ? html`<spend-chart
                           .period=${this.currentPeriod ?? this.requestedPeriod}
+                          .snapshotWindow=${this.snapshotWindow}
                         ></spend-chart>`
                       : nothing
                   }
                   ${
-                    hasAnswer
+                    hasAnswer && !this.usingSnapshot
                       ? html`
                           ${this.renderSubscriptionUsage()}
                           ${this.renderCatalogInfo()}

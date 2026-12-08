@@ -13,6 +13,8 @@ describe('CostView', () => {
   let accountPayload: Record<string, unknown>;
   let originalUrl: string;
   let accountStatus = 200;
+  let profilePayload: Record<string, unknown> | null;
+  let summaryStatus: number;
   let membershipsPayload: unknown[] = [];
   // Per-test copy of the payload so a test can add fields (e.g. the imported
   // usage block) without leaking into the others.
@@ -153,6 +155,8 @@ describe('CostView', () => {
 
   beforeEach(() => {
     accountStatus = 200;
+    profilePayload = null;
+    summaryStatus = 200;
     membershipsPayload = [];
     originalUrl =
       window.location.pathname + window.location.search + window.location.hash;
@@ -192,6 +196,12 @@ describe('CostView', () => {
     fetchStub.callsFake(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input.toString();
+        if (url.endsWith('/api/v1/auth/users/me')) {
+          return new Response(JSON.stringify(profilePayload ?? {}), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
 
         if (url.includes('/api/v1/account/details'))
           return new Response(JSON.stringify(accountPayload), {
@@ -284,7 +294,7 @@ describe('CostView', () => {
           if (holdDetail && !url.includes('include_breakdown=false'))
             await holdDetail;
           return new Response(JSON.stringify(summaryPayload), {
-            status: 200,
+            status: summaryStatus,
             headers: { 'Content-Type': 'application/json' },
           });
         }
@@ -830,6 +840,87 @@ describe('CostView', () => {
     expect(
       element.shadowRoot!.querySelector('[aria-label="Cost summary metrics"]')
     ).to.exist;
+  });
+
+  it('paints saved Spend totals while revalidating and drops them on access loss', async () => {
+    profilePayload = {
+      id: 'cost-reader',
+      account_id: accountPayload.id,
+      permissions: ['view_cost'],
+    };
+    const metric = (view: CostView) =>
+      view.shadowRoot!.querySelector('[aria-label="Cost summary metrics"]');
+    const first = await fixture<CostView>(html`<cost-view></cost-view>`);
+    await waitUntil(() => metric(first)?.textContent?.includes('$8.50'));
+    await waitUntil(() =>
+      Object.keys(localStorage).some((key) => key.includes('cost-headline:v1:'))
+    );
+    first.remove();
+    invalidateApiCaches();
+
+    // Hold each network refresh to prove the saved figures paint first.
+    let release!: () => void;
+    try {
+      holdSummary = new Promise((resolve) => (release = resolve));
+      summaryPayload = { ...summary, estimated_cost: 19.25 };
+      const reopened = await fixture<CostView>(html`<cost-view></cost-view>`);
+      await waitUntil(() => metric(reopened)?.textContent?.includes('$8.50'));
+      expect(metric(reopened)?.textContent).to.contain('Saved totals');
+      expect(
+        reopened.shadowRoot!.querySelector('[role="status"]')?.textContent
+      ).to.contain('Showing saved totals while refreshing');
+      release();
+      await waitUntil(() => metric(reopened)?.textContent?.includes('$19.25'));
+      reopened.remove();
+      invalidateApiCaches();
+
+      holdSummary = new Promise((resolve) => (release = resolve));
+      summaryStatus = 403;
+      const denied = await fixture<CostView>(html`<cost-view></cost-view>`);
+      await waitUntil(() => metric(denied)?.textContent?.includes('$19.25'));
+      release();
+      await waitUntil(() => denied.shadowRoot!.querySelector('[role="alert"]'));
+      expect(metric(denied)).to.equal(null);
+      expect(
+        Object.keys(localStorage).some((key) =>
+          key.includes('cost-headline:v1:')
+        )
+      ).to.be.false;
+    } finally {
+      holdSummary = null;
+      release();
+    }
+  });
+
+  it('clears a mounted Spend snapshot when authentication changes', async () => {
+    profilePayload = {
+      id: 'cost-reader',
+      account_id: accountPayload.id,
+      permissions: ['view_cost'],
+    };
+    const first = await fixture<CostView>(html`<cost-view></cost-view>`);
+    const metric = (view: CostView) =>
+      view.shadowRoot!.querySelector('[aria-label="Cost summary metrics"]');
+    await waitUntil(() => metric(first)?.textContent?.includes('$8.50'));
+    await waitUntil(() =>
+      Object.keys(localStorage).some((key) => key.includes('cost-headline:v1:'))
+    );
+    first.remove();
+    invalidateApiCaches();
+
+    let release!: () => void;
+    holdSummary = new Promise((resolve) => (release = resolve));
+    try {
+      const reopened = await fixture<CostView>(html`<cost-view></cost-view>`);
+      await waitUntil(() => metric(reopened)?.textContent?.includes('$8.50'));
+      invalidateApiCaches();
+      await reopened.updateComplete;
+      expect(metric(reopened)).to.equal(null);
+      reopened.remove();
+    } finally {
+      holdSummary = null;
+      release();
+    }
   });
 
   it('keeps the previous numbers on screen while a range change loads', async () => {

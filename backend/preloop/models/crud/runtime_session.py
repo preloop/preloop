@@ -32,7 +32,12 @@ from preloop.models.gateway_usage import (
     AGENT_GATEWAY_PREDICATE,
     GATEWAY_USAGE_PURPOSES,
 )
-from .api_usage import CRUDApiUsage, cache_split_columns, cache_split_from_row
+from .api_usage import (
+    CRUDApiUsage,
+    cache_split_columns,
+    cache_split_from_row,
+    gateway_action_condition,
+)
 from .base import CRUDBase
 
 ApiUsage = models.ApiUsage
@@ -2682,9 +2687,10 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             .join(self.model, self.model.id == ApiUsage.runtime_session_id)
             .filter(
                 self.model.account_id == account_id,
+                ApiUsage.account_id == account_id,
                 self.model.ended_at.is_(None),
                 ApiUsage.runtime_session_id.isnot(None),
-                ApiUsage.action_type == "model_gateway",
+                gateway_action_condition(),
                 ApiUsage.ai_model_id.in_(model_ids),
             )
         )

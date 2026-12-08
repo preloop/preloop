@@ -428,6 +428,9 @@ def list_ai_models(
             ),
         ),
     ] = False,
+    include_executor_eligibility: Annotated[
+        bool, Query(description="Include executor-specific eligibility for pickers.")
+    ] = True,
 ) -> List[SharedResourceRead | AIModelRead]:
     """List all AI Models associated with the authenticated user's account."""
     from preloop.plugins.account_hooks import VISIBLE_AI_MODEL, filter_viewable
@@ -449,12 +452,17 @@ def list_ai_models(
         *built_in,
         *filter_viewable(db, current_user, VISIBLE_AI_MODEL, [*own_models, *shared]),
     ]
-    from preloop.services.model_executor_eligibility import model_executor_eligibilities
+    if include_executor_eligibility:
+        from preloop.services.model_executor_eligibility import (
+            model_executor_eligibilities,
+        )
 
-    registrations = [row for row in visible if not isinstance(row, SharedResourceRead)]
-    eligibility = model_executor_eligibilities(db, registrations, current_user)
-    for row in registrations:
-        row.executor_eligibility = eligibility[str(row.id)]
+        registrations = [
+            row for row in visible if not isinstance(row, SharedResourceRead)
+        ]
+        eligibility = model_executor_eligibilities(db, registrations, current_user)
+        for row in registrations:
+            row.executor_eligibility = eligibility[str(row.id)]
     priced = _apply_tariff_visibility(
         visible, is_admin=getattr(current_user, "is_superuser", False) is True
     )
@@ -653,19 +661,12 @@ def get_ai_models_overview(
 
     prior_cost: Optional[float] = None
     if include_prior_period:
-        prior_rows = crud_api_usage.get_gateway_usage_by_model(
+        prior_cost = crud_api_usage.sum_gateway_model_cost(
             db,
             account_id=account_id,
             start_date=period_start - (period_end - period_start),
             end_date=period_start,
             ai_model_ids=model_ids,
-            limit=None,
-        )
-        prior_cost = float(
-            sum(
-                usage["estimated_cost"] or 0.0
-                for usage in _collapse_usage_by_model(prior_rows).values()
-            )
         )
 
     return AIModelsOverviewResponse(
