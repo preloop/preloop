@@ -401,3 +401,41 @@ func TestDesktopRollbackRestoresOnlyInstalledPolicyValues(t *testing.T) {
 		t.Fatal("restore did not preserve the original policy and subsequent user change")
 	}
 }
+
+func TestReactivationRetainsUnfinishedLocalCleanup(t *testing.T) {
+	for _, f := range []func(*testing.T) onboardFixture{newClaudeSubscriptionFixture, newCodexAPIKeyFixture} {
+		fixture := f(t)
+		agent := fixture.home.agent
+		before, err := readConfigImage(agent.ConfigPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		local, err := enrollmentBackup(agent, true, before.Data, managedMCPEnrollmentPlan{}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		live := before
+		live.Data = append(append([]byte{}, before.Data...), '\n')
+		if err := os.WriteFile(agent.ConfigPath, live.Data, before.Mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := storeConfigWrites(local, []configWrite{{agent.ConfigPath, before, live}}); err != nil {
+			t.Fatal(err)
+		}
+		for _, cancelled := range []bool{false, true} {
+			local.OffboardArchived = !cancelled
+			local.CancelledLocallyPending = cancelled
+			if err := saveLocalEnrollmentState(local); err != nil {
+				t.Fatal(err)
+			}
+			next, err := enrollmentBackup(agent, true, live.Data, managedMCPEnrollmentPlan{}, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			target, err := recordedRemoval(next, agent.ConfigPath, live)
+			if err != nil || !bytes.Equal(target.Data, before.Data) {
+				t.Fatal("reactivation adopted an unfinished local write as its baseline")
+			}
+		}
+	}
+}

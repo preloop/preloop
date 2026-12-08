@@ -1603,6 +1603,10 @@ func printDeferredLiveValidationLine(
 	if result.Err != nil {
 		status, _ := result.Outcome.ValidationResult["live_validation_status"].(string)
 		if status == "credential_repair_required" {
+			if result.Agent.deferredProbe != nil {
+				fmt.Fprintf(output, "  %s: the provider rejected the imported login. Refresh the login and run preloop agents onboard %s.\n", name, shellQuoteAgentName(name))
+				return
+			}
 			fmt.Fprint(output, formatDeferredLiveValidationRoundTrip(result))                     //nolint:errcheck
 			fmt.Fprintf(output, "      Repair: %s\n", subscriptionReconnectCommand(result.Agent)) //nolint:errcheck
 			return
@@ -1719,6 +1723,9 @@ func liveValidationSummaryReason(result deferredLiveValidationResult) string {
 	status, _ := result.Outcome.ValidationResult["live_validation_status"].(string)
 	switch status {
 	case "credential_repair_required":
+		if result.Agent.deferredProbe != nil {
+			return "the provider rejected the imported login; refresh the login and run preloop agents onboard " + quotedName
+		}
 		return "gateway validation failed: " + firstErrorLine(result.Err) + "; repair: " + subscriptionReconnectCommand(result.Agent)
 	case "timeout":
 		return "live validation inconclusive (request timed out); model routing retained; " + revalidate

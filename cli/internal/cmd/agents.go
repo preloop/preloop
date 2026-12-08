@@ -6592,12 +6592,34 @@ func enrollmentBackup(agent AgentConfig, configExisted bool, originalBytes []byt
 			}
 		}
 	}
+	state := &localEnrollmentState{
+		AgentName:           agent.Name,
+		DisplayName:         resolveAgentDisplayName(agent),
+		RuntimePrincipalID:  runtimePrincipalIDForAgent(agent),
+		ConfigPath:          agent.ConfigPath,
+		ConfigExisted:       configExisted,
+		ManagedServerName:   plan.ManagedServerName,
+		ManagedServerURL:    plan.ManagedServerURL,
+		ManagedControlWSURL: plan.ManagedControlWSURL,
+		AppliedAt:           time.Now().UTC(),
+		DiscoveredConfig:    plan.SanitizedDiscovered,
+		ManagedConfig:       plan.SanitizedManaged,
+	}
+	if existingState != nil && existingState.RestoredAt == nil && len(existingState.ConfigWriteFiles) > 0 &&
+		(existingState.CancelledLocallyPending || existingState.OffboardArchived) {
+		// The server may have archived the agent while the host was still
+		// read-only. Keep ownership of outstanding writes on reactivation.
+		state.ConfigExisted = existingState.ConfigExisted
+		state.BackupPath = existingState.BackupPath
+		state.ConfigWriteFiles = existingState.ConfigWriteFiles
+		state.MCPBackupPath = existingState.MCPBackupPath
+		return state, nil
+	}
 	baseDir, err := config.GetConfigDir()
 	if err != nil {
 		return nil, err
 	}
-	runtimePrincipalID := runtimePrincipalIDForAgent(agent)
-	backupDir := filepath.Join(baseDir, "agents", "backups", runtimePrincipalID)
+	backupDir := filepath.Join(baseDir, "agents", "backups", state.RuntimePrincipalID)
 	if err := os.MkdirAll(backupDir, 0700); err != nil {
 		return nil, fmt.Errorf("failed to create backup directory: %w", err)
 	}
@@ -6605,25 +6627,12 @@ func enrollmentBackup(agent AgentConfig, configExisted bool, originalBytes []byt
 	if err != nil {
 		return nil, err
 	}
-	backupPath := backup.Name()
+	state.BackupPath = backup.Name()
 	_, err = backup.Write(originalBytes)
 	if err := errors.Join(err, backup.Close()); err != nil {
 		return nil, fmt.Errorf("failed to write backup: %w", err)
 	}
-	return &localEnrollmentState{
-		AgentName:           agent.Name,
-		DisplayName:         resolveAgentDisplayName(agent),
-		RuntimePrincipalID:  runtimePrincipalID,
-		ConfigPath:          agent.ConfigPath,
-		ConfigExisted:       configExisted,
-		BackupPath:          backupPath,
-		ManagedServerName:   plan.ManagedServerName,
-		ManagedServerURL:    plan.ManagedServerURL,
-		ManagedControlWSURL: plan.ManagedControlWSURL,
-		AppliedAt:           time.Now().UTC(),
-		DiscoveredConfig:    plan.SanitizedDiscovered,
-		ManagedConfig:       plan.SanitizedManaged,
-	}, nil
+	return state, nil
 }
 
 func saveLocalEnrollmentState(state *localEnrollmentState) error {

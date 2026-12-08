@@ -504,6 +504,11 @@ func reportManualProbeFailure(
 	if probeErr != nil {
 		detail = sanitizeValidationErrorMessage(firstErrorLine(probeErr))
 	}
+	if validationResult["live_validation_status"] == "credential_repair_required" {
+		// The gateway's reconnect command applies to an existing enrollment.
+		// This pending enrollment is being cancelled.
+		detail = "the provider rejected the imported subscription login"
+	}
 	printManualLine(output, "✗ %s is NOT onboarded: the real request failed: %s", displayName, detail)
 	if validationResult["live_validation_status"] == "credential_repair_required" {
 		if isClaudeCodeAgent(agent) {

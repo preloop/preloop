@@ -698,12 +698,16 @@ PY
   run "$svc" "preloop agents onboard --resume 'Claude Code'"
   expect_status 1
   refute "✓ Onboarded"
-  expect "Anthropic rejected the Claude subscription login Preloop imported."
-  expect "It was read from the environment variable CLAUDE_CODE_OAUTH_TOKEN."
-  expect "looks stale"
-  server_state | tee -a "$TRANSCRIPT"
-
+  expect "Anthropic rejected the login read from the environment variable CLAUDE_CODE_OAUTH_TOKEN."
+  expect 'Refresh the provider login, then run preloop agents onboard "Claude Code".'
   expect "Cancelled the pending setup"
+  expect "Local cleanup needs the file owner"
+  refute_since "onboard --resume" 'preloop agents reconnect'
+  note "The owner restores the read-only mount and the CLI finishes the cancelled setup offline."
+  seed_settings stale-login ""
+  run "$svc" "preloop agents offboard 'Claude Code' --local-only --yes"
+  expect_status 0
+  expect_here "restored local settings from before the cancelled onboarding attempt"
   server_state | tee -a "$TRANSCRIPT"
 }
 
