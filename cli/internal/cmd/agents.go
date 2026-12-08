@@ -373,9 +373,13 @@ var agentsEnrollCmd = &cobra.Command{
 	Short:   "Onboard a discovered agent into managed MCP access",
 	Long: `Create or locate the managed agent identity in Preloop, create a durable
 credential for it, back up the local config, and add a managed Preloop MCP server
-entry to the selected agent configuration. Full onboarding also routes supported
-models, enables console control and sends the extension report. Use --level
-native for MCP with built-in approval hooks or --level tools for MCP alone.
+entry to the selected agent configuration. Full onboarding routes supported
+models, installs supported built-in approval hooks and a Preloop runner,
+enables console control, and sends the extension report.
+
+Use --no-approvals or --no-runner to skip either step, subject to your
+organisation's runner policy. Use --level native for MCP and approval hooks
+or --level tools for MCP and console control.
 
 Unattended acceptance of prompt defaults requires PRELOOP_CONFIRM=1.
 The separate --unattended enrollment-token flow does not use prompt defaults.
@@ -1060,11 +1064,12 @@ func init() {
 func registerOnboardSelectionFlags(cmd *cobra.Command) {
 	flags := cmd.Flags()
 	flags.Bool("all", false, "onboard all runnable agents; with --agent-control also refresh previously connected agents with outdated console control")
-	flags.String("level", "full", "setup level: full (default), native (MCP and built-in approval hooks), or tools (MCP and remote control); every level except native enables remote control, --no-agent-control opts out; spend keeps the explicit model-and-hooks setup")
+	flags.String("level", "full", "setup level: full (default: model routing, built-in approval hooks and a Preloop runner), native (MCP and built-in approval hooks), or tools (MCP and remote control); every level except native enables remote control, --no-agent-control opts out; spend keeps the explicit model-and-hooks setup")
 	flags.Bool("allow-model-fallback", false, "with --level spend, set up agents without model spend when their model login is unavailable")
 	flags.Bool("agent-control", false, "enable prompts from the console (on by default except at --level native; needs Node.js 20+ and npm for the plugin; --no-agent-control opts out)")
 	flags.Bool("approvals", false, "select --level native and install native action gates for central policy and mobile/watch approvals (Claude Code, Cursor, Codex CLI, Copilot CLI, Devin, OpenCode, Pi, DeepSeek Harness)")
-	flags.Bool("human-items", false, "with --approvals, Claude Code only: ask for the ask_user bridge (\"Needs you\": a question shows in the terminal and in Preloop at once). It is installed whenever the account has human items enabled; this flag reports why when it is not")
+	flags.Bool("no-approvals", false, "skip or remove built-in approval hooks while keeping the selected setup level")
+	flags.Bool("human-items", false, "with approval hooks, Claude Code only: ask for the ask_user bridge (\"Needs you\": a question shows in the terminal and in Preloop at once). It is installed whenever the account has human items enabled; this flag reports why when it is not")
 	flags.String("model", "", "choose a model and use --level spend")
 	flags.Bool("explain", false, "print the full credential custody and plan text before the confirmation, and the detailed result after it")
 	flags.StringSlice("agents", nil, "agents to onboard, by id (for example claude-code,codex-cli,cursor); default: every onboardable agent found")
@@ -1079,8 +1084,8 @@ func registerOnboardSelectionFlags(cmd *cobra.Command) {
 	flags.Bool("no-report-extensions", false, "do not send the extension report (also PRELOOP_DISCOVERY_REPORT=0)")
 	flags.Bool("include-projects", true, "with the extension report: also scan the current project and project roots installed plugins name, and keep them in later reports from this device")
 	flags.BoolVar(&discoveryNoExtensionContent, "no-extension-content", false, "with the extension report: do not upload the redacted text of extensions for review")
-	flags.Bool("runner", false, "also install the Preloop runner service on this machine")
-	flags.Bool("no-runner", false, "do not install the runner (the default unless your organisation requires it)")
+	flags.Bool("runner", false, "install the Preloop runner service on this machine (on by default with full setup)")
+	flags.Bool("no-runner", false, "skip the Preloop runner unless your organisation requires it")
 	flags.String("flow-execution-consent", "", "with the runner: whether it asks before running a flow (ask_me, always or never; default: what is stored, else ask_me)")
 	flags.Bool("plain", false, "use no cursor control in the review (also PRELOOP_PLAIN=1; automatic without a terminal)")
 }
@@ -1581,6 +1586,10 @@ func onboardSelectionFromFlags(cmd *cobra.Command, args []string) (onboardSelect
 	noRouting, _ := flags.GetBool("no-model-routing")
 	level, _ := flags.GetString("level")
 	approvals, _ := flags.GetBool("approvals")
+	noApprovals, _ := flags.GetBool("no-approvals")
+	if approvals && noApprovals {
+		return selection, nil, errors.New("--approvals and --no-approvals cannot be combined")
+	}
 	explicit := flags.Changed("level")
 	if !explicit {
 		level = "full"
@@ -1609,11 +1618,19 @@ func onboardSelectionFromFlags(cmd *cobra.Command, args []string) (onboardSelect
 		selection.Approvals = &approvals
 		selection.RemoveApprovals = !approvals
 	}
+	if noApprovals {
+		if level == "native" {
+			return selection, nil, errors.New("--no-approvals conflicts with native setup; use --level tools for MCP without approval hooks")
+		}
+		disabled := false
+		selection.Approvals = &disabled
+		selection.RemoveApprovals = true
+	}
 	selection.AllowModelFallback, _ = flags.GetBool("allow-model-fallback")
 	if selection.AllowModelFallback && !selection.ModelRouting {
 		return selection, nil, errors.New("--allow-model-fallback requires spend setup")
 	}
-	selection.PromptGoal = !explicit && !flags.Changed("no-model-routing") && !governanceOnly && !flags.Changed("approvals") && selection.Model == ""
+	selection.PromptGoal = !explicit && !flags.Changed("no-model-routing") && !governanceOnly && !flags.Changed("approvals") && !noApprovals && selection.Model == ""
 	if flags.Changed("import-mcp") {
 		selection.importChosen = true
 		selection.ImportMCPServers, _ = flags.GetBool("import-mcp")
@@ -1646,7 +1663,7 @@ func onboardSelectionFromFlags(cmd *cobra.Command, args []string) (onboardSelect
 	if runner && noRunner {
 		return selection, nil, errors.New("--runner and --no-runner cannot be combined")
 	}
-	if runner || noRunner {
+	if flags.Changed("runner") || noRunner {
 		selection.Runner = &runner
 	}
 	selection.RunnerConsent, _ = flags.GetString("flow-execution-consent")

@@ -47,8 +47,9 @@ premium-request import is in [Copilot coverage](copilot.md).
 Re-onboard replaces that file's Preloop entries. Offboard deletes that
 file and leaves every other hook file in the directory alone.
 
-Session lifecycle is installed even without `--approvals`. `preToolUse`
-is added only with `--approvals`, and it calls the same permission-check
+Session lifecycle hooks can run independently of approval hooks. Full
+onboarding and `--level native` install `preToolUse`, which calls the same
+permission-check
 hook as Claude Code, Codex, and Cursor.
 
 The usage command is `preloop usage hook --from copilot`. Ingest `source`

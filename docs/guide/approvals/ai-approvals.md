@@ -219,8 +219,13 @@ Each hook calls `POST /api/v1/agents/permission-check` with the agent's managed 
 {"decision": "allow", "reason": "…", "request_id": "…"}
 ```
 
-The call blocks for up to ~300 seconds while a human decides, and is **fail-closed** by default, if Preloop is unreachable, the tool call is denied (the OpenClaw plugin exposes `tool_approval_fail_open`, default `false`, to invert this).
+A call that requires human approval waits for its workflow deadline. If
+Preloop is unreachable, the hook denies the call by default. The OpenClaw
+plugin exposes `tool_approval_fail_open` to change this behavior.
 
-Toggle enforcement per subject with the governance setting `native_tool_approvals: enforce | off` (unset means enforce).
+Use `native_tool_approvals: enforce | off` to set enforcement per subject.
+An unset subject inherits the account setting. New accounts start with
+`off`, which auto-approves and records escalations. When neither setting is
+specified, Preloop enforces approvals. Explicit rules still apply.
 
 **A decision that arrives after the hook returned.** If the hook stops waiting (or the call is declined first) and the request is approved later, the call is not resumed. The harness has already moved on, and Preloop does not run a call its hook recorded. That covers native tools such as Claude Code's `ToolSearch` and MCP calls the harness reported, such as `mcp__server__tool`. Polling the request with `get_approval_status` returns `status: approved` with `execution: not_run_hook_recorded`, `tool_origin` (`native` or `mcp`) and a `hook_call_note` that says so. The agent has to issue the call again; the new call is evaluated against the rules like any other. Approvals raised by Preloop's own MCP tools are still run when they are approved.

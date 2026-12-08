@@ -88,8 +88,7 @@ type onboardSelection struct {
 	importChosen  bool
 	// AgentControl is false under --no-agent-control.
 	AgentControl bool
-	// Approvals is nil when not chosen: off on a first onboarding, and in
-	// an interactive review of an agent that has gates, what is installed.
+	// Approvals is initialized by the selected level and can be overridden.
 	Approvals       *bool
 	RemoveApprovals bool
 	All             bool
@@ -99,7 +98,7 @@ type onboardSelection struct {
 	// IncludeProjects offers unscanned project roots as review rows that
 	// are on by default (--include-projects=false turns them all off).
 	IncludeProjects bool
-	// Runner is nil when not chosen: off unless account policy requires it.
+	// Runner is nil when the selection follows the level default.
 	Runner *bool
 	// RunnerConsent is whether the runner asks before it runs a flow
 	// (--flow-execution-consent: ask_me, always or never). Empty keeps what
@@ -116,6 +115,13 @@ type onboardSelection struct {
 	withoutModel map[string]bool
 	// projectsExcluded are offered project roots left out in the review.
 	projectsExcluded map[string]bool
+}
+
+func (s onboardSelection) runnerEnabled() bool {
+	if s.Runner != nil {
+		return *s.Runner
+	}
+	return s.Full
 }
 
 // defaultOnboardSelection is what a run does when nothing was chosen.
@@ -710,7 +716,7 @@ func describeEnrollmentPlan(state *enrollmentPlanState) agentPlan {
 	if approvals.State == capabilityStateOn {
 		plan.Disclosures = append(plan.Disclosures, disclosure{
 			ID:      disclosureApprovalsPause,
-			Short:   "Approval hooks: shell commands, file edits and other calls the agent would ask you about go to Preloop, and a request nobody answers is declined when its workflow times out. While no approval workflow exists, the agent's own prompt decides instead; add one in Preloop Console > Approvals to route these requests.",
+			Short:   "Approval hooks: Preloop checks shell commands, file edits and other supported actions. New accounts auto-approve escalations and record them. Explicit rules still apply. When a workflow requires approval, a request nobody answers is declined by default at timeout.",
 			Consent: true, Agents: []string{name}, DocsURL: onboardingDocsURL,
 		})
 	}

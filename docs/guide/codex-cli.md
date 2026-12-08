@@ -3,24 +3,25 @@
 Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
 `preloop agents onboard "Codex CLI"` enrolls Codex, routes model traffic
-through the Preloop gateway, and can install approval hooks with
-`--approvals`. Codex keeps `~/.codex/config.toml` for its own settings.
+through the Preloop gateway, and installs native approval hooks. Codex keeps `~/.codex/config.toml` for its own settings.
 Agent Control does not write that file.
 
 ## Onboard, verify, roll back
 
 ```bash
 preloop agents discover
-preloop agents onboard "Codex CLI"              # MCP firewall + model gateway
-preloop agents onboard "Codex CLI" --approvals  # also route tool calls to Preloop policy and approvals
+preloop agents onboard "Codex CLI"               # Full onboarding
+preloop agents onboard "Codex CLI" --level native # MCP and native hooks without model routing
 ```
 
 Onboarding backs up `~/.codex/config.toml` (`~/.codex/config.json` is only a
 legacy fallback) and adds a managed `[mcp_servers.preloop]` entry that points
-at the Preloop MCP endpoint. `--approvals` adds hooks to `~/.codex/hooks.json`:
-`PreToolUse` evaluates your central tool rules, and `PermissionRequest` turns
-the prompts Codex would show you into Preloop approval requests you can answer
-from mobile, watch, or the web console. If those hooks cannot reach Preloop,
+at the Preloop MCP endpoint. Full onboarding adds hooks to `~/.codex/hooks.json`.
+`PreToolUse` evaluates central tool rules, and `PermissionRequest` sends
+escalations to Preloop. New accounts auto-approve and record those escalations.
+If policy requires a person, answer from mobile, watch, or the web console.
+Use `--no-approvals` to skip or remove the hooks in full onboarding.
+If those hooks cannot reach Preloop,
 see [If approvals cannot reach Preloop](cli.md#if-approvals-cannot-reach-preloop).
 
 ```bash

@@ -46,7 +46,7 @@ ticket, and it is not a transcript.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | VS Code Copilot Chat, GitHub-hosted models | Yes, for MCP servers Preloop writes | Not possible: no proxy for GitHub-hosted models | Not wired: VS Code hooks are GitHub preview; Preloop writes no such file | Premium-request import | No. Per user and day only | Not this surface: a person drives the chat | MCP shipped. Metering not possible; hooks not wired |
 | VS Code Copilot Chat, BYOK (custom endpoint) | Same MCP path as the row above | Gateway rows for the Custom Endpoint Chat Completions shape (`tools`, `stream: true`) and the Responses shape, attributed to the agent credential. Chat Completions and an Agent built-in tool roundtrip verified; other protocols remain unverified ([guide](clients/vscode-copilot.md)) | Not wired: VS Code hooks are GitHub preview; Preloop writes no such file | Gateway for calls that reach Preloop. Import stays GitHub-reported ([#788](https://github.com/preloop/preloop/issues/788)) | No. Gateway rows are per request, not per ticket | Not this surface | Manual BYOK verified interactively. New-harness MCP authentication remains unverified ([guide](clients/vscode-copilot.md)) |
-| Copilot CLI, GitHub-hosted, interactive on a laptop | Yes, after onboard. Native tools need `--approvals` | Not possible: no proxy for GitHub-hosted models | Yes, lifecycle only | Premium-request import | No. Per user and day only | Not this surface: a person drives the session | Shipped |
+| Copilot CLI, GitHub-hosted, interactive on a laptop | Yes, after onboard. Full onboarding also adds native approval hooks | Not possible: no proxy for GitHub-hosted models | Yes, lifecycle only | Premium-request import | No. Per user and day only | Not this surface: a person drives the session | Shipped |
 | Copilot CLI, GitHub-hosted, flow on a private-runner host profile | Yes, from two separate sources: the runner user's own MCP file, and the flow's `preloop-flow` server, which the runner supplies per job with a short-lived, execution-scoped token | Not possible: no proxy for GitHub-hosted models | Yes. The runner installs usage hooks before the run | Execution: not gateway metered, plus a premium-request count. Dollars: import | No. The count is not tokens and not a price, and the import is per user and day. Unknown stays unknown | Opt-in managed publication for one GitHub, GitLab or Bitbucket Cloud repository (profile `allow_publish`, runner capabilities `host_publication` and `host_continuation`), and feedback continuation that resumes the same Copilot session on the originating runner. Other publication and native resume are rejected before the run | Shipped ([#956](https://github.com/preloop/preloop/issues/956)), with the flow MCP server. Publication and continuation: [#1069](https://github.com/preloop/preloop/issues/1069); publication retry from retained work is planned |
 | Copilot CLI BYOK through the gateway (`preloop copilot`) | Same CLI MCP and approval hooks | Yes: tokens, cost, and session replay | Yes, when the CLI hooks are installed | Gateway. Not the premium-request import | Yes for a gateway flow: gateway rows carry the session and the execution. The local launcher attributes to the session, not to a ticket | Not this launcher. Publication belongs to the flow's harness; the local launcher pushes nothing | Shipped |
 | Copilot cloud coding agent on GitHub.com | Yes. Preloop policy on `/mcp/v1` | Not possible: no proxy for GitHub-hosted models | Not installed. Preloop does not write `.github/hooks` | Import is daily, not a session. Usage metrics exclude Copilot Chat on GitHub.com | No. The import is per user and day, and the job is not matched to a row | Native on GitHub, outside Preloop. The agent's comments and pull requests are GitHub activity, not a Preloop publication record | MCP shipped. Hooks not installed |
@@ -130,9 +130,10 @@ surface either way.
 `preloop agents onboard "Copilot CLI"` writes `~/.copilot/mcp-config.json`
 (or `$COPILOT_HOME`). That is MCP governance. It does not repoint model
 traffic (`cli/internal/cmd/agents.go`: inference stays on GitHub's
-backend). Native shell and file tools are governed only when onboarding
-used `--approvals`, which adds `preToolUse`
-([usage hooks](usage-hooks.md), [#898](https://github.com/preloop/preloop/issues/898)).
+backend). Full onboarding adds a `preToolUse` approval hook for native shell and
+file tools. New accounts auto-approve and record escalations. Use
+`--no-approvals` to skip or remove the approval hook in full onboarding.
+See [usage hooks](usage-hooks.md) and [#898](https://github.com/preloop/preloop/issues/898).
 
 Running `copilot` directly uses the seat's GitHub-hosted models. There
 is no proxy, so tokens, gateway cost, and session replay are not
@@ -206,9 +207,8 @@ the same flag itself for every job that carries a flow MCP token.
 
 Profile `allow_tools` and `deny_tools` are Copilot permission rules for
 native tools, which is a separate mechanism from MCP governance.
-`allow_all_tools` is refused unless
-`preloop agents onboard "Copilot CLI" --approvals` has installed the
-`preToolUse` approval hook. That hook gates native tool calls; it is not
+`allow_all_tools` requires the `preToolUse` approval hook that full onboarding
+or `--level native` installs. That hook gates native tool calls; it is not
 MCP governance, and MCP governance is not native-tool approval. If that
 hook cannot reach Preloop, see
 [If approvals cannot reach Preloop](cli.md#if-approvals-cannot-reach-preloop).
@@ -298,10 +298,9 @@ cannot fall through to GitHub-hosted models
 (`cli/internal/cmd/copilot.go`).
 
 Model calls are gateway usage: tokens, cost, and session replay from
-captured `ApiUsage` rows. MCP onboarding is a separate step (the same
-`~/.copilot/mcp-config.json` and, with `--approvals`, the same
-`preToolUse` hook). Hooks still record lifecycle only. They do not
-replace the gateway ledger.
+captured `ApiUsage` rows. Full onboarding writes the same
+`~/.copilot/mcp-config.json` and `preToolUse` hook. The gateway ledger records
+model usage on this path.
 
 Spend for this path is the gateway. It is not the premium-request
 import. Gateway rows carry the session and, in a flow, the execution, so
@@ -361,8 +360,8 @@ zero. A completion has nothing to publish and nothing to continue.
 
 1. **Keep Copilot.** Leave developers on GitHub-hosted models. Add
    Preloop for tool governance (`preloop agents onboard` for
-   "VSCode / Copilot" and "Copilot CLI", with `--approvals` on the CLI
-   when native shell and file tools should hit policy). Connect the
+   "VSCode / Copilot" and "Copilot CLI"). Full Copilot CLI onboarding includes
+   approval hooks for shell and file tools. Connect the
    [premium-request import](copilot-usage-import.md) so seats and
    premium-request spend show on the Cost page, marked not metered by
    the gateway. Run flows on Copilot CLI with a private-runner host

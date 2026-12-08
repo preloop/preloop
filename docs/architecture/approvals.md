@@ -21,6 +21,12 @@ links and show an unknown turn model when no authoritative model is reported.
 
 ## Check native approval readiness
 
+Full CLI onboarding installs approval hooks for supported agents. New
+accounts start with `native_tool_approvals: off` in account governance defaults.
+The permission service uses that setting to record and auto-approve managed
+agent escalations when no explicit rule requires approval. Existing accounts
+keep their current setting and the enforcement fallback for an unset value.
+
 The Tools native-mode control and agent page read `/account/approval-readiness`
 before a run. This read follows the native workflow resolver's agent pin,
 account pin, default and first-existing fallback without creating a workflow.

@@ -1,0 +1,25 @@
+What do you want to set up?
+  1. Full onboarding. Connect tools, install approval hooks, route supported models for budgets, enable console control and set up a Preloop runner.
+  2. Tools and approval hooks. Check MCP and built-in tools such as shell and file edits.
+  3. MCP tools and remote control. Apply console rules and audit to tools called through Preloop, and take prompts from the console.
+Choose [1/2/3, default 1]:
+Install a Preloop runner on this machine? [Y/n]:
+Review setup (full)
+  [x] Claude Code
+      Built-in approval hooks on.
+      Preloop will store API key for this agent.
+      Claude Code stops fetching organization settings while model calls use the gateway.
+      Approval hooks: Preloop checks shell commands, file edits and other
+      supported actions. New accounts auto-approve escalations and record them.
+      Explicit rules still apply. When a workflow requires approval, a request
+      nobody answers is declined by default at timeout.
+  Also enable prompts from the console.
+  Also sends an inventory of this device (name, OS user, OS version, hardware model and serial number), the 1 agent and 4 extensions found on it (text of up to 2, redacted) for review in the console. Skip: --no-report-extensions
+  https://docs.preloop.ai/guide/agent-discovery-reporting/
+  Install the Preloop runner to run flows on this machine.
+  e edit setup   ? explain
+Set up 1 agent? [Y/n/e]:
+Set up full onboarding for Claude Code.
+Claude Code disables claude.ai connectors while Preloop routes model calls.
+Undo: preloop agents offboard "Claude Code"
+See model spend: https://preloop.example.com/console/cost/spend

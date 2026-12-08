@@ -158,16 +158,16 @@ know this run was spawned from another conversation.
 - `preloop usage hook` ships editor hook lifecycle events with a
   transcript-derived token estimate and stores conversations as runtime
   sessions (installed by `preloop agents onboard Cursor`).
-- Native permission gates are installed only with the explicit `--approvals`
-  flag. Read, Grep, Glob and LS are allowed without a matching approval rule.
+- Full onboarding installs native permission gates. Use `--no-approvals` to skip
+  or remove them. New accounts auto-approve and record escalated calls.
+  Read, Grep, Glob and LS are allowed without a matching approval rule.
   [Recovery and lifecycle behavior](cli.md#console-lifecycle-and-local-recovery)
   explains how to remove an earlier gate.
-- `preloop agents onboard Cursor --approvals` installs the permission hook
+- `preloop agents onboard Cursor` installs the permission hook
   for `beforeShellExecution`, `beforeMCPExecution`, and `preToolUse`; the
   `preToolUse` hook answers Shell and MCP tools locally (they are already
-  gated by the two `before*` hooks) and only raises approvals for native
-  file tools such as `Write`, `StrReplace`, and `Delete`, so one command
-  creates one approval request. If that hook cannot reach Preloop, see
+  gated by the two `before*` hooks) and handles native file tools such as
+  `Write`, `StrReplace`, and `Delete`. This avoids duplicate requests. If that hook cannot reach Preloop, see
   [If approvals cannot reach Preloop](cli.md#if-approvals-cannot-reach-preloop).
 - `preloop usage import` records billed Cursor dashboard exports as
   imported spend. Reconciled per-conversation amounts supersede these

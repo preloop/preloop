@@ -776,6 +776,12 @@ except urllib.error.HTTPError as error:
 PY
 }
 
+enforce_native_approvals() {
+  note "Admin: require approval for escalated native calls in this fixture."
+  api PUT /account/governance-defaults '{"native_tool_approvals":"enforce"}' | tee -a "$TRANSCRIPT"
+  expect_here '200 {"defaults": {"native_tool_approvals": "enforce"'
+}
+
 # inventory_rows <kind>: the reported rows of one kind, as a lead sees them.
 inventory_rows() {
   compose exec -T -e RIG_TOKEN="$RIG_PRELOOP_TOKEN" -e RIG_KIND="$1" preloop python - <<'PY'
@@ -939,6 +945,7 @@ JSON
   call "Reviewed change: runs." '{"name":"Skill","input":{"skill":"reviewer-kit"}}' go
   expect "ACK seen=RIG-MARKER-PROJECT-SKILL"
 
+  enforce_native_approvals
   note "A call held for a person: the hook says what waits, where to approve it and when it times out."
   run "$svc" "cd ~/work && echo '{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"rig-session\",\"cwd\":\"/home/agent/work\",\"permission_mode\":\"default\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"touch held-file\"}}' | timeout 8 preloop agents permission-hook --source claude_code 2>&1 >/dev/null | head -n 3; true"
   expect "Preloop: Bash is waiting for approval. Approve or deny it at http://"
@@ -1115,7 +1122,7 @@ variant_ro_native_applied() {
 JSON
   run_tty "$svc" '\nlater\n' "preloop agents onboard 'Claude Code' --level native"
   expect_status 3
-  expect "Approval hooks: shell commands, file edits"
+  expect "Approval hooks: Preloop checks shell commands"
   expect "Manual step for Claude Code"
   host "cp <prepared settings.json from the sandbox> state/ro-settings/claude/settings.json"
   compose exec -T "$svc" bash -c 'cat "$(ls -d ~/.preloop/manual-setup/* | grep -v -- -offboard | head -1)/settings.json"' > "$OUT/.ro-native-applied.json"
@@ -1136,6 +1143,14 @@ PY
   expect_status 0
   refute "Config drift"
 
+  note "A fresh account auto-approves the escalated shell call."
+  api GET /account/governance-defaults | tee -a "$TRANSCRIPT"
+  expect_here '200 {"defaults": {"native_tool_approvals": "off"'
+  run "$svc" "timeout 45 env ANTHROPIC_CUSTOM_HEADERS='x-rig-tool: {\"name\":\"Bash\",\"input\":{\"command\":\"touch /home/agent/starter-approval-probe\"}}' claude -p go --output-format text < /dev/null && test -f ~/starter-approval-probe && echo 'Starter approval allowed the shell call'"
+  expect_status 0
+  expect_here 'Starter approval allowed the shell call'
+
+  enforce_native_approvals
   note "No approval workflow: the shell call Claude would ask about is decided by Claude's own prompt, without a wait."
   delete_workflows
   run "$svc" "start=\$(date +%s); timeout 200 env ANTHROPIC_CUSTOM_HEADERS='x-rig-tool: {\"name\":\"Bash\",\"input\":{\"command\":\"touch /home/agent/approval-probe\"}}' claude -p go --output-format stream-json --verbose < /dev/null 2>&1 | grep -oE 'No approval workflow is configured[^.]*' | sort -u; ls ~/approval-probe 2>&1; echo \"elapsed=\$((\$(date +%s) - start))s\""
@@ -1288,6 +1303,7 @@ PY
   note "A real Claude Code: the Team login stays the model credential and every tool call passes the managed hook."
   run "$svc" "claude -p 'Reply with the single word ACK.' --output-format text"
   expect_status 0
+  enforce_native_approvals
   # Let the real managed hook request approval, then act as the approver
   # through the API. Waiting for the default timeout takes five minutes.
   local tool_call approval_status=0

@@ -384,6 +384,11 @@ preloop agents refresh                  # Rewrite managed model sections from th
 preloop agents sync                     # Alias for agents refresh
 ```
 
+Full onboarding installs supported approval hooks, routes supported models for
+spend tracking, and installs a Preloop runner on the host. New accounts
+auto-approve and record escalated native calls. Use `--no-approvals` or
+`--no-runner` to skip either step, subject to the account's runner policy.
+
 `preloop agents discover` can offer onboarding in an interactive terminal.
 With closed or non-terminal stdin, including SSH jobs, pipes and CI, discovery
 always skips onboarding, even with `--yes` or `PRELOOP_CONFIRM=1`.

@@ -97,7 +97,7 @@ func (r *onboardRun) showReview(plan onboardPlan) {
 		}
 	}
 	if rs := r.runnerState(); rs == capabilityStateOn || rs == capabilityStateLocked {
-		fmt.Fprintln(r.output, "  Install the runner to run flows on this machine.")
+		fmt.Fprintln(r.output, "  Install the Preloop runner to run flows on this machine.")
 	}
 	for _, agent := range r.candidates {
 		if r.sel.excluded[onboardAgentID(agent)] {

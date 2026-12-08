@@ -295,20 +295,6 @@ func (r *onboardRun) selected() []AgentConfig {
 	return selected
 }
 
-// approvalsFor resolves the approval-hooks choice for one agent: the
-// explicit choice wins; otherwise off, except that an interactive review of
-// an agent that already has gates keeps them (pressing Enter must not
-// remove them silently). Under --yes nothing changes: off without --approvals.
-func (r *onboardRun) approvalsFor(agent AgentConfig) bool {
-	if r.sel.Approvals != nil {
-		return *r.sel.Approvals
-	}
-	if r.interactive() && nativeApprovalGatesInstalled(agent) {
-		return true
-	}
-	return false
-}
-
 func (r *onboardRun) optionsFor(agent AgentConfig) managedEnrollmentOptions {
 	opts := r.base
 	opts.Client = r.client
@@ -322,7 +308,7 @@ func (r *onboardRun) optionsFor(agent AgentConfig) managedEnrollmentOptions {
 	opts.NoModelRouting = !r.sel.ModelRouting
 	opts.ImportMCPServers = r.sel.ImportMCPServers
 	opts.NoAgentControl = !r.sel.AgentControl
-	opts.Approvals = r.approvalsFor(agent)
+	opts.Approvals = r.sel.Approvals != nil && *r.sel.Approvals
 	opts.RemoveApprovals = r.sel.RemoveApprovals
 	opts.NoUsageHooks = opts.NoUsageHooks || (!r.sel.Full && !opts.Approvals)
 	opts.Level = r.sel.level()
@@ -371,7 +357,7 @@ func (r *onboardRun) runnerState() capabilityState {
 		return capabilityStateUnavailable
 	case r.runnerPolicy.requirement() == "required":
 		return capabilityStateLocked
-	case r.sel.Runner != nil && *r.sel.Runner:
+	case r.sel.runnerEnabled():
 		return capabilityStateOn
 	}
 	return capabilityStateOff
@@ -561,7 +547,7 @@ func (r *onboardRun) plan() onboardPlan {
 	if state := r.runnerState(); state == capabilityStateOn || state == capabilityStateLocked {
 		plan.Disclosures = append(plan.Disclosures, disclosure{
 			ID:    disclosureRunnerService,
-			Short: "Runner: a background service that starts at login and can run flows on this machine. It " + runnerConsentPhrase(runnerConsentForOnboarding(r.sel.RunnerConsent)) + " (--flow-execution-consent).",
+			Short: "Preloop runner: a background service that starts at login and can run flows on this machine. It " + runnerConsentPhrase(runnerConsentForOnboarding(r.sel.RunnerConsent)) + " (--flow-execution-consent).",
 		})
 	}
 	return plan
@@ -608,7 +594,7 @@ func agentCountLabel(count int) string {
 }
 
 // againCommands reproduces each agent's reviewed model and hook choices.
-// An unattended full run needs an explicit --approvals to retain existing gates.
+// Full replay uses the level default for approval hooks and records opt-outs.
 func (r *onboardRun) againCommands(plan onboardPlan) (commands []string, asksOnce bool) {
 	if len(r.sel.withoutModel) > 0 {
 		// A single invocation cannot express different levels for different agents.
@@ -629,25 +615,6 @@ func (r *onboardRun) againCommands(plan onboardPlan) (commands []string, asksOnc
 		more, asks := sub.againCommands(fallback)
 		return append(commands, more...), asksOnce || asks
 	}
-	if r.sel.Full && r.sel.Approvals == nil {
-		withGates, withoutGates := plan, plan
-		withGates.Agents, withoutGates.Agents = nil, nil
-		for _, agent := range plan.Agents {
-			if agent.capabilityState(capabilityApprovals) == capabilityStateOn {
-				withGates.Agents = append(withGates.Agents, agent)
-			} else {
-				withoutGates.Agents = append(withoutGates.Agents, agent)
-			}
-		}
-		if len(withGates.Agents) > 0 {
-			keep := *r
-			enabled := true
-			keep.sel.Approvals = &enabled
-			commands, asksOnce = keep.repeatCommand(withGates)
-			more, asks := r.repeatCommand(withoutGates)
-			return append(commands, more...), asksOnce || asks
-		}
-	}
 	return r.repeatCommand(plan)
 }
 
@@ -666,9 +633,6 @@ func (r *onboardRun) repeatCommand(plan onboardPlan) (commands []string, asksOnc
 		options = append(options, "--agent-control")
 	} else if !r.sel.AgentControl && controlDefault {
 		options = append(options, "--no-agent-control")
-	}
-	if r.sel.Full && r.sel.Approvals != nil && *r.sel.Approvals {
-		options = append(options, "--approvals")
 	}
 	if r.sel.ImportMCPServers {
 		options = append(options, "--import-mcp")
@@ -695,6 +659,8 @@ func (r *onboardRun) repeatCommand(plan onboardPlan) (commands []string, asksOnc
 		if consent := strings.TrimSpace(r.sel.RunnerConsent); consent != "" {
 			options = append(options, "--flow-execution-consent "+consent)
 		}
+	} else if r.sel.Full && !r.sel.runnerEnabled() {
+		options = append(options, "--no-runner")
 	}
 
 	var ids []string
@@ -735,7 +701,7 @@ func (r *onboardRun) againCommand(plan onboardPlan) (string, bool) {
 // chooseGoal runs before checking model logins.
 func (r *onboardRun) chooseGoal() error {
 	fmt.Fprintln(r.output, "What do you want to set up?")
-	fmt.Fprintln(r.output, "  1. Full onboarding. Connect tools, route supported models for budgets and enable console control.")
+	fmt.Fprintln(r.output, "  1. Full onboarding. Connect tools, install approval hooks, route supported models for budgets, enable console control and set up a Preloop runner.")
 	fmt.Fprintln(r.output, "  2. Tools and approval hooks. Check MCP and built-in tools such as shell and file edits.")
 	fmt.Fprintln(r.output, "  3. MCP tools and remote control. Apply console rules and audit to tools called through Preloop, and take prompts from the console.")
 	current := map[string]string{"full": "default 1", "native": "default 2", "tools": "default 3", "spend": "Enter keeps spend"}[r.sel.level()]
@@ -766,9 +732,6 @@ func (s *onboardSelection) setLevel(level string) bool {
 	s.RemoveApprovals = false
 	s.Full = level == "full"
 	s.ModelRouting = s.Full || level == "spend"
-	if s.Full {
-		s.Approvals = nil // Preserve existing interactive gates, off on fresh installs.
-	}
 	if !s.controlChosen {
 		// Remote control is part of every level that routes anything through
 		// Preloop; native keeps the agent untouched.
@@ -861,11 +824,11 @@ func (r *onboardRun) execute() error {
 		}
 		return nil
 	}
-	if r.interactive() && r.sel.Full && r.sel.Runner == nil && r.runnerState() == capabilityStateOff {
+	if r.interactive() && r.sel.Full && r.sel.Runner == nil && r.runnerState() == capabilityStateOn {
 		if err := reviewer.chooseRunner(); err != nil {
 			return err
 		}
-		if *r.sel.Runner {
+		if !*r.sel.Runner {
 			plan = r.plan()
 		}
 	}
@@ -1494,7 +1457,7 @@ func (p *plainReviewer) chooseAgents() error {
 }
 
 func (p *plainReviewer) chooseRunner() error {
-	enabled, err := p.askYesNo("Install a flow runner on this machine?", p.run.runnerState() == capabilityStateOn)
+	enabled, err := p.askYesNo("Install a Preloop runner on this machine?", p.run.runnerState() == capabilityStateOn)
 	if err == nil {
 		p.run.sel.Runner = &enabled
 	}

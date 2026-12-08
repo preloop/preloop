@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Full agent onboarding now installs supported native approval hooks, routes
+  supported models for spend tracking, and sets up a Preloop runner by default.
+  Use `--no-approvals` or `--no-runner` to opt out. New accounts auto-approve
+  and record escalated native calls until an admin changes the approval setting
+  or adds a matching rule.
+- The CLI and documentation call the host service the Preloop runner.
 - The server accepts any CLI at or above 1.0.0 and publishes no upper bound:
   an empty `max_client_version` means a newer CLI is accepted. Installers
   install the latest published CLI and do not consult the server version. An
@@ -4274,7 +4280,7 @@ avatars.
   set; if `env_key` is set and the var is missing, Codex errors and never
   falls back to an inline token. Desktop onboarding writes
   `experimental_bearer_token` and inlined MCP `http_headers` instead, so
-  Homebrew's `codex` can run without a wrapper. The flow runner still uses
+  Homebrew's `codex` can run without a wrapper. The Preloop runner still uses
   `env_key` because it launches Codex as a subprocess. Re-onboarding
   removes leftover Preloop wrappers. Gemini CLI still uses a wrapper
   because it reads gateway credentials from the environment.

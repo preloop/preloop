@@ -59,6 +59,8 @@ describe('Connect an agent', () => {
       html`<mcp-setup-dialog open></mcp-setup-dialog>`
     );
     const root = el.shadowRoot!;
+    expect(root.textContent).to.include('approval hooks');
+    expect(root.textContent).to.include('Preloop runner');
     expect(root.textContent).to.include('--scope project');
     expect(root.textContent).to.include('New MCP server found');
     const scope = root.querySelector<HTMLSelectElement>('.scope')!;
