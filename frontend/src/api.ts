@@ -4,6 +4,7 @@ import {
   invalidateOverviewLoads,
 } from './utils/overview-bootstrap';
 import { REST_API_PREFIX } from './api-path';
+import { resetConsoleSnapshotScopes } from './utils/console-snapshot';
 import type { FlowPrecheck, PrecheckEvaluation } from './utils/flow-precheck';
 import { LitElement } from 'lit';
 import { ownerConsentRequest } from './utils/owner-consent-request';
@@ -265,6 +266,7 @@ export async function cachedCostRead<T>(
 }
 
 export function invalidateApiCaches(): void {
+  resetConsoleSnapshotScopes();
   for (const reset of apiCacheResetHooks) reset();
   clearCostReadCache();
   featuresCache = null;
@@ -1800,7 +1802,10 @@ export async function getCostAnalyticsSummary(
     if (!response.ok) {
       const refused = await historyUnavailableError(response);
       if (refused) throw refused;
-      throw new Error('Failed to fetch cost analytics summary');
+      throw new ApiError(
+        'Failed to fetch cost analytics summary',
+        response.status
+      );
     }
     return (await response.json()) as CostAnalyticsSummaryResponse;
   });
@@ -1840,7 +1845,11 @@ export async function getCostTimeseries(params: {
   const url = `${REST_API_PREFIX}/cost/timeseries?${query}`;
   return cachedCostRead(url, params.endDate, async () => {
     const response = await fetchWithAuth(url);
-    if (!response.ok) throw new Error('Failed to fetch spend over time');
+    if (!response.ok) {
+      const refused = await historyUnavailableError(response);
+      if (refused) throw refused;
+      throw new ApiError('Failed to fetch spend over time', response.status);
+    }
     return (await response.json()) as CostTimeseriesResponse;
   });
 }
@@ -5176,15 +5185,18 @@ export async function getAIModels(
   options: {
     /** Only the default models: for "is there a default?" checks (#1695). */
     defaultOnly?: boolean;
+    includeExecutorEligibility?: boolean;
   } = {}
 ): Promise<AIModel[]> {
+  const query = new URLSearchParams();
+  if (options.defaultOnly) query.set('default_only', 'true');
+  if (options.includeExecutorEligibility === false)
+    query.set('include_executor_eligibility', 'false');
   const response = await fetchWithAuth(
-    options.defaultOnly
-      ? REST_API_PREFIX + '/ai-models?default_only=true'
-      : REST_API_PREFIX + '/ai-models'
+    `${REST_API_PREFIX}/ai-models${query.size ? '?' + query.toString() : ''}`
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch AI models');
+    throw new ApiError('Failed to fetch AI models', response.status);
   }
   return response.json();
 }
@@ -5475,7 +5487,7 @@ export async function getAIModelsOverview(
     `${REST_API_PREFIX}/ai-models/overview${query}`
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch AI models overview');
+    throw new ApiError('Failed to fetch AI models overview', response.status);
   }
   return response.json();
 }

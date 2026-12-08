@@ -2,11 +2,18 @@ import { LitElement, css, html, nothing, svg } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
   getCostTimeseries,
+  onApiCachesInvalidated,
   type CostGranularity,
-  type CostTimeseriesResponse,
 } from '../api';
 import type { GatewayUsageByDay } from '../types';
 import { formatUsd } from '../utils/money';
+import {
+  getConsoleSnapshotScope,
+  readConsoleSnapshot,
+  removeConsoleSnapshot,
+  writeConsoleSnapshot,
+} from '../utils/console-snapshot';
+import { costSnapshotUnavailable } from '../utils/cost-snapshot';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/button-group/button-group.js';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
@@ -17,6 +24,17 @@ import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 const DAY_MS = 86_400_000;
 /** The server refuses longer windows; the custom range is clamped to it. */
 export const MAX_WINDOW_DAYS = 366;
+
+type SpendBucket = Pick<
+  GatewayUsageByDay,
+  'date' | 'request_count' | 'estimated_cost'
+>;
+
+interface SpendChartSnapshot {
+  startDate: string;
+  endDate: string;
+  buckets: SpendBucket[];
+}
 
 export type SpendPreset = 'page' | '7d' | '30d' | '90d' | '12m' | 'custom';
 
@@ -101,27 +119,48 @@ export class SpendChart extends LitElement {
     startDate: string;
     endDate: string;
   } | null = null;
+  /** The parent supplies a stable preset key or the exact digest bounds. */
+  @property({ attribute: false }) snapshotWindow: string | null = null;
   @state() private preset: SpendPreset = '30d';
   @state() private granularity: CostGranularity = 'day';
   /** Window as [start, end): end is exclusive, UTC midnight. */
   @state() private start!: Date;
   @state() private end!: Date;
-  @state() private data: CostTimeseriesResponse | null = null;
+  @state() private data: SpendChartSnapshot | null = null;
   @state() private loading = false;
   @state() private error = '';
   @state() private hover: number | null = null;
   private generation = 0;
+  private usingSnapshot = false;
+  private unsubscribeSnapshotReset?: () => void;
 
   connectedCallback(): void {
     super.connectedCallback();
+    this.unsubscribeSnapshotReset = onApiCachesInvalidated(() => {
+      if (!this.usingSnapshot) return;
+      this.usingSnapshot = false;
+      this.data = null;
+    });
     if (this.period) this.adoptPeriod();
     else this.applyPreset('30d');
+  }
+
+  disconnectedCallback(): void {
+    ++this.generation;
+    this.unsubscribeSnapshotReset?.();
+    this.unsubscribeSnapshotReset = undefined;
+    super.disconnectedCallback();
   }
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
     // connectedCallback already handled the initial period.
     if (!this.hasUpdated) return;
-    if (!changed.has('period') || !this.period || !this.start) return;
+    if (!this.period || !this.start) return;
+    if (changed.has('snapshotWindow') && !changed.has('period')) {
+      this.adoptPeriod();
+      return;
+    }
+    if (!changed.has('period')) return;
     const before = changed.get('period') as SpendChart['period'];
     // Compare instants, not strings: the page hands over the window it asked
     // for, then the one the server echoed back in another spelling.
@@ -130,7 +169,7 @@ export class SpendChart extends LitElement {
     const same =
       instant(before?.startDate) === instant(this.period.startDate) &&
       instant(before?.endDate) === instant(this.period.endDate);
-    if (!same) this.adoptPeriod();
+    if (!same || changed.has('snapshotWindow')) this.adoptPeriod();
   }
 
   private adoptPeriod() {
@@ -206,18 +245,70 @@ export class SpendChart extends LitElement {
 
   private async load() {
     const generation = ++this.generation;
+    const { start, end, granularity } = this;
+    // Keep sub-millisecond digest bounds in the request even though the
+    // chart's date labels and bucket calculations use JavaScript Dates.
+    const requestBoundary = (date: Date, exact?: string) =>
+      exact && /\.\d{4,}Z$/.test(exact) && Date.parse(exact) === date.getTime()
+        ? exact
+        : date.toISOString();
+    const startDate = requestBoundary(start, this.period?.startDate);
+    const endDate = requestBoundary(end, this.period?.endDate);
+    const key =
+      this.period && this.snapshotWindow
+        ? 'cost-chart:v1:' + JSON.stringify([this.snapshotWindow, granularity])
+        : null;
+    const scope = key ? getConsoleSnapshotScope(['view_cost']) : null;
+    let settled = false;
     this.loading = true;
     this.error = '';
-    try {
-      const data = await getCostTimeseries({
-        startDate: this.start.toISOString(),
-        endDate: this.end.toISOString(),
-        granularity: this.granularity,
+    this.hover = null;
+    this.data = null;
+    this.usingSnapshot = false;
+    if (scope && key) {
+      void scope.then((owner) => {
+        if (settled || generation !== this.generation) return;
+        const saved = readConsoleSnapshot<SpendChartSnapshot>(owner, key);
+        if (!saved || !Array.isArray(saved.buckets)) return;
+        const savedStart = new Date(saved.startDate);
+        const savedEnd = new Date(saved.endDate);
+        if (!(savedStart < savedEnd)) return;
+        this.usingSnapshot = true;
+        this.data = saved;
       });
+    }
+    try {
+      const data = await getCostTimeseries({ startDate, endDate, granularity });
+      settled = true;
       if (generation !== this.generation) return;
-      this.data = data;
+      const snapshot: SpendChartSnapshot = {
+        startDate,
+        endDate,
+        buckets: (data.buckets ?? []).map(
+          ({ date, request_count, estimated_cost }) => ({
+            date,
+            request_count,
+            estimated_cost,
+          })
+        ),
+      };
+      this.usingSnapshot = false;
+      this.data = snapshot;
+      if (scope && key) {
+        void scope.then((owner) => {
+          if (generation === this.generation)
+            writeConsoleSnapshot(owner, key, snapshot);
+        });
+      }
     } catch (error) {
       if (generation !== this.generation) return;
+      if (costSnapshotUnavailable(error)) {
+        settled = true;
+        if (scope && key)
+          void scope.then((owner) => removeConsoleSnapshot(owner, key));
+        this.usingSnapshot = false;
+        this.data = null;
+      }
       this.error =
         error instanceof Error ? error.message : 'Failed to load spend';
     } finally {
@@ -225,22 +316,27 @@ export class SpendChart extends LitElement {
     }
   }
 
-  /** Every bucket in the window, zero-filled. */
-  private series(): GatewayUsageByDay[] {
+  private get displayedWindow(): { start: Date; end: Date } {
+    return this.data
+      ? {
+          start: new Date(this.data.startDate),
+          end: new Date(this.data.endDate),
+        }
+      : { start: this.start, end: this.end };
+  }
+
+  /** Every bucket in the rendered window, zero-filled. */
+  private series(): SpendBucket[] {
     const byDate = new Map(
       (this.data?.buckets ?? []).map((bucket) => [bucket.date, bucket])
     );
-    return bucketStarts(this.start, this.end, this.granularity).map(
+    const { start, end } = this.displayedWindow;
+    return bucketStarts(start, end, this.granularity).map(
       (date) =>
         byDate.get(date) ?? {
           date,
           request_count: 0,
           estimated_cost: 0,
-          total_tokens: 0,
-          input_tokens: 0,
-          output_tokens: 0,
-          cache_read_tokens: 0,
-          cache_write_tokens: 0,
         }
     );
   }
@@ -265,10 +361,9 @@ export class SpendChart extends LitElement {
   private rangeLabel(): string {
     // A midnight end is exclusive; a mid-day end (the page's rolling
     // window ends now) is the last day itself.
+    const { start, end } = this.displayedWindow;
     const last =
-      this.end.getTime() % DAY_MS === 0
-        ? new Date(this.end.getTime() - DAY_MS)
-        : this.end;
+      end.getTime() % DAY_MS === 0 ? new Date(end.getTime() - DAY_MS) : end;
     const fmt = (date: Date) =>
       date.toLocaleDateString(undefined, {
         month: 'short',
@@ -276,7 +371,7 @@ export class SpendChart extends LitElement {
         year: 'numeric',
         timeZone: 'UTC',
       });
-    return `${fmt(this.start)} to ${fmt(last)} (UTC)`;
+    return `${fmt(start)} to ${fmt(last)} (UTC)`;
   }
 
   private renderChart() {
@@ -468,16 +563,27 @@ export class SpendChart extends LitElement {
           ${this.period ? nothing : this.renderStepControls()}
         </div>
       </header>
+      ${this.error ? html`<p class="error" role="alert">${this.error}</p>` : nothing}
       ${
-        this.error
-          ? html`<p class="error" role="alert">${this.error}</p>`
-          : this.data === null
+        this.data
+          ? html`<div
+              class=${this.loading ? 'updating' : ''}
+              aria-busy=${this.loading}
+            >
+              ${
+                this.loading
+                  ? html`<div role="status">
+                      <sl-spinner></sl-spinner> Refreshing spend chart…
+                    </div>`
+                  : nothing
+              }
+              ${this.renderChart()}
+            </div>`
+          : this.loading
             ? html`<div class="loading" role="status">
                 <sl-spinner></sl-spinner> Loading spend…
               </div>`
-            : html`<div class=${this.loading ? 'updating' : ''}>
-                ${this.renderChart()}
-              </div>`
+            : nothing
       }
     </section>`;
   }

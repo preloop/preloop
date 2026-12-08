@@ -1,6 +1,6 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
-import { clearCostReadCache } from '../api';
+import { clearCostReadCache, invalidateApiCaches } from '../api';
 import './spend-chart';
 import { bucketStarts, niceMax, type SpendChart } from './spend-chart';
 
@@ -9,23 +9,44 @@ const NOW = new Date('2026-03-31T15:00:00Z');
 describe('spend-chart', () => {
   let fetchStub: sinon.SinonStub;
   let urls: URL[];
+  let chartCost: number;
+  let holdChart: Promise<void> | null;
 
   beforeEach(() => {
     clearCostReadCache();
     localStorage.setItem('accessToken', 'test-token');
     urls = [];
+    chartCost = 4.5;
+    holdChart = null;
     fetchStub = sinon
       .stub(window, 'fetch')
       .callsFake(async (input: RequestInfo | URL) => {
         const url = new URL(String(input), location.origin);
-        if (url.pathname.endsWith('/cost/timeseries')) urls.push(url);
+        if (url.pathname.endsWith('/auth/users/me')) {
+          return new Response(
+            JSON.stringify({
+              id: 'chart-reader',
+              account_id: 'chart-account',
+              permissions: ['view_cost'],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.pathname.endsWith('/cost/timeseries')) {
+          urls.push(url);
+          if (holdChart) await holdChart;
+        }
         return new Response(
           JSON.stringify({
             period_start: url.searchParams.get('start_date'),
             period_end: url.searchParams.get('end_date'),
             granularity: url.searchParams.get('granularity'),
             buckets: [
-              { date: '2026-03-30', request_count: 3, estimated_cost: 4.5 },
+              {
+                date: '2026-03-30',
+                request_count: 3,
+                estimated_cost: chartCost,
+              },
             ],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -36,6 +57,7 @@ describe('spend-chart', () => {
   afterEach(() => {
     fetchStub.restore();
     localStorage.clear();
+    invalidateApiCaches();
   });
 
   async function chart(): Promise<SpendChart> {
@@ -150,6 +172,77 @@ describe('spend-chart', () => {
     await waitUntil(
       () => last().searchParams.get('start_date') === '2026-03-24T15:00:00.000Z'
     );
+  });
+
+  it('renders the saved chart bounds until the selected preset refreshes', async () => {
+    const original = {
+      startDate: '2026-03-01T15:00:00Z',
+      endDate: '2026-03-31T15:00:00Z',
+    };
+    const fresh = {
+      startDate: '2026-03-02T15:00:00Z',
+      endDate: '2026-04-01T15:00:00Z',
+    };
+    const mount = (period: typeof original) =>
+      fixture<SpendChart>(
+        html`<spend-chart
+          .period=${period}
+          .snapshotWindow=${'rolling-30d'}
+        ></spend-chart>`
+      );
+    const first = await mount(original);
+    await waitUntil(() =>
+      Object.keys(localStorage).some((key) => key.includes('cost-chart:v1:'))
+    );
+    first.remove();
+    clearCostReadCache();
+    chartCost = 10.25;
+    let release!: () => void;
+    holdChart = new Promise((resolve) => (release = resolve));
+    try {
+      const reopened = await mount(fresh);
+      await waitUntil(() => reopened.shadowRoot!.querySelector('svg'));
+      expect(reopened.shadowRoot!.textContent).to.contain('$4.50');
+      expect(reopened.shadowRoot!.textContent).to.contain(
+        'Mar 1, 2026 to Mar 31, 2026'
+      );
+      expect(last().searchParams.get('start_date')).to.equal(
+        '2026-03-02T15:00:00.000Z'
+      );
+      release();
+      await waitUntil(() =>
+        reopened.shadowRoot!.textContent?.includes('$10.25')
+      );
+      expect(reopened.shadowRoot!.textContent).to.contain(
+        'Mar 2, 2026 to Apr 1, 2026'
+      );
+
+      reopened.remove();
+      clearCostReadCache();
+      holdChart = new Promise((resolve) => (release = resolve));
+      const pending = await mount(original);
+      await waitUntil(() => pending.shadowRoot!.querySelector('svg'));
+      invalidateApiCaches();
+      await pending.updateComplete;
+      expect(pending.shadowRoot!.querySelector('svg')).to.equal(null);
+      pending.remove();
+    } finally {
+      holdChart = null;
+      release();
+    }
+  });
+
+  it('sends exact sub-millisecond digest boundaries', async () => {
+    const period = {
+      startDate: '2026-03-01T15:00:00.123456Z',
+      endDate: '2026-03-31T15:00:00.654321Z',
+    };
+    const el = await fixture<SpendChart>(
+      html`<spend-chart .period=${period}></spend-chart>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('svg'));
+    expect(last().searchParams.get('start_date')).to.equal(period.startDate);
+    expect(last().searchParams.get('end_date')).to.equal(period.endDate);
   });
 
   it('does not ask again when the page restates the same window', async () => {
