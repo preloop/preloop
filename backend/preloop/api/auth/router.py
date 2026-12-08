@@ -2041,6 +2041,10 @@ async def create_runtime_session_token(
         last_seen_at=now,
         owner_user_id=current_user.id,
         enrollment_hostname=identity.hostname if identity else None,
+        enrollment_os_user=(
+            (identity.os_user or "").strip() or None if identity else None
+        ),
+        use_default_name=bool(identity and identity.default_name),
         identity_derivation=identity.derivation if identity else None,
         agent_kind=normalized_agent_kind,
     )
@@ -2055,7 +2059,7 @@ async def create_runtime_session_token(
         session_source_type=session_data.session_source_type,
         session_source_id=session_data.session_source_id,
         session_reference=session_data.session_reference,
-        display_name=runtime_principal_name,
+        display_name=managed_agent.display_name,
         managed_mcp_servers=allowed_mcp_servers,
         runtime_session_id=runtime_session.id,
         commit=False,

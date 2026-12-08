@@ -882,3 +882,29 @@ def test_ignore_and_restore_write_audit_rows(client, db_session, test_user):
         "agent_kind": "cursor",
         "status": "ignored",
     }
+
+
+def test_candidate_names_distinguish_os_users_with_the_same_config(
+    client: TestClient,
+) -> None:
+    """Two users with the default config path keep distinct, stable names."""
+    payload = _report("1" * 64, _candidate("claude_code"))
+    for user in ("jane", "alex", "jane", "alex"):
+        response = client.post(
+            REPORTS,
+            json={
+                **payload,
+                "device": {"hostname": "Workstation.example.com", "os_user": user},
+            },
+        )
+        assert response.status_code == 202, response.text
+
+    response = client.get(CANDIDATES)
+    assert response.status_code == 200, response.text
+    rows = response.json()["items"]
+    assert len(rows) == 2
+    assert {row["display_name"] for row in rows} == {
+        "Claude Code on workstation",
+        "Claude Code on workstation (alex)",
+    }
+    assert {row["hostname"] for row in rows} == {"workstation"}

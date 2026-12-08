@@ -261,6 +261,10 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		return err
 	}
 
+	if managedAgent.NameIsDefault && managedAgent.DisplayName != "" {
+		agent.DisplayName = managedAgent.DisplayName
+	}
+
 	if len(opts.Tags) > 0 {
 		err = updateManagedAgentTags(client, managedAgent.ID, opts.Tags)
 		if err != nil {

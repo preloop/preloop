@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import secrets
 import uuid
 from dataclasses import dataclass
@@ -12,6 +13,7 @@ from sqlalchemy import delete, func, literal_column, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
+from preloop.utils.agent_name import short_hostname
 
 from ..models.discovered_agent_candidate import (
     CANDIDATE_STATUS_IGNORED,
@@ -109,6 +111,38 @@ class CRUDAccountDiscoverySalt(CRUDBase[AccountDiscoverySalt]):
 class CRUDDiscoveredAgentCandidate(CRUDBase[DiscoveredAgentCandidate]):
     """Record, list, link and purge discovered agent candidates."""
 
+    def _profile_path_hash(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        fingerprint: str,
+        agent_kind: str,
+        config_path_hash: str,
+        os_user: str | None,
+    ) -> str:
+        """Keep same-path reports from different OS users on separate rows."""
+        if not os_user:
+            return config_path_hash
+        profile_hash = hashlib.sha256(
+            f"{config_path_hash}\0{os_user}".encode()
+        ).hexdigest()
+        rows = dict(
+            db.execute(
+                select(self.model.config_path_hash, self.model.os_user).where(
+                    self.model.account_id == account_id,
+                    self.model.workstation_fingerprint == fingerprint,
+                    self.model.agent_kind == agent_kind,
+                    self.model.config_path_hash.in_((config_path_hash, profile_hash)),
+                )
+            )
+            .tuples()
+            .all()
+        )
+        if profile_hash in rows or rows.get(config_path_hash) not in (None, os_user):
+            return profile_hash
+        return config_path_hash
+
     def record_report(
         self,
         db: Session,
@@ -118,6 +152,8 @@ class CRUDDiscoveredAgentCandidate(CRUDBase[DiscoveredAgentCandidate]):
         os_family: Optional[str],
         cli_version: Optional[str],
         candidates: Iterable[ReportedCandidate],
+        hostname: Optional[str] = None,
+        os_user: Optional[str] = None,
         now: Optional[datetime] = None,
     ) -> list[UpsertOutcome]:
         """Insert new candidates and bump ``last_seen_at`` on known ones.
@@ -135,14 +171,19 @@ class CRUDDiscoveredAgentCandidate(CRUDBase[DiscoveredAgentCandidate]):
             os_family: OS family reported by the CLI.
             cli_version: CLI version reported.
             candidates: Validated candidates.
+            hostname: Optional hostname reported by the workstation.
+            os_user: Optional OS user that ran discovery.
             now: Override for the report time (tests).
 
         Returns:
             One outcome per distinct candidate key, in input order.
         """
+        from .agent_name import allocate_agent_name
         from .expected_device import crud_expected_device
 
         crud_expected_device.lock_account(db, account_id=account_id)
+        host = short_hostname(hostname)
+        os_user = (os_user or "").strip() or None
         seen_at = now or utc_now_naive()
         outcomes: list[UpsertOutcome] = []
         seen_keys: set[tuple[str, str]] = set()
@@ -151,6 +192,25 @@ class CRUDDiscoveredAgentCandidate(CRUDBase[DiscoveredAgentCandidate]):
             if key in seen_keys:
                 continue
             seen_keys.add(key)
+            display_name = (
+                allocate_agent_name(
+                    db,
+                    account_id=account_id,
+                    kind=item.agent_kind,
+                    host=host,
+                    os_user=os_user,
+                )
+                if host
+                else None
+            )
+            path_hash = self._profile_path_hash(
+                db,
+                account_id=account_id,
+                fingerprint=workstation_fingerprint,
+                agent_kind=item.agent_kind,
+                config_path_hash=item.config_path_hash,
+                os_user=os_user,
+            )
             stmt = (
                 pg_insert(self.model)
                 .values(
@@ -158,7 +218,10 @@ class CRUDDiscoveredAgentCandidate(CRUDBase[DiscoveredAgentCandidate]):
                     account_id=account_id,
                     workstation_fingerprint=workstation_fingerprint,
                     agent_kind=item.agent_kind,
-                    config_path_hash=item.config_path_hash,
+                    display_name=display_name,
+                    hostname=host,
+                    os_user=os_user,
+                    config_path_hash=path_hash,
                     agent_version=item.agent_version,
                     mcp_server_count=item.mcp_server_count,
                     reported_enrolled=item.enrolled,
@@ -174,6 +237,7 @@ class CRUDDiscoveredAgentCandidate(CRUDBase[DiscoveredAgentCandidate]):
                         "reported_enrolled": pg_insert(
                             self.model
                         ).excluded.reported_enrolled,
+                        "os_user": func.coalesce(self.model.os_user, os_user),
                         "last_seen_at": func.greatest(
                             self.model.last_seen_at,
                             pg_insert(self.model).excluded.last_seen_at,
@@ -286,6 +350,7 @@ class CRUDDiscoveredAgentCandidate(CRUDBase[DiscoveredAgentCandidate]):
         managed_agent_id: Any,
         config_path_hash: Optional[str] = None,
         os_family: Optional[str] = None,
+        os_user: Optional[str] = None,
         cli_version: Optional[str] = None,
         now: Optional[datetime] = None,
     ) -> int:
@@ -301,6 +366,18 @@ class CRUDDiscoveredAgentCandidate(CRUDBase[DiscoveredAgentCandidate]):
         Returns:
             Number of candidates linked. The caller commits.
         """
+        from .expected_device import crud_expected_device
+
+        crud_expected_device.lock_account(db, account_id=account_id)
+        if config_path_hash:
+            config_path_hash = self._profile_path_hash(
+                db,
+                account_id=account_id,
+                fingerprint=workstation_fingerprint,
+                agent_kind=agent_kind,
+                config_path_hash=config_path_hash,
+                os_user=os_user,
+            )
         stmt = (
             update(self.model)
             .where(
@@ -334,6 +411,7 @@ class CRUDDiscoveredAgentCandidate(CRUDBase[DiscoveredAgentCandidate]):
                 mcp_server_count=0,
                 reported_enrolled=True,
                 os_family=os_family,
+                os_user=os_user,
                 cli_version=cli_version,
                 status=CANDIDATE_STATUS_ONBOARDED,
                 managed_agent_id=managed_agent_id,

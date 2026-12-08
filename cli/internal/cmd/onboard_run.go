@@ -339,6 +339,7 @@ func (r *onboardRun) namedAgent(agent AgentConfig) AgentConfig {
 	agent = normalizeDiscoveredAgent(agent)
 	if name := strings.TrimSpace(r.sel.Name); len(r.candidates) == 1 && name != "" {
 		agent.DisplayName = name
+		agent.explicitDisplayName = true
 	}
 	return agent
 }

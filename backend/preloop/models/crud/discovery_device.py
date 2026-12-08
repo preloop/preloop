@@ -1046,6 +1046,18 @@ class CRUDDiscoveryDevice:
         Returns:
             Device rows whose details were erased.
         """
+        candidate = models.DiscoveredAgentCandidate
+        db.execute(
+            update(candidate)
+            .where(candidate.account_id == account_id)
+            .values(display_name=None, hostname=None, os_user=None)
+        )
+        device = models.ClaudeOrgDevice
+        db.execute(
+            update(device)
+            .where(device.account_id == account_id)
+            .values(enrollment_hostname=None, enrollment_os_user=None)
+        )
         return self._clear_reported(db, models.DiscoveryDevice.account_id == account_id)
 
     def people(

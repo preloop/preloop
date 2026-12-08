@@ -100,6 +100,31 @@ describe('AgentsView', () => {
   let flowItems: Array<Record<string, unknown>>;
   let defaultFetch: (input: RequestInfo | URL) => Promise<Response>;
 
+  it('shows a hostname alongside a default name but keeps a custom name alone', async () => {
+    agentItems = [
+      {
+        ...makeAgent('default', 'Claude Code on workstation', 'claude_code'),
+        name_is_default: true,
+        enrollment_hostname: 'workstation.example.com',
+      },
+      {
+        ...makeAgent('custom', 'Test workspace', 'claude_code'),
+        name_is_default: false,
+        enrollment_hostname: 'other.example.com',
+      },
+    ];
+    const view = await fixture<AgentsView>(html`<agents-view></agents-view>`);
+    await waitForAgents(view);
+
+    const rowText = (id: string) =>
+      view.shadowRoot
+        ?.querySelector(`a[href="/console/agents/${id}"]`)
+        ?.parentElement?.textContent?.replace(/\s+/g, ' ');
+    expect(rowText('default')).to.contain('Claude Code · workstation');
+    expect(rowText('custom')).to.contain('Test workspace');
+    expect(rowText('custom')).not.to.contain('other');
+  });
+
   it('offers one counted inventory entry in every view and retains it when closed', async () => {
     const element = await fixture<AgentsView>(
       html`<agents-view></agents-view>`

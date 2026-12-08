@@ -669,6 +669,13 @@ claim_failed() {
 	return 1
 }
 
+# claim_request returns the response and HTTP status on separate lines.
+claim_request() {
+	printf '%s' "$1" | curl -sS -m 4 -w '\n%{http_code}' -X POST \
+		-H "Authorization: Bearer $(opt_enroll)" -H 'Content-Type: application/json' \
+		--data-binary @- "$(opt_url)/api/v1/claude-org/devices/claim" 2>/dev/null
+}
+
 # ensure_device claims a device token once and stores it with mode 600. In
 # stateless mode it claims on every call and keeps the token in
 # PRELOOP_STATELESS_TOKEN for this process and its children only; the server
@@ -682,17 +689,23 @@ ensure_device() {
 	seat_claims || claim_failed "$CLAIM_FAILURE" || return 1
 	_email=$SEAT_EMAIL
 	_corg=$SEAT_ORG
-	_body=$(printf '{"org":%s,"plugin_device_ref":"%s","user_ref":"%s","seat_email":%s,"claude_org_id":%s,"session_id":%s,"os":"%s","arch":"%s","plugin_version":"%s"}' \
+	_body=$(printf '{"org":%s,"plugin_device_ref":"%s","user_ref":"%s","seat_email":%s,"claude_org_id":%s,"session_id":%s,"os":"%s","arch":"%s","plugin_version":"%s"' \
 		"$(json_str "$(opt_org)")" "$(plugin_device_ref)" "$(user_ref)" \
 		"$(json_str "$_email")" "$(json_str "$_corg")" \
 		"$(json_str "${CLAUDE_CODE_SESSION_ID:-}")" "$(os_name)" "$(arch_name)" \
 		"$PRELOOP_PLUGIN_VERSION")
-	_resp=$(printf '%s' "$_body" | curl -sS -m 4 -f -X POST \
-		-H "Authorization: Bearer $(opt_enroll)" -H 'Content-Type: application/json' \
-		--data-binary @- "$(opt_url)/api/v1/claude-org/devices/claim" 2>/dev/null) || {
-		log_jsonl claim failed claim_refused
-		return 1
-	}
+	_names=$(printf ',"hostname":%s,"os_user":%s' \
+		"$(json_str "$(hostname 2>/dev/null | awk 'NR == 1 { print substr($0, 1, 255) }')")" \
+		"$(json_str "$(id -un 2>/dev/null | awk 'NR == 1 { print substr($0, 1, 128) }')")")
+	_resp=$(claim_request "$_body$_names}") || _resp=
+	# Earlier servers reject the optional naming fields.
+	case "$_resp" in
+		*422) _resp=$(claim_request "$_body}") || _resp= ;;
+	esac
+	case "$_resp" in
+		*200) _resp=${_resp%???} ;;
+		*) log_jsonl claim failed claim_refused; return 1 ;;
+	esac
 	rm -f "$_d/claim-failed" "$_d/claim-failed-shown" 2>/dev/null
 	_tok=$(printf '%s' "$_resp" | json_get token)
 	_id=$(printf '%s' "$_resp" | json_get device_id)

@@ -47,6 +47,25 @@ def test_claim_request_matches_contract(device: Device) -> None:
     assert body["org"] == ORG
 
 
+def test_claim_retries_older_server_without_display_metadata(device: Device) -> None:
+    """A server with the earlier schema can still issue a device token."""
+    claim = "POST /api/v1/claude-org/devices/claim"
+    naming_fields = {"hostname", "os_user"}
+    success = device.server.routes[claim]
+
+    def respond(body: bytes) -> Route:
+        if naming_fields & json.loads(body).keys():
+            return Route(status=422)
+        return success
+
+    device.server.responders[claim] = respond
+    first_session(device)
+    original, retry = device.server.calls(claim)
+    assert naming_fields <= json.loads(original.body).keys()
+    assert not naming_fields & json.loads(retry.body).keys()
+    assert (device.data / "device.json").is_file()
+
+
 def test_report_request_matches_contract(device: Device) -> None:
     """protects=the report body has exactly the contract's fields, enums and
     hash pattern; fails_when=a field or enum value the server rejects (422)

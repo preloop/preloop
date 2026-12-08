@@ -62,12 +62,12 @@ from preloop.schemas.agent_discovery import (
 from preloop.services import extension_content
 from preloop.services.event_webhooks.emitters import emit_agent_discovered
 from preloop.services.fleet_findings import evaluate_fleet_findings
+from preloop.services.member_scope import ensure_can_manage_candidate
 from preloop.services.runner_service import (
     hash_runner_token,
     is_inventory_only_runner,
 )
 from preloop.utils.audit import log_config_change
-from preloop.services.member_scope import ensure_can_manage_candidate
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 
 logger = logging.getLogger(__name__)
@@ -124,6 +124,8 @@ def _summary(candidate: Any) -> DiscoveredAgentCandidateSummary:
     return DiscoveredAgentCandidateSummary(
         id=candidate.id,
         agent_kind=candidate.agent_kind,
+        display_name=candidate.display_name,
+        hostname=candidate.hostname,
         agent_version=candidate.agent_version,
         workstation_fingerprint=candidate.workstation_fingerprint,
         config_path_hash=candidate.config_path_hash,
@@ -279,6 +281,12 @@ def record_discovery_report(
         workstation_fingerprint=payload.workstation_fingerprint,
         os_family=payload.os,
         cli_version=payload.cli_version,
+        hostname=payload.device.hostname
+        if payload.device
+        else (org_device.enrollment_hostname if org_device else None),
+        os_user=payload.device.os_user
+        if payload.device
+        else (org_device.enrollment_os_user if org_device else None),
         candidates=[
             ReportedCandidate(
                 agent_kind=item.agent_kind,

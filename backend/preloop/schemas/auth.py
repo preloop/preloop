@@ -402,6 +402,8 @@ class PrincipalIdentity(BaseModel):
     """Optional CLI-supplied identity metadata for a runtime principal."""
 
     hostname: Optional[str] = Field(None, max_length=255)
+    os_user: Optional[str] = Field(None, max_length=128)
+    default_name: bool = False
     config_path: Optional[str] = Field(None, max_length=1024)
     source_type: Optional[str] = Field(None, max_length=64)
     derivation: Optional[str] = Field(None, max_length=16)

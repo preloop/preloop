@@ -604,8 +604,19 @@ function Initialize-Device {
         ',"claude_org_id":' + (ConvertTo-JsonString $claims[1]) +
         ',"session_id":' + (ConvertTo-JsonString $env:CLAUDE_CODE_SESSION_ID) +
         ',"os":"' + (Get-OsName) + '","arch":"' + (Get-ArchName) +
-        '","plugin_version":"' + $script:PluginVersion + '"}'
-    $r = Invoke-Preloop 'POST' '/api/v1/claude-org/devices/claim' $body (Get-Opt 'ENROLL') 4
+        '","plugin_version":"' + $script:PluginVersion + '"'
+    $osUser = if ($script:OnWindows) {
+        [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    } else {
+        [Environment]::UserName
+    }
+    $names = ',"hostname":' + (ConvertTo-JsonString ([Environment]::MachineName)) +
+        ',"os_user":' + (ConvertTo-JsonString $osUser)
+    $r = Invoke-Preloop 'POST' '/api/v1/claude-org/devices/claim' ($body + $names + '}') (Get-Opt 'ENROLL') 4
+    if ($r.Status -eq 422) {
+        # Earlier servers reject the optional naming fields.
+        $r = Invoke-Preloop 'POST' '/api/v1/claude-org/devices/claim' ($body + '}') (Get-Opt 'ENROLL') 4
+    }
     if ($r.Status -ne 200) {
         Write-BootstrapLog 'claim' 'failed' 'claim_refused'
         return $false

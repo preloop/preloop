@@ -217,7 +217,7 @@ export class DiscoveredAgentsPanel extends LitElement {
           <table>
             <thead>
               <tr>
-                <th>Kind</th>
+                <th>Agent</th>
                 <th>Workstation</th>
                 <th>MCP servers</th>
                 <th>First seen</th>
@@ -230,11 +230,11 @@ export class DiscoveredAgentsPanel extends LitElement {
                 (candidate) => html`
                   <tr data-candidate-id=${candidate.id}>
                     <td title=${candidate.agent_kind}>
-                      ${agentKindLabel(candidate.agent_kind)}
+                      ${candidate.display_name || agentKindLabel(candidate.agent_kind)}
                     </td>
                     <td>
                       <code title=${candidate.workstation_fingerprint}
-                        >${shortWorkstation(candidate.workstation_fingerprint)}</code
+                        >${candidate.hostname || shortWorkstation(candidate.workstation_fingerprint)}</code
                       >
                     </td>
                     <td>${candidate.mcp_server_count}</td>

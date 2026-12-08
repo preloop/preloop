@@ -34,14 +34,15 @@ import (
 
 // AgentConfig describes a discovered AI agent MCP configuration.
 type AgentConfig struct {
-	orgPolicy          *claudeOrgPolicy
-	Name               string            `json:"name"`
-	DisplayName        string            `json:"display_name,omitempty"`
-	RuntimePrincipalID string            `json:"runtime_principal_id,omitempty"`
-	ConfigPath         string            `json:"config_path"`
-	MCPServers         map[string]MCPDef `json:"mcp_servers,omitempty"`
-	IsOnboarded        bool              `json:"is_onboarded,omitempty"`
-	OnboardingState    string            `json:"onboarding_state,omitempty"`
+	orgPolicy           *claudeOrgPolicy
+	explicitDisplayName bool
+	Name                string            `json:"name"`
+	DisplayName         string            `json:"display_name,omitempty"`
+	RuntimePrincipalID  string            `json:"runtime_principal_id,omitempty"`
+	ConfigPath          string            `json:"config_path"`
+	MCPServers          map[string]MCPDef `json:"mcp_servers,omitempty"`
+	IsOnboarded         bool              `json:"is_onboarded,omitempty"`
+	OnboardingState     string            `json:"onboarding_state,omitempty"`
 	// Aggregate raw-config facts preserve unknown entries the legacy parser drops.
 	inventoryRoutes *inventoryMCPRoutes
 	// scopedMCPServers are the MCP servers Claude Code reads outside its
@@ -530,10 +531,12 @@ type runtimeSessionTokenRequest struct {
 }
 
 type principalIdentityPayload struct {
-	Hostname   string `json:"hostname,omitempty"`
-	ConfigPath string `json:"config_path,omitempty"`
-	SourceType string `json:"source_type,omitempty"`
-	Derivation string `json:"derivation,omitempty"`
+	Hostname    string `json:"hostname,omitempty"`
+	OSUser      string `json:"os_user,omitempty"`
+	DefaultName bool   `json:"default_name,omitempty"`
+	ConfigPath  string `json:"config_path,omitempty"`
+	SourceType  string `json:"source_type,omitempty"`
+	Derivation  string `json:"derivation,omitempty"`
 }
 
 type runtimeSessionTokenResponse struct {
@@ -719,6 +722,7 @@ type managedAgentSummary struct {
 	SessionSourceType      string                            `json:"session_source_type"`
 	SessionSourceID        string                            `json:"session_source_id"`
 	SessionReference       string                            `json:"session_reference,omitempty"`
+	NameIsDefault          bool                              `json:"name_is_default,omitempty"`
 	EnrollmentHostname     string                            `json:"enrollment_hostname,omitempty"`
 	IdentityDerivation     string                            `json:"identity_derivation,omitempty"`
 	LifecycleState         string                            `json:"lifecycle_state"`
@@ -1348,7 +1352,7 @@ func prepareAgentForEnrollment(
 		return agent, nil
 	}
 
-	defaultName := resolveAgentDisplayName(agent)
+	defaultName, _ := agentEnrollmentName(agent)
 	input, err := promptForTextInput(
 		reader,
 		writer,
@@ -1359,6 +1363,7 @@ func prepareAgentForEnrollment(
 	}
 	if strings.TrimSpace(input) != "" {
 		agent.DisplayName = strings.TrimSpace(input)
+		agent.explicitDisplayName = true
 	}
 	// Keep the normalized (possibly locally pinned) identity when renaming.
 	return agent, nil
@@ -3447,6 +3452,13 @@ func sortedServerNames(servers map[string]MCPDef) []string {
 }
 
 func issueRuntimeSessionToken(client *api.Client, agent AgentConfig, allowedServers []string) (*runtimeSessionTokenResponse, error) {
+	name, useDefault := agentEnrollmentName(agent)
+	identity := principalIdentityForAgent(agent)
+	identity.DefaultName = useDefault
+	if deviceProbes.Username != nil {
+		osUser, _ := deviceProbes.Username()
+		identity.OSUser = truncateRunes(strings.TrimSpace(osUser), 128)
+	}
 	serverNames := append([]string(nil), allowedServers...)
 	sort.Strings(serverNames)
 
@@ -3455,12 +3467,12 @@ func issueRuntimeSessionToken(client *api.Client, agent AgentConfig, allowedServ
 		SessionSourceID:      runtimeSessionInstanceIDForAgent(agent),
 		SessionReference:     filepath.Clean(agent.ConfigPath),
 		RuntimePrincipalID:   runtimePrincipalIDForAgent(agent),
-		RuntimePrincipalName: runtimePrincipalNameForAgent(agent),
+		RuntimePrincipalName: name,
 		AgentKind:            managedAgentKindForAgent(agent.Name),
 		ExpiresInMinutes:     120,
 		Scopes:               []string{"mcp:read", "mcp:write"},
 		AllowedMCPServers:    serverNames,
-		PrincipalIdentity:    principalIdentityForAgent(agent),
+		PrincipalIdentity:    identity,
 		DesktopEndpointID:    localDesktopEndpointID(),
 	}
 
@@ -3477,6 +3489,21 @@ func resolveAgentDisplayName(agent AgentConfig) string {
 		return strings.TrimSpace(agent.DisplayName)
 	}
 	return strings.TrimSpace(agent.Name)
+}
+
+// agentEnrollmentName returns a host-qualified default for a fresh enrollment.
+func agentEnrollmentName(agent AgentConfig) (string, bool) {
+	name := resolveAgentDisplayName(agent)
+	if agent.explicitDisplayName || name != strings.TrimSpace(agent.Name) {
+		return name, false
+	}
+	if state, err := loadLocalEnrollmentState(agent); err == nil && strings.TrimSpace(state.DisplayName) != "" {
+		return strings.TrimSpace(state.DisplayName), false
+	}
+	if host, unavailable := enrollmentHostnameLabel(); !unavailable {
+		return name + " on " + host, true
+	}
+	return name, false
 }
 
 func normalizeDiscoveredAgent(agent AgentConfig) AgentConfig {

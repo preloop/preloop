@@ -837,3 +837,57 @@ def test_scoped_token_excludes_default_disabled_and_unknown_tools(
     body = _mint_with_tools(client, "default-disabled-1", ["send_note", "no_such"])
     api_key = crud_api_key.get_by_key(db_session, key=body["token"])
     assert api_key.context_data["allowed_mcp_tools"] == []
+
+
+def test_cli_default_names_use_host_and_disambiguate_different_users(
+    client, db_session, test_user
+) -> None:
+    """Assign names at enrollment and preserve them when a token is reissued."""
+
+    def enroll(
+        source_id: str, user: str, host: str, name: str | None = None
+    ) -> tuple[str, bool]:
+        response = client.post(
+            "/api/v1/auth/runtime-sessions/token",
+            json={
+                "session_source_type": "claude_code",
+                "session_source_id": source_id,
+                "runtime_principal_name": name or "Claude Code",
+                "principal_identity": {
+                    "hostname": host,
+                    "os_user": user,
+                    "default_name": name is None,
+                },
+            },
+        )
+        assert response.status_code == 201, response.text
+        row = crud_managed_agent.get_by_source(
+            db_session,
+            account_id=str(test_user.account_id),
+            session_source_type="claude_code",
+            session_source_id=source_id,
+        )
+        assert row is not None
+        return row.display_name, row.name_is_default
+
+    assert enroll("install-a", "jane", "Workstation.Example.com") == (
+        "Claude Code on workstation",
+        True,
+    )
+    assert enroll("install-b", "alex", "workstation") == (
+        "Claude Code on workstation (alex)",
+        True,
+    )
+    assert enroll("install-c", "alex", "other.example.com") == (
+        "Claude Code on other",
+        True,
+    )
+    assert enroll("install-d", "alex", "workstation", "Test workspace") == (
+        "Test workspace",
+        False,
+    )
+    assert enroll("install-a", "jane", "workstation") == (
+        "Claude Code on workstation",
+        True,
+    )
+    assert enroll("install-d", "alex", "workstation") == ("Test workspace", False)
