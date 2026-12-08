@@ -146,10 +146,16 @@ func absentOrgBootstrapHomeArtifacts() []string {
 	return absent
 }
 
+// orgBootstrapMtimeSkew is how far a file mtime may trail the enrollment time
+// and still be attributed to the enrolled runner.
+const orgBootstrapMtimeSkew = time.Second
+
 // orgBootstrapHomeArtifacts decides which artifacts a removal may delete: the
 // recorded list; for a state an older CLI wrote (no list) but that enrolled,
 // the artifacts absent or created at or after the enrollment (its runner made
-// them); otherwise the ones absent now.
+// them); otherwise the ones absent now. Files whose mtime trails the enrollment
+// by less than orgBootstrapMtimeSkew still count: Linux stamps mtimes from a
+// coarse kernel clock that can lag time.Now() by a few milliseconds.
 func orgBootstrapHomeArtifacts(previous *orgBootstrapState) []string {
 	if previous != nil && previous.HomeArtifacts != nil {
 		return previous.HomeArtifacts
@@ -164,7 +170,7 @@ func orgBootstrapHomeArtifacts(previous *orgBootstrapState) []string {
 	}
 	for _, name := range orgBootstrapHomeArtifactNames {
 		info, err := os.Lstat(filepath.Join(home, name))
-		if errors.Is(err, os.ErrNotExist) || (err == nil && !info.ModTime().Before(*previous.EnrolledAt)) {
+		if errors.Is(err, os.ErrNotExist) || (err == nil && !info.ModTime().Before(previous.EnrolledAt.Add(-orgBootstrapMtimeSkew))) {
 			artifacts = append(artifacts, name)
 		}
 	}
