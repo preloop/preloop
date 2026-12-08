@@ -180,6 +180,20 @@ def reset_machine_policy() -> Any:
     register_ci_machine_authorizer(None)
 
 
+def test_restricted_ci_cannot_request_native_review_recovery(
+    client: Any,
+    ci_http: None,
+    db_session: Session,
+    ci_resources: tuple[Any, ...],
+) -> None:
+    _, _, token = provision(db_session, ci_resources)
+    response = client.post(
+        f"/api/v1/flows/executions/{uuid4()}/recover-native-review",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 403
+
+
 def test_route_inventory_includes_lazy_hidden_and_new_routes(app: Any) -> None:
     import json
     from pathlib import Path
