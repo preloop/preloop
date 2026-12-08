@@ -828,10 +828,15 @@ jobs:
           if [[ "$EVENT" == pull_request && -n "$SELECTED_ATTEMPT" && "$SELECTED_ATTEMPT" != "$RUN_ATTEMPT" ]]; then
             previous=$((RUN_ATTEMPT - 1))
             # python, not jq: the planner may run on a light self-hosted runner.
-            conclusion=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" \
+            # Keep curl and python separate. A pipe between them is an unpinned
+            # download-then-run in Scorecard's Pinned-Dependencies check.
+            attempt=$(mktemp)
+            trap 'rm -f "$attempt"' EXIT
+            curl -fsS -H "Authorization: Bearer $GH_TOKEN" \
               -H 'Accept: application/vnd.github+json' \
-              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$previous" |
-              python3 -c 'import json, sys; print(json.load(sys.stdin).get("conclusion") or "")')
+              -o "$attempt" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$previous"
+            conclusion=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("conclusion") or "")' "$attempt")
             if [[ "$conclusion" == success ]]; then
               tests_only=true
               python3 scripts/ci_select.py --rerun-full
