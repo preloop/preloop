@@ -1590,8 +1590,10 @@ architecture page](../../architecture/platform-posted-review.md).
 After fixing the failure, an account operator with permission to edit flows
 can open the failed execution and choose **Recover GitHub App review**. The API
 equivalent is `POST /api/v1/flows/executions/{execution_id}/recover-native-review`
-with no request body. It returns the new execution ID and status. Repeating the
-request returns the same recovery execution.
+with no request body. It returns the new execution ID and status. Each
+original execution allows one recovery. Repeating the request returns the
+same recovery if it is active or succeeded. If that recovery ended
+unsuccessfully, the API returns HTTP 409 with its execution ID.
 
 This action applies to a finished, failed hosted App review without a captured result.
 The PR must still be open in the original repository, with the original head,

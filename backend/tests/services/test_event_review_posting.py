@@ -2228,6 +2228,8 @@ async def test_native_review_recovery_reserves_one_audited_app_run(
     assert recovery.ci_review_binding["recovery_requested_by"] == str(test_user.id)
     assert recovery.ci_principal_id is None
     assert "delivery_id" not in recovery.trigger_event_details
+    assert recovery.trigger_event_details["account_id"] == str(world.account.id)
+    assert recovery.trigger_event_details["payload"]["draft"] is False
     await ensure_event_review_admission(db_session, execution=recovery)
     assert platform_review.review_source(recovery) == "operator_recovery"
 
@@ -2240,6 +2242,10 @@ async def test_native_review_recovery_reserves_one_audited_app_run(
         await prepare_read_only_review(db_session, world.flow, recovery, {})
     crud.crud_ci_execution.reject_event_dispatch(db_session, execution=recovery)
     assert recovery.status == "FAILED"
+    exhausted = client.post(route)
+    assert exhausted.status_code == 409
+    assert str(recovery.id) in exhausted.json()["detail"]
+    assert dispatched == [str(recovery.id)]
     github = publish_github(world, monkeypatch)
     github.pulls[(project.slug, 7)]["state"] = "closed"
     recovery = finish(world, recovery)
@@ -2260,7 +2266,18 @@ async def test_native_review_recovery_reserves_one_audited_app_run(
 
 
 @pytest.mark.parametrize(
-    "change", ["closed", "head", "base", "fork", "revoked", "successful", "active"]
+    "change",
+    [
+        "closed",
+        "head",
+        "base",
+        "fork",
+        "revoked",
+        "successful",
+        "active",
+        "filter",
+        "precheck",
+    ],
 )
 @pytest.mark.asyncio
 async def test_native_review_recovery_refuses_ineligible_candidates(
@@ -2271,10 +2288,13 @@ async def test_native_review_recovery_refuses_ineligible_candidates(
     monkeypatch: pytest.MonkeyPatch,
     quiet_dispatch: None,
 ) -> None:
-    world = world_for(db_session, test_user)
+    labels = ["review"] if change == "filter" else []
+    world = world_for(
+        db_session, test_user, trigger_config={"labels_all": labels} if labels else None
+    )
     broker = arm(monkeypatch, world)
     project = world.projects[0]
-    original = (await deliver(world, _event(world, project)))[0]
+    original = (await deliver(world, _event(world, project, labels=labels)))[0]
     _fail_without_result(world, original)
     if change in {"successful", "active"}:
         rows = await deliver(world, _event(world, project))
@@ -2284,6 +2304,14 @@ async def test_native_review_recovery_refuses_ineligible_candidates(
     elif change == "revoked":
         world.flow.trigger_project_ids = []
         db_session.commit()
+    elif change == "precheck":
+
+        async def decline(*args: Any, **kwargs: Any) -> Any:
+            return SimpleNamespace(action="skip")
+
+        monkeypatch.setattr(
+            "preloop.services.native_review_recovery.evaluate_precheck", decline
+        )
     else:
         candidate = _document(
             project,

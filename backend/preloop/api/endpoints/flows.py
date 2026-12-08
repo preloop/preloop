@@ -4512,8 +4512,9 @@ def evaluate_flow_precheck(
 
 
 @router.post("/flows/executions/{execution_id}/recover-native-review")
+@heavy_route
 @require_permission("edit_flows")
-async def recover_native_review_execution(
+def recover_native_review_execution(
     *,
     db: Session = Depends(get_db),
     execution_id: uuid.UUID,
@@ -4524,21 +4525,23 @@ async def recover_native_review_execution(
         EventReviewDeniedError,
         EventReviewUnavailableError,
     )
-    from preloop.services.flow_trigger_service import FlowDispatchError
-    from preloop.services.native_review_recovery import recover_native_review
-    from preloop.services.platform_review import PlatformReviewError
-
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "edit_flows")
+    from preloop.services.native_review_recovery import (
+        NativeReviewRecoveryExhaustedError,
+        dispatch_native_review_recovery,
+        recover_native_review,
     )
+    from preloop.services.platform_review import PlatformReviewError
+    from preloop.tools.utils import run_async
+
+    ensure_permission_in_oss(db, current_user, "edit_flows")
     original = crud_flow_execution.get(
         db, id=execution_id, account_id=current_user.account_id
     )
     if original is None:
         raise HTTPException(404, "Execution not found")
     try:
-        result, created = await recover_native_review(
-            db, original=original, operator=current_user
+        execution, created = run_async(
+            recover_native_review(db, original=original, operator=current_user)
         )
     except FlowHaltActiveError:
         raise _halted_response()
@@ -4546,10 +4549,18 @@ async def recover_native_review_execution(
         raise HTTPException(403, str(error)) from error
     except EventReviewUnavailableError:
         raise HTTPException(503, "GitHub review verification is unavailable.") from None
+    except NativeReviewRecoveryExhaustedError as error:
+        raise HTTPException(
+            409,
+            f"The one recovery attempt for this review ended unsuccessfully "
+            f"(execution {error.execution_id}).",
+        ) from None
     except (EventReviewDeniedError, PlatformReviewError) as error:
         messages = {
             "provider_disagrees": "The original pull request candidate is no longer open and unchanged on GitHub.",
             "flow_revision_changed": "The flow configuration changed since the original review.",
+            "flow_filter_mismatch": "The pull request no longer matches the flow filters.",
+            "precheck_refused": "The flow pre-check declined the recovery.",
             "competing_review_exists": "An active review for this pull request or a successful review of this candidate already exists.",
         }
         raise HTTPException(
@@ -4562,17 +4573,11 @@ async def recover_native_review_execution(
         raise HTTPException(409, error.to_detail()) from error
     except (ModelRoutingError, RunnerCapabilityError) as error:
         raise HTTPException(422, str(error)) from error
-    except FlowDispatchError as error:
-        logger.warning(
-            "Native review recovery %s was reserved; immediate dispatch failed",
-            error.execution_id,
-        )
-        result = {
-            "id": error.execution_id,
-            "status": error.execution_status,
-            "flow_id": str(original.flow_id),
-        }
-        created = True
+    result = {
+        "id": str(execution.id),
+        "status": execution.status,
+        "flow_id": str(execution.flow_id),
+    }
     if created:
         log_config_change(
             db,
@@ -4581,6 +4586,16 @@ async def recover_native_review_execution(
             action="native_review_recovered",
             new_value={**result, "retry_of_execution_id": str(execution_id)},
         )
+        try:
+            dispatch_native_review_recovery(
+                db, execution=execution, operator=current_user
+            )
+        except Exception as error:
+            logger.warning(
+                "Native review recovery %s was reserved; immediate dispatch failed (%s)",
+                result["id"],
+                type(error).__name__,
+            )
     return result
 
 
