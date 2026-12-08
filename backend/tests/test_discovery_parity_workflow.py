@@ -42,13 +42,15 @@ def test_linux_discovery_uses_narrow_self_hosted_helper() -> None:
 
 
 def test_discovery_keeps_hosted_platforms_and_routes_linux() -> None:
+    """Linux and Intel macOS always run. Windows joins only when nightly CI asks."""
     workflow = yaml.safe_load(WORKFLOW.read_text())
     job = workflow["jobs"]["discovery-parity"]
-    assert job["strategy"]["matrix"]["os"] == [
-        "ubuntu-24.04",
-        "macos-26-intel",
-        "windows-latest",
-    ]
+    assert job["strategy"]["matrix"]["os"] == (
+        "${{ fromJSON(inputs.windows && "
+        '\'["ubuntu-24.04","macos-26-intel","windows-latest"]\' '
+        '|| \'["ubuntu-24.04","macos-26-intel"]\') }}'
+    )
+    assert workflow[True]["workflow_call"]["inputs"]["windows"]["default"] is False
     assert job["runs-on"] == (
         "${{ matrix.os == 'ubuntu-24.04' && fromJSON(inputs.runner) || matrix.os }}"
     )

@@ -121,11 +121,19 @@ def test_images_publish_only_on_version_tags() -> None:
     assert workflow["permissions"] == {"contents": "read"}
     assert workflow["env"]["REHEARSAL"] == "${{ " + REHEARSAL_EVENTS + " }}"
 
+    tag_or_rehearsal = "startsWith(github.ref, 'refs/tags/v') || " + REHEARSAL_EVENTS
+    # The backend image waits for cli-manifest. A failed manifest stops a
+    # release; a rehearsal renders nothing and the image is still built.
+    backend_if = (
+        "${{ !cancelled() && needs.cli-manifest.result == 'success'\n"
+        "    && (startsWith(github.ref, 'refs/tags/v') || "
+        "github.event_name == 'pull_request'\n"
+        "        || github.event_name == 'workflow_dispatch') }}"
+    )
     for job_id in IMAGE_JOBS:
         job = workflow["jobs"][job_id]
-        assert job["if"] == (
-            "startsWith(github.ref, 'refs/tags/v') || " + REHEARSAL_EVENTS
-        ), job_id
+        expected = backend_if if job_id == "build-backend" else tag_or_rehearsal
+        assert job["if"] == expected, job_id
         assert job["permissions"] == {
             "contents": "read",
             "packages": "write",
@@ -235,8 +243,25 @@ def test_release_publication_requires_complete_tag_audit() -> None:
     for job_id in ("create-release", "publish-pypi"):
         assert "release-audit" in jobs[job_id]["needs"]
     audit = jobs["release-audit"]
-    assert set(audit["needs"]) == {"build-backend", "build-frontend", "sbom"}
-    assert audit["if"] == "startsWith(github.ref, 'refs/tags/v') || " + REHEARSAL_EVENTS
+    # A final tag also waits for the Windows CLI scan. A rehearsal or a
+    # prerelease tag (a hyphen in the name) may proceed without it.
+    assert set(audit["needs"]) == {
+        "build-backend",
+        "build-frontend",
+        "sbom",
+        "validate-windows-cli",
+    }
+    assert audit["if"] == (
+        "${{ !cancelled()\n"
+        "    && needs.build-backend.result == 'success'\n"
+        "    && needs.build-frontend.result == 'success'\n"
+        "    && needs.sbom.result == 'success'\n"
+        "    && (github.event_name == 'pull_request' || "
+        "github.event_name == 'workflow_dispatch'\n"
+        "        || (startsWith(github.ref, 'refs/tags/v')\n"
+        "            && (contains(github.ref_name, '-') || "
+        "needs.validate-windows-cli.result == 'success'))) }}"
+    )
     for step in audit["steps"]:
         assert not step.get("continue-on-error")
     commands = "\n".join(step.get("run", "") for step in audit["steps"])
