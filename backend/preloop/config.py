@@ -1608,6 +1608,19 @@ class Settings(BaseSettings):
             "place is cheaper than a park/resume round trip."
         ),
     )
+    native_review_automatic_recoveries: int = Field(
+        2,
+        ge=0,
+        description=(
+            "How many times Preloop itself reruns a hosted GitHub App review "
+            "that ended without a result because the runner failed (it never "
+            "started the agent container, or the container was lost). Each "
+            "rerun is a new execution with a fresh timeout budget and the "
+            "same admission checks as an operator recovery. Operator "
+            "recoveries of the same review count toward the limit. Set to 0 "
+            "to leave recovery to operators."
+        ),
+    )
     flow_execution_max_attempts: int = Field(
         2,
         description=(

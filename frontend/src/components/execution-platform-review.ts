@@ -134,7 +134,13 @@ export class ExecutionPlatformReview extends LitElement {
     }
     if (record.source === 'operator_recovery') {
       return html`<dt>Started by</dt>
-        <dd data-source>GitHub App review recovered by an operator</dd>`;
+        <dd data-source>
+          ${
+            record.recovery === 'automatic'
+              ? 'GitHub App review recovered by Preloop after a runner failure'
+              : 'GitHub App review recovered by an operator'
+          }
+        </dd>`;
     }
     if (record.source === 'restricted_ci') {
       return html`<dt>Started by</dt>

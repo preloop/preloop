@@ -44,6 +44,8 @@ export interface PlatformReviewRecord {
   posted_by?: 'automatic' | 'manual' | 'none' | null;
   /** Which route admitted the run. Absent on records from before this field. */
   source?: 'tracker_event' | 'operator_recovery' | 'restricted_ci' | null;
+  /** Who started a recovered review; null for any other source. */
+  recovery?: 'operator' | 'automatic' | null;
   status:
     | 'pending'
     | 'publishing'

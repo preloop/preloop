@@ -130,6 +130,8 @@ MAX_PAGES = 10
 MAX_AUTOMATIC_ATTEMPTS = 6
 #: Recovery only reaches back this far for runs with no publication row.
 UNCLAIMED_LOOKBACK = timedelta(hours=24)
+#: How long the sweep keeps trying to start a runner failure's recovery.
+RECOVERY_RETRY_WINDOW = timedelta(minutes=30)
 _API = "https://api.github.com"
 _ZWSP = "\u200b"
 #: Characters that can start or delimit Markdown or HTML anywhere in a line.
@@ -3441,6 +3443,14 @@ def review_source(execution: Any) -> str | None:
     return None
 
 
+def review_recovery(execution: Any) -> str | None:
+    """Say who started a recovered review: an operator or Preloop itself."""
+    binding = getattr(execution, "ci_review_binding", None)
+    if review_source(execution) != "operator_recovery":
+        return None
+    return "automatic" if binding.get("recovery_automatic") is True else "operator"
+
+
 def _record_posted_by(
     db: Session, execution_id: Any, posted_by: str, *, source: str | None = None
 ) -> None:
@@ -3742,6 +3752,7 @@ def platform_review_projection(
             "attempts": 0,
             "retry_scheduled": False,
             "source": review_source(execution),
+            "recovery": review_recovery(execution),
         }
     else:
         payload = {
@@ -3764,6 +3775,7 @@ def platform_review_projection(
             "attempts": row.attempts,
             "retry_scheduled": bool(row.retryable and row.next_attempt_at is not None),
             "source": review_source(execution),
+            "recovery": review_recovery(execution),
         }
     if with_evidence:
         payload["tool_evidence"] = counts
@@ -3786,11 +3798,61 @@ async def publish_finished_execution(*, account_id: Any, execution_id: Any) -> N
 
     session = next(get_db_session())
     try:
-        await publish_platform_review(
+        outcome = await publish_platform_review(
             session, account_id=account_id, execution_id=execution_id
         )
+        if _failed_status_settled(outcome):
+            await _recover_runner_failure(session, account_id, execution_id)
     finally:
         session.close()
+
+
+def _failed_status_settled(outcome: Mapping[str, Any] | None) -> bool:
+    """Whether a failed run's publication is final, so a recovery may follow.
+
+    A recovery posts a review and a status on the same commit and context as
+    the run it replaces. It may start only once the failed run's publication
+    is final: its ``incomplete_state`` status is posted, or the flow sets
+    none and there is nothing to post. While a retry of that publication is
+    pending it could still post the failure after the recovery's result. A
+    flow that posts manually, or a project outside the posting scope, gets
+    no recovery because nothing would publish it.
+    """
+    return bool(
+        outcome is not None
+        and outcome.get("mode") == MODE_AUTOMATIC
+        and outcome.get("status") in (STATE_STATUS_ONLY, STATE_SKIPPED)
+        and outcome.get("reason") == "run_not_succeeded"
+        and not outcome.get("retry_scheduled")
+        and outcome.get("project_in_posting_scope") is not False
+    )
+
+
+async def _recover_runner_failure(
+    session: Session, account_id: Any, execution_id: Any
+) -> None:
+    """Have Preloop rerun a review its runner failed; never raise.
+
+    Called only after the failed run's status is posted, so the pull request
+    shows an error until the recovery posts its own. Repeating this for the
+    same execution starts nothing new. A recovery that could not be started
+    now (the provider was unreachable, the worker stopped) is picked up
+    again by :func:`sweep_platform_reviews` while it is recent.
+    """
+    try:
+        from preloop.services.native_review_recovery import recover_runner_failure
+
+        session.rollback()
+        await recover_runner_failure(
+            session, account_id=account_id, execution_id=execution_id
+        )
+    except Exception as error:
+        session.rollback()
+        logger.error(
+            "Automatic review recovery failed for %s: %s",
+            execution_id,
+            type(error).__name__,
+        )
 
 
 async def sweep_platform_reviews(limit: int = 20) -> int:
@@ -3814,16 +3876,36 @@ async def sweep_platform_reviews(limit: int = 20) -> int:
             minimum_age=EVIDENCE_SETTLE_AFTER,
             limit=limit,
         )
+        from preloop.services.native_review_recovery import (
+            AUTOMATIC_RECOVERY_CATEGORIES,
+        )
+
+        # Runner failures whose status is posted and whose recovery never
+        # started: publishing them again is a no-op that reports that state.
+        seen = set(targets)
+        targets += [
+            target
+            for target in store.unrecovered_runner_failures(
+                db=session,
+                categories=AUTOMATIC_RECOVERY_CATEGORIES,
+                finished_within=RECOVERY_RETRY_WINDOW,
+                limit=limit,
+            )
+            if target not in seen
+        ]
         session.commit()
         for account_id, execution_id in targets:
             try:
-                await publish_platform_review(
+                outcome = await publish_platform_review(
                     session, account_id=account_id, execution_id=execution_id
                 )
                 attempted += 1
             except Exception:
                 session.rollback()
                 logger.error("Platform review sweep failed for %s", execution_id)
+                continue
+            if _failed_status_settled(outcome):
+                await _recover_runner_failure(session, account_id, execution_id)
     finally:
         session.close()
     return attempted
