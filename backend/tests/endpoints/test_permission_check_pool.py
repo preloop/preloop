@@ -49,7 +49,20 @@ async def test_permission_check_has_a_reserve_when_both_general_pools_are_full(
 
     suffix = uuid4().hex
     with Session(db_engine, expire_on_commit=False) as db, db.begin():
-        account = crud_account.create(db, obj_in={"is_active": True}, commit=False)
+        # New accounts record escalations without review by default. This
+        # test holds one for a human, so its account enforces approvals.
+        account = crud_account.create(
+            db,
+            obj_in={
+                "is_active": True,
+                "meta_data": {
+                    "subject_governance": {
+                        "account_defaults": {"native_tool_approvals": "enforce"}
+                    }
+                },
+            },
+            commit=False,
+        )
         user = crud_user.create(
             db,
             obj_in={
