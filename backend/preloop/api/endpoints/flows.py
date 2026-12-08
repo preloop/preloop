@@ -1873,7 +1873,6 @@ def read_flow_execution(
     execution.native_review_recoverable = (
         execution.flow is not None
         and execution.flow.runner_pool == "server"
-        and execution.flow.config_revision == execution.flow_revision
         and native_review_recovery_source(execution) is not None
     )
     from preloop.services.execution_refinalize import refinalization_mark
@@ -4552,13 +4551,13 @@ def recover_native_review_execution(
     except NativeReviewRecoveryExhaustedError as error:
         raise HTTPException(
             409,
-            f"The one recovery attempt for this review ended unsuccessfully "
-            f"(execution {error.execution_id}).",
+            f"The recovery of this review finished with a result and did not "
+            f"succeed (execution {error.execution_id}), so it is not repeated.",
         ) from None
     except (EventReviewDeniedError, PlatformReviewError) as error:
         messages = {
             "provider_disagrees": "The original pull request candidate is no longer open and unchanged on GitHub.",
-            "flow_revision_changed": "The flow configuration changed since the original review.",
+            "flow_revision_changed": "The flow configuration changed while the recovery was being prepared. Request it again.",
             "flow_filter_mismatch": "The pull request no longer matches the flow filters.",
             "precheck_refused": "The flow pre-check declined the recovery.",
             "competing_review_exists": "An active review for this pull request or a successful review of this candidate already exists.",

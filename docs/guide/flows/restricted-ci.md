@@ -1590,15 +1590,20 @@ architecture page](../../architecture/platform-posted-review.md).
 After fixing the failure, an account operator with permission to edit flows
 can open the failed execution and choose **Recover GitHub App review**. The API
 equivalent is `POST /api/v1/flows/executions/{execution_id}/recover-native-review`
-with no request body. It returns the new execution ID and status. Each
-original execution allows one recovery. Repeating the request returns the
-same recovery if it is active or succeeded. If that recovery ended
-unsuccessfully, the API returns HTTP 409 with its execution ID.
+with no request body. It returns the new execution ID and status. Repeating
+the request returns the same recovery while it is active or after it
+succeeded. If the recovery also ended without a result, for example because
+the runner could not start it, the same request on the original execution
+starts another one. If the recovery finished with a result and did not
+succeed, the API returns HTTP 409 with its execution ID.
 
 This action applies to a finished, failed hosted App review without a captured result.
 The PR must still be open in the original repository, with the original head,
-base commit, base branch and draft state. The original GitHub App installation
-and flow configuration must still admit the review. An active review of that
+base commit, base branch and draft state. The flow may have been edited since
+the failed run, such as a project added to or removed from a shared flow. The
+original GitHub App installation and the flow as configured now must still
+admit the review: the repository is still one of the flow's projects, and the
+flow's filters and pre-check still accept the pull request. An active review of that
 PR or a successful review of the same candidate in the flow prevents recovery.
 Fork reviews cannot use this action. The recovered execution uses the same
 read-only checkout and publication checks, and records the originating

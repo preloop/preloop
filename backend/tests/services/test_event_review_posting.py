@@ -2242,9 +2242,9 @@ async def test_native_review_recovery_reserves_one_audited_app_run(
         await prepare_read_only_review(db_session, world.flow, recovery, {})
     crud.crud_ci_execution.reject_event_dispatch(db_session, execution=recovery)
     assert recovery.status == "FAILED"
-    exhausted = client.post(route)
-    assert exhausted.status_code == 409
-    assert str(recovery.id) in exhausted.json()["detail"]
+    refused = client.post(route)
+    assert refused.status_code == 409
+    assert "no longer open" in refused.json()["detail"]
     assert dispatched == [str(recovery.id)]
     github = publish_github(world, monkeypatch)
     github.pulls[(project.slug, 7)]["state"] = "closed"
@@ -2263,6 +2263,158 @@ async def test_native_review_recovery_reserves_one_audited_app_run(
         ).status_code
         == 409
     )
+
+
+def _stub_recovery_dispatch(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    dispatched: list[str] = []
+
+    async def nats() -> Any:
+        return SimpleNamespace()
+
+    async def dispatch(execution_id: Any) -> None:
+        dispatched.append(str(execution_id))
+
+    monkeypatch.setattr("preloop.services.native_review_recovery.get_nats_client", nats)
+    monkeypatch.setattr(
+        "preloop.services.flow_execution_dispatcher.dispatch_execute", dispatch
+    )
+    return dispatched
+
+
+def _edit_flow(world: SimpleNamespace) -> None:
+    """Change configuration the way a shared flow does: another project joins."""
+    revision = world.flow.config_revision
+    world.flow.trigger_project_ids = [
+        *world.flow.trigger_project_ids,
+        str(uuid4()),
+    ]
+    world.db.commit()
+    world.db.refresh(world.flow)
+    assert world.flow.config_revision != revision
+
+
+@pytest.mark.asyncio
+async def test_native_review_recovery_survives_flow_edits(
+    client: TestClient,
+    db_session: Session,
+    test_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    quiet_dispatch: None,
+) -> None:
+    """A flow edited after the failed run still recovers and still publishes."""
+    from preloop.services.event_review import ensure_event_review_admission
+
+    world = world_for(db_session, test_user)
+    arm(monkeypatch, world)
+    original = (await deliver(world, _event(world, world.projects[0])))[0]
+    _fail_without_result(world, original)
+    dispatched = _stub_recovery_dispatch(monkeypatch)
+    _edit_flow(world)
+    assert original.flow_revision != world.flow.config_revision
+
+    source_route = f"/api/v1/flows/executions/{original.id}"
+    assert client.get(source_route).json()["native_review_recoverable"] is True
+    response = client.post(f"{source_route}/recover-native-review")
+    assert response.status_code == 200, response.text
+    assert dispatched == [response.json()["id"]]
+    recovery = next(
+        row for row in _rows(db_session, world.flow) if row.id != original.id
+    )
+    assert recovery.flow_revision == world.flow.config_revision
+    await ensure_event_review_admission(db_session, execution=recovery)
+
+    _edit_flow(world)
+    await ensure_event_review_admission(db_session, execution=recovery)
+
+
+@pytest.mark.asyncio
+async def test_native_review_recovery_refuses_an_edit_during_the_request(
+    client: TestClient,
+    db_session: Session,
+    test_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    quiet_dispatch: None,
+) -> None:
+    """The run is not reserved under settings the request never checked."""
+    from preloop.services import native_review_recovery
+
+    world = world_for(db_session, test_user)
+    arm(monkeypatch, world)
+    original = (await deliver(world, _event(world, world.projects[0])))[0]
+    _fail_without_result(world, original)
+    dispatched = _stub_recovery_dispatch(monkeypatch)
+    read = native_review_recovery.read_pull_request_for_event
+
+    async def read_then_edit(*args: Any, **kwargs: Any) -> Any:
+        pull = await read(*args, **kwargs)
+        _edit_flow(world)
+        return pull
+
+    monkeypatch.setattr(
+        native_review_recovery, "read_pull_request_for_event", read_then_edit
+    )
+    route = f"/api/v1/flows/executions/{original.id}/recover-native-review"
+    refused = client.post(route)
+    assert refused.status_code == 409, refused.text
+    assert "Request it again" in refused.json()["detail"]
+    assert len(_rows(db_session, world.flow)) == 1
+    assert dispatched == []
+
+    monkeypatch.setattr(native_review_recovery, "read_pull_request_for_event", read)
+    assert client.post(route).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_native_review_recovery_repeats_after_a_resultless_recovery(
+    client: TestClient,
+    db_session: Session,
+    test_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    quiet_dispatch: None,
+) -> None:
+    """A recovery that also dies before a result does not strand the review."""
+    from preloop.services.event_review import ensure_event_review_admission
+
+    world = world_for(db_session, test_user)
+    arm(monkeypatch, world)
+    original = (await deliver(world, _event(world, world.projects[0])))[0]
+    _fail_without_result(world, original)
+    dispatched = _stub_recovery_dispatch(monkeypatch)
+    route = f"/api/v1/flows/executions/{original.id}/recover-native-review"
+
+    first_id = client.post(route).json()["id"]
+    first = crud.crud_flow_execution.get(
+        db_session, id=first_id, account_id=str(world.account.id)
+    )
+    _fail_without_result(world, first)
+
+    second = client.post(route)
+    assert second.status_code == 200, second.text
+    second_id = second.json()["id"]
+    assert second_id != first_id
+    assert client.post(route).json()["id"] == second_id
+    assert dispatched == [first_id, second_id]
+    row = crud.crud_flow_execution.get(
+        db_session, id=second_id, account_id=str(world.account.id)
+    )
+    assert row.retry_of_execution_id == original.id
+    assert row.webhook_delivery_key.endswith(f"{original.id}:2")
+    await ensure_event_review_admission(db_session, execution=row)
+
+    CRUDBase(models.FlowExecution).update(
+        world.db,
+        db_obj=row,
+        obj_in={
+            "status": "FAILED",
+            "end_time": datetime.now(timezone.utc),
+            "failure_category": "agent_reported_failure",
+            "result": {"verdict": "error"},
+        },
+    )
+    exhausted = client.post(route)
+    assert exhausted.status_code == 409
+    assert second_id in exhausted.json()["detail"]
+    assert len(_rows(db_session, world.flow)) == 3
 
 
 @pytest.mark.parametrize(

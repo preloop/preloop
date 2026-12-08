@@ -2951,17 +2951,34 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             {"key": f"flow_webhook_admission:{flow_id}"},
         )
 
-    def find_native_review_recovery(
+    def list_native_review_recoveries(
         self, db: Session, *, flow_id: uuid.UUID, recovery_key: str
-    ) -> FlowExecution | None:
-        """Find the execution reserved for an original App review."""
+    ) -> list[FlowExecution]:
+        """List the recoveries reserved for an original App review, oldest first.
+
+        The first attempt carries ``recovery_key`` itself and each later
+        attempt carries ``recovery_key`` followed by ``:<attempt number>``.
+
+        Args:
+            db: Database session.
+            flow_id: Flow that owns the original execution.
+            recovery_key: First-attempt key of the original execution.
+
+        Returns:
+            Every recovery attempt for the original, in reservation order.
+        """
+        key = FlowExecution.webhook_delivery_key
         return (
             db.query(FlowExecution)
             .filter(
                 FlowExecution.flow_id == flow_id,
-                FlowExecution.webhook_delivery_key == recovery_key,
+                or_(
+                    key == recovery_key,
+                    key.startswith(f"{recovery_key}:", autoescape=True),
+                ),
             )
-            .one_or_none()
+            .order_by(FlowExecution.created_at, FlowExecution.id)
+            .all()
         )
 
     def has_competing_bound_review(

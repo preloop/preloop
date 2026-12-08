@@ -1,4 +1,4 @@
-"""Start one audited same-candidate recovery of a failed native App review."""
+"""Start an audited same-candidate recovery of a failed native App review."""
 
 from typing import Any
 from uuid import UUID
@@ -33,7 +33,7 @@ from preloop.sync.services.event_bus import get_nats_client
 
 
 class NativeReviewRecoveryExhaustedError(Exception):
-    """The one permitted recovery has already ended unsuccessfully."""
+    """The latest recovery produced a result and still did not succeed."""
 
     def __init__(self, execution_id: UUID) -> None:
         self.execution_id = execution_id
@@ -75,32 +75,34 @@ def _reserve_recovery(
     db: Session,
     *,
     flow: models.Flow,
+    validated_revision: int,
     original_id: UUID,
     binding: EventReviewBinding,
     operator_id: UUID,
     event: dict[str, Any],
 ) -> tuple[models.FlowExecution, bool]:
-    """Serialize reservation and check the same flow revision before inserting."""
+    """Serialize reservation and insert under the flow revision that was checked.
+
+    The original run may predate the current flow revision. The revision that
+    must not move is the one this request validated the filter, pre-check and
+    read-only settings against.
+    """
     executions = crud.crud_flow_execution
     revision = crud.crud_flow.lock_revision(
         db, flow_id=flow.id, account_id=binding.account_id
     )
     executions.lock_webhook_admission(db, flow.id)
-    key = native_review_recovery_key(original_id)
-    existing = executions.find_native_review_recovery(
-        db, flow_id=flow.id, recovery_key=key
+    attempts = executions.list_native_review_recoveries(
+        db, flow_id=flow.id, recovery_key=native_review_recovery_key(original_id)
     )
-    if existing is not None:
-        return existing, False
+    if attempts and _stands(attempts[-1]):
+        return attempts[-1], False
+    if revision is None or revision != validated_revision:
+        raise EventReviewDeniedError("flow_revision_changed")
     original = executions.get(
         db, id=original_id, account_id=str(binding.account_id), refresh=True
     )
-    if (
-        original is None
-        or revision is None
-        or original.flow_revision != revision
-        or native_review_recovery_source(original) != binding
-    ):
+    if original is None or native_review_recovery_source(original) != binding:
         raise EventReviewDeniedError("recovery_source_changed")
     authorize_event_review(db, original)
     if executions.has_competing_bound_review(
@@ -128,7 +130,9 @@ def _reserve_recovery(
             trigger_event_details=event,
         ),
     )
-    row.webhook_delivery_key = key
+    row.webhook_delivery_key = native_review_recovery_key(
+        original_id, attempt=len(attempts) + 1
+    )
     db.commit()
     db.refresh(row)
     return row, True
@@ -144,8 +148,9 @@ async def recover_native_review(
     original_id = original.id
     operator_id = operator.id
     flow = crud.crud_flow.get(db, id=binding.flow_id, account_id=binding.account_id)
-    if flow is None or original.flow_revision != flow.config_revision:
-        raise EventReviewDeniedError("flow_revision_changed")
+    if flow is None:
+        raise EventReviewDeniedError("original_not_recoverable")
+    validated_revision = flow.config_revision
     if flow.runner_pool != "server":
         raise EventReviewDeniedError("hosted_review_required")
     authorize_event_review(db, original)
@@ -159,12 +164,11 @@ async def recover_native_review(
     await trigger._authorize_flow_run(flow, ctx)
     if trigger._flows_halted(flow.account_id):
         raise FlowHaltActiveError("Flow executions are halted")
-    existing = crud.crud_flow_execution.find_native_review_recovery(
+    attempts = crud.crud_flow_execution.list_native_review_recoveries(
         db, flow_id=flow.id, recovery_key=native_review_recovery_key(original_id)
     )
-    if existing is not None:
-        _check_existing_recovery(existing)
-        return existing, False
+    if attempts and _stands(attempts[-1]):
+        return attempts[-1], False
     tracker = crud.crud_tracker.get_by_id_and_account(
         db, id=str(binding.tracker_id), account_id=str(binding.account_id)
     )
@@ -186,17 +190,15 @@ async def recover_native_review(
             raise EventReviewDeniedError("precheck_refused")
         event = with_precheck_document(event, precheck.document)
 
-    row, created = _reserve_recovery(
+    return _reserve_recovery(
         db,
         flow=flow,
+        validated_revision=validated_revision,
         original_id=original_id,
         binding=binding,
         operator_id=operator_id,
         event=event,
     )
-    if not created:
-        _check_existing_recovery(row)
-    return row, created
 
 
 def dispatch_native_review_recovery(
@@ -219,8 +221,25 @@ def dispatch_native_review_recovery(
     from_thread.run(dispatch)
 
 
-def _check_existing_recovery(row: models.FlowExecution) -> None:
-    """Report an exhausted reservation instead of returning a failed run as success."""
+def _stands(row: models.FlowExecution) -> bool:
+    """Decide whether the latest recovery attempt answers a repeated request.
+
+    Args:
+        row: The most recent recovery reserved for the original execution.
+
+    Returns:
+        True when the attempt is active or succeeded and is returned as is.
+        False when it ended without a result, like the original did, so the
+        operator may start another attempt.
+
+    Raises:
+        NativeReviewRecoveryExhaustedError: The attempt finished with a result
+            and did not succeed. Running the same candidate again would repeat
+            that outcome, so it is reported instead.
+    """
     terminal = CRUDFlowExecution.TERMINAL_EXECUTION_STATUSES | {"ERROR"}
-    if row.status in terminal and row.status != "SUCCEEDED":
-        raise NativeReviewRecoveryExhaustedError(row.id)
+    if row.status not in terminal or row.status == "SUCCEEDED":
+        return True
+    if row.result is None:
+        return False
+    raise NativeReviewRecoveryExhaustedError(row.id)

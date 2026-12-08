@@ -12,10 +12,12 @@ User guide: [Restricted CI: Review and status posted by Preloop](../guide/flows/
 
 Operator recovery records a separate source on the App binding, with the
 original execution as retry lineage and the operator account user as
-requester. A transactional reservation admits one recovery per originating
-execution. Dispatch, lease issuance and publication require the original
-candidate and current App admission, including a live check for a closed or
-changed pull request.
+requester. A transactional reservation admits one recovery at a time per
+originating execution; a further attempt is admitted only after the previous
+one ended without a result. Recovery does not depend on the flow revision of
+the original run: the flow as configured now must admit the review. Dispatch,
+lease issuance and publication require the original candidate and current App
+admission, including a live check for a closed or changed pull request.
 
 Operator surfaces: the flow page card **Post review on the pull request**
 (`frontend/src/components/flow-platform-review-card.ts`), the execution page
