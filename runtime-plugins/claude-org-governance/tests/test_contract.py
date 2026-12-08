@@ -66,6 +66,20 @@ def test_claim_retries_older_server_without_display_metadata(device: Device) -> 
     assert (device.data / "device.json").is_file()
 
 
+@pytest.mark.parametrize("http_status", [200, 403])
+def test_claim_uses_http_status_with_a_token_in_the_body(
+    device: Device, http_status: int
+) -> None:
+    """Only a successful HTTP response can persist a token or start reporting."""
+    claim = "POST /api/v1/claude-org/devices/claim"
+    response = dict(CONTRACT["claim"]["response_200"], token="cod_Example422")
+    device.server.set_json(claim, response, http_status)
+    first_session(device)
+
+    assert len(device.server.calls(claim)) == 1
+    assert (device.data / "device.json").is_file() == (http_status == 200)
+
+
 def test_report_request_matches_contract(device: Device) -> None:
     """protects=the report body has exactly the contract's fields, enums and
     hash pattern; fails_when=a field or enum value the server rejects (422)

@@ -392,6 +392,12 @@ class CRUDDiscoveredAgentCandidate(CRUDBase[DiscoveredAgentCandidate]):
         )
         if config_path_hash:
             stmt = stmt.where(self.model.config_path_hash == config_path_hash)
+        if os_user:
+            stmt = stmt.where(
+                or_(self.model.os_user.is_(None), self.model.os_user == os_user)
+            )
+        elif not config_path_hash:
+            stmt = stmt.where(self.model.os_user.is_(None))
         result = db.execute(stmt)
         linked = int(getattr(result, "rowcount", 0) or 0)
         if linked or not config_path_hash:

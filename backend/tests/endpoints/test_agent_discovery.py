@@ -908,3 +908,48 @@ def test_candidate_names_distinguish_os_users_with_the_same_config(
         "Claude Code on workstation (alex)",
     }
     assert {row["hostname"] for row in rows} == {"workstation"}
+
+
+def test_enrollment_link_without_config_hash_only_attaches_its_os_user(
+    client: TestClient,
+) -> None:
+    """A workstation-only link must leave another user's candidate unlinked."""
+    fingerprint = "2" * 64
+    for user in ("jane", "alex"):
+        report = client.post(
+            REPORTS,
+            json={
+                **_report(fingerprint, _candidate("claude_code")),
+                "device": {"hostname": "workstation", "os_user": user},
+            },
+        )
+        assert report.status_code == 202, report.text
+
+    token = client.post(
+        "/api/v1/auth/runtime-sessions/token",
+        json={
+            "session_source_type": "claude_code",
+            "session_source_id": "workspace-os-user",
+            "runtime_principal_name": "Claude Code",
+            "principal_identity": {"hostname": "workstation", "os_user": "alex"},
+        },
+    )
+    assert token.status_code == 201, token.text
+    agent_id = client.get("/api/v1/agents").json()["items"][0]["id"]
+    enrollment = client.post(
+        f"/api/v1/agents/{agent_id}/enrollments",
+        json={
+            "enrollment_type": "cli_managed_config",
+            "status": "applied",
+            "workstation_fingerprint": fingerprint,
+        },
+    )
+    assert enrollment.status_code == 201, enrollment.text
+
+    candidates = {
+        row["display_name"]: row for row in client.get(CANDIDATES).json()["items"]
+    }
+    assert candidates["Claude Code on workstation"]["managed_agent_id"] is None
+    assert (
+        candidates["Claude Code on workstation (alex)"]["managed_agent_id"] == agent_id
+    )

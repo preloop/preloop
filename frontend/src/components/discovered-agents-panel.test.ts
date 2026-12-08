@@ -99,6 +99,9 @@ describe('discovered-agents-panel', () => {
     expect(row.querySelector('code')?.textContent?.trim()).to.equal(
       'workstation'
     );
+    expect(el.shadowRoot!.querySelector('.hint')?.textContent).to.contain(
+      'Agent names may include the OS username.'
+    );
   });
 
   it('badges only candidates first seen in the last seven days and not onboarded', async () => {

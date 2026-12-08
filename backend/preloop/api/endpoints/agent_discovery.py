@@ -2,9 +2,11 @@
 
 ``preloop agents discover --report`` (or ``PRELOOP_DISCOVERY_REPORT=1``)
 fetches the account's discovery salt, keys a workstation fingerprint and
-per-agent config path hashes with it, and posts the result here. The server
-never sees the machine id, a hostname, a user name or a clear path. New
-candidates fire ``agent.discovered``; re-reports only move ``last_seen_at``.
+per-agent config path hashes with it, and posts the result here. Reports may
+include the hostname and OS username for default agent names. Turning off
+inventory collection clears these reported naming details. Machine IDs and
+clear configuration paths are omitted. New candidates fire
+``agent.discovered``. Repeat reports refresh last seen and enrollment status.
 
 Reporting needs ``report_discovery``. That permission is meant to be held by
 a device-scoped API key (scopes ``["report_discovery"]``) which can reach

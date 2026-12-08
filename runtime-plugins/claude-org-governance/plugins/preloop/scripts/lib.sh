@@ -698,14 +698,17 @@ ensure_device() {
 		"$(json_str "$(hostname 2>/dev/null | awk 'NR == 1 { print substr($0, 1, 255) }')")" \
 		"$(json_str "$(id -un 2>/dev/null | awk 'NR == 1 { print substr($0, 1, 128) }')")")
 	_resp=$(claim_request "$_body$_names}") || _resp=
+	_status=${_resp##*"$NL"}
 	# Earlier servers reject the optional naming fields.
-	case "$_resp" in
-		*422) _resp=$(claim_request "$_body}") || _resp= ;;
-	esac
-	case "$_resp" in
-		*200) _resp=${_resp%???} ;;
-		*) log_jsonl claim failed claim_refused; return 1 ;;
-	esac
+	if [ "$_status" = 422 ]; then
+		_resp=$(claim_request "$_body}") || _resp=
+		_status=${_resp##*"$NL"}
+	fi
+	if [ "$_status" != 200 ]; then
+		log_jsonl claim failed claim_refused
+		return 1
+	fi
+	_resp=${_resp%"$NL"200}
 	rm -f "$_d/claim-failed" "$_d/claim-failed-shown" 2>/dev/null
 	_tok=$(printf '%s' "$_resp" | json_get token)
 	_id=$(printf '%s' "$_resp" | json_get device_id)
