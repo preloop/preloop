@@ -46,6 +46,8 @@ if ($Case) {
     if ($Case -ne 'success-instance-explicit') { $env:PRELOOP_VERSION = '' }
   }
 
+  if ($Case -eq 'no-compatible-release') { $env:PRELOOP_VERSION = '' }
+
   function Invoke-RestMethod {
     param([string]$Uri, [int]$TimeoutSec)
     Add-Content -LiteralPath $env:PRELOOP_TEST_LOOKUP_LOG -Value $Uri
@@ -64,16 +66,18 @@ if ($Case) {
       throw 'Fixture instance is unreachable.'
     }
     if ($Uri -eq 'https://api.github.com/repos/example/fixture/releases?per_page=10&page=1') {
-      return @(
-        [pscustomobject]@{ tag_name = 'v1.2.4'; assets = @([pscustomobject]@{ name = 'preloop-linux-amd64' }) }
-        [pscustomobject]@{ tag_name = 'v1.2.3-rc.12'; assets = @([pscustomobject]@{ name = 'preloop-windows-amd64.exe' }) }
-      )
+      return [pscustomobject]@{ tag_name = 'v1.2.4'; assets = @([pscustomobject]@{ name = 'preloop-linux-amd64' }) }
+    }
+    if ($Uri -eq 'https://api.github.com/repos/example/fixture/releases?per_page=10&page=2') {
+      if ($Case -eq 'no-compatible-release') { return }
+      return [pscustomobject]@{ tag_name = 'v1.2.3-rc.12'; assets = @([pscustomobject]@{ name = 'preloop-windows-amd64.exe' }) }
     }
     throw "Unexpected request: $Uri"
   }
 
   function Invoke-WebRequest {
     param([string]$Uri, [string]$OutFile, [switch]$UseBasicParsing)
+    if ($Case -eq 'no-compatible-release') { throw "Unexpected download: $Uri" }
     $expectedTag = if ($Case.StartsWith('success-instance-') -and $Case -ne 'success-instance-explicit') {
       'v1.2.3-rc.12'
     } else {
@@ -148,7 +152,7 @@ public static class InstallerFixture {
   $expectedHash = (Get-FileHash -LiteralPath $fixturePath -Algorithm SHA256).Hash
   $cases = @('success', 'success-binary', 'unavailable', 'malformed', 'missing', 'empty', 'duplicate', 'duplicate-malformed', 'mismatch', 'binary-unavailable', 'success-stdin-closed', 'success-stdin-pipe',
     'success-instance-version', 'success-instance-unreachable', 'success-instance-unbounded', 'success-instance-account', 'success-instance-explicit',
-    'success-override-unavailable', 'success-override-missing', 'mismatch-override')
+    'success-override-unavailable', 'success-override-missing', 'mismatch-override', 'no-compatible-release')
   foreach ($testCase in $cases) {
     $caseRoot = Join-Path $root $testCase
     $installDir = Join-Path $caseRoot 'install'
@@ -209,22 +213,22 @@ public static class InstallerFixture {
       $lookups = if (Test-Path -LiteralPath $lookupLog) { Get-Content -LiteralPath $lookupLog -Raw } else { '' }
       switch ($testCase) {
         'success-instance-version' {
-          Assert-True ($lookups.Contains('releases?per_page=10&page=1')) "$testCase did not install the latest release."
+          Assert-True ($lookups.Contains('releases?per_page=10&page=2')) "$testCase did not look past the first release page."
           Assert-True (-not $lookups.Contains('/api/v1/version')) "$testCase asked the instance for a CLI version."
           Assert-True (-not $stdout.Contains('did not report')) "$testCase warned that the instance omitted a version."
           Assert-True (-not $stdout.Contains('accepts.')) "$testCase claimed the instance chose the CLI."
         }
         'success-instance-unreachable' {
-          Assert-True ($lookups.Contains('releases?per_page=10&page=1')) "$testCase did not install the latest release."
+          Assert-True ($lookups.Contains('releases?per_page=10&page=2')) "$testCase did not look past the first release page."
           Assert-True (-not $stdout.Contains('did not report')) "$testCase warned about an unreachable instance."
         }
         'success-instance-unbounded' {
-          Assert-True ($lookups.Contains('releases?per_page=10&page=1')) "$testCase did not install the latest release."
+          Assert-True ($lookups.Contains('releases?per_page=10&page=2')) "$testCase did not look past the first release page."
           Assert-True (-not $lookups.Contains('/api/v1/version')) "$testCase used the unbounded version response."
           Assert-True (-not $stdout.Contains('did not report')) "$testCase treated an empty maximum as no answer."
         }
         'success-instance-account' {
-          Assert-True ($lookups.Contains('releases?per_page=10&page=1')) "$testCase did not install the latest release."
+          Assert-True ($lookups.Contains('releases?per_page=10&page=2')) "$testCase did not look past the first release page."
           Assert-True (-not $lookups.Contains('/api/v1/version')) "$testCase asked the account's instance for a CLI version."
           Assert-True ($stdout.Contains('Preloop instance: https://preloop.example.com (PRELOOP_CONFIRM)')) "$testCase did not sign in to the account's instance."
         }
@@ -235,6 +239,12 @@ public static class InstallerFixture {
       }
     }
     $stderr = Get-Content -LiteralPath (Join-Path $caseRoot 'stderr.txt') -Raw
+    if ($testCase -eq 'no-compatible-release') {
+      $lookupLog = Join-Path $caseRoot 'lookups.txt'
+      $lookups = Get-Content -LiteralPath $lookupLog -Raw
+      Assert-True ($lookups.Contains('releases?per_page=10&page=2')) "$testCase did not check the next release page."
+      Assert-True ($stderr -match 'Could not find a published Preloop release with preloop-windows-amd64.exe') "$testCase did not explain the missing build."
+    }
     Assert-True (($process.ExitCode -eq 0) -eq $success) "$testCase unexpected exit $($process.ExitCode): $stderr"
     Assert-True (Test-Path -LiteralPath $target) "$testCase removed the installed file."
     $actualHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash

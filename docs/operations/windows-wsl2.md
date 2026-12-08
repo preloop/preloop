@@ -43,14 +43,17 @@ From here, follow [Install the open-source stack](installation.md). Nothing else
 
 ## Install the CLI
 
+Both installers pick the newest final release or release candidate on GitHub
+with a CLI build for the current operating system and architecture. Set
+`PRELOOP_VERSION` to install a specific version.
+
 ### Native Windows (PowerShell)
 
 ```powershell
 irm https://preloop.ai/install/cli.ps1 | iex
 ```
 
-For a self-hosted instance, set `PRELOOP_URL` to your console URL first. The
-installer still installs the latest published CLI:
+For a self-hosted instance, set `PRELOOP_URL` to your console URL before running the installer.
 
 ```powershell
 $env:PRELOOP_URL = 'http://localhost:3000'   # your console URL
@@ -69,8 +72,7 @@ Use the standard installer. It is an ordinary Linux install:
 curl -fsSL https://preloop.ai/install/cli | sh
 ```
 
-For a self-hosted instance, set `PRELOOP_URL` to your console URL. The
-installer still installs the latest published CLI:
+For a self-hosted instance, set `PRELOOP_URL` to your console URL.
 
 ```bash
 curl -fsSL https://preloop.ai/install/cli | PRELOOP_URL='http://localhost:3000' sh

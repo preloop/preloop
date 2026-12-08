@@ -21,7 +21,7 @@ def render_installer(name: str, content: str, version: str) -> str:
             'PRELOOP_DEFAULT_VERSION="${PRELOOP_DEFAULT_VERSION:-' + version + '}"'
         )
     else:
-        marker = "{ Get-LatestPreloopVersion -Repo $repo } else"
+        marker = "{ Get-LatestPreloopVersion -Repo $repo -Asset $asset } else"
         replacement = "{ '" + version + "' } else"
     if content.count(marker) != 1:
         raise ValueError(f"Expected one version default in {name}")

@@ -106,9 +106,10 @@ to open your console. For example, on a local installation:
 curl -fsSL https://preloop.ai/install/cli | PRELOOP_URL='http://localhost:3000' sh
 ```
 
-The installer installs the latest published CLI. This server accepts any CLI
-at or above 1.0.0 and sets no upper bound, so the CLI does not have to match
-the server version. An explicit `PRELOOP_VERSION=<version>` takes precedence.
+The installer picks the newest final release or release candidate on GitHub
+that has a CLI build for your operating system and architecture. Set
+`PRELOOP_VERSION=<version>` to install a specific release. This server accepts
+CLI versions at or above 1.0.0 without an upper bound.
 A server that still publishes an upper bound (releases through 1.0.x pin the
 CLI to that exact version) refuses a newer CLI. Its compatibility error
 prints the install command with `PRELOOP_VERSION` set to that bound.
