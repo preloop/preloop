@@ -1441,7 +1441,7 @@ JSON
   note "Offboarding with no terminal does not abort silently: it fails and names --yes."
   run "$svc" "preloop agents offboard 'Claude Code' </dev/null"
   expect_status 1
-  expect_here 'rerun with --yes to confirm: preloop agents offboard "Claude Code" --yes'
+  expect_here "rerun with --yes to confirm: preloop agents offboard \"$display_name\" --yes"
   refute_since "</dev/null" "Aborted without offboarding."
   run "$svc" "preloop agents offboard 'Claude Code' --yes >/dev/null 2>&1; echo offboarded"
   expect_here "offboarded"
