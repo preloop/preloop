@@ -1247,6 +1247,26 @@ def _usage_aggregate_for_principal(
     return aggregate
 
 
+def _owner_claimed(agent: Any) -> Any:
+    """SQL: the agent's owner comes from a Claude seat's unverified claim.
+
+    An organization device's agent is owned by the member whose email the
+    seat claimed; until the claim is verified the console shows the owner
+    with a "claimed" badge.
+    """
+    device = models.ClaudeOrgDevice
+    return (
+        select(device.id)
+        .where(
+            agent.session_source_type == "claude_org_device",
+            cast(device.id, String) == agent.session_source_id,
+            device.identity_state == "claimed",
+            device.member_user_id == agent.owner_user_id,
+        )
+        .exists()
+    )
+
+
 class CRUDManagedAgent(CRUDBase[ManagedAgent]):
     """CRUD helpers for account-scoped managed-agent registry entries."""
 
@@ -2217,6 +2237,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 self.model.tags,
                 User.username.label("owner_username"),
                 User.email.label("owner_email"),
+                _owner_claimed(self.model).label("owner_claimed"),
                 RuntimeSession.started_at,
                 RuntimeSession.last_activity_at,
                 RuntimeSession.ended_at,
@@ -2420,6 +2441,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 self.model.tags,
                 User.username.label("owner_username"),
                 User.email.label("owner_email"),
+                _owner_claimed(self.model).label("owner_claimed"),
                 RuntimeSession.started_at,
                 RuntimeSession.last_activity_at,
                 RuntimeSession.ended_at,
@@ -2807,6 +2829,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             ),
             "owner_username": row.owner_username,
             "owner_email": row.owner_email,
+            "owner_claimed": bool(getattr(row, "owner_claimed", False)),
             "agent_kind": row.agent_kind,
             "display_name": row.display_name,
             "session_source_type": row.session_source_type,

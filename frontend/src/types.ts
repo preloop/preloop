@@ -855,6 +855,8 @@ export interface ManagedAgentSummary {
   others_may_start_sessions?: 'ask_me' | 'allow' | 'deny';
   owner_username: string | null;
   owner_email: string | null;
+  /** The owner comes from a Claude seat's unverified email claim. */
+  owner_claimed?: boolean;
   agent_kind?: string | null;
   display_name: string;
   session_source_type: string;

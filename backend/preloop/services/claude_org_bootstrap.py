@@ -20,7 +20,6 @@ from preloop.models import models
 from preloop.models.crud import (
     crud_account,
     crud_account_discovery_salt,
-    crud_api_key,
     crud_audit_log,
     crud_claude_org_connection,
     crud_discovered_extension,
@@ -29,6 +28,7 @@ from preloop.models.crud import (
     crud_flow_runner,
     crud_user,
 )
+from preloop.models.crud.claude_org_seat import device_owner_id
 from preloop.models.models.flow_runner import INVENTORY_ONLY_SOURCE
 from preloop.plugins.account_hooks import resolve_runner_policy
 from preloop.schemas.claude_org_bootstrap import ClaudeOrgBootstrapExchange
@@ -74,17 +74,12 @@ class BootstrapExchangeResult:
     account_slug: Optional[str]
 
 
-def _binding_key_owner(db: Session, connection: models.ClaudeOrgConnection) -> Any:
-    """The user who owns the connection's binding key (the connecting admin)."""
-    api_key = crud_api_key.get(db, id=connection.api_key_id)
-    return getattr(api_key, "user_id", None)
-
-
 def context_for(db: Session, device: models.ClaudeOrgDevice) -> BootstrapContext:
     """Resolve the connection, account and registrant for a device.
 
-    The registrant is the linked member when the seat is verified, else the
-    owner of the connection's binding key.
+    The registrant is the member whose email the seat claimed (verified or
+    still only claimed), else the owner of the connection's binding key
+    (see :func:`device_owner_id`).
 
     Args:
         db: Database session.
@@ -108,11 +103,7 @@ def context_for(db: Session, device: models.ClaudeOrgDevice) -> BootstrapContext
     account = crud_account.get(db, id=device.account_id)
     if account is None or not account.is_active:
         raise BootstrapRefusedError(403, "account_inactive")
-    registrant_id = None
-    if device.identity_state == "verified" and device.member_user_id is not None:
-        registrant_id = device.member_user_id
-    if registrant_id is None:
-        registrant_id = _binding_key_owner(db, connection)
+    registrant_id = device_owner_id(db, device)
     registrant = crud_user.get(db, id=registrant_id) if registrant_id else None
     if registrant is None or not registrant.is_active:
         raise BootstrapRefusedError(409, "no_registrant")
@@ -208,11 +199,15 @@ def exchange(
                 commit=False,
             )
         else:
-            # A rerun after a lost response: same runner, new credential.
+            # A rerun after a lost response: same runner, new credential,
+            # credited to whoever owns the seat now.
             runner = crud_flow_runner.update(
                 db,
                 db_obj=runner,
-                obj_in={"token_hash": hash_runner_token(token)},
+                obj_in={
+                    "token_hash": hash_runner_token(token),
+                    "registered_by_user_id": ctx.registrant.id,
+                },
                 commit=False,
             )
         device.bootstrap_state, device.bootstrap_reason = "enrolled", None

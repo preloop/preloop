@@ -1135,6 +1135,47 @@ describe('Device fleet', () => {
     ).to.include('Current enrollment unknown');
   });
 
+  // protects=Device fleet marks a person the core directory credits through an unverified Claude seat claim, on the table and the device page; fails_when=the badge is missing, or shown without the directory saying claimed; no_claim=EE's projection of users.
+  it('marks people credited through a claimed Claude seat', async () => {
+    const claimedRoute = (claimed: boolean) => ({
+      path: '/api/v1/agents/discovery-devices',
+      body: {
+        items: [
+          {
+            fingerprint: 'a'.repeat(64),
+            people: [{ id: 'user-1', name: 'Jane Doe', email: null, claimed }],
+          },
+        ],
+        versions_visible: false,
+      },
+    });
+    setup(true, undefined, undefined, [claimedRoute(true)]);
+    let view = await mount();
+    await waitUntil(() =>
+      view.shadowRoot.querySelector('td[data-label="People"] [data-claimed]')
+    );
+    api.restore();
+    history.replaceState(
+      {},
+      '',
+      '?device=' + encodeURIComponent(device.device_key)
+    );
+    setup(true, undefined, undefined, [claimedRoute(true)]);
+    view = await mount();
+    await waitUntil(() =>
+      view.shadowRoot.querySelector(
+        '[data-testid="device-people"] [data-claimed]'
+      )
+    );
+    api.restore();
+    history.replaceState({}, '', '/');
+    setup(true, undefined, undefined, [claimedRoute(false)]);
+    view = await mount();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await view.updateComplete;
+    expect(view.shadowRoot.querySelector('[data-claimed]')).to.equal(null);
+  });
+
   it('links people, runners and governed agents on the device page', async () => {
     history.replaceState(
       {},

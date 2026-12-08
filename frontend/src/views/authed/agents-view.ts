@@ -1,3 +1,4 @@
+import { claimedBadge, claimedName } from '../../utils/claimed-identity';
 import { clearOnboardingStep } from '../../utils/cli-install';
 import { getExtensionCount } from '../../extension-inventory-api';
 import { REST_API_PREFIX } from '../../api-path';
@@ -203,6 +204,8 @@ export interface AgentListRow {
   owner: string;
   /** The owning account member, linked to their page; null when unknown. */
   ownerId: string | null;
+  /** The owner comes from a Claude seat's unverified email claim. */
+  ownerClaimed?: boolean;
   modelLabel: string;
   /** Full model text for the `title` attribute, since the cell truncates. */
   modelTitle: string;
@@ -3471,7 +3474,7 @@ export class AgentsView extends LitElement {
                 title="Owner"
               >
                 <sl-icon name="person"></sl-icon
-                >${agent.owner_username}</sl-badge
+                >${claimedName(agent.owner_username, agent.owner_claimed)}</sl-badge
               >`
             : null
         }
@@ -3811,6 +3814,7 @@ export class AgentsView extends LitElement {
         statusTooltip: chip.tooltip || '',
         owner: agent.owner_username || agent.owner_email || '',
         ownerId: agent.owner_user_id || null,
+        ownerClaimed: agent.owner_claimed === true,
         modelLabel: model.label,
         modelTitle: model.title,
         modelId: model.modelId,
@@ -3906,12 +3910,13 @@ export class AgentsView extends LitElement {
         cellClass: 'muted-cell',
         // Unassigned agents sort after every named owner.
         value: (row) => (row.owner ? byText(row.owner) : '\uffff'),
-        cellTitle: (row) => row.owner || 'Unassigned',
+        cellTitle: (row) =>
+          row.owner ? claimedName(row.owner, row.ownerClaimed) : 'Unassigned',
         cell: (row) =>
           row.owner && row.ownerId
             ? html`<a class="row-link" href=${userHref(row.ownerId)}
-                >${row.owner}</a
-              >`
+                  >${row.owner}</a
+                >${row.ownerClaimed ? html` ${claimedBadge()}` : nothing}`
             : row.owner || 'Unassigned',
       },
       {

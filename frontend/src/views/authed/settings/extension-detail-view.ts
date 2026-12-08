@@ -1,3 +1,4 @@
+import { claimedBadge } from '../../../utils/claimed-identity';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import type { TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -706,6 +707,7 @@ export class ExtensionDetailView extends LitElement {
                       <a href=${personHref(id)}
                         >${person?.name ?? 'Account member'}</a
                       >
+                      ${person?.claimed ? claimedBadge() : nothing}
                       ${person?.email ? html`<span class="meta">${person.email}</span>` : nothing}
                     </div>
                   </li>`

@@ -1,3 +1,4 @@
+import { claimedBadge } from '../../utils/claimed-identity';
 import '../../components/approval-readiness';
 import { REST_API_PREFIX } from '../../api-path';
 import { formatRelativeTime } from '../../utils/date';
@@ -1853,7 +1854,9 @@ export class AgentDetailView extends LitElement {
     return html`<span class="strip-sep" aria-hidden="true">·</span>
       <span class="strip-devices" data-testid="agent-owner">
         <span class="strip-label">Owner</span>
-        <a href=${userHref(agent.owner_user_id)}>${name}</a>
+        <a href=${userHref(agent.owner_user_id)}>${name}</a>${
+          agent.owner_claimed ? html` ${claimedBadge()}` : nothing
+        }
       </span>`;
   }
 

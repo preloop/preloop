@@ -72,12 +72,15 @@ def person_view(user: models.User) -> dict[str, Any]:
         user: The user row.
 
     Returns:
-        ``id``, ``name`` (full name, else username, else e-mail) and ``email``.
+        ``id``, ``name`` (full name, else username, else e-mail), ``email``
+        and ``claimed`` (False here; True on a device the person is credited
+        with only through a Claude seat that claimed their email).
     """
     return {
         "id": user.id,
         "name": user.full_name or user.username or user.email,
         "email": user.email,
+        "claimed": False,
     }
 
 
@@ -237,13 +240,23 @@ class CRUDDiscoveryDevice:
             item["first_seen_at"] = _earliest(item["first_seen_at"], first)
             item["last_seen_at"] = _latest(item["last_seen_at"], last)
 
+        org_owners, claimed, enrolled_at = self._org_route_people(
+            db, account_id=account_id, fingerprints=wanted
+        )
+
         # Reports from a person's credential name that person; runner
-        # reports use the runner id as their source and name nobody.
+        # reports use the runner id as their source and name nobody. On a
+        # machine that enrolled through a Claude organization, reports sent
+        # before the enrollment belong to an earlier setup and name nobody.
         observation, api_key = models.DiscoveryObservation, models.ApiKey
         user = models.User
         reporter = func.coalesce(api_key.user_id, user.id)
-        for fingerprint, user_id in db.execute(
-            select(observation.workstation_fingerprint, reporter)
+        for fingerprint, user_id, last_received in db.execute(
+            select(
+                observation.workstation_fingerprint,
+                reporter,
+                func.max(observation.received_at),
+            )
             .outerjoin(api_key, api_key.id == observation.source_ref)
             .outerjoin(user, user.id == observation.source_ref)
             .where(
@@ -251,8 +264,12 @@ class CRUDDiscoveryDevice:
                 reporter.is_not(None),
                 *scoped(observation.workstation_fingerprint),
             )
-            .distinct()
+            .group_by(observation.workstation_fingerprint, reporter)
         ):
+            since = enrolled_at.get(fingerprint)
+            received = _aware(last_received)
+            if since is not None and received is not None and received < since:
+                continue
             if device(fingerprint) is not None:
                 user_ids[fingerprint].add(user_id)
 
@@ -271,7 +288,11 @@ class CRUDDiscoveryDevice:
                 continue
             item["runner_ids"].append(runner_row.id)
             item["os"] = item["os"] or runner_row.os
-            if runner_row.registered_by_user_id is not None:
+            # An organization device's runner is credited through the device.
+            if (
+                runner_row.registered_by_user_id is not None
+                and runner_row.claude_org_device_id is None
+            ):
                 user_ids[fingerprint].add(runner_row.registered_by_user_id)
             if runner_row.hostname:
                 runner_names.setdefault(
@@ -315,6 +336,10 @@ class CRUDDiscoveryDevice:
                     record_row.reported_by_user_id
                 )
 
+        for fingerprint, owners in org_owners.items():
+            if fingerprint in devices:
+                user_ids[fingerprint].update(owners)
+
         everyone = {uid for ids in user_ids.values() for uid in ids}
         people = (
             {
@@ -332,7 +357,11 @@ class CRUDDiscoveryDevice:
         out: list[dict[str, Any]] = []
         for fingerprint, item in devices.items():
             item["people"] = sorted(
-                (people[u] for u in user_ids[fingerprint] if u in people),
+                (
+                    {**people[u], "claimed": (fingerprint, u) in claimed}
+                    for u in user_ids[fingerprint]
+                    if u in people
+                ),
                 key=lambda p: (str(p["name"]).lower(), str(p["id"])),
             )
             if person_id is not None and person_id not in {
@@ -497,6 +526,68 @@ class CRUDDiscoveryDevice:
         db.flush()
         return True
 
+    def _org_route_people(
+        self, db: Session, *, account_id: UUID, fingerprints: set[str] | None
+    ) -> tuple[dict[str, set[UUID]], set[tuple[str, UUID]], dict[str, datetime]]:
+        """Who each Claude organization device is credited to, by fingerprint.
+
+        A device counts under its plugin reference and, once bootstrapped,
+        under its workstation fingerprint. Its owner is the member whose
+        email the seat claimed, else the connecting admin
+        (:func:`~preloop.models.crud.claude_org_seat.device_owner_id`).
+
+        Args:
+            db: Active session.
+            account_id: Account to read.
+            fingerprints: Only these, when given.
+
+        Returns:
+            Owners per fingerprint; ``(fingerprint, user id)`` pairs whose
+            seat email is claimed, not yet verified; and when each
+            fingerprint enrolled its inventory-only runner.
+        """
+        from preloop.models.crud.claude_org_seat import device_owner_id
+
+        org, runner = models.ClaudeOrgDevice, models.FlowRunner
+        query = (
+            select(org, runner.created_at)
+            .outerjoin(runner, runner.id == org.runner_id)
+            .where(
+                org.account_id == account_id,
+                org.bootstrap_state.not_in(("offboarded", "opted_out")),
+            )
+        )
+        if fingerprints is not None:
+            query = query.where(
+                org.workstation_fingerprint.in_(fingerprints)
+                | org.plugin_device_ref.in_(fingerprints)
+            )
+        owners: dict[str, set[UUID]] = {}
+        claimed: set[tuple[str, UUID]] = set()
+        enrolled_at: dict[str, datetime] = {}
+        for row, runner_created in db.execute(query):
+            owner = device_owner_id(db, row)
+            keys = {
+                key
+                for key in (row.plugin_device_ref, row.workstation_fingerprint)
+                if key
+            }
+            for key in keys:
+                if owner is not None:
+                    owners.setdefault(key, set()).add(owner)
+                    if row.identity_state == "claimed" and owner == row.member_user_id:
+                        claimed.add((key, owner))
+            fingerprint = row.workstation_fingerprint
+            created = _aware(runner_created)
+            if (
+                fingerprint
+                and created is not None
+                and row.bootstrap_state == ("enrolled")
+            ):
+                held = enrolled_at.get(fingerprint)
+                enrolled_at[fingerprint] = min(held, created) if held else created
+        return owners, claimed, enrolled_at
+
     def link_plugin_profile(
         self, db: Session, *, device: models.ClaudeOrgDevice
     ) -> None:
@@ -627,7 +718,10 @@ class CRUDDiscoveryDevice:
             )
             mine = [r for r in rows if r.config_path_hash == device.user_ref]
             others = [r for r in rows if r.config_path_hash not in plugin_hashes]
-            if len(mine) != 1 or len(others) != 1:
+            if len(others) != 1:
+                continue
+            if len(mine) != 1:
+                self._adopt_enrollment(db, device=device, candidate=others[0])
                 continue
             old, held = mine[0], others[0]
             if rank.get(old.status, 0) > rank.get(held.status, 0):
@@ -638,7 +732,35 @@ class CRUDDiscoveryDevice:
             ):
                 held.first_seen_at = old.first_seen_at
             db.delete(old)
+            db.flush()
+            self._adopt_enrollment(db, device=device, candidate=held)
         db.flush()
+
+    def _adopt_enrollment(
+        self,
+        db: Session,
+        *,
+        device: models.ClaudeOrgDevice,
+        candidate: models.DiscoveredAgentCandidate,
+    ) -> None:
+        """Credit a bootstrapped machine's Claude Code to its seat's owner.
+
+        An earlier attended onboarding on the same machine may still hold the
+        row; its owner would otherwise stay credited for a seat that now
+        reports through the organization. A rejected seat takes nothing.
+
+        Args:
+            db: Active report transaction.
+            device: The enrolled organization device on this fingerprint.
+            candidate: The machine's single Claude Code row.
+        """
+        if device.identity_state == "rejected" or device.bootstrap_state != (
+            "enrolled"
+        ):
+            return
+        from preloop.models.crud.claude_org_seat import link_reported_agent
+
+        link_reported_agent(db, device, candidate, replace_enrollment=True)
 
     def _move_candidates(
         self,

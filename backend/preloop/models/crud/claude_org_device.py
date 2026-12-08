@@ -311,7 +311,7 @@ class CRUDClaudeOrgDevice(CRUDBase[ClaudeOrgDevice]):
         Returns:
             The flushed row.
         """
-        from .claude_org_seat import clear_rejected_owner
+        from .claude_org_seat import clear_rejected_owner, credit_runner
 
         clear_rejected_owner(db, device)
         device.member_user_id = None
@@ -320,6 +320,8 @@ class CRUDClaudeOrgDevice(CRUDBase[ClaudeOrgDevice]):
         device.verified_at = None
         device.api_key_id = None
         db.add(device)
+        # The runner goes back to the connecting admin with the claim.
+        credit_runner(db, device)
         db.flush()
         return device
 

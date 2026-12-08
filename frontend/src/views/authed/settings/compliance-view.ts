@@ -1,3 +1,4 @@
+import { claimedBadge, claimedName } from '../../../utils/claimed-identity';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
@@ -1200,7 +1201,7 @@ export class ComplianceView extends LitElement {
     }
     return {
       devices: devices.map((d) => d.name ?? d.fingerprint.slice(0, 12)),
-      people: this.namedPeople(item).map((p) => p.name),
+      people: this.namedPeople(item).map((p) => claimedName(p.name, p.claimed)),
       agents: [...agents.values()],
     };
   }
@@ -1657,7 +1658,7 @@ export class ComplianceView extends LitElement {
       (p, i) =>
         html`${i ? ', ' : ''}<a href=${personHref(p.id)} title=${p.email ?? ''}
             >${p.name}</a
-          >`
+          >${p.claimed ? html` ${claimedBadge()}` : nothing}`
     );
   }
 
@@ -1962,10 +1963,10 @@ export class ComplianceView extends LitElement {
       item.people ?? 0,
       (p) =>
         html`<a
-          href=${personHref(p.id)}
-          title=${[p.name, p.email].filter(Boolean).join(' · ')}
-          >${p.name}</a
-        >`
+            href=${personHref(p.id)}
+            title=${[p.name, p.email].filter(Boolean).join(' · ')}
+            >${p.name}</a
+          >${p.claimed ? html` ${claimedBadge()}` : nothing}`
     );
   }
 

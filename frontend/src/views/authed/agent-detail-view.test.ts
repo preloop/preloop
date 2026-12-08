@@ -1448,6 +1448,13 @@ describe('AgentDetailView', () => {
       '/console/settings/users/user-7'
     );
     expect(link.textContent!.trim()).to.equal('jane');
+    expect(owner.querySelector('[data-claimed]')).to.not.exist;
+    // An owner from a Claude seat's unverified email claim carries the badge.
+    (el as any).agent = { ...(el as any).agent, owner_claimed: true };
+    await el.updateComplete;
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="agent-owner"] [data-claimed]')
+    ).to.exist;
   });
 
   it('shows no device when none is known', async () => {

@@ -95,6 +95,28 @@ describe('compliance-device-view', () => {
     );
   });
 
+  // protects=a person credited through an unverified Claude seat claim shows the claimed badge; fails_when=the badge is missing or shown for a verified person; no_claim=how the server decides.
+  it('marks a claimed seat owner with a badge', async () => {
+    const claimed = deps({
+      device: async () =>
+        ({
+          ...DEVICE,
+          people: [
+            { ...DEVICE.people[0], claimed: true },
+            { id: 'user-2', name: 'John Doe', email: null, claimed: false },
+          ],
+        }) as never,
+    });
+    const el = await render(claimed);
+    const rows = el.shadowRoot!.querySelectorAll(
+      '[data-testid="device-people"] li'
+    );
+    expect(rows[0].querySelector('[data-claimed]')?.textContent).to.contain(
+      'claimed'
+    );
+    expect(rows[1].querySelector('[data-claimed]')).to.equal(null);
+  });
+
   it('collapses missing machine details to one line', async () => {
     const el = await render(deps());
     const lines = el.shadowRoot!.querySelectorAll(
