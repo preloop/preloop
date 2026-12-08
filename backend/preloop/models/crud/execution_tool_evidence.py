@@ -7,7 +7,7 @@ from collections.abc import Callable
 from typing import Any
 from uuid import UUID, NAMESPACE_URL, uuid5
 
-from sqlalchemy import String, cast, tuple_
+from sqlalchemy import String, and_, cast, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 
 from sqlalchemy.orm import Session
@@ -15,6 +15,8 @@ from sqlalchemy.orm import Session
 from preloop.utils.jsonb_sanitize import remove_unencodable, sanitize_for_jsonb
 
 from preloop.models import models
+from preloop.models.crud.api_usage import CRUDApiUsage
+from preloop.services import runtime_session_summary
 from preloop.services.execution_tool_evidence import (
     EVIDENCE_TYPE,
     REASON_CREDENTIAL_SCRUB,
@@ -30,6 +32,7 @@ from preloop.services.execution_tool_evidence import (
 logger = logging.getLogger(__name__)
 
 MAX_PAGE_BYTES = 8 * 1024 * 1024
+MAX_MISSING_GATEWAY_REQUEST_DETAILS = 10
 
 
 def _fail_soft(
@@ -563,31 +566,62 @@ def inspection_summary(
     return counter.counts()
 
 
-def _gateway_coverage(db: Session, execution_id: UUID) -> tuple[int, int]:
-    """Count gateway usage rows and how many have no evidence record.
+def _gateway_coverage(
+    db: Session, execution_id: UUID, *, include_details: bool = False
+) -> tuple[int, int, list[dict[str, str | int]]]:
+    """Count expected requests and identify a bounded sample without evidence.
 
     Args:
         db: Database session.
         execution_id: Execution whose usage rows are the expected requests.
+        include_details: Include IDs and HTTP statuses for unmatched requests.
 
     Returns:
-        ``(gateway_requests, missing_records)``.
+        Expected count, missing count and a bounded sample of missing requests.
     """
-    expected_query = db.query(models.ApiUsage).filter(
-        models.ApiUsage.flow_execution_id == execution_id
+    usage = models.ApiUsage
+    log = models.FlowExecutionLog
+    # Summary calls inherit execution attribution but bypass evidence capture.
+    # Require the writer's synthetic endpoint as older gateways accepted
+    # client-supplied purpose tags. Keep NULL and unfamiliar labels in scope.
+    summary = and_(
+        usage.action_type == "model_gateway",
+        usage.endpoint == runtime_session_summary.USAGE_ENDPOINT,
+        usage.meta_data["purpose"].astext == runtime_session_summary.USAGE_PURPOSE,
+    )
+    imported = and_(
+        usage.action_type == CRUDApiUsage.IMPORTED_USAGE_ACTION_TYPE,
+        usage.usage_source == "imported",
+    )
+    expected_query = db.query(usage).filter(
+        usage.flow_execution_id == execution_id,
+        or_(summary, imported).is_not(True),
     )
     expected = expected_query.count()
-    captured_ids = db.query(
-        models.FlowExecutionLog.metadata_["api_usage_id"].astext
-    ).filter(
-        models.FlowExecutionLog.execution_id == execution_id,
-        models.FlowExecutionLog.log_type == EVIDENCE_TYPE,
-        models.FlowExecutionLog.metadata_["source"].astext == "gateway",
+    if not expected:
+        return 0, 0, []
+    captured = select(log.id).where(
+        log.execution_id == execution_id,
+        log.log_type == EVIDENCE_TYPE,
+        log.metadata_["source"].astext == "gateway",
+        log.metadata_["api_usage_id"].astext == cast(usage.id, String),
     )
-    missing = expected_query.filter(
-        ~cast(models.ApiUsage.id, String).in_(captured_ids)
-    ).count()
-    return expected, missing
+    missing_query = expected_query.filter(~captured.exists())
+    missing = missing_query.count()
+
+    details: list[dict[str, str | int]] = []
+    if include_details and missing:
+        rows = (
+            missing_query.with_entities(usage.id, usage.status_code)
+            .order_by(usage.timestamp, usage.id)
+            .limit(MAX_MISSING_GATEWAY_REQUEST_DETAILS)
+            .all()
+        )
+        details = [
+            {"api_usage_id": str(row_id), "status_code": status_code}
+            for row_id, status_code in rows
+        ]
+    return expected, missing, details
 
 
 _RULE_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -784,7 +818,7 @@ def tool_evidence_summary(db: Session, *, execution_id: Any) -> dict[str, Any]:
     import json
 
     execution = UUID(str(execution_id))
-    gateway_requests, missing_records = _gateway_coverage(db, execution)
+    gateway_requests, missing_records, _ = _gateway_coverage(db, execution)
     query = db.query(
         models.FlowExecutionLog.id,
         models.FlowExecutionLog.timestamp,
@@ -1010,7 +1044,9 @@ def evidence_page(
             break
         records.append(record)
         page_bytes += record_bytes
-    expected, missing = _gateway_coverage(db, execution.id)
+    expected, missing, missing_details = _gateway_coverage(
+        db, execution.id, include_details=True
+    )
     return {
         "records": records,
         "skip": skip,
@@ -1019,6 +1055,7 @@ def evidence_page(
         "next_skip": skip + len(records),
         "gateway_request_count": expected,
         "missing_gateway_requests": missing,
+        "missing_gateway_request_details": missing_details,
         "coverage": "missing" if missing else ("captured" if total else "unavailable"),
         "native_command_coverage": "observed_events_only",
         "representation": (

@@ -297,10 +297,6 @@ MAX_REASONING_BUFFER_BYTES = MAX_ENCRYPTED_REASONING_CHARS
 
 _RUNTIME_SESSION_ACTIVITY_TOUCH_MIN_INTERVAL = timedelta(seconds=30)
 _RUNTIME_SESSION_SUMMARY_REFRESH_EVERY_REQUESTS = 10
-# Usage rows for the summary call carry this purpose so spend views and
-# budgets count them while session traffic counts and search leave them out.
-SESSION_SUMMARY_USAGE_PURPOSE = summary_job.USAGE_PURPOSE
-_SESSION_SUMMARY_ENDPOINT = "session-summary"
 # Attribution keys that identify one client request, never copied onto rows
 # for work Preloop does on the account's behalf.
 _PER_REQUEST_ATTRIBUTION_KEYS = frozenset({"client_request_id"})
@@ -13025,7 +13021,7 @@ class OpenAIGatewayService:
             # The prompt is internal: only the counted shape is recorded, so
             # the summary context never lands in the session's search corpus.
             summary_gateway._record_gateway_request(
-                endpoint=_SESSION_SUMMARY_ENDPOINT,
+                endpoint=summary_job.USAGE_ENDPOINT,
                 method="POST",
                 status_code=status_code,
                 duration=time.perf_counter() - started_at,
@@ -13038,7 +13034,7 @@ class OpenAIGatewayService:
                 error_detail=error.message if error is not None else None,
                 error_class=error.error_class if error is not None else None,
                 request_payload={"messages": messages, **payload},
-                internal_purpose=SESSION_SUMMARY_USAGE_PURPOSE,
+                internal_purpose=summary_job.USAGE_PURPOSE,
             )
 
         try:

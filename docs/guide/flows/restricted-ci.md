@@ -1238,7 +1238,11 @@ Read all pages and require `integrity_valid`, `capture_complete`, no `redacted`,
 `truncated`, and no `storage_redacted` when exact bytes are an acceptance condition.
 A request record is limited to 512 observations and 2 MiB; omitted observations set
 `capture_complete: false`. Oversized native commands are explicitly marked absent.
-`missing_gateway_requests` compares capture with retained usage rows. `coverage`
+`missing_gateway_requests` compares capture with retained execution usage rows.
+The count excludes internal session-summary calls and imported usage when their
+stored provenance identifies them. Legacy or unfamiliar labels remain in scope.
+`missing_gateway_request_details` gives the usage ID and HTTP status of up to
+10 unmatched requests from that execution, ordered oldest first. `coverage`
 is `missing`, `captured`, or `unavailable`; it is not an assertion of successful
 execution. Native command coverage is explicitly `observed_events_only`. A running
 execution can acquire more records after a page read. For a terminal audit, verify
