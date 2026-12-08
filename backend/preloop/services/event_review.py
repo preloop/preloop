@@ -555,9 +555,29 @@ def native_review_recovery_source(
     return binding
 
 
-def native_review_recovery_key(execution_id: UUID) -> str:
-    """Reserve one operator recovery per original signed event execution."""
-    return f"delivery:event-review-recovery:{execution_id}"
+def native_review_recovery_key(execution_id: UUID, attempt: int = 1) -> str:
+    """Name one operator recovery attempt of an original signed event execution.
+
+    Args:
+        execution_id: The original execution.
+        attempt: 1 for the first recovery, counting up after each recovery
+            that ended without a result.
+
+    Returns:
+        The delivery key that reserves exactly that attempt.
+    """
+    key = f"delivery:event-review-recovery:{execution_id}"
+    return key if attempt == 1 else f"{key}:{attempt}"
+
+
+def is_native_review_recovery_key(key: str | None, execution_id: UUID) -> bool:
+    """Whether ``key`` reserves some recovery attempt of ``execution_id``."""
+    first = native_review_recovery_key(execution_id)
+    if key is None:
+        return False
+    return key == first or (
+        key.startswith(f"{first}:") and key[len(first) + 1 :].isdecimal()
+    )
 
 
 def authorize_event_review(
@@ -598,21 +618,21 @@ def authorize_event_review(
         raise PlatformReviewError("admission_revoked")
     if binding.source == "operator_recovery":
         if execution.retry_of_execution_id is None or (
-            execution.webhook_delivery_key
-            != native_review_recovery_key(execution.retry_of_execution_id)
+            not is_native_review_recovery_key(
+                execution.webhook_delivery_key, execution.retry_of_execution_id
+            )
         ):
             raise PlatformReviewError("admission_revoked")
         original = crud.crud_flow_execution.get(
             db, id=execution.retry_of_execution_id, account_id=binding.account_id
         )
         source = native_review_recovery_source(original) if original else None
-        if (
-            source is None
-            or source
-            != binding.model_copy(
-                update={"source": "tracker_event", "recovery_requested_by": None}
-            )
-            or original.flow_revision != execution.flow_revision
+        # The flow may have been edited since the original run (a shared flow
+        # gains and loses projects all the time). What the recovery may still
+        # do is decided by the explicit checks below against the flow as it
+        # is now, exactly as for the event-started run it replaces.
+        if source is None or source != binding.model_copy(
+            update={"source": "tracker_event", "recovery_requested_by": None}
         ):
             raise PlatformReviewError("admission_revoked")
     elif execution.retry_of_execution_id is not None:
@@ -626,13 +646,7 @@ def authorize_event_review(
         or binding.event_type not in list(flow.trigger_event_types or [])
         or str(binding.project_id)
         not in [str(item) for item in (flow.trigger_project_ids or [])]
-        or (
-            binding.source == "operator_recovery"
-            and (
-                flow.config_revision != execution.flow_revision
-                or flow.runner_pool != "server"
-            )
-        )
+        or (binding.source == "operator_recovery" and flow.runner_pool != "server")
         or not project_in_posting_scope(flow.git_clone_config, binding.project_id)
     ):
         raise PlatformReviewError("admission_revoked")
