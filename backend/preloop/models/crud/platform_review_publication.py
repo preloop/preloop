@@ -331,12 +331,14 @@ class CRUDPlatformReviewPublication:
         publication is final (its status posted, or nothing to post). This finds the runs where that did not happen (the
         provider was unreachable, the worker stopped in between), so a sweep
         can try again. A run stops being returned once a later recovery of
-        the same original exists, or after ``finished_within``.
+        the same original exists, or ``finished_within`` after its
+        publication became final.
 
         Args:
             db: Database session.
             categories: Failure categories that mean the runner lost the run.
-            finished_within: Only consider runs finished within this lookback.
+            finished_within: How long after the publication became final a
+                run is still returned.
             limit: Maximum number of executions returned.
 
         Returns:
@@ -364,7 +366,10 @@ class CRUDPlatformReviewPublication:
                 ),
                 execution.ci_review_binding["version"].astext == "2",
                 execution.end_time.isnot(None),
-                execution.end_time >= _now() - finished_within,
+                # Counted from when the publication became final, so a status
+                # that was itself posted late still gets the whole window.
+                func.coalesce(model.claimed_at, execution.end_time)
+                >= _now() - finished_within,
                 or_(mode.is_(None), mode != "manual"),
                 ~exists().where(
                     later.retry_of_execution_id == original,
@@ -384,8 +389,10 @@ class CRUDPlatformReviewPublication:
         A final publication (not retryable) has no use for
         ``next_attempt_at``, so it holds the earliest time of the next
         recovery attempt. The update succeeds for one caller only, across
-        processes, and moves that time out by the age of the failure (one
-        minute at least), which doubles the gap between attempts.
+        processes. The gap to the next attempt is the time since the
+        publication became final (``claimed_at``, which no automatic attempt
+        moves afterwards), one minute at least: attempts fall about 0, 1, 2,
+        4, 8 and 16 minutes after that moment however late it came.
 
         Args:
             db: Database session. The caller commits.
@@ -396,12 +403,8 @@ class CRUDPlatformReviewPublication:
         """
         model = models.PlatformReviewPublication
         now = _now()
-        finished = (
-            db.query(models.FlowExecution.end_time)
-            .filter(models.FlowExecution.id == execution_id)
-            .scalar()
-        )
-        age = max(now - finished, timedelta(minutes=1)) if finished else None
+        final_since = func.coalesce(model.claimed_at, now)
+        gap = func.greatest(now - final_since, timedelta(minutes=1))
         updated = (
             db.query(model)
             .filter(
@@ -410,10 +413,7 @@ class CRUDPlatformReviewPublication:
                 model.state.in_((STATE_STATUS_ONLY, STATE_SKIPPED)),
                 or_(model.next_attempt_at.is_(None), model.next_attempt_at <= now),
             )
-            .update(
-                {model.next_attempt_at: now + (age or timedelta(minutes=1))},
-                synchronize_session=False,
-            )
+            .update({model.next_attempt_at: now + gap}, synchronize_session=False)
         )
         return updated == 1
 

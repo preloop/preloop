@@ -3814,14 +3814,25 @@ def _claim_recovery_attempt(session: Session, execution_id: Any) -> bool:
 
     The claim is one atomic update of the publication row, so API replicas
     sweeping at the same time make one attempt between them and a restart
-    keeps the schedule. Each claim pushes the next attempt out by the age of
-    the failure, which spaces them roughly 1, 2, 4, 8 and 16 minutes apart
-    inside :data:`RECOVERY_RETRY_WINDOW`.
+    keeps the schedule. Each claim pushes the next attempt out by the time
+    since the publication became final, which spaces attempts about 1, 2, 4,
+    8 and 16 minutes after it inside :data:`RECOVERY_RETRY_WINDOW`. A claim
+    that fails is logged and counts as not taken.
     """
-    claimed = crud.crud_platform_review_publication.claim_recovery_attempt(
-        session, execution_id=execution_id
-    )
-    session.commit()
+    try:
+        claimed = crud.crud_platform_review_publication.claim_recovery_attempt(
+            session, execution_id=execution_id
+        )
+        session.commit()
+    except Exception as error:
+        # One execution's claim must not end a sweep over the others.
+        session.rollback()
+        logger.error(
+            "Automatic review recovery claim failed for %s: %s",
+            execution_id,
+            type(error).__name__,
+        )
+        return False
     return claimed
 
 
