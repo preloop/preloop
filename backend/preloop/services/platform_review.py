@@ -3828,6 +3828,36 @@ def _failed_status_settled(outcome: Mapping[str, Any] | None) -> bool:
     )
 
 
+#: When the sweep may next retry each unstarted recovery: attempts so far and
+#: the earliest next one. Kept in this process only; a restart costs at most
+#: one extra provider read per candidate.
+_RECOVERY_RETRIES: dict[Any, tuple[int, datetime]] = {}
+
+
+def _recovery_retry_due(execution_id: Any, now: datetime | None = None) -> bool:
+    """Space the sweep's retries of one recovery: 1, 2, 4, 8, 16 minutes apart.
+
+    A recovery the provider keeps refusing (a closed pull request, a moved
+    head) would otherwise be asked for on every sweep of the retry window.
+    """
+    now = now or datetime.now(timezone.utc)
+    expired = [
+        key
+        for key, (_, due) in _RECOVERY_RETRIES.items()
+        if now - due > RECOVERY_RETRY_WINDOW
+    ]
+    for key in expired:
+        del _RECOVERY_RETRIES[key]
+    attempts, due = _RECOVERY_RETRIES.get(execution_id, (0, now))
+    if now < due:
+        return False
+    _RECOVERY_RETRIES[execution_id] = (
+        attempts + 1,
+        now + timedelta(minutes=2**attempts),
+    )
+    return True
+
+
 async def _recover_runner_failure(
     session: Session, account_id: Any, execution_id: Any
 ) -> None:
@@ -3891,7 +3921,7 @@ async def sweep_platform_reviews(limit: int = 20) -> int:
                 finished_within=RECOVERY_RETRY_WINDOW,
                 limit=limit,
             )
-            if target not in seen
+            if target not in seen and _recovery_retry_due(target[1])
         ]
         session.commit()
         for account_id, execution_id in targets:

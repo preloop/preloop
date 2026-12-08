@@ -2501,6 +2501,9 @@ def _finish_through_publication(
     """Run the completion path and the sweep on the test's own session."""
     from preloop.models.db import session as db_session_module
 
+    # Each sweep in these tests is due; the spacing has its own test.
+    monkeypatch.setattr(platform_review, "_recovery_retry_due", lambda _id: True)
+
     monkeypatch.setattr(db_session_module, "get_db_session", lambda: iter([world.db]))
     monkeypatch.setattr(world.db, "close", lambda: None)
 
@@ -2510,6 +2513,27 @@ def _finish_through_publication(
         )
 
     return finished
+
+
+def test_sweep_retries_of_one_recovery_are_spaced_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refused recovery is asked for a handful of times, not every sweep."""
+    monkeypatch.setattr(platform_review, "_RECOVERY_RETRIES", {})
+    start = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+    execution_id = uuid4()
+    asked = [
+        minute
+        for minute in range(31)
+        if platform_review._recovery_retry_due(
+            execution_id, start + timedelta(minutes=minute)
+        )
+    ]
+    assert asked == [0, 1, 3, 7, 15]
+    # Another execution is not held back, and old entries are dropped.
+    assert platform_review._recovery_retry_due(uuid4(), start)
+    platform_review._recovery_retry_due(uuid4(), start + timedelta(hours=2))
+    assert len(platform_review._RECOVERY_RETRIES) == 1
 
 
 def _post_failed_runs_as_errors(world: SimpleNamespace) -> None:
