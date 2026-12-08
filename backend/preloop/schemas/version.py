@@ -23,11 +23,17 @@ class VersionInfo(BaseModel):
     )
     min_client_version: str = Field(
         ...,
-        description="Minimum required version for clients connecting to this Preloop server.",
+        description=(
+            "Oldest CLI version this server accepts. Empty means no minimum. "
+            "Older clients are outside the supported range."
+        ),
     )
     max_client_version: str = Field(
         ...,
-        description="Maximum recommended version for clients connecting to this Preloop server.",
+        description=(
+            "Newest CLI version this server accepts. Empty means no upper "
+            "bound: a newer CLI is accepted."
+        ),
     )
     # CLI update-check contract. The Preloop CLI reads these exact keys
     # (cli/internal/version/check.go); without them the CLI can never

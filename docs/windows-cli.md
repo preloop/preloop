@@ -18,8 +18,9 @@ $env:PRELOOP_URL = 'https://preloop.example.com'
 irm https://preloop.ai/install/cli.ps1 | iex
 ```
 
-The installer asks the instance in `PRELOOP_URL` which CLI version it accepts
-and installs that version. To pin a published release, set
+The installer installs the latest published CLI. `PRELOOP_URL` chooses where
+the CLI signs in; it does not choose the binary. The server accepts any CLI
+at or above 1.0.0 and sets no upper bound. To pin a published release, set
 `$env:PRELOOP_VERSION = '1.2.3'`; an explicit `PRELOOP_VERSION` takes
 precedence.
 
@@ -34,9 +35,7 @@ not change Microsoft Defender settings. A matching checksum establishes that
 the download matches the release manifest; it is not a malware verdict or a
 publisher signature.
 
-If the instance does not report a supported version (older releases), the
-installer says so and installs its default. Pin the version your instance
-runs instead:
+To install a specific release instead of the latest:
 
 ```powershell
 $env:PRELOOP_VERSION = '1.2.3'

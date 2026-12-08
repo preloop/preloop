@@ -1,4 +1,8 @@
-"""Public installers pinned to the instance's CLI compatibility contract."""
+"""Public installers.
+
+CLI scripts install the latest published release. The OSS script pins this
+instance. An explicit ``?version=`` redirects to that release asset.
+"""
 
 import logging
 import os
@@ -17,7 +21,7 @@ from fastapi.responses import (
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from preloop.config import MAX_CLIENT_VERSION, settings
+from preloop.config import SERVER_VERSION, settings
 from preloop.installer import RELEASE_VERSION, render_installer
 from preloop.models.crud import crud_audit_log
 from preloop.models.db.session import get_db_session
@@ -83,9 +87,11 @@ def get_installer(
             headers=headers,
         )
     template = files("preloop").joinpath("static", "installers", name)
-    content = render_installer(
-        name, template.read_text(encoding="utf-8"), MAX_CLIENT_VERSION
-    )
+    content = template.read_text(encoding="utf-8")
+    # The CLI is the latest published release. Only the OSS bundle is pinned
+    # to this instance; the server version does not choose the CLI.
+    if script == "oss":
+        content = render_installer(name, content, SERVER_VERSION)
     if script == "cli":
         instance_url = (os.getenv("PRELOOP_URL") or str(request.base_url)).rstrip("/")
         # Include only a public HTTP origin and optional deployment prefix.

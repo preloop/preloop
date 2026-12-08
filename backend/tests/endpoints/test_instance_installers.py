@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import SQLAlchemyError
 
-from preloop.config import MAX_CLIENT_VERSION, settings
+from preloop.config import SERVER_VERSION, settings
 from preloop.models.crud import crud_audit_log
 
 
@@ -25,39 +25,41 @@ def test_instance_installer_default(
     contract = client.get("/api/v1/version").json()
     response = client.get(f"/install/{path}", follow_redirects=False)
     assert response.status_code == 200
-    target = contract["max_client_version"]
-    assert target == contract["server_version"]
+    # 1.0.0 and newer are accepted, with no maximum.
+    assert contract["min_client_version"] == "1.0.0"
+    assert contract["max_client_version"] == ""
     content = response.text
+    if path == "oss":
+        _assert_resolved_default(content, contract["server_version"], explicit=True)
+        return
+    # CLI scripts install the latest published release, not this server.
+    assert SERVER_VERSION not in content
+    assert "releases/latest" in content
     if path.endswith(".ps1"):
-        line = next(
-            line for line in content.splitlines() if line.startswith("$version = ")
-        )
-        assert f"{{ '{target}' }} else {{ $env:PRELOOP_VERSION" in line
+        assert "Get-InstanceClientVersion" not in content
+        assert "{ Get-LatestPreloopVersion -Repo $repo } else" in content
         powershell = shutil.which("pwsh") or shutil.which("powershell")
         if not powershell:
             return
-        command = [powershell, "-NoProfile", "-Command", line + "\n$version"]
-    else:
-        defaults = [
-            line for line in content.splitlines() if line.startswith("PRELOOP_")
-        ]
-        resolver = re.search(r"^resolve_version\(\) \{.*?^\}", content, re.M | re.S)
-        assert resolver
-        command = ["sh", "-ec", "\n".join([*defaults, resolver[0], "resolve_version"])]
-    for override, expected in (("", target), ("v1.0.2", "1.0.2")):
+        line = next(
+            line for line in content.splitlines() if line.startswith("$version = ")
+        )
         result = subprocess.run(
-            command,
+            [powershell, "-NoProfile", "-Command", line + "\n$version"],
             env={
                 **os.environ,
-                "PRELOOP_DEFAULT_VERSION": "",
-                "PRELOOP_VERSION": override,
+                "PRELOOP_VERSION": "v1.0.2",
                 "PRELOOP_DISABLE_TELEMETRY": "true",
             },
             check=True,
             text=True,
             capture_output=True,
         )
-        assert result.stdout.strip() == expected
+        assert result.stdout.strip() == "1.0.2"
+        return
+    assert 'PRELOOP_DEFAULT_VERSION="${PRELOOP_DEFAULT_VERSION:-}"' in content
+    assert "instance_client_version" not in content
+    _assert_resolved_default(content, "", explicit=False)
 
 
 def test_cli_installer_carries_instance_to_a_fresh_shell(
@@ -77,28 +79,50 @@ def test_cli_installer_carries_instance_to_a_fresh_shell(
     assert client.get("/install/cli").status_code == 400
 
 
-def test_instance_cli_route_stays_pinned_to_its_instance(
+def _assert_resolved_default(content: str, empty: str, *, explicit: bool) -> None:
+    """Run the script's version resolver for an explicit pin and, for OSS, the default."""
+    defaults = [line for line in content.splitlines() if line.startswith("PRELOOP_")]
+    resolver = re.search(r"^resolve_version\(\) \{.*?^\}", content, re.M | re.S)
+    assert resolver
+    command = ["sh", "-ec", "\n".join([*defaults, resolver[0], "resolve_version"])]
+    cases = [("v1.0.2", "1.0.2")]
+    if explicit:
+        cases.insert(0, ("", empty))
+    for override, expected in cases:
+        result = subprocess.run(
+            command,
+            env={
+                **os.environ,
+                "PRELOOP_DEFAULT_VERSION": "",
+                "PRELOOP_VERSION": override,
+                "PRELOOP_DISABLE_TELEMETRY": "true",
+            },
+            check=True,
+            text=True,
+            capture_output=True,
+        )
+        assert result.stdout.strip() == expected
+
+
+def test_instance_cli_route_installs_latest(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Older consoles, CLIs and docs links still get the instance's own CLI.
+    """The instance route stamps where to sign in and leaves the CLI unpinned.
 
-    The console now prints the preloop.ai installer with PRELOOP_URL, but the
-    instance routes stay. The stamped origin sits above the version lookup,
-    so a script served by an instance never asks that instance again and
-    keeps the instance's pinned default.
+    The binary is the latest published release. The server version is not
+    embedded, and the script does not ask the instance which CLI it accepts.
     """
     monkeypatch.delenv("PRELOOP_URL", raising=False)
     script = client.get("/install/cli", headers={"host": "example.com"}).text
-    stamp = script.index("installer_instance_url=http://example.com\n")
-    pin = script.index(
-        f'PRELOOP_DEFAULT_VERSION="${{PRELOOP_DEFAULT_VERSION:-{MAX_CLIENT_VERSION}}}"'
-    )
-    lookup = script.index('accepted_version="$(instance_client_version')
-    assert pin < lookup and stamp < lookup
-    assert '"$target_url_for_version" != "${installer_instance_url%/}"' in script
+    assert "installer_instance_url=http://example.com\n" in script
+    assert 'PRELOOP_DEFAULT_VERSION="${PRELOOP_DEFAULT_VERSION:-}"' in script
+    assert "instance_client_version" not in script
+    assert SERVER_VERSION not in script
     windows = client.get("/install/cli.ps1")
     assert windows.status_code == 200
-    assert f"{{ '{MAX_CLIENT_VERSION}' }} else" in windows.text
+    assert "Get-LatestPreloopVersion" in windows.text
+    assert "Get-InstanceClientVersion" not in windows.text
+    assert f"{{ '{SERVER_VERSION}' }}" not in windows.text
 
 
 def test_explicit_installer_release_redirect(client: TestClient) -> None:

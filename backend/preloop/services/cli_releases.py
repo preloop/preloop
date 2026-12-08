@@ -146,12 +146,18 @@ async def cli_release_version(*, pre: bool = False, version: str = "") -> str:
                 logger.warning("CLI release lookup failed: %s", type(exc).__name__)
                 _catalog = ()
                 _expires_at = monotonic() + 60
-    bounds = [_semver_spelling(v) for v in (MIN_CLIENT_VERSION, MAX_CLIENT_VERSION)]
-    if not all(_RELEASE_VERSION.fullmatch(v) for v in bounds):
+    bounds = [
+        _semver_spelling(v) if v else ""
+        for v in (MIN_CLIENT_VERSION, MAX_CLIENT_VERSION)
+    ]
+    if not all(_RELEASE_VERSION.fullmatch(v) for v in bounds if v):
         return ""
-    minimum, maximum = map(_version_order, bounds)
+    minimum, maximum = (_version_order(v) if v else None for v in bounds)
     for candidate, default_channel in _catalog:
-        if not minimum <= _version_order(candidate) <= maximum:
+        order = _version_order(candidate)
+        if (minimum is not None and order < minimum) or (
+            maximum is not None and order > maximum
+        ):
             continue
         if version:
             if version.removeprefix("v") == candidate:

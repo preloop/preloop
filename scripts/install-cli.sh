@@ -5,9 +5,8 @@ set -eu
 PRELOOP_REPO="${PRELOOP_REPO:-preloop/preloop}"
 INSTALL_DIR="${INSTALL_DIR:-}"
 PRELOOP_DEFAULT_VERSION="${PRELOOP_DEFAULT_VERSION:-}"
-# Remember whether the caller chose a version before the default fills it in:
-# only a version the caller did not choose may follow the target instance.
-PRELOOP_VERSION_CHOSEN="${PRELOOP_VERSION:-}"
+# Latest published CLI, unless the caller or a release-asset pin set one.
+# The server version does not choose the binary.
 PRELOOP_VERSION="${PRELOOP_VERSION:-$PRELOOP_DEFAULT_VERSION}"
 # The HTTP endpoint stamps the origin into the script before download.
 installer_instance_url=''
@@ -152,36 +151,6 @@ prompt_default_yes() {
   fi
 }
 
-# instance_client_version prints the newest CLI version the instance at $1
-# accepts (max_client_version from its public /api/v1/version), or nothing
-# when the instance cannot be reached or reports no bound. The request sends
-# no User-Agent or X-Client-* headers, so the instance does not count it as a
-# CLI check-in.
-instance_client_version() {
-  curl -fsS --max-time 10 -A '' "${1%/}/api/v1/version" 2>/dev/null \
-    | sed -n 's/.*"max_client_version":[[:space:]]*"\([^"]*\)".*/\1/p' \
-    | head -n 1 \
-    | LC_ALL=C grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$' || true
-}
-
-# target_instance_url prints the instance this install will sign in to, when
-# that is known before the download: the caller's PRELOOP_URL, or the active
-# account of a CLI that is already installed and configured.
-target_instance_url() {
-  if [ -n "${PRELOOP_URL:-}" ]; then
-    printf '%s\n' "$PRELOOP_URL"
-    return
-  fi
-  [ -f "$HOME/.preloop/config.yaml" ] || return 0
-  existing_bin="${BIN_DIR}/preloop${EXT}"
-  if [ ! -x "$existing_bin" ]; then
-    existing_bin="$(command -v preloop 2>/dev/null || true)"
-  fi
-  [ -n "$existing_bin" ] || return 0
-  DISABLE_VERSION_CHECK=1 "$existing_bin" accounts current 2>/dev/null < /dev/null \
-    | sed -n 's/^API URL: //p' | head -n 1 || true
-}
-
 OS="$(detect_os)"
 ARCH="$(detect_arch)"
 BIN_DIR="$(resolve_install_dir)"
@@ -190,35 +159,10 @@ if [ "$OS" = "windows" ]; then
   EXT=".exe"
 fi
 
-# A CLI only works with an instance whose client range includes it, and the
-# default above is the version of whoever served this script. When the CLI
-# will talk to another instance, install the version that instance accepts.
-# An explicit PRELOOP_VERSION always wins.
-version_note=""
-if [ -z "$PRELOOP_VERSION_CHOSEN" ]; then
-  target_url_for_version="$(target_instance_url)"
-  target_url_for_version="${target_url_for_version%/}"
-  if [ -n "$target_url_for_version" ] && [ "$target_url_for_version" != "${installer_instance_url%/}" ]; then
-    accepted_version="$(instance_client_version "$target_url_for_version")"
-    if [ -n "$accepted_version" ]; then
-      PRELOOP_VERSION="$accepted_version"
-      version_note="the version ${target_url_for_version} accepts"
-    else
-      version_note="fallback"
-    fi
-  fi
-fi
+# Latest published CLI. PRELOOP_VERSION, or a release-asset pin in
+# PRELOOP_DEFAULT_VERSION, still wins. The server version is not consulted.
 VERSION="$(resolve_version)"
 TAG="v${VERSION}"
-case "$version_note" in
-  "") ;;
-  fallback)
-    echo "Installing CLI ${VERSION}: ${target_url_for_version} did not report the CLI version it accepts."
-    ;;
-  *)
-    echo "Installing CLI ${VERSION}, ${version_note}."
-    ;;
-esac
 
 ASSET="preloop-${OS}-${ARCH}${EXT}"
 URL="https://github.com/${PRELOOP_REPO}/releases/download/${TAG}/${ASSET}"

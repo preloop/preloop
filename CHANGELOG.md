@@ -16,6 +16,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `GET /api/v1/runners/{runner_id}/extension-enforcement/device-overlay`: a
   runner reads its device's managed overlay with its own credential.
 
+### Changed
+
+- The server accepts any CLI at or above 1.0.0 and publishes no upper bound:
+  an empty `max_client_version` means a newer CLI is accepted. Installers
+  install the latest published CLI and do not consult the server version. An
+  explicit `PRELOOP_VERSION` still wins, and a release asset stays pinned to
+  that release. A server that still publishes an upper bound refuses a newer
+  CLI; the compatibility error prints the install command with
+  `PRELOOP_VERSION` set to that bound, instead of the unpinned installer that
+  would install the same CLI again.
+
 ### Fixed
 
 - Claude organization route:

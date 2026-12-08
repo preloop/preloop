@@ -50,7 +50,7 @@ irm https://preloop.ai/install/cli.ps1 | iex
 ```
 
 For a self-hosted instance, set `PRELOOP_URL` to your console URL first. The
-installer asks that instance which CLI version it accepts and installs it:
+installer still installs the latest published CLI:
 
 ```powershell
 $env:PRELOOP_URL = 'http://localhost:3000'   # your console URL
@@ -70,7 +70,7 @@ curl -fsSL https://preloop.ai/install/cli | sh
 ```
 
 For a self-hosted instance, set `PRELOOP_URL` to your console URL. The
-installer asks that instance which CLI version it accepts and installs it:
+installer still installs the latest published CLI:
 
 ```bash
 curl -fsSL https://preloop.ai/install/cli | PRELOOP_URL='http://localhost:3000' sh

@@ -34,9 +34,9 @@ trap cleanup EXIT INT TERM
 
 export PRELOOP_DISABLE_TELEMETRY=true
 
-# Stub instance: GET /api/v1/version answers with the max_client_version in
-# $TEST_ROOT/accepts (no bound when the file is empty) and logs the request
-# headers, so the test can check what the lookup sends.
+# Stub instance: GET /api/v1/version answers from $TEST_ROOT/version.json when
+# that file exists, otherwise from the max_client_version in $TEST_ROOT/accepts.
+# The installer must not call it. The log shows a regression that does.
 cat > "$TEST_ROOT/stub.py" <<'EOF'
 import http.server, json, os, sys
 root = sys.argv[1]
@@ -46,11 +46,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             log.write(self.path + "\n" + str(self.headers) + "\n")
         if self.path != "/api/v1/version":
             self.send_response(404); self.end_headers(); return
-        accepts = open(os.path.join(root, "accepts")).read().strip()
-        body = {"server_version": accepts or "0.9.0"}
-        if accepts:
-            body["min_client_version"] = body["max_client_version"] = accepts
-        data = json.dumps(body).encode()
+        preset = os.path.join(root, "version.json")
+        if os.path.exists(preset):
+            data = open(preset, "rb").read()
+        else:
+            accepts = open(os.path.join(root, "accepts")).read().strip()
+            body = {"server_version": accepts or "0.9.0"}
+            if accepts:
+                body["min_client_version"] = body["max_client_version"] = accepts
+            data = json.dumps(body).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
@@ -159,15 +163,16 @@ downloaded() {
   grep -q "/releases/download/v$1/preloop-" "$TEST_ROOT/github.log"
 }
 
-# 1. PRELOOP_URL to an instance that reports a version installs that version.
+# 1. The target instance's version does not choose the CLI. A pinned script
+# default holds, and the instance is not asked.
 echo "1.4.2" > "$TEST_ROOT/accepts"
 run_installer instance PRELOOP_DEFAULT_VERSION=2.0.0 PRELOOP_URL="$STUB_URL"
-check "instance version downloaded" downloaded 1.4.2
-check "instance version installed" grep -q "^Installed preloop 1.4.2 " "$TEST_ROOT/instance.out"
-check "instance version verified" grep -q "SHA256 verified" "$TEST_ROOT/instance.out"
-check "instance version explained" grep -qx "Installing CLI 1.4.2, the version $STUB_URL accepts." "$TEST_ROOT/instance.out"
-check "lookup sends no User-Agent" sh -c "! grep -qi '^user-agent:' '$TEST_ROOT/requests.log'"
-check "lookup sends no client headers" sh -c "! grep -qi '^x-client-' '$TEST_ROOT/requests.log'"
+check "server version ignored" downloaded 2.0.0
+check "pinned default installed" grep -q "^Installed preloop 2.0.0 " "$TEST_ROOT/instance.out"
+check "pinned default verified" grep -q "SHA256 verified" "$TEST_ROOT/instance.out"
+check "instance not asked" sh -c "! grep -q /api/v1/version '$TEST_ROOT/requests.log'"
+check "no acceptance note" sh -c "! grep -q accepts '$TEST_ROOT/instance.out'"
+check "no missing-version warning" sh -c "! grep -q 'did not report' '$TEST_ROOT/instance.out'"
 
 # 2. An explicit PRELOOP_VERSION wins and the instance is not asked.
 run_installer explicit PRELOOP_DEFAULT_VERSION=2.0.0 PRELOOP_URL="$STUB_URL" PRELOOP_VERSION=v1.0.2
@@ -175,16 +180,29 @@ check "explicit version downloaded" downloaded 1.0.2
 check "explicit version: instance not asked" sh -c "! grep -q /api/v1/version '$TEST_ROOT/requests.log'"
 check "explicit version: no note" sh -c "! grep -q '^Installing CLI' '$TEST_ROOT/explicit.out'"
 
-# 3. An unreachable instance keeps the default and says so.
+# 3. An unreachable instance is irrelevant: the script default is installed,
+# with no warning that the instance failed to report a version.
 run_installer unreachable PRELOOP_DEFAULT_VERSION=2.0.0 PRELOOP_URL="$DEAD_URL"
 check "unreachable: default downloaded" downloaded 2.0.0
-check "unreachable: explained" grep -qx "Installing CLI 2.0.0: $DEAD_URL did not report the CLI version it accepts." "$TEST_ROOT/unreachable.out"
+check "unreachable: no warning" sh -c "! grep -q 'did not report' '$TEST_ROOT/unreachable.out'"
 
-# 4. An older instance without a bound keeps the default and says so.
-: > "$TEST_ROOT/accepts"
-run_installer unbounded PRELOOP_DEFAULT_VERSION=2.0.0 PRELOOP_URL="$STUB_URL"
-check "no bound: default downloaded" downloaded 2.0.0
-check "no bound: explained" grep -qx "Installing CLI 2.0.0: $STUB_URL did not report the CLI version it accepts." "$TEST_ROOT/unbounded.out"
+# 4. An instance that accepts 1.0.0 and newer, with no maximum, does not
+# change an unpinned install. The CLI is the latest published release.
+printf '%s\n' '{"server_version":"9.9.9","min_client_version":"1.0.0","max_client_version":""}' > "$TEST_ROOT/version.json"
+run_installer floor PRELOOP_URL="$STUB_URL"
+rm -f "$TEST_ROOT/version.json"
+check "floor: latest downloaded" downloaded 7.7.7
+check "floor: instance not asked" sh -c "! grep -q /api/v1/version '$TEST_ROOT/requests.log'"
+check "floor: no warning" sh -c "! grep -q 'did not report' '$TEST_ROOT/floor.out'"
+
+# 4b. A released server that still pins min and max to itself (1.0.1) also
+# does not choose the binary. The CLI error names PRELOOP_VERSION for that
+# bound; the installer keeps installing the latest release.
+printf '%s\n' '{"server_version":"1.0.1","min_client_version":"1.0.1","max_client_version":"1.0.1"}' > "$TEST_ROOT/version.json"
+run_installer bounded PRELOOP_URL="$STUB_URL"
+rm -f "$TEST_ROOT/version.json"
+check "bounded server: latest downloaded" downloaded 7.7.7
+check "bounded server: instance not asked" sh -c "! grep -q /api/v1/version '$TEST_ROOT/requests.log'"
 
 # 5. No PRELOOP_URL and no configured CLI behaves as before: the default.
 echo "1.4.2" > "$TEST_ROOT/accepts"
@@ -213,7 +231,8 @@ printf "api_url: '%s'\n" "$STUB_URL" > "$TEST_ROOT/$name/home/.preloop/config.ya
 cp "$TEST_ROOT/fixture-preloop" "$TEST_ROOT/$name/install/preloop"
 chmod +x "$TEST_ROOT/$name/install/preloop"
 run_installer configured PRELOOP_DEFAULT_VERSION=2.0.0 FIXTURE_ACCOUNT_URL="$STUB_URL"
-check "configured: instance version downloaded" downloaded 1.4.2
+check "configured: script default downloaded" downloaded 2.0.0
+check "configured: instance version not asked" sh -c "! grep -q /api/v1/version '$TEST_ROOT/requests.log'"
 
 echo "Passed: $pass, Failed: $fail"
 [ "$fail" -eq 0 ]

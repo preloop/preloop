@@ -43,9 +43,10 @@ curl -fsSL https://preloop.ai/install/cli | PRELOOP_URL='https://preloop.example
 $env:PRELOOP_URL = 'https://preloop.example.com'; irm https://preloop.ai/install/cli.ps1 | iex
 ```
 
-The installer asks that instance which CLI version it accepts and installs
-that version. An unpublished development version needs a CLI built from the
-matching source. An explicit `PRELOOP_VERSION` overrides the installer default.
+The installer installs the latest published CLI. The server accepts any CLI
+at or above 1.0.0 and sets no upper bound, so the binary does not follow the
+server version. An unpublished development build still needs a CLI built from
+that source. An explicit `PRELOOP_VERSION` overrides the installer default.
 
 See [docs/windows-cli.md](../docs/windows-cli.md) for Defender false-positive
 recovery and Git Bash `i686` architecture issues.

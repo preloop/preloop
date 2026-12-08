@@ -39,26 +39,43 @@ func checkInstanceCompatibility(origin string) error {
 	if info.Accepts(version.Version) {
 		return nil
 	}
-	return fmt.Errorf("CLI %s is outside this instance's supported range (%s to %s), so run %s", version.Version, info.MinClientVersion, info.MaxClientVersion, instanceInstallCommand(origin, runtime.GOOS))
+	return fmt.Errorf("CLI %s is outside this instance's supported range (%s to %s), so run %s", version.Version, info.MinClientVersion, info.MaxClientVersion, instanceInstallCommand(origin, runtime.GOOS, info.MaxClientVersion))
 }
 
 // cloudOrigin hosts the CLI installer for every instance.
 const cloudOrigin = "https://preloop.ai"
 
-// instanceInstallCommand is the command that installs the CLI version the
-// instance at origin accepts. The installer always comes from preloop.ai;
-// PRELOOP_URL makes it ask that instance which version to install.
-func instanceInstallCommand(origin, goos string) string {
+// instanceInstallCommand is the recovery install. The script comes from
+// preloop.ai and installs the latest release unless pin is set. pin is the
+// instance's max_client_version: an older server that still publishes an
+// upper bound refuses a newer CLI, and re-running the installer without the
+// pin would install that same CLI again.
+func instanceInstallCommand(origin, goos, pin string) string {
 	origin = strings.TrimRight(origin, "/")
+	pin = strings.TrimPrefix(strings.TrimSpace(pin), "v")
 	if goos == "windows" {
 		command := "irm " + cloudOrigin + "/install/cli.ps1 | iex"
-		if origin == cloudOrigin {
+		var sets []string
+		if origin != cloudOrigin {
+			sets = append(sets, "$env:PRELOOP_URL = '"+strings.ReplaceAll(origin, "'", "''")+"'")
+		}
+		if pin != "" {
+			sets = append(sets, "$env:PRELOOP_VERSION = '"+strings.ReplaceAll(pin, "'", "''")+"'")
+		}
+		if len(sets) == 0 {
 			return command
 		}
-		return "$env:PRELOOP_URL = '" + strings.ReplaceAll(origin, "'", "''") + "'; " + command
+		return strings.Join(sets, "; ") + "; " + command
 	}
-	if origin == cloudOrigin {
+	var env []string
+	if origin != cloudOrigin {
+		env = append(env, "PRELOOP_URL="+shellQuoteArg(origin))
+	}
+	if pin != "" {
+		env = append(env, "PRELOOP_VERSION="+shellQuoteArg(pin))
+	}
+	if len(env) == 0 {
 		return "curl -fsSL " + cloudOrigin + "/install/cli | sh"
 	}
-	return "curl -fsSL " + cloudOrigin + "/install/cli | PRELOOP_URL=" + shellQuoteArg(origin) + " sh"
+	return "curl -fsSL " + cloudOrigin + "/install/cli | " + strings.Join(env, " ") + " sh"
 }
