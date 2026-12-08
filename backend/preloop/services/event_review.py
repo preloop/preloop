@@ -531,11 +531,18 @@ async def build_event_review_binding(
 def native_review_recovery_source(
     execution: models.FlowExecution,
 ) -> EventReviewBinding | None:
-    """Identify an original, failed, resultless same-repository App review."""
+    """Identify an original, failed, resultless same-repository App review.
+
+    A container that started and then died leaves runtime facts in ``result``
+    (its termination record). That is not a review result, so such a run is
+    as recoverable as one that never started.
+    """
+    from preloop.services.review_completion_evidence import result_availability
+
     if (
         execution.status not in {"FAILED", "ERROR", "TIMEOUT", "TIMED_OUT"}
         or execution.end_time is None
-        or execution.result is not None
+        or result_availability(execution) != "absent"
         or execution.retry_of_execution_id is not None
         or execution.ci_principal_id is not None
         or execution.initiating_ci_key_id is not None
@@ -632,7 +639,11 @@ def authorize_event_review(
         # do is decided by the explicit checks below against the flow as it
         # is now, exactly as for the event-started run it replaces.
         if source is None or source != binding.model_copy(
-            update={"source": "tracker_event", "recovery_requested_by": None}
+            update={
+                "source": "tracker_event",
+                "recovery_requested_by": None,
+                "recovery_automatic": False,
+            }
         ):
             raise PlatformReviewError("admission_revoked")
     elif execution.retry_of_execution_id is not None:

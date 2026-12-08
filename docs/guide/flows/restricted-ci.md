@@ -1597,7 +1597,9 @@ the runner could not start it, the same request on the original execution
 starts another one. If the recovery finished with a result and did not
 succeed, the API returns HTTP 409 with its execution ID.
 
-This action applies to a finished, failed hosted App review without a captured result.
+This action applies to a finished, failed hosted App review without a captured
+result. A run whose container started and then died (a failed setup command,
+a crash, an out-of-memory kill) has no review result and qualifies as well.
 The PR must still be open in the original repository, with the original head,
 base commit, base branch and draft state. The flow may have been edited since
 the failed run, such as a project added to or removed from a shared flow. The
@@ -1609,6 +1611,19 @@ Fork reviews cannot use this action. The recovered execution uses the same
 read-only checkout and publication checks, and records the originating
 execution and the requesting operator. Generic **Retry run** remains for
 other execution types.
+
+**Runner failures are recovered automatically.** When a hosted App review
+ends without a result because the runner failed (`runner_unavailable`: the
+agent container was never started; `runner_error`: the container was lost),
+Preloop starts the same recovery itself, with no operator. The recovery is a
+new execution with a fresh timeout budget and passes every check above. It
+is tried up to `NATIVE_REVIEW_AUTOMATIC_RECOVERIES` times per review
+(default 2, operator recoveries included; 0 turns it off). The failed run
+posts its error status first, and the recovery replaces it when it posts.
+The execution page shows such a run as recovered by Preloop after a runner
+failure. Failures of the flow or of the reviewer (a timeout after the agent
+started, a failed setup command, an error verdict) are not rerun
+automatically.
 
 ### Posting modes
 

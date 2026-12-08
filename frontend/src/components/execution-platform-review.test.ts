@@ -75,6 +75,12 @@ describe('execution-platform-review', () => {
     expect(q(recovery, '[data-source]').textContent.trim()).to.equal(
       'GitHub App review recovered by an operator'
     );
+    const automatic = await mount(
+      record({ source: 'operator_recovery', recovery: 'automatic' })
+    );
+    expect(q(automatic, '[data-source]').textContent.trim()).to.equal(
+      'GitHub App review recovered by Preloop after a runner failure'
+    );
     const ciRun = await mount(record({ source: 'restricted_ci' }));
     expect(q(ciRun, '[data-source]').textContent.trim()).to.equal(
       'Started by a restricted CI identity'

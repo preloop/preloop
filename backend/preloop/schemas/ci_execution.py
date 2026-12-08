@@ -173,17 +173,23 @@ class EventReviewBinding(BaseModel):
     )
 
     recovery_requested_by: UUID | None = None
+    #: True when Preloop started the recovery itself after a runner failure.
+    #: Such a recovery names no operator.
+    recovery_automatic: bool = False
 
     @model_validator(mode="after")
     def validate_recovery_source(self) -> "EventReviewBinding":
-        """Require a recorded operator for recovery and exclude fork reviews."""
+        """Require recovery provenance and exclude fork reviews.
+
+        A recovery names the operator who asked for it or is marked
+        automatic, never both and never neither.
+        """
         if self.source == "operator_recovery":
             if (
                 self.recovery_requested_by is None
-                or self.fork_label_event_id is not None
-            ):
+            ) != self.recovery_automatic or self.fork_label_event_id is not None:
                 raise ValueError("Invalid operator recovery provenance")
-        elif self.recovery_requested_by is not None:
+        elif self.recovery_requested_by is not None or self.recovery_automatic:
             raise ValueError("Tracker events do not have a recovery operator")
         return self
 

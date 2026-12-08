@@ -3441,6 +3441,14 @@ def review_source(execution: Any) -> str | None:
     return None
 
 
+def review_recovery(execution: Any) -> str | None:
+    """Say who started a recovered review: an operator or Preloop itself."""
+    binding = getattr(execution, "ci_review_binding", None)
+    if review_source(execution) != "operator_recovery":
+        return None
+    return "automatic" if binding.get("recovery_automatic") is True else "operator"
+
+
 def _record_posted_by(
     db: Session, execution_id: Any, posted_by: str, *, source: str | None = None
 ) -> None:
@@ -3742,6 +3750,7 @@ def platform_review_projection(
             "attempts": 0,
             "retry_scheduled": False,
             "source": review_source(execution),
+            "recovery": review_recovery(execution),
         }
     else:
         payload = {
@@ -3764,6 +3773,7 @@ def platform_review_projection(
             "attempts": row.attempts,
             "retry_scheduled": bool(row.retryable and row.next_attempt_at is not None),
             "source": review_source(execution),
+            "recovery": review_recovery(execution),
         }
     if with_evidence:
         payload["tool_evidence"] = counts
@@ -3786,11 +3796,39 @@ async def publish_finished_execution(*, account_id: Any, execution_id: Any) -> N
 
     session = next(get_db_session())
     try:
-        await publish_platform_review(
-            session, account_id=account_id, execution_id=execution_id
-        )
+        try:
+            await publish_platform_review(
+                session, account_id=account_id, execution_id=execution_id
+            )
+        finally:
+            await _recover_runner_failure(session, account_id, execution_id)
     finally:
         session.close()
+
+
+async def _recover_runner_failure(
+    session: Session, account_id: Any, execution_id: Any
+) -> None:
+    """Have Preloop rerun a review its runner failed; never raise.
+
+    The failed run's status is posted first, so the pull request shows an
+    error only until the recovery posts its own. Repeating this for the same
+    execution starts nothing new.
+    """
+    try:
+        from preloop.services.native_review_recovery import recover_runner_failure
+
+        session.rollback()
+        await recover_runner_failure(
+            session, account_id=account_id, execution_id=execution_id
+        )
+    except Exception as error:
+        session.rollback()
+        logger.error(
+            "Automatic review recovery failed for %s: %s",
+            execution_id,
+            type(error).__name__,
+        )
 
 
 async def sweep_platform_reviews(limit: int = 20) -> int:
@@ -3824,6 +3862,8 @@ async def sweep_platform_reviews(limit: int = 20) -> int:
             except Exception:
                 session.rollback()
                 logger.error("Platform review sweep failed for %s", execution_id)
+            # A completion-time publication cut short never reached recovery.
+            await _recover_runner_failure(session, account_id, execution_id)
     finally:
         session.close()
     return attempted

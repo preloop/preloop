@@ -1,5 +1,6 @@
 """Start an audited same-candidate recovery of a failed native App review."""
 
+import logging
 from typing import Any
 from uuid import UUID
 
@@ -30,6 +31,13 @@ from preloop.services.platform_review import (
 from preloop.services.read_only_review import validate_read_only_flow
 from preloop.sync.event_normalizer import attach_trigger_subject, extract_filter_fields
 from preloop.sync.services.event_bus import get_nats_client
+
+logger = logging.getLogger(__name__)
+
+#: Failure categories that are the runner's fault, never the flow's or the
+#: reviewer's: rerunning the same candidate can succeed without any change by
+#: the customer. Everything else is left to an operator.
+AUTOMATIC_RECOVERY_CATEGORIES = frozenset({"runner_unavailable", "runner_error"})
 
 
 class NativeReviewRecoveryExhaustedError(Exception):
@@ -78,10 +86,14 @@ def _reserve_recovery(
     validated_revision: int,
     original_id: UUID,
     binding: EventReviewBinding,
-    operator_id: UUID,
+    operator_id: UUID | None,
     event: dict[str, Any],
+    attempt_limit: int | None = None,
 ) -> tuple[models.FlowExecution, bool]:
     """Serialize reservation and insert under the flow revision that was checked.
+
+    ``operator_id`` is None for a recovery Preloop starts itself, which is
+    also bounded by ``attempt_limit`` recoveries of the original in total.
 
     The original run may predate the current flow revision. The revision that
     must not move is the one this request validated the filter, pre-check and
@@ -97,6 +109,8 @@ def _reserve_recovery(
     )
     if attempts and _stands(attempts[-1]):
         return attempts[-1], False
+    if attempt_limit is not None and len(attempts) >= attempt_limit:
+        raise EventReviewDeniedError("automatic_recovery_exhausted")
     if revision is None or revision != validated_revision:
         raise EventReviewDeniedError("flow_revision_changed")
     original = executions.get(
@@ -116,7 +130,11 @@ def _reserve_recovery(
         raise EventReviewDeniedError("competing_review_exists")
 
     recovered = binding.model_copy(
-        update={"source": "operator_recovery", "recovery_requested_by": operator_id}
+        update={
+            "source": "operator_recovery",
+            "recovery_requested_by": operator_id,
+            "recovery_automatic": operator_id is None,
+        }
     )
     event = prepare_execution_routing(db, flow, event)
     attach_trigger_subject(event)
@@ -139,14 +157,35 @@ def _reserve_recovery(
 
 
 async def recover_native_review(
-    db: Session, *, original: models.FlowExecution, operator: models.User
+    db: Session,
+    *,
+    original: models.FlowExecution,
+    operator: models.User | None,
+    attempt_limit: int | None = None,
 ) -> tuple[models.FlowExecution, bool]:
-    """Verify the original admission and persist an idempotent recovery reservation."""
+    """Verify the original admission and persist an idempotent recovery reservation.
+
+    Args:
+        db: Database session.
+        original: The failed, resultless App review to run again.
+        operator: The account user who asked, or None when Preloop recovers
+            a runner failure itself.
+        attempt_limit: For an automatic recovery, the most recoveries the
+            original may have in total.
+
+    Returns:
+        The recovery execution and whether this call reserved it.
+
+    Raises:
+        EventReviewDeniedError: The review may not be recovered now.
+        NativeReviewRecoveryExhaustedError: The latest recovery finished with
+            a result and did not succeed.
+    """
     binding = native_review_recovery_source(original)
     if binding is None:
         raise EventReviewDeniedError("original_not_recoverable")
     original_id = original.id
-    operator_id = operator.id
+    operator_id = operator.id if operator is not None else None
     flow = crud.crud_flow.get(db, id=binding.flow_id, account_id=binding.account_id)
     if flow is None:
         raise EventReviewDeniedError("original_not_recoverable")
@@ -159,9 +198,15 @@ async def recover_native_review(
         validate_platform_review_flow(flow)
     except ValueError:
         raise EventReviewDeniedError("configuration_invalid") from None
-    ctx = AuthorizationContext(account_id=operator.account_id, db=db, user=operator)
     trigger = FlowTriggerService(db)
-    await trigger._authorize_flow_run(flow, ctx)
+    # Without an operator the run is authorized as the event that started the
+    # original was: by the account's own flow policy.
+    await trigger._authorize_flow_run(
+        flow,
+        AuthorizationContext(account_id=operator.account_id, db=db, user=operator)
+        if operator is not None
+        else None,
+    )
     if trigger._flows_halted(flow.account_id):
         raise FlowHaltActiveError("Flow executions are halted")
     attempts = crud.crud_flow_execution.list_native_review_recoveries(
@@ -198,7 +243,86 @@ async def recover_native_review(
         binding=binding,
         operator_id=operator_id,
         event=event,
+        attempt_limit=attempt_limit,
     )
+
+
+async def recover_runner_failure(
+    db: Session, *, account_id: Any, execution_id: Any
+) -> models.FlowExecution | None:
+    """Rerun a hosted App review that the runner failed, without an operator.
+
+    Called when an execution finishes. Acts only on a failed, resultless
+    review whose failure category is the runner's, and only while the review
+    has had fewer recoveries than ``native_review_automatic_recoveries``.
+    The rerun is an ordinary recovery: a new execution with a fresh timeout
+    budget, admitted by the same checks, publishing on the same candidate.
+
+    Args:
+        db: Database session.
+        account_id: Account that owns the execution.
+        execution_id: Execution that just reached a terminal status.
+
+    Returns:
+        The recovery that was started, or None when none applies.
+    """
+    from preloop.config import settings
+    from preloop.services.event_review import is_native_review_recovery_key
+
+    limit = int(settings.native_review_automatic_recoveries)
+    if limit <= 0:
+        return None
+    executions = crud.crud_flow_execution
+    finished = executions.get(db, id=execution_id, account_id=str(account_id))
+    if (
+        finished is None
+        or finished.failure_category not in AUTOMATIC_RECOVERY_CATEGORIES
+    ):
+        return None
+    original = finished
+    if finished.retry_of_execution_id is not None:
+        # A recovery that the runner failed too: recover its original again.
+        if not is_native_review_recovery_key(
+            finished.webhook_delivery_key, finished.retry_of_execution_id
+        ):
+            return None
+        original = executions.get(
+            db, id=finished.retry_of_execution_id, account_id=str(account_id)
+        )
+        if original is None:
+            return None
+    try:
+        row, created = await recover_native_review(
+            db, original=original, operator=None, attempt_limit=limit
+        )
+    except (
+        EventReviewDeniedError,
+        PlatformReviewError,
+        NativeReviewRecoveryExhaustedError,
+        PermissionError,
+        FlowHaltActiveError,
+    ) as error:
+        logger.info(
+            "No automatic recovery of review %s: %s",
+            original.id,
+            getattr(error, "reason", None) or type(error).__name__,
+        )
+        return None
+    if not created:
+        return None
+    logger.warning(
+        "Recovering review %s automatically after %s as execution %s",
+        original.id,
+        finished.failure_category,
+        row.id,
+    )
+    await FlowTriggerService(db)._start_flow_execution(
+        flow=row.flow,
+        event_data=row.trigger_event_details,
+        nats_client=await get_nats_client(),
+        precreated_execution=row,
+    )
+    return row
 
 
 def dispatch_native_review_recovery(
@@ -240,6 +364,8 @@ def _stands(row: models.FlowExecution) -> bool:
     terminal = CRUDFlowExecution.TERMINAL_EXECUTION_STATUSES | {"ERROR"}
     if row.status not in terminal or row.status == "SUCCEEDED":
         return True
-    if row.result is None:
+    from preloop.services.review_completion_evidence import result_availability
+
+    if result_availability(row) == "absent":
         return False
     raise NativeReviewRecoveryExhaustedError(row.id)
