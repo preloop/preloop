@@ -7,7 +7,7 @@ from collections.abc import Callable
 from typing import Any
 from uuid import UUID, NAMESPACE_URL, uuid5
 
-from sqlalchemy import String, and_, cast, func, or_, tuple_
+from sqlalchemy import String, and_, cast, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 
 from sqlalchemy.orm import Session
@@ -597,22 +597,22 @@ def _gateway_coverage(
         usage.flow_execution_id == execution_id,
         or_(summary, imported).is_not(True),
     )
-    captured = db.query(log.id).filter(
+    expected = expected_query.count()
+    if not expected:
+        return 0, 0, []
+    captured = select(log.id).where(
         log.execution_id == execution_id,
         log.log_type == EVIDENCE_TYPE,
         log.metadata_["source"].astext == "gateway",
         log.metadata_["api_usage_id"].astext == cast(usage.id, String),
     )
-    missing_record = ~captured.exists()
-    expected, missing = expected_query.with_entities(
-        func.count(), func.count().filter(missing_record)
-    ).one()
+    missing_query = expected_query.filter(~captured.exists())
+    missing = missing_query.count()
 
     details: list[dict[str, str | int]] = []
     if include_details and missing:
         rows = (
-            expected_query.with_entities(usage.id, usage.status_code)
-            .filter(missing_record)
+            missing_query.with_entities(usage.id, usage.status_code)
             .order_by(usage.timestamp, usage.id)
             .limit(MAX_MISSING_GATEWAY_REQUEST_DETAILS)
             .all()
