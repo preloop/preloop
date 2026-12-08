@@ -677,7 +677,12 @@ class CRUDDiscoveryDevice:
         )
 
     def fold_linked_plugin_profiles(
-        self, db: Session, *, account_id: UUID, fingerprint: str
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        fingerprint: str,
+        reporting_device: models.ClaudeOrgDevice | None = None,
     ) -> None:
         """Make a bootstrapped machine one device with one Claude Code.
 
@@ -693,6 +698,8 @@ class CRUDDiscoveryDevice:
             db: Active report transaction.
             account_id: Reporting account.
             fingerprint: The runner's workstation fingerprint.
+            reporting_device: Owning device for an organization runner.
+                Its report can fold only that OS user's plugin profile.
         """
         plugin = models.ClaudeOrgDevice
         devices = list(
@@ -708,6 +715,8 @@ class CRUDDiscoveryDevice:
         rank = {"new": 0, "ignored": 1, CANDIDATE_STATUS_ONBOARDED: 2}
         plugin_hashes = {d.user_ref for d in devices}
         for device in devices:
+            if reporting_device is not None and device.id != reporting_device.id:
+                continue
             self._drop_plugin_observations(db, device=device)
             rows = list(
                 db.scalars(
@@ -720,6 +729,8 @@ class CRUDDiscoveryDevice:
             )
             mine = [r for r in rows if r.config_path_hash == device.user_ref]
             others = [r for r in rows if r.config_path_hash not in plugin_hashes]
+            if reporting_device is not None and device.enrollment_os_user:
+                others = [r for r in others if r.os_user == device.enrollment_os_user]
             if len(others) != 1:
                 continue
             if len(mine) != 1:

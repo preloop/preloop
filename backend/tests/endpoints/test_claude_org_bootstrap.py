@@ -580,3 +580,47 @@ def test_org_route_enrollment_names_agent_from_bootstrap_device(
     )
     assert agent.display_name == "Claude Code on example-host"
     assert agent.name_is_default is True
+
+
+def test_org_route_names_each_bootstrapped_os_user_on_one_host(
+    real_client: TestClient, db_session: Session, org: dict
+) -> None:
+    """Inventory-only runners link the candidate belonging to their own OS user."""
+    runners = []
+    for user in ("jane", "alex"):
+        claim = _claim(
+            real_client,
+            org["key"],
+            _claim_body(org["id"], user_ref=hashlib.sha256(user.encode()).hexdigest()),
+        )
+        assert claim.status_code == 200, claim.text
+        exchange = real_client.post(
+            BOOTSTRAP,
+            json=_exchange_body(
+                device={"hostname": "Shared.Example.com", "os_user": user}
+            ),
+            headers=_auth(claim.json()["token"]),
+        )
+        assert exchange.status_code == 200, exchange.text
+        runners.append(exchange.json())
+
+    for runner in runners:
+        report = real_client.post(
+            f"/api/v1/runners/{runner['runner_id']}/discovery-reports",
+            json={
+                "workstation_fingerprint": FINGERPRINT,
+                "candidates": [
+                    {"agent_kind": "claude_code", "config_path_hash": "c" * 64},
+                ],
+            },
+            headers=_auth(runner["runner_token"]),
+        )
+        assert report.status_code == 202, report.text
+
+    agents = db_session.query(models.ManagedAgent).filter_by(
+        session_source_type="claude_org_device"
+    )
+    assert {agent.display_name for agent in agents} == {
+        "Claude Code on shared",
+        "Claude Code on shared (alex)",
+    }

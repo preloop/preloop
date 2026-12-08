@@ -7,7 +7,7 @@
 # block, so an execution policy that forbids script files does not stop them.
 
 $ErrorActionPreference = 'Stop'
-$script:PluginVersion = '0.2.3'
+$script:PluginVersion = '0.2.4'
 # A stateless parent hands its token to the bootstrap starter it runs.
 $script:StatelessToken = [string]$env:PRELOOP_STATELESS_TOKEN
 $script:ScriptDir = Join-Path $env:CLAUDE_PLUGIN_ROOT 'scripts'

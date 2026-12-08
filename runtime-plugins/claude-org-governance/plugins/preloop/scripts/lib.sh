@@ -8,7 +8,7 @@
 # ${TMPDIR:-/tmp}/preloop-<device>-<uid> cache instead of CLAUDE_PLUGIN_DATA),
 # and never touch Claude Code settings.
 
-PRELOOP_PLUGIN_VERSION="0.2.3"
+PRELOOP_PLUGIN_VERSION="0.2.4"
 TAB=$(printf '\t')
 NL='
 '
