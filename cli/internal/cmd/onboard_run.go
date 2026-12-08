@@ -594,7 +594,7 @@ func agentCountLabel(count int) string {
 }
 
 // againCommands reproduces each agent's reviewed model and hook choices.
-// An unattended full run needs an explicit --approvals to retain existing gates.
+// Full replay uses the level default for approval hooks and records opt-outs.
 func (r *onboardRun) againCommands(plan onboardPlan) (commands []string, asksOnce bool) {
 	if len(r.sel.withoutModel) > 0 {
 		// A single invocation cannot express different levels for different agents.

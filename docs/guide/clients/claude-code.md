@@ -65,8 +65,10 @@ by a running session.
 
 ## Native approval waits
 
-The hook inherits the account's **Native tool approvals** mode, whose default
-is **Enforce**. Shell commands, file edits, **Skill**, **ToolSearch**, and
+The hook inherits the account's **Native tool approvals** mode. New accounts
+start with **Off: auto-approve (recorded)**. Existing accounts keep their
+setting. An unset account setting falls back to **Enforce**. Shell commands,
+file edits, **Skill**, **ToolSearch**, and
 **Agent** subagent calls can wait for a human when policy asks for approval.
 Allow and deny rules still apply. Approve pending calls on the Preloop Console's
 **Approvals** page. Frequent skill or subagent calls can repeatedly stop an
@@ -80,8 +82,8 @@ preserved. Expiry denies the call.
 
 For recording without human waits, set **Off: auto-approve (recorded)** under
 the agent's **Native tool approvals** in the Console. Escalated calls are
-recorded as auto-approved; deny rules still apply. Choosing No at onboarding
-omits the native approval hook and its recording.
+recorded as auto-approved, and explicit rules still apply. Use
+`--no-approvals` to skip or remove the native approval hook during full onboarding.
 
 ## Gateway evidence and offboarding
 
@@ -226,7 +228,8 @@ Useful flags (see `preloop agents onboard --help`):
 | `--dry-run` | Preview the planned account and config changes without writing anything |
 | `--yes` / `-y` | Skip confirmation prompts |
 | `--all` | Onboard every discovered agent |
-| `--approvals` | Also install the native tool-permission hook (see below) |
+| `--approvals` | Choose native tool governance with MCP and approval hooks |
+| `--no-approvals` | Skip or remove the approval hook in full onboarding |
 | `--pin-model-families` | Persist stock family pins when gateway autoregistration is disabled. API-key onboarding uses these pins by default. |
 | `--skip-live-validate` | Skip the post-onboarding direct gateway probe |
 | `--tags key=value` | Add key-value tags to the enrolled agent |
@@ -257,8 +260,8 @@ After onboarding, `~/.claude.json` contains a managed user-scoped entry like:
 }
 ```
 
-`~/.claude/settings.json` holds the gateway `env` settings and, with
-`--approvals`, the approval hook.
+Full onboarding writes the gateway `env` settings and the native approval
+hook to `~/.claude/settings.json`.
 
 !!! note "Configuration file location"
     Preloop treats `~/.claude/settings.json` as Claude Code's primary configuration file. `~/.claude/mcp-servers.json` is only read as a legacy fallback when `settings.json` is absent. The managed MCP server is registered at user scope by editing `~/.claude.json` directly; the CLI does not run `claude mcp add`.
@@ -286,15 +289,17 @@ You can also open the **Agents** page in the Preloop Console (`/console/agents`)
 
 ## Native tool approvals (PreToolUse hook)
 
-Claude Code has powerful native tools (shell, file edits) that never pass through an MCP server. To govern those too, onboard with:
+Full onboarding installs the native approval hook for Claude Code. Use
+`preloop agents onboard "Claude Code" --level native` for MCP and approval
+hooks without model routing, or `--no-approvals` to skip the hooks in full
+onboarding.
 
-```bash
-preloop agents onboard "claude code" --approvals
-```
-
-(Interactive onboarding also offers this as a `Route Claude Code's native tool calls ... through Preloop approvals?` prompt.)
-
-This installs a `PreToolUse` hook entry in `~/.claude/settings.json` that runs `preloop agents permission-hook --source claude_code` before each tool call, plus a per-agent credential under `~/.preloop/agents/`. Because Claude Code's `PreToolUse` fires on *every* tool call, the hook first evaluates your own Claude Code permission settings and only escalates calls that **would have prompted you**. Those become Preloop approval requests you can answer from the [mobile apps](mobile-apps.md), watch, or web console. Calls your own config already allows proceed untouched.
+Onboarding adds a `PreToolUse` hook in `~/.claude/settings.json` that runs
+`preloop agents permission-hook --source claude_code` before tool calls, and
+stores a per-agent credential under `~/.preloop/agents/`. Preloop evaluates
+explicit rules and handles calls that would have prompted you according to the
+effective native approval setting. You can answer calls that require human
+approval from the [mobile apps](mobile-apps.md), watch, or web console.
 
 If that hook cannot reach Preloop, see [If approvals cannot reach Preloop](../cli.md#if-approvals-cannot-reach-preloop).
 

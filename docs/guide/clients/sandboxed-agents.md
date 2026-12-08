@@ -332,12 +332,12 @@ See also [subscription recovery](subscription-recovery.md).
 
 ## Approval hooks in a container
 
-`--approvals` installs hooks that send Claude Code's native tool calls to Preloop for a decision. In a container:
+Full onboarding and `--level native` install hooks that send Claude Code's native tool calls to Preloop for a decision. In a container:
 
-- **The hooks block lives in `settings.json`.** When that file is read-only and you onboard with `--approvals`, the hooks are part of the printed merge. Apply them with the rest of the block.
+- **The hooks block lives in `settings.json`.** When that file is read-only, onboarding includes the selected hooks in the printed merge. Apply them with the rest of the block.
 - **The hook runs the `preloop` binary inside the container.** The hook command is `<path to preloop> agents permission-hook --source claude_code`, written with the absolute path of the binary that ran onboarding. That binary must exist at the same path in every container that uses the settings file. Install it in the image, as in the example above. A host that shares the same settings file needs `preloop` at that path too, or its hooks fail.
 - **The hook reads its credential from `~/.preloop`.** That directory must be writable at onboarding time and persistent afterwards. A named volume works.
-- **When `~/.preloop` is read-only, hooks are not installed,** and onboarding says so: `Approval hooks were not installed: the hook reads its credential from ~/.preloop, which is not writable here.` Make `~/.preloop` writable and rerun onboarding with `--approvals`.
+- **When `~/.preloop` is read-only, hooks are not installed,** and onboarding says so: `Approval hooks were not installed: the hook reads its credential from ~/.preloop, which is not writable here.` Make `~/.preloop` writable and rerun the onboarding command.
 - **The environment-variable form never enables hooks.**
 
 When the hook cannot reach Preloop, or finds no credential, it **fails closed**: the tool call is denied with a reason that starts with `Preloop approval hook denied by default`. A call that your own Claude Code permissions already deny stays denied. The hook command has a `--fail-open` flag that allows calls on connection failures, timeouts and HTTP 5xx responses only (never on authentication errors or a returned deny), but onboarding does not set it.

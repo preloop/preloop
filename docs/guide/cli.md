@@ -240,18 +240,17 @@ on a terminal, and never when `NO_COLOR` is set or `TERM` is `dumb`.
 
 ### Native approvals
 
-The tool governance choice installs native approval hooks where supported.
-Use `--approvals` to install them with model spend controls in scripts.
-Use `--approvals=false` to remove Preloop's native approval hooks on re-onboard
-while retaining session reporting and unrelated hooks.
+Full onboarding and `--level native` install approval hooks where supported.
+Use `--no-approvals` to skip or remove the hooks in full onboarding while
+retaining session reporting and unrelated hooks.
 
-With `--approvals`, recognized read-only native tools (Read, Grep, Glob, LS
+With the hooks installed, recognized read-only native tools (Read, Grep, Glob, LS
 and the harness's dedicated read/list/search equivalents) do not require a
 human unless an explicit rule says otherwise. Rules and the host's own deny
 still win, including on first use. Arbitrary shell commands and MCP tools
 are not classified as native reads by their names. Mutating and unknown
-native calls still escalate when the host has not allowed them. An outage
-still denies: reachable-service defaults do not change fail-closed availability.
+native calls still escalate when the host has not allowed them. New accounts
+auto-approve and record these escalations. An outage still denies: reachable-service defaults do not change fail-closed availability.
 
 When a native call needs human approval, the hook waits for a decision in
 **Console > Approvals**, including when email is the only notification channel
