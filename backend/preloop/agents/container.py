@@ -1413,6 +1413,10 @@ class ContainerAgentExecutor(AgentExecutor):
         self._last_pull_report = -30
         self.pull_wait_reason: str | None = None
         self._pull_failure: str | None = None
+        #: False until a status read sees the agent past STARTING. A run that
+        #: spends its whole budget here never started: the monitor reports a
+        #: runner failure, not the flow's timeout.
+        self.start_observed = False
         self.check_launch_claim: Callable[[], None] | None = None
         self.pull_progress: Callable[[int], Awaitable[None]] | None = None
         self._docker_client: Optional[aiodocker.Docker] = None
@@ -2603,14 +2607,21 @@ class ContainerAgentExecutor(AgentExecutor):
 
     async def get_status(self, session_reference: str) -> AgentStatus:
         """
-        Get the status of a container.
+        Get the status of a container and note once the agent has started.
 
         Args:
-            session_reference: Container ID
+            session_reference: Container ID or Job name
 
         Returns:
             Agent status
         """
+        status = await self._read_status(session_reference)
+        if status != AgentStatus.STARTING:
+            self.start_observed = True
+        return status
+
+    async def _read_status(self, session_reference: str) -> AgentStatus:
+        """Read the runtime's current status for a container or Job."""
         if self.use_kubernetes:
             return await self._get_kubernetes_status(session_reference)
 

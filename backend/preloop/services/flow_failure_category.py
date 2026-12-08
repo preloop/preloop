@@ -664,7 +664,7 @@ _STRUCTURAL_MESSAGE_RULES = (
     ),
     (
         re.compile(
-            r"No runner in pool .+ picked up this execution|No matching self-hosted runner for pool|No eligible runner took this run|No runner can take this run on harness [^:]+:",
+            r"No runner in pool .+ picked up this execution|No matching self-hosted runner for pool|No eligible runner took this run|No runner can take this run on harness [^:]+:|The runner did not start the agent container",
             re.IGNORECASE,
         ),
         FAILURE_CATEGORY_RUNNER_UNAVAILABLE,
