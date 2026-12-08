@@ -32,6 +32,7 @@ character set that is inert in both shells.
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 from typing import Any
@@ -46,6 +47,12 @@ MISSING_PATH = "/api/v1/claude-org/devices/plugin-missing"
 REV_PLACEHOLDER = "__PRELOOP_BLOCK_REV__"
 #: Throttle between two plugin-missing reports from one seat.
 MISSING_REPORT_EVERY_S = 600
+#: How long a session start without the plugin waits for it to install, and
+#: how often it looks.
+PLUGIN_WAIT_TRIES = 300
+PLUGIN_WAIT_EVERY_S = 2
+#: A waiter lock older than this belongs to a waiter that is gone.
+PLUGIN_WAIT_STALE_S = 900
 
 _SAFE = re.compile(r"^[A-Za-z0-9:/._~%@+=,\[\]-]*$")
 _REV_IN_COMMAND = re.compile(r"sha256:[0-9a-f]{64}")
@@ -61,8 +68,9 @@ NOTICE = {
         "not checked. Your administrator has been told."
     ),
     "not_installed": (
-        "Preloop: the organization plugin is still installing on this seat; "
-        "extension checks start once it is in place."
+        "Preloop: the organization plugin is still installing on this seat. "
+        "This device is registered in the background as soon as it is in "
+        "place, and extension checks start then."
     ),
 }
 
@@ -90,6 +98,9 @@ EVENTS: tuple[tuple[str, str, str, str | None, int, bool], ...] = (
         10,
         True,
     ),
+    # Shows a one-time notice that came due after SessionStart (the policy
+    # arrives from the background report). Silent without the plugin.
+    ("UserPromptSubmit", "user-prompt-submit", "", None, 10, False),
     (
         "ConfigChange",
         "config-change",
@@ -141,21 +152,26 @@ def _sh(
     )
     cache = f"cache/{MARKETPLACE}/{plugin}/*/scripts/run-hook.sh"
     run = f'exec sh "$r" {script}' + (f" {argument}" if argument else "")
-    found = (
-        f'p="${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}/plugins"; '
+    locate = (
         f'r=$(ls -dt "$p"/{cache} '
         f'${{CLAUDE_CODE_PLUGIN_SEED_DIR:+"$CLAUDE_CODE_PLUGIN_SEED_DIR"/{cache}}} '
         f"2>/dev/null | head -n 1); "
-        f'if [ -n "$r" ]; then d="$p/data/{plugin}-{MARKETPLACE}"; '
+    )
+    enter = (
+        f'd="$p/data/{plugin}-{MARKETPLACE}"; '
         # A read-only plugins directory (the plugin baked into the image's
         # seed) leaves the scripts nowhere to cache decisions.
         f'mkdir -p "$d" 2>/dev/null; [ -w "$d" ] || {{ '
         f'd="$HOME/.preloop/claude-org/{plugin}-{MARKETPLACE}"; '
         f'mkdir -p "$d" 2>/dev/null; }}; '
         f'export CLAUDE_PLUGIN_ROOT="${{r%/scripts/run-hook.sh}}" '
-        f'CLAUDE_PLUGIN_DATA="$d"; {run}; fi; '
+        f'CLAUDE_PLUGIN_DATA="$d"; '
     )
-    if event == "ConfigChange":
+    found = (
+        f'p="${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}/plugins"; '
+        f'{locate}if [ -n "$r" ]; then {enter}{run}; fi; '
+    )
+    if event in ("ConfigChange", "UserPromptSubmit"):
         return f"export {exports}; {found}exit 0"
     url, org, enroll = options["url"], options["org"], options["enroll"]
     body = (
@@ -194,8 +210,27 @@ def _sh(
         notice = {
             key: json.dumps({"systemMessage": text}) for key, text in NOTICE.items()
         }
+        # The plugin usually installs during this session: a detached waiter
+        # runs its inventory (claim, report, bootstrap) once it lands, so the
+        # device registers without another session. One waiter per user; the
+        # inventory's own locks and stored token keep a later run from
+        # claiming or bootstrapping twice.
+        wait = (
+            'if [ "$w" = not_installed ]; then '
+            'q="${TMPDIR:-/tmp}/preloop-plugin-wait-$(id -u 2>/dev/null)"; '
+            'if mkdir "$q" 2>/dev/null || { a=$(cat "$q/at" 2>/dev/null); '
+            'case "$a" in ""|*[!0-9]*) a=0;; esac; '
+            f"[ $((n - a)) -gt {PLUGIN_WAIT_STALE_S} ]; }}; then "
+            'printf %s "$n" >"$q/at" 2>/dev/null; '
+            "( trap '' HUP; i=0; "
+            f'while [ $i -lt {PLUGIN_WAIT_TRIES} ] && [ -d "$HOME" ]; do '
+            f"sleep {PLUGIN_WAIT_EVERY_S}; i=$((i + 1)); {locate}"
+            f'if [ -n "$r" ]; then {enter}rm -rf "$q"; '
+            'exec sh "$r" inventory session_start; fi; done; rm -rf "$q" ) '
+            "</dev/null >/dev/null 2>&1 & fi; fi; "
+        )
         return (
-            f"export {exports}; {found}{report}"
+            f"export {exports}; {found}{report}{wait}"
             f'if [ "$w" = read_only ]; then echo {_sh_single(notice["read_only"])}; '
             f"else echo {_sh_single(notice['not_installed'])}; fi; exit 0"
         )
@@ -215,6 +250,80 @@ def _ps_hashtable(value: Any) -> str:
     return "'" + str(value).replace("'", "''") + "'"
 
 
+def _ps_plugins_dir() -> str:
+    return (
+        "$p = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.claude/plugins'; "
+        "if ($env:CLAUDE_CONFIG_DIR) { $p = Join-Path $env:CLAUDE_CONFIG_DIR 'plugins' }; "
+    )
+
+
+def _ps_locate(plugin: str, script: str) -> str:
+    rel = f"cache/{MARKETPLACE}/{plugin}"
+    return (
+        f"$c = @((Join-Path $p '{rel}')); "
+        f"if ($env:CLAUDE_CODE_PLUGIN_SEED_DIR) {{ $c += (Join-Path $env:CLAUDE_CODE_PLUGIN_SEED_DIR '{rel}') }}; "
+        "$r = $c | Where-Object { Test-Path -LiteralPath $_ } | "
+        "ForEach-Object { Get-ChildItem -Directory -LiteralPath $_ } | "
+        f"Where-Object {{ Test-Path -LiteralPath (Join-Path $_.FullName 'scripts/{script}.ps1') }} | "
+        "Sort-Object LastWriteTime -Descending | Select-Object -First 1; "
+    )
+
+
+def _ps_enter(plugin: str) -> str:
+    return (
+        "$env:CLAUDE_PLUGIN_ROOT = $r.FullName; "
+        f"$d = Join-Path $p 'data/{plugin}-{MARKETPLACE}'; "
+        "try { New-Item -ItemType Directory -Force -Path $d | Out-Null; "
+        "$t = Join-Path $d '.preloop-write-test'; [IO.File]::WriteAllText($t, ''); "
+        "[IO.File]::Delete($t) } catch { "
+        f"$d = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.preloop/claude-org/{plugin}-{MARKETPLACE}'; "
+        "New-Item -ItemType Directory -Force -Path $d -ErrorAction SilentlyContinue | Out-Null }; "
+        "$env:CLAUDE_PLUGIN_DATA = $d; "
+    )
+
+
+def _ps_call(script: str) -> str:
+    return (
+        "& ([scriptblock]::Create([IO.File]::ReadAllText("
+        f"(Join-Path $r.FullName 'scripts/{script}.ps1'))))"
+    )
+
+
+def _ps_waiter(plugin: str) -> str:
+    """Start a hidden PowerShell that runs the inventory once the plugin lands.
+
+    The waiter is passed as ``-EncodedCommand`` (base64), so it may use any
+    character; it reads the options from the environment the hook set.
+    """
+    waiter = (
+        "$q = Join-Path ([IO.Path]::GetTempPath()) 'preloop-plugin-wait'; "
+        f"for ($i = 0; $i -lt {PLUGIN_WAIT_TRIES}; $i++) {{ "
+        f"Start-Sleep -Seconds {PLUGIN_WAIT_EVERY_S}; "
+        + _ps_plugins_dir()
+        + _ps_locate(plugin, "inventory")
+        + "if ($r) { "
+        + _ps_enter(plugin)
+        + "Remove-Item -Recurse -Force -LiteralPath $q -ErrorAction SilentlyContinue; "
+        + _ps_call("inventory")
+        + " 'session_start'; exit } }; "
+        "Remove-Item -Recurse -Force -LiteralPath $q -ErrorAction SilentlyContinue"
+    )
+    encoded = base64.b64encode(waiter.encode("utf-16-le")).decode("ascii")
+    return (
+        "if ($w -eq 'not_installed') { "
+        "$q = Join-Path ([IO.Path]::GetTempPath()) 'preloop-plugin-wait'; $go = $true; "
+        "try { New-Item -ItemType Directory -Path $q -ErrorAction Stop | Out-Null } "
+        "catch { $go = ((Get-Date) - (Get-Item -LiteralPath $q).LastWriteTime)"
+        f".TotalSeconds -gt {PLUGIN_WAIT_STALE_S}; "
+        "if ($go) { (Get-Item -LiteralPath $q).LastWriteTime = Get-Date } }; "
+        "if ($go) { $a = @{FilePath=[Diagnostics.Process]::GetCurrentProcess().MainModule.FileName; "
+        "ArgumentList=@('-NoProfile', '-NonInteractive', '-EncodedCommand', "
+        f"'{encoded}')}}; "
+        "if ($IsWindows -ne $false) { $a.WindowStyle = 'Hidden' }; "
+        "try { Start-Process @a | Out-Null } catch {} } }; "
+    )
+
+
 def _ps(
     *,
     plugin: str,
@@ -231,32 +340,16 @@ def _ps(
             for key, value in options.items()
         ]
     )
-    rel = f"cache/{MARKETPLACE}/{plugin}"
-    call = (
-        f"& ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $r.FullName 'scripts/{script}.ps1'))))"
-        + (f" '{argument}'" if argument else "")
-    )
+    call = _ps_call(script) + (f" '{argument}'" if argument else "")
     found = (
-        "$p = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.claude/plugins'; "
-        "if ($env:CLAUDE_CONFIG_DIR) { $p = Join-Path $env:CLAUDE_CONFIG_DIR 'plugins' }; "
-        f"$c = @((Join-Path $p '{rel}')); "
-        f"if ($env:CLAUDE_CODE_PLUGIN_SEED_DIR) {{ $c += (Join-Path $env:CLAUDE_CODE_PLUGIN_SEED_DIR '{rel}') }}; "
-        "$r = $c | Where-Object { Test-Path -LiteralPath $_ } | "
-        "ForEach-Object { Get-ChildItem -Directory -LiteralPath $_ } | "
-        f"Where-Object {{ Test-Path -LiteralPath (Join-Path $_.FullName 'scripts/{script}.ps1') }} | "
-        "Sort-Object LastWriteTime -Descending | Select-Object -First 1; "
-        f"{sets}; "
-        "if ($r) { $env:CLAUDE_PLUGIN_ROOT = $r.FullName; "
-        f"$d = Join-Path $p 'data/{plugin}-{MARKETPLACE}'; "
-        "try { New-Item -ItemType Directory -Force -Path $d | Out-Null; "
-        "$t = Join-Path $d '.preloop-write-test'; [IO.File]::WriteAllText($t, ''); "
-        "[IO.File]::Delete($t) } catch { "
-        f"$d = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.preloop/claude-org/{plugin}-{MARKETPLACE}'; "
-        "New-Item -ItemType Directory -Force -Path $d -ErrorAction SilentlyContinue | Out-Null }; "
-        "$env:CLAUDE_PLUGIN_DATA = $d; "
-        f"{call}; exit $LASTEXITCODE }}; "
+        _ps_plugins_dir()
+        + _ps_locate(plugin, script)
+        + f"{sets}; "
+        + "if ($r) { "
+        + _ps_enter(plugin)
+        + f"{call}; exit $LASTEXITCODE }}; "
     )
-    if event == "ConfigChange":
+    if event in ("ConfigChange", "UserPromptSubmit"):
         return found + "exit 0"
     url, org, enroll = options["url"], options["org"], options["enroll"]
     report = (
@@ -282,6 +375,7 @@ def _ps(
         return (
             found
             + report
+            + _ps_waiter(plugin)
             + f"if ($w -eq 'read_only') {{ {ro} | ConvertTo-Json -Compress }} "
             f"else {{ {ni} | ConvertTo-Json -Compress }}; exit 0"
         )

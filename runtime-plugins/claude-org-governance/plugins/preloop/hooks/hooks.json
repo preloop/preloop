@@ -38,6 +38,17 @@
         ]
       }
     ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo \"\\\" > $null; & ([scriptblock]::Create((Get-Content -Raw -LiteralPath (Join-Path $env:CLAUDE_PLUGIN_ROOT 'scripts/user-prompt-submit.ps1')))); exit $LASTEXITCODE; # \" >/dev/null; exec sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run-hook.sh\" user-prompt-submit",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "ConfigChange": [
       {
         "matcher": "skills|user_settings|project_settings",

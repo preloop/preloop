@@ -675,7 +675,7 @@ func runPluginHookSessionStart(env pluginHookEnv, deps pluginHookDeps, input []b
 // keyed in the plugin data directory exactly as the shell layer keys it, so
 // a notice shown by either layer is not shown again by the other.
 func writePluginHookNotice(env pluginHookEnv, policy *pluginHookPolicy, out io.Writer) {
-	if policy == nil || !policy.Notice.Pending || env.PluginData == "" {
+	if policy == nil || !policy.Notice.Pending || env.PluginData == "" || headlessClaudeSession() {
 		return
 	}
 	if os.MkdirAll(env.PluginData, 0o700) != nil {
@@ -705,6 +705,14 @@ func writePluginHookNotice(env pluginHookEnv, policy *pluginHookPolicy, out io.W
 	if encoder.Encode(map[string]string{"systemMessage": message}) == nil {
 		_, _ = out.Write(buf.Bytes())
 	}
+}
+
+// headlessClaudeSession reports a run nobody reads a notice in: `claude -p`
+// and the Agent SDK set CLAUDE_CODE_ENTRYPOINT to sdk-*. The shell layer
+// applies the same rule, so such a run leaves the notice for the first
+// interactive session instead of marking it shown.
+func headlessClaudeSession() bool {
+	return strings.HasPrefix(os.Getenv("CLAUDE_CODE_ENTRYPOINT"), "sdk-")
 }
 
 // runPluginHookConfigChange starts the refresh at most once a minute.

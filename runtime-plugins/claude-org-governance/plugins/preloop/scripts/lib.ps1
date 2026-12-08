@@ -7,7 +7,7 @@
 # block, so an execution policy that forbids script files does not stop them.
 
 $ErrorActionPreference = 'Stop'
-$script:PluginVersion = '0.2.1'
+$script:PluginVersion = '0.2.3'
 # A stateless parent hands its token to the bootstrap starter it runs.
 $script:StatelessToken = [string]$env:PRELOOP_STATELESS_TOKEN
 $script:ScriptDir = Join-Path $env:CLAUDE_PLUGIN_ROOT 'scripts'
@@ -643,4 +643,45 @@ function Start-KickInventory {
     if ($now - $last -lt 60) { return }
     [IO.File]::WriteAllText($k, [string]$now)
     Start-Detached 'inventory.ps1' @('session_start')
+}
+
+# A headless run (`claude -p`, the Agent SDK: CLAUDE_CODE_ENTRYPOINT sdk-*)
+# must not mark a notice as shown: nobody reads it there.
+function Test-InteractiveSession {
+    return (-not ("$env:CLAUDE_CODE_ENTRYPOINT" -like 'sdk-*'))
+}
+
+# Get-PendingNotices returns the one-time notices due (the organization notice
+# once the policy asks for it, a claim that could not be sent) and records them
+# as shown. SessionStart and UserPromptSubmit both call it: the policy usually
+# arrives from the background report after SessionStart ran.
+function Get-PendingNotices {
+    $out = ''
+    if (-not (Test-DataWritable) -or -not (Test-InteractiveSession)) { return $out }
+    $d = Get-DataDir
+    $p = Get-Policy
+    if ($p -and $p.notice_pending -eq $true) {
+        $key = "$($p.notice_mode):$($p.org_name)"
+        if ((Read-Text (Join-Path $d 'notice-shown')) -ne $key) {
+            $out = "Your organization ($($p.org_name)) uses Preloop to inventory AI agents and their extensions on this device."
+            if ($p.notice_mode -eq 'auto') {
+                $out += " A small background service is being installed for your user account. Details and opt-out: $(Get-Opt 'URL')/docs/org-device"
+            }
+            [IO.File]::WriteAllText((Join-Path $d 'notice-shown'), $key)
+        }
+    }
+    if (Test-Path -LiteralPath (Join-Path $d 'claim-failed')) {
+        # A claim that could not be sent is said once per reason.
+        $why = Read-Text (Join-Path $d 'claim-failed')
+        if ((Read-Text (Join-Path $d 'claim-failed-shown')) -ne $why) {
+            $detail = 'the signed-in Claude account could not be read (claude auth status)'
+            if ($why -eq 'claude_not_found') {
+                $detail = 'the Claude Code command (claude) was not found on PATH or in its usual install locations'
+            }
+            $fail = "Preloop could not register this device for your organization: $detail. Details: ~/.preloop/logs/org-bootstrap.jsonl"
+            if ($out) { $out += ' ' + $fail } else { $out = $fail }
+            [IO.File]::WriteAllText((Join-Path $d 'claim-failed-shown'), $why)
+        }
+    }
+    return $out
 }

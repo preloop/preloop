@@ -183,6 +183,7 @@ def test_empty_machine_id_gives_each_container_its_own_host_ref(
         ("PreToolUse", "pre-tool-use PreToolUse"),
         ("UserPromptExpansion", "pre-tool-use UserPromptExpansion"),
         ("ConfigChange", "config-change"),
+        ("UserPromptSubmit", "user-prompt-submit"),
     ],
 )
 def test_block_hook_runs_cached_plugin_scripts(
@@ -399,3 +400,82 @@ def test_powershell_arm_runs_the_cached_script(home: Path) -> None:
         check=False,
     )
     assert result.stdout == f"PreToolUse|org|{CONNECTION}", result.stderr
+
+
+def _recording_plugin(root: Path, log: Path, plugin: str = "preloop") -> Path:
+    """A cached plugin whose run-hook.sh appends what it was asked to run."""
+    scripts = root / "cache" / "preloop" / plugin / "0.2.2" / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "run-hook.sh").write_text(
+        "#!/bin/sh\n"
+        f'printf "%s|%s|%s\\n" "$*" "$PRELOOP_HOOK_ORIGIN" "$CLAUDE_PLUGIN_DATA" '
+        f'>> "{log}"\n'
+    )
+    return scripts.parent
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_first_session_registers_once_the_plugin_lands(home: Path, shell: str) -> None:
+    """protects=first-session enrollment: when the block's SessionStart finds
+    no plugin, it leaves a background waiter that runs the plugin's inventory
+    (claim, report, bootstrap) as soon as Claude Code finishes installing the
+    plugin, instead of waiting for another session; a second session start
+    meanwhile does not add a second waiter; fails_when=registration waits for
+    a later session, or runs twice; no_claim=the inventory itself (plugin
+    tests)."""
+    log = home.parent / "ran.log"
+    command = _command(_block(), "SessionStart")
+    first = _run(shell, command, home)
+    second = _run(shell, command, home)
+    assert first.returncode == second.returncode == 0
+    assert "registered in the background" in json.loads(first.stdout)["systemMessage"]
+    time.sleep(0.5)
+    assert not log.exists()
+    _recording_plugin(home / ".claude" / "plugins", log)
+    _wait(log.exists, timeout=15)
+    time.sleep(3)
+    data = f"{home}/.claude/plugins/data/preloop-preloop"
+    assert log.read_text().splitlines() == [f"inventory session_start|org|{data}"]
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_session_start_returns_while_the_waiter_runs(home: Path, shell: str) -> None:
+    """protects=session start latency: the waiter is detached from the hook's
+    output, so the hook returns at once; fails_when=Claude Code waits on the
+    hook for the plugin install; no_claim=none beyond protects."""
+    started = time.monotonic()
+    result = subprocess.run(
+        [shell, "-c", _command(_block(), "SessionStart")],
+        input="{}",
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": f"{home.parent / 'bin'}:/usr/bin:/bin",
+            "HOME": str(home),
+            "TMPDIR": str(home.parent),
+            "PRELOOP_DISABLE_TELEMETRY": "true",
+        },
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert time.monotonic() - started < 3
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_prompt_hook_runs_cached_script_and_is_silent_without_it(
+    home: Path, shell: str
+) -> None:
+    """protects=the deferred organization notice: the block registers
+    UserPromptSubmit, which runs the plugin's user-prompt-submit script when it
+    is cached and prints nothing (and reports nothing) when it is not;
+    fails_when=a prompt hook nags or posts on every prompt; no_claim=the
+    notice itself (plugin tests)."""
+    command = _command(_block(), "UserPromptSubmit")
+    missing = _run(shell, command, home)
+    assert (missing.returncode, missing.stdout) == (0, "")
+    time.sleep(0.3)
+    assert _posts(home) == []
+    _plugin(home / ".claude" / "plugins")
+    found = _run(shell, command, home)
+    assert found.stdout.splitlines()[0] == "args=user-prompt-submit"

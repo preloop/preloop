@@ -499,6 +499,28 @@ func TestPluginHookOfferNoticeShowsInventoryMessage(t *testing.T) {
 	}
 }
 
+// A headless run (claude -p, the Agent SDK) has nobody to read the notice, so
+// it must leave the notice for the first interactive session.
+func TestPluginHookHeadlessRunLeavesNoticePending(t *testing.T) {
+	f := newPluginHookFixture(t)
+	f.write(t, filepath.Join(f.env.PluginData, "policy.json"),
+		`{"notice_pending":true,"org_name":"Example Org","notice_mode":"offer"}`)
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "sdk-cli")
+	var out bytes.Buffer
+	runPluginHookSessionStart(f.env, f.deps, []byte(`{}`), &out)
+	if out.Len() != 0 {
+		t.Fatalf("headless run printed the notice: %q", out.String())
+	}
+	if _, err := os.Stat(filepath.Join(f.env.PluginData, "notice-shown")); err == nil {
+		t.Fatal("headless run marked the notice as shown")
+	}
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+	runPluginHookSessionStart(f.env, f.deps, []byte(`{}`), &out)
+	if !strings.Contains(out.String(), "Example Org") {
+		t.Fatalf("interactive run did not show the notice: %q", out.String())
+	}
+}
+
 // Measure a typical pinned skill with a 2,000-entry cache on every OS,
 // plus the warm memo for a 500-file skill on systems with change timestamps.
 // Set PRELOOP_ENFORCE_HOOK_LATENCY_BUDGET=1 on a dedicated runner to enforce
