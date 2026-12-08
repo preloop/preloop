@@ -693,7 +693,7 @@ in place. After an update, the installed CLI refreshes and restarts an existing
 runner service, including with `--yes`. Updates preserve the saved login,
 profiles, account selection and agent enrollment. Run `preloop runner setup`
 to install a runner or `preloop agents onboard` to change agent enrollment.
-`--yes` is required when stdin is not a TTY.
+Installing a release without a TTY requires `--yes`.
 
 An update also checks installed runtime plugins when the CLI is current.
 The CLI release bundles its Claude, Codex, OpenCode and harness packages.

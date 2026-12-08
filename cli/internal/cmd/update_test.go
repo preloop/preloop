@@ -569,12 +569,17 @@ func testPostUpdatePreservesLoginAndEnrollment(t *testing.T, tty, yes, legacy bo
 	t.Setenv("PRELOOP_DISABLE_TELEMETRY", "true")
 	home := testenv.SetTempHome(t)
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
-	oldTTY, oldInstalled, oldReconcile := loginTerminal, runnerServiceInstalled, reconcileRuntimePackages
+	t.Setenv("OPENCLAW_STATE_DIR", filepath.Join(home, ".openclaw"))
+	t.Setenv("PATH", home)
+	pinClaudeNpmGlobalRoots(t, nil)
+	oldTTY, oldInstalled := loginTerminal, runnerServiceInstalled
+	oldConfig, oldProfile, oldAccount := cfgFile, FlagProfile, FlagAccount
 	loginTerminal = func() bool { return tty }
 	runnerServiceInstalled = func() bool { return false }
-	reconcileRuntimePackages = func(*cobra.Command) error { return nil }
 	t.Cleanup(func() {
-		loginTerminal, runnerServiceInstalled, reconcileRuntimePackages = oldTTY, oldInstalled, oldReconcile
+		loginTerminal, runnerServiceInstalled = oldTTY, oldInstalled
+		config.SetConfigFile(oldConfig)
+		config.Select(oldProfile, oldAccount)
 	})
 	config.SetConfigFile("")
 	config.Select("", "")
