@@ -586,7 +586,29 @@ def create_runner_discovery_report(
         raise HTTPException(
             status_code=403, detail="Report must describe this runner's device"
         )
-    return record_discovery_report(db, payload, account, user, source_ref=runner.id)
+    return record_discovery_report(
+        db,
+        payload,
+        account,
+        user,
+        source_ref=runner.id,
+        reported_by_user_id=_org_runner_owner(db, runner),
+    )
+
+
+def _org_runner_owner(db: Session, runner: models.FlowRunner) -> Optional[UUID]:
+    """The seat owner a bootstrapped machine's runner reports for, if any.
+
+    Reports from a user's runner name nobody. An organization device's
+    runner reports what its plugin reported before, so it keeps crediting
+    the same person: the claimed member, else the connecting admin.
+    """
+    if not is_inventory_only_runner(runner) or runner.claude_org_device_id is None:
+        return None
+    from preloop.models.crud.claude_org_seat import device_owner_id
+
+    device = crud_claude_org_device.get(db, id=runner.claude_org_device_id)
+    return device_owner_id(db, device) if device is not None else None
 
 
 @router.get("/account/extension-inventory/settings")

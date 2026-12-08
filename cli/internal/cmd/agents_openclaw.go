@@ -496,7 +496,10 @@ type managedGatewayUpstream struct {
 	// credential already stored on the matching account AI model, even for
 	// agent kinds that do not otherwise qualify for Claude-style OAuth reuse.
 	AllowServerCredentialReuse bool
-	Notes                      []string
+	// localCredentialSuperseded records that a local credential did resolve
+	// but was dropped in favour of the live one already held by the account.
+	localCredentialSuperseded bool
+	Notes                     []string
 }
 
 func (u *managedGatewayUpstream) CanRouteThroughGateway() bool {
@@ -2166,8 +2169,17 @@ func repairManagedOAuthSecretInPlace(
 
 // serverGatewayCredentialReuseNote is the onboarding note emitted when full
 // gateway routing is kept alive by a credential already stored in the Preloop
-// account rather than a freshly imported local one.
-func serverGatewayCredentialReuseNote(agent AgentConfig, alias string) string {
+// account rather than a freshly imported local one. It must not claim the
+// local credential was unresolved when it resolved and was only superseded.
+func serverGatewayCredentialReuseNote(agent AgentConfig, upstream *managedGatewayUpstream) string {
+	alias := upstream.ManagedModelAlias
+	if upstream.localCredentialSuperseded {
+		return fmt.Sprintf(
+			"Keeping the credential already stored in your Preloop account for %s instead of uploading the local %s credentials, so model traffic still routes through Preloop.",
+			alias,
+			resolveAgentDisplayName(agent),
+		)
+	}
 	return fmt.Sprintf(
 		"Local %s credentials could not be resolved; reusing the credential already stored in your Preloop account for %s, so model traffic still routes through Preloop.",
 		resolveAgentDisplayName(agent),
@@ -5985,7 +5997,7 @@ func syncManagedGatewayAIModel(
 	if !hasLocalCredential {
 		notes = append(
 			notes,
-			serverGatewayCredentialReuseNote(agent, upstream.ManagedModelAlias),
+			serverGatewayCredentialReuseNote(agent, upstream),
 		)
 	}
 

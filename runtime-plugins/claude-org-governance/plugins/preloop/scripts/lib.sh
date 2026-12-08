@@ -8,7 +8,7 @@
 # ${TMPDIR:-/tmp}/preloop-<device>-<uid> cache instead of CLAUDE_PLUGIN_DATA),
 # and never touch Claude Code settings.
 
-PRELOOP_PLUGIN_VERSION="0.2.2"
+PRELOOP_PLUGIN_VERSION="0.2.3"
 TAB=$(printf '\t')
 NL='
 '
@@ -752,4 +752,49 @@ kick_inventory() {
 	[ $(($(now_s) - _l)) -ge 60 ] || return 0
 	now_s >"$_k"
 	detach sh "$SCRIPT_DIR/inventory.sh" session_start
+}
+
+# interactive_session fails for a headless run: `claude -p` and the Agent SDK
+# set CLAUDE_CODE_ENTRYPOINT to sdk-*. Nobody reads a notice there, so such a
+# run must not mark one as shown.
+interactive_session() {
+	case "${CLAUDE_CODE_ENTRYPOINT:-}" in
+	sdk-*) return 1 ;;
+	esac
+	return 0
+}
+
+# pending_notices sets NOTICES to the one-time notices due (the organization
+# notice once the policy asks for it, a claim that could not be sent) and
+# records them as shown. Prints nothing; callers print one systemMessage.
+# SessionStart and UserPromptSubmit both call it: the policy usually arrives
+# from the background report after SessionStart ran, so the first prompt
+# shows what the session start could not.
+pending_notices() {
+	NOTICES=""
+	data_writable && interactive_session || return 0
+	_nd=$(data_dir)
+	if [ "$(policy_get notice_pending 2>/dev/null)" = true ]; then
+		_key="$(policy_get notice_mode):$(policy_get org_name)"
+		if [ "$(cat "$_nd/notice-shown" 2>/dev/null)" != "$_key" ]; then
+			NOTICES="Your organization ($(policy_get org_name)) uses Preloop to inventory AI agents and their extensions on this device."
+			case "$(policy_get notice_mode)" in
+			auto) NOTICES="$NOTICES A small background service is being installed for your user account. Details and opt-out: $(opt_url)/docs/org-device" ;;
+			esac
+			printf '%s' "$_key" >"$_nd/notice-shown"
+		fi
+	fi
+	# A claim that could not be sent (no `claude` to read the seat from) is
+	# said once per reason, so the person can tell their administrator.
+	if [ -r "$_nd/claim-failed" ]; then
+		_why=$(cat "$_nd/claim-failed")
+		if [ "$(cat "$_nd/claim-failed-shown" 2>/dev/null)" != "$_why" ]; then
+			case "$_why" in
+			claude_not_found) _detail="the Claude Code command (claude) was not found on PATH or in its usual install locations" ;;
+			*) _detail="the signed-in Claude account could not be read (claude auth status)" ;;
+			esac
+			NOTICES="${NOTICES:+$NOTICES }Preloop could not register this device for your organization: $_detail. Details: ~/.preloop/logs/org-bootstrap.jsonl"
+			printf '%s' "$_why" >"$_nd/claim-failed-shown"
+		fi
+	fi
 }

@@ -91,6 +91,7 @@ def test_tools_and_discovery_have_exactly_their_keys() -> None:
         "SessionStart",
         "PreToolUse",
         "UserPromptExpansion",
+        "UserPromptSubmit",
         "ConfigChange",
     }
     assert settings["managedMcpServers"]["preloop"]["url"] == f"{BASE}/mcp/v1"

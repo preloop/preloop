@@ -351,7 +351,12 @@ and uses each seat's Claude subscription.
 
 1. In Preloop, open **Settings > Claude organization** as an account admin.
    Enter the Claude organization ID and any email domains to accept for
-   model routing.
+   model routing. If another Preloop account already has the organization
+   connected, Preloop warns you first and connects only after you choose
+   **Connect anyway**. To move seats, apply the new account's managed
+   settings in Claude. After confirming the seats report to the new account,
+   have an admin of the previous account disable its connection to retire
+   its credentials and request offboarding of its devices.
 2. Select **Tools** for Preloop MCP tool rules, approvals, and audit.
    Select **Discovery and enforcement** to include the organization plugin
    and choose its bootstrap and failure behavior. **Apply approvals in
@@ -520,6 +525,16 @@ Each device has an identity state:
   carried the same seat email, or an admin verified it.
 - `rejected`: the same session showed a different email, or an admin
   rejected it. Its token stops working and it cannot claim again.
+
+When the seat email matches an active member of the Preloop account, that
+member owns the device: its runner, its Claude Code agent and its
+extension reports are credited to them in Device fleet, Compliance, the
+device, extension and agent pages and the Compliance export. Until the
+identity is verified, the member is shown with a **claimed** badge. When no
+member matches, or the identity is rejected, the admin who connected the
+organization is credited instead. Once a machine enrolls through the
+organization, an earlier attended enrollment on it no longer credits its
+owner.
 
 A seat email may be missing when the plugin could not read it. Such a
 device can be verified by an admin. If it later claims with a seat email,

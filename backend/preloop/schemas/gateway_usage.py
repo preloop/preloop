@@ -591,6 +591,13 @@ class ManagedAgentSummary(BaseModel):
     others_may_start_sessions: Literal["ask_me", "allow", "deny"] = "ask_me"
     owner_username: Optional[str] = None
     owner_email: Optional[str] = None
+    owner_claimed: bool = Field(
+        False,
+        description=(
+            "The owner comes from a Claude seat that claimed their email and "
+            "is not verified yet."
+        ),
+    )
     agent_kind: Optional[str] = None
     display_name: str
     session_source_type: str

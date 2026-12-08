@@ -1,3 +1,5 @@
+import { claimedBadge } from '../../utils/claimed-identity';
+import { getDiscoveryDevices } from '../../discovery-devices-api';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import type { TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
@@ -287,6 +289,8 @@ export class DeviceFleetView extends LitElement {
   @state() private mapLoading = false;
   @state() private mapError = '';
   @state() private mapWindow: FleetMapWindow = loadFleetMapWindow();
+  /** Person ids per device key credited through an unverified seat claim. */
+  @state() private claimed = new Map<string, Set<string>>();
   @state() private mapIncludeIdle = false;
   /** Users the map is scoped to: node ids for the map, ids for `users=`. */
   @state() private mapUsers: string[] = [];
@@ -772,6 +776,10 @@ export class DeviceFleetView extends LitElement {
       this.device = device;
       this.discovery = null;
       if (page) void this.loadExtensionCounts(controller.signal);
+      void this.loadClaimed(
+        device ? [device] : page?.items || [],
+        controller.signal
+      );
       if (device) void this.loadDiscovery(device, controller.signal);
       this.rules = rules?.items || [];
       this.unknownRules = rules?.unknown || {};
@@ -1000,10 +1008,44 @@ export class DeviceFleetView extends LitElement {
       >${chip.label}</sl-badge
     >`;
   }
-  private person(user: DeviceUser) {
-    return user.id
-      ? html`<a href=${userHref(user.id)}>${user.label}</a>`
-      : html`<span>${user.label}</span>`;
+  private person(user: DeviceUser, deviceKey: string) {
+    const claimed = !!user.id && !!this.claimed.get(deviceKey)?.has(user.id);
+    return html`${
+      user.id
+        ? html`<a href=${userHref(user.id)}>${user.label}</a>`
+        : html`<span>${user.label}</span>`
+    }${claimed ? html` ${claimedBadge()}` : nothing}`;
+  }
+  /**
+   * Best effort: which people each device credits only through a Claude
+   * seat's unverified email claim. Without it the badges are left out.
+   */
+  private async loadClaimed(
+    devices: DeviceFleetDevice[],
+    signal: AbortSignal
+  ): Promise<void> {
+    const keys = devices
+      .map((device) => device.device_key)
+      .filter((key) => /^fp:[0-9a-f]{64}$/.test(key));
+    if (!keys.length) {
+      this.claimed = new Map();
+      return;
+    }
+    try {
+      const list = await getDiscoveryDevices({
+        fingerprints: keys.map((key) => key.slice(3)),
+        signal,
+      });
+      if (signal.aborted) return;
+      const claimed = new Map<string, Set<string>>();
+      for (const item of list.items) {
+        const ids = item.people.filter((p) => p.claimed).map((p) => p.id);
+        if (ids.length) claimed.set(`fp:${item.fingerprint}`, new Set(ids));
+      }
+      this.claimed = claimed;
+    } catch {
+      if (!signal.aborted) this.claimed = new Map();
+    }
   }
   private setSort(key: SortKey): void {
     if (this.sortKey === key) this.sortDescending = !this.sortDescending;
@@ -1174,7 +1216,9 @@ export class DeviceFleetView extends LitElement {
         ${
           device.users.length
             ? html`<div class="stack">
-                ${devicePeople(device).map(({ user }) => this.person(user))}
+                ${devicePeople(device).map(({ user }) =>
+                  this.person(user, device.device_key)
+                )}
               </div>`
             : html`<span class="meta">Unknown</span>`
         }
@@ -1639,7 +1683,7 @@ export class DeviceFleetView extends LitElement {
                     ({ user, relations }) =>
                       html`<li>
                         <div class="row-main">
-                          ${this.person(user)}
+                          ${this.person(user, device.device_key)}
                           <span class="meta">${relations.join(' · ')}</span>
                         </div>
                       </li>`

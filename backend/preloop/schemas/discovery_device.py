@@ -26,6 +26,13 @@ class DevicePerson(BaseModel):
         default=None,
         description="Present only for viewers who may see the user list.",
     )
+    claimed: bool = Field(
+        default=False,
+        description=(
+            "Credited on this device only through a Claude seat that claimed "
+            "the person's email; not verified yet."
+        ),
+    )
 
 
 class EnrolledAgent(BaseModel):

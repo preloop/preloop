@@ -20,6 +20,7 @@ import { relativeTime } from '../../../utils/relative-time';
 import { downloadText } from '../../../utils/records-format';
 import {
   ClaudeOrgApiError,
+  CONNECTED_ELSEWHERE,
   claudeOrgApi,
   parseClaudeOrgId,
   parseDomains,
@@ -59,6 +60,8 @@ export class ClaudeOrganizationView extends LitElement {
   @state() private denied = false;
   @state() private error = '';
   @state() private formError = '';
+  /** Set when the organization is connected in another account. */
+  @state() private transferWarning = '';
   @state() private name = '';
   @state() private orgId = '';
   @state() private domains = '';
@@ -324,10 +327,11 @@ export class ClaudeOrganizationView extends LitElement {
     }
   }
 
-  private async connect(event: Event) {
+  private async connect(event: Event, transfer = false) {
     event.preventDefault();
     const generation = this.generation;
     this.formError = '';
+    this.transferWarning = '';
     const name = this.name.trim();
     if (!name || !this.orgId.trim()) {
       this.formError = 'Enter a name and a Claude organization ID.';
@@ -345,6 +349,7 @@ export class ClaudeOrganizationView extends LitElement {
         name,
         claude_organization_uuid: orgId,
         ...(domains.length ? { allowed_email_domains: domains } : {}),
+        ...(transfer ? { transfer: true } : {}),
       });
       if (generation !== this.generation) return;
       this.connections = [...this.connections, created];
@@ -353,7 +358,13 @@ export class ClaudeOrganizationView extends LitElement {
       this.domains = '';
       void this.select(created.id);
     } catch (error) {
-      if (generation === this.generation)
+      if (generation !== this.generation) return;
+      if (
+        error instanceof ClaudeOrgApiError &&
+        error.code === CONNECTED_ELSEWHERE
+      )
+        this.transferWarning = error.message;
+      else
         this.formError = errorText(
           error,
           'Unable to connect this organization.'
@@ -478,6 +489,22 @@ export class ClaudeOrganizationView extends LitElement {
       ${
         this.formError
           ? html`<p role="alert" class="form-error">${this.formError}</p>`
+          : nothing
+      }
+      ${
+        this.transferWarning
+          ? html`<sl-alert variant="warning" open data-transfer-warning>
+              <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+              <p>${this.transferWarning}</p>
+              <sl-button
+                size="small"
+                variant="warning"
+                data-action="connect-transfer"
+                ?disabled=${this.busy}
+                @click=${(e: Event) => this.connect(e, true)}
+                >Connect anyway</sl-button
+              >
+            </sl-alert>`
           : nothing
       }
       <sl-button
@@ -933,7 +960,7 @@ export class ClaudeOrganizationView extends LitElement {
               <sl-details
                 class="card add-another"
                 summary="Connect another organization"
-                ?open=${!!this.formError}
+                ?open=${!!this.formError || !!this.transferWarning}
                 >${this.renderForm()}</sl-details
               >`
           : nothing

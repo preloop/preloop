@@ -82,6 +82,8 @@ export interface ClaudeOrgConnectionCreate {
   name: string;
   claude_organization_uuid: string;
   allowed_email_domains?: string[];
+  /** Confirm connecting an organization another account has connected. */
+  transfer?: boolean;
 }
 
 export interface ClaudeOrgConnectionUpdate {
@@ -132,12 +134,18 @@ export interface ClaudeOrgDevicePage {
 /** A refused request, with the HTTP status so the view can tell 403 apart. */
 export class ClaudeOrgApiError extends Error {
   readonly status: number;
-  constructor(message: string, status: number) {
+  /** The refusal's machine-readable case, when the server sent one. */
+  readonly code: string | null;
+  constructor(message: string, status: number, code: string | null = null) {
     super(message);
     this.name = 'ClaudeOrgApiError';
     this.status = status;
+    this.code = code;
   }
 }
+
+/** 409 code: the organization is connected in another Preloop account. */
+export const CONNECTED_ELSEWHERE = 'connected_in_another_account';
 
 const BASE = REST_API_PREFIX + '/account/claude-org-connections';
 
@@ -158,12 +166,15 @@ async function request<T>(
   });
   if (!response.ok) {
     let message = 'The request could not be completed.';
+    let code: string | null = null;
     try {
-      message = extractErrorMessage(await response.json(), message);
+      const data = await response.json();
+      message = extractErrorMessage(data, message);
+      if (typeof data?.detail?.code === 'string') code = data.detail.code;
     } catch {
       // Keep the generic message when the body is not JSON.
     }
-    throw new ClaudeOrgApiError(message, response.status);
+    throw new ClaudeOrgApiError(message, response.status, code);
   }
   return response.status === 204 ? (undefined as T) : response.json();
 }

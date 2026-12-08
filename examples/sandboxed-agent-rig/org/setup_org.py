@@ -45,7 +45,13 @@ def main() -> None:
     connection = call(
         "POST",
         "/account/claude-org-connections",
-        {"name": "Example Team", "claude_organization_uuid": org_uuid},
+        # Each variant uses a fresh account and explicitly confirms reuse
+        # of the same synthetic organization.
+        {
+            "name": "Example Team",
+            "claude_organization_uuid": org_uuid,
+            "transfer": True,
+        },
     )
     assert isinstance(connection, dict)
     cid = connection["id"]

@@ -4745,7 +4745,12 @@ paths:
       - Claude Organization Connections
       - Claude Organization Connections
       summary: Create Claude Org Connection
-      description: Connect a Claude organization; one organization maps to one account.
+      description: 'Connect a Claude organization to the current account.
+
+
+        The destination admin confirms when the organization is already connected
+
+        elsewhere. Only an admin of the previous account can retire its connection.'
       operationId: create_claude_org_connection_api_v1_account_claude_org_connections_post
       requestBody:
         content:
@@ -4761,7 +4766,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/ClaudeOrgConnectionRead'
         '409':
-          description: Organization already connected to this account
+          description: Organization already connected to this account, or connected
+            in another account and ``transfer`` was not confirmed (``detail.code``
+            is ``connected_in_another_account``)
         '422':
           description: Validation Error
           content:
@@ -45897,6 +45904,13 @@ components:
           type: array
           maxItems: 50
           title: Allowed Email Domains
+        transfer:
+          type: boolean
+          title: Transfer
+          description: Connect even though the organization is connected in another
+            Preloop account. An admin of that account must disable its connection
+            to complete the transfer.
+          default: false
       type: object
       required:
       - name
@@ -49985,6 +49999,12 @@ components:
           - type: 'null'
           title: Email
           description: Present only for viewers who may see the user list.
+        claimed:
+          type: boolean
+          title: Claimed
+          description: Credited on this device only through a Claude seat that claimed
+            the person's email; not verified yet.
+          default: false
       type: object
       required:
       - id
@@ -63028,6 +63048,12 @@ components:
           - type: string
           - type: 'null'
           title: Owner Email
+        owner_claimed:
+          type: boolean
+          title: Owner Claimed
+          description: The owner comes from a Claude seat that claimed their email
+            and is not verified yet.
+          default: false
         agent_kind:
           anyOf:
           - type: string

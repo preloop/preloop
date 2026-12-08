@@ -623,6 +623,55 @@ def test_notice_shown_once_as_system_message(device: Device) -> None:
 
 
 @posix_only
+def test_headless_run_leaves_the_notice_for_an_interactive_session(
+    device: Device,
+) -> None:
+    """protects=the organization notice reaches a person: a headless run
+    (`claude -p`, CLAUDE_CODE_ENTRYPOINT sdk-cli) neither shows it nor marks
+    it shown, at session start or on its prompt, so the next interactive
+    session shows it; fails_when=a scripted run consumes the one-time notice;
+    no_claim=how Claude Code names other entrypoints."""
+    session_and_wait(device)
+    device.env["CLAUDE_CODE_ENTRYPOINT"] = "sdk-cli"
+    headless = device.run_hook("SessionStart", '{"source":"startup"}')
+    prompt = device.run_hook("UserPromptSubmit", '{"prompt":"hi"}')
+    assert (headless.stdout, prompt.stdout) == ("", "")
+    assert not (device.data / "notice-shown").exists()
+    device.env["CLAUDE_CODE_ENTRYPOINT"] = "cli"
+    shown = device.run_hook("SessionStart", '{"source":"startup"}')
+    assert "uses Preloop" in json.loads(shown.stdout)["systemMessage"]
+
+
+@posix_only
+def test_notice_deferred_to_first_prompt_when_policy_arrives_later(
+    device: Device,
+) -> None:
+    """protects=the notice of a first session: SessionStart runs before the
+    background report brings the policy, so the first prompt after it shows
+    the notice once; fails_when=the notice waits for another session or
+    repeats on every prompt; no_claim=Claude Code renders a UserPromptSubmit
+    systemMessage (live run)."""
+    first = device.run_hook("SessionStart", '{"source":"startup"}')
+    assert first.stdout == ""
+    assert device.wait_for(lambda: (device.data / "policy.json").exists())
+    prompt = device.run_hook("UserPromptSubmit", '{"prompt":"hi"}')
+    message = json.loads(prompt.stdout)["systemMessage"]
+    assert "A small background service is being installed" in message
+    again = device.run_hook("UserPromptSubmit", '{"prompt":"hi"}')
+    later = device.run_hook("SessionStart", '{"source":"startup"}')
+    assert (again.stdout, later.stdout) == ("", "")
+
+
+def test_prompt_hook_quiet_without_a_policy(device: Device) -> None:
+    """protects=prompt latency and context: before any report the prompt
+    hook prints nothing and calls nothing; fails_when=it nags or goes to the
+    network; no_claim=none beyond protects."""
+    run = device.run_hook("UserPromptSubmit", '{"prompt":"hi"}')
+    assert (run.code, run.stdout) == (0, "")
+    assert device.server.calls("POST /api/v1/claude-org/devices/claim") == []
+
+
+@posix_only
 def test_report_carries_no_private_data(device: Device) -> None:
     """protects=the serialized report holds none of: the home path, the login
     name, file content, a hook command string, the project path (criterion

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from sqlalchemy import select
+from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -107,6 +107,37 @@ class CRUDClaudeOrgConnection(CRUDBase[ClaudeOrgConnection]):
                 == claude_organization_uuid,
             )
         ).scalar_one_or_none()
+
+    def enabled_elsewhere(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        claude_organization_uuid: str,
+    ) -> bool:
+        """Check for an active connection without loading another account's data.
+
+        Args:
+            db: Database session.
+            account_id: Account requesting the new connection.
+            claude_organization_uuid: Organization to connect.
+
+        Returns:
+            Whether the destination admin should confirm the connection.
+        """
+        connection = models.ClaudeOrgConnection
+        return bool(
+            db.scalar(
+                select(
+                    exists().where(
+                        connection.account_id != account_id,
+                        func.lower(connection.claude_organization_uuid)
+                        == claude_organization_uuid.lower(),
+                        connection.enabled.is_(True),
+                    )
+                )
+            )
+        )
 
     def create_for_account(
         self,

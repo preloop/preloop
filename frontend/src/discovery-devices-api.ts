@@ -16,6 +16,8 @@ export interface DevicePerson {
   name: string;
   /** Null for viewers who may not see the user list. */
   email: string | null;
+  /** Credited only through a Claude seat's unverified email claim. */
+  claimed?: boolean;
 }
 
 export interface EnrolledAgent {
@@ -217,7 +219,16 @@ export function indexDirectory(devices: DiscoveryDevice[]): {
   const people = new Map<string, DevicePerson>();
   for (const device of devices) {
     byFp.set(device.fingerprint, device);
-    for (const person of device.people) people.set(person.id, person);
+    for (const person of device.people) {
+      // Claimed on every device that names them, or not claimed at all.
+      const held = people.get(person.id);
+      people.set(
+        person.id,
+        held
+          ? { ...person, claimed: !!held.claimed && !!person.claimed }
+          : person
+      );
+    }
   }
   return { devices: byFp, people };
 }

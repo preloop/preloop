@@ -4,10 +4,11 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import String, cast, func, literal, select, union_all, update
+from sqlalchemy import Select, String, cast, func, literal, select, union_all, update
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.models.flow_runner import INVENTORY_ONLY_SOURCE
 from preloop.models.models.person import normalize_email
 
 
@@ -121,6 +122,147 @@ def invitations_since(db: Session, connection_id: UUID, since: datetime) -> int:
     )
 
 
+def connection_admin_id(db: Session, connection_id: Any) -> UUID | None:
+    """The user who owns a connection's binding key (the connecting admin).
+
+    Args:
+        db: Database session.
+        connection_id: Claude organization connection id.
+
+    Returns:
+        The admin's user id, or None when the key or connection is gone.
+    """
+    connection, key = models.ClaudeOrgConnection, models.ApiKey
+    return db.scalar(
+        select(key.user_id)
+        .join(connection, connection.api_key_id == key.id)
+        .where(connection.id == connection_id)
+    )
+
+
+def device_owner_id(db: Session, device: models.ClaudeOrgDevice) -> UUID | None:
+    """Who a Claude organization device is credited to.
+
+    The member whose email the seat claimed owns the device while that
+    member is active, whether the claim is verified yet or still only
+    claimed (the console marks the second with a "claimed" badge). The
+    connecting admin is the fallback when no member matches, and the only
+    owner of a seat whose claim was rejected.
+
+    Args:
+        db: Database session.
+        device: The device.
+
+    Returns:
+        The owner's user id, or None when neither exists.
+    """
+    if device.identity_state != "rejected" and device.member_user_id is not None:
+        member = db.get(models.User, device.member_user_id)
+        if (
+            member is not None
+            and member.is_active
+            and member.account_id == device.account_id
+        ):
+            return member.id
+    return connection_admin_id(db, device.connection_id)
+
+
+def device_owner_ids(
+    db: Session, devices: list[models.ClaudeOrgDevice]
+) -> dict[UUID, UUID | None]:
+    """:func:`device_owner_id` for many devices in two queries.
+
+    Args:
+        db: Database session.
+        devices: The devices.
+
+    Returns:
+        Owner user id (or None) per device id.
+    """
+    if not devices:
+        return {}
+    member_ids = {d.member_user_id for d in devices if d.member_user_id}
+    user = models.User
+    members = (
+        {
+            row.id: row.account_id
+            for row in db.execute(
+                select(user.id, user.account_id).where(
+                    user.id.in_(member_ids), user.is_active.is_(True)
+                )
+            )
+        }
+        if member_ids
+        else {}
+    )
+    connection, key = models.ClaudeOrgConnection, models.ApiKey
+    admins: dict[UUID, UUID | None] = {
+        connection_id: admin_id
+        for connection_id, admin_id in db.execute(
+            select(connection.id, key.user_id)
+            .join(key, connection.api_key_id == key.id)
+            .where(connection.id.in_({d.connection_id for d in devices}))
+        )
+    }
+    owners: dict[UUID, UUID | None] = {}
+    for d in devices:
+        member = d.member_user_id
+        if (
+            d.identity_state != "rejected"
+            and member is not None
+            and members.get(member) == d.account_id
+        ):
+            owners[d.id] = member
+        else:
+            owners[d.id] = admins.get(d.connection_id)
+    return owners
+
+
+def credit_runner(db: Session, device: models.ClaudeOrgDevice) -> None:
+    """Register the device's inventory-only runner to the device's owner.
+
+    Args:
+        db: Database session (not committed).
+        device: The device whose owner may have changed.
+    """
+    _credit_org_runners(db, device.account_id, [device.id], device_owner_id(db, device))
+
+
+def _credit_org_runners(
+    db: Session,
+    account_id: UUID,
+    device_ids: Select[tuple[UUID]] | list[UUID],
+    owner_id: UUID | None,
+) -> None:
+    """Update inventory runner registrants and the evidence they already sent.
+
+    Args:
+        db: Database session in the ownership change transaction.
+        account_id: Account whose seats changed.
+        device_ids: Organization devices whose runners should be re-credited.
+        owner_id: New owner, or None to clear evidence of a rejected claim.
+    """
+    runner = models.FlowRunner
+    matching = (
+        runner.account_id == account_id,
+        runner.claude_org_device_id.in_(device_ids),
+        runner.enrollment_source == INVENTORY_ONLY_SOURCE,
+    )
+    if owner_id is not None:
+        db.execute(
+            update(runner).where(*matching).values(registered_by_user_id=owner_id)
+        )
+    observation = models.DiscoveryObservation
+    db.execute(
+        update(observation)
+        .where(
+            observation.account_id == account_id,
+            observation.source_ref.in_(select(runner.id).where(*matching)),
+        )
+        .values(owner_user_id=owner_id)
+    )
+
+
 def attribute_member(db: Session, member: models.User) -> None:
     """Link existing seat inventory when a member joins, in the join transaction."""
     if not member.is_active or not member.email:
@@ -151,6 +293,7 @@ def attribute_member(db: Session, member: models.User) -> None:
         return
     ids = select(device.id).where(*matching)
     db.execute(update(device).where(*matching).values(member_user_id=member.id))
+    _credit_org_runners(db, account, ids, member.id)
     db.execute(
         update(models.ManagedAgent)
         .where(
@@ -180,6 +323,29 @@ def attribute_member(db: Session, member: models.User) -> None:
         .where(
             models.DiscoveryDevice.account_id == account,
             models.DiscoveryDevice.reported_by_org_device_id.in_(ids),
+        )
+        .values(reported_by_user_id=member.id)
+    )
+    # A bootstrapped machine's runner reports under the workstation
+    # fingerprint and credited the connecting admin until now.
+    admins = (
+        select(models.ApiKey.user_id)
+        .join(
+            models.ClaudeOrgConnection,
+            models.ClaudeOrgConnection.api_key_id == models.ApiKey.id,
+        )
+        .where(models.ClaudeOrgConnection.account_id == account)
+    )
+    db.execute(
+        update(models.DiscoveryDevice)
+        .where(
+            models.DiscoveryDevice.account_id == account,
+            models.DiscoveryDevice.workstation_fingerprint.in_(
+                select(device.workstation_fingerprint).where(
+                    *matching, device.runner_id.is_not(None)
+                )
+            ),
+            models.DiscoveryDevice.reported_by_user_id.in_(admins),
         )
         .values(reported_by_user_id=member.id)
     )
@@ -229,23 +395,53 @@ def clear_rejected_owner(db: Session, device: models.ClaudeOrgDevice) -> None:
         )
         .values(reported_by_user_id=None)
     )
+    if device.workstation_fingerprint and device.member_user_id is not None:
+        # The bootstrapped machine's runner reported for the claimed member.
+        db.execute(
+            update(workstation)
+            .where(
+                workstation.account_id == device.account_id,
+                workstation.workstation_fingerprint == device.workstation_fingerprint,
+                workstation.reported_by_user_id == device.member_user_id,
+            )
+            .values(reported_by_user_id=None)
+        )
 
 
 def link_reported_agent(
     db: Session,
     device: models.ClaudeOrgDevice,
     candidate: models.DiscoveredAgentCandidate,
+    *,
+    replace_enrollment: bool = False,
 ) -> None:
-    """Attribute the device's discovered Claude Code agent without issuing a credential."""
+    """Attribute the device's discovered Claude Code agent without issuing a credential.
+
+    Args:
+        db: Database session (flushed, not committed).
+        device: The Claude organization device that reported the agent.
+        candidate: The discovered Claude Code row.
+        replace_enrollment: Take the row over from an earlier enrollment by
+            a person (an attended onboarding on the same machine). Only the
+            bootstrapped machine's own reports pass it: the organization
+            route is then the current account of who sits there. Another
+            organization device's agent is never replaced.
+    """
     from . import crud_managed_agent
 
     if candidate.managed_agent_id is not None:
         agent = candidate.managed_agent
-        if (
-            agent is None
-            or agent.session_source_type != "claude_org_device"
-            or agent.session_source_id != str(device.id)
-        ):
+        mine = (
+            agent is not None
+            and agent.session_source_type == "claude_org_device"
+            and agent.session_source_id == str(device.id)
+        )
+        stale = (
+            replace_enrollment
+            and agent is not None
+            and agent.session_source_type != "claude_org_device"
+        )
+        if not mine and not stale:
             return
     agent = crud_managed_agent.upsert_external_agent(
         db,
