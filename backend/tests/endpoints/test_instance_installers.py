@@ -34,10 +34,10 @@ def test_instance_installer_default(
         return
     # CLI scripts install the latest published release, not this server.
     assert SERVER_VERSION not in content
-    assert "releases?per_page=1" in content
+    assert "releases?per_page=10&page=" in content
     if path.endswith(".ps1"):
         assert "Get-InstanceClientVersion" not in content
-        assert "{ Get-LatestPreloopVersion -Repo $repo } else" in content
+        assert "{ Get-LatestPreloopVersion -Repo $repo -Asset $asset } else" in content
         powershell = shutil.which("pwsh") or shutil.which("powershell")
         if not powershell:
             return

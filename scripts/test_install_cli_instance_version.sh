@@ -91,20 +91,31 @@ for arg in "\$@"; do
   prev="\$arg"
 done
 case "\$url" in
-  "https://api.github.com/repos/example/fixture/releases?per_page=1")
+  "https://api.github.com/repos/example/fixture/releases?per_page=10&page=1")
     echo "\$url" >> "$TEST_ROOT/github.log"
-    printf '[{"tag_name": "v2.1.0-rc.12", "prerelease": true}]\n'
+    printf '%s\n' '[' '  {"tag_name": "v2.2.0-beta.1"},' '  {"tag_name": "v2.1.1"}' ']'
     ;;
-  https://api.github.com/repos/example/fixture/releases/latest)
+  "https://api.github.com/repos/example/fixture/releases?per_page=10&page=2")
     echo "\$url" >> "$TEST_ROOT/github.log"
-    printf '{"tag_name": "v7.7.7"}\n'
+    printf '%s\n' '[' '  {"tag_name": "v2.1.0-rc.12"},' '  {"tag_name": "v2.0.0"}' ']'
     ;;
   https://github.com/*/SHA256SUMS)
     cp "$TEST_ROOT/fixture-sha256sums" "\$out"
     ;;
   https://github.com/*)
-    echo "\$url" >> "$TEST_ROOT/github.log"
-    cp "$TEST_ROOT/fixture-preloop" "\$out"
+    if [ "\$1" = "-sSI" ]; then
+      case "\$url" in
+        */v2.1.1/*) printf 404 ;;
+        */v2.1.0-rc.12/*)
+          if [ "\${FIXTURE_FINAL:-}" = 1 ]; then printf 404; else printf 302; fi
+          ;;
+        */v2.0.0/*) printf 302 ;;
+        *) exit 7 ;;
+      esac
+    else
+      echo "\$url" >> "$TEST_ROOT/github.log"
+      cp "$TEST_ROOT/fixture-preloop" "\$out"
+    fi
     ;;
   http://127.0.0.1:*)
     exec "$REAL_CURL" "\$@"
@@ -181,6 +192,7 @@ check "no missing-version warning" sh -c "! grep -q 'did not report' '$TEST_ROOT
 # 2. An explicit PRELOOP_VERSION wins and the instance is not asked.
 run_installer explicit PRELOOP_DEFAULT_VERSION=2.0.0 PRELOOP_URL="$STUB_URL" PRELOOP_VERSION=v1.0.2
 check "explicit version downloaded" downloaded 1.0.2
+check "explicit version: no GitHub release lookup" sh -c "! grep -q api.github.com '$TEST_ROOT/github.log'"
 check "explicit version: instance not asked" sh -c "! grep -q /api/v1/version '$TEST_ROOT/requests.log'"
 check "explicit version: no note" sh -c "! grep -q '^Installing CLI' '$TEST_ROOT/explicit.out'"
 
@@ -218,6 +230,8 @@ check "plain: no note" sh -c "! grep -q '^Installing CLI' '$TEST_ROOT/plain.out'
 # 6. Unpinned script (from the repository) with no target: latest release.
 run_installer latest
 check "latest: GitHub release candidate downloaded" downloaded 2.1.0-rc.12
+run_installer latest_final FIXTURE_FINAL=1
+check "latest final: GitHub final release downloaded" downloaded 2.0.0
 
 # 7. PRELOOP_URL equal to the instance that served the script: its pin holds.
 sed "s#^installer_instance_url=''#installer_instance_url='$STUB_URL'#" "$INSTALLER" > "$TEST_ROOT/served.sh"

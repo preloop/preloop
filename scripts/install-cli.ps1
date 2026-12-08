@@ -79,14 +79,23 @@ Download from https://github.com/preloop/preloop/releases if you need a manual i
 }
 
 function Get-LatestPreloopVersion {
-  param([Parameter(Mandatory = $true)][string]$Repo)
-  # GitHub's /releases/latest excludes prereleases. The public list includes them.
-  $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases?per_page=1"
-  $tag = [string]($releases | Select-Object -First 1).tag_name
-  if ([string]::IsNullOrWhiteSpace($tag)) {
-    throw "Could not determine the latest Preloop release from GitHub."
+  param(
+    [Parameter(Mandatory = $true)][string]$Repo,
+    [Parameter(Mandatory = $true)][string]$Asset
+  )
+  # The public release list includes release candidates and excludes drafts.
+  for ($page = 1; ; $page++) {
+    $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases?per_page=10&page=$page"
+    if (-not $releases) { break }
+    foreach ($release in $releases) {
+      $tag = [string]$release.tag_name
+      if ($tag -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?(\+[0-9A-Za-z.-]+)?$' -and
+          $release.assets.name -ccontains $Asset) {
+        return $tag.Substring(1)
+      }
+    }
   }
-  return $tag.TrimStart('v')
+  throw "Could not find a published Preloop release with $Asset."
 }
 
 function Ensure-UserPathEntry {
@@ -146,9 +155,9 @@ $installDir = if ([string]::IsNullOrWhiteSpace($env:INSTALL_DIR)) {
 # signs in, so an existing account's instance is not replaced by Cloud.
 $instanceTarget = Get-TargetInstanceUrl -InstallDir $installDir
 if ($instanceTarget) { $instanceTarget = $instanceTarget.TrimEnd('/') }
-$version = if ([string]::IsNullOrWhiteSpace($env:PRELOOP_VERSION)) { Get-LatestPreloopVersion -Repo $repo } else { $env:PRELOOP_VERSION.Trim().TrimStart('v') }
-
 $asset = "preloop-windows-$arch.exe"
+$version = if ([string]::IsNullOrWhiteSpace($env:PRELOOP_VERSION)) { Get-LatestPreloopVersion -Repo $repo -Asset $asset } else { $env:PRELOOP_VERSION.Trim().TrimStart('v') }
+
 $tag = "v$version"
 $url = "https://github.com/$repo/releases/download/$tag/$asset"
 $checksumsUrl = "https://github.com/$repo/releases/download/$tag/SHA256SUMS"
