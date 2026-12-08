@@ -1,7 +1,7 @@
 """Response schemas for the Subscriptions settings page."""
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -11,6 +11,12 @@ class SubscriptionQuotaWindow(BaseModel):
 
     key: str = Field(..., description="Provider's window key, e.g. '5h', '7d'.")
     label: str = Field(..., description="Human label, e.g. '5-hour', 'Weekly'.")
+    observed_at: datetime = Field(description="When this window was last reported.")
+    scope_ref: Optional[str] = Field(
+        None, description="Opaque provider scope identifier."
+    )
+    at_limit: Optional[bool] = None
+    state: Literal["current", "reset"]
     used_percent: Optional[float] = Field(None, description="0 to 100.")
     resets_at: Optional[datetime] = None
     window_minutes: Optional[int] = None
@@ -71,6 +77,14 @@ class SubscriptionRead(BaseModel):
     agents: List[SubscriptionAgent]
     quota: Optional[SubscriptionQuotaRead] = None
     created_at: Optional[datetime] = None
+    last_reading_at: Optional[datetime] = None
+    idle_days: Optional[int] = Field(
+        None,
+        description=(
+            "Whole days since the last reading, or creation if unread. "
+            "Null under one day."
+        ),
+    )
 
 
 class SubscriptionProviderNote(BaseModel):

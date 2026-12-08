@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -15,6 +15,43 @@ from .base import CRUDBase
 
 #: Credential types that are a person's subscription login.
 SUBSCRIPTION_CREDENTIAL_TYPES = ("oauth_anthropic_claude_code", "oauth_openai_codex")
+
+
+def _has_reset(window: Dict[str, Any], at: datetime) -> bool:
+    """Whether a window's reported reset has passed by the given instant."""
+    reset = window.get("resets_at")
+    return reset is not None and datetime.fromisoformat(reset) < at
+
+
+def _merge_windows(
+    stored: models.SubscriptionQuota,
+    incoming: List[Dict[str, Any]],
+    observed_at: datetime,
+) -> List[Dict[str, Any]]:
+    """Keep the freshest reading for each key, pruning omitted, expired windows."""
+    by_key = {window["key"]: window for window in incoming}
+    now = datetime.now(timezone.utc)
+    merged = []
+    for window in stored.windows:
+        replacement = by_key.pop(window["key"], None)
+        # Rows written before per-window timestamps used a single observation.
+        previous_time = window.get("observed_at") or stored.observed_at.isoformat()
+        if replacement is not None and observed_at >= datetime.fromisoformat(
+            previous_time
+        ):
+            merged.append(replacement)
+        elif replacement is not None or not _has_reset(window, now):
+            merged.append({**window, "observed_at": previous_time})
+
+    # A late response can add a missing key, unless it had already reset by
+    # the newer observation that omitted it.
+    merged.extend(
+        window
+        for window in by_key.values()
+        if observed_at >= stored.observed_at
+        or not _has_reset(window, stored.observed_at)
+    )
+    return merged
 
 
 class CRUDSubscriptionQuota(CRUDBase[models.SubscriptionQuota]):
@@ -36,10 +73,7 @@ class CRUDSubscriptionQuota(CRUDBase[models.SubscriptionQuota]):
         user_id: Optional[Union[uuid.UUID, str]] = None,
         agent_name: Optional[str] = None,
     ) -> None:
-        """Store an observation unless a newer one is already stored.
-
-        Concurrent requests on one credential race to write; the row keeps
-        whichever observation is newest, never the last writer.
+        """Merge quota windows and keep the latest request attribution.
 
         Args:
             db: Database session; the caller commits.
@@ -55,38 +89,53 @@ class CRUDSubscriptionQuota(CRUDBase[models.SubscriptionQuota]):
             user_id: Person whose request it was.
             agent_name: Agent or principal that sent it.
         """
-        values = {
-            "account_id": account_id,
-            "secret_reference_id": secret_reference_id,
+        incoming = [
+            {**window, "observed_at": observed_at.isoformat()} for window in windows
+        ]
+        latest = {
             "provider": provider,
             "source": source,
-            "windows": windows,
             "status": status,
             "details": details or None,
             "observed_at": observed_at,
             "last_ai_model_id": ai_model_id,
             "last_user_id": user_id,
-            "last_agent_name": (agent_name or None) and agent_name[:255],
+            "last_agent_name": agent_name[:255] if agent_name else None,
         }
-        statement = pg_insert(models.SubscriptionQuota).values(
-            id=uuid.uuid4(), **values
-        )
-        update: Dict[str, Any] = {
-            key: statement.excluded[key]
-            for key in values
-            if key not in ("account_id", "secret_reference_id")
-        }
-        update["updated_at"] = func.now()
-        db.execute(
-            statement.on_conflict_do_update(
-                index_elements=["secret_reference_id"],
-                set_=update,
-                where=(
-                    models.SubscriptionQuota.observed_at
-                    <= statement.excluded.observed_at
-                ),
+        quota = models.SubscriptionQuota
+        locked = (
+            select(quota)
+            .where(
+                quota.secret_reference_id == secret_reference_id,
+                quota.account_id == account_id,
             )
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
+        row = db.scalars(locked).one_or_none()
+        if row is None:
+            # There is no row to lock on first use. If a concurrent insert wins,
+            # read its committed windows under the same lock as any later write.
+            insert = (
+                pg_insert(quota)
+                .values(
+                    account_id=account_id,
+                    secret_reference_id=secret_reference_id,
+                    windows=incoming,
+                    **latest,
+                )
+                .on_conflict_do_nothing(index_elements=[quota.secret_reference_id])
+                .returning(quota.id)
+            )
+            if db.scalar(insert) is not None:
+                return
+            row = db.scalars(locked).one()
+
+        row.windows = _merge_windows(row, incoming, observed_at)
+        if observed_at >= row.observed_at:
+            for field, value in latest.items():
+                setattr(row, field, value)
+        db.flush([row])
 
     def list_subscriptions(
         self, db: Session, *, account_id: Union[uuid.UUID, str]

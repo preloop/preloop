@@ -23,13 +23,15 @@ import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 const WARNING_STATUSES = new Set(['allowed_warning', 'warning']);
 const LIMITED_STATUSES = new Set(['rejected', 'blocked', 'exceeded']);
 
+const IDLE_DAYS = 14;
+
 const SOURCE_LABELS: Record<string, string> = {
   gateway_headers: 'Gateway headers',
 };
 
 /** Tone of one window's meter and chip, per DESIGN.md "Colour, semantically". */
 export function windowTone(
-  window: SubscriptionQuotaWindow
+  window: Pick<SubscriptionQuotaWindow, 'status' | 'used_percent'>
 ): 'neutral' | 'warning' | 'danger' {
   const status = (window.status ?? '').toLowerCase();
   if (LIMITED_STATUSES.has(status) || (window.used_percent ?? 0) >= 100) {
@@ -135,13 +137,24 @@ export class SubscriptionsView extends LitElement {
   }
 
   private renderWindow(window: SubscriptionQuotaWindow) {
+    const label = html`<span class="window-label" title=${window.key}
+      >${window.label}</span
+    >`;
+    if (window.state === 'reset') {
+      return html`<div class="window" data-window=${window.key}>
+        <div class="window-line">${label}</div>
+        <div class="muted">
+          Reset on ${formatAbsoluteTime(window.resets_at)}. No reading since.
+        </div>
+      </div>`;
+    }
     const tone = windowTone(window);
     const used = window.used_percent;
     const width = Math.max(0, Math.min(100, used ?? 0));
     return html`
       <div class="window" data-window=${window.key}>
         <div class="window-line">
-          <span class="window-label">${window.label}</span>
+          ${label}
           <span>${used === null ? '—' : `${Math.round(used)}% used`}</span>
         </div>
         <div
@@ -171,6 +184,8 @@ export class SubscriptionsView extends LitElement {
   private renderQuota(row: SubscriptionRow) {
     const quota = row.quota;
     if (!quota) {
+      if ((row.idle_days ?? 0) >= IDLE_DAYS)
+        return html`<span class="muted">—</span>`;
       return html`<span class="muted"
         >No quota reported yet. It appears after the next request this login
         makes through the gateway.</span
@@ -221,6 +236,13 @@ export class SubscriptionsView extends LitElement {
           <div class="stack">
             <strong>${row.provider_label}</strong>
             <span class="muted">${row.plan ?? 'Plan not reported'}</span>
+            ${
+              (row.idle_days ?? 0) >= IDLE_DAYS
+                ? html`<sl-badge class="chip" variant="neutral" pill
+                    >No traffic for ${row.idle_days} days</sl-badge
+                  >`
+                : nothing
+            }
             ${
               row.credential_status !== 'active'
                 ? html`<sl-badge class="chip" variant="danger" pill

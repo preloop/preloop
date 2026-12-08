@@ -10986,6 +10986,10 @@ export async function refinalizeExecution(
 export interface SubscriptionQuotaWindow {
   key: string;
   label: string;
+  observed_at: string;
+  scope_ref: string | null;
+  at_limit: boolean | null;
+  state: 'current' | 'reset';
   used_percent: number | null;
   resets_at: string | null;
   window_minutes: number | null;
@@ -11023,6 +11027,8 @@ export interface SubscriptionRow {
     last_agent_name: string | null;
   } | null;
   created_at: string | null;
+  last_reading_at: string | null;
+  idle_days: number | null;
 }
 
 export interface SubscriptionProviderNote {
