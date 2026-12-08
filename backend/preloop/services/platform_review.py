@@ -3801,10 +3801,28 @@ async def publish_finished_execution(*, account_id: Any, execution_id: Any) -> N
         outcome = await publish_platform_review(
             session, account_id=account_id, execution_id=execution_id
         )
-        if _failed_status_settled(outcome):
+        if _failed_status_settled(outcome) and _claim_recovery_attempt(
+            session, execution_id
+        ):
             await _recover_runner_failure(session, account_id, execution_id)
     finally:
         session.close()
+
+
+def _claim_recovery_attempt(session: Session, execution_id: Any) -> bool:
+    """Take this recovery's next attempt; False when another one holds it.
+
+    The claim is one atomic update of the publication row, so API replicas
+    sweeping at the same time make one attempt between them and a restart
+    keeps the schedule. Each claim pushes the next attempt out by the age of
+    the failure, which spaces them roughly 1, 2, 4, 8 and 16 minutes apart
+    inside :data:`RECOVERY_RETRY_WINDOW`.
+    """
+    claimed = crud.crud_platform_review_publication.claim_recovery_attempt(
+        session, execution_id=execution_id
+    )
+    session.commit()
+    return claimed
 
 
 def _failed_status_settled(outcome: Mapping[str, Any] | None) -> bool:
@@ -3826,36 +3844,6 @@ def _failed_status_settled(outcome: Mapping[str, Any] | None) -> bool:
         and not outcome.get("retry_scheduled")
         and outcome.get("project_in_posting_scope") is not False
     )
-
-
-#: When the sweep may next retry each unstarted recovery: attempts so far and
-#: the earliest next one. Kept in this process only; a restart costs at most
-#: one extra provider read per candidate.
-_RECOVERY_RETRIES: dict[Any, tuple[int, datetime]] = {}
-
-
-def _recovery_retry_due(execution_id: Any, now: datetime | None = None) -> bool:
-    """Space the sweep's retries of one recovery: 1, 2, 4, 8, 16 minutes apart.
-
-    A recovery the provider keeps refusing (a closed pull request, a moved
-    head) would otherwise be asked for on every sweep of the retry window.
-    """
-    now = now or datetime.now(timezone.utc)
-    expired = [
-        key
-        for key, (_, due) in _RECOVERY_RETRIES.items()
-        if now - due > RECOVERY_RETRY_WINDOW
-    ]
-    for key in expired:
-        del _RECOVERY_RETRIES[key]
-    attempts, due = _RECOVERY_RETRIES.get(execution_id, (0, now))
-    if now < due:
-        return False
-    _RECOVERY_RETRIES[execution_id] = (
-        attempts + 1,
-        now + timedelta(minutes=2**attempts),
-    )
-    return True
 
 
 async def _recover_runner_failure(
@@ -3921,7 +3909,7 @@ async def sweep_platform_reviews(limit: int = 20) -> int:
                 finished_within=RECOVERY_RETRY_WINDOW,
                 limit=limit,
             )
-            if target not in seen and _recovery_retry_due(target[1])
+            if target not in seen
         ]
         session.commit()
         for account_id, execution_id in targets:
@@ -3934,7 +3922,9 @@ async def sweep_platform_reviews(limit: int = 20) -> int:
                 session.rollback()
                 logger.error("Platform review sweep failed for %s", execution_id)
                 continue
-            if _failed_status_settled(outcome):
+            if _failed_status_settled(outcome) and _claim_recovery_attempt(
+                session, execution_id
+            ):
                 await _recover_runner_failure(session, account_id, execution_id)
     finally:
         session.close()

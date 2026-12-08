@@ -2501,9 +2501,6 @@ def _finish_through_publication(
     """Run the completion path and the sweep on the test's own session."""
     from preloop.models.db import session as db_session_module
 
-    # Each sweep in these tests is due; the spacing has its own test.
-    monkeypatch.setattr(platform_review, "_recovery_retry_due", lambda _id: True)
-
     monkeypatch.setattr(db_session_module, "get_db_session", lambda: iter([world.db]))
     monkeypatch.setattr(world.db, "close", lambda: None)
 
@@ -2515,25 +2512,13 @@ def _finish_through_publication(
     return finished
 
 
-def test_sweep_retries_of_one_recovery_are_spaced_out(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A refused recovery is asked for a handful of times, not every sweep."""
-    monkeypatch.setattr(platform_review, "_RECOVERY_RETRIES", {})
-    start = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
-    execution_id = uuid4()
-    asked = [
-        minute
-        for minute in range(31)
-        if platform_review._recovery_retry_due(
-            execution_id, start + timedelta(minutes=minute)
-        )
-    ]
-    assert asked == [0, 1, 3, 7, 15]
-    # Another execution is not held back, and old entries are dropped.
-    assert platform_review._recovery_retry_due(uuid4(), start)
-    platform_review._recovery_retry_due(uuid4(), start + timedelta(hours=2))
-    assert len(platform_review._RECOVERY_RETRIES) == 1
+def _recovery_attempt_due(world: SimpleNamespace, execution: Any) -> None:
+    """Let the clock reach the execution's next recovery attempt."""
+    row = publication(world, execution)
+    row.next_attempt_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
+        seconds=1
+    )
+    world.db.commit()
 
 
 def _post_failed_runs_as_errors(world: SimpleNamespace) -> None:
@@ -2656,8 +2641,22 @@ async def test_the_sweep_starts_a_recovery_a_provider_outage_dropped(
     assert len(dispatched) == 1
 
     monkeypatch.setattr(native_review_recovery, "read_pull_request_for_event", read)
+    # The attempt is spaced out: sweeps before it is due ask for nothing, on
+    # this replica or any other, because the claim is on the row.
+    row = publication(world, recovery)
+    assert row.next_attempt_at is not None and row.retryable is False
+    store = crud.crud_platform_review_publication
+    assert store.claim_recovery_attempt(db_session, execution_id=recovery.id) is False
+    await platform_review.sweep_platform_reviews()
+    assert len(dispatched) == 1
+
+    _recovery_attempt_due(world, recovery)
     await platform_review.sweep_platform_reviews()
     assert len(dispatched) == 2
+    # Each claim moves the next attempt further out.
+    assert publication(world, recovery).next_attempt_at > datetime.now(
+        timezone.utc
+    ).replace(tzinfo=None) + timedelta(seconds=50)
     assert len(_rows(db_session, world.flow)) == 3
     # Recovered: the next sweeps leave it alone.
     await platform_review.sweep_platform_reviews()

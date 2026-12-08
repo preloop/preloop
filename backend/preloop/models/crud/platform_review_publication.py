@@ -356,6 +356,7 @@ class CRUDPlatformReviewPublication:
                 model.state.in_((STATE_STATUS_ONLY, STATE_SKIPPED)),
                 model.reason == "run_not_succeeded",
                 model.retryable.is_(False),
+                or_(model.next_attempt_at.is_(None), model.next_attempt_at <= _now()),
                 execution.failure_category.in_(tuple(categories)),
                 execution.ci_principal_id.is_(None),
                 execution.ci_review_binding["source"].astext.in_(
@@ -376,6 +377,45 @@ class CRUDPlatformReviewPublication:
             .all()
         )
         return [(row[0], row[1]) for row in rows]
+
+    def claim_recovery_attempt(self, db: Session, *, execution_id: UUID) -> bool:
+        """Atomically take the next automatic-recovery attempt for a failed run.
+
+        A final publication (not retryable) has no use for
+        ``next_attempt_at``, so it holds the earliest time of the next
+        recovery attempt. The update succeeds for one caller only, across
+        processes, and moves that time out by the age of the failure (one
+        minute at least), which doubles the gap between attempts.
+
+        Args:
+            db: Database session. The caller commits.
+            execution_id: The runner-failed execution.
+
+        Returns:
+            Whether this caller may attempt the recovery now.
+        """
+        model = models.PlatformReviewPublication
+        now = _now()
+        finished = (
+            db.query(models.FlowExecution.end_time)
+            .filter(models.FlowExecution.id == execution_id)
+            .scalar()
+        )
+        age = max(now - finished, timedelta(minutes=1)) if finished else None
+        updated = (
+            db.query(model)
+            .filter(
+                model.execution_id == execution_id,
+                model.retryable.is_(False),
+                model.state.in_((STATE_STATUS_ONLY, STATE_SKIPPED)),
+                or_(model.next_attempt_at.is_(None), model.next_attempt_at <= now),
+            )
+            .update(
+                {model.next_attempt_at: now + (age or timedelta(minutes=1))},
+                synchronize_session=False,
+            )
+        )
+        return updated == 1
 
 
 crud_platform_review_publication = CRUDPlatformReviewPublication()
