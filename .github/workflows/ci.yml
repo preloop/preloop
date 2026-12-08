@@ -811,7 +811,7 @@ jobs:
           tests_only=false
           if [[ "$EVENT" == pull_request && -n "$SELECTED_ATTEMPT" && "$SELECTED_ATTEMPT" != "$RUN_ATTEMPT" ]]; then
             previous=$((RUN_ATTEMPT - 1))
-            # python, not jq: the planner may run on a light self-hosted runner.
+            # python, not jq: the planner may run on a self-hosted runner without jq.
             conclusion=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" \
               -H 'Accept: application/vnd.github+json' \
               "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$previous" |

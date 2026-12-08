@@ -425,8 +425,10 @@ Until 2026-12-08 small jobs (lint, plans, docs) overflowed to their own label,
 carried. Those runners were removed after CI filled that host's disk and
 production flow runs failed. No registration template adds the label, so the
 picker no longer uses it: a job queued on a label that no runner has waits
-until it times out. The label may still be present on some runners and can be
-removed.
+until it times out. The label was added by hand on 2026-12-08 to `deb1`,
+`deb2`, `deb3`, `deb11`, `deb12` and `preloop-uniform-dnuc-1/2`, because a
+pull request based on an older `main` still runs the old picker. Remove it
+only when no open pull request predates this change.
 
 The current GitHub Free plan allows 20 concurrent standard hosted jobs,
 including up to five macOS jobs. Grant a dedicated GitHub App repository

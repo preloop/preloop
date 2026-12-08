@@ -157,10 +157,10 @@ class ReuseTests(unittest.TestCase):
         )
         self.assertNotIn("backend", reuse.proven_suites(candidates))
 
-    def test_windows_continue_on_error_cannot_hide_failed_test(self) -> None:
-        candidates = jobs()
-        windows = next(j for j in candidates if j["name"].startswith("CLI Tests"))
-        windows["steps"][-1]["conclusion"] = "failure"
+    def test_windows_cli_jobs_prove_no_suite(self) -> None:
+        """Windows CLI tests run nightly since 2026-12-07 and are not reused."""
+        self.assertNotIn("cli", reuse.SUITES)
+        candidates = jobs() + [job("CLI Tests (Windows, commands)", ("Test",))]
         self.assertNotIn("cli", reuse.proven_suites(candidates))
 
     def test_forged_marker_wrong_workflow_or_changed_merge_tree_reruns(self) -> None:
