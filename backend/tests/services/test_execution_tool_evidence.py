@@ -1,6 +1,7 @@
 """Audit capture must not inherit console truncation or expose secret fields."""
 
 import json
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -18,6 +19,7 @@ from preloop.models.crud.execution_tool_evidence import (
     tool_evidence_summary,
 )
 from preloop.services.execution_tool_evidence import (
+    EVIDENCE_TYPE,
     _redact_value,
     capture_tools,
     digest,
@@ -418,6 +420,136 @@ def _execution(db: Session, account_id: Any) -> models.FlowExecution:
     db.add(execution)
     db.flush()
     return execution
+
+
+def _gateway_usage(
+    db: Session,
+    execution: models.FlowExecution,
+    *,
+    endpoint: str = "responses",
+    action_type: str | None = "model_gateway",
+    usage_source: str | None = None,
+    meta_data: dict[str, Any] | None = None,
+    status_code: int = 200,
+    timestamp: datetime | None = None,
+) -> models.ApiUsage:
+    usage = models.ApiUsage(
+        flow_execution_id=execution.id,
+        endpoint=endpoint,
+        action_type=action_type,
+        method="POST",
+        status_code=status_code,
+        duration=0,
+        usage_source=usage_source,
+        meta_data=meta_data,
+        timestamp=timestamp,
+    )
+    db.add(usage)
+    db.flush()
+    return usage
+
+
+def test_gateway_coverage_excludes_proven_auxiliary_usage(
+    db_session: Session, test_user: Any
+) -> None:
+    execution = _execution(db_session, test_user.account_id)
+    recorded = _gateway_usage(db_session, execution)
+    persist_tool_evidence(
+        db_session,
+        usage=SimpleNamespace(
+            id=recorded.id,
+            flow_execution_id=execution.id,
+            account_id=test_user.account_id,
+        ),
+        document=capture_tools({}, {}, capture_content=True),
+    )
+    _gateway_usage(
+        db_session,
+        execution,
+        endpoint="session-summary",
+        meta_data={"purpose": "session_summary"},
+    )
+    _gateway_usage(
+        db_session,
+        execution,
+        endpoint="/usage/ingest/telemetry",
+        action_type="imported_usage",
+        usage_source="imported",
+    )
+
+    summary = tool_evidence_summary(db_session, execution_id=execution.id)
+    assert (summary["gateway_requests"], summary["missing_records"]) == (1, 0)
+    assert evidence_satisfied(summary, "captured")
+    page = evidence_page(db_session, execution=execution, skip=0, limit=10)
+    assert page["gateway_request_count"] == 1
+    assert page["missing_gateway_requests"] == 0
+    assert page["missing_gateway_request_details"] == []
+
+    # Legacy clients could supply a reserved purpose on a regular request.
+    # An unrecognized purpose, a missing action type, and partial summary
+    # or import provenance likewise leave the request in scope.
+    missing = [
+        _gateway_usage(db_session, execution, meta_data={"purpose": "session_summary"}),
+        _gateway_usage(db_session, execution, meta_data={"purpose": "unknown"}),
+        _gateway_usage(db_session, execution, action_type=None),
+        _gateway_usage(db_session, execution, endpoint="session-summary"),
+        _gateway_usage(db_session, execution, action_type="imported_usage"),
+    ]
+    summary = tool_evidence_summary(db_session, execution_id=execution.id)
+    assert (summary["gateway_requests"], summary["missing_records"]) == (6, 5)
+    assert not evidence_satisfied(summary, "captured")
+    page = evidence_page(db_session, execution=execution, skip=0, limit=10)
+    assert page["gateway_request_count"] == 6
+    assert page["missing_gateway_requests"] == 5
+    assert {
+        item["api_usage_id"] for item in page["missing_gateway_request_details"]
+    } == {str(usage.id) for usage in missing}
+
+
+def test_missing_gateway_details_ignore_unrelated_records_and_are_bounded(
+    db_session: Session, test_user: Any
+) -> None:
+    execution = _execution(db_session, test_user.account_id)
+    other_execution = _execution(db_session, test_user.account_id)
+    first = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    missing = [
+        _gateway_usage(
+            db_session,
+            execution,
+            status_code=429,
+            timestamp=first + timedelta(seconds=index),
+        )
+        for index in range(11)
+    ]
+    _gateway_usage(db_session, other_execution)
+    # A null capture ID must not null out the missing predicate. A record
+    # from another execution or a non-gateway source does not cover it.
+    for owner, metadata in (
+        (execution, {"source": "gateway", "api_usage_id": None}),
+        (
+            execution,
+            {"source": "native", "api_usage_id": str(missing[0].id)},
+        ),
+        (
+            other_execution,
+            {"source": "gateway", "api_usage_id": str(missing[0].id)},
+        ),
+    ):
+        db_session.add(
+            models.FlowExecutionLog(
+                execution_id=owner.id, log_type=EVIDENCE_TYPE, metadata_=metadata
+            )
+        )
+    db_session.flush()
+
+    summary = tool_evidence_summary(db_session, execution_id=execution.id)
+    assert (summary["gateway_requests"], summary["missing_records"]) == (11, 11)
+    page = evidence_page(db_session, execution=execution, skip=0, limit=1)
+    assert page["coverage"] == "missing"
+    assert page["missing_gateway_requests"] == 11
+    assert page["missing_gateway_request_details"] == [
+        {"api_usage_id": str(usage.id), "status_code": 429} for usage in missing[:10]
+    ]
 
 
 def _native_line(command: str) -> str:

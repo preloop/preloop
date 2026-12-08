@@ -36,6 +36,7 @@ SUMMARY_SYSTEM_PROMPT = (
 #: ``api_usage.meta_data.purpose`` of the summary call's usage row. Listed in
 #: ``preloop.models.gateway_usage.GATEWAY_USAGE_PURPOSES``.
 USAGE_PURPOSE = "session_summary"
+USAGE_ENDPOINT = "session-summary"
 
 # Failure reasons stored in ``runtime_session.summary_failure_reason``.
 REASON_NO_DEFAULT_MODEL = "no_default_model"
