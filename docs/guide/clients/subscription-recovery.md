@@ -85,8 +85,7 @@ that presents a fresh payload can repair the shared secret in place. Healthy
 shared credentials remain unchanged when attaching families, and consumed refresh
 tokens cannot replace the live lineage.
 
-Offboard recovers a rotating grant before deleting enrollment state. For a
-dedicated setup token it removes the token from Preloop.
+With `--remove-model no`, offboard keeps the subscription credential and all its models on the server. A workstation access-only copy still expires at its recorded expiry. A dedicated gateway grant can continue refreshing on the server. When you select model removal, offboard recovers a rotating grant or removes the dedicated setup token.
 Use a CLI that records the selected local credential store. An explicitly selected
 file login can be restored over SSH while Keychain is locked. If the store is unavailable, unlock Keychain or explicitly select the file with
 `preloop agents sync-credentials "Claude Code"`. If local installation fails

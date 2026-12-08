@@ -743,7 +743,7 @@ async def test_delete_and_rotation_hide_flows_without_view_flows(
         return permission != "view_flows"
 
     with patch(
-        "preloop.services.ai_model_usage_links._can_view_consumers",
+        "preloop.services.ai_model_usage_links.can_access_consumers",
         side_effect=lacks_view_flows,
     ):
         with pytest.raises(HTTPException) as exc:

@@ -33,6 +33,8 @@ type offboardRecoveryFixture struct {
 	modelDeleted                               bool
 	checkInitialConfig                         bool
 	credentialType, storePath                  string
+	plan                                       offboardFlowPlan
+	choice                                     offboardFlowChoice
 	models                                     []aiModelResponse
 }
 
@@ -106,7 +108,7 @@ func newOffboardRecoveryFixture(t *testing.T, kinds ...string) *offboardRecovery
 			}
 			w.WriteHeader(f.exportStatus)
 			var bundle exportedModelCredential
-			if json.Unmarshal([]byte(f.exportBody), &bundle) != nil {
+			if f.exportStatus != http.StatusOK || json.Unmarshal([]byte(f.exportBody), &bundle) != nil {
 				_, _ = fmt.Fprint(w, f.exportBody)
 				return
 			}
@@ -119,10 +121,24 @@ func newOffboardRecoveryFixture(t *testing.T, kinds ...string) *offboardRecovery
 			f.modelDeleted = true
 			f.deletes += max(1, len(f.models))
 			_ = json.NewEncoder(w).Encode(map[string]any{"removed_models": []string{"Subscription"}})
+		case strings.HasSuffix(r.URL.Path, "/offboard-flows"):
+			_ = json.NewEncoder(w).Encode(f.plan)
 		case r.Method == http.MethodPatch:
+			var body struct {
+				OffboardFlows *offboardFlowChoice `json:"offboard_flows"`
+				Action        string              `json:"lifecycle_action"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.OffboardFlows != nil {
+				f.choice = *body.OffboardFlows
+			}
+			if body.Action == "" {
+				_ = json.NewEncoder(w).Encode(detail.Agent)
+				return
+			}
 			f.archives++
 			data, _ := os.ReadFile(f.storePath)
-			if len(detail.Agent.ConfiguredModels) > 0 && !strings.Contains(string(data), "synthetic-rotated-refresh") {
+			if f.exports > 0 && f.exportStatus == http.StatusOK && !strings.Contains(string(data), "synthetic-rotated-refresh") {
 				t.Error("archived before active login restored")
 			}
 			w.WriteHeader(f.archiveStatus)
@@ -175,7 +191,7 @@ func TestExecuteOffboardRequiredRecoveryFailsBeforeMutation(t *testing.T) {
 	f.exportStatus = 403
 	var operationErr error
 	out := captureStdout(t, func() error {
-		operationErr = executeOffboard(f.agent, true, offboardCleanupYes, offboardCleanupYes)
+		operationErr = executeOffboard(f.agent, true, offboardCleanupYes, offboardCleanupYes, offboardFlowOptions{})
 		return nil
 	})
 	if operationErr == nil {
@@ -200,7 +216,7 @@ func runRecoveryOffboard(t *testing.T, f *offboardRecoveryFixture) (string, erro
 	t.Helper()
 	var operationErr error
 	out := captureStdout(t, func() error {
-		operationErr = executeOffboard(f.agent, true, offboardCleanupYes, offboardCleanupYes)
+		operationErr = executeOffboard(f.agent, true, offboardCleanupYes, offboardCleanupYes, offboardFlowOptions{})
 		return nil
 	})
 	// A hijacked connection can report its failure to the client before the
@@ -223,7 +239,7 @@ func assertRecoveryUntouched(t *testing.T, f *offboardRecoveryFixture, out strin
 		t.Errorf("remote mutation: %v", events)
 	}
 	for _, event := range events {
-		if strings.Contains(event, "mcp-servers") || strings.Contains(event, "flows") {
+		if strings.Contains(event, "mcp-servers") || strings.HasSuffix(event, "/flows") {
 			t.Errorf("cleanup ran: %s", event)
 		}
 	}
@@ -429,7 +445,7 @@ func TestExecuteOffboardUnmatchedSubscriptionAgentKeepsLocalPath(t *testing.T) {
 	t.Cleanup(func() { FlagURL, FlagToken = oldURL, oldToken })
 
 	out := captureStdout(t, func() error {
-		return executeOffboard(agent, true, offboardCleanupNo, offboardCleanupNo)
+		return executeOffboard(agent, true, offboardCleanupNo, offboardCleanupNo, offboardFlowOptions{})
 	})
 	if !strings.Contains(out, "Could not match a managed record for this install") {
 		t.Fatalf("expected lookup warning, got:\n%s", out)
@@ -561,7 +577,7 @@ func TestExecuteOffboardClaudeSharedSubscriptionFamilies(t *testing.T) {
 			}
 			var offboardErr error
 			out := captureStdout(t, func() error {
-				offboardErr = executeOffboard(f.agent, true, offboardCleanupNo, offboardCleanupNo)
+				offboardErr = executeOffboard(f.agent, true, offboardCleanupYes, offboardCleanupNo, offboardFlowOptions{})
 				return nil
 			})
 			if fault != "none" {
@@ -579,7 +595,7 @@ func TestExecuteOffboardClaudeSharedSubscriptionFamilies(t *testing.T) {
 				f.exportStatus = http.StatusOK
 				writeOffboardCredentialStoreFile = writeOffboardCredentialFile
 				out = captureStdout(t, func() error {
-					offboardErr = executeOffboard(f.agent, true, offboardCleanupNo, offboardCleanupNo)
+					offboardErr = executeOffboard(f.agent, true, offboardCleanupYes, offboardCleanupNo, offboardFlowOptions{})
 					return nil
 				})
 			}
@@ -651,7 +667,7 @@ func TestCursorOffboardAfterConsoleRemovalRestoresArchivedLocalState(t *testing.
 	oldURL, oldToken := FlagURL, FlagToken
 	FlagURL, FlagToken = server.URL, "synthetic-session"
 	t.Cleanup(func() { FlagURL, FlagToken = oldURL, oldToken })
-	if err := executeOffboard(agent, true, offboardCleanupNo, offboardCleanupNo); err != nil {
+	if err := executeOffboard(agent, true, offboardCleanupNo, offboardCleanupNo, offboardFlowOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(agent.ConfigPath)
@@ -664,7 +680,7 @@ func TestCursorOffboardAfterConsoleRemovalRestoresArchivedLocalState(t *testing.
 	}
 }
 
-func TestOffboardRemovesAllCopiedSubscriptionModelsByDefault(t *testing.T) {
+func TestOffboardRemovesAllCopiedSubscriptionModelsWhenRequested(t *testing.T) {
 	fixture := newOffboardRecoveryFixture(t, "claude")
 	for _, family := range []string{"sonnet", "haiku"} {
 		fixture.models = append(fixture.models, aiModelResponse{
@@ -677,7 +693,7 @@ func TestOffboardRemovesAllCopiedSubscriptionModelsByDefault(t *testing.T) {
 		})
 	}
 	out := captureStdout(t, func() error {
-		return executeOffboard(fixture.agent, true, offboardCleanupAsk, offboardCleanupNo)
+		return executeOffboard(fixture.agent, true, offboardCleanupYes, offboardCleanupNo, offboardFlowOptions{})
 	})
 	if fixture.deletes != 2 || !strings.Contains(out, "model") {
 		t.Fatalf("expected to remove two subscription model rows, removed %d", fixture.deletes)
@@ -694,9 +710,74 @@ func TestGovernanceOffboardDoesNotLookUpClaudeLogin(t *testing.T) {
 		return "", nil
 	}
 	out := captureStdout(t, func() error {
-		return executeOffboard(fixture.agent, true, offboardCleanupAsk, offboardCleanupNo)
+		return executeOffboard(fixture.agent, true, offboardCleanupAsk, offboardCleanupNo, offboardFlowOptions{})
 	})
 	if fixture.exports != 0 || strings.Contains(out, "subscription token has expired") {
 		t.Fatal("offboard inspected a login this agent never imported")
+	}
+}
+
+func TestOffboardKeepSharedLogin(t *testing.T) {
+	for _, policy := range []string{offboardCleanupNo, offboardCleanupAsk} {
+		t.Run(policy, func(t *testing.T) {
+			f := newOffboardRecoveryFixture(t, "claude")
+			f.checkInitialConfig = false
+			for i := 1; i <= 4; i++ {
+				f.models = append(f.models, aiModelResponse{ID: fmt.Sprint(i), CredentialType: anthropicClaudeCodeOAuthCredentialType, CredentialsSecretID: "example-login"})
+			}
+			out := captureStdout(t, func() error {
+				return executeOffboard(f.agent, true, policy, offboardCleanupNo, offboardFlowOptions{})
+			})
+			if f.exports != 0 || f.deletes != 0 || f.archives != 1 || !strings.Contains(out, "Keeping") {
+				t.Fatalf("keep performed exports=%d deletes=%d archives=%d", f.exports, f.deletes, f.archives)
+			}
+		})
+	}
+}
+
+func TestExecuteOffboardFlowChoices(t *testing.T) {
+	for _, action := range []string{"cancel", "", "keep", "disable", "retarget"} {
+		t.Run("action_"+action, func(t *testing.T) {
+			f := newOffboardRecoveryFixture(t, "claude")
+			f.plan = offboardFlowPlan{
+				Flows:  []offboardFlow{{offboardTarget: offboardTarget{ID: "flow", Name: "Scheduled review"}, UsesModel: true, Enabled: true}},
+				Models: []offboardTarget{{ID: "replacement", Name: "Team model"}}, CanEdit: true,
+			}
+			opts := offboardFlowOptions{action: action}
+			if action == "retarget" {
+				opts.modelID = "replacement"
+			}
+			out := captureStdout(t, func() error { return executeOffboard(f.agent, true, offboardCleanupNo, offboardCleanupNo, opts) })
+			if !strings.Contains(out, "Scheduled review") || f.deletes != 0 || f.exports != 0 {
+				t.Fatal("flow was hidden or login removed")
+			}
+			if action == "cancel" {
+				if f.archives != 0 || len(f.choice.IDs) > 0 {
+					t.Fatal("cancel mutated server")
+				}
+				if data, err := os.ReadFile(f.agent.ConfigPath); err != nil || string(data) != f.config {
+					t.Fatal("cancel changed local config")
+				}
+			} else if f.archives != 1 {
+				t.Fatal("agent was not archived")
+			}
+			if action == "disable" || action == "retarget" {
+				if f.choice.Action != action || len(f.choice.IDs) != 1 || f.choice.ModelID != opts.modelID {
+					t.Fatal("unexpected flow update")
+				}
+			}
+		})
+	}
+}
+
+func TestOffboardNewSharedConsumerKeepsCredential(t *testing.T) {
+	f := newOffboardRecoveryFixture(t, "claude")
+	f.exportStatus = http.StatusConflict
+	f.exportBody = `{"detail":{"code":"model_in_use","can_keep_credential":true,"flows":[{"name":"New review"}]}}`
+	out := captureStdout(t, func() error {
+		return executeOffboard(f.agent, true, offboardCleanupYes, offboardCleanupNo, offboardFlowOptions{})
+	})
+	if f.deletes != 0 || f.archives != 1 || !strings.Contains(out, "New review") {
+		t.Fatal("offboard did not preserve the new consumer")
 	}
 }

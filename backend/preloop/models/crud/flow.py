@@ -4,8 +4,9 @@ from datetime import datetime, timezone
 from typing import Any, List, Optional, Union
 from uuid import UUID
 
-from sqlalchemy import String, cast, func, or_, select
+from sqlalchemy import String, case, cast, func, or_, select
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.sql.expression import Grouping
 from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.orm import Query, Session, joinedload, load_only
 
@@ -206,6 +207,74 @@ class CRUDFlow(CRUDBase[models.Flow]):
         db.refresh(db_obj)
         return db_obj
 
+    def _model_selection_filter(self, model_id: str, config: Any = None) -> Any:
+        """Match every supported flow model slot, including routing and retry."""
+        if config is None:
+            config = cast(self.model.agent_config, JSONB)
+        model_ref = {"ai_model_id": model_id}
+        return or_(
+            self.model.ai_model_id == model_id,
+            config["model_routing"]["rules"].contains([model_ref]),
+            config["model_by_label"].contains([model_ref]),
+            config["retry_on_no_progress"].contains({"enabled": True, **model_ref}),
+        )
+
+    def _offboard_agent_config(self) -> Any:
+        """Unwrap the legacy single-key agent_config object as the executor does."""
+        config = cast(self.model.agent_config, JSONB)
+        inner = config["agent_config"]
+        return Grouping(
+            case(
+                (
+                    (func.jsonb_typeof(inner) == "object")
+                    & (
+                        config
+                        == func.jsonb_build_object(cast("agent_config", String), inner)
+                    ),
+                    inner,
+                ),
+                else_=config,
+            )
+        )
+
+    @staticmethod
+    def _fallback_selection_filter(config: Any, keys: set[str]) -> Any:
+        """Match an explicitly selected hosted fallback model."""
+        return (config["harness_fallback"].astext == "fallback_server") & (
+            config["fallback_model_identifier"].astext.in_(keys)
+        )
+
+    def list_offboard_dependencies(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        agent_id: UUID,
+        model_ids: set[str],
+        fallback_keys: set[str],
+        for_update: bool = False,
+    ) -> list[models.Flow]:
+        """Find or lock flows that select the agent or any affected model."""
+        config = self._offboard_agent_config()
+        query = (
+            db.query(self.model)
+            .filter(
+                self.model.account_id == account_id,
+                or_(
+                    config["target_agent_id"].astext == str(agent_id),
+                    self._fallback_selection_filter(config, fallback_keys),
+                    *(
+                        self._model_selection_filter(key, config)
+                        for key in sorted(model_ids)
+                    ),
+                ),
+            )
+            .order_by(self.model.id)
+        )
+        if for_update:
+            query = query.populate_existing().with_for_update()
+        return query.all()
+
     def list_configured_for_model(
         self,
         db: Session,
@@ -214,6 +283,8 @@ class CRUDFlow(CRUDBase[models.Flow]):
         model_id: str,
         limit: Optional[int] = 5001,
         with_agent_config: bool = False,
+        for_update: bool = False,
+        offboard_fallback_keys: set[str] | None = None,
     ) -> List[models.Flow]:
         """Find saved default, label-routing and enabled retry model selections.
 
@@ -222,8 +293,6 @@ class CRUDFlow(CRUDBase[models.Flow]):
         ``limit=None`` returns every match (the delete check needs all of
         them); ``with_agent_config`` loads the configuration in the same query.
         """
-        config = cast(self.model.agent_config, JSONB)
-        model_ref = {"ai_model_id": model_id}
         columns = [
             self.model.id,
             self.model.name,
@@ -233,24 +302,26 @@ class CRUDFlow(CRUDBase[models.Flow]):
         ]
         if with_agent_config:
             columns.append(self.model.agent_config)
+        predicate = self._model_selection_filter(model_id)
+        if offboard_fallback_keys is not None:
+            config = self._offboard_agent_config()
+            predicate = or_(
+                self._model_selection_filter(model_id, config),
+                self._fallback_selection_filter(config, offboard_fallback_keys),
+            )
         query = (
             db.query(self.model)
             .options(load_only(*columns))
             .filter(
                 self.model.account_id == account_id,
-                or_(
-                    self.model.ai_model_id == model_id,
-                    config["model_routing"]["rules"].contains([model_ref]),
-                    config["model_by_label"].contains([model_ref]),
-                    config["retry_on_no_progress"].contains(
-                        {"enabled": True, **model_ref}
-                    ),
-                ),
+                predicate,
             )
             .order_by(self.model.name.asc(), self.model.id.asc())
         )
         if limit is not None:
             query = query.limit(limit)
+        if for_update:
+            query = query.populate_existing().with_for_update()
         return query.all()
 
     def mark_model_orphaned(

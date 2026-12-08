@@ -986,7 +986,7 @@ def test_cli_subscription_lifecycle(
                     assert renewing.result(timeout=10)
                 before = store.read_bytes()
                 cli("sync-credentials", "Claude Code")
-                cli("offboard", "Claude Code", "--yes")
+                cli("offboard", "Claude Code", "--yes", "--remove-model", "yes")
                 assert store.read_bytes() == before
                 assert list(issuer.uses.values()) == [1]
             elif source == "dedicated-gateway-grant":
@@ -996,7 +996,14 @@ def test_cli_subscription_lifecycle(
                 )
                 assert sum(issuer.uses.values()) == 1
                 drop_delivery_reply.set()
-                cli("offboard", "Claude Code", "--yes", success=False)
+                cli(
+                    "offboard",
+                    "Claude Code",
+                    "--yes",
+                    "--remove-model",
+                    "yes",
+                    success=False,
+                )
                 assert not drop_delivery_reply.is_set()
                 assert not store.exists()
                 for row in family:
@@ -1006,7 +1013,7 @@ def test_cli_subscription_lifecycle(
                         )
                         is None
                     )
-                cli("offboard", "Claude Code", "--yes")
+                cli("offboard", "Claude Code", "--yes", "--remove-model", "yes")
                 installed = json.loads(store.read_bytes())["claudeAiOauth"]
                 assert run_claude(store, issuer, installed["expiresAt"] + 1)
                 assert list(issuer.uses.values()) == [1, 1]
@@ -1051,7 +1058,7 @@ def test_cli_subscription_lifecycle(
                     )
                 assert gateway._anthropic_oauth_passthrough_token(family[0])
                 before = store.read_bytes()
-                cli("offboard", "Claude Code", "--yes")
+                cli("offboard", "Claude Code", "--yes", "--remove-model", "yes")
                 assert store.read_bytes() == before
                 active = json.loads(before)["claudeAiOauth"]
                 renewed = run_claude(store, issuer, active["expiresAt"] + 1)

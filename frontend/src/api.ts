@@ -3030,6 +3030,16 @@ export async function cancelAgentPendingEnrollment(
   return response.json();
 }
 
+export async function getAgentOffboardFlows(
+  agentId: string
+): Promise<import('./types').OffboardFlowPlan> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/agents/${encodeURIComponent(agentId)}/offboard-flows`
+  );
+  if (!response.ok) throw new Error('Could not load affected flows.');
+  return response.json();
+}
+
 export async function updateAccountAgent(
   agentId: string,
   payload: ManagedAgentUpdateRequest
@@ -3040,7 +3050,12 @@ export async function updateAccountAgent(
     body: JSON.stringify(payload),
   });
   if (!response.ok) {
-    throw new Error('Failed to update managed agent');
+    throw new Error(
+      extractErrorMessage(
+        await response.json().catch(() => ({})),
+        'Failed to update managed agent'
+      )
+    );
   }
   return response.json();
 }

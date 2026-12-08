@@ -1673,6 +1673,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         tags: Optional[dict[str, str]] = None,
         set_tags: bool = False,
         others_may_start_sessions: Optional[str] = None,
+        retain_subscription_ownership: bool = False,
         commit: bool = True,
     ) -> Optional[ManagedAgent]:
         """Update ownership and lifecycle controls for one managed agent.
@@ -1722,6 +1723,12 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         if set_tags and tags is not None:
             db_obj.tags = tags
         if lifecycle_state is not None:
+            if lifecycle_state != db_obj.lifecycle_state:
+                db_obj.retains_subscription_ownership = (
+                    retain_subscription_ownership
+                    and lifecycle_state == "decommissioned"
+                    and db_obj.lifecycle_state == "active"
+                )
             db_obj.lifecycle_state = lifecycle_state
             # Reset deliberately, including to None. lifecycle_reason explains
             # the CURRENT state, alongside lifecycle_updated_at; carrying a

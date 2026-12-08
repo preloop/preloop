@@ -485,14 +485,14 @@ Installation may need permission to install operating system dependencies.
 
 The CLI provisions credentials and configuration, and `preloop agents install-plugin <agent>` delegates to the runtime's own plugin marketplace installer. The runtime plugin, not the CLI, owns the long-lived WebSocket connection to `/api/v1/agents/control/ws`, reconnect/backoff, heartbeat and status events, capability advertisement, command receipt, and command execution or message injection into the active agent session. Runtime builds that have not loaded the native Agent Control plugin can ignore the control block safely; MCP firewall and gateway routing can still work, but Agent Control is not enabled. `preloop agents validate` reports `control_config_written`, `control_plugin_installed`, `control_plugin_verified`, and `control_channel_configured` separately so a metadata block is not mistaken for a live control channel.
 
-`preloop agents offboard` restores the last local backup and archives the managed agent in Preloop. For Claude Code and Codex subscription OAuth bindings, it first restores the current login to the active local credential store. If required credential recovery fails, offboarding stops and keeps the remote credentials and local enrollment state for retry. A failure during later cleanup also keeps a retry checkpoint; success is reported only when all requested steps finish. Cleanup of account-level resources is controlled separately:
+`preloop agents offboard` restores the last local backup and archives the managed agent in Preloop. When model removal is requested for a Claude Code or Codex subscription, hand-back restores the current login to the active local credential store. Keeping the models leaves the credential in Preloop. If required credential recovery fails, offboarding stops and keeps the remote credentials and local enrollment state for retry. A failure during later cleanup also keeps a retry checkpoint; success is reported only when all requested steps finish. Cleanup of account-level resources is controlled separately:
 
 - `--remove-model ask|yes|no` controls whether an eligible AI model should also be removed from Preloop
 - `--remove-mcp-servers ask|yes|no` controls whether eligible MCP servers should also be removed from Preloop
 
 Both flags default to `ask`. With `--yes` alone, the CLI skips the main offboard confirmation but keeps eligible AI models and MCP servers unless you explicitly opt into removing them. Shared resources are protected automatically:
 
-- AI models are kept if they are still referenced by another managed agent or by any flow
+- Offboard lists flows that target the agent or select its models, including aliases sharing a subscription. Choose `--flow-action cancel|keep|disable|retarget`. For unattended retargeting supply the replacement IDs with `--target-agent` or `--target-model` as applicable. `--remove-model no` keeps every model for all four choices.
 - MCP servers are kept if they are still referenced by another managed agent
 - Recently active shared resources are also skipped
 

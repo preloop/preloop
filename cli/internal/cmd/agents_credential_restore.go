@@ -47,6 +47,7 @@ type subscriptionRestoreOutcome string
 
 const (
 	subscriptionRestoreNotApplicable subscriptionRestoreOutcome = "not_applicable"
+	subscriptionRestoreKept          subscriptionRestoreOutcome = "retained"
 	subscriptionRestoreSucceeded     subscriptionRestoreOutcome = "restored"
 	subscriptionRestoreFailed        subscriptionRestoreOutcome = "required_failed"
 )
@@ -55,10 +56,10 @@ const (
 // API response bodies and credential-store errors are intentionally not included
 // in errors: either can contain credentials.
 func restoreSubscriptionLoginOnOffboard(client *api.Client, agent AgentConfig, detail *managedAgentDetailResponse, writer io.Writer) (subscriptionRestoreOutcome, error) {
-	return handleSubscriptionLoginOnOffboard(client, agent, detail, writer, false)
+	return handleSubscriptionLoginOnOffboard(client, agent, detail, writer, false, nil)
 }
 
-func handleSubscriptionLoginOnOffboard(client *api.Client, agent AgentConfig, detail *managedAgentDetailResponse, writer io.Writer, checkOnly bool) (subscriptionRestoreOutcome, error) {
+func handleSubscriptionLoginOnOffboard(client *api.Client, agent AgentConfig, detail *managedAgentDetailResponse, writer io.Writer, checkOnly bool, disabled []string) (subscriptionRestoreOutcome, error) {
 	wantType := ""
 	switch {
 	case isClaudeCodeAgent(agent):
@@ -70,6 +71,18 @@ func handleSubscriptionLoginOnOffboard(client *api.Client, agent AgentConfig, de
 	}
 	fail := func(reason string) (subscriptionRestoreOutcome, error) {
 		return subscriptionRestoreFailed, fmt.Errorf("offboard stopped before cleanup: %s; live remote credentials and enrollment state retained, retry after recovery is available", reason)
+	}
+	handbackFailure := func(err error) (subscriptionRestoreOutcome, error) {
+		var response *api.APIError
+		if errors.As(err, &response) && response.Handback != nil && response.Handback.CanKeep &&
+			(response.Handback.Code == "model_in_use" || response.Handback.Code == "other_agent") {
+			fmt.Fprintln(writer, "Keeping the shared subscription models and credential because another flow or agent still uses them.") //nolint:errcheck
+			for _, flow := range response.Handback.Flows {
+				fmt.Fprintf(writer, "  %s\n", flow.Name) //nolint:errcheck
+			}
+			return subscriptionRestoreKept, nil
+		}
+		return fail(subscriptionHandbackError(err))
 	}
 	// An unmatched install has no remote model cleanup can delete, so keep the
 	// local-only offboard path. Recovery is required only when detail != nil.
@@ -124,8 +137,8 @@ func handleSubscriptionLoginOnOffboard(client *api.Client, agent AgentConfig, de
 	path := api.RESTPrefix + "/ai-models/" + url.PathEscape(applicable[0].ID) + "/credentials/"
 	query := "?agent_id=" + url.QueryEscape(detail.Agent.ID)
 	if checkOnly {
-		if err := client.Post(path+"hand-back"+query, map[string]string{"secret_id": applicable[0].CredentialsSecretID, "mode": "check"}, nil); err != nil {
-			return fail(subscriptionHandbackError(err))
+		if err := client.Post(path+"hand-back"+query, handbackPayload(map[string]any{"secret_id": applicable[0].CredentialsSecretID, "mode": "check"}, disabled), nil); err != nil {
+			return handbackFailure(err)
 		}
 		return subscriptionRestoreNotApplicable, nil
 	}
@@ -136,8 +149,8 @@ func handleSubscriptionLoginOnOffboard(client *api.Client, agent AgentConfig, de
 		if offboardNoLoginRestore {
 			mode = "discard"
 		}
-		if err := finishSubscriptionHandback(client, path, query, applicable[0].CredentialsSecretID, mode, writer); err != nil {
-			return fail(subscriptionHandbackError(err))
+		if err := finishSubscriptionHandback(client, path, query, applicable[0].CredentialsSecretID, mode, writer, disabled); err != nil {
+			return handbackFailure(err)
 		}
 		if offboardNoLoginRestore {
 			fmt.Fprintln(writer, "  Subscription login discarded (--no-login-restore).") //nolint:errcheck
@@ -150,9 +163,9 @@ func handleSubscriptionLoginOnOffboard(client *api.Client, agent AgentConfig, de
 		}
 		return subscriptionRestoreNotApplicable, nil
 	}
-	bundle, keyPath, receiveErr := receiveSubscriptionLogin(client, agent, path, applicable[0].CredentialsSecretID, query)
+	bundle, keyPath, receiveErr := receiveSubscriptionLogin(client, agent, path, applicable[0].CredentialsSecretID, query, disabled)
 	if receiveErr != nil {
-		return fail(subscriptionHandbackError(receiveErr))
+		return handbackFailure(receiveErr)
 	}
 	if strings.TrimSpace(bundle.SecretID) == "" {
 		return fail("server did not identify the frozen subscription")
@@ -168,8 +181,8 @@ func handleSubscriptionLoginOnOffboard(client *api.Client, agent AgentConfig, de
 		return fail("required subscription export is incomplete or has the wrong credential type")
 	}
 	if wantType == anthropicClaudeCodeOAuthCredentialType && bundle.Refresh == "" && bundle.Expires > 0 {
-		if err := finishSubscriptionHandback(client, path, query, bundle.SecretID, "installed", writer); err != nil {
-			return fail(subscriptionHandbackError(err))
+		if err := finishSubscriptionHandback(client, path, query, bundle.SecretID, "installed", writer, disabled); err != nil {
+			return handbackFailure(err)
 		}
 		_ = os.Remove(keyPath)
 		fmt.Fprintln(writer, "  Claude Code retained its local subscription login.") //nolint:errcheck
@@ -193,7 +206,7 @@ func handleSubscriptionLoginOnOffboard(client *api.Client, agent AgentConfig, de
 		return fail("required active local credential-store write failed")
 	}
 	fmt.Fprintf(writer, "  Restored subscription login: live token written back to %s.\n", destination) //nolint:errcheck
-	if err := finishSubscriptionHandback(client, path, query, bundle.SecretID, "installed", writer); err != nil {
+	if err := finishSubscriptionHandback(client, path, query, bundle.SecretID, "installed", writer, disabled); err != nil {
 		return subscriptionRestoreFailed, fmt.Errorf("login restored locally; retry offboard to finish server cleanup: %s", subscriptionHandbackError(err))
 	}
 	_ = os.Remove(keyPath)
@@ -210,11 +223,18 @@ func subscriptionOwnedByAgent(model aiModelResponse, agentID string) bool {
 	return model.MetaData["managed_agent_id"] == agentID && model.MetaData["source_agent"] != "account-ai-model"
 }
 
-func finishSubscriptionHandback(client *api.Client, path, query, secretID, mode string, writer io.Writer) error {
+func handbackPayload(body map[string]any, disabled []string) map[string]any {
+	if len(disabled) > 0 {
+		body["disabled_flow_ids"] = disabled
+	}
+	return body
+}
+
+func finishSubscriptionHandback(client *api.Client, path, query, secretID, mode string, writer io.Writer, disabled []string) error {
 	var removed struct {
 		Models []string `json:"removed_models"`
 	}
-	if err := client.Post(path+"hand-back"+query, map[string]string{"secret_id": secretID, "mode": mode}, &removed); err != nil {
+	if err := client.Post(path+"hand-back"+query, handbackPayload(map[string]any{"secret_id": secretID, "mode": mode}, disabled), &removed); err != nil {
 		return err
 	}
 	fmt.Fprintf(writer, "  Removed subscription secret %s and models: %s.\n", secretID, strings.Join(removed.Models, ", ")) //nolint:errcheck
@@ -232,24 +252,21 @@ func subscriptionHandbackError(err error) string {
 		if response.StatusCode == 404 {
 			return "safe subscription hand-back is unavailable; update the Preloop server and retry"
 		}
-		var body struct {
-			Detail struct {
-				Code  string
-				Flows []struct{ Name string }
-			}
+		if response.Handback == nil {
+			return "required subscription credential export failed"
 		}
-		if response.StatusCode == 409 && json.Unmarshal([]byte(response.Body), &body) == nil && body.Detail.Code == "other_agent" {
+		if response.Handback.Code == "other_agent" {
 			return "another agent uses this subscription; change its model before offboarding"
 		}
-		if response.StatusCode == 409 && body.Detail.Code == "rotating_login" {
+		if response.Handback.Code == "rotating_login" {
 			return "this enrollment still holds a rotating login. Restore it from a model-routing enrollment, or verify your local login before explicitly choosing --no-login-restore"
 		}
-		if response.StatusCode == 409 && body.Detail.Code == "model_in_use" {
+		if response.Handback.Code == "model_in_use" {
 			names := []string{}
-			for _, flow := range body.Detail.Flows {
+			for _, flow := range response.Handback.Flows {
 				names = append(names, flow.Name)
 			}
-			return "change the models selected by these flows before offboarding: " + strings.Join(names, ", ")
+			return "flows still select this subscription; rerun offboard to review the choices: " + strings.Join(names, ", ")
 		}
 	}
 	return "required subscription credential export failed"

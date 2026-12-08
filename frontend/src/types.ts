@@ -1152,7 +1152,33 @@ export interface ManagedAgentDevice {
   last_seen_at: string | null;
 }
 
+export interface OffboardTarget {
+  id: string;
+  name: string;
+}
+
+export interface OffboardFlowPlan {
+  flows: (OffboardTarget & {
+    uses_agent: boolean;
+    uses_model: boolean;
+    is_enabled: boolean;
+  })[];
+  models: OffboardTarget[];
+  agents: OffboardTarget[];
+  can_edit: boolean;
+  hidden_flows: number;
+  handback_pending: boolean;
+}
+
+export interface OffboardFlowChoice {
+  action: 'disable' | 'retarget';
+  flow_ids: string[];
+  agent_id?: string;
+  model_id?: string;
+}
+
 export interface ManagedAgentUpdateRequest {
+  offboard_flows?: OffboardFlowChoice;
   owner_user_id?: string | null;
   display_name?: string | null;
   tags?: Record<string, string> | null;

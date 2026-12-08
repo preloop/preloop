@@ -13,6 +13,7 @@ export interface ConfirmDialogOptions {
   message: string;
   /** Extra muted line under the message, for consequences worth spelling out. */
   detail?: string;
+  content?: HTMLElement;
   confirmLabel?: string;
   cancelLabel?: string;
   rememberKey?: string;
@@ -198,6 +199,7 @@ export class ConfirmDialog extends LitElement {
               </div>`
             : nothing
         }
+        ${options.content ?? nothing}
         ${
           options.rememberKey
             ? html`<sl-checkbox

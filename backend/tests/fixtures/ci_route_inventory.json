@@ -121,6 +121,7 @@
   "GET /api/v1/agents/{agent_id}/governance": "deny",
   "GET /api/v1/agents/{agent_id}/manual-setup": "deny",
   "GET /api/v1/agents/{agent_id}/model-bindings": "deny",
+  "GET /api/v1/agents/{agent_id}/offboard-flows": "deny",
   "GET /api/v1/agents/{agent_id}/shared-sessions": "deny",
   "GET /api/v1/ai-models": "deny",
   "GET /api/v1/ai-models/overview": "deny",

@@ -1046,7 +1046,10 @@ func init() {
 	agentsOffboardCmd.Flags().Bool("all", false, "offboard all enrolled agents")
 	agentsOffboardCmd.Flags().BoolVar(&offboardServerOnly, "server-only", false, "remove the Preloop side even when the local configuration is read-only and still holds the Preloop block (reported as not offboarded locally)")
 	agentsOffboardCmd.Flags().BoolVar(&offboardNoLoginRestore, "no-login-restore", false, "do not write the live subscription login back to this machine (for read-only or shared credential files; sign in again afterwards)")
-	agentsOffboardCmd.Flags().String("remove-model", offboardCleanupAsk, "remove other models from Preloop: ask, yes, or no (subscription hand-back always removes models sharing the login)")
+	agentsOffboardCmd.Flags().String("flow-action", "", "how to handle affected flows: cancel, keep, disable, or retarget (unattended default: keep)")
+	agentsOffboardCmd.Flags().String("target-agent", "", "eligible replacement agent ID for --flow-action retarget")
+	agentsOffboardCmd.Flags().String("target-model", "", "eligible replacement model ID for --flow-action retarget")
+	agentsOffboardCmd.Flags().String("remove-model", offboardCleanupAsk, "remove models and hand back their subscription login: ask, yes, or no (no keeps every model)")
 	agentsOffboardCmd.Flags().String("remove-mcp-servers", offboardCleanupAsk, "whether to remove eligible MCP servers from Preloop as part of offboarding: ask, yes, or no")
 	agentsRemoveCmd.Flags().BoolP("yes", "y", false, "skip the permanent-delete confirmation prompt")
 	agentsRemoveCmd.Flags().Bool("force", false, "allow deleting an agent that has recorded usage history")
@@ -2536,6 +2539,14 @@ func runAgentsOffboard(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	opts := offboardFlowOptions{interactive: !autoApprove}
+	opts.action, _ = cmd.Flags().GetString("flow-action")
+	opts.agentID, _ = cmd.Flags().GetString("target-agent")
+	opts.modelID, _ = cmd.Flags().GetString("target-model")
+	if err := opts.validate(); err != nil {
+		return err
+	}
+
 	discovered, err := discoverAgentsWithAuth(io.Discard, false, false)
 	if err != nil {
 		return err
@@ -2597,7 +2608,7 @@ func runAgentsOffboard(cmd *cobra.Command, args []string) error {
 				}
 			}
 			for _, agent := range candidates {
-				if err := executeOffboard(agent, true, modelRemovalPolicy, serverRemovalPolicy); err != nil {
+				if err := executeOffboard(agent, true, modelRemovalPolicy, serverRemovalPolicy, opts); err != nil {
 					return err
 				}
 			}
@@ -2618,7 +2629,7 @@ func runAgentsOffboard(cmd *cobra.Command, args []string) error {
 					continue
 				}
 			}
-			if err := executeOffboard(agent, true, modelRemovalPolicy, serverRemovalPolicy); err != nil {
+			if err := executeOffboard(agent, true, modelRemovalPolicy, serverRemovalPolicy, opts); err != nil {
 				return err
 			}
 		}
@@ -2629,10 +2640,10 @@ func runAgentsOffboard(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	return executeOffboard(agent, autoApprove, modelRemovalPolicy, serverRemovalPolicy)
+	return executeOffboard(agent, autoApprove, modelRemovalPolicy, serverRemovalPolicy, opts)
 }
 
-func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, serverRemovalPolicy string) error {
+func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, serverRemovalPolicy string, opts offboardFlowOptions) error {
 	var backupPath string
 	state, err := loadLocalEnrollmentState(agent)
 	if err == nil {
@@ -2667,6 +2678,27 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 		return fmt.Errorf("agent %q is not onboarded (no local state or remote managed agent found)", agent.Name)
 	}
 
+	input := bufio.NewReader(offboardConfirmInput)
+	choice := offboardFlowChoice{Action: opts.action}
+	if detail != nil {
+		choice, err = chooseOffboardFlows(client, detail.Agent.ID, opts, input, os.Stdout)
+		if err != nil {
+			return err
+		}
+	}
+	if choice.Action == "cancel" {
+		fmt.Println("Cancelled without offboarding.")
+		return nil
+	}
+	keepModels := modelRemovalPolicy == offboardCleanupNo || choice.Action == "keep" ||
+		(!opts.interactive && modelRemovalPolicy == offboardCleanupAsk)
+	if keepModels {
+		if choice.handbackPending {
+			return errors.New("a previous hand-back already sealed this login for local delivery; retry on the machine that requested it with --remove-model yes to finish recovery")
+		}
+		modelRemovalPolicy = offboardCleanupNo
+		fmt.Println("Keeping server-side models and credentials. If this machine needs a subscription login, sign in locally after offboarding.")
+	}
 	if !autoApprove {
 		var msg string
 		if state != nil && state.Level != "" {
@@ -2686,7 +2718,7 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 			)
 		}
 
-		confirmed, err := confirmActionAnswered(offboardConfirmInput, os.Stdout, msg)
+		confirmed, err := confirmActionAnswered(input, os.Stdout, msg)
 		if errors.Is(err, errNoConfirmationAnswer) {
 			return fmt.Errorf(
 				"not offboarded: the confirmation got no answer (no terminal on stdin); "+
@@ -2726,9 +2758,25 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 	var localLeftovers []string
 	// Also on a retry after --server-only: the Preloop side is gone by then,
 	// but the file is offboarded only once it no longer points at Preloop.
+	var disabled []string
+	if choice.Action == "disable" {
+		disabled = choice.IDs
+	}
+	applyFlows := len(choice.IDs) > 0 && (choice.Action == "disable" || choice.Action == "retarget")
+	var archiveChoice *offboardFlowChoice
+	if applyFlows && keepModels {
+		archiveChoice = &choice
+	}
 	if localPlan.needsManualRemoval() {
-		if _, err := handleSubscriptionLoginOnOffboard(client, agent, detail, os.Stdout, true); err != nil {
-			return err
+		if !keepModels && !applyFlows {
+			checked, err := handleSubscriptionLoginOnOffboard(client, agent, detail, os.Stdout, true, disabled)
+			if err != nil {
+				return err
+			}
+			if checked == subscriptionRestoreKept {
+				keepModels = true
+				modelRemovalPolicy = offboardCleanupNo
+			}
 		}
 		if offboardServerOnly {
 			fmt.Print(renderManualRemoval(resolveAgentDisplayName(agent), configAgent, localPlan, "", detectTermCaps(os.Stdout, false).Width))
@@ -2752,18 +2800,27 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 	archivedByEarlierRun := state != nil && state.OffboardArchived
 	if state == nil || !state.OffboardArchived {
 		switch {
-		case detail == nil:
-			// No server enrollment was found.
+		case detail == nil || keepModels:
+			// No subscription hand-back was requested.
 		default:
 			if (state == nil || !state.ModelRoutingDisabled) && !offboardNoLoginRestore && !(isClaudeCodeAgent(agent) && claudeLoginIsAccessOnly(agent)) {
 				if err := preflightClaudeOffboardStore(client, agent, detail); err != nil {
 					return fmt.Errorf("%w. If this machine cannot hold the login (a read-only or shared credentials file), rerun with --no-login-restore and sign in again afterwards", err)
 				}
 			}
+			if applyFlows {
+				if err := client.Patch(api.RESTPrefix+"/agents/"+detail.Agent.ID, map[string]any{"offboard_flows": choice}, nil); err != nil {
+					return fmt.Errorf("failed to apply flow choice: %w", err)
+				}
+				fmt.Printf("Applied %s to %d affected flows.\n", choice.Action, len(choice.IDs))
+			}
 			var recoveryErr error
-			recovery, recoveryErr = restoreSubscriptionLoginOnOffboard(client, agent, detail, os.Stdout)
+			recovery, recoveryErr = handleSubscriptionLoginOnOffboard(client, agent, detail, os.Stdout, false, disabled)
 			if recoveryErr != nil {
 				return recoveryErr
+			}
+			if recovery == subscriptionRestoreKept {
+				modelRemovalPolicy = offboardCleanupNo
 			}
 		}
 		// Strip the gateway key's pre-approval from ~/.claude.json while the
@@ -2816,7 +2873,7 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 		}
 
 		if detail != nil {
-			if err := archiveManagedAgentRecord(client, detail.Agent.ID); err != nil {
+			if err := archiveManagedAgentRecord(client, detail.Agent.ID, archiveChoice); err != nil {
 				return partial(err)
 			}
 			hadState := state != nil
@@ -2871,7 +2928,7 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 			detail.Agent.ID,
 			detail.Agent.ID,
 		)
-		candidates, err := cleanupCandidatesForSetup(client, detail.Agent, state)
+		candidates, err := cleanupCandidatesForSetup(client, detail.Agent, state, modelRemovalPolicy, serverRemovalPolicy)
 		if err != nil {
 			return partial(err)
 		}
@@ -2936,7 +2993,7 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 	} else {
 		printMutatingCommandUndo(os.Stdout, fmt.Sprintf("preloop agents onboard %s", shellQuoteAgentName(resolveAgentDisplayName(agent))))
 	}
-	if recovery == subscriptionRestoreNotApplicable && (state == nil || !state.ModelRoutingDisabled) && !offboardNoLoginRestore &&
+	if !keepModels && recovery == subscriptionRestoreNotApplicable && (state == nil || !state.ModelRoutingDisabled) && !offboardNoLoginRestore &&
 		isClaudeCodeAgent(agent) && detail != nil && detail.Agent.ModelGatewayConfigured {
 		printClaudeCodeOAuthOffboardNote(os.Stdout)
 	}
@@ -3003,10 +3060,13 @@ func restoreAgentFromBackupWithRuntimeCleanup(agent AgentConfig, state *localEnr
 	return now, nil
 }
 
-func archiveManagedAgentRecord(client *api.Client, agentID string) error {
+func archiveManagedAgentRecord(client *api.Client, agentID string, choice *offboardFlowChoice) error {
 	request := map[string]interface{}{
 		"lifecycle_action": "decommission",
 		"reason":           "offboarded via preloop CLI",
+	}
+	if choice != nil {
+		request["offboard_flows"] = choice
 	}
 	var response managedAgentSummary
 	if err := client.Patch(api.RESTPrefix+"/agents/"+agentID, request, &response); err != nil {
@@ -3132,7 +3192,7 @@ func removeLocalEnrollmentState(agent AgentConfig) error {
 	return nil
 }
 
-func collectOffboardCleanupCandidates(client *api.Client, current managedAgentSummary) ([]offboardCleanupCandidate, error) {
+func collectOffboardCleanupCandidates(client *api.Client, current managedAgentSummary, includeModels bool) ([]offboardCleanupCandidate, error) {
 	allAgents, err := listManagedAgents(client)
 	if err != nil {
 		return nil, err
@@ -3152,15 +3212,6 @@ func collectOffboardCleanupCandidates(client *api.Client, current managedAgentSu
 	serversByName := make(map[string]mcpServerResponse, len(serverIndex))
 	for _, server := range serverIndex {
 		serversByName[server.Name] = server
-	}
-
-	var modelIndex []aiModelResponse
-	if err := client.Get(api.RESTPrefix+"/ai-models", &modelIndex); err != nil {
-		return nil, fmt.Errorf("failed to list AI models: %w", err)
-	}
-	var flows []flowSummaryResponse
-	if err := client.Get(api.RESTPrefix+"/flows?limit=1000", &flows); err != nil {
-		return nil, fmt.Errorf("failed to list flows: %w", err)
 	}
 
 	candidates := make([]offboardCleanupCandidate, 0, len(current.ManagedMCPServers)+1)
@@ -3189,6 +3240,16 @@ func collectOffboardCleanupCandidates(client *api.Client, current managedAgentSu
 		})
 	}
 
+	var modelIndex []aiModelResponse
+	var flows []flowSummaryResponse
+	if includeModels {
+		if err := client.Get(api.RESTPrefix+"/ai-models", &modelIndex); err != nil {
+			return nil, fmt.Errorf("failed to list AI models: %w", err)
+		}
+		if err := client.Get(api.RESTPrefix+"/flows?limit=1000", &flows); err != nil {
+			return nil, fmt.Errorf("failed to list flows: %w", err)
+		}
+	}
 	for _, model := range modelIndex {
 		owner, _ := model.MetaData["managed_agent_id"].(string)
 		if !model.editableForOnboarding() || (strings.TrimSpace(owner) != current.ID && !subscriptionOwnedByAgent(model, current.ID)) {

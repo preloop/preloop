@@ -453,7 +453,11 @@ class CRUDManagedAgentAIModelBinding(CRUDBase[ManagedAgentAIModelBinding]):
                 self.model.account_id == account_id,
                 models.ManagedAgent.account_id == account_id,
                 self.model.status != "inactive",
-                models.ManagedAgent.lifecycle_state == "active",
+                or_(
+                    models.ManagedAgent.lifecycle_state == "active",
+                    (models.ManagedAgent.lifecycle_state == "decommissioned")
+                    & models.ManagedAgent.retains_subscription_ownership,
+                ),
                 or_(
                     AIModel.credentials_secret_id.in_(secret_ids),
                     AIModel.id.in_(standalone_ids),
@@ -485,12 +489,12 @@ class CRUDManagedAgentAIModelBinding(CRUDBase[ManagedAgentAIModelBinding]):
     def subscription_owner_user_ids(
         self, db: Session, *, account_id: str, ai_model: AIModel
     ) -> set[str]:
-        """Owners of the active agents bound to one subscription lineage.
+        """Owners of one active or explicitly retained subscription lineage.
 
         A subscription lineage is every model row on the same credential
         secret (the gateway registers siblings on the onboarded secret), or
-        the row alone when it has no secret. Only active bindings of agents
-        in ``lifecycle_state == "active"`` count.
+        the row alone when it has no secret. Offboard preserves the owner of retained credentials.
+        Suspended agents and inactive bindings do not confer ownership.
 
         Args:
             db: Active database session.

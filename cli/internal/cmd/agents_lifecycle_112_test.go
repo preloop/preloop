@@ -33,7 +33,7 @@ func TestArchiveManagedAgentRecordUsesPatchDecommission(t *testing.T) {
 	defer server.Close()
 
 	client := api.NewClientWithToken(server.URL, "tok")
-	if err := archiveManagedAgentRecord(client, "agent-1"); err != nil {
+	if err := archiveManagedAgentRecord(client, "agent-1", nil); err != nil {
 		t.Fatalf("archiveManagedAgentRecord: %v", err)
 	}
 	if method != http.MethodPatch {
@@ -144,7 +144,7 @@ func TestExecuteOffboardArchivesInsteadOfDeleting(t *testing.T) {
 	})
 
 	out := captureStdout(t, func() error {
-		return executeOffboard(agent, true, offboardCleanupNo, offboardCleanupNo)
+		return executeOffboard(agent, true, offboardCleanupNo, offboardCleanupNo, offboardFlowOptions{})
 	})
 	if patchedPath == "" {
 		t.Fatalf("expected PATCH archive; requests=%v", methods)
@@ -198,7 +198,7 @@ func TestExecuteOffboardWarnsWhenManagedLookupMisses(t *testing.T) {
 	})
 
 	out := captureStdout(t, func() error {
-		return executeOffboard(agent, true, offboardCleanupNo, offboardCleanupNo)
+		return executeOffboard(agent, true, offboardCleanupNo, offboardCleanupNo, offboardFlowOptions{})
 	})
 	if !strings.Contains(out, "Could not match a managed record for this install") {
 		t.Fatalf("expected lookup warning, got:\n%s", out)
@@ -249,7 +249,7 @@ func TestExecuteOffboardRetiredWindsurfSuggestsDevin(t *testing.T) {
 	})
 
 	out := captureStdout(t, func() error {
-		return executeOffboard(agent, true, offboardCleanupNo, offboardCleanupNo)
+		return executeOffboard(agent, true, offboardCleanupNo, offboardCleanupNo, offboardFlowOptions{})
 	})
 	if !strings.Contains(out, "Could not match a managed record for this install") {
 		t.Fatalf("expected lookup warning, got:\n%s", out)

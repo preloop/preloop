@@ -30,7 +30,7 @@ MAX_CONSUMERS = 5000
 AGENT_SCAN_BATCH = 1000
 
 
-def _can_view_consumers(db: Session, user: models.User, permission: str) -> bool:
+def can_access_consumers(db: Session, user: models.User, permission: str) -> bool:
     """Respect account authorizer restrictions as well as role permissions."""
     decision = authorize(
         AuthorizationContext(account_id=user.account_id, db=db, user=user),
@@ -64,7 +64,7 @@ def flow_links(
         Links for the visible flows, sorted by name; empty when the caller
         does not hold ``view_flows``.
     """
-    if not _can_view_consumers(db, user, "view_flows"):
+    if not can_access_consumers(db, user, "view_flows"):
         return []
     visible = filter_viewable(db, user, VISIBLE_FLOW, flows)
     last_runs = crud.crud_flow_execution.get_last_runs_for_flows(
@@ -172,7 +172,7 @@ def configured_model_consumers(
 
     account_id = str(user.account_id)
     result = AIModelUsedByResponse()
-    if _can_view_consumers(db, user, "view_agents"):
+    if can_access_consumers(db, user, "view_agents"):
         # Scan every agent of the account in stable batches. Only more
         # matches than the response holds sets ``truncated``; a large account
         # whose matches fit is returned complete.
@@ -256,7 +256,7 @@ def configured_model_consumers(
         if len(result.agents) > MAX_CONSUMERS:
             result.truncated = True
             result.agents = result.agents[:MAX_CONSUMERS]
-    if _can_view_consumers(db, user, "view_flows"):
+    if can_access_consumers(db, user, "view_flows"):
         flows = crud.crud_flow.list_configured_for_model(
             db,
             account_id=account_id,

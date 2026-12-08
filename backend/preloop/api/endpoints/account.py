@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 from typing import Annotated, Any, Literal, Optional
 
+from preloop.services.agent_offboard_flows import offboard_flows
 from preloop.services.fleet_findings import evaluate_fleet_findings
 from preloop.schemas.ai_model import (
     ANTHROPIC_CLAUDE_CODE_OAUTH_TYPE,
@@ -87,6 +88,7 @@ from preloop.schemas.weekly_report import (
 )
 
 from preloop.schemas.gateway_usage import (
+    OffboardFlowPlan,
     AccountManagedAgentListResponse,
     AccountGatewayUsageSearchResponse,
     AccountGatewayUsageSummaryResponse,
@@ -3273,6 +3275,24 @@ async def restore_account_managed_agent_enrollment(
     )
 
 
+@router.get("/agents/{agent_id}/offboard-flows")
+@require_permission("manage_own_agents")
+def preview_agent_offboard_flows(
+    agent_id: UUID,
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> OffboardFlowPlan:
+    """List affected flows and eligible replacements before offboarding."""
+    ensure_permission_in_oss(db, current_user, "manage_own_agents")
+    ensure_can_manage_agent(db, current_user, str(agent_id))
+    agent = crud_managed_agent.get_for_account(
+        db, account_id=str(current_user.account_id), agent_id=str(agent_id)
+    )
+    if agent is None:
+        raise HTTPException(404, "Managed agent not found")
+    return offboard_flows(db, current_user, agent)
+
+
 @router.patch("/agents/{agent_id}", response_model=ManagedAgentSummary)
 @require_permission("manage_own_agents")
 async def update_account_managed_agent(
@@ -3304,6 +3324,10 @@ async def update_account_managed_agent(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Managed agent not found"
         )
+    if update.offboard_flows is not None:
+        if update.lifecycle_action not in {None, "decommission"}:
+            raise HTTPException(422, "Flow choices apply only to offboarding")
+        offboard_flows(db, current_user, agent, update.offboard_flows)
     prior_lifecycle_state = agent.lifecycle_state
     previous_owner_user_id = str(agent.owner_user_id) if agent.owner_user_id else None
     previous_display_name = agent.display_name
@@ -3382,6 +3406,7 @@ async def update_account_managed_agent(
         display_name=update.display_name,
         set_display_name=set_display_name,
         lifecycle_state=lifecycle_state,
+        retain_subscription_ownership=should_revoke_runtime_access,
         lifecycle_reason=update.reason,
         tags=update.tags,
         set_tags=set_tags,
