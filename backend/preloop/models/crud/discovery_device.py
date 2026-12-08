@@ -433,6 +433,55 @@ class CRUDDiscoveryDevice:
                 return True
         return False
 
+    def delete_for_account(
+        self, db: Session, *, account_id: UUID, fingerprint: str
+    ) -> dict[str, int]:
+        """Erase a device's collected data and detach its runner registrations.
+
+        Args:
+            db: Session holding the account's inventory write lock.
+            account_id: Account that owns the discovery data.
+            fingerprint: Salted workstation identifier.
+
+        Returns:
+            Counts for the deletion audit. The caller commits the transaction.
+        """
+        counts = {}
+        for model in (
+            models.DiscoveredExtension,
+            models.DiscoveryObservation,
+            models.DiscoveredAgentCandidate,
+            models.ExtensionPolicyDelivery,
+            models.DiscoveryDevice,
+        ):
+            counts[model.__tablename__] = (
+                db.query(model)
+                .filter(
+                    model.account_id == account_id,
+                    model.workstation_fingerprint == fingerprint,
+                )
+                .delete(synchronize_session=False)
+            )
+        finding = models.FleetFinding
+        counts["fleet_finding"] = (
+            db.query(finding)
+            .filter(
+                finding.account_id == account_id,
+                finding.device_key == f"fp:{fingerprint}",
+            )
+            .delete(synchronize_session=False)
+        )
+        runner = models.FlowRunner
+        counts["detached_runners"] = (
+            db.query(runner)
+            .filter(
+                runner.account_id == account_id,
+                runner.workstation_fingerprint == fingerprint,
+            )
+            .update({runner.workstation_fingerprint: None}, synchronize_session=False)
+        )
+        return counts
+
     def absorb_replaced(
         self,
         db: Session,

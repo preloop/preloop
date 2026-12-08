@@ -1160,16 +1160,21 @@ class CRUDAIModel(CRUDBase[AIModel]):
             self._delete_unreferenced_credential_secret(db, previous_secret_id)
         db.commit()
 
-    def agent_subscription_model_ids(
-        self, db: Session, *, account_id: uuid.UUID, agent_id: uuid.UUID
-    ) -> list[uuid.UUID]:
+    def agent_subscription_models(
+        self,
+        db: Session,
+        *,
+        account_id: uuid.UUID,
+        agent_id: uuid.UUID,
+        for_update: bool = False,
+    ) -> list[AIModel]:
         """Find bound and legacy imported subscriptions before removing an agent."""
         binding = models.ManagedAgentAIModelBinding
         bound = db.query(binding.ai_model_id).filter(
             binding.account_id == account_id, binding.managed_agent_id == agent_id
         )
-        rows = (
-            db.query(self.model.id)
+        query = (
+            db.query(self.model)
             .join(self.model.credentials_secret)
             .filter(
                 self.model.account_id == account_id,
@@ -1184,9 +1189,22 @@ class CRUDAIModel(CRUDBase[AIModel]):
                 ),
             )
             .order_by(self.model.id)
-            .all()
         )
-        return [model_id for (model_id,) in rows]
+        if for_update:
+            query = query.with_for_update(of=self.model).populate_existing()
+        return query.all()
+
+    def detach_agent_subscription_tags(
+        self, *, agent_id: uuid.UUID, subscriptions: list[AIModel]
+    ) -> None:
+        """Clear this agent's legacy ownership tags on locked subscription rows."""
+        for subscription in subscriptions:
+            metadata = dict(subscription.meta_data or {})
+            for key in ("managed_agent_id", "onboarding_subscription_owner"):
+                if metadata.get(key) == str(agent_id):
+                    del metadata[key]
+            if subscription.meta_data != metadata:
+                subscription.meta_data = metadata
 
     def remove_subscription_family(
         self,

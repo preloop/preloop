@@ -376,3 +376,76 @@ def test_device_list_filters_by_fingerprint(
     assert len(client.get(DEVICES).json()["items"]) == 2
     bad = client.get(DEVICES, params={"fingerprint": ["runner-1"]})
     assert bad.status_code == 422
+
+
+def test_delete_discovery_device(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Deleting a device removes its discovery inventory and records who deleted it."""
+    from preloop.models.crud import crud_fleet_finding
+
+    account, target, sibling = test_user.account_id, "a" * 64, "b" * 64
+    for fingerprint in (target, sibling):
+        _report(db_session, account, test_user.id, fingerprint, [extension()])
+        _candidate(db_session, account, fingerprint)
+        crud_discovery_device.set_label(
+            db_session,
+            account_id=account,
+            fingerprint=fingerprint,
+            label="Test workstation",
+            user_id=test_user.id,
+        )
+        crud_fleet_finding.upsert(
+            db_session,
+            account_id=account,
+            rule="unapproved_extension",
+            subject_key=fingerprint,
+            state="open",
+            now=NOW,
+            evidence={},
+            limitation="",
+            device_key=f"fp:{fingerprint}",
+        )
+    other = models.Account(organization_name="Another example account")
+    db_session.add(other)
+    db_session.flush()
+    _candidate(db_session, other.id, target)
+    runner = models.FlowRunner(
+        account_id=account,
+        name="Test runner",
+        token_hash=uuid4().hex,
+        status="offline",
+        workstation_fingerprint=target,
+    )
+    db_session.add(runner)
+    db_session.commit()
+    assert client.delete(f"{DEVICES}/{target}").status_code == 204
+    assert client.get(f"{DEVICES}/{target}").status_code == 404
+    assert client.delete(f"{DEVICES}/{target}").status_code == 404
+    for model in (
+        models.DiscoveryDevice,
+        models.DiscoveredExtension,
+        models.DiscoveredAgentCandidate,
+        models.DiscoveryObservation,
+    ):
+        fingerprints = db_session.scalars(
+            select(model.workstation_fingerprint).where(model.account_id == account)
+        ).all()
+        assert sibling in fingerprints and target not in fingerprints
+    assert [
+        row.device_key
+        for row in crud_fleet_finding.list_for_account(db_session, account_id=account)
+    ] == [f"fp:{sibling}"]
+    audit = db_session.scalars(
+        select(models.AuditLog).where(
+            models.AuditLog.resource_id == target,
+            models.AuditLog.resource_type == "discovery_device",
+        )
+    ).one()
+    assert audit.user_id == test_user.id and audit.account_id == account
+    assert audit.details["counts"]["fleet_finding"] == 1
+    db_session.refresh(runner)
+    assert runner.workstation_fingerprint is None
+    assert crud_discovery_device.known(
+        db_session, account_id=other.id, fingerprint=target
+    )

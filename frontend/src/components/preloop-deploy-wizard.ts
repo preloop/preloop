@@ -552,7 +552,14 @@ export class PreloopDeployWizard extends LitElement {
       this.startFirstDataPolling(agent.id);
     } catch (error: any) {
       if (createdAgentId) {
-        await removeAccountAgent(createdAgentId).catch(() => undefined);
+        await removeAccountAgent(createdAgentId, {
+          detachSubscriptions: true,
+        }).catch((cleanupError) =>
+          console.warn(
+            'Failed to remove the partially registered agent.',
+            cleanupError
+          )
+        );
         this.customAgentId = null;
       }
       this.customError =

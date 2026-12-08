@@ -578,8 +578,8 @@ def cleanup_onboarding_resources(
         created_no_earlier_than=models_created_no_earlier_than,
     )
     result.retained_subscription_models = [
-        str(model_id)
-        for model_id in crud_ai_model.agent_subscription_model_ids(
+        str(model.id)
+        for model in crud_ai_model.agent_subscription_models(
             db, account_id=agent.account_id, agent_id=agent.id
         )
     ]
