@@ -512,6 +512,7 @@ async def require_approval(
             SOURCE_TOOL_ACCESS_RULE,
             SOURCE_TOOL_DEFAULT_WORKFLOW,
             build_rule_context,
+            keeps_original_call,
         )
 
         # DynamicFastMCP's central policy evaluation runs before the tool
@@ -785,6 +786,15 @@ async def require_approval(
             )
             logger.info("Approval window for %s: %s", tool_name, window.describe())
 
+            # These decisions redact the durable record. The original caller
+            # retains the exact request and can continue without replay.
+            original_call_only = keeps_original_call(tool_name, rule_context)
+            workflow_async_enabled = not original_call_only and bool(
+                getattr(workflow, "async_approval_enabled", False)
+            )
+            if original_call_only:
+                rule_context = {**(rule_context or {}), "original_call_only": True}
+
             waiting_request_id = uuid.uuid4()
             try:
                 # Create approval request and send notification
@@ -808,7 +818,7 @@ async def require_approval(
                         rule_context = {
                             **(rule_context or {}),
                             "mcp_execution": "poll"
-                            if getattr(workflow, "async_approval_enabled", False)
+                            if workflow_async_enabled
                             else "inline",
                         }
                     approval_request = await approval_service.create_and_notify(
@@ -893,9 +903,6 @@ async def require_approval(
                 # workflow default: they are the same number unless the flow
                 # or the tool asked for a longer one.
                 workflow_timeout_seconds = window.seconds
-                workflow_async_enabled = bool(
-                    getattr(workflow, "async_approval_enabled", False)
-                )
                 workflow_approver_user_ids = list(workflow.approver_user_ids or [])
                 workflow_escalation_user_ids = workflow.escalation_user_ids
                 workflow_escalation_team_ids = workflow.escalation_team_ids
@@ -1078,7 +1085,7 @@ async def require_approval(
                 # before a park would be worth a container restart.
                 from preloop.services.approval_window import should_park
 
-                if should_park(workflow_timeout_seconds):
+                if not original_call_only and should_park(workflow_timeout_seconds):
                     parked_payload = await _park_and_build_payload(
                         execution_id=caller.execution_id,
                         approval_request_id=approval_request_id,
@@ -1257,7 +1264,9 @@ async def require_approval(
                     # time (the execution row was not live yet). Windows at or
                     # under the threshold never park here: should_park is
                     # false for them, and they keep this in-process wait.
-                    if elapsed >= int(settings.approval_park_after_seconds):
+                    if not original_call_only and elapsed >= int(
+                        settings.approval_park_after_seconds
+                    ):
                         parked_payload = await _park_and_build_payload(
                             execution_id=caller.execution_id,
                             approval_request_id=approval_request_id,

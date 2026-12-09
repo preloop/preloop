@@ -2938,6 +2938,7 @@ export type ApprovalRuleContextSource =
  */
 export interface ApprovalRuleContext {
   has_held_content?: boolean;
+  reference_only?: boolean;
   held_spans?: Record<string, [number, number][]>;
   target?: string;
   caller_stopped_at?: string;

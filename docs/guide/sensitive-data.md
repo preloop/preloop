@@ -212,6 +212,11 @@ deleted in the decision transaction. Notification channels receive redacted
 metadata. Set `approver_view: redacted` to show metadata only. A classifier-bound
 hold inherits the classifier setting unless the rule overrides it.
 
+Protected tool calls and results wait on the original call, including with
+a workflow configured for asynchronous replay. Keeping the caller waiting
+lets it continue with the exact payload once approved. If the caller
+disconnects, another call is needed and the policy is evaluated again.
+
 Reference-only rules continue to show only the reference by default. Set
 `approver_view: original_until_decided` on a reference-only rule to show the
 original while pending. Reference-only asynchronous replay cannot reconstruct

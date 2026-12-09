@@ -149,7 +149,8 @@ export class ArgsDiff extends LitElement {
 
     .raw {
       padding: 1rem;
-      overflow-x: auto;
+      max-height: 24rem;
+      overflow: auto;
       white-space: pre-wrap;
       word-break: break-word;
     }

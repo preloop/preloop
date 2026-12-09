@@ -1695,9 +1695,7 @@ export class ApprovalView extends AuthedElement {
     const modelHold = target?.startsWith('model.');
     const content = this.isLive ? this.heldContent : null;
     const storedArgs = withoutApprovalMetadata(request.tool_args);
-    const isReference =
-      storedArgs.reference_only === true ||
-      storedArgs._preloop_reference === true;
+    const isReference = request.rule_context?.reference_only === true;
     const argumentsToShow =
       content ?? (target || isReference ? undefined : storedArgs);
     const segments =
@@ -1718,7 +1716,10 @@ export class ApprovalView extends AuthedElement {
         <h2>${heading}</h2>
         ${
           isFileDiff
-            ? html`<args-diff .args=${argumentsToShow}></args-diff>`
+            ? html`<args-diff
+                .args=${argumentsToShow}
+                .raw=${JSON.stringify(argumentsToShow, null, 2)}
+              ></args-diff>`
             : argumentsToShow || segments
               ? html`<approval-request-content
                   .args=${segments ? undefined : argumentsToShow}

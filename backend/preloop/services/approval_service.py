@@ -39,7 +39,10 @@ from preloop.models.crud.approval_request import (
     get_approval_request_for_update_async,
 )
 from preloop.models.crud.approval_scope_grant import find_scope_grant_async
-from preloop.services.approval_rule_context import asked_by_argument_rule
+from preloop.services.approval_rule_context import (
+    asked_by_argument_rule,
+    keeps_original_call,
+)
 from preloop.models.crud.approval_bypass import (
     get_active_bypass_async,
     record_bypass_use_async,
@@ -956,15 +959,16 @@ class ApprovalService:
             seal_original,
         )
 
-        sensitive_args = (
-            policy_source == "sensitive_data_rule"
-            and policy_target == "tool.args"
-            and tool_name not in {"ask_user", "request_approval"}
+        reference_only = is_built_reference_record(stored_tool_args)
+        if reference_only:
+            rule_context = {**(rule_context or {}), "reference_only": True}
+        sensitive_args = policy_target == "tool.args" and keeps_original_call(
+            tool_name, rule_context
         )
         if sensitive_args:
             view = (rule_context or {}).get("approver_view")
-            if not is_built_reference_record(stored_tool_args):
-                # Polling MCP callers re-submit arguments and match the digest.
+            if not reference_only:
+                # The original call waits in memory and resumes on approval.
                 # This row must carry only metadata once the decision lands.
                 stored_tool_args = {
                     POLICY_HELD_ARGS_KEY: True,
@@ -2906,13 +2910,14 @@ class ApprovalService:
 
         from preloop.services.sensitive_data.reference import (
             POLICY_HELD_ARGS_KEY,
+            REFERENCE_MARKER,
             SEALED_ARGS_KEY,
         )
 
         tool_args = {
             key: value
             for key, value in tool_args.items()
-            if key not in (SEALED_ARGS_KEY, POLICY_HELD_ARGS_KEY)
+            if key not in (SEALED_ARGS_KEY, POLICY_HELD_ARGS_KEY, REFERENCE_MARKER)
         }
         control = {
             key: dict(value)

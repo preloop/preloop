@@ -688,6 +688,7 @@ async def test_original_until_decided_keeps_raw_args_sealed_until_decision(
 
     stored = request.tool_args
     assert is_reference_record(stored) is reference_only
+    assert bool(request.rule_context.get("reference_only")) is reference_only
     assert request.rule_context["has_held_content"] is True
     assert SEALED_ARGS_KEY in stored
     assert unseal_original(stored[SEALED_ARGS_KEY]) == original

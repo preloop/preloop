@@ -1282,7 +1282,12 @@ describe('ApprovalView', () => {
     const view = await renderRequest(
       pendingRequest({
         tool_name: 'create_ticket',
-        tool_args: { title: 'Update help center', priority: 'normal' },
+        tool_args: {
+          title: 'Update help center',
+          priority: 'normal',
+          reference_only: true,
+          _preloop_reference: true,
+        },
       })
     );
     const root = view.shadowRoot!;
@@ -1316,6 +1321,14 @@ describe('ApprovalView', () => {
     expect(
       reasoning.compareDocumentPosition(diff) & Node.DOCUMENT_POSITION_FOLLOWING
     ).to.not.equal(0);
+    await diff.updateComplete;
+    diff
+      .shadowRoot!.querySelector<HTMLElement>('[data-testid="raw-toggle"]')!
+      .click();
+    await diff.updateComplete;
+    expect(
+      diff.shadowRoot!.querySelector('[data-testid="args-raw"]')!.textContent
+    ).to.contain('"/srv/big.txt"');
     expect(element.getBoundingClientRect().height).to.be.below(
       3 * window.innerHeight
     );
