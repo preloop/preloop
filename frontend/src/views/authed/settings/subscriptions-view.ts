@@ -148,7 +148,7 @@ export class SubscriptionsView extends LitElement {
     }
   }
 
-  private renderWindow(window: SubscriptionQuotaWindow) {
+  private renderWindow(window: SubscriptionQuotaWindow, latestSource?: string) {
     const label = html`<span class="window-label" title=${window.key}
       >${window.label}</span
     >`;
@@ -163,6 +163,10 @@ export class SubscriptionsView extends LitElement {
     const tone = windowTone(window);
     const used = window.used_percent;
     const width = Math.max(0, Math.min(100, used ?? 0));
+    const showReading =
+      window.state === 'recent' ||
+      window.state === 'stale' ||
+      (window.source && window.source !== latestSource);
     return html`
       <div class="window" data-window=${window.key}>
         <div class="window-line">
@@ -179,6 +183,21 @@ export class SubscriptionsView extends LitElement {
         >
           <span style="width: ${width}%"></span>
         </div>
+        ${
+          showReading && window.observed_at
+            ? html`<div
+                class="muted"
+                title=${formatAbsoluteTime(window.observed_at)}
+              >
+                ${window.state === 'stale' ? 'Stale · read' : 'Read'}
+                ${formatRelativeTime(window.observed_at)}${
+                  window.source
+                    ? ` · ${SOURCE_LABELS[window.source] ?? window.source}`
+                    : ''
+                }
+              </div>`
+            : nothing
+        }
         ${
           window.resets_at
             ? html`<div
@@ -202,17 +221,20 @@ export class SubscriptionsView extends LitElement {
         makes through the gateway.</span
       >`;
     }
-    return this.renderWindows(quota.windows);
+    return this.renderWindows(quota.windows, quota.source);
   }
 
-  private renderWindows(windows: SubscriptionQuotaWindow[]) {
+  private renderWindows(
+    windows: SubscriptionQuotaWindow[],
+    latestSource?: string
+  ) {
     if (windows.length === 0) {
       return html`<span class="muted"
         >The provider sent no usage windows on the last response.</span
       >`;
     }
     return html`<div class="windows">
-      ${windows.map((w) => this.renderWindow(w))}
+      ${windows.map((w) => this.renderWindow(w, latestSource))}
     </div>`;
   }
 
@@ -275,7 +297,7 @@ export class SubscriptionsView extends LitElement {
       <td><span class="muted">—</span></td>
       <td class="owner">${this.renderSeatOwner(seat)}</td>
       <td>
-        ${windows.length ? this.renderWindows(windows) : html`<span class="muted">No quota reported yet.</span>`}
+        ${windows.length ? this.renderWindows(windows, latest?.source) : html`<span class="muted">No quota reported yet.</span>`}
       </td>
       <td>${this.renderReading(latest)}</td>
     </tr>`;

@@ -210,7 +210,8 @@ def list_subscriptions(
         secret = entry["secret"]
         if secret is None:
             continue
-        counts[provider] += 1
+        if provider in counts:
+            counts[provider] += 1
         seats[seat_id].login_ids.append(str(secret.id))
         context = seat.last_reading or {}
         quota_read = None

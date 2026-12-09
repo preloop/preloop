@@ -704,14 +704,19 @@ def test_endpoint_legacy_quota_freshness(
     assert row["idle_days"] == 2
 
 
+@pytest.mark.parametrize(("hours", "expected_state"), [(2, "recent"), (48, "stale")])
 def test_endpoint_returns_scope_and_its_own_clock(
-    client: TestClient, db_session: Session, test_user: models.User
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    hours: int,
+    expected_state: str,
 ) -> None:
     """protects=scoped API fields; fails_when=row time reused; no_claim=provider SLA."""
     secret = _secret(db_session, test_user.account_id)
     _model(db_session, test_user.account_id, secret)
     now = datetime.now(timezone.utc)
-    at = now - timedelta(hours=2)
+    at = now - timedelta(hours=hours)
     _record(
         db_session,
         test_user.account_id,
@@ -725,7 +730,7 @@ def test_endpoint_returns_scope_and_its_own_clock(
     assert (scoped["scope_ref"], scoped["at_limit"], scoped["state"]) == (
         "sample-scope",
         False,
-        "recent",
+        expected_state,
     )
     assert datetime.fromisoformat(scoped["observed_at"]) == at
     assert row["idle_days"] is None

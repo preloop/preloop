@@ -11024,8 +11024,8 @@ export interface SubscriptionQuotaWindow {
   scope_ref: string | null;
   at_limit: boolean | null;
   state: 'current' | 'recent' | 'stale' | 'reset';
-  source?: 'gateway_headers' | 'device' | 'provider_api' | 'derived';
-  remaining_percent?: number | null;
+  source: 'gateway_headers' | 'device' | 'provider_api' | 'derived';
+  remaining_percent: number | null;
   used_percent: number | null;
   resets_at: string | null;
   window_minutes: number | null;

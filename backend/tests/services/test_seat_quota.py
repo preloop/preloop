@@ -392,3 +392,24 @@ def test_oversized_headers_preserve_distinct_windows(
         and len(w.status) <= 64
         for w in oversized
     )
+
+
+def test_additional_billing_provider_does_not_break_coverage(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """protects: broader provider groups / fails_when: coverage counts raise for an
+    allowed provider / no_claim: detecting or pricing additional providers.
+    """
+    secret = _secret(db_session, test_user.account_id)
+    seat, _ = subscriptions.quota_seat_for_login(
+        db_session, test_user.account_id, secret.id, "anthropic"
+    )
+    member = db_session.get(models.ProviderSubscriptionSeat, seat)
+    plan = db_session.get(models.ProviderSubscription, member.subscription_id)
+    plan.provider = "other"
+    db_session.flush()
+    response = client.get("/api/v1/account/subscriptions")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["provider_subscriptions"][0]["provider"] == "other"
+    assert all(note["subscriptions"] == 0 for note in data["providers"])
