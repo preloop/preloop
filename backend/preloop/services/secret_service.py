@@ -17,6 +17,7 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from preloop.config import settings
+from preloop.models.crud.provider_subscription import stage_device_hint
 from preloop.models.crud.secret_reference import crud_secret_reference
 from preloop.models.models.secret_reference import (
     UPSTREAM_AUTH_REJECTION_KEY,
@@ -375,6 +376,7 @@ class SecretService:
         existing_secret_id: Optional[UUID] = None,
         meta_data: Optional[dict] = None,
         preserve_healthy_oauth: bool = False,
+        identity_hint: dict[str, str] | None = None,
     ) -> SecretReference:
         """Create or update a locally encrypted secret reference."""
         if (payload := self._copied_claude_payload(secret_value)) is not None:
@@ -415,6 +417,8 @@ class SecretService:
                         OAUTH_CONSUMED_REFRESH_HASHES: history,
                     }
                 db.add(secret_ref)
+                if identity_hint:
+                    stage_device_hint(db, secret_ref, identity_hint)
                 db.commit()
                 db.refresh(secret_ref)
                 return secret_ref
@@ -425,6 +429,7 @@ class SecretService:
 
         secret_ref = crud_secret_reference.create(
             db,
+            commit=not identity_hint,
             obj_in={
                 "account_id": account_id,
                 "name": name,
@@ -438,6 +443,10 @@ class SecretService:
                 "updated_at": now,
             },
         )
+        if identity_hint:
+            stage_device_hint(db, secret_ref, identity_hint)
+            db.commit()
+            db.refresh(secret_ref)
         return secret_ref
 
     @staticmethod

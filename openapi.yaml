@@ -35293,6 +35293,10 @@ components:
           - type: 'null'
           title: Credential Type
           description: Optional inline credential envelope type, e.g. 'oauth_openai_codex'
+        credential_identity_hint:
+          anyOf:
+          - $ref: '#/components/schemas/CredentialIdentityHint'
+          - type: 'null'
         credential_payload:
           anyOf:
           - additionalProperties: true
@@ -36316,6 +36320,10 @@ components:
           - type: string
           - type: 'null'
           title: Credential Type
+        credential_identity_hint:
+          anyOf:
+          - $ref: '#/components/schemas/CredentialIdentityHint'
+          - type: 'null'
         credential_payload:
           anyOf:
           - additionalProperties: true
@@ -48681,6 +48689,39 @@ components:
       type: object
       title: CreateVersionRequest
       description: Request to create a new policy version.
+    CredentialIdentityHint:
+      properties:
+        source:
+          type: string
+          enum:
+          - claude_local_config
+          - codex_token_claims
+          - codex_app_server
+          title: Source
+        email:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Email
+        plan_label:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Plan Label
+        organization_name:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Organization Name
+      additionalProperties: false
+      type: object
+      required:
+      - source
+      title: CredentialIdentityHint
+      description: Allowlisted display labels accompanying a native subscription login.
     Criterion:
       properties:
         id:

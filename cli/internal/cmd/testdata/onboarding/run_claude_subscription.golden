@@ -7,7 +7,8 @@ Use which model? [1-1, blank=anthropic/claude-sonnet-4-5]:
                    model: anthropic/claude-sonnet-4-5 (subscription login)
 
   ! Preloop will hold and rotate the Claude Code subscription login. Offboard
-    returns it.
+    returns it. The CLI sends the provider account email and plan name with a
+    subscription login.
   ! While routed, Claude Code does not fetch organisation-managed settings or
     claude.ai connectors.
 Apply managed Preloop onboarding for Claude Code? (Y/n): y

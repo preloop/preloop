@@ -17,7 +17,8 @@ Preloop setup on this machine
                    model: example/model-large (subscription login)
 
   ! Preloop will hold and rotate the Claude Code subscription login. Offboard
-    returns it.
+    returns it. The CLI sends the provider account email and plan name with a
+    subscription login.
   ! While routed, Claude Code does not fetch organisation-managed settings or
     claude.ai connectors.
   ! Approval hooks: Preloop checks shell commands, file edits and other

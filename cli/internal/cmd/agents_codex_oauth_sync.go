@@ -570,7 +570,7 @@ func pushCodexOAuthGroups(
 	bundle codexOAuthLocalBundle,
 	view codexOAuthServerView,
 ) (codexOAuthSyncOutcome, error) {
-	updated, err := pushCodexOAuthBundle(client, view.groups, bundle.Credential.Payload())
+	updated, err := pushCodexOAuthBundle(client, view.groups, bundle.Credential)
 	if err != nil {
 		outcome, failErr := recordCodexOAuthSyncFailure(state, err)
 		outcome.Direction = codexOAuthDirectionPush
@@ -897,9 +897,9 @@ func listSubscriptionOAuthGroups(
 func pushCodexOAuthBundle(
 	client *api.Client,
 	groups []codexOAuthSyncGroup,
-	payload map[string]interface{},
+	credential *codexOAuthCredential,
 ) ([]aiModelResponse, error) {
-	updated, err := pushSubscriptionOAuthBundle(client, groups, openaiCodexOAuthCredentialType, payload)
+	updated, err := pushSubscriptionOAuthBundle(client, groups, openaiCodexOAuthCredentialType, credential.Payload(), credential.identityHint())
 	if err != nil {
 		return updated, fmt.Errorf("codex oauth sync: %w", err)
 	}
@@ -913,6 +913,7 @@ func pushSubscriptionOAuthBundle(
 	groups []codexOAuthSyncGroup,
 	credentialType string,
 	payload map[string]interface{},
+	hint *credentialIdentityHint,
 ) ([]aiModelResponse, error) {
 	updated := make([]aiModelResponse, 0)
 	for _, group := range groups {
@@ -923,7 +924,7 @@ func pushSubscriptionOAuthBundle(
 		}
 		var response aiModelResponse
 		path := api.RESTPrefix + "/ai-models/" + url.PathEscape(strings.TrimSpace(target.ID))
-		if err := client.Put(path, body, &response); err != nil {
+		if err := putModelWithHint(client, path, body, hint, &response); err != nil {
 			return updated, fmt.Errorf("update model %s: %w", strings.TrimSpace(target.ID), err)
 		}
 		updated = append(updated, group.models...)

@@ -435,14 +435,15 @@ func (m aiModelResponse) editableForOnboarding() bool {
 }
 
 type aiModelCreateRequest struct {
-	Name            string                 `json:"name"`
-	Description     string                 `json:"description,omitempty"`
-	ProviderName    string                 `json:"provider_name"`
-	ModelIdentifier string                 `json:"model_identifier"`
-	APIEndpoint     string                 `json:"api_endpoint,omitempty"`
-	APIKey          string                 `json:"api_key,omitempty"`
-	CredentialType  string                 `json:"credential_type,omitempty"`
-	CredentialsJSON map[string]interface{} `json:"credential_payload,omitempty"`
+	Name            string                  `json:"name"`
+	Description     string                  `json:"description,omitempty"`
+	ProviderName    string                  `json:"provider_name"`
+	ModelIdentifier string                  `json:"model_identifier"`
+	APIEndpoint     string                  `json:"api_endpoint,omitempty"`
+	APIKey          string                  `json:"api_key,omitempty"`
+	CredentialType  string                  `json:"credential_type,omitempty"`
+	CredentialsJSON map[string]interface{}  `json:"credential_payload,omitempty"`
+	IdentityHint    *credentialIdentityHint `json:"credential_identity_hint,omitempty"`
 	// CredentialsSecretID reuses an existing account SecretReference so
 	// several AIModel rows (one per Claude family) share one provider
 	// credential instead of duplicating token material per model.
@@ -485,6 +486,7 @@ type managedGatewayUpstream struct {
 	APIKey            string
 	CredentialType    string
 	CredentialSource  string
+	IdentityHint      *credentialIdentityHint
 	CredentialPayload map[string]interface{}
 	// Set by syncManagedGatewayAIModel when it writes a credential payload.
 	credentialUploaded bool
@@ -1861,6 +1863,7 @@ func parseClaudeManagedGatewayUpstream(agent AgentConfig) (*managedGatewayUpstre
 		}
 	}
 	apiKey, apiKeyNote := resolveClaudeAuthToken(document)
+	var identityHint *credentialIdentityHint
 	claudeSubscriptionOAuthDetected := false
 	credentialType := ""
 	credentialSource := ""
@@ -1877,6 +1880,7 @@ func parseClaudeManagedGatewayUpstream(agent AgentConfig) (*managedGatewayUpstre
 			credentialSource = claudeOAuthSourceEnv
 			notes = append(notes, "Importing the Claude subscription token from "+claudeOAuthTokenEnvName+" (a stored login that is also present is ignored, as Claude Code does).")
 		} else if oauthCredential, oauthNote := resolveClaudeOAuthCredential(); oauthCredential != nil {
+			identityHint = oauthCredential.identityHint()
 			credentialPayload = oauthCredential.gatewayPayload()
 			credentialSource = oauthCredential.Source
 			if oauthNote != "" {
@@ -1940,6 +1944,7 @@ func parseClaudeManagedGatewayUpstream(agent AgentConfig) (*managedGatewayUpstre
 		APIKey:            apiKey,
 		CredentialType:    credentialType,
 		CredentialSource:  credentialSource,
+		IdentityHint:      identityHint,
 		CredentialPayload: credentialPayload,
 		ManagedModelAlias: managedAlias,
 		ModelAliasGuess:   modelAliasGuess,
@@ -2151,7 +2156,7 @@ func repairManagedOAuthSecretInPlace(
 		"credential_payload": upstream.CredentialPayload,
 	}
 	var updated aiModelResponse
-	if err := client.Put(api.RESTPrefix+"/ai-models/"+owner.ID, update, &updated); err != nil {
+	if err := putModelWithHint(client, api.RESTPrefix+"/ai-models/"+owner.ID, update, upstream.IdentityHint, &updated); err != nil {
 		return fmt.Errorf(
 			"failed to refresh OAuth credential on AI model %q: %w",
 			owner.Name,
@@ -2242,11 +2247,13 @@ func parseCodexManagedGatewayUpstream(agent AgentConfig) (*managedGatewayUpstrea
 	apiKey := resolveCodexAPIKey(providerConfig)
 	credentialType := ""
 	credentialPayload := map[string]interface{}{}
+	var identityHint *credentialIdentityHint
 	providerName := normalizeCodexProviderName(providerID, providerConfig)
 	apiEndpoint := normalizeCodexManagedEndpoint(lookupString(providerConfig, "base_url"))
 	if apiKey == "" {
 		if oauthCredential, oauthNote := resolveCodexOAuthCredential(); oauthCredential != nil {
 			credentialType = "oauth_openai_codex"
+			identityHint = oauthCredential.identityHint()
 			credentialPayload = oauthCredential.Payload()
 			if !strings.EqualFold(providerID, "openai") &&
 				!strings.EqualFold(providerID, "openai-codex") {
@@ -2283,6 +2290,7 @@ func parseCodexManagedGatewayUpstream(agent AgentConfig) (*managedGatewayUpstrea
 		APIEndpoint:       apiEndpoint,
 		APIKey:            apiKey,
 		CredentialType:    credentialType,
+		IdentityHint:      identityHint,
 		CredentialPayload: credentialPayload,
 		ManagedModelAlias: managedAlias,
 		Notes:             notes,
@@ -2760,10 +2768,11 @@ func resolveClaudeKeychainToken() (string, string) {
 }
 
 type claudeOAuthCredential struct {
-	AccessToken  string
-	RefreshToken string
-	ExpiresAtMS  int64
-	Source       string
+	SubscriptionType string
+	AccessToken      string
+	RefreshToken     string
+	ExpiresAtMS      int64
+	Source           string
 }
 
 func (c *claudeOAuthCredential) Payload() map[string]interface{} {
@@ -2950,9 +2959,10 @@ func parseClaudeOAuthCredentialBlob(raw string, fallbackExpiry int64) *claudeOAu
 			expires = fallbackExpiry
 		}
 		return &claudeOAuthCredential{
-			AccessToken:  access,
-			RefreshToken: refresh,
-			ExpiresAtMS:  expires,
+			SubscriptionType: lookupString(container, "subscriptionType"),
+			AccessToken:      access,
+			RefreshToken:     refresh,
+			ExpiresAtMS:      expires,
 		}
 	}
 	return nil
@@ -2993,28 +3003,8 @@ func readClaudeKeychainCredentialBlob() string {
 }
 
 func resolveClaudeOAuthEmail() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	path := filepath.Join(home, ".claude.json")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	var document map[string]interface{}
-	if err := json.Unmarshal(data, &document); err != nil {
-		return ""
-	}
-	for _, value := range []string{
-		lookupString(document, "oauthAccount", "email"),
-		lookupString(document, "oauthAccount", "emailAddress"),
-	} {
-		if strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
+	account := readClaudeOAuthAccount()
+	return firstNonEmptyString(lookupString(account, "email"), lookupString(account, "emailAddress"))
 }
 
 func extractClaudeTokenFromCredentialBlob(raw string) string {
@@ -3422,6 +3412,7 @@ func resolveCodexManagedModelAlias(document map[string]interface{}) string {
 }
 
 type codexOAuthCredential struct {
+	Claims       credentialIdentityHint
 	AccessToken  string
 	RefreshToken string
 	ExpiresAtMS  int64
@@ -3546,7 +3537,12 @@ func parseCodexOAuthCredentialBlob(
 	if accountID == "" {
 		accountID = decodeCodexAccountID(accessToken)
 	}
+	claims := codexLabelClaims(accessToken)
+	idClaims := codexLabelClaims(lookupString(tokens, "id_token"))
+	claims.Email = firstNonEmptyString(claims.Email, idClaims.Email)
+	claims.PlanLabel = firstNonEmptyString(claims.PlanLabel, idClaims.PlanLabel)
 	return &codexOAuthCredential{
+		Claims:       claims,
 		AccessToken:  accessToken,
 		RefreshToken: refreshToken,
 		ExpiresAtMS:  expiresAt,
@@ -6069,7 +6065,7 @@ func syncManagedGatewayAIModel(
 		}
 		if len(update) > 0 {
 			var updated aiModelResponse
-			if err := client.Put(api.RESTPrefix+"/ai-models/"+target.ID, update, &updated); err != nil {
+			if err := putModelWithHint(client, api.RESTPrefix+"/ai-models/"+target.ID, update, upstream.IdentityHint, &updated); err != nil {
 				if dedicated {
 					return nil, nil, fmt.Errorf("could not save the dedicated Claude subscription in Preloop")
 				}
@@ -6167,7 +6163,15 @@ func syncManagedGatewayAIModel(
 	}
 
 	var created aiModelResponse
-	if err := client.Post(api.RESTPrefix+"/ai-models", create, &created); err != nil {
+	if len(create.CredentialsJSON) > 0 {
+		create.IdentityHint = upstream.IdentityHint
+	}
+	err := client.Post(api.RESTPrefix+"/ai-models", create, &created)
+	if create.IdentityHint != nil && oldServerRejectedHint(err) {
+		create.IdentityHint = nil
+		err = client.Post(api.RESTPrefix+"/ai-models", create, &created)
+	}
+	if err != nil {
 		if dedicated {
 			return nil, nil, fmt.Errorf("could not save the dedicated Claude subscription in Preloop")
 		}

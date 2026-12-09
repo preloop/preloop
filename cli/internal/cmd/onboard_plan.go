@@ -237,12 +237,14 @@ func (p onboardPlan) shownDisclosures() []disclosure {
 	return p.allDisclosures()
 }
 
+const subscriptionIdentityDisclosure = "The CLI sends the provider account email and plan name with a subscription login."
+
 func disclosureShortText(item disclosure) string {
 	switch item.ID {
 	case disclosureSubscriptionCustody:
 		if len(item.Agents) > 1 {
 			return fmt.Sprintf(
-				"Preloop will hold and rotate %d subscription logins (%s). Offboard returns them.",
+				"Preloop will hold and rotate %d subscription logins (%s). Offboard returns them. "+subscriptionIdentityDisclosure,
 				len(item.Agents), strings.Join(item.Agents, ", "),
 			)
 		}
@@ -250,7 +252,7 @@ func disclosureShortText(item disclosure) string {
 		if len(item.Agents) == 1 {
 			name = item.Agents[0]
 		}
-		return fmt.Sprintf("Preloop will hold and rotate the %s subscription login. Offboard returns it.", name)
+		return fmt.Sprintf("Preloop will hold and rotate the %s subscription login. Offboard returns it. "+subscriptionIdentityDisclosure, name)
 	}
 	return item.Short
 }

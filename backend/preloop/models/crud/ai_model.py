@@ -376,6 +376,7 @@ class CRUDAIModel(CRUDBase[AIModel]):
         """
         api_key = obj_data.pop("api_key", None) if "api_key" in obj_data else None
         credential_type = obj_data.pop("credential_type", None)
+        hint = obj_data.pop("credential_identity_hint", None)
         credential_payload = obj_data.pop("credential_payload", None)
         credentials_backend_type = obj_data.pop("credentials_backend_type", None)
         credentials_external_ref = obj_data.pop("credentials_external_ref", None)
@@ -445,6 +446,7 @@ class CRUDAIModel(CRUDBase[AIModel]):
                 existing_secret_id=existing_secret_id,
                 meta_data={"credential_type": credential_type},
                 preserve_healthy_oauth=reuse_secret_id is not None,
+                identity_hint=hint,
             )
             obj_data["credentials_secret_id"] = secret_ref.id
             return

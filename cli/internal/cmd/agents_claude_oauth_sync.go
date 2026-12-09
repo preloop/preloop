@@ -828,7 +828,7 @@ func pushClaudeOAuthGroups(
 		client,
 		groups,
 		anthropicClaudeCodeOAuthCredentialType,
-		payload,
+		payload, bundle.Credential.identityHint(),
 	)
 	if err != nil {
 		// The API response can echo request fields. Keep its body out of hook

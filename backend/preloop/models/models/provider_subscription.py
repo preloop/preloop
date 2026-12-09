@@ -2,6 +2,7 @@
 
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import (
@@ -16,6 +17,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base
@@ -150,6 +152,9 @@ class ProviderSubscriptionLogin(Base):
     identity_status: Mapped[str] = mapped_column(String(16))
     identity_checked_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True)
+    )
+    pending_hint: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB(none_as_null=True)
     )
     identity_failures: Mapped[int] = mapped_column(Integer(), server_default="0")
     secret_version: Mapped[int] = mapped_column(Integer(), server_default="1")

@@ -6,6 +6,7 @@
                    no model routing: not supported for this agent
 
   ! Preloop will hold and rotate 2 subscription logins (Claude Code, Codex CLI).
-    Offboard returns them.
+    Offboard returns them. The CLI sends the provider account email and plan
+    name with a subscription login.
   ! While routed, Claude Code does not fetch organisation-managed settings or
     claude.ai connectors.

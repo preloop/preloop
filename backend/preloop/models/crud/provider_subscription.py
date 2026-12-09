@@ -9,6 +9,7 @@ from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.services.provider_plans import match_label
 
 from .audit_log import crud_audit_log
 from .secret_reference import crud_secret_reference
@@ -30,6 +31,59 @@ class ProviderIdentity:
     email: str | None
     source: str
     plan_label: str | None = None
+
+
+def stage_device_hint(
+    db: Session, secret: models.SecretReference, hint: dict[str, str]
+) -> None:
+    """Save labels only for the credential version this transaction accepted."""
+    login = db.scalars(
+        select(models.ProviderSubscriptionLogin).where(
+            models.ProviderSubscriptionLogin.account_id == secret.account_id,
+            models.ProviderSubscriptionLogin.secret_reference_id == secret.id,
+        )
+    ).one()
+    login.pending_hint = {**hint, "version": secret.version}
+
+
+def _apply_device_hint(
+    db: Session,
+    login: models.ProviderSubscriptionLogin,
+    seat: models.ProviderSubscriptionSeat,
+    sub: models.ProviderSubscription,
+    version: int,
+    identity: ProviderIdentity | None,
+) -> None:
+    """Fill missing labels after checking the current provider identity."""
+    hint = login.pending_hint
+    if not hint:
+        return
+    if hint.get("version") != version:
+        login.pending_hint = None
+        return
+    email = hint.get("email")
+    if email and seat.email and identity and seat.email.casefold() != email.casefold():
+        crud_audit_log.log_action(
+            db,
+            account_id=login.account_id,
+            action="subscription.identity_mismatch",
+            resource_type="secret_reference",
+            resource_id=str(login.secret_reference_id),
+            status="denied",
+            details={"source": hint["source"], "seat_id": str(seat.id)},
+            commit=False,
+        )
+        login.pending_hint = None
+        return
+    if not seat.email:
+        seat.email = email
+    label = hint.get("plan_label")
+    if label and sub.plan_source in ("unknown", "device"):
+        sub.plan_label = label
+        sub.plan_source = "device"
+        sub.plan_key = match_label(sub.provider, label)
+    if identity:
+        login.pending_hint = None
 
 
 def _assigned_user(
@@ -102,6 +156,9 @@ def _attach(
     )
     previous = db.get(models.ProviderSubscriptionSeat, login.seat_id) if login else None
     if identity is None and previous and previous.identity_source == "none":
+        if login.pending_hint:
+            sub = db.get(models.ProviderSubscription, previous.subscription_id)
+            _apply_device_hint(db, login, previous, sub, secret.version, None)
         return previous
     now = datetime.now(timezone.utc)
     sub, seat = None, None
@@ -154,6 +211,7 @@ def _attach(
     assert sub is not None
     if identity and identity.plan_label and sub.plan_source != "manual":
         if identity.source != "device" or sub.plan_source != "provider":
+            sub.plan_key = match_label(provider, identity.plan_label)
             sub.plan_label = identity.plan_label
             sub.plan_source = "device" if identity.source == "device" else "provider"
     elif (
@@ -174,6 +232,7 @@ def _attach(
     login.identity_checked_at = now if identity else None
     login.secret_version = secret.version
     login.identity_failures = 0
+    _apply_device_hint(db, login, seat, sub, secret.version, identity)
     db.flush()
     if identity and (previous is None or previous.id != seat.id):
         action = (

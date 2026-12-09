@@ -141,6 +141,7 @@ func enrollmentSelectedUpstream(agent AgentConfig, upstream *managedGatewayUpstr
 			result.CredentialType = anthropicClaudeCodeOAuthCredentialType
 			result.CredentialSource = credential.Source
 			result.CredentialPayload = credential.gatewayPayload()
+			result.IdentityHint = credential.identityHint()
 		}
 	}
 	return result
