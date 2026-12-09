@@ -1018,3 +1018,25 @@ func TestAgentStatusCountsOnlyActiveDurableCredentials(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+func TestDeferredProbeRollbackUsesCanonicalOnboardingSelector(t *testing.T) {
+	agent := AgentConfig{Name: "Claude Code", DisplayName: "Claude Code on workstation"}
+	fake := newFakeOnboardRun(t, []AgentConfig{agent}, testSelection("spend"), "", true)
+	fake.run.caps.Width = 120
+	fake.run.probeAgents = func([]AgentConfig, io.Writer) []deferredLiveValidationResult {
+		return []deferredLiveValidationResult{{
+			Agent: agent,
+			Outcome: &managedLiveValidationOutcome{
+				Attempted: true,
+				ValidationResult: map[string]interface{}{
+					"live_validation_gateway_rolled_back": true,
+				},
+			},
+			Err: errors.New("HTTP 401 bad credential"),
+		}}
+	}
+	fake.run.runProbes([]AgentConfig{agent}, nil, nil)
+	if out := fake.out.String(); !strings.Contains(out, `Retry setup with: preloop agents onboard "Claude Code"`) {
+		t.Fatalf("retry must use the agent kind that resolves without local state:\n%s", out)
+	}
+}

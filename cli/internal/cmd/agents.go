@@ -2987,7 +2987,7 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 	if strings.EqualFold(agent.Name, "Windsurf") {
 		fmt.Println("Windsurf is retired. Run preloop agents onboard Devin to onboard the replacement app.")
 	} else {
-		printMutatingCommandUndo(os.Stdout, fmt.Sprintf("preloop agents onboard %s", shellQuoteAgentName(resolveAgentDisplayName(agent))))
+		printMutatingCommandUndo(os.Stdout, fmt.Sprintf("preloop agents onboard %s", shellQuoteAgentName(agent.Name)))
 	}
 	if recovery == subscriptionRestoreNotApplicable && (state == nil || !state.ModelRoutingDisabled) && !offboardNoLoginRestore &&
 		isClaudeCodeAgent(agent) && detail != nil && detail.Agent.ModelGatewayConfigured {
