@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
+from uuid import UUID
 
 from pydantic import BaseModel, Field, computed_field
 
@@ -156,3 +157,39 @@ class SubscriptionListResponse(BaseModel):
     provider_subscriptions: list[ProviderSubscriptionRead]
     subscriptions: List[SubscriptionRead]
     providers: List[SubscriptionProviderNote]
+
+
+class SubscriptionMergeRequest(BaseModel):
+    """Applying requires the surviving login and revision from the preview."""
+
+    dry_run: bool = True
+    keep_login_id: UUID | None = None
+    preview_revision: str | None = Field(
+        default=None, max_length=64, description="Required when dry_run is false."
+    )
+
+
+class SubscriptionMergeLogin(BaseModel):
+    """Display names and affected routes for one stored login."""
+
+    id: UUID
+    name: str
+    models: list[SubscriptionModel]
+    agents: list[SubscriptionModel]
+
+
+class SubscriptionMergePlan(BaseModel):
+    """The login to keep and all routing changes produced by a seat merge."""
+
+    keep_login_id: UUID
+    keep: SubscriptionMergeLogin
+    retire: list[SubscriptionMergeLogin]
+    revision: str
+
+
+class SubscriptionLoginIdentity(BaseModel):
+    """Display labels and an exact comparison with the device's seat."""
+
+    masked_email: str | None
+    subscription_label: str | None
+    matches_local: bool | None

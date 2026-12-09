@@ -17,6 +17,7 @@ type credentialCustody struct {
 	Destination          string
 	RequiredImport       bool
 	SubscriptionTransfer bool
+	MachineSeat          bool
 	SubscriptionLineage  bool
 	ClaudeCodeGateway    bool
 }
@@ -48,6 +49,7 @@ func gatewayCredentialCustody(upstream *managedGatewayUpstream) credentialCustod
 	} else if isOAuthCredentialType(upstream.CredentialType) {
 		c.Kind = "subscription OAuth"
 		c.SubscriptionTransfer = true
+		c.MachineSeat = upstream.ownSeat()
 		c.SubscriptionLineage = true
 	}
 	return c
@@ -113,7 +115,7 @@ func validateCredentialCustody(custody []credentialCustody, opts managedEnrollme
 		if opts.NoCredentialImport && c.RequiredImport {
 			return fmt.Errorf("--no-credential-import refused onboarding before apply: upstream credential import required; select an existing account-held model or MCP credential reference")
 		}
-		if !opts.DryRun && c.SubscriptionTransfer && (opts.AutoApprove || nonInteractiveAutoConfirm() || !stdinIsTerminal()) {
+		if !opts.DryRun && c.SubscriptionTransfer && !c.MachineSeat && (opts.AutoApprove || nonInteractiveAutoConfirm() || !stdinIsTerminal()) {
 			return fmt.Errorf("unattended subscription OAuth transfer is prohibited before apply; use an existing account-held credential or interactive onboarding")
 		}
 	}
@@ -147,18 +149,12 @@ func enrollmentSelectedUpstream(agent AgentConfig, upstream *managedGatewayUpstr
 	return result
 }
 
-// preferExistingGatewayCustody removes local material when the sync path would
-// retain a matching account credential. If the account lookup fails, custody
-// remains a required import and restricted runs fail closed.
-func preferExistingGatewayCustody(client *api.Client, agent AgentConfig, upstream *managedGatewayUpstream) *managedGatewayUpstream {
-	if upstream == nil || (upstream.APIKey == "" && len(upstream.CredentialPayload) == 0) {
+// preferExistingGatewayCustody drops a local bundle when apply will keep the
+// existing login. A deliberate import for this machine retains its native grant.
+func preferExistingGatewayCustody(target *aiModelResponse, agent AgentConfig, upstream *managedGatewayUpstream) *managedGatewayUpstream {
+	if upstream == nil || upstream.ownSeat() || (upstream.APIKey == "" && len(upstream.CredentialPayload) == 0) {
 		return upstream
 	}
-	var models []aiModelResponse
-	if err := client.Get(api.RESTPrefix+"/ai-models", &models); err != nil {
-		return upstream
-	}
-	target := findReusableManagedGatewayAIModel(models, upstream, agent)
 	reusable := target != nil && target.HasAPIKey && upstream.APIKey != "" && !isOAuthCredentialType(upstream.CredentialType)
 	if managedAgentKeepsLiveOAuthSecret(agent, target, upstream) {
 		reusable = true

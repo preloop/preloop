@@ -153,6 +153,8 @@ class ProviderSubscriptionLogin(Base):
     identity_checked_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True)
     )
+    resolved_subscription_ref: Mapped[str | None] = mapped_column(String(128))
+    resolved_member_ref: Mapped[str | None] = mapped_column(String(128))
     pending_hint: Mapped[dict[str, Any] | None] = mapped_column(
         JSONB(none_as_null=True)
     )

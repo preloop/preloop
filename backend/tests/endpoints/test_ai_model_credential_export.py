@@ -308,6 +308,7 @@ async def test_marker_returns_rotation_fields_without_tokens(
 
     body = response.model_dump(mode="json")
     assert body == {
+        "merged_login_id": None,
         "gateway_owned": False,
         "has_refresh_token": True,
         "credential_type": OPENAI_CODEX_OAUTH_CREDENTIAL_TYPE,

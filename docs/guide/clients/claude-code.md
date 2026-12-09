@@ -41,6 +41,19 @@ deploy. Anthropic documents [authentication precedence](https://code.claude.com/
 [organization-policy diagnostics](https://code.claude.com/docs/en/managed-settings),
 and [connector authentication requirements](https://code.claude.com/docs/en/mcp#use-mcp-servers-from-claudeai).
 
+## Choosing a subscription seat
+
+When a model already has a subscription login, onboarding compares its seat
+with the Claude account signed in on this machine. The review shows masked
+addresses and the stored plan when available.
+
+If the accounts differ, press Enter to use this machine’s own login, or choose
+the stored login. An automated onboarding uses this machine’s seat by default.
+Pass `--stored-login` to select the account’s stored seat. Preloop remembers
+the choice for the enrolled agent and compares again when the local identity
+changes. A matching account reuses the stored login. When the CLI cannot read
+either identity, it reports that and follows the existing model selection.
+
 ## Organization-managed routing
 
 When onboarding finds a non-empty Claude remote policy cache, it shows the

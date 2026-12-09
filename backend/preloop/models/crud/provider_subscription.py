@@ -230,6 +230,8 @@ def _attach(
             account_id=account_id, secret_reference_id=secret_id
         )
         db.add(login)
+    login.resolved_subscription_ref = identity.external_ref if identity else None
+    login.resolved_member_ref = identity.external_account_ref if identity else None
     login.seat_id = seat.id
     login.identity_status = "resolved" if identity else "unresolved"
     login.identity_checked_at = now if identity else None
@@ -272,6 +274,43 @@ def attach_unresolved(
 ) -> models.ProviderSubscriptionSeat:
     """Give an unidentified login its own seat and subscription."""
     return _attach(db, account_id, secret_reference_id, provider, None)
+
+
+def login_identity(
+    db: Session, account_id: UUID, secret_id: UUID
+) -> tuple[str | None, str | None, str | None] | None:
+    """Read seat labels and the billing account for this version of a login."""
+    login, seat, sub, secret = (
+        models.ProviderSubscriptionLogin,
+        models.ProviderSubscriptionSeat,
+        models.ProviderSubscription,
+        models.SecretReference,
+    )
+    row = db.execute(
+        select(
+            seat.email,
+            sub.plan_label,
+            sub.external_ref,
+            login.secret_version,
+            secret.version,
+        )
+        .select_from(login)
+        .join(seat, seat.id == login.seat_id)
+        .join(sub, sub.id == seat.subscription_id)
+        .join(secret, secret.id == login.secret_reference_id)
+        .where(
+            login.secret_reference_id == secret_id,
+            login.account_id == account_id,
+            seat.account_id == account_id,
+            sub.account_id == account_id,
+            secret.account_id == account_id,
+        )
+    ).one_or_none()
+    if row is None:
+        return None
+    if row.secret_version != row.version:
+        return None, None, None
+    return row.email, row.plan_label, row.external_ref
 
 
 def list_for_account(db: Session, account_id: UUID) -> list[dict[str, Any]]:

@@ -446,6 +446,10 @@ class AIModelUpdate(BaseModel):
     runner_id: Optional[uuid.UUID] = None
     api_endpoint: Optional[str] = None
     api_key: Optional[str] = None
+    expected_login_id: uuid.UUID | None = Field(
+        default=None,
+        description="Login adopted by this device after an explicit merge.",
+    )
     credential_type: Optional[str] = None
     credential_identity_hint: CredentialIdentityHint | None = None
     credential_payload: Optional[Dict] = Field(
@@ -780,6 +784,7 @@ class AIModelCredentialMarkerResponse(BaseModel):
     credential_type: str = Field(
         ..., description="Logical credential type stored for the model"
     )
+    merged_login_id: uuid.UUID | None = None
     gateway_owned: bool = Field(
         False,
         description="A dedicated subscription credential held only by the gateway.",
