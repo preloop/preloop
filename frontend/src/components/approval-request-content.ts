@@ -64,7 +64,8 @@ export class ApprovalRequestContent extends LitElement {
     const chars = Array.from(text);
     const parts = [];
     let cursor = 0;
-    for (const [start, end] of spans) {
+    for (const [start, rawEnd] of [...spans].sort((a, b) => a[0] - b[0])) {
+      const end = Math.min(rawEnd, chars.length);
       const first = Math.max(cursor, start);
       if (first >= chars.length || end <= first) continue;
       parts.push(chars.slice(cursor, first).join(''));

@@ -1,11 +1,12 @@
 """Reference-only logging (#1124).
 
-For calls in scope of a ``sensitive_data.reference_only`` rule, no store
-holds the tool arguments or the result. It holds a reference record: tool,
-server, principal, rule id and decision, the values named by
-``keep_fields`` (argument paths under ``kept``, ``$result`` paths under
-``kept_result``), scrypt fingerprints of the arguments and the result,
-byte sizes, key names, timing and cost.
+Stores use a reference record for calls in scope of a
+``sensitive_data.reference_only`` rule. The record carries tool, server,
+principal, rule id and decision, the values named by ``keep_fields``
+(argument paths under ``kept``, ``$result`` paths under ``kept_result``),
+scrypt fingerprints, byte sizes, key names, timing and cost. An explicit
+``original_until_decided`` setting also keeps an encrypted copy of the
+arguments on the pending approval until its decision.
 
 Fingerprints are keyed with a per-account secret salt stored encrypted on
 the account (``utils/encryption``), identified by ``salt_id`` so a rotation

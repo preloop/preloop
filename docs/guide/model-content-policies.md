@@ -243,7 +243,7 @@ sensitive_data:
     - id: patient-tools
       scope: {agents: [], tools: [get_patient_record], servers: [ehr]}
       keep_fields: ["$.consent_id", "$.call.id"]   # dotted keys, [n], [*]
-      approver_view: original_until_decided         # default; use redacted for metadata only
+      approver_view: redacted                       # default for reference-only rules
 ```
 
 A path that starts with `$result` instead of `$` reads the tool result.
@@ -282,13 +282,12 @@ record carries its `salt_id`, so a rotation leaves old records verifiable. `POST
 fingerprint for the caller's account without storing it. The audit chain
 export lists the account's salt ids and never a salt.
 
-Approvers see the original arguments in the authenticated console while the
-request is pending. This is the default `approver_view: original_until_decided`.
-Set `approver_view: redacted` to show only the reference record. The original
-is encrypted on the pending row and deleted in the decision transaction.
-Email, webhooks and push notifications carry the redacted record. A
-reference-only asynchronous replay cannot reconstruct the arguments after
-the decision. An in-process wait keeps the original in memory.
+Reference-only rules show the reference record by default. Set
+`approver_view: original_until_decided` to make the encrypted original
+available to authenticated approvers while pending. The decision transaction
+deletes the copy. Email, webhooks and push notifications carry the redacted
+record. An asynchronous reference-only replay cannot reconstruct the
+arguments after the decision. An in-process wait keeps the original in memory.
 
 
 Retention and legal holds: reference records follow the existing

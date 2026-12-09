@@ -6,14 +6,17 @@ import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastmcp.tools import Tool
 from pydantic import ValidationError
+from pytest_mock import MockerFixture
 
 from preloop.api.endpoints import policies
 from preloop.config import settings
+from preloop.models import models
 from preloop.models.models.audit_log import AuditLog
 from preloop.services import audit_chain, policy_evaluator
 from preloop.services.dynamic_fastmcp import DynamicFastMCP
@@ -101,7 +104,8 @@ def reference_policy(mocker, salts):
 # ---------------------------------------------------------------------------
 
 
-def test_reference_only_yaml_from_the_issue_loads() -> None:
+@pytest.mark.parametrize("visibility", [{}, {"approver_view": "redacted"}])
+def test_reference_only_yaml_from_the_issue_loads(visibility: dict[str, str]) -> None:
     config = SensitiveDataConfig.model_validate(
         {
             "reference_only": [
@@ -113,7 +117,7 @@ def test_reference_only_yaml_from_the_issue_loads() -> None:
                         "servers": ["ehr"],
                     },
                     "keep_fields": ["$.consent_id", "$.call.id"],
-                    "approver_view": "redacted",
+                    **visibility,
                 }
             ]
         }
@@ -545,12 +549,13 @@ async def test_in_scope_proxied_call_leaves_no_payload_in_any_store(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reference_only", [True, False])
+@pytest.mark.parametrize("kind", ["reference", "tool.args", "tool.result"])
 async def test_original_until_decided_keeps_raw_args_sealed_until_decision(
-    mocker, reference_only: bool, salts
+    mocker: MockerFixture, kind: str, salts: None
 ) -> None:
     from preloop.services import approval_service as module
 
+    reference_only = kind == "reference"
     storage.invalidate_cache()
     config = _config(
         approver_view="original_until_decided", scope={"tools": ["get_patient_record"]}
@@ -568,24 +573,124 @@ async def test_original_until_decided_keeps_raw_args_sealed_until_decision(
     mocker.patch.object(service, "_record_event", AsyncMock())
     mocker.patch.object(service, "_broadcast_approval_update", AsyncMock())
     lifecycle = mocker.patch.object(module, "_log_approval_lifecycle_async")
-    request = await service.create_approval_request(
-        account_id=str(uuid.uuid4()),
-        tool_configuration_id=uuid.uuid4(),
-        approval_workflow_id=uuid.uuid4(),
-        tool_name="get_patient_record",
-        tool_args=ARGS,
-        timeout_seconds=60,
-        rule_context=(
+    account_id = str(uuid.uuid4())
+    tool_configuration_id = uuid.uuid4()
+    workflow_id = uuid.uuid4()
+    tool_name = "get_patient_record"
+
+    async def create_request(
+        arguments: dict[str, Any],
+        rule_context: dict[str, Any] | None,
+        **kwargs: Any,
+    ) -> models.ApprovalRequest:
+        return await service.create_approval_request(
+            account_id=account_id,
+            tool_configuration_id=tool_configuration_id,
+            approval_workflow_id=workflow_id,
+            tool_name=tool_name,
+            tool_args=arguments,
+            timeout_seconds=60,
+            rule_context=rule_context,
+            **kwargs,
+        )
+
+    if kind == "tool.result":
+        from preloop.services import dynamic_fastmcp as mcp
+        from preloop.services.sensitive_data.tool_policy import evaluate_tool_target
+
+        result = f"Contact {EMAIL}"
+        result_config = SensitiveDataConfig.model_validate(
+            {
+                "rules": [
+                    {
+                        "id": "review-contact",
+                        "on": ["tool.result"],
+                        "types": ["email"],
+                        "action": "require_approval",
+                    }
+                ],
+            }
+        )
+        outcome = evaluate_tool_target(
+            config=result_config,
+            detector_config=None,
+            target=kind,
+            payload=result,
+            tool_name=tool_name,
+            server_name="ehr",
+            managed_agent_id=None,
+            record=False,
+        )
+        mocker.patch.object(
+            mcp, "_evaluate_sensitive_tool_target", return_value=outcome
+        )
+        mocker.patch.object(
+            mcp, "_resolve_approval_workflow_id", return_value=workflow_id
+        )
+        created: list[models.ApprovalRequest] = []
+
+        async def hold(**kwargs: Any) -> tuple[bool, str]:
+            created.append(
+                await create_request(
+                    kwargs["arguments"],
+                    kwargs["rule_context"],
+                    held_content=kwargs["held_content"],
+                )
+            )
+            return True, ""
+
+        mocker.patch(
+            "preloop.services.approval_helper.require_approval", side_effect=hold
+        )
+        assert (
+            await DynamicFastMCP._enforce_sensitive_result_policy(
+                SimpleNamespace(_proxied_tool_servers={}),
+                UserContext(user_id=None, account_id=account_id, username="example"),
+                config=result_config,
+                detector_config=None,
+                client_tool_name=tool_name,
+                server_name="ehr",
+                managed_agent_id=None,
+                result=result,
+                correlation_id=None,
+            )
+            == result
+        )
+        request = created[0]
+        original = {
+            "segments": [
+                {
+                    "role": "tool",
+                    "text": result,
+                    "spans": [[8, len(result)]],
+                    "flagged": False,
+                }
+            ]
+        }
+    else:
+        context = (
             None
             if reference_only
-            else {"source": "sensitive_data_rule", "target": "tool.args"}
-        ),
-    )
+            else {
+                "source": "sensitive_data_rule",
+                "target": kind,
+            }
+        )
+        broken_seal = mocker.patch.object(
+            reference, "seal_original", side_effect=ValueError
+        )
+        redacted = await create_request(ARGS, context)
+        mocker.stop(broken_seal)
+        assert SEALED_ARGS_KEY not in redacted.tool_args
+        assert EMAIL not in json.dumps(redacted.tool_args)
+        request = await create_request(ARGS, context)
+        original = ARGS
+
     stored = request.tool_args
     assert is_reference_record(stored) is reference_only
     assert request.rule_context["has_held_content"] is True
     assert SEALED_ARGS_KEY in stored
-    assert unseal_original(stored[SEALED_ARGS_KEY]) == ARGS
+    assert unseal_original(stored[SEALED_ARGS_KEY]) == original
     # Notification payloads mask the sealed copy and never held the raw args.
     for payload in (
         redact_dict(stored),
@@ -608,7 +713,25 @@ async def test_original_until_decided_keeps_raw_args_sealed_until_decision(
         request.id, response, current_user=user, db=MagicMock()
     )
     assert response.headers["Cache-Control"] == "no-store"
-    assert shown["tool_args"] == ARGS
+    assert shown["tool_args"] == original
+    mocker.patch("preloop.api.auth.approval_credentials.crud_audit_log.log_action")
+    request.requester_session_digest = "example-session"
+    user._auth_session_digest = "example-session"
+    with pytest.raises(HTTPException) as same_credential:
+        api.get_approval_original_args(
+            request.id, Response(), current_user=user, db=MagicMock()
+        )
+    assert same_credential.value.status_code == 403
+    assert same_credential.value.detail["code"] == "requester_credential"
+
+    user._auth_session_digest = "example-approver-session"
+    request.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    with pytest.raises(HTTPException) as expired:
+        api.get_approval_original_args(
+            request.id, Response(), current_user=user, db=MagicMock()
+        )
+    assert expired.value.status_code == 404
+
     # Decision: the sealed copy is removed in the same update.
     mocker.patch.object(
         service, "get_approval_request", AsyncMock(return_value=request)

@@ -976,7 +976,10 @@ class ApprovalService:
             elif view == "redacted":
                 stored_tool_args.pop(SEALED_ARGS_KEY, None)
         if held_content is not None:
-            stored_tool_args[SEALED_ARGS_KEY] = seal_original(held_content)
+            try:
+                stored_tool_args[SEALED_ARGS_KEY] = seal_original(held_content)
+            except Exception:  # noqa: BLE001 - keep the redacted copy
+                logger.warning("Approval original could not be sealed")
         if stored_tool_args.get(SEALED_ARGS_KEY):
             rule_context = {**(rule_context or {}), "has_held_content": True}
 

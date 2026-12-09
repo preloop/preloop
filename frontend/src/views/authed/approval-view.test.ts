@@ -1255,6 +1255,29 @@ describe('ApprovalView', () => {
     expect(disclosure.querySelector('mark')!.textContent).to.equal(prompt);
   });
 
+  it('highlights out-of-order spans in held content', async () => {
+    const content = await fixture(
+      html`<approval-request-content
+        .segments=${[
+          {
+            role: 'user',
+            text: 'Example A and B',
+            spans: [
+              [14, 99],
+              [8, 9],
+            ],
+          },
+        ]}
+      ></approval-request-content>`
+    );
+    expect(
+      Array.from(
+        content.shadowRoot!.querySelectorAll('mark'),
+        (mark) => mark.textContent
+      )
+    ).to.deep.equal(['A', 'B']);
+  });
+
   it('renders tool arguments as named values before the raw details', async () => {
     const view = await renderRequest(
       pendingRequest({

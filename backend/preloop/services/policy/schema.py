@@ -1168,7 +1168,7 @@ class ReferenceOnlyRule(BaseModel):
         ),
     )
     approver_view: ApproverView = Field(
-        ApproverView.ORIGINAL_UNTIL_DECIDED,
+        ApproverView.REDACTED,
         description=(
             "redacted: approvers see the reference record. "
             "original_until_decided: the raw arguments are kept encrypted on "

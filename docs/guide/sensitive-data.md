@@ -205,17 +205,18 @@ For example, replace the synthetic fingerprint below with the stored
 }
 ```
 
-With the default `approver_view: original_until_decided`, approvers can
-review the held content in the authenticated console while the request is
-pending. The original stays encrypted on the approval and is deleted in the
-decision transaction. Notification channels receive redacted metadata. Set
-`approver_view: redacted` to show metadata only.
+Sensitive-data holds default to `approver_view: original_until_decided`.
+Approvers can review the held content in the authenticated console while the
+request is pending. The original stays encrypted on the approval and is
+deleted in the decision transaction. Notification channels receive redacted
+metadata. Set `approver_view: redacted` to show metadata only. A classifier-bound
+hold inherits the classifier setting unless the rule overrides it.
 
-This setting is available on sensitive-data holds and reference-only rules.
-A classifier-bound hold inherits the classifier setting unless the rule
-overrides it. Reference-only asynchronous replay cannot reconstruct omitted
-arguments after the original is removed. An in-process wait retains the
-original in memory.
+Reference-only rules continue to show only the reference by default. Set
+`approver_view: original_until_decided` on a reference-only rule to show the
+original while pending. Reference-only asynchronous replay cannot reconstruct
+omitted arguments after the original is removed. An in-process wait retains
+the original in memory.
 
 Redaction/reference conversion happens **before** an audit row is sealed into
 its hash chain. Do not edit sealed records by hand; use

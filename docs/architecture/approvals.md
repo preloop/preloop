@@ -26,7 +26,8 @@ and held content. Model I/O and sensitive-data policy holds keep original
 content encrypted on the pending request by default. The console reads it
 through a decision-permission endpoint. Resolution removes the encrypted copy
 in the same transaction. Notifications carry redacted metadata. Policy authors
-can set `approver_view: redacted` for metadata-only review. See
+can set `approver_view: redacted` for metadata-only review. Reference-only
+rules default to the reference record. See
 [sensitive data](../guide/sensitive-data.md) for rule settings.
 
 ## Check native approval readiness
