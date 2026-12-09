@@ -124,17 +124,36 @@ func planSubscriptionSeat(client *api.Client, agent AgentConfig, u *managedGatew
 	return nil
 }
 
+func (u *managedGatewayUpstream) pinStoredSubscriptionLogin(key string) {
+	u.storedLoginID = key
+	u.CredentialPayload = nil
+	u.APIKey = ""
+	u.SourceAgent = "account-ai-model"
+	u.AllowServerCredentialReuse = true
+	u.localCredentialSuperseded = true
+}
+
 func chooseSubscriptionSeat(client *api.Client, u *managedGatewayUpstream, target *aiModelResponse, prior *seatPreference, stored, interactive bool, input *bufio.Reader, out io.Writer) error {
-	const unknown = "The subscription seat could not be compared."
-	if u.IdentityHint == nil || len(u.CredentialPayload) == 0 {
-		u.seatLine = unknown
+	unknown := func() error {
+		u.seatLine = "The subscription seat could not be compared."
+		// A locked keychain cannot revoke consent to keep two native grants
+		// separate. Carry the explicit choice only for its previously bound row.
+		if prior != nil && prior.Choice == "stored" && prior.ModelID == target.ID {
+			if oauthCredentialStatusIsError(target) {
+				return errors.New("the selected stored login needs to be renewed")
+			}
+			u.pinStoredSubscriptionLogin(target.CredentialsSecretID)
+			u.seatPreference = prior
+		}
 		return nil
+	}
+	if u.IdentityHint == nil || len(u.CredentialPayload) == 0 {
+		return unknown()
 	}
 	email := strings.ToLower(deviceLabel(u.IdentityHint.Email))
 	localLabel := maskedSeatEmail(email)
 	if localLabel == "" {
-		u.seatLine = unknown
-		return nil
+		return unknown()
 	}
 	key := target.CredentialsSecretID
 	account := lookupString(u.CredentialPayload, "account_id")
@@ -153,16 +172,14 @@ func chooseSubscriptionSeat(client *api.Client, u *managedGatewayUpstream, targe
 	err := client.GetWithHeaders(api.RESTPrefix+"/account/subscriptions/logins/"+url.PathEscape(key)+"/identity", headers, &result)
 	var apiErr *api.APIError
 	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
-		u.seatLine = unknown
-		return nil
+		return unknown()
 	}
 	if err != nil {
 		return errors.New("could not read the stored subscription seat for onboarding")
 	}
 	label := deviceLabel(result.Email)
 	if result.Matches == nil || label == "" {
-		u.seatLine = unknown
-		return nil
+		return unknown()
 	}
 	if plan := deviceLabel(result.Label); plan != "" {
 		label += " (" + plan + ")"
@@ -210,9 +227,6 @@ func chooseSubscriptionSeat(client *api.Client, u *managedGatewayUpstream, targe
 		u.seatLine += "Uses this machine's own login."
 		u.AllowServerCredentialReuse = false
 	} else {
-		if prior != nil && prior.LocalIdentity == identity && prior.Choice == "own" && *result.Matches {
-			choice = "own"
-		}
 		if oauthCredentialStatusIsError(target) {
 			if choice == "stored" {
 				return errors.New("the selected stored login needs to be renewed")
@@ -221,12 +235,7 @@ func chooseSubscriptionSeat(client *api.Client, u *managedGatewayUpstream, targe
 			return nil
 		}
 		u.seatLine += "Uses the stored login for " + label + "."
-		u.storedLoginID = key
-		u.CredentialPayload = nil
-		u.APIKey = ""
-		u.SourceAgent = "account-ai-model"
-		u.AllowServerCredentialReuse = true
-		u.localCredentialSuperseded = true
+		u.pinStoredSubscriptionLogin(key)
 	}
 	u.seatPreference = &seatPreference{Choice: choice, LocalIdentity: identity, ComparisonScope: scope}
 	return nil

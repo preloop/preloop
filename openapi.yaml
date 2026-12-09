@@ -14054,11 +14054,11 @@ paths:
         \ id. Two members\nmay have the same masked address, and one email can belong\
         \ to two workspaces.\n\nArgs:\n    secret_id: Stored subscription login selected\
         \ by the onboarding plan.\n    account: Account that owns the login.\n   \
-        \ current_user: User reading the account's model inventory.\n    db: Request\
+        \ current_user: User reading the account's subscription seats.\n    db: Request\
         \ session.\n    email_digest: Optional comparison of the normalized local\
         \ email.\n    account_digest: Optional comparison of the local provider billing\
         \ account.\n\nReturns:\n    Masked display labels and a match, mismatch, or\
-        \ unknown result.\n\nRaises:\n    HTTPException: The caller cannot view models\
+        \ unknown result.\n\nRaises:\n    HTTPException: The caller cannot view subscriptions\
         \ or the login is missing."
       operationId: get_login_identity_api_v1_account_subscriptions_logins__secret_id__identity_get
       security:

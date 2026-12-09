@@ -14,6 +14,7 @@ from preloop.models.crud import (
     crud_managed_agent_ai_model_binding,
     provider_subscription as subscriptions,
 )
+from preloop.plugins import account_hooks
 
 
 @pytest.mark.parametrize(
@@ -130,3 +131,65 @@ def test_two_team_members(
         },
     )
     assert reply.json()["matches_local"] is False
+
+
+def test_identity_requires_subscription_visibility(client: TestClient) -> None:
+    """protects: seat visibility / fails_when: a model-only viewer can compare
+    members / no_claim: role configuration of a particular deployment.
+    """
+
+    def model_viewer(
+        context: account_hooks.AuthorizationContext, action: str, resource: object
+    ) -> account_hooks.Decision:
+        if action == "view_cost":
+            return account_hooks.Decision("deny")
+        return account_hooks.ALLOW
+
+    previous = account_hooks.get_authorizer()
+    account_hooks.register_authorizer(model_viewer)
+    try:
+        path = f"/api/v1/account/subscriptions/logins/{uuid4()}/identity"
+        assert client.get(path).status_code == 403
+    finally:
+        account_hooks.register_authorizer(previous)
+
+
+def test_device_email_without_resolved_workspace(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """protects: an unverifiable workspace / fails_when: an email-only hint
+    claims the same billing seat / no_claim: live identity resolution.
+    """
+    account = test_user.account_id
+    model = crud_ai_model.create_with_account(
+        db_session,
+        account_id=account,
+        obj_in={
+            "name": "Unresolved seat",
+            "provider_name": "anthropic",
+            "model_identifier": "sample",
+            "credential_type": "oauth_anthropic_claude_code",
+            "credential_payload": {"access": "fixture-grant"},
+            "credential_identity_hint": {
+                "source": "claude_local_config",
+                "email": "jane@example.com",
+            },
+        },
+    )
+    key = model.credentials_secret_id
+    seat = subscriptions.attach_unresolved(db_session, account, key, "anthropic")
+    assert seat.email == "jane@example.com"
+    db_session.commit()
+    path = f"/api/v1/account/subscriptions/logins/{key}/identity"
+    headers = {
+        "X-Preloop-Seat-Email": hmac.digest(
+            str(key).encode(), b"preloop-seat-compare:v1:jane@example.com", "sha256"
+        ).hex(),
+        "X-Preloop-Seat-Account": hmac.digest(
+            str(key).encode(), b"preloop-seat-compare:v1:team", "sha256"
+        ).hex(),
+    }
+    reply = client.get(path, headers=headers)
+    assert reply.status_code == 200
+    assert reply.json()["masked_email"] == "j***@example.com"
+    assert reply.json()["matches_local"] is None

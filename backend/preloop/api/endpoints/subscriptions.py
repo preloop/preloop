@@ -301,7 +301,7 @@ def merge_seat_logins(
 
 
 @router.get("/logins/{secret_id}/identity")
-@require_permission("view_ai_models")
+@require_permission("view_cost")
 def get_login_identity(
     secret_id: UUID,
     account: Annotated[models.Account, Depends(get_account_for_user)],
@@ -322,7 +322,7 @@ def get_login_identity(
     Args:
         secret_id: Stored subscription login selected by the onboarding plan.
         account: Account that owns the login.
-        current_user: User reading the account's model inventory.
+        current_user: User reading the account's subscription seats.
         db: Request session.
         email_digest: Optional comparison of the normalized local email.
         account_digest: Optional comparison of the local provider billing account.
@@ -331,9 +331,9 @@ def get_login_identity(
         Masked display labels and a match, mismatch, or unknown result.
 
     Raises:
-        HTTPException: The caller cannot view models or the login is missing.
+        HTTPException: The caller cannot view subscriptions or the login is missing.
     """
-    ensure_permission_in_oss(db, current_user, "view_ai_models")
+    ensure_permission_in_oss(db, current_user, "view_cost")
     identity = provider_subscription.login_identity(db, account.id, secret_id)
     if identity is None:
         raise HTTPException(404, detail="Subscription login not found")
@@ -349,9 +349,17 @@ def get_login_identity(
             "sha256",
         ).hex()
 
-    matches = digest(email) == email_digest if masked and email_digest else None
-    if billing_account and account_digest and digest(billing_account) != account_digest:
-        matches = False
+    matches = (
+        hmac.compare_digest(digest(email), email_digest)
+        if masked and email_digest
+        else None
+    )
+    if account_digest and billing_account:
+        if not hmac.compare_digest(digest(billing_account), account_digest):
+            matches = False
+    elif account_digest and matches:
+        # The email matches, but the requested billing account is still unknown.
+        matches = None
     return SubscriptionLoginIdentity(
         masked_email=masked, subscription_label=plan, matches_local=matches
     )

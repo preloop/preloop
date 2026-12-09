@@ -29,7 +29,9 @@ func TestMachineSeatPlan(t *testing.T) {
 		{"remember", "kim@example.com", 200, false, false, "", "stored", "stored"},
 		{"changed", "lee@example.com", 200, false, false, "", "stored", "own"},
 		{"same", "jane@example.com", 200, true, false, "", "", "same"},
+		{"own now matches", "kim@example.com", 200, true, false, "", "own", "same"},
 		{"unknown", "", 200, false, false, "", "", ""},
+		{"stored while locked", "", 200, false, false, "", "stored", "stored"},
 		{"older", "kim@example.com", 404, false, false, "", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -54,7 +56,7 @@ func TestMachineSeatPlan(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				previous = &seatPreference{LocalIdentity: fingerprint, ComparisonScope: "original-login", Choice: tc.saved}
+				previous = &seatPreference{LocalIdentity: fingerprint, ComparisonScope: "original-login", Choice: tc.saved, ModelID: target.ID}
 			}
 			err := chooseSubscriptionSeat(api.NewClientWithToken(server.URL, ""), upstream, &target, previous, tc.flag, tc.answer != "", bufio.NewReader(strings.NewReader(tc.answer)), &out)
 			if err != nil {
