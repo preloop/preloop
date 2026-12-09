@@ -923,7 +923,8 @@ type localEnrollmentState struct {
 	CodexOAuthServerCheckedAt string `json:"codex_oauth_server_checked_at,omitempty"`
 	// CodexOAuthSyncModelIDs caches one model row id per distinct Codex
 	// OAuth secret for this enrollment, so a marker check is one request.
-	CodexOAuthSyncModelIDs []string `json:"codex_oauth_sync_model_ids,omitempty"`
+	CodexOAuthMergedLoginID string   `json:"codex_oauth_merged_login_id,omitempty"`
+	CodexOAuthSyncModelIDs  []string `json:"codex_oauth_sync_model_ids,omitempty"`
 	// ClaudeOAuthCredentialSource identifies the local store selected during
 	// enrollment or sync, without retaining any credential contents.
 	ClaudeOAuthCredentialSource string `json:"claude_oauth_credential_source,omitempty"`

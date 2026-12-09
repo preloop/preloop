@@ -587,7 +587,10 @@ func reconcileClaudeOAuthBundle(
 		return recordClaudeOAuthSyncFailure(state, markerErr)
 	}
 	for _, marker := range markers {
-		if marker.GatewayOwned {
+		// Repointed Claude models follow the surviving machine's native refresh
+		// owner. Its access-only server copy cannot replace this machine's
+		// local refresh token, and this machine must never overwrite that copy.
+		if marker.GatewayOwned || marker.MergedLoginID != "" {
 			return claudeOAuthSyncOutcome{Unchanged: true}, nil
 		}
 	}
@@ -828,7 +831,7 @@ func pushClaudeOAuthGroups(
 		client,
 		groups,
 		anthropicClaudeCodeOAuthCredentialType,
-		payload, bundle.Credential.identityHint(),
+		payload, bundle.Credential.identityHint(), "",
 	)
 	if err != nil {
 		// The API response can echo request fields. Keep its body out of hook

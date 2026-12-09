@@ -1017,6 +1017,21 @@ class CRUDAIModel(CRUDBase[AIModel]):
             or obj_data.keys() & _CREDENTIAL_MATERIAL_FIELDS
         ):
             self._guard_subscription_change(db, db_obj, obj_data)
+        expected_login = obj_data.pop("expected_login_id", None)
+        if (
+            obj_data.get("credential_payload") is not None
+            and (
+                (
+                    db_obj.merged_login_id
+                    and db_obj.merged_login_id == db_obj.credentials_secret_id
+                )
+                or expected_login is not None
+            )
+            and str(expected_login) != str(db_obj.credentials_secret_id)
+        ):
+            raise SubscriptionCredentialConflictError(
+                "The model now uses a different login. Sync again."
+            )
         secret_id = obj_data.get("credentials_secret_id")
         if secret_id is not None and str(secret_id) != str(
             db_obj.credentials_secret_id

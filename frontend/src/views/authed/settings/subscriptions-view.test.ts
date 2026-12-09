@@ -242,6 +242,96 @@ describe('SubscriptionsView', () => {
     expect(unresolved.getAttribute('title')).to.contain('lookup failed');
   });
 
+  for (const confirm of [false, true]) {
+    it(`previews affected routes and ${confirm ? 'confirms' : 'cancels'} a merge`, async () => {
+      // protects: explicit preview and confirmation / fails_when: cancel writes or
+      // confirmation omits the reviewed survivor / no_claim: database changes.
+      const writes: Record<string, unknown>[] = [];
+      const login = {
+        id: 'login-a',
+        name: 'Notebook login',
+        models: [],
+        agents: [],
+      };
+      const data = {
+        provider_subscriptions: [
+          {
+            id: 'group',
+            provider_label: 'Claude',
+            plan_label: 'Team',
+            seats: [
+              {
+                id: 'seat',
+                identity_source: 'provider_profile',
+                login_ids: ['login-a', 'login-b'],
+              },
+            ],
+          },
+        ],
+        subscriptions: ['login-a', 'login-b'].map((id) => ({
+          id,
+          models: [],
+          agents: [],
+          owners: [],
+          credential_status: 'active',
+        })),
+        providers: [],
+      };
+      fetchStub = sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+        const url = input.toString();
+        if (url.endsWith('/auth/users/me'))
+          return json({ permissions: ['manage_agents', 'manage_budgets'] });
+        if (url.endsWith('/merge-logins')) {
+          writes.push(JSON.parse(String(init?.body)));
+          return json({
+            keep_login_id: login.id,
+            keep: login,
+            revision: 'reviewed',
+            retire: [
+              {
+                id: 'login-b',
+                name: 'Desktop login',
+                models: [{ id: 'm', name: 'Desktop model' }],
+                agents: [{ id: 'a', name: 'Desktop agent' }],
+              },
+            ],
+          });
+        }
+        return json(data);
+      });
+      const el = await fixture<SubscriptionsView>(
+        html`<subscriptions-view></subscriptions-view>`
+      );
+      await waitUntil(
+        () => !!el.shadowRoot!.querySelector('[data-merge-seat]')
+      );
+      (
+        el.shadowRoot!.querySelector('[data-merge-seat]') as HTMLElement
+      ).click();
+      await waitUntil(() => text(el).includes('Desktop model'));
+      expect(text(el)).to.contain('Desktop agent');
+      expect(writes).to.deep.equal([{ dry_run: true }]);
+      (
+        el.shadowRoot!.querySelector(
+          confirm ? '[data-merge-apply]' : '[data-merge-cancel]'
+        ) as HTMLElement
+      ).click();
+      await waitUntil(() => !el.shadowRoot!.querySelector('sl-dialog[open]'));
+      expect(writes).to.deep.equal(
+        confirm
+          ? [
+              { dry_run: true },
+              {
+                dry_run: false,
+                keep_login_id: 'login-a',
+                preview_revision: 'reviewed',
+              },
+            ]
+          : [{ dry_run: true }]
+      );
+    });
+  }
+
   async function renderQuotaFixture(
     windows: Record<string, unknown>[],
     idleDays: number | null = null,

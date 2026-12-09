@@ -13996,6 +13996,50 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/account/subscriptions/seats/{seat_id}/merge-logins:
+    post:
+      tags:
+      - Subscriptions
+      summary: Merge Seat Logins
+      description: Preview or confirm a merge of the account's logins for one provider
+        seat.
+      operationId: merge_seat_logins_api_v1_account_subscriptions_seats__seat_id__merge_logins_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: seat_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Seat Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubscriptionMergeRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionMergePlan'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/event-webhooks/catalogue:
     get:
       tags:
@@ -35427,6 +35471,12 @@ components:
           type: string
           title: Credential Type
           description: Logical credential type stored for the model
+        merged_login_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Merged Login Id
         gateway_owned:
           type: boolean
           title: Gateway Owned
@@ -36315,6 +36365,13 @@ components:
           - type: string
           - type: 'null'
           title: Api Key
+        expected_login_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Expected Login Id
+          description: Login adopted by this device after an explicit merge.
         credential_type:
           anyOf:
           - type: string
@@ -77420,6 +77477,78 @@ components:
       - providers
       title: SubscriptionListResponse
       description: Every subscription on the account, plus per-provider coverage.
+    SubscriptionMergeLogin:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          title: Name
+        models:
+          items:
+            $ref: '#/components/schemas/SubscriptionModel'
+          type: array
+          title: Models
+        agents:
+          items:
+            $ref: '#/components/schemas/SubscriptionModel'
+          type: array
+          title: Agents
+      type: object
+      required:
+      - id
+      - name
+      - models
+      - agents
+      title: SubscriptionMergeLogin
+      description: Display names and affected routes for one stored login.
+    SubscriptionMergePlan:
+      properties:
+        keep_login_id:
+          type: string
+          format: uuid
+          title: Keep Login Id
+        keep:
+          $ref: '#/components/schemas/SubscriptionMergeLogin'
+        retire:
+          items:
+            $ref: '#/components/schemas/SubscriptionMergeLogin'
+          type: array
+          title: Retire
+        revision:
+          type: string
+          title: Revision
+      type: object
+      required:
+      - keep_login_id
+      - keep
+      - retire
+      - revision
+      title: SubscriptionMergePlan
+      description: The login to keep and all routing changes produced by a seat merge.
+    SubscriptionMergeRequest:
+      properties:
+        dry_run:
+          type: boolean
+          title: Dry Run
+          default: true
+        keep_login_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Keep Login Id
+        preview_revision:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Preview Revision
+      type: object
+      title: SubscriptionMergeRequest
+      description: Preview is the default. Applying names the surviving login.
     SubscriptionModel:
       properties:
         id:

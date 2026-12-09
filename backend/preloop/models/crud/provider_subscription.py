@@ -227,6 +227,8 @@ def _attach(
             account_id=account_id, secret_reference_id=secret_id
         )
         db.add(login)
+    login.resolved_subscription_ref = identity.external_ref if identity else None
+    login.resolved_member_ref = identity.external_account_ref if identity else None
     login.seat_id = seat.id
     login.identity_status = "resolved" if identity else "unresolved"
     login.identity_checked_at = now if identity else None

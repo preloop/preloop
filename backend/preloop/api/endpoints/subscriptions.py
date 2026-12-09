@@ -5,7 +5,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Annotated, Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
@@ -15,6 +17,7 @@ from preloop.models.crud import (
     crud_copilot_import_connection,
     crud_user,
     provider_subscription,
+    subscription_login_merge,
 )
 from preloop.models.db.session import get_db_session
 from preloop.schemas.subscription_quota import (
@@ -23,6 +26,8 @@ from preloop.schemas.subscription_quota import (
     SubscriptionIdentity,
     SubscriptionAgent,
     SubscriptionListResponse,
+    SubscriptionMergePlan,
+    SubscriptionMergeRequest,
     SubscriptionModel,
     SubscriptionPerson,
     SubscriptionProviderNote,
@@ -31,7 +36,7 @@ from preloop.schemas.subscription_quota import (
     SubscriptionRead,
 )
 from preloop.services.subscription_quota import anthropic_window_label
-from preloop.utils.permissions import require_permission
+from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 from preloop.utils.reporting_window import as_utc
 
 router = APIRouter(prefix="/account/subscriptions", tags=["Subscriptions"])
@@ -260,3 +265,27 @@ def list_subscriptions(
         providers=providers,
         provider_subscriptions=list(groups.values()),
     )
+
+
+@router.post("/seats/{seat_id}/merge-logins")
+@require_permission("manage_agents")
+@require_permission("manage_budgets")
+def merge_seat_logins(
+    seat_id: UUID,
+    request: SubscriptionMergeRequest,
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> SubscriptionMergePlan:
+    """Preview or confirm a merge of the account's logins for one provider seat."""
+    for permission in ("manage_agents", "manage_budgets"):
+        ensure_permission_in_oss(db, current_user, permission)
+    try:
+        plan = subscription_login_merge.merge_logins(
+            db, account.id, current_user.id, seat_id, request
+        )
+    except subscription_login_merge.LoginMergeConflictError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    if plan is None:
+        raise HTTPException(404, detail="Subscription seat not found")
+    return plan

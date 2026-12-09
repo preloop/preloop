@@ -109,6 +109,7 @@ type codexOAuthSyncGroup struct {
 // codexOAuthServerMarker is Preloop's rotation marker for one stored Codex
 // bundle. It carries no token material.
 type codexOAuthServerMarker struct {
+	MergedLoginID     string `json:"merged_login_id"`
 	GatewayOwned      bool   `json:"gateway_owned"`
 	HasRefreshToken   *bool  `json:"has_refresh_token"`
 	ModelID           string `json:"-"`
@@ -312,6 +313,24 @@ func reconcileCodexOAuthBundle(
 	view, err := loadCodexOAuthServerView(client, agent, state, pushWanted)
 	if err != nil {
 		return recordCodexOAuthSyncFailure(state, err)
+	}
+	for _, marker := range view.markers {
+		if marker.CredentialType != openaiCodexOAuthCredentialType {
+			continue
+		}
+		if (pushWanted || marker.MergedLoginID != "") && marker.AccountID != "" && marker.AccountID != bundle.Credential.AccountID {
+			return recordCodexOAuthSyncFailure(state, errors.New("codex oauth sync: the model holds a different ChatGPT account than the local login"))
+		}
+		if marker.MergedLoginID != "" && marker.MergedLoginID != state.CodexOAuthMergedLoginID {
+			if marker.AccountID == "" || marker.CredentialsStatus != "active" {
+				return recordCodexOAuthSyncFailure(state, errors.New("codex oauth sync: the merged login is not ready to adopt"))
+			}
+			outcome, err := pullCodexOAuthBundle(client, state, bundle, marker, view)
+			if err != nil {
+				return recordCodexOAuthSyncFailure(state, err)
+			}
+			return outcome, nil
+		}
 	}
 	best := newestCodexOAuthMarker(view.markers, bundle.Credential.AccountID)
 	serverNewer := best != nil && codexOAuthServerMarkerNewer(*best, state, bundle)
@@ -544,6 +563,7 @@ func pullCodexOAuthBundle(
 	if serverExpires <= 0 {
 		serverExpires = marker.Expires
 	}
+	state.CodexOAuthMergedLoginID = marker.MergedLoginID
 	state.CodexOAuthSyncedLastRefresh = lastRefresh
 	state.CodexOAuthSyncedAuthMtimeNS = mtimeNS
 	state.CodexOAuthSyncedServerExpiresMS = serverExpires
@@ -570,7 +590,7 @@ func pushCodexOAuthGroups(
 	bundle codexOAuthLocalBundle,
 	view codexOAuthServerView,
 ) (codexOAuthSyncOutcome, error) {
-	updated, err := pushCodexOAuthBundle(client, view.groups, bundle.Credential)
+	updated, err := pushCodexOAuthBundle(client, view.groups, bundle.Credential, state.CodexOAuthMergedLoginID)
 	if err != nil {
 		outcome, failErr := recordCodexOAuthSyncFailure(state, err)
 		outcome.Direction = codexOAuthDirectionPush
@@ -898,8 +918,9 @@ func pushCodexOAuthBundle(
 	client *api.Client,
 	groups []codexOAuthSyncGroup,
 	credential *codexOAuthCredential,
+	adoptedLoginID string,
 ) ([]aiModelResponse, error) {
-	updated, err := pushSubscriptionOAuthBundle(client, groups, openaiCodexOAuthCredentialType, credential.Payload(), credential.identityHint())
+	updated, err := pushSubscriptionOAuthBundle(client, groups, openaiCodexOAuthCredentialType, credential.Payload(), credential.identityHint(), adoptedLoginID)
 	if err != nil {
 		return updated, fmt.Errorf("codex oauth sync: %w", err)
 	}
@@ -914,6 +935,7 @@ func pushSubscriptionOAuthBundle(
 	credentialType string,
 	payload map[string]interface{},
 	hint *credentialIdentityHint,
+	adoptedLoginID string,
 ) ([]aiModelResponse, error) {
 	updated := make([]aiModelResponse, 0)
 	for _, group := range groups {
@@ -921,6 +943,9 @@ func pushSubscriptionOAuthBundle(
 		body := map[string]interface{}{
 			"credential_type":    credentialType,
 			"credential_payload": payload,
+		}
+		if adoptedLoginID != "" && target.CredentialsSecretID == adoptedLoginID {
+			body["expected_login_id"] = adoptedLoginID
 		}
 		var response aiModelResponse
 		path := api.RESTPrefix + "/ai-models/" + url.PathEscape(strings.TrimSpace(target.ID))
