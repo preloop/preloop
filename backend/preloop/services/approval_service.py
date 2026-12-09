@@ -4075,6 +4075,7 @@ class ApprovalService:
         from preloop.models.crud import crud_account, crud_approval_request, crud_user
         from preloop.services.approval_review import (
             EMAIL_CONTENT_SETTING,
+            Excerpt,
             can_receive_original,
             held_excerpt,
             pending_original,
@@ -4084,31 +4085,31 @@ class ApprovalService:
 
         review = policy_review(approval_request)
 
-        def email_recipient(db: Any, user_id: uuid.UUID) -> tuple:
+        def email_recipient(
+            db: Session, user_id: uuid.UUID
+        ) -> tuple[str | None, Excerpt | None]:
             """Resolve email and any opted-in excerpt using current account state."""
             user = crud_user.get(db, id=user_id)
+            if not user or not user.email:
+                return None, None
             if not review:
-                return user, None
-            if (
-                not user
-                or not user.is_active
-                or user.account_id != approval_request.account_id
-            ):
+                return user.email, None
+            if not user.is_active or user.account_id != approval_request.account_id:
                 return None, None
             account = crud_account.get(db, id=user.account_id)
             if (
                 not account
                 or (account.meta_data or {}).get(EMAIL_CONTENT_SETTING) is not True
             ):
-                return user, None
+                return user.email, None
             request = crud_approval_request.get(
                 db, id=approval_request.id, account_id=str(user.account_id)
             )
             if request and can_receive_original(db, user, request):
                 original = pending_original(request)
                 if original is not None:
-                    return user, held_excerpt(request, original, 480)
-            return user, None
+                    return user.email, held_excerpt(request, original, 480)
+            return user.email, None
 
         # Get all approver user IDs (including team members) unless a subset
         # was provided by the stagger partitioner.
@@ -4162,10 +4163,12 @@ class ApprovalService:
                     skipped_count += 1
                     continue
 
-                user, excerpt = await self.db.run_sync(email_recipient, user_id)
+                email_address, excerpt = await self.db.run_sync(
+                    lambda db, uid=user_id: email_recipient(db, uid)
+                )
                 await self._end_read_transaction()
 
-                if not user or not user.email:
+                if not email_address:
                     logger.warning(f"User {user_id} not found or has no email")
                     failed_count += 1
                     continue
@@ -4192,7 +4195,7 @@ class ApprovalService:
                 from preloop.utils.redaction import redact_dict
 
                 await send_approval_request_email(
-                    user_email=user.email,
+                    user_email=email_address,
                     tool_name=approval_request.tool_name,
                     tool_args={}
                     if review
@@ -4221,7 +4224,7 @@ class ApprovalService:
                 )
 
                 sent_count += 1
-                logger.info(f"Sent approval email to {user.email}")
+                logger.info(f"Sent approval email to {email_address}")
 
             except Exception as e:
                 logger.error(
