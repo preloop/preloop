@@ -441,6 +441,7 @@
   "POST /api/v1/account/gateway-identity-providers/{provider_id}/test": "deny",
   "POST /api/v1/account/kill-switch/activate": "deny",
   "POST /api/v1/account/kill-switch/deactivate": "deny",
+  "POST /api/v1/account/subscriptions/seats/{seat_id}/merge-logins": "deny",
   "POST /api/v1/agent-deployments": "deny",
   "POST /api/v1/agents": "deny",
   "POST /api/v1/agents/discovery-reports": "deny",
