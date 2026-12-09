@@ -744,6 +744,7 @@ export class ApprovalView extends AuthedElement {
     return (
       !this.reconciliationRequired &&
       !!this.approvalRequest &&
+      !(this.publicOnly && approvalTarget(this.approvalRequest)) &&
       isDecidableRequest(this.approvalRequest, this.nowMs)
     );
   }
@@ -1727,15 +1728,27 @@ export class ApprovalView extends AuthedElement {
                   .argumentSpans=${request.rule_context?.held_spans}
                   .flagged=${target === 'tool.args' && Boolean(request.rule_context?.detector_summary?.['classifier.flagged'])}
                 ></approval-request-content>`
-              : html`<p>
-                  ${
-                    request.status !== 'pending'
-                      ? 'Original content is unavailable after the decision.'
-                      : request.rule_context?.has_held_content
-                        ? 'Original content is available to approvers in the signed-in console.'
-                        : 'The policy kept the original content redacted.'
-                  }
-                </p>`
+              : this.publicOnly && target && request.status === 'pending'
+                ? html`<p>
+                    <a
+                      href="/login"
+                      @click=${() =>
+                        localStorage.setItem(
+                          'loginRedirect',
+                          `/console/approval/${request.id}`
+                        )}
+                      >Sign in to review the held content.</a
+                    >
+                  </p>`
+                : html`<p>
+                    ${
+                      request.status !== 'pending'
+                        ? 'Original content is unavailable after the decision.'
+                        : request.rule_context?.has_held_content
+                          ? 'Original content is available to approvers in the signed-in console.'
+                          : 'The policy kept the original content redacted.'
+                    }
+                  </p>`
         }
       </div>
     `;
@@ -1806,7 +1819,7 @@ export class ApprovalView extends AuthedElement {
                   : autoApproved
                     ? `${requester}'s tool call ran without review`
                     : isPending
-                      ? approvalQuestion(request)
+                      ? (target && request.summary) || approvalQuestion(request)
                       : `${requester}'s request for approval`
           }
         </p>

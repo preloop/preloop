@@ -489,7 +489,11 @@ def _for_caller(
     Returns:
         The response with ``my_decision`` set from the caller's vote, if any.
     """
+    from preloop.services.approval_review import policy_review
+
     item = ApprovalRequestResponse.model_validate(row)
+    if review := policy_review(row):
+        item.summary = review.question
     votes = getattr(row, "responses", None) or []
     item.human_decision_recorded = (
         item.status in {"approved", "declined"}
@@ -572,36 +576,21 @@ def get_approval_original_args(
 ) -> Dict[str, Any]:
     """Return original content for an authenticated pending approval.
 
-    The original is encrypted until decision and excluded from notifications.
+    The original is encrypted until decision and returned without caching.
     """
     ensure_permission_in_oss(db, current_user, "decide_approvals")
-    from preloop.services.sensitive_data.reference import (
-        SEALED_ARGS_KEY,
-        unseal_original,
-    )
+    from preloop.models.crud import crud_chat
+    from preloop.services.approval_review import pending_original
 
     approval_request = crud_approval_request.get(
         db, id=str(request_id), account_id=current_user.account_id
     )
     if not approval_request:
         raise HTTPException(status_code=404, detail="Approval request not found")
-    tool_args = approval_request.tool_args or {}
-    sealed = tool_args.get(SEALED_ARGS_KEY) if isinstance(tool_args, dict) else None
-    expires_at = approval_request.expires_at
-    if (
-        approval_request.status != "pending"
-        or not sealed
-        or (
-            expires_at is not None
-            and expires_at.replace(tzinfo=timezone.utc) <= datetime.now(timezone.utc)
-        )
-    ):
-        raise HTTPException(
-            status_code=404,
-            detail="No original arguments are available for this request",
-        )
+    if not crud_chat.eligible_approver(db, current_user, request_id):
+        raise HTTPException(404, "No original arguments are available for this request")
     require_decision_credential(db, current_user, approval_request)
-    original = unseal_original(sealed)
+    original = pending_original(approval_request)
     if original is None:
         raise HTTPException(
             status_code=404,

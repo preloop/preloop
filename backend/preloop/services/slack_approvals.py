@@ -23,6 +23,13 @@ from preloop.models.crud import (
     crud_chat,
 )
 from preloop.services.approval_outcome import approval_user_label
+from preloop.services.approval_review import (
+    Excerpt,
+    can_receive_original,
+    held_excerpt,
+    pending_original,
+    policy_review,
+)
 from preloop.services.chat_approval_context import approval_context_for_request
 from preloop.services.chat_assistant import ChatBroker
 from preloop.services.chat_providers import (
@@ -45,6 +52,23 @@ def plain(value: str) -> dict[str, str]:
 def console_url(path: str) -> str:
     """Use the operator's canonical origin for links in Slack."""
     return str(settings.preloop_url).rstrip("/") + path
+
+
+def excerpt_block(excerpt: Excerpt) -> dict[str, Any]:
+    """Highlight the flagged span without interpreting content as Slack markup."""
+    elements = [
+        {"type": "text", "text": text, **style}
+        for text, style in (
+            (excerpt.before, {}),
+            (excerpt.flagged, {"style": {"bold": True}}),
+            (excerpt.after, {}),
+        )
+        if text
+    ]
+    return {
+        "type": "rich_text",
+        "elements": [{"type": "rich_text_section", "elements": elements}],
+    }
 
 
 def approval_message(
@@ -83,7 +107,10 @@ def approval_message(
     question = approval_question_context(request.tool_name, args)
     can_answer = False
     interactive_question = question["is_question"] and not uses_external_link(workflow)
-    contextual = not (
+    contextual = context.get("source") in {
+        "model_io_rule",
+        "sensitive_data_rule",
+    } or not (
         question["is_question"]
         or question["question_schema"]
         or uses_external_link(workflow)
@@ -276,6 +303,7 @@ async def deliver_approval(
             db, row, "cancelled", last_error="Approval request unavailable"
         )
         return
+    actor = None
     if payload.get("actor_id"):
         actor = crud_chat.principal(db, connection, row.external_user_id)
         if (
@@ -344,7 +372,24 @@ async def deliver_approval(
         recipient_voted=recipient_voted,
         api_key_name=api_key.name if api_key else None,
     )
-    digest = hashlib.sha256(json.dumps(message).encode()).hexdigest()
+    excerpt = None
+    if (
+        pending
+        and payload.get("personal_approval")
+        and actor is not None
+        and policy_review(request)
+        and can_receive_original(db, actor, request)
+    ):
+        original = pending_original(request)
+        if original is not None:
+            excerpt = held_excerpt(request, original, 480)
+
+    # Persist a digest of metadata only. The excerpt is rendered at delivery.
+    digest = hashlib.sha256(
+        json.dumps([message, excerpt is not None]).encode()
+    ).hexdigest()
+    if excerpt:
+        message["blocks"].insert(1, excerpt_block(excerpt))
     ts = row.provider_message_id
     first_delivery = not ts
     if digest != payload.get("digest"):

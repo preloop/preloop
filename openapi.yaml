@@ -12294,7 +12294,7 @@ paths:
       description: 'Return original content for an authenticated pending approval.
 
 
-        The original is encrypted until decision and excluded from notifications.'
+        The original is encrypted until decision and returned without caching.'
       operationId: get_approval_original_args_api_v1_approval_requests__request_id__original_args_get
       security:
       - bearerAuth: []
@@ -36780,6 +36780,10 @@ components:
           description: 'Account default runner pool: a runner id, name, or label;
             the literal ''server'' for Preloop hosted; null for any online private
             runner.'
+        approval_email_held_content:
+          type: boolean
+          title: Approval Email Held Content
+          default: false
         hosted_minutes_remaining:
           anyOf:
           - type: integer
@@ -36816,6 +36820,12 @@ components:
           description: 'Account default runner pool: a runner id, name, or label;
             the literal ''server'' for Preloop hosted; null for any online private
             runner.'
+        approval_email_held_content:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Approval Email Held Content
+          description: Include hold excerpts in approval emails to eligible approvers.
       type: object
       title: AccountDetailsUpdate
       description: Account details update request.

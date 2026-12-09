@@ -150,6 +150,7 @@ from preloop.services.analytics_history import (
     history_cutoff,
     require_session_history,
 )
+from preloop.services.approval_review import EMAIL_CONTENT_SETTING
 from preloop.services.account_realtime import (
     ACCOUNT_TOPIC_MANAGED_AGENTS,
     ACCOUNT_TOPIC_AUDIT,
@@ -1344,6 +1345,7 @@ class AccountDetailsResponse(BaseModel):
             "online private runner."
         ),
     )
+    approval_email_held_content: bool = False
     hosted_minutes_remaining: Optional[int] = Field(
         default=None,
         description=(
@@ -1428,6 +1430,11 @@ class AccountDetailsUpdate(BaseModel):
             "the literal 'server' for Preloop hosted; null for any "
             "online private runner."
         ),
+    )
+
+    approval_email_held_content: Optional[bool] = Field(
+        default=None,
+        description="Include hold excerpts in approval emails to eligible approvers.",
     )
 
     @field_validator("default_runner_pool", mode="before")
@@ -1515,6 +1522,8 @@ async def get_account_details(
     return AccountDetailsResponse(
         id=str(account.id),
         organization_name=account.organization_name,
+        approval_email_held_content=(account.meta_data or {}).get(EMAIL_CONTENT_SETTING)
+        is True,
         default_runner_pool=getattr(account, "default_runner_pool", None),
         hosted_minutes_remaining=getattr(account, "hosted_minutes_remaining", None),
         created_at=account.created_at.isoformat(),
@@ -1689,6 +1698,13 @@ async def update_account_details(
     )
     # Update account
     update_dict = update_data.model_dump(exclude_unset=True)
+    include_content = update_dict.pop(EMAIL_CONTENT_SETTING, None)
+    if include_content is not None:
+        account = crud_account.lock_for_update(db, account_id=account.id)
+        update_dict["meta_data"] = {
+            **(account.meta_data or {}),
+            EMAIL_CONTENT_SETTING: include_content,
+        }
     updated_account = crud_account.update(db=db, db_obj=account, obj_in=update_dict)
     db.commit()
     db.refresh(updated_account)
@@ -1696,6 +1712,10 @@ async def update_account_details(
     return AccountDetailsResponse(
         id=str(updated_account.id),
         organization_name=updated_account.organization_name,
+        approval_email_held_content=(updated_account.meta_data or {}).get(
+            EMAIL_CONTENT_SETTING
+        )
+        is True,
         default_runner_pool=getattr(updated_account, "default_runner_pool", None),
         hosted_minutes_remaining=getattr(
             updated_account, "hosted_minutes_remaining", None
