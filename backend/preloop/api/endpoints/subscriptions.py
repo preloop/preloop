@@ -270,7 +270,13 @@ def list_subscriptions(
     )
 
 
-@router.post("/seats/{seat_id}/merge-logins")
+@router.post(
+    "/seats/{seat_id}/merge-logins",
+    responses={
+        404: {"description": "Subscription seat not found"},
+        409: {"description": "Ineligible seat or missing, stale, or changed preview"},
+    },
+)
 @require_permission("manage_agents")
 @require_permission("manage_budgets")
 def merge_seat_logins(

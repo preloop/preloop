@@ -101,7 +101,12 @@ def test_preview_apply_gateway(
     assert [row.credentials_secret_id for row in rows] == old
     assert (
         client.post(
-            path, json={"dry_run": False, "keep_login_id": str(old[2])}
+            path,
+            json={
+                "dry_run": False,
+                "keep_login_id": str(old[2]),
+                "preview_revision": plan["revision"],
+            },
         ).status_code
         == 409
     )
@@ -236,3 +241,70 @@ def test_changed_preview_preserves_routes(
         == 409
     )
     assert [row.credentials_secret_id for row in rows] == old
+
+
+def test_merge_requires_preview_revision(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """protects: explicit review before apply / fails_when: an unreviewed set
+    of routes is merged / no_claim: browser confirmation.
+    """
+    seat, rows = grouped(db_session, test_user.account_id)
+    path = f"/api/v1/account/subscriptions/seats/{seat}/merge-logins"
+    old = [row.credentials_secret_id for row in rows]
+    plan = client.post(path, json={"dry_run": True}).json()
+    response = client.post(
+        path, json={"dry_run": False, "keep_login_id": plan["keep_login_id"]}
+    )
+    assert response.status_code == 409
+    db_session.expire_all()
+    assert [row.credentials_secret_id for row in rows] == old
+
+
+def test_repointed_login_sync_guard(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """protects: kept lineage across a device push / fails_when: a stale
+    writer rotates it or the marker follows a former grant / no_claim: live OAuth.
+    """
+    seat, rows = grouped(db_session, test_user.account_id)
+    path = f"/api/v1/account/subscriptions/seats/{seat}/merge-logins"
+    plan = client.post(path, json={"dry_run": True}).json()
+    keep_id = plan["keep_login_id"]
+    row = next(r for r in rows if str(r.credentials_secret_id) != keep_id)
+    old_id = str(row.credentials_secret_id)
+    model_path = f"/api/v1/ai-models/{row.id}"
+    marker = f"{model_path}/credentials/marker"
+    assert client.get(marker).json()["merged_login_id"] is None
+    assert (
+        client.post(
+            path,
+            json={
+                "dry_run": False,
+                "keep_login_id": keep_id,
+                "preview_revision": plan["revision"],
+            },
+        ).status_code
+        == 200
+    )
+    before = client.get(marker).json()
+    assert before["merged_login_id"] == keep_id
+    version = row.credentials_secret.version
+    push = {
+        "credential_type": row.credential_type,
+        "credential_payload": {"access": "fixture-next", "expires": 4102448400000},
+    }
+    for stale in ({}, {"expected_login_id": old_id}):
+        assert client.put(model_path, json={**push, **stale}).status_code == 409
+        db_session.expire_all()
+        assert row.credentials_secret.version == version
+        assert client.get(marker).json() == before
+    assert (
+        client.put(model_path, json={**push, "expected_login_id": keep_id}).status_code
+        == 200
+    )
+    assert client.get(marker).json()["expires"] == 4102448400000
+    # Model history can outlive a subsequent credential reassignment.
+    row.merged_login_id = UUID(old_id)
+    db_session.commit()
+    assert client.get(marker).json()["merged_login_id"] is None

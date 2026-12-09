@@ -19,7 +19,7 @@ func custodyAndPlanText(t *testing.T, output string) string {
 
 // protects=the full custody and plan wording a person can still read with
 // --explain; fails_when=any byte of that text differs from what the CLI
-// printed before the redesign (recorded from main at 7fb7bafd);
+// recorded at 7fb7bafd plus the device identity disclosure;
 // no_claim=does not cover other agent kinds, or text outside those two
 // blocks; a fake API and a synthetic login stand in for the account and the
 // Claude subscription.

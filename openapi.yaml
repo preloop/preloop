@@ -14027,6 +14027,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SubscriptionMergePlan'
+        '404':
+          description: Subscription seat not found
+        '409':
+          description: Ineligible seat or missing, stale, or changed preview
         '422':
           description: Validation Error
           content:
@@ -77635,9 +77639,10 @@ components:
             maxLength: 64
           - type: 'null'
           title: Preview Revision
+          description: Required when dry_run is false.
       type: object
       title: SubscriptionMergeRequest
-      description: Preview is the default. Applying names the surviving login.
+      description: Applying requires the surviving login and revision from the preview.
     SubscriptionModel:
       properties:
         id:
