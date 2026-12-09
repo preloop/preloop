@@ -252,7 +252,7 @@ func runAgentsBootstrap(cmd *cobra.Command, _ []string) error {
 	case status:
 		return printOrgBootstrapStatus(out, asJSON)
 	case remove:
-		return removeOrgBootstrap(orgStateOffboarded, false, out)
+		return removeRequestedOrgBootstrap(out)
 	case optOut:
 		return removeOrgBootstrap(orgStateOptedOut, false, out)
 	}

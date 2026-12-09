@@ -499,7 +499,7 @@ func TestUnpinnedClaudeOnboardRefreshOffboardRestoresOriginalSettings(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := applyClaudeManagedGateway(managedMCPEnrollmentPlan{Agent: agent, ManagedDocument: doc}, "https://preloop.example", "managed-token", "anthropic/claude-sonnet-4-5", []string{"anthropic/claude-fable-5"}, false)
+	plan, err := applyClaudeManagedGateway(managedMCPEnrollmentPlan{Agent: agent, ManagedDocument: doc}, "https://preloop.example", "agt_synthetic_test_agent_key", "anthropic/claude-sonnet-4-5", []string{"anthropic/claude-fable-5"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -522,6 +522,10 @@ func TestUnpinnedClaudeOnboardRefreshOffboardRestoresOriginalSettings(t *testing
 	}
 	if !reflect.DeepEqual(outcome.Doc["hooks"], doc["hooks"]) {
 		t.Fatal("unmanaged hooks lost")
+	}
+	state, err = readLocalEnrollmentState(agent)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if _, err := restoreAgentFromBackup(agent, state); err != nil {
 		t.Fatal(err)

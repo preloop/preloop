@@ -266,7 +266,7 @@ func backupClaudeMCPEntry(agent AgentConfig, state *localEnrollmentState) error 
 	if entry, ok := servers["preloop"]; ok {
 		backup["entry"] = entry
 	}
-	path := filepath.Join(filepath.Dir(state.BackupPath), "claude-mcp-backup.json")
+	path := state.BackupPath + ".mcp.json"
 	if err := writeJSONDocument(path, backup); err != nil {
 		return err
 	}

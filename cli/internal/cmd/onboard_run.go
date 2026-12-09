@@ -987,6 +987,10 @@ func (r *onboardRun) apply(plan onboardPlan) ([]agentOnboardingOutcome, []agentR
 			state := agent.state
 			state.opts.Reviewed = true
 			state.opts.DeferLiveValidate = deferProbes
+			if deferProbes {
+				agent.Agent.deferredProbe = &enrollmentProbeTransaction{}
+				state.agent.deferredProbe = agent.Agent.deferredProbe
+			}
 			ui := newEnrollmentUI(r.output, state.opts, name)
 			ui.renderer = r.renderer
 			ui.emit = r.emit
@@ -1085,7 +1089,11 @@ func (r *onboardRun) runProbes(enrolled []AgentConfig, outcomes []agentOnboardin
 				detailText += ": " + firstErrorLine(result.Err)
 			}
 			r.emit(stepEvent{Agent: name, Step: stepProbe, Status: stepStatusFailed, Detail: detailText})
-			writeWrapped(r.output, "      ", "      ", "Check again with: preloop agents validate "+shellQuoteAgentName(name)+" --live", r.caps.Width)
+			if liveValidationGatewayRolledBack(result.Outcome.ValidationResult) {
+				writeWrapped(r.output, "      ", "      ", "Retry setup with: preloop agents onboard "+shellQuoteAgentName(name), r.caps.Width)
+			} else {
+				writeWrapped(r.output, "      ", "      ", "Check again with: preloop agents validate "+shellQuoteAgentName(name)+" --live", r.caps.Width)
+			}
 		}
 	}
 	for i := range receipts {
@@ -1095,7 +1103,10 @@ func (r *onboardRun) runProbes(enrolled []AgentConfig, outcomes []agentOnboardin
 			}
 			status, _ := result.Outcome.ValidationResult["live_validation_status"].(string)
 			receipts[i].GatewayValidation = receiptGatewayValidationLabel(status)
-			if result.Outcome.Passed {
+			if liveValidationGatewayRolledBack(result.Outcome.ValidationResult) {
+				receipts[i].Onboarded = false
+				receipts[i].Headline = "Onboarding failed for " + receipts[i].DisplayName
+			} else if result.Outcome.Passed {
 				receipts[i].Headline = "✓ Onboarded " + receipts[i].DisplayName
 			}
 		}

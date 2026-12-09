@@ -25,7 +25,7 @@ ALL_VARIANTS=false
 if [ ${#VARIANTS[@]} -eq 0 ]; then
   ALL_VARIANTS=true
   # Variants that reuse a container or bind mount run in the same lane.
-  SETTINGS_VARIANTS=(writable ro-settings ro-native subscription-picker ro-native-applied)
+  SETTINGS_VARIANTS=(clean-restore writable ro-settings ro-native subscription-picker ro-native-applied)
   SANDBOX_VARIANTS=(recreate ro-everything wrong-owner no-login stale-login org-hooks)
   EXTENSION_VARIANTS=(extension-enforcement approve-pins project-scope)
   MANAGED_VARIANTS=(team-compose org-plugin device-identity)
@@ -231,6 +231,11 @@ start_stack() {
   compose down --volumes --remove-orphans >/dev/null 2>&1 || true
   rm -rf "$OUT" state
   mkdir -p "$OUT"
+  if [ "${#VARIANTS[@]}" -eq 1 ] && [ "${VARIANTS[0]}" = clean-restore ]; then
+    compose build --quiet migrate agent-writable
+    compose up -d --wait --no-build agent-writable
+    return
+  fi
   seed_settings ro-settings ""
   seed_settings ro-everything ""
   seed_settings no-login ""
@@ -315,6 +320,72 @@ JSON
   expect_status 0
   expect "✓ Offboarded Claude Code"
   server_state | tee -a "$TRANSCRIPT"
+}
+
+# A writable home, deliberately non-canonical JSON/TOML and user-owned hooks.
+# cmp checks bytes; settings and credentials never appear in the transcript.
+variant_clean_restore() {
+  local svc=agent-writable
+  begin clean-restore "repeated enrollment and restoration against the local gateway"
+  compose exec -T "$svc" bash -eu <<'SH'
+umask 077
+mkdir -p ~/.codex /tmp/clean-restore
+printf '%s\n' '# user preference' 'model = "gpt-5.1-codex"' > ~/.codex/config.toml
+printf '%s\n' '{ "hooks": {} }' > ~/.codex/hooks.json
+printf '%s\n' '{ "theme": "dark", "model": "claude-haiku-4-5", "env": {"ANTHROPIC_BASE_URL":"http://mock-anthropic:8080","ANTHROPIC_API_KEY":"sk-ant-api03-rig-synthetic-clean-restore"} }' > ~/.claude/settings.json
+printf '%s\n' '{ "projects": {} }' > ~/.claude.json
+for path in .claude/settings.json .claude.json .codex/config.toml .codex/hooks.json; do
+  cp --parents ~/"$path" /tmp/clean-restore/
+done
+SH
+  local verify='for path in .claude/settings.json .claude.json .codex/config.toml .codex/hooks.json; do cmp -s ~/"$path" /tmp/clean-restore/"$HOME/$path" || { echo "Mismatch: $path"; exit 1; }; done; echo "Four fixture files match byte for byte."'
+  for cycle in 1 2; do
+    note "Cycle $cycle: onboard twice, then offboard."
+    for attempt in 1 2; do
+      run "$svc" "PRELOOP_CONFIRM=1 preloop agents onboard 'Claude Code' --level spend --no-runner"
+      expect_status 0
+      run "$svc" "PRELOOP_CONFIRM=1 preloop agents onboard 'Codex CLI' --level tools --no-runner"
+      expect_status 0
+    done
+    run "$svc" "preloop agents offboard 'Claude Code' --yes --remove-model yes --remove-mcp-servers no"
+    expect_status 0
+    run "$svc" "preloop agents offboard 'Codex CLI' --yes --remove-model no --remove-mcp-servers no"
+    expect_status 0
+    run "$svc" "$verify"
+    expect_status 0
+  done
+  note "Refused upstream credential: the probe fails and rolls back."
+  compose exec -T "$svc" bash -eu <<'SH'
+sed -i 's/synthetic-clean-restore/stale-clean-restore/' ~/.claude/settings.json
+cp ~/.claude/settings.json "/tmp/clean-restore/$HOME/.claude/settings.json"
+SH
+  run "$svc" "PRELOOP_CONFIRM=1 preloop agents onboard 'Claude Code' --level spend --no-runner"
+  expect_status 1
+  expect_here "Local cleanup: previous configuration restored."
+  run "$svc" "$verify"
+  expect_status 0
+  note "Codex: a refused probe restores the original TOML and hooks."
+  compose exec -T -e RIG_TOKEN="$RIG_PRELOOP_TOKEN" preloop python - <<'MODEL'
+import json, os, urllib.request
+
+request = urllib.request.Request(
+    "http://127.0.0.1:8000/api/v1/ai-models",
+    data=json.dumps({
+        "name": "Fixture Codex", "provider_name": "openai",
+        "model_identifier": "gpt-5.1-codex",
+        "api_endpoint": "http://mock-anthropic:8080/v1",
+        "api_key": "sk-fixture-stale-codex",
+    }).encode(),
+    headers={"Authorization": "Bearer " + os.environ["RIG_TOKEN"],
+             "Content-Type": "application/json"},
+)
+urllib.request.urlopen(request, timeout=30).close()
+MODEL
+  run "$svc" "PRELOOP_CONFIRM=1 preloop agents onboard 'Codex CLI' --level spend --no-runner --model openai/gpt-5.1-codex"
+  expect_status 1
+  expect_here "Local cleanup: previous configuration restored."
+  run "$svc" "$verify"
+  expect_status 0
 }
 
 # --- Variant 1 ------------------------------------------------------------
@@ -627,15 +698,16 @@ PY
   run "$svc" "preloop agents onboard --resume 'Claude Code'"
   expect_status 1
   refute "✓ Onboarded"
-  expect "Anthropic rejected the Claude subscription login Preloop imported."
-  expect "It was read from the environment variable CLAUDE_CODE_OAUTH_TOKEN."
-  expect "looks stale"
-  server_state | tee -a "$TRANSCRIPT"
-
-  note "Giving up: cancel removes what onboarding created."
-  run "$svc" "preloop agents onboard --cancel 'Claude Code'"
-  expect_status 0
+  expect "Anthropic rejected the login read from the environment variable CLAUDE_CODE_OAUTH_TOKEN."
+  expect 'Refresh the provider login, then run preloop agents onboard "Claude Code".'
   expect "Cancelled the pending setup"
+  expect "Local cleanup needs the file owner"
+  refute_since "onboard --resume" 'preloop agents reconnect'
+  note "The owner restores the read-only mount and the CLI finishes the cancelled setup offline."
+  seed_settings stale-login ""
+  run "$svc" "preloop agents offboard 'Claude Code' --local-only --yes"
+  expect_status 0
+  expect_here "restored local settings from before the cancelled onboarding attempt"
   server_state | tee -a "$TRANSCRIPT"
 }
 
@@ -1240,7 +1312,7 @@ variant_recreate() {
   recreate_owner_applies
   run "$svc" "preloop agents onboard --cancel 'Claude Code'"
   expect_status 0
-  expect "the Preloop hooks in /home/agent/.claude/settings.json can stay"
+  expect "Local cleanup needs the file owner"
   refute_since "onboard --cancel" "Remove these keys: hooks"
   note "Onboarding again reuses the hooks: no new owner step."
   run_tty "$svc" '\n' "preloop agents onboard 'Claude Code' --level native"

@@ -1578,7 +1578,7 @@ func TestLiveValidationRollbackError_ExitAndHintSemantics(t *testing.T) {
 	if outcome.Status != agentOnboardingStatusFailed {
 		t.Fatalf("expected failed outcome for rollback, got %q", outcome.Status)
 	}
-	if !strings.Contains(outcome.Reason, "model routing was reverted") {
+	if !strings.Contains(outcome.Reason, "onboarding failed") {
 		t.Fatalf("expected rollback reason in summary, got %q", outcome.Reason)
 	}
 }

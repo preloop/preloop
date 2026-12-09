@@ -245,7 +245,7 @@ func claudeHookExecutable() string {
 // claudeSubscriptionHooksRepaired reports whether loading state keeps the
 // subscription hooks in the agent's settings (see repairClaudeSubscriptionHooks).
 func claudeSubscriptionHooksRepaired(state *localEnrollmentState) bool {
-	return state != nil && strings.EqualFold(state.AgentName, claudeCodeSubscriptionAgentName) &&
+	return state != nil && len(state.ConfigWriteFiles) == 0 && strings.EqualFold(state.AgentName, claudeCodeSubscriptionAgentName) &&
 		!state.OffboardArchived && state.RestoredAt == nil && claudeSubscriptionRoutingEnabled(state)
 }
 
