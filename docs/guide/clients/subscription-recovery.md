@@ -23,10 +23,8 @@ and after tool calls. If a tool spans expiry and Claude Code renews after it
 finishes, Preloop watches for the new login in the background while the next
 model request retries.
 
-The CLI update installs these hooks for existing routed enrollments. A fresh
-CLI install also repairs them the first time a command loads the enrollment.
-`preloop update --yes` repairs the subscription hooks and skips the interactive
-agent integration refresh.
+After updating, run `preloop agents status "Claude Code"` to load the
+existing enrollment and repair its subscription hooks.
 Onboarding and reconnect install the same hooks, including when approvals
 are disabled. Existing enrollments can keep their local login. If a legacy
 gateway copy expires later than the local login and still has a refresh grant,
@@ -85,8 +83,7 @@ that presents a fresh payload can repair the shared secret in place. Healthy
 shared credentials remain unchanged when attaching families, and consumed refresh
 tokens cannot replace the live lineage.
 
-Offboard recovers a rotating grant before deleting enrollment state. For a
-dedicated setup token it removes the token from Preloop.
+With `--remove-model no`, offboard keeps the subscription credential and all its models on the server. A workstation access-only copy still expires at its recorded expiry. A dedicated gateway grant can continue refreshing on the server. When you select model removal, offboard recovers a rotating grant or removes the dedicated setup token.
 Use a CLI that records the selected local credential store. An explicitly selected
 file login can be restored over SSH while Keychain is locked. If the store is unavailable, unlock Keychain or explicitly select the file with
 `preloop agents sync-credentials "Claude Code"`. If local installation fails

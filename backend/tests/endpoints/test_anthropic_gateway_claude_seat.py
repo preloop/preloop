@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -24,12 +25,14 @@ from preloop.models.crud import (
     crud_ai_model,
     crud_api_key,
     crud_model_price_override,
+    provider_seat_quota,
     crud_user,
 )
 from preloop.models.models.api_usage import ApiUsage
 from preloop.models.models.audit_log import AuditLog
 from preloop.models.models.claude_org_connection import ClaudeOrgConnection
 from preloop.models.models.gateway_subject import GatewaySubject
+from preloop.services import claude_profile, subscription_quota
 from preloop.services import gateway_claude_seat_auth as seat
 from preloop.services.gateway_claude_seat_auth import SeatProfile, SeatProfileCache
 from preloop.services.secret_service import ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE
@@ -100,7 +103,7 @@ class StubProfiles:
 @pytest.fixture
 def profiles(monkeypatch: pytest.MonkeyPatch) -> StubProfiles:
     stub = StubProfiles()
-    monkeypatch.setattr(seat.httpx, "get", stub)
+    monkeypatch.setattr(claude_profile.httpx, "get", stub)
     monkeypatch.setattr(seat, "default_profile_cache", SeatProfileCache())
     return stub
 
@@ -140,9 +143,12 @@ def _call(
     body: dict[str, Any] | None = None,
     *,
     path: str = "/anthropic/v1/messages",
+    upstream_headers: dict[str, str] | None = None,
     **headers: str,
 ) -> tuple[httpx.Response, MagicMock, MagicMock]:
     upstream = _upstream(count_tokens=path.endswith("/count_tokens"))
+    if upstream_headers:
+        upstream.post.return_value.headers.update(upstream_headers)
     if connection is not None:
         headers[seat.CONNECTION_HEADER] = _header(connection)
     with (
@@ -290,6 +296,65 @@ def test_connected_seat_is_attributed_and_forwarded_with_its_own_token(
     subject = db_session.query(GatewaySubject).one()
     assert subject.external_subject == "claude:acct-1"
     assert str(subject.linked_user_id) == str(test_user.id)
+
+
+@pytest.mark.parametrize("fail_write", [False, True])
+def test_forwarded_quota_on_authenticated_request(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    profiles: StubProfiles,
+    monkeypatch: pytest.MonkeyPatch,
+    fail_write: bool,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """protects: profile-to-window path / fails_when: quota changes proxy result
+    or loses the verified seat / no_claim: live provider or worker scheduling.
+    """
+    connection = _connect(client, db_session, test_user)
+    profiles.profiles[SEAT_TOKEN] = SeatProfile("member", "", ORG)
+
+    pending: list[subscription_quota.GatewayQuotaReading] = []
+
+    def submit(bind: Engine, reading: subscription_quota.GatewayQuotaReading) -> None:
+        pending.append(reading)
+
+    monkeypatch.setattr(subscription_quota, "submit", submit)
+    if fail_write:
+
+        def fail(*args: Any, **kwargs: Any) -> None:
+            raise ValueError("fixture failure")
+
+        monkeypatch.setattr(provider_seat_quota, "record", fail)
+    response, upstream, _ = _call(
+        client,
+        connection=connection,
+        upstream_headers={
+            "anthropic-ratelimit-unified-7d-utilization": "0.61",
+        },
+    )
+    assert (
+        response.status_code == 200
+        and response.json()["content"] == UPSTREAM_MESSAGE["content"]
+    )
+    assert (
+        upstream.post.call_args.kwargs["headers"]["authorization"]
+        == f"Bearer {SEAT_TOKEN}"
+    )
+    # Run the captured job after the response, using the fixture transaction.
+    (reading,) = pending
+    assert reading.user_id is None  # The binding key owner is not this member.
+    reading.persist(db_session)
+    data = client.get("/api/v1/account/subscriptions").json()
+    if fail_write:
+        assert data["provider_subscriptions"] == []
+        assert "Could not record subscription quota" in caplog.text
+    else:
+        (group,) = data["provider_subscriptions"]
+        (seat,) = group["seats"]
+        assert group["provider"] == "anthropic" and seat["login_ids"] == []
+        assert seat["identity_source"] == "provider_profile"
+        assert seat["windows"][0]["used_percent"] == 61
 
 
 def test_native_seat_model_never_uses_another_agents_binding(

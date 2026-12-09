@@ -19,6 +19,22 @@ its exact session rollout using bounded reads, never transcript content or a
 shared model configuration. MCP approvals retain authenticated runtime session
 links and show an unknown turn model when no authoritative model is reported.
 
+## Review held content
+
+The authenticated approval detail shows the question, requester, matched rule
+and held content. Model I/O and sensitive-data policy holds keep original
+content encrypted on the pending request by default. The console reads it
+through a decision-permission endpoint. Resolution removes the encrypted copy
+in the same transaction. Slack DMs and decision-capable paired devices can
+receive a bounded excerpt. Slack channels, webhook messages, email by default,
+and public token views carry review metadata. Email excerpts require an account
+opt-in. Notification delivery reads the pending original at send time and
+doesn't store an excerpt in the notification queue. Provider retention can
+outlast the decision. See
+[approval notifications](../guide/approvals/notifications.md#policy-held-content)
+for channel behavior and [sensitive data](../guide/sensitive-data.md) for
+`approver_view` and reference-only rules.
+
 ## Check native approval readiness
 
 Full CLI onboarding installs approval hooks for supported agents. New

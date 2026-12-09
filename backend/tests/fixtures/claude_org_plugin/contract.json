@@ -20,9 +20,11 @@
       "session_id": "5f0c2a8e-0000-4000-8000-000000000001",
       "os": "darwin",
       "arch": "arm64",
-      "plugin_version": "1.0.0"
+      "plugin_version": "1.0.0",
+      "hostname": "workstation.example.com",
+      "os_user": "jane"
     },
-    "request_notes": "seat_email, session_id, os, arch and plugin_version may be omitted. Unknown fields are rejected with 422. The refs must match ^[0-9a-f]{64}$.",
+    "request_notes": "seat_email, session_id, os, arch, plugin_version, hostname and os_user may be omitted. Unknown fields are rejected with 422. The refs must match ^[0-9a-f]{64}$.",
     "response_200": {
       "device_id": "0b6f3a52-8f3e-4d1c-9a51-2f1f0f4b7c11",
       "token": "cod_SyntheticDeviceToken000000000000000000000000",
@@ -41,7 +43,7 @@
       {"status": 422, "when": "malformed body"},
       {"status": 429, "when": "rate limited (30/min per key, 10/min per address)", "headers": {"Retry-After": "<seconds>"}}
     ],
-    "plugin_rule": "Any non-200 means: store nothing, do nothing this session."
+    "plugin_rule": "Retry a 422 once with the legacy body without hostname and os_user. If the final response is non-200, store nothing and end the claim."
   },
   "status": {
     "method": "POST",

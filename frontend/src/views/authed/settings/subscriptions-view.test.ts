@@ -151,6 +151,267 @@ describe('SubscriptionsView', () => {
     expect(text(el)).to.contain('What each provider reports');
   });
 
+  it('groups logins and spans the Owner cell for each seat', async () => {
+    // protects: grouped rows and seat ownership / fails_when: owners repeat
+    // or a pending login disappears / no_claim: provider lookup or quota.
+    const rows = ['one', 'two', 'three', 'pending'].map((id) => ({
+      id,
+      provider_label: 'Claude',
+      models: [],
+      agents: [],
+      owners: [],
+      credential_status: 'active',
+      idle_days: id === 'pending' ? 14 : null,
+      is_idle: id === 'pending',
+      quota:
+        id === 'one'
+          ? {
+              windows: [
+                {
+                  key: '5h',
+                  label: '5-hour',
+                  state: 'reset',
+                  used_percent: 85,
+                  resets_at: '2026-02-01T10:00:00Z',
+                },
+              ],
+              observed_at: '2026-02-01T09:00:00Z',
+              source: 'gateway_headers',
+            }
+          : null,
+    }));
+    const first = {
+      id: 'alpha',
+      email: 'seat@example.com',
+      assigned_user: null,
+      identity_source: 'provider_profile',
+      login_ids: ['three', 'one'],
+    };
+    stub({
+      subscriptions: rows,
+      providers: [],
+      provider_subscriptions: [
+        {
+          id: 'team',
+          provider_label: 'Claude',
+          plan_label: null,
+          seats: [
+            { ...first, id: 'beta', email: null, login_ids: ['two'] },
+            first,
+          ],
+        },
+        {
+          id: 'placeholder',
+          provider_label: 'Claude',
+          plan_label: null,
+          unresolved_reason: 'The identity lookup failed.',
+          seats: [
+            {
+              ...first,
+              id: 'unknown',
+              email: null,
+              identity_source: 'none',
+              login_ids: ['pending'],
+            },
+          ],
+        },
+      ].reverse(),
+    });
+    const el = await fixture<SubscriptionsView>(
+      html`<subscriptions-view></subscriptions-view>`
+    );
+    await waitUntil(() => text(el).includes('No enrolled agent'));
+    const root = el.shadowRoot!;
+    expect(
+      [...root.querySelectorAll('tr[data-subscription]')].map((r) =>
+        r.getAttribute('data-subscription')
+      )
+    ).to.deep.equal(['one', 'three', 'two', 'pending']);
+    expect(root.querySelectorAll('td.owner').length).to.equal(3);
+    expect(root.querySelector('td.owner')?.getAttribute('rowspan')).to.equal(
+      '2'
+    );
+    expect(text(el)).to.contain('seat@example.com');
+    expect(text(el)).to.contain('2 seats');
+    expect(text(el)).to.contain('Unassigned');
+    expect(text(el)).to.contain('Plan not known');
+    expect(text(el)).to.contain('No traffic for 14 days');
+    expect(text(el)).to.match(/Reset on .+2026.*No reading since\./);
+    const unresolved = root.querySelector('[data-group="placeholder"] th')!;
+    expect(unresolved.textContent).to.contain('Identity not resolved');
+    expect(unresolved.getAttribute('title')).to.contain('lookup failed');
+  });
+
+  // protects: forwarded seats / fails_when: no stored login hides the quota / no_claim: live headers.
+  it('renders forwarded seat windows when the account has no logins', async () => {
+    stub({
+      subscriptions: [],
+      provider_subscriptions: [
+        {
+          id: 'team',
+          provider_label: 'Claude',
+          seats: [
+            {
+              id: 'seat-a',
+              login_ids: [],
+              identity_source: 'provider_profile',
+              assigned_user: null,
+              windows: [
+                {
+                  key: '7d',
+                  label: 'Weekly',
+                  used_percent: 61,
+                  state: 'current',
+                  observed_at: '2026-12-01T10:00:00Z',
+                  source: 'gateway_headers',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      providers: PROVIDERS,
+    });
+    const el = await fixture<SubscriptionsView>(
+      html`<subscriptions-view></subscriptions-view>`
+    );
+    await waitUntil(() => text(el).includes('Cursor publishes'));
+    const row = el.shadowRoot!.querySelector('[data-seat="seat-a"]');
+    expect(row?.textContent).to.contain('61% used');
+    expect(row?.textContent).to.contain('Gateway headers');
+    expect(
+      row?.querySelector('[role="meter"]')?.getAttribute('aria-valuenow')
+    ).to.equal('61');
+    expect(text(el)).not.to.contain('No subscription logins yet');
+  });
+
+  async function renderQuotaFixture(
+    windows: Record<string, unknown>[],
+    idleDays: number | null = null,
+    isIdle = false
+  ): Promise<SubscriptionsView> {
+    stub({
+      subscriptions: [
+        {
+          id: 'login',
+          provider_label: 'Claude',
+          credential_status: 'active',
+          agents: [],
+          models: [],
+          owners: [],
+          idle_days: idleDays,
+          is_idle: isIdle,
+          quota: windows.length
+            ? {
+                windows,
+                observed_at: new Date().toISOString(),
+                source: 'gateway_headers',
+              }
+            : null,
+        },
+      ],
+      providers: PROVIDERS,
+    });
+    const el = await fixture<SubscriptionsView>(
+      html`<subscriptions-view></subscriptions-view>`
+    );
+    await waitUntil(
+      () => !!el.shadowRoot?.querySelector('[data-subscription]')
+    );
+    return el;
+  }
+
+  // protects: independent window freshness / fails_when: old scoped data looks current / no_claim: live source.
+  it('shows when recent and stale windows were read and names their individual sources', async () => {
+    const now = Date.now();
+    const el = await renderQuotaFixture([
+      {
+        key: '5h',
+        label: '5-hour',
+        state: 'recent',
+        source: 'provider_api',
+        used_percent: 40,
+        observed_at: new Date(now - 2 * 3600000).toISOString(),
+      },
+      {
+        key: '7d',
+        label: 'Weekly',
+        state: 'stale',
+        source: 'device',
+        used_percent: 61,
+        observed_at: new Date(now - 2 * 86400000).toISOString(),
+      },
+      {
+        key: '7d_oi',
+        label: 'Weekly (some models)',
+        state: 'current',
+        source: 'derived',
+        used_percent: 10,
+        observed_at: new Date(now).toISOString(),
+      },
+    ]);
+    const recent = el.shadowRoot!.querySelector('[data-window="5h"]')!;
+    const stale = el.shadowRoot!.querySelector('[data-window="7d"]')!;
+    const current = el.shadowRoot!.querySelector('[data-window="7d_oi"]')!;
+    expect(recent.textContent?.replace(/\s+/g, ' ')).to.include(
+      'Read 2h ago · Provider API'
+    );
+    expect(stale.textContent?.replace(/\s+/g, ' ')).to.include(
+      'Stale · read 2d ago · Device'
+    );
+    expect(current.textContent?.replace(/\s+/g, ' ')).to.include(
+      'Read just now · Derived'
+    );
+  });
+
+  // protects=reset copy; fails_when=old percentage or meter shown; no_claim=provider time.
+  it('shows the reset date without the old meter or percentage', async () => {
+    const el = await renderQuotaFixture([
+      {
+        key: '5h',
+        label: '5-hour',
+        state: 'reset',
+        used_percent: 85,
+        resets_at: '2026-02-01T10:00:00Z',
+      },
+    ]);
+    expect(text(el)).to.match(/Reset on .+2026.*No reading since\./);
+    expect(text(el)).not.to.include('%');
+    expect(el.shadowRoot!.querySelector('[role="meter"]')).to.be.null;
+  });
+
+  // protects=idle login signal; fails_when=neutral badge absent or pending copy shown; no_claim=last refresh.
+  it('marks an unread login idle at fourteen whole days', async () => {
+    const el = await renderQuotaFixture([], 14, true);
+    const badge = el.shadowRoot!.querySelector('[data-subscription] sl-badge');
+    expect(badge?.textContent?.trim()).to.equal('No traffic for 14 days');
+    expect(badge?.getAttribute('variant')).to.equal('neutral');
+    expect(text(el)).not.to.include('No quota reported yet');
+  });
+
+  // protects=server idle decision; fails_when=badge uses a separate cutoff; no_claim=server policy.
+  it('uses the idle classification returned by the API', async () => {
+    const el = await renderQuotaFixture([], 14, false);
+    expect(text(el)).not.to.include('No traffic for');
+    expect(text(el)).to.include('No quota reported yet');
+  });
+
+  // protects=raw key on hover; fails_when=only the label survives; no_claim=models in scope.
+  it('keeps the provider key in the scoped window tooltip', async () => {
+    const el = await renderQuotaFixture([
+      {
+        key: '7d_oi',
+        label: 'Weekly (some models)',
+        state: 'current',
+        used_percent: 31,
+        resets_at: null,
+      },
+    ]);
+    expect(
+      el.shadowRoot!.querySelector('[title="7d_oi"]')?.textContent?.trim()
+    ).to.equal('Weekly (some models)');
+  });
+
   it('tones windows by status and use', () => {
     const base = {
       key: '5h',

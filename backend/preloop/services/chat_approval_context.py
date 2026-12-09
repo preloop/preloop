@@ -270,6 +270,14 @@ def approval_context_for_request(
     request: models.ApprovalRequest, *, api_key_name: str | None = None
 ) -> tuple[str, list[tuple[str, str]]]:
     """Adapt a stored approval to the same builder used for API responses."""
+    from preloop.services.approval_review import policy_review
+
+    review = policy_review(request)
+    if review:
+        return shorten(review.question, 500), [
+            ("Rule", shorten(review.rule, 200)),
+            ("Reason", shorten(review.reason, 300)),
+        ]
     return approval_context(
         tool_name=request.tool_name,
         summary=getattr(request, "summary", None),

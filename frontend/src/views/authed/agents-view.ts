@@ -1,3 +1,4 @@
+import { confirmAgentOffboard } from '../../components/agent-offboard-dialog';
 import { claimedBadge, claimedName } from '../../utils/claimed-identity';
 import { clearOnboardingStep } from '../../utils/cli-install';
 import { getExtensionCount } from '../../extension-inventory-api';
@@ -194,6 +195,7 @@ export interface AgentListRow {
   isFlow: boolean;
   name: string;
   kindLabel: string;
+  hostname?: string;
   kind: string | null;
   detailUrl: string;
   statusLabel: string;
@@ -2914,7 +2916,7 @@ export class AgentsView extends LitElement {
     if (!confirmed) return;
     this.actionAgentId = agent.id;
     try {
-      await removeAccountAgent(agent.id);
+      await removeAccountAgent(agent.id, { detachSubscriptions: true });
       await this.loadAgents();
     } catch (error) {
       console.error('Failed to remove managed agent:', error);
@@ -3008,15 +3010,21 @@ export class AgentsView extends LitElement {
     lifecycleAction: AgentLifecycleAction
   ): Promise<void> {
     const wording = AGENT_LIFECYCLE_WORDING[lifecycleAction];
-    const confirmed = await confirmDialog({
-      title: `${wording.title} agent`,
-      message: `${wording.title} ${agent.display_name}?`,
-      detail: wording.detail,
-      confirmLabel: wording.title,
-      variant: lifecycleAction === 'decommission' ? 'danger' : 'primary',
-    });
-    if (!confirmed) return;
+    const decision =
+      lifecycleAction === 'decommission'
+        ? await confirmAgentOffboard(agent.id, agent.display_name)
+        : (await confirmDialog({
+              title: `${wording.title} agent`,
+              message: `${wording.title} ${agent.display_name}?`,
+              detail: wording.detail,
+              confirmLabel: wording.title,
+              variant: 'primary',
+            }))
+          ? {}
+          : null;
+    if (!decision) return;
     await this.updateAgent(agent, {
+      ...decision,
       lifecycle_action: lifecycleAction,
       reason: agentLifecycleReason(lifecycleAction, 'managed agents view'),
     });
@@ -3338,16 +3346,29 @@ export class AgentsView extends LitElement {
     const rows = this.selection.selectedItems;
     if (rows.length === 0) return;
 
-    const confirmed = await confirmBulkAction({
-      title: `${wording.title} ${rows.length === 1 ? 'agent' : 'agents'}`,
-      message: `${wording.title} ${rows.length} ${
-        rows.length === 1 ? 'agent' : 'agents'
-      }?`,
-      names: rows.map((row) => row.name),
-      detail: wording.detail,
-      confirmLabel: wording.title,
-      variant: action === 'decommission' ? 'danger' : 'primary',
-    });
+    const decisions = new Map<
+      string,
+      Parameters<typeof updateAccountAgent>[1]
+    >();
+    if (action === 'decommission') {
+      for (const row of rows) {
+        const decision = await confirmAgentOffboard(row.id, row.name);
+        if (!decision) return;
+        decisions.set(row.id, decision);
+      }
+    }
+    const confirmed =
+      action === 'decommission' ||
+      (await confirmBulkAction({
+        title: `${wording.title} ${rows.length === 1 ? 'agent' : 'agents'}`,
+        message: `${wording.title} ${rows.length} ${
+          rows.length === 1 ? 'agent' : 'agents'
+        }?`,
+        names: rows.map((row) => row.name),
+        detail: wording.detail,
+        confirmLabel: wording.title,
+        variant: 'primary',
+      }));
     if (!confirmed) return;
 
     await this.selection.run(
@@ -3355,6 +3376,7 @@ export class AgentsView extends LitElement {
       rows.map((row) => ({ id: row.id, name: row.name })),
       (item) =>
         updateAccountAgent(item.id, {
+          ...decisions.get(item.id),
           lifecycle_action: action,
           reason: agentLifecycleReason(action, 'managed agents view'),
         }),
@@ -3423,6 +3445,17 @@ export class AgentsView extends LitElement {
     const total = agent.total_requests || 0;
     const failed = agent.failed_requests ?? 0;
     return total >= 5 && failed === total;
+  }
+
+  private defaultNameHostname(agent: ManagedAgentSummary): string | undefined {
+    const kind = agent.agent_kind || agent.session_source_type;
+    const wasDefault =
+      agent.name_is_default == null &&
+      (agent.display_name === this.getSourceLabel(kind) ||
+        (kind === 'codex' && agent.display_name === 'Codex CLI'));
+    if (agent.name_is_default || wasDefault) {
+      return agent.enrollment_hostname?.split('.')[0] || undefined;
+    }
   }
 
   private renderAgentIdentityBadges(agent: ManagedAgentSummary) {
@@ -3803,6 +3836,7 @@ export class AgentsView extends LitElement {
         id: agent.id,
         isFlow: false,
         name: agent.display_name,
+        hostname: this.defaultNameHostname(agent),
         kindLabel: this.getSourceLabel(
           agent.agent_kind || agent.session_source_type
         ),
@@ -3888,8 +3922,12 @@ export class AgentsView extends LitElement {
                   )
             }
             <div class="agent-identity-text">
-              <a class="row-link" href=${row.detailUrl}>${row.name}</a>
-              <div class="row-subtitle">${row.kindLabel}</div>
+              <a class="row-link" href=${row.detailUrl} title=${row.name}
+                >${row.name}</a
+              >
+              <div class="row-subtitle">
+                ${row.kindLabel}${row.hostname ? ` · ${row.hostname}` : ''}
+              </div>
             </div>
           </div>`,
       },
@@ -4194,12 +4232,17 @@ export class AgentsView extends LitElement {
                 <a
                   class="agent-name"
                   href=${detailUrl}
+                  title=${displayName}
                   @click=${(event: Event) => event.stopPropagation()}
                   @pointerdown=${(event: Event) => event.stopPropagation()}
                   >${displayName}</a
                 >
                 <div class="agent-meta">
-                  ${isFlow ? 'Flow' : this.getSourceLabel(agentKind)}
+                  ${isFlow ? 'Flow' : this.getSourceLabel(agentKind)}${
+                    agent && this.defaultNameHostname(agent)
+                      ? ` · ${this.defaultNameHostname(agent)}`
+                      : ''
+                  }
                 </div>
                 ${
                   !isFlow && agent

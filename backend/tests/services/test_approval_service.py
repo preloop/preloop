@@ -1606,9 +1606,7 @@ class TestSendEmailNotification:
 
         mock_user = MagicMock()
         mock_user.email = "approver@test.com"
-        mock_result = MagicMock()
-        mock_result.scalar_one_or_none.return_value = mock_user
-        mock_db.execute = AsyncMock(return_value=mock_result)
+        mock_db.run_sync = AsyncMock(return_value=(mock_user.email, None))
 
         mock_sync_db = MagicMock()
         mock_get_db.return_value = iter([mock_sync_db])

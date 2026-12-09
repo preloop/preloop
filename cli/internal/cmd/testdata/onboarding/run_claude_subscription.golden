@@ -1,4 +1,4 @@
-Agent name [Claude Code]:
+Agent name [Claude Code on workstation]:
 Select the managed model for Claude Code before onboarding:
   1) anthropic/claude-sonnet-4-5 [inferred from agent; subscription/OAuth]
      (default)

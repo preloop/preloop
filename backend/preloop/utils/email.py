@@ -11,6 +11,7 @@ from email.mime.text import MIMEText
 from typing import Optional
 
 from typing import Dict, Any
+from preloop.services.approval_review import Excerpt, Review
 from preloop.config import settings
 
 logger = logging.getLogger(__name__)
@@ -616,6 +617,9 @@ async def send_approval_request_email(
     runtime_session_id: Optional[str] = None,
     external_decision: bool = False,
     timeout_notice: Optional[str] = None,
+    policy_review: Optional[Review] = None,
+    excerpt: Optional[Excerpt] = None,
+    escalation_notice: Optional[str] = None,
 ) -> None:
     """Send an approval request email to an approver.
 
@@ -631,6 +635,9 @@ async def send_approval_request_email(
             goes in the subject and replaces the generic "An AI agent" line.
         runtime_session_id: Authenticated runtime session for non-native calls.
         timeout_notice: Deadline for automatic approval, when enabled.
+        policy_review: Question, rule, and reason for a policy hold.
+        excerpt: Held-content excerpt for an eligible recipient.
+        escalation_notice: Why the request was escalated and when to respond.
 
     Raises:
         EmailError: If email sending fails.
@@ -644,13 +651,15 @@ async def send_approval_request_email(
     else:
         subject = f"Tool Approval Required: {tool_name}"
 
+    if escalation_notice:
+        subject = f"ESCALATED: {subject}"
+
     # Format tool arguments for display (redact sensitive fields)
     import json
 
     from preloop.services.mcp_catalog import amount_phrases
-    from preloop.utils.redaction import omit_preloop_markers, redact_dict
-
     from preloop.utils.approval_origin import approval_origin_text
+    from preloop.utils.redaction import omit_preloop_markers, redact_dict
 
     origin_text = approval_origin_text(tool_args, runtime_session_id)
     tool_args = omit_preloop_markers(redact_dict(tool_args))
@@ -666,6 +675,8 @@ async def send_approval_request_email(
         "Hi,",
         "",
     ]
+    if escalation_notice:
+        text_parts.extend([escalation_notice, ""])
     if ask_text:
         text_parts.extend(
             [
@@ -700,18 +711,24 @@ async def send_approval_request_email(
         text_parts.append("Agent's Reasoning:")
         text_parts.append(agent_reasoning)
 
+    if policy_review:
+        text_parts.extend(
+            [f"Rule: {policy_review.rule}", f"Reason: {policy_review.reason}"]
+        )
+        if excerpt:
+            text_parts.extend(["", "Held content excerpt:", excerpt.plain()])
+    else:
+        text_parts.extend(["", "Arguments:", tool_args_formatted])
     text_parts.extend(
         [
             "",
-            "Arguments:",
-            tool_args_formatted,
-            "",
             "Decide on the external service:"
             if external_decision
+            else "Sign in to Preloop to review and decide."
+            if policy_review
             else "To approve or decline this request, please visit:",
             approval_url,
-            "",
-            "This link will expire in 5 minutes.",
+            *([] if policy_review else ["", "This link will expire in 5 minutes."]),
             "",
             "Best regards,",
             f"{APP_NAME} Team",
@@ -729,6 +746,8 @@ async def send_approval_request_email(
         return html.escape(str(value), quote=False)
 
     header_title = "Approval Required" if ask_text else "Tool Approval Required"
+    if escalation_notice:
+        header_title = "Escalated Approval"
     html_parts = [
         "<!DOCTYPE html>",
         "<html>",
@@ -759,6 +778,8 @@ async def send_approval_request_email(
         "      <p>Hi,</p>",
     ]
 
+    if escalation_notice:
+        html_parts.append(f'<p class="warning">{esc(escalation_notice)}</p>')
     if ask_text:
         html_parts.extend(
             [
@@ -799,17 +820,47 @@ async def send_approval_request_email(
             ]
         )
 
+    if policy_review:
+        html_parts.extend(
+            [
+                f"<p>Rule: {esc(policy_review.rule)}</p>",
+                f"<p>Reason: {esc(policy_review.reason)}</p>",
+            ]
+        )
+        if excerpt:
+            highlight = (
+                f"<mark>{esc(excerpt.flagged)}</mark>" if excerpt.flagged else ""
+            )
+            html_parts.extend(
+                [
+                    "<p><strong>Held content excerpt:</strong></p>",
+                    f'<pre class="arguments">{esc(excerpt.before)}{highlight}{esc(excerpt.after)}</pre>',
+                ]
+            )
+    else:
+        html_parts.extend(
+            [
+                "      <p><strong>Arguments:</strong></p>",
+                f'      <pre class="arguments">{esc(tool_args_formatted)}</pre>',
+            ]
+        )
     html_parts.extend(
         [
-            "      <p><strong>Arguments:</strong></p>",
-            f'      <pre class="arguments">{esc(tool_args_formatted)}</pre>',
             "      <p>Decide on the external service:</p>"
             if external_decision
+            else "      <p>Sign in to Preloop to review and decide.</p>"
+            if policy_review
             else "      <p>Please review and decide:</p>",
             '      <div style="text-align: center; margin: 20px 0;">',
             f'        <a href="{esc(approval_url)}" class="button">Review Request</a>',
             "      </div>",
-            '      <p class="warning">⚠️ This link will expire in 5 minutes.</p>',
+            *(
+                []
+                if policy_review
+                else [
+                    '      <p class="warning">⚠️ This link will expire in 5 minutes.</p>',
+                ]
+            ),
             "    </div>",
             '    <div class="footer">',
             f"      <p>Sent by {APP_NAME}</p>",

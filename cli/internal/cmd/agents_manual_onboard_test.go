@@ -641,6 +641,7 @@ func TestRejectedLoginOnResumeIsNotBlessedAndNamesTheSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	state.DisplayName = "Claude Code on workstation"
 	local, err := loadLocalEnrollmentState(home.agent)
 	if err != nil {
 		t.Fatal(err)
@@ -664,11 +665,11 @@ func TestRejectedLoginOnResumeIsNotBlessedAndNamesTheSource(t *testing.T) {
 		t.Fatalf("a rejected login must not be reported as onboarded: %v\n%s", err, out.String())
 	}
 	for _, want := range []string{
-		"NOT onboarded",
-		"Anthropic rejected the Claude subscription login Preloop imported.",
+		"Claude Code on workstation is NOT onboarded",
+		"Anthropic rejected the login read from",
 		filepath.Join(".claude", ".credentials.json"),
-		"looks stale",
-		`preloop agents reconnect "Claude Code" --from-local`,
+		"Refresh the provider login",
+		`preloop agents onboard "Claude Code"`,
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("output misses %q:\n%s", want, out.String())
@@ -1014,7 +1015,11 @@ func TestRollbackSnapshotCoversSeparateHookFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	restore := snapshotLocalFilesForRollback(agent, managedEnrollmentOptions{})
+	snapshot, err := captureConfig(enrollmentConfigPaths(agent, managedEnrollmentOptions{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore := snapshot.rollback
 	mustWriteRecoveryFile(t, hooks, "{\"hooks\": {\"preToolUse\": [{\"command\": \"preloop agents permission-hook\"}]}}\n")
 	mustWriteRecoveryFile(t, credential, "{\"token\": \"synthetic\"}\n")
 	if err := restore(); err != nil {

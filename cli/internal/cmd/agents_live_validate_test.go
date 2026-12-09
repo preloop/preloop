@@ -1421,7 +1421,7 @@ func TestRecoverDeferredGatewayValidationFailure_KeepsConfigOnTransient(t *testi
 func TestPrintDeferredLiveValidationLine_RolledBackPointsAtOnboard(t *testing.T) {
 	var buf bytes.Buffer
 	printDeferredLiveValidationLine(&buf, deferredLiveValidationResult{
-		Agent: AgentConfig{Name: "Hermes"},
+		Agent: AgentConfig{Name: "Hermes", DisplayName: "Hermes on workstation"},
 		Outcome: &managedLiveValidationOutcome{
 			Attempted: true,
 			Passed:    false,
@@ -1555,8 +1555,9 @@ func TestOnboardingCompletionHeadline(t *testing.T) {
 // command.
 func TestLiveValidationRollbackError_ExitAndHintSemantics(t *testing.T) {
 	rollbackErr := &liveValidationRollbackError{
-		AgentName: "Codex CLI",
-		Err:       errStringForTest("HTTP 401 bad credential"),
+		AgentName:     "Codex CLI on workstation",
+		AgentSelector: "Codex CLI",
+		Err:           errStringForTest("HTTP 401 bad credential"),
 	}
 	if got := ignoreLauncherSkipped(rollbackErr); got == nil {
 		t.Fatal("rollback error must not be swallowed by ignoreLauncherSkipped (single-agent exit must be non-zero)")
@@ -1578,7 +1579,7 @@ func TestLiveValidationRollbackError_ExitAndHintSemantics(t *testing.T) {
 	if outcome.Status != agentOnboardingStatusFailed {
 		t.Fatalf("expected failed outcome for rollback, got %q", outcome.Status)
 	}
-	if !strings.Contains(outcome.Reason, "model routing was reverted") {
+	if !strings.Contains(outcome.Reason, "onboarding failed") {
 		t.Fatalf("expected rollback reason in summary, got %q", outcome.Reason)
 	}
 }

@@ -20,6 +20,7 @@ from preloop.config import settings
 from preloop.models import models
 from preloop.models.schemas.approval_request import utc_isoformat
 from preloop.models.crud.approval_request import NoteApprovalLimitError
+from preloop.services.approval_attribution import CallerAttribution
 from preloop.services.approval_outcome import (
     ApprovalOutcome,
     mcp_approval_outcomes,
@@ -376,6 +377,8 @@ async def require_approval(
     mcp_server_id: Optional[str] = None,
     item_columns: Optional[dict] = None,
     file_only: bool = False,
+    held_content: Optional[dict] = None,
+    caller_attribution: Optional[CallerAttribution] = None,
 ) -> Tuple[bool, str]:
     """Check if tool requires approval and wait for decision with streaming.
 
@@ -412,6 +415,8 @@ async def require_approval(
         item_columns: Human-item columns (services/human_items.py) written on
                       the request right after it is created. None for every
                       approval and for accounts without human items.
+        held_content: Original policy-held content for authenticated pending review.
+        caller_attribution: Authenticated gateway caller, when outside MCP.
         file_only: Return as soon as the request exists, with
                       ``{"status": "filed", "request_id": ...}`` as the
                       message, instead of waiting for a decision. Used for
@@ -507,6 +512,7 @@ async def require_approval(
             SOURCE_TOOL_ACCESS_RULE,
             SOURCE_TOOL_DEFAULT_WORKFLOW,
             build_rule_context,
+            keeps_original_call,
         )
 
         # DynamicFastMCP's central policy evaluation runs before the tool
@@ -763,7 +769,7 @@ async def require_approval(
                 current_caller_attribution,
             )
 
-            caller = current_caller_attribution()
+            caller = caller_attribution or current_caller_attribution()
 
             # Resolve the decision window before the request exists, because
             # expires_at is what a human is actually racing. Precedence: the
@@ -779,6 +785,15 @@ async def require_approval(
                 account=await _account_for_window(db, account_id),
             )
             logger.info("Approval window for %s: %s", tool_name, window.describe())
+
+            # These decisions redact the durable record. The original caller
+            # retains the exact request and can continue without replay.
+            original_call_only = keeps_original_call(tool_name, rule_context)
+            workflow_async_enabled = not original_call_only and bool(
+                getattr(workflow, "async_approval_enabled", False)
+            )
+            if original_call_only:
+                rule_context = {**(rule_context or {}), "original_call_only": True}
 
             waiting_request_id = uuid.uuid4()
             try:
@@ -803,7 +818,7 @@ async def require_approval(
                         rule_context = {
                             **(rule_context or {}),
                             "mcp_execution": "poll"
-                            if getattr(workflow, "async_approval_enabled", False)
+                            if workflow_async_enabled
                             else "inline",
                         }
                     approval_request = await approval_service.create_and_notify(
@@ -826,6 +841,11 @@ async def require_approval(
                         rule_context=rule_context,
                         timeout_seconds=window.seconds,
                         server_name=server_name,
+                        **(
+                            {"held_content": held_content}
+                            if held_content is not None
+                            else {}
+                        ),
                     )
 
                 # Extract every value needed past this point into plain
@@ -883,9 +903,6 @@ async def require_approval(
                 # workflow default: they are the same number unless the flow
                 # or the tool asked for a longer one.
                 workflow_timeout_seconds = window.seconds
-                workflow_async_enabled = bool(
-                    getattr(workflow, "async_approval_enabled", False)
-                )
                 workflow_approver_user_ids = list(workflow.approver_user_ids or [])
                 workflow_escalation_user_ids = workflow.escalation_user_ids
                 workflow_escalation_team_ids = workflow.escalation_team_ids
@@ -1068,7 +1085,7 @@ async def require_approval(
                 # before a park would be worth a container restart.
                 from preloop.services.approval_window import should_park
 
-                if should_park(workflow_timeout_seconds):
+                if not original_call_only and should_park(workflow_timeout_seconds):
                     parked_payload = await _park_and_build_payload(
                         execution_id=caller.execution_id,
                         approval_request_id=approval_request_id,
@@ -1247,7 +1264,9 @@ async def require_approval(
                     # time (the execution row was not live yet). Windows at or
                     # under the threshold never park here: should_park is
                     # false for them, and they keep this in-process wait.
-                    if elapsed >= int(settings.approval_park_after_seconds):
+                    if not original_call_only and elapsed >= int(
+                        settings.approval_park_after_seconds
+                    ):
                         parked_payload = await _park_and_build_payload(
                             execution_id=caller.execution_id,
                             approval_request_id=approval_request_id,

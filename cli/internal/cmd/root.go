@@ -58,6 +58,10 @@ suppressed too, as they depend on the check-in response.`,
 		}
 
 		initializeCommandSelection(cmd)
+		if local, _ := cmd.Flags().GetBool("local-only"); cmd == agentsDoctorCmd || cmd == agentsOffboardCmd && local {
+			silenceUsageForRuntimeErrors(cmd)
+			return nil
+		}
 		silenceUsageForRuntimeErrors(cmd)
 		switch cmd {
 		case loginCmd, authLoginCmd, signupCmd, authSignupCmd, agentsDiscoverCmd, agentsEnrollCmd:

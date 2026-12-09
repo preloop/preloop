@@ -3478,7 +3478,9 @@ async def proxied_tool_wrapper({params_str}):
                         "(or mark one as default) and retry."
                     )
                 _rule_workflow_id_var.set(str(workflow_id))
-                _rule_context_var.set(args_outcome.rule_context())
+                _rule_context_var.set(
+                    {**(args_outcome.rule_context() or {}), "target": "tool.args"}
+                )
             else:
                 _rule_workflow_id_var.set(None)
                 _rule_context_var.set(None)
@@ -3831,14 +3833,14 @@ async def proxied_tool_wrapper({params_str}):
         from preloop.services.approval_helper import require_approval
 
         summary = outcome.detector_summary()
+        rule_context = {**(outcome.rule_context() or {}), "target": "tool.result"}
+        result_text = sensitive_tool_policy.result_text(result)
         approved, error = await require_approval(
             tool_name=client_tool_name,
             tool_source="mcp"
             if client_tool_name in self._proxied_tool_servers
             else "builtin",
             account_id=user_context.account_id,
-            # Hash and detector summary only: the approval row never holds
-            # the result text.
             arguments={
                 "target": "tool.result",
                 "rule_id": outcome.rule_id,
@@ -3848,7 +3850,25 @@ async def proxied_tool_wrapper({params_str}):
             },
             workflow_id=str(workflow_id),
             correlation_id=correlation_id,
-            rule_context=outcome.rule_context(),
+            rule_context=rule_context,
+            **(
+                {
+                    "held_content": {
+                        "segments": [
+                            {
+                                "role": "tool",
+                                "text": result_text,
+                                "spans": rule_context.get("held_spans", {}).get(
+                                    "result", []
+                                ),
+                                "flagged": bool(summary.get("classifier.flagged")),
+                            }
+                        ]
+                    }
+                }
+                if rule_context.get("approver_view") != "redacted"
+                else {}
+            ),
         )
         if approved:
             runtime = getattr(outcome, "classifier_runtime", None)

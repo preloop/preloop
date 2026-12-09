@@ -70,7 +70,11 @@ def test_round_trip_keeps_connections_and_retires_credentials(db_session, test_u
     stateless = _load_migration(
         MIGRATION_PATH.with_name("20270129_claude_device_stateless.py")
     )
+    naming = _load_migration(
+        MIGRATION_PATH.with_name("20270201_agent_default_names.py")
+    )
     with Operations.context(MigrationContext.configure(conn)):
+        naming.downgrade()
         stateless.downgrade()
         seats.downgrade()
         block.downgrade()
@@ -88,6 +92,7 @@ def test_round_trip_keeps_connections_and_retires_credentials(db_session, test_u
         block.upgrade()
         seats.upgrade()
         stateless.upgrade()
+        naming.upgrade()
 
     inspector = inspect(conn)
     columns = {c["name"] for c in inspector.get_columns("claude_org_device")}

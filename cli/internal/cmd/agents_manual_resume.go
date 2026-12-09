@@ -55,7 +55,7 @@ func latestPendingEnrollment(detail *managedAgentDetailResponse) *managedAgentEn
 	return latest
 }
 
-func pendingSetupGoneError(displayName, status string) error {
+func pendingSetupGoneError(displayName, agentName, status string) error {
 	what := "no longer exists"
 	switch status {
 	case "expired":
@@ -65,7 +65,7 @@ func pendingSetupGoneError(displayName, status string) error {
 	}
 	return fmt.Errorf(
 		"the pending setup for %s %s. Run onboarding again: preloop agents onboard %s",
-		displayName, what, shellQuoteAgentName(displayName),
+		displayName, what, shellQuoteAgentName(agentName),
 	)
 }
 
@@ -92,14 +92,14 @@ func resumeManualEnrollment(
 		var apiErr *api.APIError
 		if errors.As(err, &apiErr) && apiErr.StatusCode == 404 {
 			removeManualResumeState(state.AgentName, state.ConfigPath)
-			return pendingSetupGoneError(displayName, "")
+			return pendingSetupGoneError(displayName, agent.Name, "")
 		}
 		return err
 	}
 	enrollment := findEnrollment(detail, state.EnrollmentID)
 	if enrollment == nil {
 		removeManualResumeState(state.AgentName, state.ConfigPath)
-		return pendingSetupGoneError(displayName, "")
+		return pendingSetupGoneError(displayName, agent.Name, "")
 	}
 	switch enrollment.Status {
 	case enrollmentStatusPendingLocal:
@@ -107,7 +107,7 @@ func resumeManualEnrollment(
 		removeManualResumeState(state.AgentName, state.ConfigPath)
 		// The key is gone; do not leave a configuration pointing at it.
 		cleanLocalAfterAbandonedSetup(state, output)
-		return pendingSetupGoneError(displayName, enrollment.Status)
+		return pendingSetupGoneError(displayName, agent.Name, enrollment.Status)
 	case "validated", "applied":
 		removeManualResumeState(state.AgentName, state.ConfigPath)
 		printManualLine(output, "%s is already onboarded; nothing to resume.", displayName)
@@ -197,7 +197,7 @@ func resumeManualEnrollment(
 		if outcome != nil && outcome.Attempted {
 			if probeErr != nil || !outcome.Passed {
 				printManualLine(output, " failed.")
-				return reportManualProbeFailure(client, agent, displayName, validationResult, probeErr, output)
+				return reportManualProbeFailure(client, state, agent, displayName, validationResult, probeErr, output)
 			}
 			printManualLine(output, " ok.")
 			status = "validated"
@@ -240,6 +240,12 @@ func resumeManualEnrollment(
 		&updated,
 	); err != nil {
 		return fmt.Errorf("the change is in place but Preloop could not record it: %w", err)
+	}
+	if local, err := readLocalEnrollmentState(agent); err == nil && local.EnrollmentID == state.EnrollmentID && local.PendingPrior != nil {
+		local.PendingPrior = nil
+		if err := saveLocalEnrollmentState(local); err != nil {
+			return err
+		}
 	}
 	removeManualResumeState(state.AgentName, state.ConfigPath)
 
@@ -484,9 +490,10 @@ func runManualResumeProbe(
 }
 
 // reportManualProbeFailure explains a failed real request. The pending setup
-// is kept so the user can fix the cause and resume again.
+// is cancelled on a definitive rejection. An inconclusive probe can be retried.
 func reportManualProbeFailure(
 	client *api.Client,
+	state *manualResumeState,
 	agent AgentConfig,
 	displayName string,
 	validationResult map[string]interface{},
@@ -497,17 +504,24 @@ func reportManualProbeFailure(
 	if probeErr != nil {
 		detail = sanitizeValidationErrorMessage(firstErrorLine(probeErr))
 	}
+	if validationResult["live_validation_status"] == "credential_repair_required" {
+		// The gateway's reconnect command applies to an existing enrollment.
+		// This pending enrollment is being cancelled.
+		detail = "the provider rejected the imported subscription login"
+	}
 	printManualLine(output, "✗ %s is NOT onboarded: the real request failed: %s", displayName, detail)
 	if validationResult["live_validation_status"] == "credential_repair_required" {
-		for _, line := range rejectedSubscriptionLoginAdvice(agent, loadedClaudeLoginSource(agent)) {
-			printManualLine(output, "  %s", line)
+		if isClaudeCodeAgent(agent) {
+			printManualLine(output, "  Anthropic rejected the login read from %s.", claudeLoginSourceDescription(loadedClaudeLoginSource(agent)))
 		}
-		printManualLine(output, "  The local change is in place; after importing the live login run: %s", manualResumeCommand(displayName))
-		return fmt.Errorf("onboarding incomplete: the imported subscription login was rejected; repair: %s", subscriptionReconnectCommand(agent))
+		printManualLine(output, "  Refresh the provider login, then run preloop agents onboard %s.", shellQuoteAgentName(agent.Name))
 	}
-	printManualLine(output, "  The local change is in place and the pending setup is kept. Fix the cause, then run: %s", manualResumeCommand(displayName))
-	_ = client
-	return fmt.Errorf("onboarding incomplete: gateway validation failed: %s", detail)
+	failure := fmt.Errorf("onboarding incomplete: gateway validation failed: %s", detail)
+	if validationResult["live_validation_status"] != "credential_repair_required" && liveValidationStatusKeepsGatewayConfig(validationResult) {
+		printManualLine(output, "  Retry the pending setup with %s", manualResumeCommand(displayName))
+		return failure
+	}
+	return errors.Join(failure, cancelManualEnrollment(client, state, output))
 }
 
 // manualAwareOnboardError maps the outcome of a single-agent onboarding to

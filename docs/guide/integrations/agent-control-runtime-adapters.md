@@ -81,13 +81,7 @@ If native plugin installation fails (for example OpenClaw requires a newer Node 
 
 For Codex CLI and OpenCode, `preloop agents onboard` also installs and starts the Agent Control sidecar service (launchd on macOS, a systemd user unit on Linux), so Talk connects without a manual step. The OpenCode sidecar runs `opencode serve` in the background, so OpenCode can be driven from the console and mobile without an open OpenCode window; an open window with the Preloop plugin still reports its own sessions. Re-onboarding leaves a running service alone and reinstalls one that is installed but not running, replacing a stale launchd job or resetting a failed systemd unit first.
 
-`preloop update` keeps this current: it creates a missing sidecar service for an agent onboarded with remote control (unless you ran `preloop <codex|opencode|claude> sidecar disable`), re-registers the Preloop plugin with OpenCode when remote control is configured but the plugin entry is gone, offers to turn remote control on for agents onboarded before it was on by default, and ends with one line per agent:
-
-```
-Remote control
-  Codex CLI: remote control online
-  OpenCode: remote control offline (sidecar stopped; run preloop opencode sidecar status)
-```
+`preloop update` maintains the runtime for agents already configured for remote control. It can recreate a missing sidecar service and restore the OpenCode plugin registration. To turn on remote control for an agent, run `preloop agents control enable "<agent>"`. Check the service with `preloop <codex|opencode|claude> sidecar status`.
 
 Pass `--no-sidecar` to onboarding to skip the Codex and OpenCode sidecar service and run `preloop codex sidecar enable` or `preloop opencode sidecar enable` later. If the plugin did not install or the service does not start, onboarding prints that command instead; on platforms without launchd or systemd it prints `preloop codex sidecar run` (or `preloop opencode sidecar run`). `preloop update` never reinstalls a sidecar you turned off with `sidecar disable`; only `sidecar enable` or `preloop agents control enable` clears that.
 

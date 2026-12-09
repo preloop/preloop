@@ -34,14 +34,16 @@ import (
 
 // AgentConfig describes a discovered AI agent MCP configuration.
 type AgentConfig struct {
-	orgPolicy          *claudeOrgPolicy
-	Name               string            `json:"name"`
-	DisplayName        string            `json:"display_name,omitempty"`
-	RuntimePrincipalID string            `json:"runtime_principal_id,omitempty"`
-	ConfigPath         string            `json:"config_path"`
-	MCPServers         map[string]MCPDef `json:"mcp_servers,omitempty"`
-	IsOnboarded        bool              `json:"is_onboarded,omitempty"`
-	OnboardingState    string            `json:"onboarding_state,omitempty"`
+	deferredProbe       *enrollmentProbeTransaction
+	orgPolicy           *claudeOrgPolicy
+	explicitDisplayName bool
+	Name                string            `json:"name"`
+	DisplayName         string            `json:"display_name,omitempty"`
+	RuntimePrincipalID  string            `json:"runtime_principal_id,omitempty"`
+	ConfigPath          string            `json:"config_path"`
+	MCPServers          map[string]MCPDef `json:"mcp_servers,omitempty"`
+	IsOnboarded         bool              `json:"is_onboarded,omitempty"`
+	OnboardingState     string            `json:"onboarding_state,omitempty"`
 	// Aggregate raw-config facts preserve unknown entries the legacy parser drops.
 	inventoryRoutes *inventoryMCPRoutes
 	// scopedMCPServers are the MCP servers Claude Code reads outside its
@@ -530,10 +532,12 @@ type runtimeSessionTokenRequest struct {
 }
 
 type principalIdentityPayload struct {
-	Hostname   string `json:"hostname,omitempty"`
-	ConfigPath string `json:"config_path,omitempty"`
-	SourceType string `json:"source_type,omitempty"`
-	Derivation string `json:"derivation,omitempty"`
+	Hostname    string `json:"hostname,omitempty"`
+	OSUser      string `json:"os_user,omitempty"`
+	DefaultName bool   `json:"default_name,omitempty"`
+	ConfigPath  string `json:"config_path,omitempty"`
+	SourceType  string `json:"source_type,omitempty"`
+	Derivation  string `json:"derivation,omitempty"`
 }
 
 type runtimeSessionTokenResponse struct {
@@ -719,6 +723,7 @@ type managedAgentSummary struct {
 	SessionSourceType      string                            `json:"session_source_type"`
 	SessionSourceID        string                            `json:"session_source_id"`
 	SessionReference       string                            `json:"session_reference,omitempty"`
+	NameIsDefault          bool                              `json:"name_is_default,omitempty"`
 	EnrollmentHostname     string                            `json:"enrollment_hostname,omitempty"`
 	IdentityDerivation     string                            `json:"identity_derivation,omitempty"`
 	LifecycleState         string                            `json:"lifecycle_state"`
@@ -862,27 +867,31 @@ type remoteServerSyncResult struct {
 }
 
 type localEnrollmentState struct {
-	Level                string                 `json:"level,omitempty"`
-	ControlEnabled       bool                   `json:"control_enabled,omitempty"`
-	ImportedServers      []string               `json:"imported_servers,omitempty"`
-	MCPBackupPath        string                 `json:"mcp_backup_path,omitempty"`
-	ModelRoutingDisabled bool                   `json:"model_routing_disabled,omitempty"`
-	Unattended           bool                   `json:"unattended,omitempty"`
-	AgentName            string                 `json:"agent_name"`
-	DisplayName          string                 `json:"display_name,omitempty"`
-	RuntimePrincipalID   string                 `json:"runtime_principal_id"`
-	IdentitySalt         string                 `json:"identity_salt,omitempty"`
-	EnrollmentID         string                 `json:"enrollment_id,omitempty"`
-	ConfigPath           string                 `json:"config_path"`
-	ConfigExisted        bool                   `json:"config_existed"`
-	BackupPath           string                 `json:"backup_path"`
-	ManagedServerName    string                 `json:"managed_server_name"`
-	ManagedServerURL     string                 `json:"managed_server_url"`
-	ManagedControlWSURL  string                 `json:"managed_control_ws_url,omitempty"`
-	AppliedAt            time.Time              `json:"applied_at"`
-	RestoredAt           *time.Time             `json:"restored_at,omitempty"`
-	DiscoveredConfig     map[string]interface{} `json:"discovered_config,omitempty"`
-	ManagedConfig        map[string]interface{} `json:"managed_config,omitempty"`
+	// PendingPrior is the local ledger before a manual setup, for cancellation.
+	PendingPrior            *configImage           `json:"pending_prior,omitempty"`
+	CancelledLocallyPending bool                   `json:"cancelled_locally_pending,omitempty"`
+	ConfigWriteFiles        []string               `json:"config_write_files,omitempty"`
+	Level                   string                 `json:"level,omitempty"`
+	ControlEnabled          bool                   `json:"control_enabled,omitempty"`
+	ImportedServers         []string               `json:"imported_servers,omitempty"`
+	MCPBackupPath           string                 `json:"mcp_backup_path,omitempty"`
+	ModelRoutingDisabled    bool                   `json:"model_routing_disabled,omitempty"`
+	Unattended              bool                   `json:"unattended,omitempty"`
+	AgentName               string                 `json:"agent_name"`
+	DisplayName             string                 `json:"display_name,omitempty"`
+	RuntimePrincipalID      string                 `json:"runtime_principal_id"`
+	IdentitySalt            string                 `json:"identity_salt,omitempty"`
+	EnrollmentID            string                 `json:"enrollment_id,omitempty"`
+	ConfigPath              string                 `json:"config_path"`
+	ConfigExisted           bool                   `json:"config_existed"`
+	BackupPath              string                 `json:"backup_path"`
+	ManagedServerName       string                 `json:"managed_server_name"`
+	ManagedServerURL        string                 `json:"managed_server_url"`
+	ManagedControlWSURL     string                 `json:"managed_control_ws_url,omitempty"`
+	AppliedAt               time.Time              `json:"applied_at"`
+	RestoredAt              *time.Time             `json:"restored_at,omitempty"`
+	DiscoveredConfig        map[string]interface{} `json:"discovered_config,omitempty"`
+	ManagedConfig           map[string]interface{} `json:"managed_config,omitempty"`
 	// OffboardArchived checkpoints completed recovery/config restore/archive so
 	// cleanup can be retried even after its model credential has been deleted.
 	OffboardArchived bool `json:"offboard_archived,omitempty"`
@@ -989,6 +998,9 @@ func init() {
 	agentsCmd.AddCommand(agentsRemoveCmd)
 	agentsCmd.AddCommand(agentsMergeCmd)
 	agentsCmd.AddCommand(agentsStarterPolicyCmd)
+	agentsCmd.AddCommand(agentsDoctorCmd)
+	agentsDoctorCmd.Flags().Bool("clean", false, "remove identifiable orphaned entries from local files")
+	agentsOffboardCmd.Flags().Bool("local-only", false, "restore local settings without connecting to Preloop or revoking server credentials")
 	agentsCmd.AddCommand(agentsExtensionsCmd)
 	agentsCmd.AddCommand(newAgentsEnforcementCmd())
 
@@ -1045,8 +1057,12 @@ func init() {
 	agentsOffboardCmd.Flags().StringSlice("agents", nil, "offboard only the named agents")
 	agentsOffboardCmd.Flags().Bool("all", false, "offboard all enrolled agents")
 	agentsOffboardCmd.Flags().BoolVar(&offboardServerOnly, "server-only", false, "remove the Preloop side even when the local configuration is read-only and still holds the Preloop block (reported as not offboarded locally)")
+	agentsOffboardCmd.MarkFlagsMutuallyExclusive("local-only", "server-only")
 	agentsOffboardCmd.Flags().BoolVar(&offboardNoLoginRestore, "no-login-restore", false, "do not write the live subscription login back to this machine (for read-only or shared credential files; sign in again afterwards)")
-	agentsOffboardCmd.Flags().String("remove-model", offboardCleanupAsk, "remove other models from Preloop: ask, yes, or no (subscription hand-back always removes models sharing the login)")
+	agentsOffboardCmd.Flags().String("flow-action", "", "how to handle affected flows: cancel, keep, disable, or retarget (unattended default: keep)")
+	agentsOffboardCmd.Flags().String("target-agent", "", "eligible replacement agent ID for --flow-action retarget")
+	agentsOffboardCmd.Flags().String("target-model", "", "eligible replacement model ID for --flow-action retarget")
+	agentsOffboardCmd.Flags().String("remove-model", offboardCleanupAsk, "remove models and hand back their subscription login: ask, yes, or no (no keeps every model)")
 	agentsOffboardCmd.Flags().String("remove-mcp-servers", offboardCleanupAsk, "whether to remove eligible MCP servers from Preloop as part of offboarding: ask, yes, or no")
 	agentsRemoveCmd.Flags().BoolP("yes", "y", false, "skip the permanent-delete confirmation prompt")
 	agentsRemoveCmd.Flags().Bool("force", false, "allow deleting an agent that has recorded usage history")
@@ -1348,7 +1364,7 @@ func prepareAgentForEnrollment(
 		return agent, nil
 	}
 
-	defaultName := resolveAgentDisplayName(agent)
+	defaultName, _ := agentEnrollmentName(agent)
 	input, err := promptForTextInput(
 		reader,
 		writer,
@@ -1359,6 +1375,7 @@ func prepareAgentForEnrollment(
 	}
 	if strings.TrimSpace(input) != "" {
 		agent.DisplayName = strings.TrimSpace(input)
+		agent.explicitDisplayName = true
 	}
 	// Keep the normalized (possibly locally pinned) identity when renaming.
 	return agent, nil
@@ -2437,7 +2454,7 @@ func runAgentsRestore(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	state, err := loadLocalEnrollmentState(agent)
+	state, err := readLocalEnrollmentState(agent)
 	if err != nil {
 		return err
 	}
@@ -2520,6 +2537,24 @@ var offboardConfirmInput io.Reader = os.Stdin
 
 func runAgentsOffboard(cmd *cobra.Command, args []string) error {
 	autoApprove := isAutoApprove(cmd)
+	opts := offboardFlowOptions{interactive: !autoApprove}
+	opts.action, _ = cmd.Flags().GetString("flow-action")
+	opts.agentID, _ = cmd.Flags().GetString("target-agent")
+	opts.modelID, _ = cmd.Flags().GetString("target-model")
+	if err := opts.validate(); err != nil {
+		return err
+	}
+
+	if local, _ := cmd.Flags().GetBool("local-only"); local {
+		switch opts.action {
+		case "cancel":
+			cmd.Println("Cancelled without offboarding.")
+			return nil
+		case "disable", "retarget":
+			return errors.New("changing server-side flows requires a connection; omit --local-only")
+		}
+		return runLocalAgentCleanup(cmd, args, true, false)
+	}
 	runAll, _ := cmd.Flags().GetBool("all")
 	modelRemovalPolicy, err := cmd.Flags().GetString("remove-model")
 	if err != nil {
@@ -2541,7 +2576,10 @@ func runAgentsOffboard(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	discovered = appendRetiredEnrolledAgents(discovered)
+	discovered, err = withRecordedAgentPaths(discovered, cmd.ErrOrStderr())
+	if err != nil {
+		return err
+	}
 	if names, _ := cmd.Flags().GetStringSlice("agents"); len(names) > 0 {
 		if len(args) > 0 || runAll {
 			return errors.New("--agents cannot be combined with an agent argument or --all")
@@ -2566,7 +2604,7 @@ func runAgentsOffboard(cmd *cobra.Command, args []string) error {
 
 		var candidates []AgentConfig
 		for _, agent := range discovered {
-			if _, localErr := loadLocalEnrollmentState(agent); localErr == nil {
+			if _, localErr := readLocalEnrollmentState(agent); localErr == nil {
 				candidates = append(candidates, agent)
 			} else if detail, _ := getManagedAgentDetailForDiscovered(client, agent); detail != nil {
 				candidates = append(candidates, agent)
@@ -2597,7 +2635,7 @@ func runAgentsOffboard(cmd *cobra.Command, args []string) error {
 				}
 			}
 			for _, agent := range candidates {
-				if err := executeOffboard(agent, true, modelRemovalPolicy, serverRemovalPolicy); err != nil {
+				if err := executeOffboard(agent, true, modelRemovalPolicy, serverRemovalPolicy, opts); err != nil {
 					return err
 				}
 			}
@@ -2618,7 +2656,7 @@ func runAgentsOffboard(cmd *cobra.Command, args []string) error {
 					continue
 				}
 			}
-			if err := executeOffboard(agent, true, modelRemovalPolicy, serverRemovalPolicy); err != nil {
+			if err := executeOffboard(agent, true, modelRemovalPolicy, serverRemovalPolicy, opts); err != nil {
 				return err
 			}
 		}
@@ -2629,12 +2667,12 @@ func runAgentsOffboard(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	return executeOffboard(agent, autoApprove, modelRemovalPolicy, serverRemovalPolicy)
+	return executeOffboard(agent, autoApprove, modelRemovalPolicy, serverRemovalPolicy, opts)
 }
 
-func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, serverRemovalPolicy string) error {
+func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, serverRemovalPolicy string, opts offboardFlowOptions) error {
 	var backupPath string
-	state, err := loadLocalEnrollmentState(agent)
+	state, err := readLocalEnrollmentState(agent)
 	if err == nil {
 		backupPath = state.BackupPath
 	}
@@ -2644,14 +2682,14 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 		return fmt.Errorf("failed to create API client: %w", err)
 	}
 	if !client.IsAuthenticated() {
-		return fmt.Errorf("not authenticated - run 'preloop login' first")
+		return fmt.Errorf("not authenticated - run 'preloop login' or use --local-only to restore this machine")
 	}
 
 	var detail *managedAgentDetailResponse
 	detail, detailErr := getManagedAgentDetailForDiscovered(client, agent)
 	if detailErr != nil {
 		if !errors.Is(detailErr, errManagedAgentNotFound) && (isClaudeCodeAgent(agent) || isCodexCLIAgent(agent)) {
-			return errors.New("cannot verify subscription bindings; retry offboard when the account is reachable")
+			return errors.New("cannot verify subscription bindings; use --local-only to restore this machine or retry offboard when the account is reachable")
 		}
 		tried := strings.Join(runtimePrincipalIDCandidates(agent), ", ")
 		if tried == "" {
@@ -2667,6 +2705,27 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 		return fmt.Errorf("agent %q is not onboarded (no local state or remote managed agent found)", agent.Name)
 	}
 
+	input := bufio.NewReader(offboardConfirmInput)
+	choice := offboardFlowChoice{Action: opts.action}
+	if detail != nil {
+		choice, err = chooseOffboardFlows(client, detail.Agent.ID, opts, input, os.Stdout)
+		if err != nil {
+			return err
+		}
+	}
+	if choice.Action == "cancel" {
+		fmt.Println("Cancelled without offboarding.")
+		return nil
+	}
+	keepModels := modelRemovalPolicy == offboardCleanupNo || choice.Action == "keep" ||
+		(!opts.interactive && modelRemovalPolicy == offboardCleanupAsk)
+	if keepModels {
+		if choice.handbackPending {
+			return errors.New("a previous hand-back already sealed this login for local delivery; retry on the machine that requested it with --remove-model yes to finish recovery")
+		}
+		modelRemovalPolicy = offboardCleanupNo
+		fmt.Println("Keeping server-side models and credentials. If this machine needs a subscription login, sign in locally after offboarding.")
+	}
 	if !autoApprove {
 		var msg string
 		if state != nil && state.Level != "" {
@@ -2686,7 +2745,7 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 			)
 		}
 
-		confirmed, err := confirmActionAnswered(offboardConfirmInput, os.Stdout, msg)
+		confirmed, err := confirmActionAnswered(input, os.Stdout, msg)
 		if errors.Is(err, errNoConfirmationAnswer) {
 			return fmt.Errorf(
 				"not offboarded: the confirmation got no answer (no terminal on stdin); "+
@@ -2726,9 +2785,25 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 	var localLeftovers []string
 	// Also on a retry after --server-only: the Preloop side is gone by then,
 	// but the file is offboarded only once it no longer points at Preloop.
+	var disabled []string
+	if choice.Action == "disable" {
+		disabled = choice.IDs
+	}
+	applyFlows := len(choice.IDs) > 0 && (choice.Action == "disable" || choice.Action == "retarget")
+	var archiveChoice *offboardFlowChoice
+	if applyFlows && keepModels {
+		archiveChoice = &choice
+	}
 	if localPlan.needsManualRemoval() {
-		if _, err := handleSubscriptionLoginOnOffboard(client, agent, detail, os.Stdout, true); err != nil {
-			return err
+		if !keepModels && !applyFlows {
+			checked, err := handleSubscriptionLoginOnOffboard(client, agent, detail, os.Stdout, true, disabled)
+			if err != nil {
+				return err
+			}
+			if checked == subscriptionRestoreKept {
+				keepModels = true
+				modelRemovalPolicy = offboardCleanupNo
+			}
 		}
 		if offboardServerOnly {
 			fmt.Print(renderManualRemoval(resolveAgentDisplayName(agent), configAgent, localPlan, "", detectTermCaps(os.Stdout, false).Width))
@@ -2752,30 +2827,39 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 	archivedByEarlierRun := state != nil && state.OffboardArchived
 	if state == nil || !state.OffboardArchived {
 		switch {
-		case detail == nil:
-			// No server enrollment was found.
+		case detail == nil || keepModels:
+			// No subscription hand-back was requested.
 		default:
 			if (state == nil || !state.ModelRoutingDisabled) && !offboardNoLoginRestore && !(isClaudeCodeAgent(agent) && claudeLoginIsAccessOnly(agent)) {
 				if err := preflightClaudeOffboardStore(client, agent, detail); err != nil {
 					return fmt.Errorf("%w. If this machine cannot hold the login (a read-only or shared credentials file), rerun with --no-login-restore and sign in again afterwards", err)
 				}
 			}
+			if applyFlows {
+				if err := client.Patch(api.RESTPrefix+"/agents/"+detail.Agent.ID, map[string]any{"offboard_flows": choice}, nil); err != nil {
+					return fmt.Errorf("failed to apply flow choice: %w", err)
+				}
+				fmt.Printf("Applied %s to %d affected flows.\n", choice.Action, len(choice.IDs))
+			}
 			var recoveryErr error
-			recovery, recoveryErr = restoreSubscriptionLoginOnOffboard(client, agent, detail, os.Stdout)
+			recovery, recoveryErr = handleSubscriptionLoginOnOffboard(client, agent, detail, os.Stdout, false, disabled)
 			if recoveryErr != nil {
 				return recoveryErr
+			}
+			if recovery == subscriptionRestoreKept {
+				modelRemovalPolicy = offboardCleanupNo
 			}
 		}
 		// Strip the gateway key's pre-approval from ~/.claude.json while the
 		// managed settings (and therefore the key) are still readable. A
 		// malformed or read-only user config must not strand offboarding
 		// after credentials were recovered.
-		if state == nil || !state.ModelRoutingDisabled {
+		if state == nil || len(state.ConfigWriteFiles) == 0 && !state.ModelRoutingDisabled {
 			if err := removeClaudeAPIKeyApproval(agent); err != nil {
 				fmt.Printf("  Warning: could not remove the gateway key approval from Claude Code's user config: %v\n", err)
 			}
 		}
-		if isClaudeDesktopAgent(agent) && (state == nil || !state.ModelRoutingDisabled) {
+		if isClaudeDesktopAgent(agent) && (state == nil || len(state.ConfigWriteFiles) == 0 && !state.ModelRoutingDisabled) {
 			// The default onboarding installed Desktop's model route into the
 			// OS managed configuration; take it out again, or Desktop keeps
 			// asking the credential helper for a key after the agent is gone.
@@ -2786,6 +2870,20 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 			removeClaudeDesktopModelRoute(os.Stdin, os.Stdout, strings.TrimRight(client.BaseURL(), "/"), recordedPath, autoApprove)
 		}
 		switch {
+		case configReadOnly && state != nil && len(state.ConfigWriteFiles) > 0:
+			// A read-only primary file may coexist with writable hook, user
+			// MCP and control files. Restore those even for --server-only.
+			if err := visitConfigWrites(state, func(writes []configWrite) error {
+				var side []configWrite
+				for _, w := range writes {
+					if w.Path != configAgent.ConfigPath {
+						side = append(side, w)
+					}
+				}
+				return undoConfigWrites(side)
+			}); err != nil {
+				return partial(err)
+			}
 		case configReadOnly:
 			// The file was handled above (removed by the user, or reported
 			// as still present). Side registrations are removed best effort.
@@ -2815,8 +2913,24 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 			}
 		}
 
+		if configReadOnly && state != nil && len(state.ConfigWriteFiles) == 0 && state.BackupPath != "" && localPlan.Desired != nil {
+			// A legacy record may have no installed image. Save the verified
+			// removal plan now so edits between archive and local retry survive.
+			live, err := readConfigImage(configAgent.ConfigPath)
+			if err != nil {
+				return partial(err)
+			}
+			prior := live
+			prior.Data, err = encodeRecoveryDocument(configAgent.ConfigPath, localPlan.Desired)
+			if err != nil {
+				return partial(err)
+			}
+			if err := storeConfigWrites(state, []configWrite{{configAgent.ConfigPath, prior, live}}); err != nil {
+				return partial(err)
+			}
+		}
 		if detail != nil {
-			if err := archiveManagedAgentRecord(client, detail.Agent.ID); err != nil {
+			if err := archiveManagedAgentRecord(client, detail.Agent.ID, archiveChoice); err != nil {
 				return partial(err)
 			}
 			hadState := state != nil
@@ -2837,7 +2951,7 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 	// A retry after --server-only: the Preloop side is already archived, so
 	// the block above was skipped, but a file that has become writable since
 	// still holds the Preloop block and must be cleaned now.
-	if archivedByEarlierRun && !configReadOnly && localPlan.Readable && localPlan.StillManaged {
+	if archivedByEarlierRun && !configReadOnly && localPlan.Readable && (localPlan.StillManaged || len(state.ConfigWriteFiles) > 0) {
 		if strings.TrimSpace(state.BackupPath) != "" {
 			if _, err := restoreAgentFromBackupWithRuntimeCleanup(agent, state, !isClaudeCodeAgent(agent)); err != nil {
 				return partial(err)
@@ -2853,7 +2967,7 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 	}
 	// Revoke Claude's remote access before reporting local ownership conflicts.
 	// This also runs without a config backup and on archived cleanup retries.
-	if isClaudeCodeAgent(agent) && (state == nil || state.Level == "" || state.ControlEnabled) {
+	if isClaudeCodeAgent(agent) && (state == nil || len(state.ConfigWriteFiles) == 0 && (state.Level == "" || state.ControlEnabled)) {
 		if err := removeManagedAgentRuntimeArtifacts(agent); err != nil {
 			controlProbe := probeWriteTarget(configWriteTarget{Path: claudeControlConfigPath(), Role: writeRoleControl})
 			if controlProbe.Writable {
@@ -2867,11 +2981,11 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 	}
 	if detail != nil {
 		fmt.Printf(
-			"  Archived managed agent: %s (decommissioned; run 'preloop agents remove %s' to delete it permanently)\n",
+			"  Archived managed agent: %s (decommissioned; after handing back any retained subscription, run 'preloop agents remove %s' to delete it permanently)\n",
 			detail.Agent.ID,
 			detail.Agent.ID,
 		)
-		candidates, err := cleanupCandidatesForSetup(client, detail.Agent, state)
+		candidates, err := cleanupCandidatesForSetup(client, detail.Agent, state, modelRemovalPolicy, serverRemovalPolicy)
 		if err != nil {
 			return partial(err)
 		}
@@ -2906,6 +3020,9 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 		if err := removeLocalEnrollmentState(agent); err != nil {
 			return partial(err)
 		}
+		if err := discardConfigWrites(state, state.ConfigWriteFiles); err != nil {
+			return fmt.Errorf("local settings restored; could not remove private recovery files: %w", err)
+		}
 	}
 	if local.Clean {
 		fmt.Printf("✓ Offboarded %s\n", resolveAgentDisplayName(agent))
@@ -2934,9 +3051,9 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 	if strings.EqualFold(agent.Name, "Windsurf") {
 		fmt.Println("Windsurf is retired. Run preloop agents onboard Devin to onboard the replacement app.")
 	} else {
-		printMutatingCommandUndo(os.Stdout, fmt.Sprintf("preloop agents onboard %s", shellQuoteAgentName(resolveAgentDisplayName(agent))))
+		printMutatingCommandUndo(os.Stdout, fmt.Sprintf("preloop agents onboard %s", shellQuoteAgentName(agent.Name)))
 	}
-	if recovery == subscriptionRestoreNotApplicable && (state == nil || !state.ModelRoutingDisabled) && !offboardNoLoginRestore &&
+	if !keepModels && recovery == subscriptionRestoreNotApplicable && (state == nil || !state.ModelRoutingDisabled) && !offboardNoLoginRestore &&
 		isClaudeCodeAgent(agent) && detail != nil && detail.Agent.ModelGatewayConfigured {
 		printClaudeCodeOAuthOffboardNote(os.Stdout)
 	}
@@ -2961,9 +3078,43 @@ func restoreAgentFromBackup(agent AgentConfig, state *localEnrollmentState) (tim
 }
 
 func restoreAgentFromBackupWithRuntimeCleanup(agent AgentConfig, state *localEnrollmentState, cleanupRuntime bool) (time.Time, error) {
+	if state.RestoredAt != nil {
+		return *state.RestoredAt, nil
+	}
+	if len(state.ConfigWriteFiles) > 0 {
+		if err := restoreRecordedWrites(state); err != nil {
+			return time.Time{}, err
+		}
+		now := time.Now().UTC()
+		state.RestoredAt = &now
+		return now, nil
+	}
+	if state.OffboardArchived && len(state.ManagedConfig) == 0 && state.Level != "tools" {
+		// An archive with no installed image cannot establish which current
+		// values belonged to that enrollment. A whole backup may be stale.
+		changes, err := orphanedAgentConfig(agent, state.ManagedServerURL)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if err := cleanOrphanedAgentConfig(changes); err != nil {
+			return time.Time{}, err
+		}
+		now := time.Now().UTC()
+		state.RestoredAt = &now
+		return now, nil
+	}
 	backupBytes, err := os.ReadFile(state.BackupPath)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("failed to read backup: %w", err)
+	}
+	if len(state.ManagedConfig) > 0 && state.Level != "tools" {
+		writes, err := legacyConfigWrites(agent, state)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if err := undoConfigWrites(writes); err != nil {
+			return time.Time{}, err
+		}
 	}
 	shouldRestoreFile := state.ConfigExisted || len(bytes.TrimSpace(backupBytes)) > 0
 	if state.Level == "tools" && isClaudeCodeAgent(agent) && state.MCPBackupPath != "" {
@@ -2972,6 +3123,8 @@ func restoreAgentFromBackupWithRuntimeCleanup(agent AgentConfig, state *localEnr
 		if err := restoreToolsConfig(agent, state, backupBytes); err != nil {
 			return time.Time{}, err
 		}
+	} else if len(state.ManagedConfig) > 0 {
+		// Selective legacy recovery above has already restored this document.
 	} else if !shouldRestoreFile {
 		if err := os.Remove(agent.ConfigPath); err != nil && !os.IsNotExist(err) {
 			return time.Time{}, fmt.Errorf("failed to remove synthesized config: %w", err)
@@ -2986,14 +3139,26 @@ func restoreAgentFromBackupWithRuntimeCleanup(agent AgentConfig, state *localEnr
 			return time.Time{}, err
 		}
 	}
-	if state.MCPBackupPath != "" {
-		if err := restoreClaudeMCPEntry(agent, state); err != nil {
+	selectiveHooks := len(state.ManagedConfig) > 0 && state.Level != "tools" && (isClaudeCodeAgent(agent) || isCodexCLIAgent(agent))
+	if !selectiveHooks {
+		if state.MCPBackupPath != "" {
+			if err := restoreClaudeMCPEntry(agent, state); err != nil {
+				return time.Time{}, err
+			}
+		} else if err := removeClaudeCodeManagedMCPServer(agent); err != nil {
 			return time.Time{}, err
 		}
-	} else if err := removeClaudeCodeManagedMCPServer(agent); err != nil {
-		return time.Time{}, err
 	}
-	if state.Level != "tools" {
+	if selectiveHooks {
+		if isClaudeCodeAgent(agent) {
+			if err := removeHumanItems(); err != nil {
+				return time.Time{}, err
+			}
+		}
+		if err := removePermissionHookCredential(agent); err != nil {
+			return time.Time{}, err
+		}
+	} else if state.Level != "tools" {
 		if err := removeApprovalHooks(agent, nil); err != nil {
 			return time.Time{}, err
 		}
@@ -3003,10 +3168,13 @@ func restoreAgentFromBackupWithRuntimeCleanup(agent AgentConfig, state *localEnr
 	return now, nil
 }
 
-func archiveManagedAgentRecord(client *api.Client, agentID string) error {
+func archiveManagedAgentRecord(client *api.Client, agentID string, choice *offboardFlowChoice) error {
 	request := map[string]interface{}{
 		"lifecycle_action": "decommission",
 		"reason":           "offboarded via preloop CLI",
+	}
+	if choice != nil {
+		request["offboard_flows"] = choice
 	}
 	var response managedAgentSummary
 	if err := client.Patch(api.RESTPrefix+"/agents/"+agentID, request, &response); err != nil {
@@ -3132,7 +3300,7 @@ func removeLocalEnrollmentState(agent AgentConfig) error {
 	return nil
 }
 
-func collectOffboardCleanupCandidates(client *api.Client, current managedAgentSummary) ([]offboardCleanupCandidate, error) {
+func collectOffboardCleanupCandidates(client *api.Client, current managedAgentSummary, includeModels bool) ([]offboardCleanupCandidate, error) {
 	allAgents, err := listManagedAgents(client)
 	if err != nil {
 		return nil, err
@@ -3152,15 +3320,6 @@ func collectOffboardCleanupCandidates(client *api.Client, current managedAgentSu
 	serversByName := make(map[string]mcpServerResponse, len(serverIndex))
 	for _, server := range serverIndex {
 		serversByName[server.Name] = server
-	}
-
-	var modelIndex []aiModelResponse
-	if err := client.Get(api.RESTPrefix+"/ai-models", &modelIndex); err != nil {
-		return nil, fmt.Errorf("failed to list AI models: %w", err)
-	}
-	var flows []flowSummaryResponse
-	if err := client.Get(api.RESTPrefix+"/flows?limit=1000", &flows); err != nil {
-		return nil, fmt.Errorf("failed to list flows: %w", err)
 	}
 
 	candidates := make([]offboardCleanupCandidate, 0, len(current.ManagedMCPServers)+1)
@@ -3189,6 +3348,16 @@ func collectOffboardCleanupCandidates(client *api.Client, current managedAgentSu
 		})
 	}
 
+	var modelIndex []aiModelResponse
+	var flows []flowSummaryResponse
+	if includeModels {
+		if err := client.Get(api.RESTPrefix+"/ai-models", &modelIndex); err != nil {
+			return nil, fmt.Errorf("failed to list AI models: %w", err)
+		}
+		if err := client.Get(api.RESTPrefix+"/flows?limit=1000", &flows); err != nil {
+			return nil, fmt.Errorf("failed to list flows: %w", err)
+		}
+	}
 	for _, model := range modelIndex {
 		owner, _ := model.MetaData["managed_agent_id"].(string)
 		if !model.editableForOnboarding() || (strings.TrimSpace(owner) != current.ID && !subscriptionOwnedByAgent(model, current.ID)) {
@@ -3447,6 +3616,13 @@ func sortedServerNames(servers map[string]MCPDef) []string {
 }
 
 func issueRuntimeSessionToken(client *api.Client, agent AgentConfig, allowedServers []string) (*runtimeSessionTokenResponse, error) {
+	name, useDefault := agentEnrollmentName(agent)
+	identity := principalIdentityForAgent(agent)
+	identity.DefaultName = useDefault
+	if deviceProbes.Username != nil {
+		osUser, _ := deviceProbes.Username()
+		identity.OSUser = truncateRunes(strings.TrimSpace(osUser), 128)
+	}
 	serverNames := append([]string(nil), allowedServers...)
 	sort.Strings(serverNames)
 
@@ -3455,12 +3631,12 @@ func issueRuntimeSessionToken(client *api.Client, agent AgentConfig, allowedServ
 		SessionSourceID:      runtimeSessionInstanceIDForAgent(agent),
 		SessionReference:     filepath.Clean(agent.ConfigPath),
 		RuntimePrincipalID:   runtimePrincipalIDForAgent(agent),
-		RuntimePrincipalName: runtimePrincipalNameForAgent(agent),
+		RuntimePrincipalName: name,
 		AgentKind:            managedAgentKindForAgent(agent.Name),
 		ExpiresInMinutes:     120,
 		Scopes:               []string{"mcp:read", "mcp:write"},
 		AllowedMCPServers:    serverNames,
-		PrincipalIdentity:    principalIdentityForAgent(agent),
+		PrincipalIdentity:    identity,
 		DesktopEndpointID:    localDesktopEndpointID(),
 	}
 
@@ -3479,8 +3655,23 @@ func resolveAgentDisplayName(agent AgentConfig) string {
 	return strings.TrimSpace(agent.Name)
 }
 
+// agentEnrollmentName returns a host-qualified default for a fresh enrollment.
+func agentEnrollmentName(agent AgentConfig) (string, bool) {
+	name := resolveAgentDisplayName(agent)
+	if agent.explicitDisplayName || name != strings.TrimSpace(agent.Name) {
+		return name, false
+	}
+	if state, err := loadLocalEnrollmentState(agent); err == nil && strings.TrimSpace(state.DisplayName) != "" {
+		return strings.TrimSpace(state.DisplayName), false
+	}
+	if host, unavailable := enrollmentHostnameLabel(); !unavailable {
+		return name + " on " + host, true
+	}
+	return name, false
+}
+
 func normalizeDiscoveredAgent(agent AgentConfig) AgentConfig {
-	if state, err := loadLocalEnrollmentState(agent); err == nil {
+	if state, err := readLocalEnrollmentState(agent); err == nil {
 		if strings.TrimSpace(state.DisplayName) != "" {
 			agent.DisplayName = strings.TrimSpace(state.DisplayName)
 		}
@@ -3610,7 +3801,7 @@ func principalIdentityForAgent(agent AgentConfig) *principalIdentityPayload {
 }
 
 func identitySaltForAgent(agent AgentConfig) string {
-	if state, err := loadLocalEnrollmentState(agent); err == nil {
+	if state, err := readLocalEnrollmentState(agent); err == nil {
 		return strings.TrimSpace(state.IdentitySalt)
 	}
 	return ""
@@ -4781,7 +4972,12 @@ func removeCodexManagedGatewaySelection(
 ) (managedMCPEnrollmentPlan, error) {
 	if strings.EqualFold(strings.TrimSpace(lookupString(plan.ManagedDocument, "model_provider")), "preloop") {
 		delete(plan.ManagedDocument, "model_provider")
-		delete(plan.ManagedDocument, "model_providers")
+		if providers, ok := asObjectMap(plan.ManagedDocument["model_providers"]); ok {
+			delete(providers, "preloop")
+			if len(providers) == 0 {
+				delete(plan.ManagedDocument, "model_providers")
+			}
+		}
 		plan.ManagedDocument["model"] = normalizeCodexDirectModelValue(plan.ManagedDocument["model"])
 	}
 	plan.ManagedModelAlias = ""
@@ -5132,38 +5328,6 @@ func restoreClaudeGatewayEnvFromOriginal(
 			"  Note: Restored Claude Code's local Anthropic auth/model settings because Preloop gateway live validation failed. MCP remains onboarded. %s\n",
 			claudeSubscriptionRecoveryAdvice(),
 		) //nolint:errcheck
-	}
-	return nil
-}
-
-func recoverManagedGatewayAfterLiveValidationFailure(
-	agent AgentConfig,
-	originalBytes []byte,
-	writer io.Writer,
-) error {
-	if isClaudeCodeAgent(agent) {
-		if err := restoreClaudeGatewayEnvFromOriginal(agent, originalBytes, nil); err != nil {
-			return err
-		}
-		if writer != nil {
-			fmt.Fprintln(writer, "  Model routing was restored to the previous settings after failed gateway validation; enrollment is retained.") //nolint:errcheck
-		}
-		return nil
-	}
-	if isCodexCLIAgent(agent) {
-		return restoreCodexGatewaySelectionFromOriginal(agent, originalBytes, writer)
-	}
-	if isGeminiCLIAgent(agent) {
-		return restoreGeminiGatewaySelectionFromOriginal(agent, originalBytes, writer)
-	}
-	if isOpenCodeAgent(agent) {
-		return restoreOpenCodeGatewaySelectionFromOriginal(agent, originalBytes, writer)
-	}
-	if isHermesAgent(agent) {
-		return restoreHermesGatewaySelectionFromOriginal(agent, originalBytes, writer)
-	}
-	if isOpenClawAgent(agent) {
-		return restoreOpenClawGatewaySelectionFromOriginal(agent, originalBytes, writer)
 	}
 	return nil
 }
@@ -5756,7 +5920,7 @@ func generateIdentitySalt() (string, error) {
 }
 
 func persistIdentitySalt(agent AgentConfig, salt string) error {
-	state, err := loadLocalEnrollmentState(agent)
+	state, err := readLocalEnrollmentState(agent)
 	if err != nil {
 		state = &localEnrollmentState{
 			AgentName:          agent.Name,
@@ -5771,7 +5935,7 @@ func persistIdentitySalt(agent AgentConfig, salt string) error {
 }
 
 func pinLocalRuntimePrincipalID(agent AgentConfig, principalID string) error {
-	state, err := loadLocalEnrollmentState(agent)
+	state, err := readLocalEnrollmentState(agent)
 	if err != nil {
 		return nil
 	}
@@ -5852,7 +6016,7 @@ func ensureManagedAgentIdentityReady(
 	// A hostname change must not replace the identity of this installation.
 	// Read the pin from local state rather than trusting an arbitrary ID on
 	// the discovered config, and prefer it even if a derived ID also exists.
-	localState, localStateErr := loadLocalEnrollmentState(agent)
+	localState, localStateErr := readLocalEnrollmentState(agent)
 	hasLocalState := localStateErr == nil
 	pinnedID := ""
 	if hasLocalState {
@@ -6474,14 +6638,32 @@ func restoreManagedEnrollmentRecord(
 }
 
 func createLocalEnrollmentBackup(agent AgentConfig, configExisted bool, originalBytes []byte, plan managedMCPEnrollmentPlan) (*localEnrollmentState, error) {
-	if existingState, err := loadLocalEnrollmentState(agent); err == nil {
+	return enrollmentBackup(agent, configExisted, originalBytes, plan, false)
+}
+
+func enrollmentBackup(agent AgentConfig, configExisted bool, originalBytes []byte, plan managedMCPEnrollmentPlan, fresh bool) (*localEnrollmentState, error) {
+	existingState, err := readLocalEnrollmentState(agent)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if !fresh && err == nil && !existingState.OffboardArchived && existingState.RestoredAt == nil {
 		if strings.TrimSpace(existingState.BackupPath) != "" {
 			if _, statErr := os.Stat(existingState.BackupPath); statErr == nil {
 				discoveredConfig := existingState.DiscoveredConfig
 				if len(discoveredConfig) == 0 {
 					discoveredConfig = plan.SanitizedDiscovered
 				}
+				if len(existingState.ConfigWriteFiles) == 0 && len(existingState.ManagedConfig) > 0 {
+					writes, err := legacyConfigWrites(agent, existingState)
+					if err != nil {
+						return nil, err
+					}
+					if err := storeConfigWrites(existingState, writes); err != nil {
+						return nil, err
+					}
+				}
 				return &localEnrollmentState{
+					ConfigWriteFiles:                 existingState.ConfigWriteFiles,
 					Level:                            previousOnboardingLevel(existingState),
 					ControlEnabled:                   existingState.ControlEnabled || (existingState.Level == "" && existingState.ManagedControlWSURL != ""),
 					ImportedServers:                  existingState.ImportedServers,
@@ -6505,36 +6687,47 @@ func createLocalEnrollmentBackup(agent AgentConfig, configExisted bool, original
 			}
 		}
 	}
-	baseDir, err := config.GetConfigDir()
-	if err != nil {
-		return nil, err
-	}
-	runtimePrincipalID := runtimePrincipalIDForAgent(agent)
-	backupDir := filepath.Join(baseDir, "agents", "backups", runtimePrincipalID)
-	if err := os.MkdirAll(backupDir, 0700); err != nil {
-		return nil, fmt.Errorf("failed to create backup directory: %w", err)
-	}
-	backupPath := filepath.Join(
-		backupDir,
-		fmt.Sprintf("%s-%s", time.Now().UTC().Format("20060102T150405Z"), filepath.Base(agent.ConfigPath)),
-	)
-	if err := os.WriteFile(backupPath, originalBytes, 0600); err != nil {
-		return nil, fmt.Errorf("failed to write backup: %w", err)
-	}
-	return &localEnrollmentState{
+	state := &localEnrollmentState{
 		AgentName:           agent.Name,
 		DisplayName:         resolveAgentDisplayName(agent),
-		RuntimePrincipalID:  runtimePrincipalID,
+		RuntimePrincipalID:  runtimePrincipalIDForAgent(agent),
 		ConfigPath:          agent.ConfigPath,
 		ConfigExisted:       configExisted,
-		BackupPath:          backupPath,
 		ManagedServerName:   plan.ManagedServerName,
 		ManagedServerURL:    plan.ManagedServerURL,
 		ManagedControlWSURL: plan.ManagedControlWSURL,
 		AppliedAt:           time.Now().UTC(),
 		DiscoveredConfig:    plan.SanitizedDiscovered,
 		ManagedConfig:       plan.SanitizedManaged,
-	}, nil
+	}
+	if existingState != nil && existingState.RestoredAt == nil && len(existingState.ConfigWriteFiles) > 0 &&
+		(existingState.CancelledLocallyPending || existingState.OffboardArchived) {
+		// The server may have archived the agent while the host was still
+		// read-only. Keep ownership of outstanding writes on reactivation.
+		state.ConfigExisted = existingState.ConfigExisted
+		state.BackupPath = existingState.BackupPath
+		state.ConfigWriteFiles = existingState.ConfigWriteFiles
+		state.MCPBackupPath = existingState.MCPBackupPath
+		return state, nil
+	}
+	baseDir, err := config.GetConfigDir()
+	if err != nil {
+		return nil, err
+	}
+	backupDir := filepath.Join(baseDir, "agents", "backups", state.RuntimePrincipalID)
+	if err := os.MkdirAll(backupDir, 0700); err != nil {
+		return nil, fmt.Errorf("failed to create backup directory: %w", err)
+	}
+	backup, err := os.CreateTemp(backupDir, "*-"+filepath.Base(agent.ConfigPath))
+	if err != nil {
+		return nil, err
+	}
+	state.BackupPath = backup.Name()
+	_, err = backup.Write(originalBytes)
+	if err := errors.Join(err, backup.Close()); err != nil {
+		return nil, fmt.Errorf("failed to write backup: %w", err)
+	}
+	return state, nil
 }
 
 func saveLocalEnrollmentState(state *localEnrollmentState) error {
@@ -6613,6 +6806,9 @@ func readLocalEnrollmentState(agent AgentConfig) (*localEnrollmentState, error) 
 		return nil, err
 	}
 	data, err := os.ReadFile(statePath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
 	if err != nil {
 		legacyPath, legacyPathErr := legacyLocalEnrollmentStatePath(agent)
 		if legacyPathErr != nil {

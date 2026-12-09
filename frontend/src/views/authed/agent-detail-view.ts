@@ -1,3 +1,4 @@
+import { confirmAgentOffboard } from '../../components/agent-offboard-dialog';
 import { claimedBadge } from '../../utils/claimed-identity';
 import '../../components/approval-readiness';
 import { REST_API_PREFIX } from '../../api-path';
@@ -3008,7 +3009,7 @@ export class AgentDetailView extends LitElement {
     }
     this.actionLoading = true;
     try {
-      await removeAccountAgent(this.agentId);
+      await removeAccountAgent(this.agentId, { detachSubscriptions: true });
       window.location.href = '/console/agents';
     } catch (error) {
       console.error('Failed to remove managed agent:', error);
@@ -3032,19 +3033,25 @@ export class AgentDetailView extends LitElement {
       return;
     }
     const wording = AGENT_LIFECYCLE_WORDING[lifecycleAction];
-    const confirmed = await confirmDialog({
-      title: `${wording.title} agent`,
-      message: `${wording.title} ${this.agent.display_name}?`,
-      detail: wording.detail,
-      confirmLabel: wording.title,
-      variant: lifecycleAction === 'decommission' ? 'danger' : 'primary',
-    });
-    if (!confirmed) {
+    const decision =
+      lifecycleAction === 'decommission'
+        ? await confirmAgentOffboard(this.agentId, this.agent.display_name)
+        : (await confirmDialog({
+              title: `${wording.title} agent`,
+              message: `${wording.title} ${this.agent.display_name}?`,
+              detail: wording.detail,
+              confirmLabel: wording.title,
+              variant: 'primary',
+            }))
+          ? {}
+          : null;
+    if (!decision) {
       return;
     }
     this.actionLoading = true;
     try {
       await updateAccountAgent(this.agentId, {
+        ...decision,
         lifecycle_action: lifecycleAction,
         reason: agentLifecycleReason(lifecycleAction, 'agent page'),
       });

@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 from typing import Annotated, Any, Literal, Optional
 
+from preloop.services.agent_offboard_flows import offboard_flows
 from preloop.services.fleet_findings import evaluate_fleet_findings
 from preloop.schemas.ai_model import (
     ANTHROPIC_CLAUDE_CODE_OAUTH_TYPE,
@@ -87,6 +88,7 @@ from preloop.schemas.weekly_report import (
 )
 
 from preloop.schemas.gateway_usage import (
+    OffboardFlowPlan,
     AccountManagedAgentListResponse,
     AccountGatewayUsageSearchResponse,
     AccountGatewayUsageSummaryResponse,
@@ -148,6 +150,7 @@ from preloop.services.analytics_history import (
     history_cutoff,
     require_session_history,
 )
+from preloop.services.approval_review import EMAIL_CONTENT_SETTING
 from preloop.services.account_realtime import (
     ACCOUNT_TOPIC_MANAGED_AGENTS,
     ACCOUNT_TOPIC_AUDIT,
@@ -1342,6 +1345,7 @@ class AccountDetailsResponse(BaseModel):
             "online private runner."
         ),
     )
+    approval_email_held_content: bool = False
     hosted_minutes_remaining: Optional[int] = Field(
         default=None,
         description=(
@@ -1426,6 +1430,11 @@ class AccountDetailsUpdate(BaseModel):
             "the literal 'server' for Preloop hosted; null for any "
             "online private runner."
         ),
+    )
+
+    approval_email_held_content: Optional[bool] = Field(
+        default=None,
+        description="Include hold excerpts in approval emails to eligible approvers.",
     )
 
     @field_validator("default_runner_pool", mode="before")
@@ -1513,6 +1522,8 @@ async def get_account_details(
     return AccountDetailsResponse(
         id=str(account.id),
         organization_name=account.organization_name,
+        approval_email_held_content=(account.meta_data or {}).get(EMAIL_CONTENT_SETTING)
+        is True,
         default_runner_pool=getattr(account, "default_runner_pool", None),
         hosted_minutes_remaining=getattr(account, "hosted_minutes_remaining", None),
         created_at=account.created_at.isoformat(),
@@ -1687,6 +1698,13 @@ async def update_account_details(
     )
     # Update account
     update_dict = update_data.model_dump(exclude_unset=True)
+    include_content = update_dict.pop(EMAIL_CONTENT_SETTING, None)
+    if include_content is not None:
+        account = crud_account.lock_for_update(db, account_id=account.id)
+        update_dict["meta_data"] = {
+            **(account.meta_data or {}),
+            EMAIL_CONTENT_SETTING: include_content,
+        }
     updated_account = crud_account.update(db=db, db_obj=account, obj_in=update_dict)
     db.commit()
     db.refresh(updated_account)
@@ -1694,6 +1712,10 @@ async def update_account_details(
     return AccountDetailsResponse(
         id=str(updated_account.id),
         organization_name=updated_account.organization_name,
+        approval_email_held_content=(updated_account.meta_data or {}).get(
+            EMAIL_CONTENT_SETTING
+        )
+        is True,
         default_runner_pool=getattr(updated_account, "default_runner_pool", None),
         hosted_minutes_remaining=getattr(
             updated_account, "hosted_minutes_remaining", None
@@ -3065,6 +3087,7 @@ def _link_discovery_candidates(
             agent_kind=agent.agent_kind,
             managed_agent_id=agent.id,
             config_path_hash=payload.config_path_hash,
+            os_user=agent.enrollment_os_user,
             os_family=payload.os_family,
             cli_version=payload.cli_version,
         )
@@ -3273,6 +3296,25 @@ async def restore_account_managed_agent_enrollment(
     )
 
 
+@router.get("/agents/{agent_id}/offboard-flows")
+@require_permission("manage_own_agents")
+def preview_agent_offboard_flows(
+    agent_id: UUID,
+    agent_cursor: UUID | None = None,
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> OffboardFlowPlan:
+    """List affected flows and eligible replacements before offboarding."""
+    ensure_permission_in_oss(db, current_user, "manage_own_agents")
+    ensure_can_manage_agent(db, current_user, str(agent_id))
+    agent = crud_managed_agent.get_for_account(
+        db, account_id=str(current_user.account_id), agent_id=str(agent_id)
+    )
+    if agent is None:
+        raise HTTPException(404, "Managed agent not found")
+    return offboard_flows(db, current_user, agent, agent_cursor=agent_cursor)
+
+
 @router.patch("/agents/{agent_id}", response_model=ManagedAgentSummary)
 @require_permission("manage_own_agents")
 async def update_account_managed_agent(
@@ -3304,6 +3346,10 @@ async def update_account_managed_agent(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Managed agent not found"
         )
+    if update.offboard_flows is not None:
+        if update.lifecycle_action not in {None, "decommission"}:
+            raise HTTPException(422, "Flow choices apply only to offboarding")
+        offboard_flows(db, current_user, agent, update.offboard_flows)
     prior_lifecycle_state = agent.lifecycle_state
     previous_owner_user_id = str(agent.owner_user_id) if agent.owner_user_id else None
     previous_display_name = agent.display_name
@@ -3382,6 +3428,7 @@ async def update_account_managed_agent(
         display_name=update.display_name,
         set_display_name=set_display_name,
         lifecycle_state=lifecycle_state,
+        retain_subscription_ownership=should_revoke_runtime_access,
         lifecycle_reason=update.reason,
         tags=update.tags,
         set_tags=set_tags,
@@ -3530,9 +3577,15 @@ async def delete_account_managed_agent(
     agent_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
     request: Request,
+    detach_subscriptions: Annotated[
+        bool,
+        Query(
+            description="Detach the agent and retain its subscription models and logins."
+        ),
+    ] = False,
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
-):
+) -> dict[str, str]:
     """Remove one managed-agent registry entry without touching the actual agent."""
     await run_db_off_loop(
         lambda: ensure_permission_in_oss(db, current_user, "manage_own_agents")
@@ -3546,15 +3599,30 @@ async def delete_account_managed_agent(
             status_code=status.HTTP_404_NOT_FOUND, detail="Managed agent not found"
         )
 
-    if crud_ai_model.agent_subscription_model_ids(
-        db, account_id=account.id, agent_id=agent.id
-    ):
+    subscriptions = crud_ai_model.agent_subscription_models(
+        db, account_id=account.id, agent_id=agent.id, for_update=detach_subscriptions
+    )
+    if subscriptions and not detach_subscriptions:
         raise HTTPException(
             409,
             detail="This agent holds a subscription login. Run preloop agents "
-            "offboard on the enrolled machine before removing the agent. "
-            "Its local login can only be restored on that machine.",
+            "offboard <agent> --remove-model yes on the enrolled machine "
+            "before removing the agent. If flows still use this login, "
+            "choose --flow-action disable or --flow-action retarget. "
+            "To keep the models and login in Preloop, retry removal with "
+            "detach_subscriptions=true.",
         )
+
+    if any(
+        model.credentials_secret.subscription_return_started for model in subscriptions
+    ):
+        raise HTTPException(
+            409,
+            detail="Finish the pending subscription hand-back on the enrolled machine.",
+        )
+    crud_ai_model.detach_agent_subscription_tags(
+        agent_id=agent.id, subscriptions=subscriptions
+    )
 
     display_name = agent.display_name
     session_source_type = agent.session_source_type
@@ -3586,6 +3654,7 @@ async def delete_account_managed_agent(
             "session_source_id": session_source_id,
             "previous_lifecycle_state": previous_lifecycle_state,
             "revoked_credentials": revoked_keys,
+            "retained_subscription_models": [str(model.id) for model in subscriptions],
             "session_history_retained": True,
             "local_configuration_restored": False,
         },
@@ -3608,6 +3677,13 @@ async def delete_account_managed_agent(
             },
         )
     )
+    if subscriptions:
+        return {
+            "message": (
+                "Managed agent removed. Subscription models and their flow "
+                "selections were retained."
+            )
+        }
     return {"message": "Managed agent removed"}
 
 

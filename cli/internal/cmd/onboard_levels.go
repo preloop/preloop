@@ -266,7 +266,7 @@ func backupClaudeMCPEntry(agent AgentConfig, state *localEnrollmentState) error 
 	if entry, ok := servers["preloop"]; ok {
 		backup["entry"] = entry
 	}
-	path := filepath.Join(filepath.Dir(state.BackupPath), "claude-mcp-backup.json")
+	path := state.BackupPath + ".mcp.json"
 	if err := writeJSONDocument(path, backup); err != nil {
 		return err
 	}
@@ -318,28 +318,19 @@ func recordSetupLevel(state *localEnrollmentState, opts managedEnrollmentOptions
 	}
 }
 
-func cleanupCandidatesForSetup(client *api.Client, agent managedAgentSummary, state *localEnrollmentState) ([]offboardCleanupCandidate, error) {
-	if state == nil || state.Level == "" {
-		return collectOffboardCleanupCandidates(client, agent)
+func cleanupCandidatesForSetup(client *api.Client, agent managedAgentSummary, state *localEnrollmentState, modelPolicy, serverPolicy string) ([]offboardCleanupCandidate, error) {
+	includeModels := modelPolicy != offboardCleanupNo
+	if state != nil && state.Level != "" {
+		agent.ManagedMCPServers = state.ImportedServers
+		includeModels = includeModels && !state.ModelRoutingDisabled
 	}
-	agent.ManagedMCPServers = state.ImportedServers
-	if state.ModelRoutingDisabled && len(state.ImportedServers) == 0 {
+	if serverPolicy == offboardCleanupNo {
+		agent.ManagedMCPServers = nil
+	}
+	if !includeModels && len(agent.ManagedMCPServers) == 0 {
 		return nil, nil
 	}
-	candidates, err := collectOffboardCleanupCandidates(client, agent)
-	if err != nil {
-		return nil, err
-	}
-	if state.ModelRoutingDisabled {
-		servers := candidates[:0]
-		for _, candidate := range candidates {
-			if candidate.Kind == "mcp_server" {
-				servers = append(servers, candidate)
-			}
-		}
-		return servers, nil
-	}
-	return candidates, nil
+	return collectOffboardCleanupCandidates(client, agent, includeModels)
 }
 
 // Restore the user's original bytes when possible. If another setting changed

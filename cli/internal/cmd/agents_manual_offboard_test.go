@@ -59,7 +59,7 @@ func runOffboardRig(t *testing.T, agent AgentConfig) (string, error) {
 	t.Helper()
 	var runErr error
 	out := captureStdout(t, func() error {
-		runErr = executeOffboard(agent, true, offboardCleanupNo, offboardCleanupNo)
+		runErr = executeOffboard(agent, true, offboardCleanupNo, offboardCleanupNo, offboardFlowOptions{})
 		return nil
 	})
 	return out, runErr
@@ -272,7 +272,7 @@ func TestOffboardCleanupOffersOnlyModelsCreatedForThisAgent(t *testing.T) {
 	}
 	candidates, err := collectOffboardCleanupCandidates(rig.client(), managedAgentSummary{
 		ID: "agent-1", DisplayName: "Claude Code", LatestModelAlias: "example/example-flash",
-	})
+	}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestOffboardCleanupOffersOnlyModelsCreatedForThisAgent(t *testing.T) {
 	}
 	candidates, err = collectOffboardCleanupCandidates(rig.client(), managedAgentSummary{
 		ID: "agent-1", DisplayName: "Claude Code", LatestModelAlias: "anthropic/claude-sonnet-4-5",
-	})
+	}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,9 +389,18 @@ func TestServerOnlyKeepsTheBackupForTheLaterLocalRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("retry: %v\n%s", err, out)
 	}
-	data, _ := os.ReadFile(home.settings)
-	if string(data) != manualRigOriginalSettings {
-		t.Fatalf("the backup was not restored:\n%s", data)
+	restored, err := loadJSONDocument(home.settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := recoveryDocument(home.settings, []byte(manualRigOriginalSettings))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// In the interval since the original backup the user added KEEP_ME.
+	ensureObjectChild(original, "env")["KEEP_ME"] = "1"
+	if !configValuesEqual(restored, original) {
+		t.Fatal("the user's previous route and later edit were not both restored")
 	}
 	if !strings.Contains(out, "✓ Offboarded Claude Code") || strings.Contains(out, "no backup was found") {
 		t.Fatalf("output:\n%s", out)
@@ -417,7 +426,7 @@ func TestOffboardIncludesCreatedFamilyRowsWithoutOAuthMetadata(t *testing.T) {
 		}
 		rig.models = append(rig.models, map[string]any{"id": id, "name": id, "meta_data": meta, "description": desc})
 	}
-	candidates, err := collectOffboardCleanupCandidates(rig.client(), managedAgentSummary{ID: "agent-1"})
+	candidates, err := collectOffboardCleanupCandidates(rig.client(), managedAgentSummary{ID: "agent-1"}, true)
 	if err != nil {
 		t.Fatal(err)
 	}

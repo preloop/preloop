@@ -690,16 +690,11 @@ func onboardingCompletionHeadline(
 	}
 }
 
-// liveValidationRollbackError marks an enrollment whose live validation
-// failed hard enough that the managed model gateway configuration was rolled
-// back to the pre-onboarding provider. MCP onboarding remains applied, but
-// managed model routing is NOT active and “preloop agents validate <agent>
-// --live“ can never succeed until the agent is re-onboarded. Single-agent
-// invocations must exit non-zero on this error; batch flows record the agent
-// as failed in the summary.
+// liveValidationRollbackError identifies a definitive probe failure during setup.
 type liveValidationRollbackError struct {
-	AgentName string
-	Err       error
+	AgentName     string
+	AgentSelector string
+	Err           error
 }
 
 func (e *liveValidationRollbackError) Error() string {
@@ -708,11 +703,11 @@ func (e *liveValidationRollbackError) Error() string {
 		message += ": " + cause
 	}
 	return fmt.Sprintf(
-		"%s; model routing was reverted for %s. To fix: %s, then re-run: preloop agents onboard %s",
+		"%s; onboarding failed for %s. To fix: %s, then re-run: preloop agents onboard %s",
 		message,
 		e.AgentName,
 		liveValidationFix(e.Err),
-		shellQuoteAgentName(e.AgentName),
+		shellQuoteAgentName(e.AgentSelector),
 	)
 }
 
@@ -5055,7 +5050,7 @@ func managedRuntimeControlReadinessError(agent AgentConfig, validation map[strin
 	if validation["control_plugin_verified"] == true && validation["control_channel_configured"] == true {
 		return nil
 	}
-	return fmt.Errorf("%s onboarding is incomplete: Agent Control is not ready (%v); fix the control plugin failure and rerun preloop agents onboard %s", resolveAgentDisplayName(agent), validation["control_plugin_verification"], shellQuoteAgentName(resolveAgentDisplayName(agent)))
+	return fmt.Errorf("%s onboarding is incomplete: Agent Control is not ready (%v); fix the control plugin failure and rerun preloop agents onboard %s", resolveAgentDisplayName(agent), validation["control_plugin_verification"], shellQuoteAgentName(agent.Name))
 }
 
 func managedAgentControlSidecarPython() (string, error) {
@@ -6904,12 +6899,9 @@ func updateClaudeUserMCPRegistration(agent AgentConfig, baseURL, token string) e
 	}
 	// Local scope lives under the current project in the user document.
 	// Project scope uses .mcp.json at the same root used by Claude's CLI.
-	root, err := os.Getwd()
+	root, err := claudeMCPProjectRoot()
 	if err != nil {
 		return err
-	}
-	if data, err := exec.Command("git", "-C", root, "rev-parse", "--show-toplevel").Output(); err == nil {
-		root = strings.TrimSpace(string(data))
 	}
 	projectPath := filepath.Join(root, ".mcp.json")
 	if err := cleanClaudeProjectRegistration(projectPath); err != nil {
@@ -6931,6 +6923,17 @@ func updateClaudeUserMCPRegistration(agent AgentConfig, baseURL, token string) e
 		servers["preloop"] = adapter.BuildManagedServer(baseURL, token)
 	}
 	return writeJSONDocument(agent.ConfigPath, doc)
+}
+
+func claudeMCPProjectRoot() (string, error) {
+	root, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	if data, err := exec.Command("git", "-C", root, "rev-parse", "--show-toplevel").Output(); err == nil {
+		root = strings.TrimSpace(string(data))
+	}
+	return root, nil
 }
 
 func cleanClaudeProjectRegistration(path string) error {

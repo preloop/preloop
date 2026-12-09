@@ -7,6 +7,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 
+from preloop.services import claude_profile
 from preloop.services import gateway_claude_seat_auth as seat
 from preloop.services.claude_org_settings import (
     build_org_hooks_block,
@@ -21,7 +22,7 @@ PROFILE = {
 
 
 def test_parse_profile_lowercases_email_and_org():
-    profile = seat.parse_profile(
+    profile = claude_profile.parse_profile(
         {**PROFILE, "organization": {"uuid": "ABCDEF00-2222-4333-8444-555555555555"}}
     )
     assert profile.email == "jane.doe@example.com"
@@ -29,7 +30,7 @@ def test_parse_profile_lowercases_email_and_org():
 
 
 def test_parse_profile_accepts_email_address_spelling():
-    profile = seat.parse_profile(
+    profile = claude_profile.parse_profile(
         {**PROFILE, "account": {"uuid": "a", "email_address": "x@example.com"}}
     )
     assert profile.email == "x@example.com"
@@ -41,7 +42,7 @@ def test_parse_profile_accepts_email_address_spelling():
 )
 def test_parse_profile_without_org_is_rejected(payload):
     with pytest.raises(seat.SeatTokenRejectedError):
-        seat.parse_profile(payload)
+        claude_profile.parse_profile(payload)
 
 
 def test_looks_like_seat_token():
@@ -51,35 +52,39 @@ def test_looks_like_seat_token():
 
 
 def _response(status, body=None):
-    request = httpx.Request("GET", seat.PROFILE_URL)
+    request = httpx.Request("GET", claude_profile.PROFILE_URL)
     return httpx.Response(status, json=body or {}, request=request)
 
 
 def test_fetch_profile_sends_bearer_and_oauth_beta():
-    with patch.object(seat.httpx, "get", return_value=_response(200, PROFILE)) as get:
-        profile = seat.fetch_profile("sk-ant-oat01-t")
+    with patch.object(
+        claude_profile.httpx, "get", return_value=_response(200, PROFILE)
+    ) as get:
+        profile = claude_profile.fetch_profile("sk-ant-oat01-t")
     assert profile.account_uuid == "acct-1"
     headers = get.call_args.kwargs["headers"]
     assert headers["authorization"] == "Bearer sk-ant-oat01-t"
-    assert headers["anthropic-beta"] == seat.OAUTH_BETA
+    assert headers["anthropic-beta"] == claude_profile.OAUTH_BETA
     assert get.call_args.args[0] == "https://api.anthropic.com/api/oauth/profile"
 
 
 @pytest.mark.parametrize("status", [401, 403])
 def test_fetch_profile_maps_auth_failures_to_rejection(status):
-    with patch.object(seat.httpx, "get", return_value=_response(status)):
+    with patch.object(claude_profile.httpx, "get", return_value=_response(status)):
         with pytest.raises(seat.SeatTokenRejectedError):
-            seat.fetch_profile("sk-ant-oat01-t")
+            claude_profile.fetch_profile("sk-ant-oat01-t")
 
 
 def test_fetch_profile_maps_outage_to_503():
-    with patch.object(seat.httpx, "get", side_effect=httpx.ConnectError("down")):
+    with patch.object(
+        claude_profile.httpx, "get", side_effect=httpx.ConnectError("down")
+    ):
         with pytest.raises(ModelGatewayAPIError) as exc:
-            seat.fetch_profile("sk-ant-oat01-t")
+            claude_profile.fetch_profile("sk-ant-oat01-t")
     assert exc.value.status_code == 503
-    with patch.object(seat.httpx, "get", return_value=_response(500)):
+    with patch.object(claude_profile.httpx, "get", return_value=_response(500)):
         with pytest.raises(ModelGatewayAPIError):
-            seat.fetch_profile("sk-ant-oat01-t")
+            claude_profile.fetch_profile("sk-ant-oat01-t")
 
 
 class Clock:
@@ -95,7 +100,7 @@ def test_cache_ttls_and_outages_are_not_cached():
     calls: list[str] = []
     outcomes: list[object] = [
         ModelGatewayAPIError(provider="anthropic", status_code=503, message="x"),
-        seat.parse_profile(PROFILE),
+        claude_profile.parse_profile(PROFILE),
         seat.SeatTokenRejectedError("token_rejected_upstream"),
     ]
 
@@ -122,14 +127,14 @@ def test_cache_ttls_and_outages_are_not_cached():
 
 
 def test_cache_never_stores_the_token():
-    cache = seat.SeatProfileCache(lambda token: seat.parse_profile(PROFILE))
+    cache = seat.SeatProfileCache(lambda token: claude_profile.parse_profile(PROFILE))
     cache.resolve("sk-ant-oat01-secret-value")
     assert all("secret-value" not in key for key in cache._entries)
 
 
 def test_cache_is_bounded():
     cache = seat.SeatProfileCache(
-        lambda token: seat.parse_profile(PROFILE), max_entries=2
+        lambda token: claude_profile.parse_profile(PROFILE), max_entries=2
     )
     for i in range(5):
         cache.resolve(f"sk-ant-oat01-{i}")

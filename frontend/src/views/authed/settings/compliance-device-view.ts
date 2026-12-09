@@ -7,7 +7,7 @@ import '@shoelace-style/shoelace/dist/components/card/card.js';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import '../../../components/view-header';
-import { showToast } from '../../../components/confirm-dialog';
+import { confirmDialog, showToast } from '../../../components/confirm-dialog';
 import {
   detailStyles,
   factList,
@@ -21,6 +21,7 @@ import { agentLabel, extensionKindLabel } from '../../../compliance-api';
 import {
   DEVICE_LABEL_MAX_LENGTH,
   NotFoundError,
+  deleteDiscoveryDevice,
   deviceContext,
   deviceName,
   extensionHref,
@@ -44,6 +45,7 @@ export interface DeviceDetailDeps {
   extensions: (filters: ExtensionFilters) => Promise<ExtensionPage>;
   access: () => Promise<{ view: boolean; manage: boolean }>;
   fleet: () => Promise<{ view: boolean }>;
+  deleteDevice: (fingerprint: string) => Promise<void>;
   setLabel: (
     fingerprint: string,
     label: string | null
@@ -56,6 +58,7 @@ export const DEFAULT_DEVICE_DETAIL_DEPS: DeviceDetailDeps = {
   access: extensionAccess,
   fleet: fleetAccess,
   setLabel: setDeviceLabel,
+  deleteDevice: deleteDiscoveryDevice,
 };
 
 /** Extensions on one device, needs-decision first, then by name. */
@@ -98,6 +101,11 @@ export class ComplianceDeviceView extends LitElement {
     unsafeCSS(consoleStyles),
     detailStyles,
     css`
+      .delete-device {
+        align-self: flex-start;
+        justify-self: start;
+        margin-top: var(--sl-spacing-large);
+      }
       .fingerprint {
         font-size: var(--console-text-meta);
         color: var(--console-meta-color);
@@ -174,6 +182,36 @@ export class ComplianceDeviceView extends LitElement {
       showToast(label ? 'Label saved.' : 'Label cleared.', 'success');
     } catch {
       showToast('The label could not be saved.', 'danger');
+    } finally {
+      this.saving = false;
+    }
+  }
+
+  private async deleteDevice(device: DiscoveryDevice): Promise<void> {
+    if (!this.canManage || this.saving) return;
+    const confirmed = await confirmDialog({
+      title: 'Delete device',
+      message: `Delete ${deviceName(device)} from discovery?`,
+      detail:
+        'This permanently deletes its discovery reports, findings and inventory. If the device reports again, it will reappear.',
+      confirmLabel: 'Delete device',
+      variant: 'danger',
+    });
+    if (!confirmed || device !== this.device || !this.isConnected) return;
+    this.saving = true;
+    try {
+      await this.deps.deleteDevice(device.fingerprint);
+      if (device.fingerprint === this.fingerprint) this.status = 'not_found';
+      showToast('Device deleted.', 'success');
+    } catch (error) {
+      if (
+        error instanceof NotFoundError &&
+        device.fingerprint === this.fingerprint
+      ) {
+        this.status = 'not_found';
+      } else {
+        showToast('The device could not be deleted.', 'danger');
+      }
     } finally {
       this.saving = false;
     }
@@ -440,6 +478,18 @@ export class ComplianceDeviceView extends LitElement {
           ${this.renderPeople(device)} ${this.renderAgents(device)}
         </div>
         ${this.renderExtensions()}
+        ${
+          this.canManage
+            ? html`<sl-button
+                class="delete-device"
+                variant="danger"
+                outline
+                ?disabled=${this.saving}
+                @click=${() => void this.deleteDevice(device)}
+                >Delete device</sl-button
+              >`
+            : nothing
+        }
       </div>`;
   }
 }

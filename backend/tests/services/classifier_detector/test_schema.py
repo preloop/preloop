@@ -245,13 +245,19 @@ def test_one_classifier_per_rule() -> None:
         PolicyDocument.model_validate(doc)
 
 
-def test_original_until_decided_is_not_offered_in_v1() -> None:
-    """protects=open decision 2 default (metadata-only approvals); fails_when=
-    original_until_decided is accepted; no_claim=none."""
-    with pytest.raises(ValidationError, match="approver_view"):
-        PolicyDocument.model_validate(
-            _with_classifier(_classifier(approver_view="original_until_decided"))
-        )
+def test_original_until_decided_is_default_and_redacted_is_opt_in() -> None:
+    """Classifier holds expose their original content by default."""
+    for choice in (None, "original_until_decided", "redacted"):
+        classifier = _classifier()
+        if choice is None:
+            del classifier["approver_view"]
+        else:
+            classifier["approver_view"] = choice
+        policy = PolicyDocument.model_validate(_with_classifier(classifier))
+        assert policy.sensitive_data is not None
+        definition = policy.sensitive_data.classifier("program_secrets")
+        assert definition is not None
+        assert definition.approver_view == (choice or "original_until_decided")
 
 
 @pytest.mark.parametrize(

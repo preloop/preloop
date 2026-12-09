@@ -26,10 +26,38 @@ const (
 	DefaultTimeout = 30 * time.Second
 )
 
+// HandbackConflict contains the public fields of a subscription custody conflict.
+type HandbackConflict struct {
+	Code    string `json:"code"`
+	CanKeep bool   `json:"can_keep_credential"`
+	Flows   []struct {
+		Name string `json:"name"`
+	} `json:"flows"`
+}
+
+func handbackConflict(path string, status int, body []byte) *HandbackConflict {
+	path, _, _ = strings.Cut(path, "?")
+	if status != http.StatusConflict || !(strings.HasSuffix(path, "/credentials/hand-back") || strings.HasSuffix(path, "/credentials/prepare-hand-back")) {
+		return nil
+	}
+	var envelope struct {
+		Detail HandbackConflict `json:"detail"`
+	}
+	if json.Unmarshal(body, &envelope) != nil {
+		return nil
+	}
+	switch envelope.Detail.Code {
+	case "model_in_use", "other_agent", "rotating_login":
+		return &envelope.Detail
+	}
+	return nil
+}
+
 // APIError is returned when the server responds with a non-2xx status.
 // Callers should use errors.As to inspect StatusCode rather than parsing
 // Error() strings.
 type APIError struct {
+	Handback   *HandbackConflict
 	StatusCode int
 	Body       string
 	message    string
@@ -441,6 +469,7 @@ func (c *Client) doWithBodyAndHeaders(
 			return &APIError{
 				StatusCode:        statusCode,
 				message:           serverErrorMessage(responseBody, statusCode),
+				Handback:          handbackConflict(path, statusCode, responseBody),
 				SuppressLoginHint: c.gatewayProbe,
 			}
 		}

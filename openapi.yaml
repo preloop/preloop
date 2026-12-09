@@ -3932,6 +3932,38 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+    delete:
+      tags:
+      - Agent discovery
+      summary: Delete Discovery Device
+      description: Delete the device's discovery reports, inventory and fleet findings.
+      operationId: delete_discovery_device_api_v1_agents_discovery_devices__fingerprint__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: fingerprint
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Fingerprint
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/agents/discovery-devices/{fingerprint}/label:
     put:
       tags:
@@ -7139,12 +7171,26 @@ paths:
         schema:
           type: string
           title: Agent Id
+      - name: detach_subscriptions
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Detach the agent and retain its subscription models and logins.
+          default: false
+          title: Detach Subscriptions
+        description: Detach the agent and retain its subscription models and logins.
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Delete Account Managed Agent Api V1 Agents  Agent
+                  Id  Delete
         '422':
           description: Validation Error
           content:
@@ -7831,6 +7877,52 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ManagedAgentEnrollmentSummary'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agents/{agent_id}/offboard-flows:
+    get:
+      tags:
+      - Account
+      summary: Preview Agent Offboard Flows
+      description: List affected flows and eligible replacements before offboarding.
+      operationId: preview_agent_offboard_flows_api_v1_agents__agent_id__offboard_flows_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Agent Id
+      - name: agent_cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Agent Cursor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OffboardFlowPlan'
         '422':
           description: Validation Error
           content:
@@ -12199,16 +12291,10 @@ paths:
       - Approval Requests
       - approval_requests
       summary: Get Approval Original Args
-      description: 'Raw arguments of a pending reference-only approval (console only).
+      description: 'Return original content for an authenticated pending approval.
 
 
-        Available only while the request is pending and only when the
-
-        reference-only rule set ``approver_view: original_until_decided``. The
-
-        sealed copy is deleted at decision, so a decided request returns 404.
-
-        Email, webhook and push payloads never carry it.'
+        The original is encrypted until decision and returned without caching.'
       operationId: get_approval_original_args_api_v1_approval_requests__request_id__original_args_get
       security:
       - bearerAuth: []
@@ -13885,8 +13971,8 @@ paths:
       summary: List Subscriptions
       description: "List every subscription login on the account with its latest quota.\n\
         \nArgs:\n    account: The caller's account.\n    current_user: The caller.\n\
-        \    db: Database session.\n\nReturns:\n    One row per stored subscription\
-        \ credential that a model uses, and a\n    coverage note per provider."
+        \    db: Database session.\n\nReturns:\n    The stored logins, their subscription\
+        \ and seat membership, and provider coverage."
       operationId: list_subscriptions_api_v1_account_subscriptions_get
       responses:
         '200':
@@ -36694,6 +36780,10 @@ components:
           description: 'Account default runner pool: a runner id, name, or label;
             the literal ''server'' for Preloop hosted; null for any online private
             runner.'
+        approval_email_held_content:
+          type: boolean
+          title: Approval Email Held Content
+          default: false
         hosted_minutes_remaining:
           anyOf:
           - type: integer
@@ -36730,6 +36820,12 @@ components:
           description: 'Account default runner pool: a runner id, name, or label;
             the literal ''server'' for Preloop hosted; null for any online private
             runner.'
+        approval_email_held_content:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Approval Email Held Content
+          description: Include hold excerpts in approval emails to eligible approvers.
       type: object
       title: AccountDetailsUpdate
       description: Account details update request.
@@ -40393,6 +40489,16 @@ components:
           - type: string
           - type: 'null'
           title: Answered By
+        requester_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Requester Name
+        server_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Server Name
         delivery_stale:
           type: boolean
           title: Delivery Stale
@@ -41236,6 +41342,13 @@ components:
       type: object
       title: ApprovalWorkflowUpdate
       description: Schema for updating approval workflow.
+    ApproverView:
+      type: string
+      enum:
+      - redacted
+      - original_until_decided
+      title: ApproverView
+      description: What an approver can see while a request is pending.
     ArtifactExcerpt:
       properties:
         text:
@@ -45149,12 +45262,7 @@ components:
       - redacted
       - original_until_decided
       title: ClassifierApproverView
-      description: 'What an approver sees on a classifier hold.
-
-
-        v1 ships metadata-only approvals (open decision 2 of #2760):
-
-        ``original_until_decided`` is reserved and rejected at validation.'
+      description: What an approver sees on a classifier hold.
     ClassifierCategory:
       properties:
         name:
@@ -45241,8 +45349,8 @@ components:
           default: true
         approver_view:
           $ref: '#/components/schemas/ClassifierApproverView'
-          description: What approvers see; only redacted in v1
-          default: redacted
+          description: Visibility of held content on a pending approval
+          default: original_until_decided
         keep_warm:
           type: boolean
           title: Keep Warm
@@ -45273,9 +45381,9 @@ components:
         \ sent in one call; longer text is\n        split on paragraph boundaries.\n\
         \    scan_roles: Message roles scanned on ``model.request``.\n    skip_local_destinations:\
         \ Skip the call when the destination model\n        is itself local.\n   \
-        \ approver_view: ``redacted`` only in v1.\n    keep_warm: Ping the model periodically\
-        \ so the weights stay loaded.\n    max_concurrency: Concurrent calls to the\
-        \ model for this classifier."
+        \ approver_view: Visibility of held content on a pending approval.\n    keep_warm:\
+        \ Ping the model periodically so the weights stay loaded.\n    max_concurrency:\
+        \ Concurrent calls to the model for this classifier."
     ClassifierEvalPredictionIn:
       properties:
         id:
@@ -46272,6 +46380,18 @@ components:
             maxLength: 32
           - type: 'null'
           title: Plugin Version
+        hostname:
+          anyOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Hostname
+        os_user:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Os User
       additionalProperties: false
       type: object
       required:
@@ -50040,6 +50160,16 @@ components:
         agent_kind:
           type: string
           title: Agent Kind
+        display_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Display Name
+        hostname:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Hostname
         agent_version:
           anyOf:
           - type: string
@@ -63078,6 +63208,11 @@ components:
           - type: string
           - type: 'null'
           title: Enrollment Hostname
+        name_is_default:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Name Is Default
         identity_derivation:
           anyOf:
           - type: string
@@ -63414,6 +63549,10 @@ components:
       description: Historical tool activity grouped by MCP server and tool name.
     ManagedAgentUpdateRequest:
       properties:
+        offboard_flows:
+          anyOf:
+          - $ref: '#/components/schemas/OffboardFlowChoice'
+          - type: 'null'
         owner_user_id:
           anyOf:
           - type: string
@@ -63965,6 +64104,12 @@ components:
           - type: 'null'
           title: Description
           description: Human-readable description
+        approver_view:
+          anyOf:
+          - $ref: '#/components/schemas/ApproverView'
+          - type: 'null'
+          description: Pending content visibility override. Defaults to the classifier
+            setting or original_until_decided.
         approval_workflow:
           anyOf:
           - type: string
@@ -64465,6 +64610,123 @@ components:
       title: ObservedProfile
       description: Keyed local profile scope with fixed failure codes and no clear
         paths.
+    OffboardFlow:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          title: Name
+        uses_agent:
+          type: boolean
+          title: Uses Agent
+        uses_model:
+          type: boolean
+          title: Uses Model
+        is_enabled:
+          type: boolean
+          title: Is Enabled
+      type: object
+      required:
+      - id
+      - name
+      - uses_agent
+      - uses_model
+      - is_enabled
+      title: OffboardFlow
+      description: Which selections on a flow need a replacement.
+    OffboardFlowChoice:
+      properties:
+        action:
+          type: string
+          enum:
+          - disable
+          - retarget
+          title: Action
+        flow_ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          uniqueItems: true
+          title: Flow Ids
+        agent_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Agent Id
+        model_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Model Id
+      type: object
+      required:
+      - action
+      - flow_ids
+      title: OffboardFlowChoice
+      description: Apply a decision to exactly the flows the operator reviewed.
+    OffboardFlowPlan:
+      properties:
+        flows:
+          items:
+            $ref: '#/components/schemas/OffboardFlow'
+          type: array
+          title: Flows
+        agents:
+          items:
+            $ref: '#/components/schemas/OffboardTarget'
+          type: array
+          title: Agents
+        next_agent_cursor:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Next Agent Cursor
+        models:
+          items:
+            $ref: '#/components/schemas/OffboardTarget'
+          type: array
+          title: Models
+        can_edit:
+          type: boolean
+          title: Can Edit
+        hidden_flows:
+          type: integer
+          title: Hidden Flows
+        handback_pending:
+          type: boolean
+          title: Handback Pending
+      type: object
+      required:
+      - flows
+      - agents
+      - models
+      - can_edit
+      - hidden_flows
+      - handback_pending
+      title: OffboardFlowPlan
+      description: Dependencies and replacements valid for all affected selections.
+    OffboardTarget:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          title: Name
+      type: object
+      required:
+      - id
+      - name
+      title: OffboardTarget
+      description: A visible flow or replacement target.
     OmittedKey:
       properties:
         key:
@@ -67207,6 +67469,16 @@ components:
             maxLength: 255
           - type: 'null'
           title: Hostname
+        os_user:
+          anyOf:
+          - type: string
+            maxLength: 128
+          - type: 'null'
+          title: Os User
+        default_name:
+          type: boolean
+          title: Default Name
+          default: false
         config_path:
           anyOf:
           - type: string
@@ -67911,6 +68183,92 @@ components:
       - next_after
       title: ProposalPage
       description: One bounded page of proposals visible to the operator.
+    ProviderSeatRead:
+      properties:
+        id:
+          type: string
+          title: Id
+        email:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Email
+        assigned_user:
+          anyOf:
+          - $ref: '#/components/schemas/SubscriptionPerson'
+          - type: 'null'
+        identity_source:
+          type: string
+          title: Identity Source
+        windows:
+          items:
+            $ref: '#/components/schemas/SubscriptionQuotaWindow'
+          type: array
+          title: Windows
+        login_ids:
+          items:
+            type: string
+          type: array
+          title: Login Ids
+          description: Credential secret reference ids.
+      type: object
+      required:
+      - id
+      - email
+      - assigned_user
+      - identity_source
+      title: ProviderSeatRead
+      description: A provider identity and the credentials attached to it.
+    ProviderSubscriptionRead:
+      properties:
+        id:
+          type: string
+          title: Id
+        provider:
+          type: string
+          title: Provider
+          description: Billing provider key. For ChatGPT, this is 'openai'. The corresponding
+            login rows and provider coverage entries use the legacy key 'openai-codex'.
+            Match logins to groups by subscription_id or seat login_ids.
+        provider_label:
+          type: string
+          title: Provider Label
+        plan_label:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Plan Label
+        plan_source:
+          type: string
+          title: Plan Source
+        origin:
+          type: string
+          title: Origin
+        unresolved_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Unresolved Reason
+        owner:
+          anyOf:
+          - $ref: '#/components/schemas/SubscriptionPerson'
+          - type: 'null'
+        seats:
+          items:
+            $ref: '#/components/schemas/ProviderSeatRead'
+          type: array
+          title: Seats
+      type: object
+      required:
+      - id
+      - provider
+      - provider_label
+      - plan_label
+      - plan_source
+      - origin
+      - owner
+      title: ProviderSubscriptionRead
+      description: A provider billing relationship within the current account.
     PruneRequest:
       properties:
         older_than_days:
@@ -76932,6 +77290,13 @@ components:
           type: string
           pattern: ^[a-f0-9]{64}$
           title: Delivery Key
+        disabled_flow_ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          uniqueItems: true
+          title: Disabled Flow Ids
       type: object
       required:
       - delivery_key
@@ -76967,6 +77332,13 @@ components:
           - check
           title: Mode
           default: installed
+        disabled_flow_ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          uniqueItems: true
+          title: Disabled Flow Ids
       type: object
       required:
       - secret_id
@@ -76990,8 +77362,33 @@ components:
       - removed_models
       title: SubscriptionHandbackResult
       description: Family model names and the credential removed on confirmation.
+    SubscriptionIdentity:
+      properties:
+        email:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Email
+        source:
+          type: string
+          title: Source
+        status:
+          type: string
+          title: Status
+      type: object
+      required:
+      - email
+      - source
+      - status
+      title: SubscriptionIdentity
+      description: Identity evidence for one login.
     SubscriptionListResponse:
       properties:
+        provider_subscriptions:
+          items:
+            $ref: '#/components/schemas/ProviderSubscriptionRead'
+          type: array
+          title: Provider Subscriptions
         subscriptions:
           items:
             $ref: '#/components/schemas/SubscriptionRead'
@@ -77004,6 +77401,7 @@ components:
           title: Providers
       type: object
       required:
+      - provider_subscriptions
       - subscriptions
       - providers
       title: SubscriptionListResponse
@@ -77068,7 +77466,7 @@ components:
         source:
           type: string
           title: Source
-          description: '''gateway_headers''.'
+          description: Source of the latest seat reading.
         status:
           anyOf:
           - type: string
@@ -77108,7 +77506,7 @@ components:
       - windows
       - observed_at
       title: SubscriptionQuotaRead
-      description: Latest quota observation for one credential.
+      description: Latest seat reading, also returned on each attached login.
     SubscriptionQuotaWindow:
       properties:
         key:
@@ -77119,6 +77517,43 @@ components:
           type: string
           title: Label
           description: Human label, e.g. '5-hour', 'Weekly'.
+        observed_at:
+          type: string
+          format: date-time
+          title: Observed At
+          description: When this window was last reported.
+        scope_ref:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Scope Ref
+          description: Opaque provider scope identifier.
+        at_limit:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: At Limit
+        source:
+          type: string
+          enum:
+          - gateway_headers
+          - device
+          - provider_api
+          - derived
+          title: Source
+        remaining_percent:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Remaining Percent
+        state:
+          type: string
+          enum:
+          - current
+          - recent
+          - stale
+          - reset
+          title: State
         used_percent:
           anyOf:
           - type: number
@@ -77146,6 +77581,10 @@ components:
       required:
       - key
       - label
+      - observed_at
+      - source
+      - remaining_percent
+      - state
       title: SubscriptionQuotaWindow
       description: One usage window as the provider last reported it.
     SubscriptionRead:
@@ -77166,6 +77605,14 @@ components:
           - type: 'null'
           title: Plan
           description: Plan name; null when the provider does not say.
+        subscription_id:
+          type: string
+          title: Subscription Id
+        seat_id:
+          type: string
+          title: Seat Id
+        identity:
+          $ref: '#/components/schemas/SubscriptionIdentity'
         credential_status:
           type: string
           title: Credential Status
@@ -77194,15 +77641,38 @@ components:
             format: date-time
           - type: 'null'
           title: Created At
+        last_reading_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Reading At
+        idle_days:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Idle Days
+          description: Whole days since the last reading, or creation if unread. Null
+            under one day.
+        is_idle:
+          type: boolean
+          title: Is Idle
+          description: Whether the login sorts after active logins and shows the idle
+            badge.
+          readOnly: true
       type: object
       required:
       - id
       - provider
       - provider_label
+      - subscription_id
+      - seat_id
+      - identity
       - credential_status
       - owners
       - models
       - agents
+      - is_idle
       title: SubscriptionRead
       description: One subscription login stored on the account.
     SubscriptionUsageSummary:

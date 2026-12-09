@@ -576,7 +576,8 @@ describe('PreloopDeployWizard custom agent path', () => {
         .getCalls()
         .find(
           (c) =>
-            /\/api\/v1\/agents\/agent-orphan$/.test(String(c.args[0])) &&
+            String(c.args[0]) ===
+              '/api/v1/agents/agent-orphan?detach_subscriptions=true' &&
             (c.args[1] as RequestInit)?.method === 'DELETE'
         );
       expect(deleteCall, 'rollback DELETE').to.exist;

@@ -208,7 +208,7 @@ Sending one real request through the gateway with this configuration... ok.
 
 Delete the saved instructions afterwards. They contain the agent key.
 
-If the real request fails, the agent is reported as `NOT onboarded`, the pending setup is kept, and you can fix the cause and resume again.
+A rejected credential cancels the pending setup and restores the local changes that the CLI can write. If the check was inconclusive, the CLI prints the command to retry the pending setup.
 
 !!! note "Files inside the container"
     Files that were writable (for example `~/.claude.json` with the managed MCP server entry, and the Agent Control file) are written by onboarding as usual. Keep them on a volume, as this example does with the home directory. If the container is recreated while `~/.claude.json` is in its own filesystem, resume writes the managed MCP server entry back from the key kept under `~/.preloop` when the file is writable, and prepares the complete file for the owner when it is not. When that key is gone too, resume says to cancel and onboard again. When one of them is read-only too, the manual step names it with the prepared file to use for it (its own numbered entry, with the content, is in `INSTRUCTIONS.txt` and in `--explain`); when nothing could be saved, its content is printed as well. Resume checks those entries and reports them as optional: model routing does not depend on them.
@@ -312,17 +312,16 @@ services:
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN}
 ```
 
-Preloop does not report a login as working without using it. When the real request is rejected, the output names the store the login was read from (the credentials file path, the macOS Keychain item, or the `CLAUDE_CODE_OAUTH_TOKEN` environment variable), says that it looks stale, and gives the command that imports the live one:
+A rejected login cancels the pending setup. The CLI identifies the credential store so you can refresh the login where the agent runs.
 
 ```text
 ✗ Claude Code is NOT onboarded: the real request failed: ...
-  Anthropic rejected the Claude subscription login Preloop imported.
-  It was read from the credentials file /home/jane/.claude/.credentials.json.
-  That copy looks stale: a subscription refresh token works once, so a login copied or mounted from another machine stops working as soon as the original is refreshed there.
-  Import the live one: sign in where this agent runs (`claude auth login --claudeai`), then run: preloop agents reconnect "Claude Code" --from-local
+  Anthropic rejected the login read from the environment variable CLAUDE_CODE_OAUTH_TOKEN.
+  Refresh the provider login, then run preloop agents onboard "Claude Code".
+Cancelled the pending setup for Claude Code.
 ```
 
-After `preloop agents reconnect "Claude Code" --from-local`, run the resume command again.
+For an environment token, generate a fresh token with `claude setup-token` and update the container environment. For a credentials file or Keychain login, sign in with `claude auth login --claudeai` where the agent runs. If the CLI reports a read-only file, apply the local cleanup it prints before onboarding again.
 
 If you skip the real request (`--skip-live-validate`) on an ordinary, writable onboarding with a subscription login, the result does not read `Onboarded`. It reads `Configured Claude Code; the subscription login was NOT verified`, with the command to verify it: `preloop agents validate "Claude Code" --live`.
 
@@ -377,11 +376,7 @@ Cancelled the pending setup for Claude Code.
   This machine: /home/agent/.claude/settings.json does not point at Preloop; nothing to change.
 ```
 
-When the read-only file already holds the Preloop hooks and nothing else of the setup, cancel leaves them in place: they hold no key, and onboarding again reuses them without a new owner step. Until then, Claude Code refuses the tool calls it would ask permission for. Remove the `hooks` block only if the machine will not be onboarded again.
-
-```text
-  This machine: the Preloop hooks in /home/agent/.claude/settings.json can stay: they hold no key, and onboarding again reuses them.
-```
+If a read-only file still contains hooks after cancellation, the CLI identifies the file and keeps its recovery record. Make the file writable or edit it on the host. Finish local cleanup with `preloop agents offboard "Claude Code" --local-only`.
 
 When `~/.preloop` is not writable, add `--resume-token <token>` so the CLI knows which setup to cancel.
 
@@ -438,10 +433,11 @@ Manual removal for Claude Code
   This machine: you removed the Preloop block from /home/jane/.claude/settings.json (checked).
 ```
 
-Two flags cover the cases where the machine cannot be put back fully:
+These flags control local cleanup and login recovery.
 
 | Flag | Effect |
 |------|--------|
+| `--local-only` | Restores the recorded local changes offline. Run regular offboard when connected to recover any server-held login and revoke the enrollment key. |
 | `--server-only` | Removes the Preloop side even though the file still holds the Preloop block. The result reads `NOT offboarded on this machine; the Preloop side was removed`, and the command exits non-zero. The key in the file no longer works, so the agent fails until you remove the block |
 | `--no-login-restore` | Skips writing the live subscription login back to this machine. Use it when the credentials file is read-only or shared. The login Preloop holds is discarded: sign in again afterwards with `claude auth login --claudeai` |
 
@@ -463,7 +459,7 @@ If you used the environment-variable form, also remove `ANTHROPIC_BASE_URL` and 
 | `... is still present; remove it` | A key listed under `Remove these keys if present` is still in the file | Delete it |
 | `the pending setup for ... expired and Preloop removed its key` | The setup waited longer than the expiry time | Run `preloop agents onboard` again and apply the new block. The old key no longer works |
 | `no manual setup is recorded on this machine for ...` | `~/.preloop` is not writable or not persistent, so the resume state is gone | Pass `--resume-token <token>`, or re-run `preloop agents onboard "<agent>"` |
-| `Anthropic rejected the Claude subscription login Preloop imported.` | The imported login is stale, usually because it is shared with another machine | See [How the Claude login reaches the container](#how-the-claude-login-reaches-the-container), then `preloop agents reconnect "Claude Code" --from-local` and resume |
+| `Anthropic rejected the login read from ...` | The provider rejected the login from the named store | Refresh that login and run `preloop agents onboard "Claude Code"` again. See [How the Claude login reaches the container](#how-the-claude-login-reaches-the-container). |
 | `... configuration is not writable from here and manual setup is not available for this agent yet` | Read-only configuration is not supported yet for that agent | Nothing was changed. Make the file writable for the onboarding run |
 | Exit status 3 | Not a failure: the command is waiting for a manual step (apply the block, or remove it when offboarding) | Make the change, then run the command that was printed. A resume that finds problems, and any real failure, exits with status 1 |
 

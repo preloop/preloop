@@ -19,6 +19,7 @@ from sqlalchemy import (
     cast,
     column,
     func,
+    literal_column,
     or_,
     select,
     true,
@@ -29,17 +30,17 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB, JSONPATH
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Session
 
-from preloop.utils.agent_kind import normalize_agent_kind
-
 from preloop.models import models
 from preloop.models.gateway_usage import GATEWAY_USAGE_PURPOSES
+from preloop.utils.agent_kind import normalize_agent_kind
+from preloop.utils.agent_name import short_hostname
+
 from .api_usage import (
     EMPTY_CACHE_SPLIT,
     cache_split_columns,
     cache_split_from_row,
     gateway_action_condition,
 )
-from sqlalchemy import literal_column
 from .base import CRUDBase
 
 ApiUsage = models.ApiUsage
@@ -1297,6 +1298,36 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             query = query.filter(ManagedAgent.id > after_id)
         return query.order_by(ManagedAgent.id).limit(limit).all()
 
+    def list_offboard_targets(
+        self,
+        db: Session,
+        *,
+        source: ManagedAgent,
+        supported_kinds: set[str],
+        heartbeat_since: datetime,
+        after_id: UUID | None,
+        target_id: UUID | None,
+        limit: int,
+    ) -> list[ManagedAgent]:
+        """Page active, connected candidates before checking enrollment and visibility."""
+        query = db.query(ManagedAgent).filter(
+            ManagedAgent.account_id == source.account_id,
+            ManagedAgent.id != source.id,
+            ManagedAgent.lifecycle_state == "active",
+            ManagedAgent.agent_kind.in_(supported_kinds),
+            ManagedAgent.control_last_heartbeat_at >= heartbeat_since,
+            or_(
+                ManagedAgent.others_may_start_sessions == "allow",
+                (ManagedAgent.others_may_start_sessions == "ask_me")
+                & ManagedAgent.owner_user_id.is_not(None),
+            ),
+        )
+        if target_id is not None:
+            query = query.filter(ManagedAgent.id == target_id)
+        if after_id is not None:
+            query = query.filter(ManagedAgent.id > after_id)
+        return query.order_by(ManagedAgent.id).limit(limit).all()
+
     def governed_owner_ids(
         self,
         db: Session,
@@ -1673,6 +1704,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         tags: Optional[dict[str, str]] = None,
         set_tags: bool = False,
         others_may_start_sessions: Optional[str] = None,
+        retain_subscription_ownership: bool = False,
         commit: bool = True,
     ) -> Optional[ManagedAgent]:
         """Update ownership and lifecycle controls for one managed agent.
@@ -1715,6 +1747,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             db_obj.owner_user_id = owner_user_id
         if set_display_name and display_name is not None:
             db_obj.display_name = display_name.strip()
+            db_obj.name_is_default = False
         if others_may_start_sessions is not None:
             if others_may_start_sessions not in {"ask_me", "allow", "deny"}:
                 raise ValueError("Invalid session consent mode")
@@ -1722,6 +1755,12 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         if set_tags and tags is not None:
             db_obj.tags = tags
         if lifecycle_state is not None:
+            if lifecycle_state != db_obj.lifecycle_state:
+                db_obj.retains_subscription_ownership = (
+                    retain_subscription_ownership
+                    and lifecycle_state == "decommissioned"
+                    and db_obj.lifecycle_state == "active"
+                )
             db_obj.lifecycle_state = lifecycle_state
             # Reset deliberately, including to None. lifecycle_reason explains
             # the CURRENT state, alongside lifecycle_updated_at; carrying a
@@ -1836,6 +1875,8 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         last_seen_at: Optional[datetime] = None,
         owner_user_id: Any = None,
         enrollment_hostname: Optional[str] = None,
+        enrollment_os_user: Optional[str] = None,
+        use_default_name: bool = False,
         identity_derivation: Optional[str] = None,
         agent_kind: Optional[str] = None,
     ) -> ManagedAgent:
@@ -1853,6 +1894,12 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         refined, never reset to the generic transport value, so an older CLI
         re-enrolling an agent cannot regress a known product kind.
         """
+        from .agent_name import allocate_agent_name
+        from .expected_device import crud_expected_device
+
+        host = short_hostname(enrollment_hostname) if use_default_name else None
+        if host:
+            crud_expected_device.lock_account(db, account_id=account_id)
         db_obj = self.get_by_source(
             db,
             account_id=str(account_id),
@@ -1866,16 +1913,27 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             from .capacity import authorize_capacity
 
             authorize_capacity(db, str(account_id), "agents")
+            kind = normalize_managed_agent_kind(
+                session_source_type, agent_kind=agent_kind
+            )
+            if host:
+                display_name = allocate_agent_name(
+                    db,
+                    account_id=account_id,
+                    kind=kind,
+                    host=host,
+                    os_user=enrollment_os_user,
+                )
             db_obj = ManagedAgent(
                 account_id=account_id,
                 runtime_session_id=runtime_session_id,
-                agent_kind=normalize_managed_agent_kind(
-                    session_source_type, agent_kind=agent_kind
-                ),
+                agent_kind=kind,
                 session_source_type=session_source_type,
                 session_source_id=session_source_id,
                 session_reference=session_reference,
-                enrollment_hostname=enrollment_hostname,
+                enrollment_hostname=host or enrollment_hostname,
+                enrollment_os_user=enrollment_os_user,
+                name_is_default=bool(host),
                 identity_derivation=identity_derivation,
                 display_name=display_name,
                 enrolled_via=enrolled_via,
@@ -1907,7 +1965,13 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         if session_reference is not None:
             db_obj.session_reference = session_reference
         if enrollment_hostname is not None:
-            db_obj.enrollment_hostname = enrollment_hostname
+            db_obj.enrollment_hostname = (
+                short_hostname(enrollment_hostname)
+                if db_obj.name_is_default
+                else enrollment_hostname
+            )
+        if enrollment_os_user is not None:
+            db_obj.enrollment_os_user = enrollment_os_user
         if identity_derivation is not None:
             db_obj.identity_derivation = identity_derivation
         if owner_user_id is not None and db_obj.owner_user_id is None:
@@ -1998,6 +2062,9 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         session_source_id: str,
         agent_kind: str,
         display_name: str,
+        enrollment_hostname: Optional[str] = None,
+        enrollment_os_user: Optional[str] = None,
+        use_default_name: bool = False,
         tags: Optional[dict[str, str]] = None,
         commit: bool = True,
     ) -> ManagedAgent:
@@ -2019,6 +2086,9 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             session_source_id: Agent identity inside that runtime.
             agent_kind: Product kind shown in the agent list.
             display_name: Operator-facing name; blank keeps the stored one.
+            enrollment_hostname: Host reported by a machine-local agent.
+            enrollment_os_user: OS user that reported the agent.
+            use_default_name: Generate a name on insert and preserve it on reuse.
             tags: Tags merged into the stored tags.
             commit: Commit the transaction (otherwise flush).
 
@@ -2031,6 +2101,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         """
         from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+        from .agent_name import allocate_agent_name
         from .capacity import authorize_capacity
 
         now = _utc_now()
@@ -2057,14 +2128,27 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 if existing is None:
                     raise
         if existing is None:
+            kind = normalize_managed_agent_kind(
+                session_source_type, agent_kind=agent_kind
+            )
+            host = short_hostname(enrollment_hostname) if use_default_name else None
+            if host:
+                name = allocate_agent_name(
+                    db,
+                    account_id=account_id,
+                    kind=kind,
+                    host=host,
+                    os_user=enrollment_os_user,
+                )
             stmt = (
                 pg_insert(ManagedAgent)
                 .values(
                     account_id=account_id,
                     runtime_session_id=None,
-                    agent_kind=normalize_managed_agent_kind(
-                        session_source_type, agent_kind=agent_kind
-                    ),
+                    agent_kind=kind,
+                    enrollment_hostname=host,
+                    enrollment_os_user=enrollment_os_user,
+                    name_is_default=bool(host) if use_default_name else None,
                     session_source_type=session_source_type,
                     session_source_id=session_source_id,
                     display_name=name or session_source_id[:255],
@@ -2089,7 +2173,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 raise RuntimeError("External agent row was not created")
         else:
             existing.last_seen_at = now
-            if name and existing.display_name != name:
+            if name and not use_default_name and existing.display_name != name:
                 existing.display_name = name
             if tags:
                 existing.tags = {**(existing.tags or {}), **tags}
@@ -2225,6 +2309,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 self.model.session_source_id,
                 self.model.session_reference,
                 self.model.enrollment_hostname,
+                self.model.name_is_default,
                 self.model.identity_derivation,
                 self.model.enrolled_via,
                 self.model.managed_mcp_servers,
@@ -2429,6 +2514,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 self.model.session_source_id,
                 self.model.session_reference,
                 self.model.enrollment_hostname,
+                self.model.name_is_default,
                 self.model.identity_derivation,
                 self.model.enrolled_via,
                 self.model.managed_mcp_servers,
@@ -2462,6 +2548,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 self.model.session_source_id,
                 self.model.session_reference,
                 self.model.enrollment_hostname,
+                self.model.name_is_default,
                 self.model.identity_derivation,
                 self.model.enrolled_via,
                 self.model.managed_mcp_servers,
@@ -2836,6 +2923,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             "session_source_id": row.session_source_id,
             "session_reference": row.session_reference,
             "enrollment_hostname": getattr(row, "enrollment_hostname", None),
+            "name_is_default": getattr(row, "name_is_default", None),
             "identity_derivation": getattr(row, "identity_derivation", None),
             "enrolled_via": row.enrolled_via,
             "managed_mcp_servers": row.managed_mcp_servers or [],

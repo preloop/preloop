@@ -101,7 +101,8 @@ Kind, name, scope (`user` or `project`), version and content hash of each
 extension; a `project_ref` (`sha256("preloop-plugin-project:v1:" + connection
 + ":" + path)`) instead of a project path; the seat email and organization id
 from `claude auth status` at claim time; `plugin_device_ref` and `user_ref`
-(hashes of the connection, the machine id and the OS user id). Never file
+(hashes of the connection, the machine id and the OS user id). The claim also
+sends the hostname and OS username for the default agent name. Never file
 content, hook commands, environment values or home paths. Hooks and MCP
 servers are not listed by the shell layer and are reported as
 `kind_completeness: failed`, so the server never treats their absence as

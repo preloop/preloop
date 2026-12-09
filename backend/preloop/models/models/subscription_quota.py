@@ -1,11 +1,4 @@
-"""Latest observed quota windows for one subscription credential.
-
-One row per stored subscription-OAuth credential (``SecretReference``). The
-model gateway overwrites it from the quota headers of each proxied response,
-so it always holds the provider's most recent statement of how much of each
-usage window (5-hour, weekly, ...) the login has spent. Several AI models can
-share one credential; they all update the same row.
-"""
+"""Legacy per-login quota readings retained for downgrade."""
 
 from __future__ import annotations
 
@@ -43,7 +36,7 @@ class SubscriptionQuota(Base):
     source: Mapped[str] = mapped_column(String(32), nullable=False)
     # Provider's overall verdict, e.g. ``allowed`` / ``allowed_warning``.
     status: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
-    # List of {key, label, used_percent, resets_at, window_minutes, status}.
+    # Each window carries its own observed_at. Older rows use the row timestamp.
     windows: Mapped[List[Dict[str, Any]]] = mapped_column(
         JSONB, nullable=False, default=list
     )

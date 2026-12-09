@@ -1,9 +1,14 @@
 """Response schemas for the Subscriptions settings page."""
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
+
+from preloop.models import models
+
+IDLE_AFTER_DAYS = 14
+WindowState = Literal["current", "recent", "stale", "reset"]
 
 
 class SubscriptionQuotaWindow(BaseModel):
@@ -11,6 +16,14 @@ class SubscriptionQuotaWindow(BaseModel):
 
     key: str = Field(..., description="Provider's window key, e.g. '5h', '7d'.")
     label: str = Field(..., description="Human label, e.g. '5-hour', 'Weekly'.")
+    observed_at: datetime = Field(description="When this window was last reported.")
+    scope_ref: Optional[str] = Field(
+        None, description="Opaque provider scope identifier."
+    )
+    at_limit: Optional[bool] = None
+    source: models.QuotaSource
+    remaining_percent: float | None
+    state: WindowState
     used_percent: Optional[float] = Field(None, description="0 to 100.")
     resets_at: Optional[datetime] = None
     window_minutes: Optional[int] = None
@@ -20,9 +33,9 @@ class SubscriptionQuotaWindow(BaseModel):
 
 
 class SubscriptionQuotaRead(BaseModel):
-    """Latest quota observation for one credential."""
+    """Latest seat reading, also returned on each attached login."""
 
-    source: str = Field(..., description="'gateway_headers'.")
+    source: str = Field(..., description="Source of the latest seat reading.")
     status: Optional[str] = None
     windows: List[SubscriptionQuotaWindow]
     details: Dict[str, Any] = Field(default_factory=dict)
@@ -56,6 +69,47 @@ class SubscriptionModel(BaseModel):
     name: str
 
 
+class SubscriptionIdentity(BaseModel):
+    """Identity evidence for one login."""
+
+    email: str | None
+    source: str
+    status: str
+
+
+class ProviderSeatRead(BaseModel):
+    """A provider identity and the credentials attached to it."""
+
+    id: str
+    email: str | None
+    assigned_user: SubscriptionPerson | None
+    identity_source: str
+    windows: list[SubscriptionQuotaWindow] = Field(default_factory=list)
+    login_ids: list[str] = Field(
+        default_factory=list, description="Credential secret reference ids."
+    )
+
+
+class ProviderSubscriptionRead(BaseModel):
+    """A provider billing relationship within the current account."""
+
+    id: str
+    provider: str = Field(
+        description=(
+            "Billing provider key. For ChatGPT, this is 'openai'. The corresponding "
+            "login rows and provider coverage entries use the legacy key 'openai-codex'. "
+            "Match logins to groups by subscription_id or seat login_ids."
+        )
+    )
+    provider_label: str
+    plan_label: str | None
+    plan_source: str
+    origin: str
+    unresolved_reason: str | None = None
+    owner: SubscriptionPerson | None
+    seats: list[ProviderSeatRead] = Field(default_factory=list)
+
+
 class SubscriptionRead(BaseModel):
     """One subscription login stored on the account."""
 
@@ -65,12 +119,29 @@ class SubscriptionRead(BaseModel):
     plan: Optional[str] = Field(
         None, description="Plan name; null when the provider does not say."
     )
+    subscription_id: str
+    seat_id: str
+    identity: SubscriptionIdentity
     credential_status: str
     owners: List[SubscriptionPerson]
     models: List[SubscriptionModel]
     agents: List[SubscriptionAgent]
     quota: Optional[SubscriptionQuotaRead] = None
     created_at: Optional[datetime] = None
+    last_reading_at: Optional[datetime] = None
+    idle_days: Optional[int] = Field(
+        None,
+        description=(
+            "Whole days since the last reading, or creation if unread. "
+            "Null under one day."
+        ),
+    )
+
+    @computed_field
+    @property
+    def is_idle(self) -> bool:
+        """Whether the login sorts after active logins and shows the idle badge."""
+        return self.idle_days is not None and self.idle_days >= IDLE_AFTER_DAYS
 
 
 class SubscriptionProviderNote(BaseModel):
@@ -88,5 +159,6 @@ class SubscriptionProviderNote(BaseModel):
 class SubscriptionListResponse(BaseModel):
     """Every subscription on the account, plus per-provider coverage."""
 
+    provider_subscriptions: list[ProviderSubscriptionRead]
     subscriptions: List[SubscriptionRead]
     providers: List[SubscriptionProviderNote]

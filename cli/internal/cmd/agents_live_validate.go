@@ -38,7 +38,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -1317,6 +1316,8 @@ func runGeminiLiveValidation(
 // Parallel post-onboarding live-validate orchestrator.
 // ---------------------------------------------------------------------------
 
+type enrollmentProbeTransaction struct{ finish func(error) }
+
 // deferredLiveValidationResult is the payload “runDeferredLiveValidationsParallel“
 // returns about a single agent — used by callers (e.g. the “--all“
 // onboarding loop) for status reporting and bookkeeping.
@@ -1410,7 +1411,6 @@ func runDeferredLiveValidationsParallel(
 	}()
 
 	for result := range resultCh {
-		recoverDeferredGatewayValidationFailure(output, result)
 		// Persist the outcome to the managed enrollment so the UI surfaces
 		// the new status immediately. Persistence failures are non-fatal:
 		// the on-disk validation_result has already been computed and we
@@ -1418,6 +1418,7 @@ func runDeferredLiveValidationsParallel(
 		if result.Outcome != nil {
 			persistDeferredLiveValidationResult(client, result)
 		}
+		recoverDeferredGatewayValidationFailure(output, result)
 		printDeferredLiveValidationLine(output, result)
 		results = append(results, result)
 	}
@@ -1429,66 +1430,20 @@ func recoverDeferredGatewayValidationFailure(
 	output interface{ Write(p []byte) (int, error) },
 	result deferredLiveValidationResult,
 ) {
-	if result.Err == nil || result.Outcome == nil {
-		return
+	failure := result.Err
+	if failure == nil && result.Outcome != nil && !result.Outcome.Passed {
+		failure = errors.New("gateway probe did not pass")
 	}
-	if result.Outcome.ValidationResult["live_validation_status"] == "credential_repair_required" {
-		return // Keep the route so credential-only reconnect is sufficient.
+	if failure != nil && result.Outcome != nil && result.Outcome.ValidationResult["live_validation_status"] != "credential_repair_required" && liveValidationStatusKeepsGatewayConfig(result.Outcome.ValidationResult) {
+		fmt.Fprintf(output, "      Note: %s; keeping the Preloop gateway configuration in place. Re-verify with: preloop agents validate %s --live\n", liveValidationUpstreamNote(result.Outcome.ValidationResult), shellQuoteAgentName(resolveAgentDisplayName(result.Agent)))
+		failure = nil
 	}
-	if liveValidationStatusKeepsGatewayConfig(result.Outcome.ValidationResult) {
-		note := liveValidationUpstreamNote(result.Outcome.ValidationResult)
-		if note == "" {
-			note = "the live validation probe failed"
+	if tx := result.Agent.deferredProbe; tx != nil && tx.finish != nil {
+		tx.finish(failure)
+		if failure != nil && result.Outcome != nil && result.Outcome.ValidationResult != nil {
+			clearManagedGatewayValidationFlags(result.Outcome.ValidationResult)
 		}
-		fmt.Fprintf(
-			output,
-			"      Note: %s; keeping the Preloop gateway configuration in place. Re-verify with: preloop agents validate %s --live\n",
-			note,
-			shellQuoteAgentName(resolveAgentDisplayName(result.Agent)),
-		) //nolint:errcheck
-		return
 	}
-	if !isClaudeCodeAgent(result.Agent) &&
-		!isCodexCLIAgent(result.Agent) &&
-		!isGeminiCLIAgent(result.Agent) &&
-		!isOpenCodeAgent(result.Agent) &&
-		!isHermesAgent(result.Agent) &&
-		!isOpenClawAgent(result.Agent) {
-		return
-	}
-	state, err := loadLocalEnrollmentState(result.Agent)
-	if err != nil || strings.TrimSpace(state.BackupPath) == "" {
-		return
-	}
-	originalBytes, err := os.ReadFile(state.BackupPath)
-	if err != nil {
-		fmt.Fprintf(
-			output,
-			"      Warning: failed to read local gateway backup for recovery: %v\n",
-			err,
-		) //nolint:errcheck
-		return
-	}
-	if err := recoverManagedGatewayAfterLiveValidationFailure(
-		result.Agent,
-		originalBytes,
-		output,
-	); err != nil {
-		fmt.Fprintf(
-			output,
-			"      Warning: failed to restore local model gateway settings after live validation failure: %v\n",
-			err,
-		) //nolint:errcheck
-		return
-	}
-	if result.Outcome != nil && result.Outcome.ValidationResult != nil {
-		clearManagedGatewayValidationFlags(result.Outcome.ValidationResult)
-	}
-	fmt.Fprintf(
-		output,
-		"      Model routing was reverted to the previous provider. Fix the failure above and re-run: preloop agents onboard %s\n",
-		shellQuoteAgentName(resolveAgentDisplayName(result.Agent)),
-	) //nolint:errcheck
 }
 
 func clearManagedGatewayValidationFlags(validationResult map[string]interface{}) {
@@ -1648,6 +1603,10 @@ func printDeferredLiveValidationLine(
 	if result.Err != nil {
 		status, _ := result.Outcome.ValidationResult["live_validation_status"].(string)
 		if status == "credential_repair_required" {
+			if result.Agent.deferredProbe != nil {
+				fmt.Fprintf(output, "  %s: the provider rejected the imported login. Refresh the login and run preloop agents onboard %s.\n", name, shellQuoteAgentName(result.Agent.Name))
+				return
+			}
 			fmt.Fprint(output, formatDeferredLiveValidationRoundTrip(result))                     //nolint:errcheck
 			fmt.Fprintf(output, "      Repair: %s\n", subscriptionReconnectCommand(result.Agent)) //nolint:errcheck
 			return
@@ -1683,7 +1642,7 @@ func printDeferredLiveValidationLine(
 			fmt.Fprintf(
 				output,
 				"      Run: preloop agents onboard %s\n",
-				shellQuoteAgentName(name),
+				shellQuoteAgentName(result.Agent.Name),
 			)
 		} else {
 			fmt.Fprintf(
@@ -1764,6 +1723,9 @@ func liveValidationSummaryReason(result deferredLiveValidationResult) string {
 	status, _ := result.Outcome.ValidationResult["live_validation_status"].(string)
 	switch status {
 	case "credential_repair_required":
+		if result.Agent.deferredProbe != nil {
+			return "the provider rejected the imported login; refresh the login and run preloop agents onboard " + quotedName
+		}
 		return "gateway validation failed: " + firstErrorLine(result.Err) + "; repair: " + subscriptionReconnectCommand(result.Agent)
 	case "timeout":
 		return "live validation inconclusive (request timed out); model routing retained; " + revalidate

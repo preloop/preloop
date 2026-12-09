@@ -1,29 +1,28 @@
-"""Subscriptions settings page: every subscription login and its quota.
-
-A subscription is a stored subscription-OAuth credential (Claude Code or
-ChatGPT/Codex). Its quota windows are whatever the provider last reported in
-the response headers of a request the gateway proxied; nothing here calls a
-provider. Providers whose quota Preloop cannot see are listed with the
-reason, so an empty page says why it is empty.
-"""
+"""Provider subscriptions, their seats, and the reported quota for each stored login."""
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Dict, List, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Annotated, Dict, List, Optional
+from uuid import UUID
 
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.common import get_account_for_user
+from preloop.models import models
 from preloop.models.crud import (
     crud_copilot_import_connection,
-    crud_subscription_quota,
     crud_user,
+    provider_seat_quota,
+    provider_subscription,
 )
 from preloop.models.db.session import get_db_session
-from preloop.models.models import Account, User
 from preloop.schemas.subscription_quota import (
+    ProviderSeatRead,
+    ProviderSubscriptionRead,
+    SubscriptionIdentity,
     SubscriptionAgent,
     SubscriptionListResponse,
     SubscriptionModel,
@@ -32,25 +31,31 @@ from preloop.schemas.subscription_quota import (
     SubscriptionQuotaRead,
     SubscriptionQuotaWindow,
     SubscriptionRead,
+    WindowState,
 )
+from preloop.services.subscription_quota import anthropic_window_label
 from preloop.utils.permissions import require_permission
+from preloop.utils.reporting_window import as_utc
 
 router = APIRouter(prefix="/account/subscriptions", tags=["Subscriptions"])
 
-_PROVIDERS = {
-    "oauth_anthropic_claude_code": ("anthropic", "Claude"),
-    "oauth_openai_codex": ("openai-codex", "ChatGPT / Codex"),
+_PROVIDER_LABELS = {
+    "anthropic": "Claude",
+    "openai": "ChatGPT / Codex",
+    "github_copilot": "GitHub Copilot",
+    "cursor": "Cursor",
 }
 
 _TRACKED_NOTES = {
     "anthropic": (
         "Windows come from the headers Anthropic returns on each request the "
-        "gateway proxies. A window appears once the provider reports it; "
-        "Anthropic does not always send the 5-hour window."
+        "gateway proxies. Which windows exist depends on the plan; some plans "
+        "have no 5-hour limit."
     ),
     "openai-codex": (
         "Windows come from the headers OpenAI returns on each Codex request "
-        "the gateway proxies. Requests that bypass the gateway are not seen."
+        "the gateway proxies. Which windows exist depends on the plan; some plans "
+        "have no 5-hour limit. Requests that bypass the gateway are not seen."
     ),
 }
 
@@ -70,7 +75,7 @@ _CURSOR_NOTE = (
 )
 
 
-def _person(user: Optional[User]) -> Optional[SubscriptionPerson]:
+def _person(user: Optional[models.User]) -> Optional[SubscriptionPerson]:
     if user is None:
         return None
     return SubscriptionPerson(
@@ -78,11 +83,45 @@ def _person(user: Optional[User]) -> Optional[SubscriptionPerson]:
     )
 
 
+def _read_window(
+    window: models.ProviderSeatQuotaWindow, provider: str, now: datetime
+) -> SubscriptionQuotaWindow:
+    """Describe the age and remaining allowance of this window as of now."""
+    age = now - window.observed_at
+    state: WindowState = "stale"
+    if window.resets_at and window.resets_at < now:
+        state = "reset"
+    elif age <= timedelta(minutes=15):
+        state = "current"
+    elif age <= timedelta(days=1):
+        state = "recent"
+    label, minutes = window.label, window.window_minutes
+    if provider == "anthropic" and label == window.window_key:
+        label, minutes = anthropic_window_label(window.window_key)
+    used = float(window.used_percent) if window.used_percent is not None else None
+    return SubscriptionQuotaWindow(
+        key=window.window_key,
+        label=label,
+        window_minutes=minutes,
+        used_percent=used,
+        resets_at=window.resets_at,
+        observed_at=window.observed_at,
+        source=window.source,
+        scope_ref=window.scope_ref,
+        at_limit=window.at_limit,
+        status=window.status,
+        state=state,
+        remaining_percent=max(0.0, float(100 - window.used_percent))
+        if window.used_percent is not None and state != "reset"
+        else None,
+    )
+
+
 @router.get("", response_model=SubscriptionListResponse)
 @require_permission("view_cost")
 def list_subscriptions(
-    account: Annotated[Account, Depends(get_account_for_user)],
-    current_user: User = Depends(get_current_active_user),
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> SubscriptionListResponse:
     """List every subscription login on the account with its latest quota.
@@ -93,36 +132,39 @@ def list_subscriptions(
         db: Database session.
 
     Returns:
-        One row per stored subscription credential that a model uses, and a
-        coverage note per provider.
+        The stored logins, their subscription and seat membership, and provider coverage.
     """
-    entries = [
-        entry
-        for entry in crud_subscription_quota.list_subscriptions(
-            db, account_id=account.id
-        )
-        if entry["models"] and entry["credential_type"] in _PROVIDERS
-    ]
-    users: Dict[str, Optional[User]] = {}
-
-    def user_for(user_id: Any) -> Optional[User]:
-        if user_id is None:
-            return None
-        key = str(user_id)
-        if key not in users:
-            users[key] = crud_user.get(db, key, account_id=str(account.id))
-        return users[key]
-
+    entries = provider_subscription.list_for_account(db, account.id)
+    user_ids = {
+        agent["owner_user_id"] for entry in entries for agent in entry["agents"]
+    }
+    windows = provider_seat_quota.list_for_account(db, account.id)
+    user_ids.update(
+        UUID(user_id)
+        for entry in entries
+        if (user_id := (entry["seat"].last_reading or {}).get("user_id"))
+    )
+    user_ids.update(entry["subscription"].owner_user_id for entry in entries)
+    user_ids.update(entry["seat"].assigned_user_id for entry in entries)
+    user_ids.discard(None)
+    users = {
+        str(u.id): _person(u)
+        for u in crud_user.get_by_ids(db, account_id=str(account.id), user_ids=user_ids)
+    }
+    groups: dict[str, ProviderSubscriptionRead] = {}
+    seats: dict[str, ProviderSeatRead] = {}
+    now = datetime.now(timezone.utc)
     rows: List[SubscriptionRead] = []
     counts: Dict[str, int] = {"anthropic": 0, "openai-codex": 0}
+    model_names = {str(m.id): m.name for entry in entries for m in entry["models"]}
     for entry in entries:
-        provider, label = _PROVIDERS[entry["credential_type"]]
-        counts[provider] += 1
-        model_names = {str(m.id): m.name for m in entry["models"]}
+        sub, seat, login = entry["subscription"], entry["seat"], entry["login"]
+        provider = "openai-codex" if sub.provider == "openai" else sub.provider
+        label = _PROVIDER_LABELS.get(sub.provider, sub.provider)
         agents = []
         owners: Dict[str, SubscriptionPerson] = {}
         for agent in sorted(entry["agents"], key=lambda a: a["name"] or ""):
-            owner = _person(user_for(agent["owner_user_id"]))
+            owner = users.get(str(agent["owner_user_id"]))
             if owner is not None:
                 owners[owner.id] = owner
             agents.append(
@@ -134,27 +176,73 @@ def list_subscriptions(
                     last_seen_at=agent["last_seen_at"],
                 )
             )
-        quota = entry["quota"]
-        quota_read = None
-        if quota is not None:
-            last_user = _person(user_for(quota.last_user_id))
-            quota_read = SubscriptionQuotaRead(
-                source=quota.source,
-                status=quota.status,
-                windows=[SubscriptionQuotaWindow(**w) for w in quota.windows or []],
-                details=quota.details or {},
-                observed_at=quota.observed_at,
-                last_model_name=model_names.get(str(quota.last_ai_model_id)),
-                last_user_name=last_user.name if last_user else None,
-                last_agent_name=quota.last_agent_name,
+        sub_id, seat_id = str(sub.id), str(seat.id)
+        if sub_id not in groups:
+            reason = None
+            if seat.identity_source == "none" and login is not None:
+                if login.identity_failures >= 7:
+                    reason = "Identity lookup paused after seven attempts. Renew the login to try again."
+                elif login.identity_status == "failed":
+                    reason = "The login identity could not be read. Preloop retries after a day."
+                else:
+                    reason = "The login is waiting for its identity lookup."
+            groups[sub_id] = ProviderSubscriptionRead(
+                id=sub_id,
+                provider=sub.provider,
+                provider_label=label,
+                plan_label=sub.plan_label,
+                plan_source=sub.plan_source,
+                origin=sub.origin,
+                owner=users.get(str(sub.owner_user_id)),
+                unresolved_reason=reason,
             )
+        if seat_id not in seats:
+            seats[seat_id] = ProviderSeatRead(
+                id=seat_id,
+                email=seat.email,
+                assigned_user=users.get(str(seat.assigned_user_id)),
+                identity_source=seat.identity_source,
+                windows=[
+                    _read_window(w, sub.provider, now) for w in windows.get(seat.id, [])
+                ],
+            )
+            groups[sub_id].seats.append(seats[seat_id])
         secret = entry["secret"]
+        if secret is None:
+            continue
+        if provider in counts:
+            counts[provider] += 1
+        seats[seat_id].login_ids.append(str(secret.id))
+        context = seat.last_reading or {}
+        quota_read = None
+        last_reading = None
+        if context:
+            last_reading = datetime.fromisoformat(context["observed_at"])
+            last_user = users.get(context.get("user_id") or "")
+            quota_read = SubscriptionQuotaRead(
+                source=context["source"],
+                status=context.get("status"),
+                windows=seats[seat_id].windows,
+                details=context.get("details") or {},
+                observed_at=last_reading,
+                last_model_name=model_names.get(context.get("model_id") or ""),
+                last_user_name=last_user.name if last_user else None,
+                last_agent_name=context.get("agent_name"),
+            )
+        days = (now - as_utc(last_reading or secret.created_at)).days
         rows.append(
             SubscriptionRead(
                 id=str(secret.id),
                 provider=provider,
                 provider_label=label,
-                plan=None,
+                plan=sub.plan_label,
+                subscription_id=sub_id,
+                seat_id=seat_id,
+                identity=SubscriptionIdentity(
+                    email=seat.email,
+                    source=seat.identity_source,
+                    status=login.identity_status,
+                ),
                 credential_status=secret.status,
                 owners=list(owners.values()),
                 models=[
@@ -164,9 +252,12 @@ def list_subscriptions(
                 agents=agents,
                 quota=quota_read,
                 created_at=secret.created_at,
+                last_reading_at=last_reading,
+                idle_days=days if days >= 1 else None,
             )
         )
 
+    rows.sort(key=lambda row: row.is_idle)
     copilot = crud_copilot_import_connection.get_for_account(db, account_id=account.id)
     providers = [
         SubscriptionProviderNote(
@@ -198,4 +289,8 @@ def list_subscriptions(
             note=_CURSOR_NOTE,
         ),
     ]
-    return SubscriptionListResponse(subscriptions=rows, providers=providers)
+    return SubscriptionListResponse(
+        subscriptions=rows,
+        providers=providers,
+        provider_subscriptions=list(groups.values()),
+    )

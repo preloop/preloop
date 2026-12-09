@@ -779,10 +779,18 @@ async def _app_lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Merge the upstream price map on startup and every TTL so a model the
     # vendored snapshot lacks is priced without waiting for a miss (#801).
     price_map_refresher = start_price_map_refresh()
+    identity_worker = None
+    if not is_testing and is_api_role:
+        from preloop.services.provider_identity import run_identity_backfill
+
+        identity_worker = asyncio.create_task(run_identity_backfill())
     set_model_io_approval_loop(asyncio.get_running_loop())
     try:
         yield
     finally:
+        if identity_worker is not None:
+            identity_worker.cancel()
+            await asyncio.gather(identity_worker, return_exceptions=True)
         if owner_consent_notifications is not None:
             owner_consent_notifications.cancel()
             await asyncio.gather(owner_consent_notifications, return_exceptions=True)

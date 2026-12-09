@@ -39,7 +39,10 @@ from preloop.models.crud.approval_request import (
     get_approval_request_for_update_async,
 )
 from preloop.models.crud.approval_scope_grant import find_scope_grant_async
-from preloop.services.approval_rule_context import asked_by_argument_rule
+from preloop.services.approval_rule_context import (
+    asked_by_argument_rule,
+    keeps_original_call,
+)
 from preloop.models.crud.approval_bypass import (
     get_active_bypass_async,
     record_bypass_use_async,
@@ -783,6 +786,7 @@ class ApprovalService:
         desktop_requester_id: Optional[uuid.UUID] = None,
         registry_entry_id: Optional[uuid.UUID] = None,
         requester_session_digest: str | None = None,
+        held_content: Optional[Dict[str, Any]] = None,
     ) -> ApprovalRequest:
         """Create a new approval request.
 
@@ -934,13 +938,54 @@ class ApprovalService:
         # in-process approval wait keeps the original in memory; the async
         # replay path re-executes from this stored copy, so a redact rule on
         # a tool also redacts what an asynchronously approved replay sends.
-        stored_tool_args = await self._storage_redacted_tool_args(
-            account_id,
-            tool_name=tool_name,
-            tool_args=tool_args,
-            managed_agent_id=managed_agent_id,
-            server_name=server_name,
+        policy_source = (rule_context or {}).get("source")
+        policy_target = (rule_context or {}).get("target")
+        if policy_source == "model_io_rule" or policy_target == "tool.result":
+            stored_tool_args = dict(tool_args)
+        else:
+            stored_tool_args = await self._storage_redacted_tool_args(
+                account_id,
+                tool_name=tool_name,
+                tool_args=tool_args,
+                managed_agent_id=managed_agent_id,
+                server_name=server_name,
+            )
+
+        # Only the trusted hold path can supply an original.
+        from preloop.services.sensitive_data.reference import (
+            POLICY_HELD_ARGS_KEY,
+            SEALED_ARGS_KEY,
+            is_built_reference_record,
+            seal_original,
         )
+
+        reference_only = is_built_reference_record(stored_tool_args)
+        if reference_only:
+            rule_context = {**(rule_context or {}), "reference_only": True}
+        sensitive_args = policy_target == "tool.args" and keeps_original_call(
+            tool_name, rule_context
+        )
+        if sensitive_args:
+            view = (rule_context or {}).get("approver_view")
+            if not reference_only:
+                # The original call waits in memory and resumes on approval.
+                # This row must carry only metadata once the decision lands.
+                stored_tool_args = {
+                    POLICY_HELD_ARGS_KEY: True,
+                    "target": "tool.args",
+                    "detector_summary": (rule_context or {}).get("detector_summary"),
+                }
+                if view != "redacted":
+                    held_content = tool_args
+            elif view == "redacted":
+                stored_tool_args.pop(SEALED_ARGS_KEY, None)
+        if held_content is not None:
+            try:
+                stored_tool_args[SEALED_ARGS_KEY] = seal_original(held_content)
+            except Exception:  # noqa: BLE001 - keep the redacted copy
+                logger.warning("Approval original could not be sealed")
+        if stored_tool_args.get(SEALED_ARGS_KEY):
+            rule_context = {**(rule_context or {}), "has_held_content": True}
 
         # Create approval request
         new_id = uuid.uuid4()
@@ -2618,6 +2663,7 @@ class ApprovalService:
         )
 
         from preloop.models.schemas.approval_request import approval_question_context
+        from preloop.services.approval_review import policy_review
         from preloop.services.chat_approval_context import (
             approval_context_for_request,
             escape_chat_markdown,
@@ -2625,6 +2671,7 @@ class ApprovalService:
         from preloop.services.external_approval import uses_external_link
         from preloop.utils.redaction import omit_preloop_markers, redact_dict
 
+        review = policy_review(approval_request)
         ask_text = (approval_request.summary or "").strip() or None
         headline = ask_text or f"Approval Required: {approval_request.tool_name}"
         timeout_notice = (
@@ -2663,6 +2710,11 @@ class ApprovalService:
                 api_key_name = api_key.name if api_key else None
             headline, rows = approval_context_for_request(
                 approval_request, api_key_name=api_key_name
+            )
+
+        if review and chat_webhook and not external:
+            review_url = urljoin(
+                self.base_url, f"/console/approval/{approval_request.id}"
             )
 
         if channel == "teams":
@@ -2863,6 +2915,17 @@ class ApprovalService:
         from preloop.services.native_flow_park import NATIVE_PARK_MARKER
         from preloop.utils.approval_origin import EXTERNAL_GRANT_MARKER
 
+        from preloop.services.sensitive_data.reference import (
+            POLICY_HELD_ARGS_KEY,
+            REFERENCE_MARKER,
+            SEALED_ARGS_KEY,
+        )
+
+        tool_args = {
+            key: value
+            for key, value in tool_args.items()
+            if key not in (SEALED_ARGS_KEY, POLICY_HELD_ARGS_KEY, REFERENCE_MARKER)
+        }
         control = {
             key: dict(value)
             for key, value in (tool_args.items() if isinstance(tool_args, dict) else ())
@@ -2880,7 +2943,8 @@ class ApprovalService:
             )
             if not isinstance(stored, dict):
                 stored = {}
-            return {**stored, **control}
+            stored.update(control)
+            return stored
         return await self._storage_redacted_user_args(
             account_id,
             tool_name=tool_name,
@@ -2933,12 +2997,12 @@ class ApprovalService:
                 # the pending row, console only, and are removed at decision
                 # (see update_approval_request). Email, webhook and push
                 # payloads mask this key (redact_dict treats it as secret).
-                stored = {
-                    **stored,
-                    reference_module.SEALED_ARGS_KEY: reference_module.seal_original(
-                        tool_args
-                    ),
-                }
+                try:
+                    stored[reference_module.SEALED_ARGS_KEY] = (
+                        reference_module.seal_original(tool_args)
+                    )
+                except Exception:  # noqa: BLE001 - keep the redacted copy
+                    logger.warning("Approval original could not be sealed")
             return stored
 
         try:
@@ -2969,6 +3033,7 @@ class ApprovalService:
         request_id: Optional[uuid.UUID] = None,
         registry_entry_id: Optional[uuid.UUID] = None,
         external_grant: Optional[Dict[str, Any]] = None,
+        held_content: Optional[Dict[str, Any]] = None,
     ) -> ApprovalRequest:
         """Create approval request and send notifications through configured channels.
 
@@ -2995,6 +3060,7 @@ class ApprovalService:
             rule_context: Snapshot of the policy rule that required this
                 approval, built by services/approval_rule_context.py. Passed
                 straight through to the row; None when no rule was evaluated.
+            held_content: Original policy-held content, encrypted until decision.
             external_grant: One-time grant marker for an external runtime call
                 (``{"fingerprint", "source"}``). Only the external decision
                 path sets it; a marker inside ``tool_args`` from any caller is
@@ -3035,6 +3101,7 @@ class ApprovalService:
             broadcast_created=False,
             timeout_workflow=approval_workflow,
             registry_entry_id=registry_entry_id,
+            **({"held_content": held_content} if held_content is not None else {}),
         )
 
         from preloop.services.external_approval import uses_external_link
@@ -3189,10 +3256,16 @@ class ApprovalService:
             )
 
             await self._end_read_transaction()
+            from preloop.utils.redaction import omit_preloop_markers
+
             ai_service = get_ai_approval_service()
             ai_result = await ai_service.evaluate(
                 tool_name=tool_name,
-                tool_args=tool_args,
+                tool_args=(
+                    omit_preloop_markers(approval_request.tool_args)
+                    if (rule_context or {}).get("source") == "sensitive_data_rule"
+                    else tool_args
+                ),
                 workflow=approval_workflow,
                 context={
                     "execution_id": str(execution_id) if execution_id else None,
@@ -3987,6 +4060,8 @@ class ApprovalService:
         approval_request: ApprovalRequest,
         approval_workflow: ApprovalWorkflow,
         user_ids: Optional[List[uuid.UUID]] = None,
+        *,
+        escalated: bool = False,
     ) -> Dict[str, Any]:
         """Send email notification for approval request.
 
@@ -3995,13 +4070,55 @@ class ApprovalService:
             approval_workflow: The approval workflow
             user_ids: Optional explicit recipient set. When None, all
                 workflow approvers are considered.
+            escalated: Whether the original approval window elapsed.
 
         Returns:
             Dict with send result
         """
+        from preloop.models.crud import crud_account, crud_approval_request, crud_user
+        from preloop.services.approval_review import (
+            EMAIL_CONTENT_SETTING,
+            Excerpt,
+            can_receive_original,
+            held_excerpt,
+            pending_original,
+            policy_review,
+        )
         from preloop.utils.email import send_approval_request_email
-        from preloop.models.models.user import User
-        from sqlalchemy import select
+
+        review = policy_review(approval_request)
+        escalation_notice = None
+        if escalated:
+            deadline = approval_request.expires_at
+            escalation_notice = "The original approvers did not respond in time." + (
+                f" Please respond by {deadline:%Y-%m-%d %H:%M UTC}." if deadline else ""
+            )
+
+        def email_recipient(
+            db: Session, user_id: uuid.UUID
+        ) -> tuple[str | None, Excerpt | None]:
+            """Resolve email and any opted-in excerpt using current account state."""
+            user = crud_user.get(db, id=user_id)
+            if not user or not user.email:
+                return None, None
+            if not review:
+                return user.email, None
+            if not user.is_active or user.account_id != approval_request.account_id:
+                return None, None
+            account = crud_account.get(db, id=user.account_id)
+            if (
+                not account
+                or (account.meta_data or {}).get(EMAIL_CONTENT_SETTING) is not True
+            ):
+                return user.email, None
+            request = crud_approval_request.get(
+                db, id=approval_request.id, account_id=str(user.account_id)
+            )
+            if request and can_receive_original(db, user, request):
+                original = pending_original(request)
+                if original is not None:
+                    return user.email, held_excerpt(request, original, 480)
+            return user.email, None
 
         # Get all approver user IDs (including team members) unless a subset
         # was provided by the stagger partitioner.
@@ -4055,12 +4172,12 @@ class ApprovalService:
                     skipped_count += 1
                     continue
 
-                # Get user email using async query
-                result = await self.db.execute(select(User).where(User.id == user_id))
-                user = result.scalar_one_or_none()
+                email_address, excerpt = await self.db.run_sync(
+                    lambda db, uid=user_id: email_recipient(db, uid)
+                )
                 await self._end_read_transaction()
 
-                if not user or not user.email:
+                if not email_address:
                     logger.warning(f"User {user_id} not found or has no email")
                     failed_count += 1
                     continue
@@ -4078,18 +4195,32 @@ class ApprovalService:
 
                 external = external_url(approval_request)
                 approval_url = external or approval_url
+                if review:
+                    approval_url = (
+                        f"{self.base_url}/console/approval/{approval_request.id}"
+                    )
 
                 # Send email (redact tool_args for display)
                 from preloop.utils.redaction import redact_dict
 
                 await send_approval_request_email(
-                    user_email=user.email,
+                    user_email=email_address,
                     tool_name=approval_request.tool_name,
-                    tool_args=redact_dict(approval_request.tool_args or {}),
+                    tool_args={}
+                    if review
+                    else redact_dict(approval_request.tool_args or {}),
                     approval_url=approval_url,
-                    **({"external_decision": True} if external else {}),
-                    agent_reasoning=approval_request.agent_reasoning,
-                    summary=approval_request.summary,
+                    **({"external_decision": True} if external and not review else {}),
+                    agent_reasoning=None
+                    if review
+                    else approval_request.agent_reasoning,
+                    summary=review.question if review else approval_request.summary,
+                    **({"policy_review": review, "excerpt": excerpt} if review else {}),
+                    **(
+                        {"escalation_notice": escalation_notice}
+                        if escalation_notice
+                        else {}
+                    ),
                     **(
                         {"timeout_notice": approval_request.timeout_approval_notice}
                         if getattr(approval_request, "timeout_decision", None)
@@ -4107,7 +4238,7 @@ class ApprovalService:
                 )
 
                 sent_count += 1
-                logger.info(f"Sent approval email to {user.email}")
+                logger.info(f"Sent approval email to {email_address}")
 
             except Exception as e:
                 logger.error(
@@ -4160,6 +4291,7 @@ class ApprovalService:
         approval_workflow: ApprovalWorkflow,
         *,
         user_ids: Optional[List[uuid.UUID]] = None,
+        escalated: bool = False,
     ) -> Dict[str, Any]:
         """Send mobile push notification for approval request.
 
@@ -4171,14 +4303,31 @@ class ApprovalService:
             approval_request: The approval request
             approval_workflow: The approval workflow
             user_ids: Explicit recipients; None resolves the workflow approvers.
+            escalated: Whether the original approval window elapsed.
 
         Returns:
             Dict with send result
         """
-        from preloop.models.crud import notification_preferences
+        from preloop.api.auth.approval_credentials import DECISION_SCOPE
+        from preloop.models.crud import (
+            crud_api_key,
+            crud_approval_request,
+            crud_user,
+            notification_preferences,
+        )
+        from preloop.services.approval_review import (
+            can_receive_original,
+            held_excerpt,
+            pending_original,
+            policy_review,
+        )
+
+        review = policy_review(approval_request)
+        content_devices: set[tuple[uuid.UUID, str]] = set()
+        excerpt = None
         from preloop.services.push_notifications import (
-            get_apns_service,
             NotificationPayloadBuilder,
+            get_apns_service,
             is_fcm_configured,
             select_apns_service,
         )
@@ -4201,6 +4350,8 @@ class ApprovalService:
         def _get_approvers_and_tokens() -> tuple[list, list, list]:
             """Sync function to get approvers and their device tokens."""
             from preloop.models.db.session import get_db_session
+
+            nonlocal excerpt
 
             # Get a fresh sync database session (not from async session)
             sync_db = next(get_db_session())
@@ -4243,6 +4394,44 @@ class ApprovalService:
                     )
                     return approver_user_ids, [], []
 
+                if review:
+                    current = crud_approval_request.get(
+                        sync_db,
+                        id=approval_request.id,
+                        account_id=str(approval_request.account_id),
+                    )
+                    if current is not None:
+                        for user in crud_user.get_by_ids(
+                            sync_db,
+                            account_id=current.account_id,
+                            user_ids=approver_user_ids,
+                        ):
+                            if not can_receive_original(sync_db, user, current):
+                                continue
+                            for key in crud_api_key.get_by_user(
+                                sync_db,
+                                username=user.username,
+                                account_id=str(user.account_id),
+                            ):
+                                scopes = key.scopes or []
+                                if (
+                                    key.user_id == user.id
+                                    and key.account_id == user.account_id
+                                    and key.id != current.api_key_id
+                                    and key.is_valid()
+                                    and len(scopes) == 2
+                                    and scopes[0] == DECISION_SCOPE
+                                    and isinstance(scopes[1], dict)
+                                    and isinstance(
+                                        token := scopes[1].get("device_token"), str
+                                    )
+                                ):
+                                    content_devices.add((user.id, token))
+                        if content_devices:
+                            original = pending_original(current)
+                            if original is not None:
+                                excerpt = held_excerpt(current, original, 150)
+
                 return approver_user_ids, ios_tokens_list, android_tokens_list
             finally:
                 sync_db.close()
@@ -4272,21 +4461,26 @@ class ApprovalService:
 
         # Derive priority safely - ApprovalRequest doesn't have a priority field
         # Default to "medium" for normal requests
-        priority_str = getattr(approval_request, "priority", None) or "medium"
+        priority_str = (
+            "high"
+            if escalated
+            else getattr(approval_request, "priority", None) or "medium"
+        )
 
         # Build notification payload (redact tool_args for push display)
+        from preloop.services.external_approval import external_url
         from preloop.utils.redaction import redact_dict
 
-        from preloop.services.external_approval import external_url
-
-        payload = NotificationPayloadBuilder.new_approval_request(
+        payload_kwargs = dict(
             request_id=str(approval_request.id),
             tool_name=approval_request.tool_name,
             priority=priority_str,
             expires_at=approval_request.expires_at,
             agent_reasoning=approval_request.agent_reasoning,
-            tool_args=redact_dict(approval_request.tool_args or {}),
-            summary=approval_request.summary,
+            tool_args={} if review else redact_dict(approval_request.tool_args or {}),
+            summary=review.question if review else approval_request.summary,
+            **({"policy_review": review} if review else {}),
+            **({"escalated": True} if escalated else {}),
             rule_context=approval_request.rule_context,
             **(
                 {"timeout_notice": approval_request.timeout_approval_notice}
@@ -4295,7 +4489,7 @@ class ApprovalService:
             ),
             **(
                 {"external_url": external_url(approval_request)}
-                if external_url(approval_request)
+                if not review and external_url(approval_request)
                 else {}
             ),
             agent_name=approval_request.managed_agent_name,
@@ -4305,6 +4499,15 @@ class ApprovalService:
                 if approval_request.runtime_session_id
                 else None
             ),
+        )
+
+        payload = NotificationPayloadBuilder.new_approval_request(**payload_kwargs)
+        content_payload = (
+            NotificationPayloadBuilder.new_approval_request(
+                **payload_kwargs, excerpt=excerpt
+            )
+            if excerpt
+            else payload
         )
 
         apns_priority = 10 if priority_str in ["urgent", "high"] else 5
@@ -4337,7 +4540,12 @@ class ApprovalService:
                     "platform": platform,
                     "token": _mask_device_token(token),
                     "status_code": status_code,
-                    "reason": reason,
+                    "reason": "delivery_failed"
+                    if excerpt
+                    and any(
+                        device_token == token for _, device_token in content_devices
+                    )
+                    else reason,
                     "pruned": pruned,
                 }
             )
@@ -4359,20 +4567,13 @@ class ApprovalService:
                 }
             )
 
-        # Extract notification details for FCM
-        notification_title = (
-            payload.get("aps", {}).get("alert", {}).get("title", "Approval Required")
-        )
-        notification_body = (
-            payload.get("aps", {})
-            .get("alert", {})
-            .get("body", "A request needs your attention")
-        )
-        notification_data = payload.get("data", {})
-
         # Send to iOS devices
         for user_id, token, apns_env in ios_tokens:
             token = (token or "").strip()
+            device_payload = (
+                content_payload if (user_id, token) in content_devices else payload
+            )
+            alert = device_payload["aps"]["alert"]
             if not token:
                 logger.warning(
                     "Skipping blank iOS push token for approval %s (user=%s)",
@@ -4399,7 +4600,9 @@ class ApprovalService:
                         status_code,
                         error_reason,
                     ) = await token_apns_service.send_notification(
-                        device_token=token, payload=payload, priority=apns_priority
+                        device_token=token,
+                        payload=device_payload,
+                        priority=apns_priority,
                     )
 
                     if success:
@@ -4454,12 +4657,12 @@ class ApprovalService:
                     result = await send_push_via_proxy(
                         platform="ios",
                         device_token=token,
-                        title=notification_title,
-                        body=notification_body,
-                        data=notification_data,
+                        title=alert["title"],
+                        body=alert["body"],
+                        data=device_payload["data"],
                         priority="high" if apns_priority == 10 else "normal",
                         apns_environment=apns_env,
-                        category=payload["aps"].get("category"),
+                        category=device_payload["aps"].get("category"),
                     )
 
                     if result.get("success"):
@@ -4483,6 +4686,10 @@ class ApprovalService:
         # Send to Android devices
         for user_id, token in android_tokens:
             token = (token or "").strip()
+            device_payload = (
+                content_payload if (user_id, token) in content_devices else payload
+            )
+            alert = device_payload["aps"]["alert"]
             if not token:
                 logger.warning(
                     "Skipping blank Android push token for approval %s (user=%s)",
@@ -4500,9 +4707,9 @@ class ApprovalService:
             try:
                 result = await _send_android_push_transport(
                     token=token,
-                    title=notification_title,
-                    body=notification_body,
-                    data=notification_data,
+                    title=alert["title"],
+                    body=alert["body"],
+                    data=device_payload["data"],
                     priority=fcm_priority,
                     fcm_available=fcm_available,
                     use_proxy=use_proxy,
@@ -4887,6 +5094,37 @@ class ApprovalService:
         # event and release the async connection before notifying recipients.
         await self.db.commit()
         loop = asyncio.get_event_loop()
+
+        from preloop.services.approval_review import policy_review
+
+        if policy_review(approval_request):
+            from preloop.models.crud import crud_team
+
+            def escalation_recipients(db: Session) -> list[uuid.UUID]:
+                """Resolve direct and team recipients for escalation."""
+                users = set(approval_workflow.escalation_user_ids or ())
+                for team_id in approval_workflow.escalation_team_ids or ():
+                    users.update(
+                        member.user_id
+                        for member in crud_team.get_team_members(db, team_id)
+                    )
+                return list(users)
+
+            recipients = await self.db.run_sync(escalation_recipients)
+            await self._end_read_transaction()
+            if not recipients:
+                return {"success": False, "error": "No escalation targets"}
+            email = await self._send_email_notification(
+                approval_request, approval_workflow, user_ids=recipients, escalated=True
+            )
+            push = await self._send_push_notification(
+                approval_request, approval_workflow, user_ids=recipients, escalated=True
+            )
+            return {
+                "success": email.get("success", False) or push.get("success", False),
+                "escalation_users": len(recipients),
+                "push_sent": push.get("sent", 0),
+            }
 
         # Capture values needed in sync function
         request_id = str(approval_request.id)

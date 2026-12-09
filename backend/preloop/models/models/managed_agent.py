@@ -4,7 +4,15 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, List, Optional
 
-from sqlalchemy import CheckConstraint, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    false,
+    ForeignKey,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -64,6 +72,8 @@ class ManagedAgent(Base):
     enrollment_hostname: Mapped[Optional[str]] = mapped_column(
         String(255), nullable=True
     )
+    enrollment_os_user: Mapped[Optional[str]] = mapped_column(String(128))
+    name_is_default: Mapped[Optional[bool]] = mapped_column()
     identity_derivation: Mapped[Optional[str]] = mapped_column(
         String(16), nullable=True
     )
@@ -75,6 +85,9 @@ class ManagedAgent(Base):
         JSONB, nullable=False, default=list
     )
     tags: Mapped[dict[str, str]] = mapped_column(JSONB, nullable=False, default=dict)
+    retains_subscription_ownership: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=false()
+    )
     lifecycle_state: Mapped[str] = mapped_column(
         String(32), nullable=False, default="active"
     )

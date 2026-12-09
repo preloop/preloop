@@ -18,6 +18,7 @@ from preloop.api.auth import get_current_active_user
 from preloop.api.auth.ci import get_current_actor
 from preloop.api.common import get_account_for_user
 from preloop.api.endpoints import (
+    account as account_api,
     approval_requests,
     audit_chain,
     event_webhooks,
@@ -516,6 +517,7 @@ def route_client(
     """Serve the real routers with authenticated user and session dependencies."""
     app = FastAPI()
     for module in (
+        account_api,
         approval_requests,
         audit_chain,
         event_webhooks,
@@ -535,6 +537,35 @@ def route_client(
     app.dependency_overrides[approval_requests._async_db_session] = lambda: MagicMock()
     with TestClient(app) as client:
         yield client
+
+
+def test_account_email_content_opt_in_requires_account_management(
+    route_client: TestClient,
+    db_session: Session,
+    permission_actor: models.User,
+    ee_fallback: None,
+) -> None:
+    """Require manage_account and persist the opt-in across independent reads."""
+    path = "/api/v1/account/details"
+    field = "approval_email_held_content"
+    assert route_client.get(path).json()[field] is False
+
+    denied = route_client.patch(path, json={field: True})
+    assert denied.status_code == 403
+    assert "manage_account" in denied.json()["detail"]
+    assert route_client.get(path).json()[field] is False
+
+    account = crud.crud_account.get(db_session, id=permission_actor.account_id)
+    account.primary_user_id = permission_actor.id
+    db_session.flush()
+    for value in (True, False):
+        updated = route_client.patch(path, json={field: value})
+        assert updated.status_code == 200
+        assert updated.json()[field] is value
+        db_session.expire_all()
+        saved = crud.crud_account.get(db_session, id=permission_actor.account_id)
+        assert saved.meta_data[field] is value
+        assert route_client.get(path).json()[field] is value
 
 
 @pytest.mark.parametrize("case", ROUTES, ids=lambda case: case.handler)

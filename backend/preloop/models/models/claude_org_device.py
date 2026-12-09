@@ -140,6 +140,8 @@ class ClaudeOrgDevice(Base):
     workstation_fingerprint: Mapped[Optional[str]] = mapped_column(
         String(128), nullable=True
     )
+    enrollment_hostname: Mapped[Optional[str]] = mapped_column(String(128))
+    enrollment_os_user: Mapped[Optional[str]] = mapped_column(String(128))
     seat_email: Mapped[Optional[str]] = mapped_column(String(320), nullable=True)
     member_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),

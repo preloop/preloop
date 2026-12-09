@@ -666,6 +666,7 @@ class SubscriptionHandbackDelivery(BaseModel):
     """Machine-generated transport key persisted before requesting hand-back."""
 
     delivery_key: str = Field(pattern=r"^[a-f0-9]{64}$")
+    disabled_flow_ids: set[uuid.UUID] = Field(default_factory=set)
 
 
 class SubscriptionHandbackEnvelope(BaseModel):
@@ -680,6 +681,7 @@ class SubscriptionHandbackReceipt(BaseModel):
 
     secret_id: uuid.UUID
     mode: Literal["installed", "discard", "access_only", "check"] = "installed"
+    disabled_flow_ids: set[uuid.UUID] = Field(default_factory=set)
 
 
 class SubscriptionHandbackResult(BaseModel):

@@ -763,7 +763,15 @@
                     <div class="info-value" id="agent-reasoning"></div>
                 </div>
 
-                <div class="info-item section-gap-lg">
+                <div id="policy-review" class="info-item section-gap-lg" style="display: none;">
+                    <div class="info-label">Rule</div>
+                    <div class="info-value" id="policy-rule"></div>
+                    <div class="info-label">Reason</div>
+                    <div class="info-value" id="policy-reason"></div>
+                    <p><a id="policy-review-link" referrerpolicy="no-referrer">Sign in to review the held content</a></p>
+                </div>
+
+                <div class="info-item section-gap-lg" id="tool-args-section">
                     <div class="info-label" id="tool-args-label">Tool arguments</div>
                     <pre id="tool-args" aria-labelledby="tool-args-label" tabindex="0"></pre>
                 </div>
@@ -965,6 +973,10 @@
             return (data.status === 'pending' && data.timeout_approval_notice) || data.execution_notice || data.status;
         }
 
+        function isPolicyHold() {
+            return ['model_io_rule', 'sensitive_data_rule'].includes(approvalData?.rule_context?.source);
+        }
+
         function displayApproval() {
             document.getElementById('loading').style.display = 'none';
             document.getElementById('content').style.display = 'block';
@@ -977,7 +989,18 @@
             // Set tool info
             document.getElementById('tool-name').textContent = approvalData.tool_name;
             document.getElementById('requested-at').textContent = new Date(approvalData.requested_at).toLocaleString();
-            document.getElementById('tool-args').textContent = formatToolArgs(approvalData.tool_args);
+            const policyHold = isPolicyHold();
+            document.getElementById('tool-args-section').style.display = policyHold ? 'none' : '';
+            document.getElementById('policy-review').style.display = policyHold ? '' : 'none';
+            if (policyHold) {
+                document.getElementById('policy-rule').textContent = approvalData.rule_context.rule_name;
+                document.getElementById('policy-reason').textContent = approvalData.rule_context.explanation;
+                const reviewLink = document.getElementById('policy-review-link');
+                reviewLink.href = '/console/approval/' + encodeURIComponent(requestId);
+                reviewLink.hidden = approvalData.status !== 'pending';
+            } else {
+                document.getElementById('tool-args').textContent = formatToolArgs(approvalData.tool_args);
+            }
 
             if (approvalData.summary) {
                 document.getElementById('summary-section').style.display = 'block';
@@ -1007,7 +1030,7 @@
             displayHistory(approvalData.history || []);
 
             const external = hasExternalDecision();
-            const canDecide = approvalData.status === 'pending' && !external;
+            const canDecide = approvalData.status === 'pending' && !external && !policyHold;
             document.getElementById('actions').style.display = canDecide ? '' : 'none';
             document.getElementById('comment-section').style.display = canDecide ? '' : 'none';
             if (!canDecide) document.getElementById('answer-form').style.display = 'none';
@@ -1507,7 +1530,7 @@
         }
 
         async function submitDecision(action) {
-            if (!approvalData || approvalData.status !== 'pending' || hasExternalDecision()) return;
+            if (!approvalData || approvalData.status !== 'pending' || hasExternalDecision() || isPolicyHold()) return;
             const comment = document.getElementById('comment').value;
             const btn = document.getElementById(`${action}-btn`);
 

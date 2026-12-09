@@ -159,6 +159,8 @@ class DiscoveredAgentCandidateSummary(BaseModel):
 
     id: UUID
     agent_kind: str
+    display_name: Optional[str] = None
+    hostname: Optional[str] = None
     agent_version: Optional[str] = None
     workstation_fingerprint: str
     config_path_hash: str

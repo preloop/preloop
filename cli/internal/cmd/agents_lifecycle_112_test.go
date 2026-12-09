@@ -33,7 +33,7 @@ func TestArchiveManagedAgentRecordUsesPatchDecommission(t *testing.T) {
 	defer server.Close()
 
 	client := api.NewClientWithToken(server.URL, "tok")
-	if err := archiveManagedAgentRecord(client, "agent-1"); err != nil {
+	if err := archiveManagedAgentRecord(client, "agent-1", nil); err != nil {
 		t.Fatalf("archiveManagedAgentRecord: %v", err)
 	}
 	if method != http.MethodPatch {
@@ -63,7 +63,7 @@ func TestExecuteOffboardArchivesInsteadOfDeleting(t *testing.T) {
 
 	agent := AgentConfig{
 		Name:        "OpenCode",
-		DisplayName: "Workspace Bot",
+		DisplayName: "OpenCode on workstation",
 		ConfigPath:  configPath,
 	}
 	agent = normalizeDiscoveredAgent(agent)
@@ -90,7 +90,7 @@ func TestExecuteOffboardArchivesInsteadOfDeleting(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(managedAgentListResponse{
 				Items: []managedAgentSummary{{
 					ID:                "mgr-1",
-					DisplayName:       "Workspace Bot",
+					DisplayName:       "OpenCode on workstation",
 					SessionSourceType: "opencode",
 					SessionSourceID:   principalID,
 					LifecycleState:    "active",
@@ -100,7 +100,7 @@ func TestExecuteOffboardArchivesInsteadOfDeleting(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(managedAgentDetailResponse{
 				Agent: managedAgentSummary{
 					ID:                "mgr-1",
-					DisplayName:       "Workspace Bot",
+					DisplayName:       "OpenCode on workstation",
 					SessionSourceType: "opencode",
 					SessionSourceID:   principalID,
 					LifecycleState:    "active",
@@ -144,7 +144,7 @@ func TestExecuteOffboardArchivesInsteadOfDeleting(t *testing.T) {
 	})
 
 	out := captureStdout(t, func() error {
-		return executeOffboard(agent, true, offboardCleanupNo, offboardCleanupNo)
+		return executeOffboard(agent, true, offboardCleanupNo, offboardCleanupNo, offboardFlowOptions{})
 	})
 	if patchedPath == "" {
 		t.Fatalf("expected PATCH archive; requests=%v", methods)
@@ -154,6 +154,17 @@ func TestExecuteOffboardArchivesInsteadOfDeleting(t *testing.T) {
 	}
 	if strings.Contains(out, "Removed managed agent:") {
 		t.Fatalf("did not expect delete message, got:\n%s", out)
+	}
+	if !strings.Contains(out, "To undo: preloop agents onboard OpenCode") ||
+		strings.Contains(out, "preloop agents onboard \"OpenCode on workstation\"") {
+		t.Fatalf("undo must use the selector that still resolves after offboarding:\n%s", out)
+	}
+	fresh := normalizeDiscoveredAgent(AgentConfig{Name: agent.Name, ConfigPath: agent.ConfigPath})
+	if fresh.DisplayName != agent.Name {
+		t.Fatalf("offboarding retained the local display name: %q", fresh.DisplayName)
+	}
+	if _, err := matchAgentConfigs([]AgentConfig{fresh}, "OpenCode"); err != nil {
+		t.Fatalf("the printed onboarding selector must resolve after offboarding: %v", err)
 	}
 }
 
@@ -198,7 +209,7 @@ func TestExecuteOffboardWarnsWhenManagedLookupMisses(t *testing.T) {
 	})
 
 	out := captureStdout(t, func() error {
-		return executeOffboard(agent, true, offboardCleanupNo, offboardCleanupNo)
+		return executeOffboard(agent, true, offboardCleanupNo, offboardCleanupNo, offboardFlowOptions{})
 	})
 	if !strings.Contains(out, "Could not match a managed record for this install") {
 		t.Fatalf("expected lookup warning, got:\n%s", out)
@@ -249,7 +260,7 @@ func TestExecuteOffboardRetiredWindsurfSuggestsDevin(t *testing.T) {
 	})
 
 	out := captureStdout(t, func() error {
-		return executeOffboard(agent, true, offboardCleanupNo, offboardCleanupNo)
+		return executeOffboard(agent, true, offboardCleanupNo, offboardCleanupNo, offboardFlowOptions{})
 	})
 	if !strings.Contains(out, "Could not match a managed record for this install") {
 		t.Fatalf("expected lookup warning, got:\n%s", out)

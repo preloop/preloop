@@ -2,9 +2,11 @@
 
 ``preloop agents discover --report`` (or ``PRELOOP_DISCOVERY_REPORT=1``)
 fetches the account's discovery salt, keys a workstation fingerprint and
-per-agent config path hashes with it, and posts the result here. The server
-never sees the machine id, a hostname, a user name or a clear path. New
-candidates fire ``agent.discovered``; re-reports only move ``last_seen_at``.
+per-agent config path hashes with it, and posts the result here. Reports may
+include the hostname and OS username for default agent names. Turning off
+inventory collection clears these reported naming details. Machine IDs and
+clear configuration paths are omitted. New candidates fire
+``agent.discovered``. Repeat reports refresh last seen and enrollment status.
 
 Reporting needs ``report_discovery``. That permission is meant to be held by
 a device-scoped API key (scopes ``["report_discovery"]``) which can reach
@@ -62,12 +64,12 @@ from preloop.schemas.agent_discovery import (
 from preloop.services import extension_content
 from preloop.services.event_webhooks.emitters import emit_agent_discovered
 from preloop.services.fleet_findings import evaluate_fleet_findings
+from preloop.services.member_scope import ensure_can_manage_candidate
 from preloop.services.runner_service import (
     hash_runner_token,
     is_inventory_only_runner,
 )
 from preloop.utils.audit import log_config_change
-from preloop.services.member_scope import ensure_can_manage_candidate
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 
 logger = logging.getLogger(__name__)
@@ -124,6 +126,8 @@ def _summary(candidate: Any) -> DiscoveredAgentCandidateSummary:
     return DiscoveredAgentCandidateSummary(
         id=candidate.id,
         agent_kind=candidate.agent_kind,
+        display_name=candidate.display_name,
+        hostname=candidate.hostname,
         agent_version=candidate.agent_version,
         workstation_fingerprint=candidate.workstation_fingerprint,
         config_path_hash=candidate.config_path_hash,
@@ -204,6 +208,7 @@ def record_discovery_report(
     source_ref: Optional[UUID] = None,
     reported_by_user_id: Optional[UUID] = None,
     org_device: models.ClaudeOrgDevice | None = None,
+    org_runner_device: models.ClaudeOrgDevice | None = None,
 ) -> DiscoveryReportResponse:
     """Ingest manual and runner reports with identical events and first-seen rules.
 
@@ -273,12 +278,20 @@ def record_discovery_report(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Observation identifier already contains different evidence",
             ) from exc
+    naming_device = org_device or org_runner_device
+    hostname = payload.device.hostname if payload.device else None
+    os_user = payload.device.os_user if payload.device else None
+    if naming_device is not None:
+        hostname = naming_device.enrollment_hostname or hostname
+        os_user = naming_device.enrollment_os_user or os_user
     outcomes = crud_discovered_agent_candidate.record_report(
         db,
         account_id=account.id,
         workstation_fingerprint=payload.workstation_fingerprint,
         os_family=payload.os,
         cli_version=payload.cli_version,
+        hostname=hostname,
+        os_user=os_user,
         candidates=[
             ReportedCandidate(
                 agent_kind=item.agent_kind,
@@ -315,6 +328,7 @@ def record_discovery_report(
             db,
             account_id=account.id,
             fingerprint=payload.workstation_fingerprint,
+            reporting_device=org_runner_device,
         )
     restricted = isinstance(context, dict) and "device_report" in context
     if payload.replaces_workstation_id and not restricted:
@@ -586,29 +600,20 @@ def create_runner_discovery_report(
         raise HTTPException(
             status_code=403, detail="Report must describe this runner's device"
         )
+    from preloop.models.crud.claude_org_seat import device_owner_id
+
+    org_device = None
+    if is_inventory_only_runner(runner) and runner.claude_org_device_id is not None:
+        org_device = crud_claude_org_device.get(db, id=runner.claude_org_device_id)
     return record_discovery_report(
         db,
         payload,
         account,
         user,
         source_ref=runner.id,
-        reported_by_user_id=_org_runner_owner(db, runner),
+        reported_by_user_id=device_owner_id(db, org_device) if org_device else None,
+        org_runner_device=org_device,
     )
-
-
-def _org_runner_owner(db: Session, runner: models.FlowRunner) -> Optional[UUID]:
-    """The seat owner a bootstrapped machine's runner reports for, if any.
-
-    Reports from a user's runner name nobody. An organization device's
-    runner reports what its plugin reported before, so it keeps crediting
-    the same person: the claimed member, else the connecting admin.
-    """
-    if not is_inventory_only_runner(runner) or runner.claude_org_device_id is None:
-        return None
-    from preloop.models.crud.claude_org_seat import device_owner_id
-
-    device = crud_claude_org_device.get(db, id=runner.claude_org_device_id)
-    return device_owner_id(db, device) if device is not None else None
 
 
 @router.get("/account/extension-inventory/settings")

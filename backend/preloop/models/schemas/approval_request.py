@@ -362,6 +362,8 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     # default, where no identified person stands behind the answer. Set by
     # services/approval_attribution.attach_attribution.
     answered_by: Optional[str] = None
+    requester_name: Optional[str] = None
+    server_name: Optional[str] = None
     # Read from the row to derive ``delivery_stale``; never serialized.
     delivery_stale_at: Optional[datetime] = Field(None, exclude=True)
 

@@ -47,6 +47,39 @@ def test_claim_request_matches_contract(device: Device) -> None:
     assert body["org"] == ORG
 
 
+def test_claim_retries_older_server_without_display_metadata(device: Device) -> None:
+    """A server with the earlier schema can still issue a device token."""
+    claim = "POST /api/v1/claude-org/devices/claim"
+    naming_fields = {"hostname", "os_user"}
+    success = device.server.routes[claim]
+
+    def respond(body: bytes) -> Route:
+        if naming_fields & json.loads(body).keys():
+            return Route(status=422)
+        return success
+
+    device.server.responders[claim] = respond
+    first_session(device)
+    original, retry = device.server.calls(claim)
+    assert naming_fields <= json.loads(original.body).keys()
+    assert not naming_fields & json.loads(retry.body).keys()
+    assert (device.data / "device.json").is_file()
+
+
+@pytest.mark.parametrize("http_status", [200, 403])
+def test_claim_uses_http_status_with_a_token_in_the_body(
+    device: Device, http_status: int
+) -> None:
+    """Only a successful HTTP response can persist a token or start reporting."""
+    claim = "POST /api/v1/claude-org/devices/claim"
+    response = dict(CONTRACT["claim"]["response_200"], token="cod_Example422")
+    device.server.set_json(claim, response, http_status)
+    first_session(device)
+
+    assert len(device.server.calls(claim)) == 1
+    assert (device.data / "device.json").is_file() == (http_status == 200)
+
+
 def test_report_request_matches_contract(device: Device) -> None:
     """protects=the report body has exactly the contract's fields, enums and
     hash pattern; fails_when=a field or enum value the server rejects (422)
