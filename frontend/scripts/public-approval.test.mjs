@@ -121,3 +121,59 @@ for (const handoff of [
     }
   });
 }
+
+test('policy hold links to signed-in review without displaying tool arguments', async (t) => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const question =
+    'Example agent wants to send a prompt to example-model. Allow it?';
+  const decisions = [];
+  await page.route('**/*', async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname.endsWith('/data')) {
+      await route.fulfill({
+        json: {
+          id: 'request-example',
+          tool_name: 'model.request',
+          tool_args: {},
+          status: 'pending',
+          requested_at: '2035-01-01T12:00:00Z',
+          summary: question,
+          history: [],
+          rule_context: {
+            source: 'model_io_rule',
+            rule_name: 'Review sensitive text',
+            explanation: 'The sensitive data policy flagged content.',
+          },
+        },
+      });
+    } else if (pathname.endsWith('/decide')) {
+      decisions.push(route.request().postDataJSON());
+      await route.abort();
+    } else if (pathname === '/approval/request-example') {
+      await route.fulfill({ contentType: 'text/html', body: template });
+    } else {
+      await route.abort();
+    }
+  });
+  await page.goto(
+    'https://preloop.example.com/approval/request-example?token=test-token'
+  );
+  const review = page.getByRole('link', {
+    name: 'Sign in to review the held content',
+  });
+  await review.waitFor({ state: 'visible' });
+  assert.equal(
+    await review.getAttribute('href'),
+    '/console/approval/request-example'
+  );
+  assert.equal(await page.locator('#summary').textContent(), question);
+  assert.equal(
+    await page.locator('#policy-rule').textContent(),
+    'Review sensitive text'
+  );
+  assert.equal(await page.locator('#tool-args').isVisible(), false);
+  assert.equal(await page.locator('#approve-btn').isVisible(), false);
+  await page.locator('#approve-btn').dispatchEvent('click');
+  assert.deepEqual(decisions, []);
+});

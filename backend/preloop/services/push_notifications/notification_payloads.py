@@ -6,6 +6,8 @@ from typing import Any, Dict, Optional
 
 from preloop.models.schemas.approval_request import classify_approval_risk
 
+from preloop.services.approval_review import Excerpt, Review
+
 # APNs rejects alert payloads over 4096 bytes with 413 PayloadTooLarge. Keep a
 # margin for the proxy envelope and JSON encoder differences.
 APNS_MAX_PAYLOAD_BYTES = 4096
@@ -191,6 +193,9 @@ class NotificationPayloadBuilder:
         external_url: Optional[str] = None,
         account_id: Optional[str] = None,
         timeout_notice: Optional[str] = None,
+        policy_review: Optional[Review] = None,
+        excerpt: Optional[Excerpt] = None,
+        escalated: bool = False,
     ) -> Dict[str, Any]:
         """Build payload for new approval request.
 
@@ -215,6 +220,9 @@ class NotificationPayloadBuilder:
             external_url: Destination for external decisions.
             account_id: Account in which the request can be opened.
             timeout_notice: Deadline for automatic approval, when enabled.
+            policy_review: Question, rule, and reason for a policy hold.
+            excerpt: Held-content excerpt for an eligible device.
+            escalated: Whether the original approval window elapsed.
 
         Returns:
             APNs payload dictionary.
@@ -347,6 +355,17 @@ class NotificationPayloadBuilder:
 
         from preloop.utils.approval_origin import approval_origin_text
 
+        if escalated:
+            title = "Escalated Approval"
+        if policy_review:
+            body = "\n".join(
+                [
+                    _clip(policy_review.question, 240),
+                    f"Rule: {_clip(policy_review.rule, 80)}",
+                    f"Reason: {_clip(policy_review.reason, 120)}",
+                    *([excerpt.plain()] if excerpt else ["Open Preloop to review."]),
+                ]
+            )
         if timeout_notice:
             body = f"{timeout_notice}\n{body}"
         origin_text = approval_origin_text(args, runtime_session_id)

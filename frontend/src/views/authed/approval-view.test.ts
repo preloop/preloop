@@ -2233,6 +2233,34 @@ describe('ApprovalView', () => {
       window.history.replaceState({}, '', '/');
     });
 
+    it('asks signed-out approvers to sign in to review a policy hold', async () => {
+      const summary =
+        'Example agent wants to send a prompt to example-model. Allow it?';
+      const element = await mountWithToken({
+        getStatus: 401,
+        publicData: pendingRequest({
+          tool_name: 'model.request',
+          tool_args: {},
+          summary,
+          rule_context: {
+            source: 'model_io_rule',
+            rule_name: 'Review sensitive text',
+          },
+        }),
+      });
+      const root = element.shadowRoot!;
+      expect(root.querySelector('.header p')!.textContent).to.contain(summary);
+      expect(root.querySelector('a[href="/login"]')!.textContent).to.contain(
+        'Sign in to review the held content.'
+      );
+      expect(root.querySelector('approval-request-content')).to.equal(null);
+      expect(
+        fetchStub
+          .getCalls()
+          .some((call) => String(call.args[0]).endsWith('/original-args'))
+      ).to.equal(false);
+    });
+
     it('renders the runner flow context from the public token payload', async () => {
       const element = await mountWithToken({
         getStatus: 401,
