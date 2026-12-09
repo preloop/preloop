@@ -641,6 +641,7 @@ func TestRejectedLoginOnResumeIsNotBlessedAndNamesTheSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	state.DisplayName = "Claude Code on workstation"
 	local, err := loadLocalEnrollmentState(home.agent)
 	if err != nil {
 		t.Fatal(err)
@@ -664,7 +665,7 @@ func TestRejectedLoginOnResumeIsNotBlessedAndNamesTheSource(t *testing.T) {
 		t.Fatalf("a rejected login must not be reported as onboarded: %v\n%s", err, out.String())
 	}
 	for _, want := range []string{
-		"NOT onboarded",
+		"Claude Code on workstation is NOT onboarded",
 		"Anthropic rejected the login read from",
 		filepath.Join(".claude", ".credentials.json"),
 		"Refresh the provider login",
