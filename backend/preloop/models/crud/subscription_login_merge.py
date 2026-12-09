@@ -131,12 +131,14 @@ def merge_logins(
         raise LoginMergeConflictError("A login also has a model outside this account.")
     plan = _routing_plan(db, account_id, credentials, rows, keep.id)
     retire = plan.retire
-    if request.dry_run or not retire:
+    if request.dry_run:
         return plan
-    if request.preview_revision and request.preview_revision != plan.revision:
+    if request.preview_revision != plan.revision:
         raise LoginMergeConflictError(
             "The affected logins or routes changed. Preview the merge again."
         )
+    if not retire:
+        return plan
     for row in rows:
         if row.credentials_secret_id != keep.id:
             row.credentials_secret_id = keep.id

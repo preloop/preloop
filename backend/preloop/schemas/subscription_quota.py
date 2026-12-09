@@ -160,11 +160,13 @@ class SubscriptionListResponse(BaseModel):
 
 
 class SubscriptionMergeRequest(BaseModel):
-    """Preview is the default. Applying names the surviving login."""
+    """Applying requires the surviving login and revision from the preview."""
 
     dry_run: bool = True
     keep_login_id: UUID | None = None
-    preview_revision: str | None = Field(default=None, max_length=64)
+    preview_revision: str | None = Field(
+        default=None, max_length=64, description="Required when dry_run is false."
+    )
 
 
 class SubscriptionMergeLogin(BaseModel):
