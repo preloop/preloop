@@ -43,7 +43,10 @@ def stage_device_hint(
             models.ProviderSubscriptionLogin.secret_reference_id == secret.id,
         )
     ).one()
-    login.pending_hint = {**hint, "version": secret.version}
+    login.pending_hint = {
+        **{key: hint[key] for key in ("source", "email", "plan_label") if key in hint},
+        "version": secret.version,
+    }
 
 
 def _apply_device_hint(

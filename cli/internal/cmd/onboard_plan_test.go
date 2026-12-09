@@ -107,6 +107,7 @@ func TestPlanOnboardingWritesNothing(t *testing.T) {
 // a synthetic credentials file stands in for a real subscription login.
 func TestPlanForClaudeSubscriptionLogin(t *testing.T) {
 	f := newClaudeSubscriptionFixture(t)
+	mustWriteRecoveryFile(t, filepath.Join(f.home.home, ".claude.json"), `{"oauthAccount":{"emailAddress":"jane.doe@example.com"}}`)
 	setStdinTerminal(t, true)
 	plan := planFixture(t, f, managedEnrollmentOptions{})
 	agent := plan.Agents[0]
@@ -124,6 +125,15 @@ func TestPlanForClaudeSubscriptionLogin(t *testing.T) {
 	ids := disclosureIDs(plan)
 	if !containsString(ids, disclosureSubscriptionCustody) || !containsString(ids, disclosureManagedSettingsLoss) {
 		t.Errorf("consent disclosures missing: %v", ids)
+	}
+	var custodyText string
+	for _, item := range plan.allDisclosures() {
+		if item.ID == disclosureSubscriptionCustody {
+			custodyText = item.Short
+		}
+	}
+	if !strings.Contains(custodyText, subscriptionIdentityDisclosure) {
+		t.Error("review omitted the disclosure for an uploaded identity hint")
 	}
 	if containsString(ids, disclosureApprovalsPause) {
 		t.Errorf("approvals disclosure without approval hooks: %v", ids)
@@ -147,6 +157,11 @@ func TestPlanForSubscriptionTokenInTheEnvironment(t *testing.T) {
 	agent := planFixture(t, f, managedEnrollmentOptions{}).Agents[0]
 	if agent.ModelSource != "subscription login from "+claudeOAuthTokenEnvName {
 		t.Errorf("model source %q", agent.ModelSource)
+	}
+	for _, item := range agent.Disclosures {
+		if strings.Contains(disclosureShortText(item), subscriptionIdentityDisclosure) {
+			t.Error("review announced identity labels for a token-only upload")
+		}
 	}
 	for _, line := range agent.PlanLines {
 		if strings.Contains(line, "not logged in") {
