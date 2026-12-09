@@ -54,8 +54,8 @@ export function shortWorkstation(fingerprint: string): string {
 /**
  * "Not yet governed": agent tools reported by opt-in workstation discovery
  * (`preloop agents discover --report`) that nobody has onboarded or ignored.
- * The server only holds salted hashes, so a workstation is shown as a short
- * hash, never a hostname or user.
+ * The list shows a reported hostname or a short fingerprint. Default names
+ * can include the reported OS username.
  */
 @customElement('discovered-agents-panel')
 export class DiscoveredAgentsPanel extends LitElement {
@@ -208,8 +208,9 @@ export class DiscoveredAgentsPanel extends LitElement {
         </h2>
         <p class="hint">
           Agent tools reported automatically by runners or by
-          <code>preloop agents discover --report</code>. Workstations are shown
-          as salted hashes; no hostnames, user names or paths are collected.
+          <code>preloop agents discover --report</code>. Workstations show a
+          hostname when available. Agent names may include the OS username.
+          Discovery hashes configuration paths.
           ${this.truncated ? html`${this.truncationNotice()}` : nothing}
         </p>
         ${this.error ? html`<p class="error">${this.error}</p>` : nothing}
@@ -217,7 +218,7 @@ export class DiscoveredAgentsPanel extends LitElement {
           <table>
             <thead>
               <tr>
-                <th>Kind</th>
+                <th>Agent</th>
                 <th>Workstation</th>
                 <th>MCP servers</th>
                 <th>First seen</th>
@@ -230,11 +231,11 @@ export class DiscoveredAgentsPanel extends LitElement {
                 (candidate) => html`
                   <tr data-candidate-id=${candidate.id}>
                     <td title=${candidate.agent_kind}>
-                      ${agentKindLabel(candidate.agent_kind)}
+                      ${candidate.display_name || agentKindLabel(candidate.agent_kind)}
                     </td>
                     <td>
                       <code title=${candidate.workstation_fingerprint}
-                        >${shortWorkstation(candidate.workstation_fingerprint)}</code
+                        >${candidate.hostname || shortWorkstation(candidate.workstation_fingerprint)}</code
                       >
                     </td>
                     <td>${candidate.mcp_server_count}</td>

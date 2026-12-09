@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -963,7 +964,14 @@ def test_cli_subscription_lifecycle(
                     "credentials_secret_id": secret_id,
                 },
             )
-            assert "offboard" in cli("remove", "Claude Code", "--force", success=False)
+            agent_list = client.get("/api/v1/agents")
+            assert agent_list.status_code == 200
+            (enrolled,) = agent_list.json()["items"]
+            host = socket.gethostname().strip().split(".", 1)[0].lower()
+            assert enrolled["display_name"] == f"Claude Code on {host}"
+            assert "offboard" in cli(
+                "remove", enrolled["display_name"], "--force", success=False
+            )
             gateway = OpenAIGatewayService(
                 db_session, ModelGatewayAuthContext(token="synthetic", user=test_user)
             )
@@ -1074,3 +1082,86 @@ def test_cli_subscription_lifecycle(
     assert not any(
         token in caplog.text + "".join(errors + terminal) for token in issuer.material
     )
+
+
+def test_detach_subscription_on_agent_removal(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Detachment prunes enrollments and preserves a flow's model."""
+    from tests.services.test_subscription_owner_flow_use import (
+        _agent,
+        _flow,
+        _subscription_model,
+    )
+
+    agent = _agent(db_session, test_user.account_id, test_user.id, "example")
+    model = _subscription_model(db_session, test_user.account_id, agent)
+    agent.lifecycle_state = "decommissioned"
+    model.meta_data = {
+        **model.meta_data,
+        "onboarding_subscription_owner": str(agent.id),
+    }
+    flow = _flow(db_session, test_user.account_id, test_user.id, model)
+    enrollment_ids = [
+        crud.crud_managed_agent_enrollment.create_for_agent(
+            db_session,
+            account_id=test_user.account_id,
+            agent_id=agent.id,
+            created_by_user_id=test_user.id,
+            enrollment_type="cli_managed_config",
+            status=state,
+        ).id
+        for state in ("restored", "expired")
+    ]
+    agent_id, model_id, flow_id, secret_id = (
+        agent.id,
+        model.id,
+        flow.id,
+        model.credentials_secret_id,
+    )
+    path = f"/api/v1/agents/{agent_id}"
+    assert client.delete(path).status_code == 409
+    assert all(
+        db_session.get(models.ManagedAgentEnrollment, key) for key in enrollment_ids
+    )
+    response = client.delete(path, params={"detach_subscriptions": True})
+    assert response.status_code == 200
+    assert "model" in response.json()["message"].lower()
+    assert db_session.get(models.ManagedAgent, agent_id) is None
+    assert not any(
+        db_session.get(models.ManagedAgentEnrollment, key) for key in enrollment_ids
+    )
+    assert not crud.crud_managed_agent_ai_model_binding.list_for_agent(
+        db_session,
+        account_id=str(test_user.account_id),
+        agent_id=str(agent_id),
+        include_inactive=True,
+    )
+    db_session.refresh(model)
+    assert "onboarding_subscription_owner" not in model.meta_data
+    assert model.credentials_secret_id == secret_id
+    assert db_session.get(models.Flow, flow_id).ai_model_id == model_id
+
+
+def test_pending_handback_preserves_recovery_agent(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A pending transfer must finish before the CLI loses its recovery path."""
+    from tests.services.test_subscription_owner_flow_use import (
+        _agent,
+        _subscription_model,
+    )
+
+    agent = _agent(db_session, test_user.account_id, test_user.id, "example")
+    model = _subscription_model(db_session, test_user.account_id, agent)
+    crud.crud_secret_reference.freeze_for_handback(
+        db_session,
+        secret=model.credentials_secret,
+        user_id=test_user.id,
+        sealed="fixture",
+    )
+    response = client.delete(f"/api/v1/agents/{agent.id}?detach_subscriptions=true")
+    assert response.status_code == 409 and "pending" in response.text
+    assert crud.crud_ai_model.agent_subscription_models(
+        db_session, account_id=agent.account_id, agent_id=agent.id
+    ) == [model]

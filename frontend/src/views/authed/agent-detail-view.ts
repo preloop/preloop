@@ -3008,7 +3008,7 @@ export class AgentDetailView extends LitElement {
     }
     this.actionLoading = true;
     try {
-      await removeAccountAgent(this.agentId);
+      await removeAccountAgent(this.agentId, { detachSubscriptions: true });
       window.location.href = '/console/agents';
     } catch (error) {
       console.error('Failed to remove managed agent:', error);

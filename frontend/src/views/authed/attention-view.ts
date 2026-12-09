@@ -1152,10 +1152,13 @@ export class AttentionView extends AuthedElement {
     this.busyItemId = item.id;
     this.dismissError = null;
     try {
-      await removeAccountAgent(agent.id);
+      await removeAccountAgent(agent.id, { detachSubscriptions: true });
       await this.fetchAll();
-    } catch {
-      this.dismissError = 'Could not remove that agent. Try again.';
+    } catch (error) {
+      this.dismissError =
+        error instanceof Error
+          ? error.message
+          : 'Could not remove that agent. Try again.';
     } finally {
       this.busyItemId = null;
     }

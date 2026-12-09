@@ -2041,6 +2041,10 @@ async def create_runtime_session_token(
         last_seen_at=now,
         owner_user_id=current_user.id,
         enrollment_hostname=identity.hostname if identity else None,
+        enrollment_os_user=(
+            (identity.os_user or "").strip() or None if identity else None
+        ),
+        use_default_name=bool(identity and identity.default_name),
         identity_derivation=identity.derivation if identity else None,
         agent_kind=normalized_agent_kind,
     )
@@ -2055,7 +2059,7 @@ async def create_runtime_session_token(
         session_source_type=session_data.session_source_type,
         session_source_id=session_data.session_source_id,
         session_reference=session_data.session_reference,
-        display_name=runtime_principal_name,
+        display_name=managed_agent.display_name,
         managed_mcp_servers=allowed_mcp_servers,
         runtime_session_id=runtime_session.id,
         commit=False,
@@ -2503,30 +2507,21 @@ def delete_api_key(
     Raises:
         HTTPException: If the key doesn't exist or doesn't belong to the user.
     """
-    session = db
-
     try:
-        # Get the key using CRUD layer
-        key = crud_api_key.get_by_id_and_user(
-            session, key_id=key_id, username=current_user.username
-        )
-
-        if not key:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="API key not found",
-            )
-
-        # Delete the key
-        session.delete(key)
-        session.commit()
-    except Exception as e:
-        session.rollback()
-        logger.error(f"Error deleting API key: {type(e).__name__}")
+        if not crud_api_key.delete_for_owner(
+            db,
+            key_id=key_id,
+            user_id=current_user.id,
+            account_id=current_user.account_id,
+        ):
+            raise HTTPException(status_code=404, detail="API key not found")
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Error deleting API key",
-        )
+            status_code=409,
+            detail="The key is still referenced and could not be deleted.",
+        ) from exc
 
 
 @router.get("/api-usage", response_model=ApiUsageStatistics)

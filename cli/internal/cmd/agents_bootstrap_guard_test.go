@@ -38,6 +38,9 @@ var orgBootstrapForbidden = []string{
 // credential-reader fakes in TestOrgRunnerSessionOffboardFrameAndNoJobs.
 var orgBootstrapGuardedEdges = map[string]map[string]string{
 	// runnerHeartbeatMessage returns inventoryOnlyHeartbeat() first.
+	// Only the explicit --remove branch can clean confirmed orphaned settings.
+	// TestDoctorOrphanedSettingsAndBootstrapRemoval covers that branch.
+	"runAgentsBootstrap":   {"removeRequestedOrgBootstrap": "explicit local removal only"},
 	"runnerForegroundLoop": {"runnerHeartbeatMessage": "inventory-only heartbeat"},
 	"runRunnerSession": {
 		"runnerHeartbeatMessage": "inventory-only heartbeat",

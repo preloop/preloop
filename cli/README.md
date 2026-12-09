@@ -378,6 +378,8 @@ preloop agents restore openclaw        # Restore the most recent local backup
 preloop agents restore hermes
 preloop agents offboard openclaw       # Offboard and restore the local backup
 preloop agents offboard hermes
+preloop agents offboard "Claude Code" --local-only
+preloop agents doctor "Codex CLI"
 preloop agents offboard openclaw --yes --remove-model no --remove-mcp-servers no
 preloop agents offboard openclaw --yes --remove-model yes
 preloop agents refresh                  # Rewrite managed model sections from the catalog
@@ -485,7 +487,11 @@ Installation may need permission to install operating system dependencies.
 
 The CLI provisions credentials and configuration, and `preloop agents install-plugin <agent>` delegates to the runtime's own plugin marketplace installer. The runtime plugin, not the CLI, owns the long-lived WebSocket connection to `/api/v1/agents/control/ws`, reconnect/backoff, heartbeat and status events, capability advertisement, command receipt, and command execution or message injection into the active agent session. Runtime builds that have not loaded the native Agent Control plugin can ignore the control block safely; MCP firewall and gateway routing can still work, but Agent Control is not enabled. `preloop agents validate` reports `control_config_written`, `control_plugin_installed`, `control_plugin_verified`, and `control_channel_configured` separately so a metadata block is not mistaken for a live control channel.
 
-`preloop agents offboard` restores the last local backup and archives the managed agent in Preloop. For Claude Code and Codex subscription OAuth bindings, it first restores the current login to the active local credential store. If required credential recovery fails, offboarding stops and keeps the remote credentials and local enrollment state for retry. A failure during later cleanup also keeps a retry checkpoint; success is reported only when all requested steps finish. Cleanup of account-level resources is controlled separately:
+`preloop agents offboard` undoes the recorded enrollment changes and archives the managed agent in Preloop. The CLI keeps private recovery files on this machine for settings, MCP registrations and hook files. When the installed file still matches, it restores the original bytes, including formatting. When settings have changed, it restores values that still match what onboarding wrote and preserves later edits.
+
+Use `preloop agents offboard "<agent>" --local-only` when disconnected or when the server refuses recovery. This restores the local configuration without fetching a subscription login, archiving the server enrollment or revoking its key. Run regular offboard when connected to finish those steps. `preloop agents doctor [agent]` inspects local files and offers `--clean` for identifiable orphaned entries. Without a local record, preferences such as telemetry and Bedrock selection may belong to the user and are preserved.
+
+For Claude Code and Codex subscription OAuth bindings, it first restores the current login to the active local credential store. If required credential recovery fails, offboarding stops and keeps the remote credentials and local enrollment state for retry. A failure during later cleanup also keeps a retry checkpoint; success is reported only when all requested steps finish. Cleanup of account-level resources is controlled separately:
 
 - `--remove-model ask|yes|no` controls whether an eligible AI model should also be removed from Preloop
 - `--remove-mcp-servers ask|yes|no` controls whether eligible MCP servers should also be removed from Preloop
@@ -679,7 +685,7 @@ preloop update                         # Install the latest eligible CLI, includ
 preloop update --pre                   # Also include published alpha and beta releases
 preloop update --version 1.2.3-beta.1  # Select an exact published version
 preloop update --check                 # Print current vs latest and exit
-preloop update --yes                   # Install without prompting or new setup
+preloop update --yes                   # Install without prompting
 ```
 
 The default update channel includes stable releases, release candidates, and other
@@ -690,11 +696,10 @@ limits offers to its supported CLI range, including explicit version selections.
 `preloop update` downloads the GitHub release asset for this OS/architecture
 (the same URL as `scripts/install-cli.sh`) and replaces the current binary
 in place. After an update, the installed CLI refreshes and restarts an existing
-runner service, including with `--yes`. Interactive updates without `--yes`
-offer runner setup and installation or refresh of discovered agent integrations
-(MCP configuration, managed hooks and plugins). Running `preloop update` when
-already current also offers interactive setup. `--yes` skips new runner setup
-and agent integration prompts; it is required when stdin is not a TTY.
+runner service, including with `--yes`. Updates preserve the saved login,
+profiles, account selection and agent enrollment. Run `preloop runner setup`
+to install a runner or `preloop agents onboard` to change agent enrollment.
+Installing a release without a TTY requires `--yes`.
 
 An update also checks installed runtime plugins when the CLI is current.
 The CLI release bundles its Claude, Codex, OpenCode and harness packages.

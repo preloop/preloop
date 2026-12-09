@@ -155,15 +155,17 @@ SPLIT_FRACTION = 1 / 3
 DEFAULT_MAX_RATIO = 1.15
 _PARAMS = re.compile(r"\[.*\]$")
 
-# JUnit totals include worker contention. The self-hosted `preloop-ci`
-# runners give each shard three CPUs ("configured=4, effective=3"), and three
-# xdist workers deliver about 2.5 case-seconds per wall second. A nine-minute
-# job keeps the fixed setup (checkout, deps, database, uploads) to about a
-# quarter of each shard: the whole suite fits in roughly two dozen shards
-# instead of ~57 four-minute ones. Reserve time for setup, collection and
-# teardown independently; the job timeout stays at ten minutes.
+# JUnit totals include worker contention. Plan for the slowest runner a shard
+# can be routed to: the matrix is planned before runners are picked. The AWS
+# pool (ci-aws-*) instances have two vCPUs ("configured=4, effective=2"), and
+# two xdist workers next to the job's PostgreSQL deliver 1.4-1.8 case-seconds
+# per wall second (run 48179847778); the deb/preloop runners measured the same.
+# At the former 2.0 (calibrated on 4-vCPU hosted runners) every private shard
+# ran 8-10.5 minutes and about half hit the ten-minute timeout; hosted shards
+# finished in about seven. Reserve time for setup, collection and teardown
+# independently; the job timeout stays at ten minutes.
 JOB_BUDGET = 540
-HOSTED_RATE = 2.0
+WORKER_RATE = 1.3
 # A pull request push (ci_select's "direct" tier) runs at most this many
 # shards. Files past the cap are deferred to the approval-time full run and
 # the nightly run. The cap fills to CAP_FILL of the shards' capacity so the
@@ -385,7 +387,7 @@ def budget_plan(
     shards: list[dict] = []
     split_files: list[str] = []
     for serial in (True, False):
-        rate = 1.0 if serial else HOSTED_RATE
+        rate = 1.0 if serial else WORKER_RATE
         overhead = HOSTED_OVERHEAD
         # Leave space for the compatibility check on at least one group,
         # including a selective run that has only one group.
@@ -465,7 +467,7 @@ def cap_files(
 ) -> tuple[list[str], list[str]]:
     """Keep the highest-priority files that fit in ``shards`` budgeted shards.
 
-    Serial files run without xdist, so they cost ``HOSTED_RATE`` times their
+    Serial files run without xdist, so they cost ``WORKER_RATE`` times their
     serial seconds.
 
     Args:
@@ -478,13 +480,13 @@ def cap_files(
         The kept files and the deferred ones, both sorted.
     """
     weights, _ = file_weights(order, durations, root)
-    capacity = (JOB_BUDGET - HOSTED_OVERHEAD - SQLALCHEMY_CHECK) * HOSTED_RATE
+    capacity = (JOB_BUDGET - HOSTED_OVERHEAD - SQLALCHEMY_CHECK) * WORKER_RATE
     budget = CAP_FILL * shards * capacity
     spent = 0.0
     kept: list[str] = []
     deferred: list[str] = []
     for test in order:
-        price = weights[test] * (HOSTED_RATE if test in SERIAL_FILES else 1.0)
+        price = weights[test] * (WORKER_RATE if test in SERIAL_FILES else 1.0)
         if spent + price <= budget:
             kept.append(test)
             spent += price

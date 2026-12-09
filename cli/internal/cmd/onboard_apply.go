@@ -212,9 +212,25 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		plannedUpstream = &upstream
 	}
 
+	// Identity preparation can update the local enrollment before config apply.
+	statePath, err := localEnrollmentStatePath(agent.Name, agent.ConfigPath)
+	if err != nil {
+		return err
+	}
+	ledger, err := captureConfig([]string{statePath})
+	if err != nil {
+		return err
+	}
+	files, err := captureConfig(enrollmentConfigPaths(agent, opts))
+	if err != nil {
+		return err
+	}
+	rollback.restoreLocal = func() error { return errors.Join(files.rollback(), ledger.rollback()) }
 	rollback.armed = true
 	defer func() {
-		if retErr == nil || !rollback.armed {
+		// A missing launcher is a partial success. An outstanding gateway
+		// probe still owns the decision to commit or undo this enrollment.
+		if !rollback.armed || ignoreLauncherSkipped(retErr) == nil {
 			return
 		}
 		var pendingErr *manualApplyPendingError
@@ -249,6 +265,9 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		return err
 	}
 	agent = prepared
+	if existingManaged != nil {
+		rollback.agentID = existingManaged.ID
+	}
 	runtimeSession, err := issueRuntimeSessionToken(client, agent, allowedServers)
 	if err != nil {
 		return fmt.Errorf("failed to bootstrap managed agent identity: %w", err)
@@ -261,6 +280,11 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		return err
 	}
 
+	rollback.agentID = managedAgent.ID
+	if managedAgent.NameIsDefault && managedAgent.DisplayName != "" {
+		agent.DisplayName = managedAgent.DisplayName
+	}
+
 	if len(opts.Tags) > 0 {
 		err = updateManagedAgentTags(client, managedAgent.ID, opts.Tags)
 		if err != nil {
@@ -268,7 +292,6 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		}
 	}
 
-	rollback.agentID = managedAgent.ID
 	// Read the key this config holds before the new one is written over it.
 	var replaced *managedAgentCredentialSummary
 	if existingManaged != nil {
@@ -284,7 +307,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		// Revoke the replaced key only once the new one is installed, so a
 		// failed refresh leaves the agent with the key it already had.
 		defer func() {
-			if retErr != nil || replaced == nil || replaced.ID == credentialResp.Credential.ID {
+			if ignoreLauncherSkipped(retErr) != nil || opts.DeferLiveValidate && agent.deferredProbe != nil && agent.deferredProbe.finish != nil || replaced == nil || replaced.ID == credentialResp.Credential.ID {
 				return
 			}
 			if err := revokeManagedCredential(client, managedAgent.ID, replaced.ID); err != nil {
@@ -450,7 +473,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 	// From here local files change (the Agent Control file first). Undoing a
 	// failed onboarding also restores them: a configuration pointing at a
 	// key that was removed is worse than the one the user started with.
-	rollback.restoreLocal = snapshotLocalFilesForRollback(agent, opts)
+
 	// The Agent Control file is written together with an ownership record
 	// under ~/.preloop, so it is deferred when either cannot be written.
 	plan.ControlFileDeferred = manualDecision.Manual &&
@@ -490,6 +513,8 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 	}
 	if manualDecision.Manual {
 		return runManualApplyEnrollment(&manualEnrollmentInputs{
+			files:                  files,
+			priorLedger:            ledger[statePath],
 			ImportedServers:        serverSync.Added,
 			Client:                 client,
 			Agent:                  agent,
@@ -513,7 +538,8 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 			Detail:                 detail,
 		})
 	}
-	backupState, err := createLocalEnrollmentBackup(agent, configExisted, originalBytes, plan)
+	fresh := rollback.priorAgent != nil && rollback.priorAgent.LifecycleState == "decommissioned"
+	backupState, err := enrollmentBackup(agent, configExisted, originalBytes, plan, fresh)
 	if err != nil {
 		return err
 	}
@@ -667,6 +693,23 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 	if opts.Level != "" && !opts.Explain && gatewayRestartResult["gateway_restarted"] == false {
 		fmt.Fprintln(output, "Reload MCP tools with: hermes gateway restart")
 	}
+	writes, err := files.writes()
+	if err != nil {
+		return err
+	}
+	if err := storeConfigWrites(backupState, writes); err != nil {
+		return err
+	}
+	attemptReceipt := backupState.ConfigWriteFiles[len(backupState.ConfigWriteFiles)-1:]
+	rollback.restoreLocal = func() error {
+		if err := undoConfigWrites(writes); err != nil {
+			return err
+		}
+		if err := ledger.rollback(); err != nil {
+			return err
+		}
+		return discardConfigWrites(backupState, attemptReceipt)
+	}
 	if err := saveLocalEnrollmentState(backupState); err != nil {
 		return err
 	}
@@ -732,13 +775,24 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 	if err != nil {
 		return err
 	}
-	// The enrollment is recorded and the local configuration is applied:
-	// later failures (a failed probe, a missing launcher) have their own
-	// handling and must not remove a key the configuration now uses.
-	rollback.armed = false
 	backupState.EnrollmentID = enrollment.ID
 	if err := saveLocalEnrollmentState(backupState); err != nil {
 		return err
+	}
+	ledgerWrites, err := ledger.writes()
+	if err != nil {
+		return err
+	}
+	rollback.restoreLocal = func() error {
+		// Defer ledger rollback until all owned files have been restored. On
+		// a write refusal the on-disk recovery record stays usable for retry.
+		if err := undoConfigWrites(writes); err != nil {
+			return err
+		}
+		if err := undoConfigWrites(ledgerWrites); err != nil {
+			return err
+		}
+		return discardConfigWrites(backupState, attemptReceipt)
 	}
 	if controlErr := managedRuntimeControlReadinessError(agent, validationResult); controlErr != nil && !opts.NoAgentControl && (!opts.NoModelRouting || opts.Level != "") {
 		ui.step(stepControl, stepStatusFailed, fmt.Sprintf("Agent Control is not ready: %v", validationResult["control_plugin_verification"]))
@@ -824,7 +878,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 	var liveValidationErr error
 	liveValidationGatewayVerified := false
 	liveValidationKeepsGatewayConfig := false
-	liveValidationRolledBack := false
+
 	var liveValidationDuration time.Duration
 	if requestedLiveValidation {
 		if ui.explain {
@@ -882,11 +936,11 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 			liveValidationErr = err
 		}
 	}
-	if liveValidationErr != nil && validationResult["live_validation_status"] == "credential_repair_required" {
-		for _, line := range rejectedSubscriptionLoginAdvice(agent, loadedClaudeLoginSource(agent)) {
-			fmt.Fprintf(output, "  %s\n", line) //nolint:errcheck
+	if liveValidationErr != nil && (!liveValidationKeepsGatewayConfig || validationResult["live_validation_status"] == "credential_repair_required") {
+		if validationResult["live_validation_status"] == "credential_repair_required" {
+			liveValidationErr = errors.New("the provider rejected the imported subscription login")
 		}
-		fmt.Fprintf(output, "  Repair: %s\n", subscriptionReconnectCommand(agent)) //nolint:errcheck
+		return &liveValidationRollbackError{AgentName: resolveAgentDisplayName(agent), AgentSelector: agent.Name, Err: liveValidationErr}
 	} else if liveValidationErr != nil && liveValidationKeepsGatewayConfig {
 		// A 429 (or a billing refusal) proves the durable credential
 		// authenticated at the gateway and the request reached the upstream
@@ -913,38 +967,8 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 			"        Or revert to direct model access with: preloop agents restore %s\n",
 			quotedName,
 		) //nolint:errcheck
-	} else if liveValidationErr != nil {
-		if rollbackErr := recoverManagedGatewayAfterLiveValidationFailure(
-			agent,
-			originalBytes,
-			output,
-		); rollbackErr != nil {
-			fmt.Fprintf(
-				output,
-				"  Warning: failed to restore local model gateway settings after live validation failure: %v\n",
-				rollbackErr,
-			) //nolint:errcheck
-		} else if isClaudeCodeAgent(agent) ||
-			isCodexCLIAgent(agent) ||
-			isGeminiCLIAgent(agent) ||
-			isOpenCodeAgent(agent) ||
-			isHermesAgent(agent) ||
-			isOpenClawAgent(agent) {
-			liveValidationRolledBack = true
-			clearManagedGatewayValidationFlags(validationResult)
-			plan.ManagedModelAlias = ""
-			plan.ManagedProviderName = ""
-			if _, persistErr := validateManagedEnrollmentRecord(
-				client,
-				agent,
-				enrollment.ID,
-				validationResult,
-				"validation_failed",
-			); persistErr != nil {
-				return persistErr
-			}
-		}
 	}
+
 	if !opts.NoAgentControl {
 		dedupeManagedAgentControlSidecar(agent, pluginInstallResult)
 	}
@@ -952,7 +976,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 	completionHeadline := onboardingCompletionHeadline(
 		resolveAgentDisplayName(agent),
 		liveValidationErr,
-		liveValidationRolledBack,
+		false,
 	)
 	if deferredForParallelRun {
 		completionHeadline = fmt.Sprintf("Configured %s; gateway validation pending", resolveAgentDisplayName(agent))
@@ -1058,33 +1082,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		}
 		ui.receipt(receipt)
 	}
-	if liveValidationErr != nil && liveValidationRolledBack {
-		// The gateway routing was reverted to the pre-onboarding provider, so
-		// ``preloop agents validate <agent> --live`` can never succeed anymore
-		// (the managed gateway provider is gone from the config). Be LOUD
-		// about the rollback, point at re-running onboarding (never at
-		// ``validate``), and surface a typed error so single-agent
-		// invocations exit non-zero instead of pretending everything worked.
-		fmt.Fprintf(detail,
-			"  Warning: live validation failed and model routing was reverted to the previous provider: %v\n",
-			liveValidationErr,
-		)
-		fmt.Fprintf(detail,
-			"           MCP onboarding remains in place, but managed model routing is NOT active.\n",
-		)
-		fmt.Fprintf(detail,
-			"           Fix the failure above, then re-run: preloop agents onboard %s\n",
-			shellQuoteAgentName(resolveAgentDisplayName(agent)),
-		)
-		return &liveValidationRollbackError{
-			AgentName: resolveAgentDisplayName(agent),
-			Err:       liveValidationErr,
-		}
-	}
 	if liveValidationErr != nil {
-		if validationResult["live_validation_status"] == "credential_repair_required" {
-			return fmt.Errorf("onboarding incomplete: %w; repair: %s", liveValidationErr, subscriptionReconnectCommand(agent))
-		}
 		// Live validation failed but the managed gateway configuration was
 		// kept in place (upstream throttle / billing refusal / transient
 		// 5xx that survived the retry budget), so ``preloop agents validate
@@ -1105,6 +1103,28 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 			"           Run: preloop agents validate %s --live\n",
 			shellQuoteAgentName(resolveAgentDisplayName(agent)),
 		)
+	}
+	if deferredForParallelRun && agent.deferredProbe != nil {
+		created := rollback.created()
+		rollback.createdDuringApply = &created
+		agent.deferredProbe.finish = func(failure error) {
+			live, err := readLocalEnrollmentState(agent)
+			if err != nil || live.EnrollmentID != enrollment.ID || live.RestoredAt != nil {
+				fmt.Fprintln(output, "Enrollment changed during the gateway check; the newer local setup was preserved.")
+				return
+			}
+			if failure != nil {
+				rollback.run(output, failure)
+				return
+			}
+			if replaced != nil && replaced.ID != credentialResp.Credential.ID {
+				if err := revokeManagedCredential(client, managedAgent.ID, replaced.ID); err != nil {
+					fmt.Fprintf(output, "Could not revoke the previous enrollment key: %v\n", err)
+				}
+			}
+		}
+	} else {
+		rollback.armed = false
 	}
 	if launcherSkipped != nil {
 		// Surface the skip to callers as a typed marker so batch onboarding

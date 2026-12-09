@@ -95,3 +95,21 @@ def test_pr_support_jobs_avoid_private_ubuntu_latest_alias(
     assert workflow["jobs"][job]["runs-on"] == (
         "${{ fromJSON(inputs.runner || '\"ubuntu-24.04\"') }}"
     )
+
+
+def test_codeql_scans_shipped_code_without_test_suites() -> None:
+    """Analysis skips test suites but never excludes production code."""
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    steps = workflow["jobs"]["analyze"]["steps"]
+    init = next(step for step in steps if step["name"] == "Initialize CodeQL")
+    config_path = init["with"]["config-file"]
+    assert config_path == "./.github/codeql/codeql-config.yml"
+    root = WORKFLOW.parents[2]
+    config = yaml.safe_load((root / config_path).read_text())
+    ignored = config["paths-ignore"]
+    assert "backend/tests" in ignored
+    # Only test suites and vendored dependencies may be ignored: any entry
+    # outside them (e.g. ``backend/preloop/api``) drops production code.
+    for path in ignored:
+        parts = path.strip("/").split("/")
+        assert parts[-1] in {"tests", "manual_tests", "node_modules"}, path

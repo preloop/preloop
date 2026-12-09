@@ -279,8 +279,8 @@ def test_committed_durations_plan_within_wall_time_budget() -> None:
         for node in nodes
     ]
     assert len(set(split_nodes)) == len(split_nodes)
-    # Nine-minute shards for three workers: about two dozen, not ~57.
-    assert 15 <= len(plan["shards"]) <= 30
+    # Nine-minute shards sized for two-vCPU private runners: a few dozen.
+    assert 20 <= len(plan["shards"]) <= 45
 
 
 def test_planner_exposes_every_shard_to_routing(
@@ -438,3 +438,23 @@ def test_serial_lane_uses_only_selected_files_without_xdist(
     )
     assert sharding.command_run(run, tmp_path) == 0
     assert calls == [[sys.executable, "-m", "pytest", files[0]]]
+
+
+def test_planned_shards_fit_the_timeout_on_two_vcpu_private_runners() -> None:
+    """Every planned shard ends inside the ten-minute timeout on private runners.
+
+    Two xdist workers on the two-vCPU AWS pool measured as low as 1.4
+    case-seconds per wall second (run 48179847778); packed at the former 2.0,
+    full shards needed ~11 minutes there.
+    """
+    durations = json.loads((ROOT / ".github/backend-shard-durations.json").read_text())
+    plan = sharding.budget_plan(sharding.discover_files(ROOT), durations, ROOT)
+    slowest_private_rate = 1.4
+    for shard in plan["shards"]:
+        rate = 1.0 if shard["serial"] else slowest_private_rate
+        wall = (
+            sharding.HOSTED_OVERHEAD
+            + sharding.SQLALCHEMY_CHECK
+            + shard["seconds"] / rate
+        )
+        assert wall <= 600, shard["files"][:3]

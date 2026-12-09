@@ -604,6 +604,7 @@ class ManagedAgentSummary(BaseModel):
     session_source_id: str
     session_reference: Optional[str] = None
     enrollment_hostname: Optional[str] = None
+    name_is_default: Optional[bool] = None
     identity_derivation: Optional[str] = None
     enrolled_via: str
     managed_mcp_servers: List[str] = Field(default_factory=list)

@@ -555,3 +555,72 @@ def test_one_machine_is_one_device_and_one_claude_code_after_bootstrap(
         .count()
     )
     assert leftover == 0
+
+
+def test_org_route_enrollment_names_agent_from_bootstrap_device(
+    real_client: TestClient, db_session: Session, device_token: str
+) -> None:
+    """An older plugin can omit the host when the bootstrap CLI supplies it."""
+    result = _enrolled(real_client, device_token)
+    runner_report = real_client.post(
+        f"/api/v1/runners/{result['runner_id']}/discovery-reports",
+        json={
+            "workstation_fingerprint": FINGERPRINT,
+            "candidates": [
+                {"agent_kind": "claude_code", "config_path_hash": "c" * 64},
+            ],
+        },
+        headers=_auth(result["runner_token"]),
+    )
+    assert runner_report.status_code == 202, runner_report.text
+    agent = (
+        db_session.query(models.ManagedAgent)
+        .filter_by(session_source_type="claude_org_device")
+        .one()
+    )
+    assert agent.display_name == "Claude Code on example-host"
+    assert agent.name_is_default is True
+
+
+def test_org_route_names_each_bootstrapped_os_user_on_one_host(
+    real_client: TestClient, db_session: Session, org: dict
+) -> None:
+    """Inventory-only runners link the candidate belonging to their own OS user."""
+    runners = []
+    for user in ("jane", "alex"):
+        claim = _claim(
+            real_client,
+            org["key"],
+            _claim_body(org["id"], user_ref=hashlib.sha256(user.encode()).hexdigest()),
+        )
+        assert claim.status_code == 200, claim.text
+        exchange = real_client.post(
+            BOOTSTRAP,
+            json=_exchange_body(
+                device={"hostname": "Shared.Example.com", "os_user": user}
+            ),
+            headers=_auth(claim.json()["token"]),
+        )
+        assert exchange.status_code == 200, exchange.text
+        runners.append(exchange.json())
+
+    for runner in runners:
+        report = real_client.post(
+            f"/api/v1/runners/{runner['runner_id']}/discovery-reports",
+            json={
+                "workstation_fingerprint": FINGERPRINT,
+                "candidates": [
+                    {"agent_kind": "claude_code", "config_path_hash": "c" * 64},
+                ],
+            },
+            headers=_auth(runner["runner_token"]),
+        )
+        assert report.status_code == 202, report.text
+
+    agents = db_session.query(models.ManagedAgent).filter_by(
+        session_source_type="claude_org_device"
+    )
+    assert {agent.display_name for agent in agents} == {
+        "Claude Code on shared",
+        "Claude Code on shared (alex)",
+    }
