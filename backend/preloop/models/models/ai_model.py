@@ -56,6 +56,9 @@ class AIModel(Base):
         index=True,
     )
 
+    # A model repointed by a duplicate-login merge follows the surviving login.
+    merged_login_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+
     # Ownership and sharing
     account_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),

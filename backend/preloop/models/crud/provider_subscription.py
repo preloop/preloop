@@ -9,6 +9,7 @@ from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.orm import Session, aliased, defer
 
 from preloop.models import models
+from preloop.services.provider_plans import match_label
 
 from . import provider_seat_quota
 from .audit_log import crud_audit_log
@@ -30,6 +31,62 @@ class ProviderIdentity:
     email: str | None
     source: str
     plan_label: str | None = None
+
+
+def stage_device_hint(
+    db: Session, secret: models.SecretReference, hint: dict[str, str]
+) -> None:
+    """Save labels only for the credential version this transaction accepted."""
+    login = db.scalars(
+        select(models.ProviderSubscriptionLogin).where(
+            models.ProviderSubscriptionLogin.account_id == secret.account_id,
+            models.ProviderSubscriptionLogin.secret_reference_id == secret.id,
+        )
+    ).one()
+    login.pending_hint = {
+        **{key: hint[key] for key in ("source", "email", "plan_label") if key in hint},
+        "version": secret.version,
+    }
+
+
+def _apply_device_hint(
+    db: Session,
+    login: models.ProviderSubscriptionLogin,
+    seat: models.ProviderSubscriptionSeat,
+    sub: models.ProviderSubscription,
+    version: int,
+    identity: ProviderIdentity | None,
+) -> None:
+    """Fill missing labels after checking the current provider identity."""
+    hint = login.pending_hint
+    if not hint:
+        return
+    if hint.get("version") != version:
+        login.pending_hint = None
+        return
+    email = hint.get("email")
+    if email and seat.email and identity and seat.email.casefold() != email.casefold():
+        crud_audit_log.log_action(
+            db,
+            account_id=login.account_id,
+            action="subscription.identity_mismatch",
+            resource_type="secret_reference",
+            resource_id=str(login.secret_reference_id),
+            status="denied",
+            details={"source": hint["source"], "seat_id": str(seat.id)},
+            commit=False,
+        )
+        login.pending_hint = None
+        return
+    if not seat.email:
+        seat.email = email
+    label = hint.get("plan_label")
+    if label and sub.plan_source in ("unknown", "device"):
+        sub.plan_label = label
+        sub.plan_source = "device"
+        sub.plan_key = match_label(sub.provider, label)
+    if identity:
+        login.pending_hint = None
 
 
 def _assigned_user(
@@ -142,6 +199,7 @@ def _find_or_create_seat(
     assert sub is not None
     if identity and identity.plan_label and sub.plan_source != "manual":
         if identity.source != "device" or sub.plan_source != "provider":
+            sub.plan_key = match_label(provider, identity.plan_label)
             sub.plan_label = identity.plan_label
             sub.plan_source = "device" if identity.source == "device" else "provider"
     elif (
@@ -240,6 +298,14 @@ def _attach(
     if previous and (
         only_if_missing or (identity is None and previous.identity_source == "none")
     ):
+        if (
+            identity is None
+            and previous.identity_source == "none"
+            and login.pending_hint
+        ):
+            sub = db.get(models.ProviderSubscription, previous.subscription_id)
+            assert sub is not None
+            _apply_device_hint(db, login, previous, sub, secret.version, None)
         return previous
     seat = _find_or_create_seat(db, account_id, provider, identity, secret_id)
     now = datetime.now(timezone.utc)
@@ -250,11 +316,16 @@ def _attach(
             account_id=account_id, secret_reference_id=secret_id
         )
         db.add(login)
+    login.resolved_subscription_ref = identity.external_ref if identity else None
+    login.resolved_member_ref = identity.external_account_ref if identity else None
     login.seat_id = seat.id
     login.identity_status = "resolved" if identity else "unresolved"
     login.identity_checked_at = now if identity else None
     login.secret_version = secret.version
     login.identity_failures = 0
+    sub = db.get(models.ProviderSubscription, seat.subscription_id)
+    assert sub is not None
+    _apply_device_hint(db, login, seat, sub, secret.version, identity)
     db.flush()
     if identity and (previous is None or previous.id != seat.id):
         action = (
@@ -291,6 +362,43 @@ def attach_unresolved(
 ) -> models.ProviderSubscriptionSeat:
     """Give an unidentified login its own seat and subscription."""
     return _attach(db, account_id, secret_reference_id, provider, None)
+
+
+def login_identity(
+    db: Session, account_id: UUID, secret_id: UUID
+) -> tuple[str | None, str | None, str | None] | None:
+    """Read seat labels and the billing account for this version of a login."""
+    login, seat, sub, secret = (
+        models.ProviderSubscriptionLogin,
+        models.ProviderSubscriptionSeat,
+        models.ProviderSubscription,
+        models.SecretReference,
+    )
+    row = db.execute(
+        select(
+            seat.email,
+            sub.plan_label,
+            sub.external_ref,
+            login.secret_version,
+            secret.version,
+        )
+        .select_from(login)
+        .join(seat, seat.id == login.seat_id)
+        .join(sub, sub.id == seat.subscription_id)
+        .join(secret, secret.id == login.secret_reference_id)
+        .where(
+            login.secret_reference_id == secret_id,
+            login.account_id == account_id,
+            seat.account_id == account_id,
+            sub.account_id == account_id,
+            secret.account_id == account_id,
+        )
+    ).one_or_none()
+    if row is None:
+        return None
+    if row.secret_version != row.version:
+        return None, None, None
+    return row.email, row.plan_label, row.external_ref
 
 
 def list_for_account(db: Session, account_id: UUID) -> list[dict[str, Any]]:

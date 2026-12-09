@@ -38,6 +38,9 @@ func (r *onboardRun) showReview(plan onboardPlan) {
 		}
 		fmt.Fprintln(r.output)
 		if agent.state != nil && agent.state.mcp.ManagedModelAlias != "" {
+			if u := agent.state.upstream; u != nil && u.seatLine != "" {
+				fmt.Fprintln(r.output, "      "+u.seatLine)
+			}
 			agent.state.writeOrgPolicyReview(r.output)
 			if agent.state.opts.AddAllowedModel {
 				fmt.Fprintf(r.output, "      adds %s to this agent's allowed models\n", agent.ModelAlias)
@@ -57,6 +60,9 @@ func (r *onboardRun) showReview(plan onboardPlan) {
 		for _, d := range agent.Disclosures {
 			switch d.ID {
 			case disclosureSubscriptionCustody:
+				if d.IdentityHint {
+					fmt.Fprintln(r.output, "      "+subscriptionIdentityDisclosure)
+				}
 				if agent.state != nil && agent.state.upstream != nil && agent.state.upstream.CredentialSource == claudeOAuthSourceEnv {
 					fmt.Fprintln(r.output, "      Preloop will store the access token from "+claudeOAuthTokenEnvName+".")
 				} else if isClaudeCodeAgent(agent.Agent) {

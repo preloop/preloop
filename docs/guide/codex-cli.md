@@ -35,6 +35,19 @@ See the [CLI quick start](quickstart-cli.md), [Safety Layer and access
 rules](concepts/safety-layer.md) and [Claude Code](clients/claude-code.md) for
 the equivalent flow on other agents.
 
+## Choose a ChatGPT subscription seat
+
+When an account model already uses a ChatGPT login, onboarding compares its
+seat with the Codex login on this machine. Matching seats reuse the stored
+login. If the seats differ, the review shows both masked addresses and
+defaults to this machine’s own login. Preloop binds this machine’s model
+rows to that seat. To select the stored seat, choose it in the prompt or run
+`preloop agents onboard "Codex CLI" --stored-login`.
+
+Preloop remembers the choice for this enrollment. If the local identity
+changes, onboarding compares the seats again. If it cannot compare them,
+the review says so and uses the existing model routing.
+
 ## Agent Control sidecar
 
 Codex has no in-process plugin API for operator messages, so Agent Control

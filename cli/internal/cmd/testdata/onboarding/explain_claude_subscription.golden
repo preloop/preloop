@@ -5,6 +5,7 @@
     Your subscription usage still pays for model calls through this subscription-backed gateway route.
     With a custom ANTHROPIC_BASE_URL, /status reports that remote managed settings and organization policy are not fetched. claude.ai connectors are disabled under custom authentication. Team and Enterprise users: review this loss of cloud-delivered controls and connectors with your administrator before confirming enrollment.
     Preloop holds and rotates the live subscription refresh-token lineage. A config backup alone cannot restore subscription login. Offboard must write back the latest live lineage before cleanup; recovery failure stops cleanup. Run preloop agents offboard for the enrolled app while credential recovery is available.
+    The CLI sends the provider account email and plan name with a subscription login.
 Apply managed MCP onboarding for Claude Code
   Agent type: Claude Code
   Config: /home/jane/.claude/settings.json

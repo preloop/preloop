@@ -276,6 +276,36 @@ def validate_credential_payload(
         )
 
 
+class CredentialIdentityHint(BaseModel):
+    """Allowlisted display labels accompanying a native subscription login."""
+
+    model_config = ConfigDict(extra="forbid")
+    source: Literal["claude_local_config", "codex_token_claims", "codex_app_server"]
+    email: str | None = Field(default=None, max_length=128)
+    plan_label: str | None = Field(default=None, max_length=128)
+    organization_name: str | None = Field(default=None, max_length=128)
+
+    @field_validator("email", "plan_label", "organization_name")
+    @classmethod
+    def bounded_label(cls, value: str | None) -> str | None:
+        """Accept printable labels of up to 128 UTF-8 bytes."""
+        if value is not None and (not value.isprintable() or len(value.encode()) > 128):
+            raise ValueError("Expected a printable label of at most 128 bytes")
+        return value
+
+    def validate_provider(self, credential_type: str | None) -> None:
+        """Require a hint to accompany its provider's inline credential."""
+        expected = (
+            "oauth_anthropic_claude_code"
+            if self.source == "claude_local_config"
+            else "oauth_openai_codex"
+        )
+        if credential_type != expected:
+            raise ValueError(
+                "Identity hint requires the corresponding subscription login"
+            )
+
+
 class AIModelBase(BaseModel):
     """Base schema for AIModel, containing common attributes."""
 
@@ -301,6 +331,7 @@ class AIModelBase(BaseModel):
             "Optional inline credential envelope type, e.g. 'oauth_openai_codex'"
         ),
     )
+    credential_identity_hint: CredentialIdentityHint | None = None
     credential_payload: Optional[Dict] = Field(
         None, description=CREDENTIAL_PAYLOAD_DESCRIPTION
     )
@@ -396,6 +427,8 @@ class AIModelCreate(AIModelBase):
             raise ValueError(
                 "credentials_backend_type and credentials_external_ref are required together"
             )
+        if self.credential_identity_hint:
+            self.credential_identity_hint.validate_provider(self.credential_type)
         if has_inline_payload:
             validate_credential_payload(self.credential_type, self.credential_payload)
         return self
@@ -413,7 +446,12 @@ class AIModelUpdate(BaseModel):
     runner_id: Optional[uuid.UUID] = None
     api_endpoint: Optional[str] = None
     api_key: Optional[str] = None
+    expected_login_id: uuid.UUID | None = Field(
+        default=None,
+        description="Login adopted by this device after an explicit merge.",
+    )
     credential_type: Optional[str] = None
+    credential_identity_hint: CredentialIdentityHint | None = None
     credential_payload: Optional[Dict] = Field(
         None, description=CREDENTIAL_PAYLOAD_DESCRIPTION
     )
@@ -498,6 +536,8 @@ class AIModelUpdate(BaseModel):
             raise ValueError(
                 "credentials_backend_type and credentials_external_ref are required together"
             )
+        if self.credential_identity_hint:
+            self.credential_identity_hint.validate_provider(self.credential_type)
         if has_inline_payload:
             validate_credential_payload(self.credential_type, self.credential_payload)
         return self
@@ -744,6 +784,7 @@ class AIModelCredentialMarkerResponse(BaseModel):
     credential_type: str = Field(
         ..., description="Logical credential type stored for the model"
     )
+    merged_login_id: uuid.UUID | None = None
     gateway_owned: bool = Field(
         False,
         description="A dedicated subscription credential held only by the gateway.",

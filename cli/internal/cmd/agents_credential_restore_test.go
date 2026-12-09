@@ -606,3 +606,71 @@ func TestCodexOffboardEmptyActiveKeychainFails(t *testing.T) {
 		t.Error("empty existing active keychain must not fall back to file")
 	}
 }
+
+// protects: offboarding recovers only the selected machine seat / fails_when:
+// a stored grant is touched or an unbound grant blocks hand-back / no_claim: live keychains.
+func TestOffboardMachineSeat(t *testing.T) {
+	for _, choice := range []string{"stored", "own", "same"} {
+		t.Run(choice, func(t *testing.T) {
+			isolateOffboardKeychains(t)
+			home := testenv.SetHome(t, t.TempDir())
+			agent := AgentConfig{Name: "Claude Code", ConfigPath: filepath.Join(home, ".claude", "settings.json")}
+			if err := saveLocalEnrollmentState(&localEnrollmentState{
+				AgentName: agent.Name, ConfigPath: agent.ConfigPath,
+				ClaudeOAuthCredentialSource: claudeOAuthSourceFile,
+				SubscriptionSeat:            &seatPreference{Choice: choice},
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			fixture := exportServerForTest(t, http.StatusOK, exportedModelCredential{
+				CredentialType: anthropicClaudeCodeOAuthCredentialType, Access: "fixture-access", Expires: 4102444800000,
+			})
+			defer fixture.Close()
+			calls := make(chan string, 8)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls <- r.URL.Path
+				switch r.URL.Path {
+				case "/api/v1/ai-models":
+					meta := map[string]any{"managed_agent_id": "agent-1"}
+					_ = json.NewEncoder(w).Encode([]aiModelResponse{
+						{
+							ID: "unbound", CredentialsSecretID: "old-login",
+							CredentialType: anthropicClaudeCodeOAuthCredentialType, MetaData: meta,
+						},
+						{
+							ID: "bound", CredentialsSecretID: "synthetic-secret",
+							CredentialType: anthropicClaudeCodeOAuthCredentialType, MetaData: meta,
+						},
+					})
+				case "/api/v1/ai-models/bound/credentials/prepare-hand-back", "/api/v1/ai-models/bound/credentials/hand-back":
+					fixture.Config.Handler.ServeHTTP(w, r)
+				default:
+					t.Errorf("unexpected offboard request: %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			outcome, err := restoreSubscriptionLoginOnOffboard(
+				api.NewClientWithToken(server.URL, "fixture"), agent, detailWithModelForTest("bound"), io.Discard,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if choice == "stored" {
+				if outcome != subscriptionRestoreKept || len(calls) != 0 {
+					t.Fatal("offboard touched an explicitly shared seat")
+				}
+				return
+			}
+			if outcome != subscriptionRestoreSucceeded || len(calls) != 3 {
+				t.Fatal("the bound login was not handed back")
+			}
+			for _, path := range []string{"/ai-models", "/credentials/prepare-hand-back", "/credentials/hand-back"} {
+				if !strings.HasSuffix(<-calls, path) {
+					t.Fatalf("missing offboard step %s", path)
+				}
+			}
+		})
+	}
+}

@@ -2,6 +2,10 @@ import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import {
   getSubscriptions,
+  getUserProfile,
+  hasPermission,
+  mergeSubscriptionLogins,
+  type SubscriptionMergePlan,
   type ProviderSubscription,
   type ProviderSubscriptionSeat,
   type SubscriptionListResponse,
@@ -9,6 +13,9 @@ import {
   type SubscriptionQuotaWindow,
   type SubscriptionRow,
 } from '../../../api';
+import { consoleDialogStyles } from '../../../styles/console-dialog';
+import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
 import consoleStyles from '../../../styles/console-styles.css?inline';
 import '../../../components/view-header.ts';
 import {
@@ -60,7 +67,14 @@ export class SubscriptionsView extends LitElement {
   @state() private error: string | null = null;
   @state() private loading = true;
 
+  @state() private canMerge = false;
+  @state() private mergeSeat: string | null = null;
+  @state() private preview: SubscriptionMergePlan | null = null;
+  @state() private applying = false;
+  @state() private mergeError = '';
+
   static styles = [
+    consoleDialogStyles,
     unsafeCSS(consoleStyles),
     css`
       .windows {
@@ -133,6 +147,15 @@ export class SubscriptionsView extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     void this.load();
+    void getUserProfile()
+      .then((profile) => {
+        this.canMerge =
+          hasPermission(profile.permissions, 'manage_agents') &&
+          hasPermission(profile.permissions, 'manage_budgets');
+      })
+      .catch(() => {
+        this.canMerge = false;
+      });
   }
 
   private async load(): Promise<void> {
@@ -146,6 +169,106 @@ export class SubscriptionsView extends LitElement {
     } finally {
       this.loading = false;
     }
+  }
+
+  private async previewMerge(seatId: string): Promise<void> {
+    this.mergeSeat = seatId;
+    this.preview = null;
+    this.mergeError = '';
+    try {
+      const plan = await mergeSubscriptionLogins(seatId);
+      if (this.mergeSeat === seatId) this.preview = plan;
+    } catch (error) {
+      if (this.mergeSeat === seatId)
+        this.mergeError =
+          error instanceof Error
+            ? error.message
+            : 'Could not preview the merge.';
+    }
+  }
+
+  private async applyMerge(): Promise<void> {
+    if (!this.preview || !this.mergeSeat || this.applying) return;
+    this.applying = true;
+    try {
+      await mergeSubscriptionLogins(this.mergeSeat, this.preview);
+      this.mergeSeat = null;
+      await this.load();
+    } catch (error) {
+      this.preview = null;
+      this.mergeError =
+        error instanceof Error
+          ? error.message
+          : 'The merge could not be completed.';
+    } finally {
+      this.applying = false;
+    }
+  }
+
+  private renderMergeDialog() {
+    if (!this.mergeSeat) return nothing;
+    return html`<sl-dialog
+      open
+      label="Merge subscription logins"
+      @sl-request-close=${(event: Event) => {
+        if (this.applying) event.preventDefault();
+        else this.mergeSeat = null;
+      }}
+    >
+      ${this.mergeError ? html`<sl-alert open variant="danger">${this.mergeError}</sl-alert>` : nothing}
+      ${
+        this.preview
+          ? html`
+              <strong>Keep this login</strong>
+              <p>${this.preview.keep.name}</p>
+              <strong
+                >Retire ${this.preview.retire.length}
+                ${this.preview.retire.length === 1 ? 'login' : 'logins'}</strong
+              >
+              <ul>
+                ${this.preview.retire.map(
+                  (login) =>
+                    html`<li>
+                      ${login.name}
+                      <div class="muted">
+                        Models:
+                        ${login.models.map((m) => m.name).join(', ') || 'None'}
+                      </div>
+                      <div class="muted">
+                        Agents:
+                        ${login.agents.map((a) => a.name).join(', ') || 'None'}
+                      </div>
+                    </li>`
+                )}
+              </ul>
+              <p>
+                The listed models will use the kept login. Unused retired logins
+                will be deleted.
+              </p>
+            `
+          : this.mergeError
+            ? nothing
+            : html`<sl-spinner aria-label="Loading merge preview"></sl-spinner>`
+      }
+      <sl-button
+        data-merge-cancel
+        slot="footer"
+        ?disabled=${this.applying}
+        @click=${() => {
+          this.mergeSeat = null;
+        }}
+        >Cancel</sl-button
+      >
+      <sl-button
+        data-merge-apply
+        slot="footer"
+        variant="primary"
+        ?loading=${this.applying}
+        ?disabled=${!this.preview?.retire.length || this.applying}
+        @click=${this.applyMerge}
+        >Merge logins</sl-button
+      >
+    </sl-dialog>`;
   }
 
   private renderWindow(window: SubscriptionQuotaWindow, latestSource?: string) {
@@ -268,6 +391,16 @@ export class SubscriptionsView extends LitElement {
     return html`<div class="stack">
       <span>${seat.assigned_user?.name ?? 'Unassigned'}</span>
       ${seat.email ? html`<span class="muted seat-email">${seat.email}</span>` : nothing}
+      ${
+        this.canMerge && seat.login_ids.length > 1
+          ? html`<sl-button
+              data-merge-seat
+              size="small"
+              @click=${() => this.previewMerge(seat.id)}
+              >Merge logins</sl-button
+            >`
+          : nothing
+      }
     </div>`;
   }
 
@@ -444,6 +577,7 @@ export class SubscriptionsView extends LitElement {
   render() {
     return html`
       <view-header headerText="Subscriptions"></view-header>
+      ${this.renderMergeDialog()}
       <div class="column-layout">
         <div class="main-column">
           ${

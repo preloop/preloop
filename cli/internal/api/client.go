@@ -57,10 +57,11 @@ func handbackConflict(path string, status int, body []byte) *HandbackConflict {
 // Callers should use errors.As to inspect StatusCode rather than parsing
 // Error() strings.
 type APIError struct {
-	Handback   *HandbackConflict
-	StatusCode int
-	Body       string
-	message    string
+	IdentityHintUnsupported bool
+	Handback                *HandbackConflict
+	StatusCode              int
+	Body                    string
+	message                 string
 	// SuppressLoginHint omits the "run `preloop login`" recovery hint on 401
 	// responses. Set for clients that authenticate with non-session tokens
 	// (e.g. gateway probes using durable agent credentials), where a 401
@@ -127,6 +128,26 @@ func serverErrorMessage(body []byte, status int) string {
 		return envelope.ErrorDescription
 	}
 	return http.StatusText(status)
+}
+
+// unsupportedIdentityHint retains only the compatibility signal. Credential
+// validation bodies on older servers can echo the entire submitted login.
+func unsupportedIdentityHint(status int, body []byte) bool {
+	if status != http.StatusUnprocessableEntity {
+		return false
+	}
+	var validation struct {
+		Detail []struct {
+			Loc  []any
+			Type string
+		}
+	}
+	if json.Unmarshal(body, &validation) != nil || len(validation.Detail) != 1 {
+		return false
+	}
+	entry := validation.Detail[0]
+	return (entry.Type == "extra_forbidden" || entry.Type == "value_error.extra") &&
+		len(entry.Loc) == 2 && entry.Loc[0] == "body" && entry.Loc[1] == "credential_identity_hint"
 }
 
 func credentialWritePath(method, path string) bool {
@@ -284,6 +305,11 @@ func (c *Client) SetTimeout(timeout time.Duration) {
 // Get performs a GET request to the specified path.
 func (c *Client) Get(path string, result interface{}) error {
 	return c.do(http.MethodGet, path, nil, result)
+}
+
+// GetWithHeaders performs a GET with additional request headers.
+func (c *Client) GetWithHeaders(path string, headers map[string]string, result interface{}) error {
+	return c.doWithHeaders(http.MethodGet, path, nil, headers, result)
 }
 
 // Post performs a POST request to the specified path with the given body.
@@ -467,10 +493,11 @@ func (c *Client) doWithBodyAndHeaders(
 	if statusCode < 200 || statusCode >= 300 {
 		if credentialWritePath(method, path) {
 			return &APIError{
-				StatusCode:        statusCode,
-				message:           serverErrorMessage(responseBody, statusCode),
-				Handback:          handbackConflict(path, statusCode, responseBody),
-				SuppressLoginHint: c.gatewayProbe,
+				StatusCode:              statusCode,
+				message:                 serverErrorMessage(responseBody, statusCode),
+				IdentityHintUnsupported: unsupportedIdentityHint(statusCode, responseBody),
+				Handback:                handbackConflict(path, statusCode, responseBody),
+				SuppressLoginHint:       c.gatewayProbe,
 			}
 		}
 		return &APIError{

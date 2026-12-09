@@ -311,6 +311,9 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 
+	// Account reads must use fixture app-servers, including on developer machines.
+	codexAccountReader = func() *credentialIdentityHint { return nil }
+
 	// OS keyrings do not honor HOME. Use an in-memory store and shadow the
 	// macOS security executable so credential discovery cannot reach real logins.
 	keyring.MockInit()

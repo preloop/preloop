@@ -92,6 +92,11 @@ func handleSubscriptionLoginOnOffboard(client *api.Client, agent AgentConfig, de
 	if client == nil || !client.IsAuthenticated() {
 		return fail("cannot verify subscription model bindings")
 	}
+	state, _ := loadLocalEnrollmentState(agent)
+	if state != nil && state.SubscriptionSeat != nil && state.SubscriptionSeat.Choice == "stored" {
+		fmt.Fprintln(writer, "Keeping the account’s stored subscription login and this machine’s native login.") //nolint:errcheck
+		return subscriptionRestoreKept, nil
+	}
 	bound := map[string]bool{}
 	for _, binding := range detail.Agent.ConfiguredModels {
 		if id := strings.TrimSpace(binding.AIModelID); id != "" {
@@ -106,7 +111,7 @@ func handleSubscriptionLoginOnOffboard(client *api.Client, agent AgentConfig, de
 	applicable := []aiModelResponse{}
 	identities := map[string]bool{}
 	for _, model := range models {
-		if !bound[model.ID] && !subscriptionOwnedByAgent(model, detail.Agent.ID) {
+		if !bound[model.ID] && ((state != nil && state.SubscriptionSeat != nil) || !subscriptionOwnedByAgent(model, detail.Agent.ID)) {
 			continue
 		}
 		delete(bound, model.ID)
@@ -142,7 +147,6 @@ func handleSubscriptionLoginOnOffboard(client *api.Client, agent AgentConfig, de
 		}
 		return subscriptionRestoreNotApplicable, nil
 	}
-	state, _ := loadLocalEnrollmentState(agent)
 	routingOff := state != nil && state.ModelRoutingDisabled
 	if offboardNoLoginRestore || routingOff || (isClaudeCodeAgent(agent) && claudeLoginIsAccessOnly(agent)) {
 		mode := "access_only"

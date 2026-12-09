@@ -1681,7 +1681,11 @@ def read_ai_model_credential_marker(
     payload = resolved.payload or {}
     secret = getattr(db_model, "credentials_secret", None)
     status_raw = getattr(secret, "status", None) if secret else None
+    merged = getattr(db_model, "merged_login_id", None)
     return AIModelCredentialMarkerResponse(
+        merged_login_id=merged
+        if isinstance(merged, uuid.UUID) and merged == db_model.credentials_secret_id
+        else None,
         gateway_owned=payload.get("refresh_owner") == "gateway"
         or payload.get("setup_token") is True,
         has_refresh_token=bool(payload.get("refresh")),

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import hmac
+
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Dict, List, Optional
+
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
@@ -17,6 +20,7 @@ from preloop.models.crud import (
     crud_user,
     provider_seat_quota,
     provider_subscription,
+    subscription_login_merge,
 )
 from preloop.models.db.session import get_db_session
 from preloop.schemas.subscription_quota import (
@@ -25,6 +29,9 @@ from preloop.schemas.subscription_quota import (
     SubscriptionIdentity,
     SubscriptionAgent,
     SubscriptionListResponse,
+    SubscriptionLoginIdentity,
+    SubscriptionMergePlan,
+    SubscriptionMergeRequest,
     SubscriptionModel,
     SubscriptionPerson,
     SubscriptionProviderNote,
@@ -34,7 +41,7 @@ from preloop.schemas.subscription_quota import (
     WindowState,
 )
 from preloop.services.subscription_quota import anthropic_window_label
-from preloop.utils.permissions import require_permission
+from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 from preloop.utils.reporting_window import as_utc
 
 router = APIRouter(prefix="/account/subscriptions", tags=["Subscriptions"])
@@ -293,4 +300,103 @@ def list_subscriptions(
         subscriptions=rows,
         providers=providers,
         provider_subscriptions=list(groups.values()),
+    )
+
+
+@router.post(
+    "/seats/{seat_id}/merge-logins",
+    responses={
+        404: {"description": "Subscription seat not found"},
+        409: {"description": "Ineligible seat or missing, stale, or changed preview"},
+    },
+)
+@require_permission("manage_agents")
+@require_permission("manage_budgets")
+def merge_seat_logins(
+    seat_id: UUID,
+    request: SubscriptionMergeRequest,
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> SubscriptionMergePlan:
+    """Preview or confirm a merge of the account's logins for one provider seat."""
+    for permission in ("manage_agents", "manage_budgets"):
+        ensure_permission_in_oss(db, current_user, permission)
+    try:
+        plan = subscription_login_merge.merge_logins(
+            db, account.id, current_user.id, seat_id, request
+        )
+    except subscription_login_merge.LoginMergeConflictError as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    if plan is None:
+        raise HTTPException(404, detail="Subscription seat not found")
+    return plan
+
+
+@router.get("/logins/{secret_id}/identity")
+@require_permission("manage_own_agents")
+def get_login_identity(
+    secret_id: UUID,
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    email_digest: Annotated[
+        str | None, Header(alias="X-Preloop-Seat-Email", pattern="^[0-9a-f]{64}$")
+    ] = None,
+    account_digest: Annotated[
+        str | None, Header(alias="X-Preloop-Seat-Account", pattern="^[0-9a-f]{64}$")
+    ] = None,
+) -> SubscriptionLoginIdentity:
+    """Compare the full identity without putting addresses in URLs or responses.
+
+    The CLI hashes each normalized value with the requested login id. Two members
+    may have the same masked address, and one email can belong to two workspaces.
+
+    Args:
+        secret_id: Stored subscription login selected by the onboarding plan.
+        account: Account that owns the login.
+        current_user: User comparing a seat for agent enrollment.
+        db: Request session.
+        email_digest: Optional comparison of the normalized local email.
+        account_digest: Optional comparison of the local provider billing account.
+
+    Returns:
+        Masked display labels and a match, mismatch, or unknown result.
+        An email match stays unknown when the stored billing account has not
+        been resolved, whether or not the caller sent an account digest.
+
+    Raises:
+        HTTPException: The caller cannot enroll agents or the login is missing.
+    """
+    ensure_permission_in_oss(db, current_user, "manage_own_agents")
+    identity = provider_subscription.login_identity(db, account.id, secret_id)
+    if identity is None:
+        raise HTTPException(404, detail="Subscription login not found")
+    email, plan, billing_account = identity
+    email = (email or "").strip().lower()
+    local, sep, domain = email.rpartition("@")
+    masked = f"{local[0]}***@{domain}" if sep and local and domain else None
+
+    def digest(value: str) -> str:
+        return hmac.digest(
+            str(secret_id).encode(),
+            f"preloop-seat-compare:v1:{value}".encode(),
+            "sha256",
+        ).hex()
+
+    matches = (
+        hmac.compare_digest(digest(email), email_digest)
+        if masked and email_digest
+        else None
+    )
+    if not billing_account:
+        # Email alone cannot confirm a seat whose billing workspace is unknown.
+        if matches:
+            matches = None
+    elif account_digest and not hmac.compare_digest(
+        digest(billing_account), account_digest
+    ):
+        matches = False
+    return SubscriptionLoginIdentity(
+        masked_email=masked, subscription_label=plan, matches_local=matches
     )

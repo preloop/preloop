@@ -4,6 +4,7 @@
                    (permission denied (owned by uid 0, running as uid 10001))
 
   ! Preloop will hold and rotate the Claude Code subscription login. Offboard
-    returns it.
+    returns it. The CLI sends the provider account email and plan name with a
+    subscription login.
   ! While routed, Claude Code does not fetch organisation-managed settings or
     claude.ai connectors.

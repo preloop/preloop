@@ -11106,6 +11106,51 @@ export interface SubscriptionListResponse {
   providers: SubscriptionProviderNote[];
 }
 
+export interface SubscriptionMergeLogin {
+  id: string;
+  name: string;
+  models: { id: string; name: string }[];
+  agents: { id: string; name: string }[];
+}
+
+export interface SubscriptionMergePlan {
+  keep_login_id: string;
+  keep: SubscriptionMergeLogin;
+  retire: SubscriptionMergeLogin[];
+  revision: string;
+}
+
+export async function mergeSubscriptionLogins(
+  seatId: string,
+  preview?: SubscriptionMergePlan
+): Promise<SubscriptionMergePlan> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/account/subscriptions/seats/${encodeURIComponent(seatId)}/merge-logins`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(
+        preview
+          ? {
+              dry_run: false,
+              keep_login_id: preview.keep_login_id,
+              preview_revision: preview.revision,
+            }
+          : { dry_run: true }
+      ),
+    }
+  );
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(
+      typeof body.detail === 'string'
+        ? body.detail
+        : 'Could not merge the subscription logins.'
+    );
+  }
+  return response.json();
+}
+
 /** Every subscription login on the account and its latest quota windows. */
 export async function getSubscriptions(): Promise<SubscriptionListResponse> {
   const response = await fetchWithAuth(
