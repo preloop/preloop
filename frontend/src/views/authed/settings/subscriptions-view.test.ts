@@ -242,6 +242,49 @@ describe('SubscriptionsView', () => {
     expect(unresolved.getAttribute('title')).to.contain('lookup failed');
   });
 
+  // protects: forwarded seats / fails_when: no stored login hides the quota / no_claim: live headers.
+  it('renders forwarded seat windows when the account has no logins', async () => {
+    stub({
+      subscriptions: [],
+      provider_subscriptions: [
+        {
+          id: 'team',
+          provider_label: 'Claude',
+          seats: [
+            {
+              id: 'seat-a',
+              login_ids: [],
+              identity_source: 'provider_profile',
+              assigned_user: null,
+              windows: [
+                {
+                  key: '7d',
+                  label: 'Weekly',
+                  used_percent: 61,
+                  state: 'current',
+                  observed_at: '2026-12-01T10:00:00Z',
+                  source: 'gateway_headers',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      providers: PROVIDERS,
+    });
+    const el = await fixture<SubscriptionsView>(
+      html`<subscriptions-view></subscriptions-view>`
+    );
+    await waitUntil(() => text(el).includes('Cursor publishes'));
+    const row = el.shadowRoot!.querySelector('[data-seat="seat-a"]');
+    expect(row?.textContent).to.contain('61% used');
+    expect(row?.textContent).to.contain('Gateway headers');
+    expect(
+      row?.querySelector('[role="meter"]')?.getAttribute('aria-valuenow')
+    ).to.equal('61');
+    expect(text(el)).not.to.contain('No subscription logins yet');
+  });
+
   async function renderQuotaFixture(
     windows: Record<string, unknown>[],
     idleDays: number | null = null,

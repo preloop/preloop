@@ -1,6 +1,7 @@
 """Upgrade and roll back real legacy readings in an isolated PostgreSQL schema."""
 
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from importlib import import_module
 from uuid import uuid4
 
@@ -21,6 +22,8 @@ def test_seat_window_upgrade_and_downgrade(db_engine: Engine) -> None:
     account, first, second = uuid4(), uuid4(), uuid4()
     latest = datetime.now(timezone.utc)
     older = latest - timedelta(hours=1)
+    long_key = "x" * 70
+    bounded = "~" + sha256(long_key.encode()).hexdigest()[:63]
     legacy = models.SubscriptionQuota.__table__
     with (
         db_engine.begin() as conn,
@@ -58,6 +61,13 @@ def test_seat_window_upgrade_and_downgrade(db_engine: Engine) -> None:
                 [
                     {"key": "primary", "label": "Weekly", "used_percent": 72},
                     {"key": "scoped", "label": "Scoped", "used_percent": 40},
+                    {
+                        "key": long_key,
+                        "label": long_key,
+                        "scope_ref": long_key,
+                        "status": long_key,
+                        "used_percent": 12,
+                    },
                 ],
             ),
             (
@@ -100,6 +110,7 @@ def test_seat_window_upgrade_and_downgrade(db_engine: Engine) -> None:
         assert set(result) == {
             ("primary", 76, latest, "gateway_headers"),
             ("scoped", 40, older, "gateway_headers"),
+            (bounded, 12, older, "gateway_headers"),
         }
         assert (
             conn.scalar(
@@ -110,6 +121,11 @@ def test_seat_window_upgrade_and_downgrade(db_engine: Engine) -> None:
             )
             == "second"
         )
+        assert conn.execute(
+            select(window.c.label, window.c.scope_ref, window.c.status).where(
+                window.c.window_key == bounded
+            )
+        ).one() == (long_key[:64], bounded, long_key[:64])
         quota.downgrade()
         assert (
             conn.scalar(text("SELECT to_regclass('provider_seat_quota_window')"))

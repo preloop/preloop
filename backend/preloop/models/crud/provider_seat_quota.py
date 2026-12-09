@@ -1,6 +1,7 @@
 """Account-scoped reads and monotonic writes of provider seat quota."""
 
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from typing import Any
 from uuid import UUID
 
@@ -23,6 +24,13 @@ _FIELDS = (
     "source",
     "observed_at",
 )
+
+
+def _bounded_identifier(value: str) -> str:
+    """Preserve distinct oversized provider keys without truncating their prefix."""
+    if len(value) <= 64:
+        return value
+    return "~" + sha256(value.encode("utf-8")).hexdigest()[:63]
 
 
 def _upsert(db: Session, statement: Insert) -> int:
@@ -112,7 +120,12 @@ def record(
                 **{key: window.get(key) for key in _FIELDS},
                 "account_id": account_id,
                 "seat_id": seat_id,
-                "window_key": window["key"],
+                "window_key": _bounded_identifier(window["key"]),
+                "label": window["label"][:64],
+                "status": window["status"][:64] if window.get("status") else None,
+                "scope_ref": _bounded_identifier(window["scope_ref"])
+                if window.get("scope_ref")
+                else None,
                 "resets_at": datetime.fromisoformat(reset)
                 if isinstance(reset, str)
                 else reset,

@@ -13,6 +13,13 @@ TABLE = "provider_seat_quota_window"
 SEAT = "provider_subscription_seat"
 
 
+def _bounded_identifier(field: str) -> str:
+    """Match the seat writer's encoding of legacy identifiers longer than 64."""
+    return f"""CASE WHEN length(w->>'{field}') > 64 THEN
+        '~' || left(encode(sha256(convert_to(w->>'{field}', 'UTF8')), 'hex'), 63)
+        ELSE w->>'{field}' END"""
+
+
 def upgrade() -> None:
     """Copy each legacy window using its own timestamp, or its reading's time."""
     op.add_column(SEAT, sa.Column("last_reading", JSONB))
@@ -51,7 +58,7 @@ def upgrade() -> None:
     )
     op.create_index(f"ix_{TABLE}_account_id", TABLE, ["account_id"])
     op.create_index(f"ix_{TABLE}_id", TABLE, ["id"])
-    op.execute("""
+    op.execute(f"""
         WITH windows AS (
             SELECT DISTINCT ON (l.seat_id, w->>'key')
                 q.account_id, l.seat_id, q.source, w,
@@ -64,9 +71,9 @@ def upgrade() -> None:
         INSERT INTO provider_seat_quota_window
             (id, account_id, seat_id, source, observed_at, window_key, label,
              used_percent, resets_at, window_minutes, status, scope_ref, at_limit)
-        SELECT gen_random_uuid(), account_id, seat_id, source, at, w->>'key',
-            w->>'label', (w->>'used_percent')::numeric, (w->>'resets_at')::timestamptz,
-            (w->>'window_minutes')::integer, w->>'status', w->>'scope_ref',
+        SELECT gen_random_uuid(), account_id, seat_id, source, at, {_bounded_identifier("key")},
+            left(w->>'label', 64), (w->>'used_percent')::numeric, (w->>'resets_at')::timestamptz,
+            (w->>'window_minutes')::integer, left(w->>'status', 64), {_bounded_identifier("scope_ref")},
             (w->>'at_limit')::boolean FROM windows
     """)
     op.execute("""

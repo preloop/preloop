@@ -347,3 +347,48 @@ def test_rejected_late_read_does_not_throttle_next_change(
         70,
         now + timedelta(seconds=5),
     )
+
+
+def test_oversized_headers_preserve_distinct_windows(
+    db_session: Session, test_user: models.User
+) -> None:
+    """protects: bounded header storage / fails_when: one long field drops a seat's
+    quota or combines windows / no_claim: meanings of unknown provider keys.
+    """
+    secret = _secret(db_session, test_user.account_id)
+    account = test_user.account_id
+    service = OpenAIGatewayService(
+        db_session, ModelGatewayAuthContext(token="", user=test_user).snapshot()
+    )
+    model = SimpleNamespace(id=None, credentials_secret_id=secret.id)
+    prefix = "w" * 64
+    headers = {"anthropic-ratelimit-unified-5h-utilization": "0.61"}
+    for suffix in ("x", "y"):
+        key = f"anthropic-ratelimit-unified-{prefix}{suffix}"
+        headers.update(
+            {
+                f"{key}-utilization": "0.25",
+                f"{key}-status": "s" * 80,
+                f"{key}-usage-scope": prefix + suffix,
+            }
+        )
+    service._record_subscription_quota(
+        model, headers, observed_at=datetime.now(timezone.utc), agent_name=None
+    )
+    (windows,) = quota.list_for_account(db_session, account).values()
+    assert len(windows) == 3 and any(
+        w.window_key == "5h" and w.used_percent == 61 for w in windows
+    )
+    oversized = [w for w in windows if w.window_key != "5h"]
+    assert (
+        len({w.window_key for w in oversized})
+        == len({w.scope_ref for w in oversized})
+        == 2
+    )
+    assert all(
+        len(w.window_key) <= 64
+        and len(w.scope_ref) <= 64
+        and len(w.label) <= 64
+        and len(w.status) <= 64
+        for w in oversized
+    )
