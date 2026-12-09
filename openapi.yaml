@@ -77383,6 +77383,28 @@ components:
           type: string
           title: Label
           description: Human label, e.g. '5-hour', 'Weekly'.
+        observed_at:
+          type: string
+          format: date-time
+          title: Observed At
+          description: When this window was last reported.
+        scope_ref:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Scope Ref
+          description: Opaque provider scope identifier.
+        at_limit:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: At Limit
+        state:
+          type: string
+          enum:
+          - current
+          - reset
+          title: State
         used_percent:
           anyOf:
           - type: number
@@ -77410,6 +77432,8 @@ components:
       required:
       - key
       - label
+      - observed_at
+      - state
       title: SubscriptionQuotaWindow
       description: One usage window as the provider last reported it.
     SubscriptionRead:
@@ -77458,6 +77482,25 @@ components:
             format: date-time
           - type: 'null'
           title: Created At
+        last_reading_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Reading At
+        idle_days:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Idle Days
+          description: Whole days since the last reading, or creation if unread. Null
+            under one day.
+        is_idle:
+          type: boolean
+          title: Is Idle
+          description: Whether the login sorts after active logins and shows the idle
+            badge.
+          readOnly: true
       type: object
       required:
       - id
@@ -77467,6 +77510,7 @@ components:
       - owners
       - models
       - agents
+      - is_idle
       title: SubscriptionRead
       description: One subscription login stored on the account.
     SubscriptionUsageSummary:
