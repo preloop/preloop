@@ -489,16 +489,16 @@ The CLI provisions credentials and configuration, and `preloop agents install-pl
 
 `preloop agents offboard` undoes the recorded enrollment changes and archives the managed agent in Preloop. The CLI keeps private recovery files on this machine for settings, MCP registrations and hook files. When the installed file still matches, it restores the original bytes, including formatting. When settings have changed, it restores values that still match what onboarding wrote and preserves later edits.
 
-Use `preloop agents offboard "<agent>" --local-only` when disconnected or when the server refuses recovery. This restores the local configuration without fetching a subscription login, archiving the server enrollment or revoking its key. Run regular offboard when connected to finish those steps. `preloop agents doctor [agent]` inspects local files and offers `--clean` for identifiable orphaned entries. Without a local record, preferences such as telemetry and Bedrock selection may belong to the user and are preserved.
+Use `preloop agents offboard "<agent>" --local-only` when disconnected or when the server refuses recovery. This restores the local configuration without fetching a subscription login, archiving the server enrollment or revoking its key. Run regular offboard when connected to finish those steps and to disable or retarget flows. `preloop agents doctor [agent]` inspects local files and offers `--clean` for identifiable orphaned entries. Without a local record, preferences such as telemetry and Bedrock selection may belong to the user and are preserved.
 
-For Claude Code and Codex subscription OAuth bindings, it first restores the current login to the active local credential store. If required credential recovery fails, offboarding stops and keeps the remote credentials and local enrollment state for retry. A failure during later cleanup also keeps a retry checkpoint; success is reported only when all requested steps finish. Cleanup of account-level resources is controlled separately:
+When model removal is requested for a Claude Code or Codex subscription, hand-back restores the current login to the active local credential store. Keeping the models leaves the credential in Preloop. If required credential recovery fails, offboarding stops and keeps the remote credentials and local enrollment state for retry. A failure during later cleanup also keeps a retry checkpoint; success is reported only when all requested steps finish. Cleanup of account-level resources is controlled separately:
 
 - `--remove-model ask|yes|no` controls whether an eligible AI model should also be removed from Preloop
 - `--remove-mcp-servers ask|yes|no` controls whether eligible MCP servers should also be removed from Preloop
 
 Both flags default to `ask`. With `--yes` alone, the CLI skips the main offboard confirmation but keeps eligible AI models and MCP servers unless you explicitly opt into removing them. Shared resources are protected automatically:
 
-- AI models are kept if they are still referenced by another managed agent or by any flow
+- Offboard lists flows that target the agent or select its models, including aliases sharing a subscription. Choose `--flow-action cancel|keep|disable|retarget`. For unattended retargeting supply the replacement IDs with `--target-agent` or `--target-model` as applicable. `--remove-model no` keeps every model for all four choices.
 - MCP servers are kept if they are still referenced by another managed agent
 - Recently active shared resources are also skipped
 

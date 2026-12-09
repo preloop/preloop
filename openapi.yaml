@@ -7890,6 +7890,52 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/agents/{agent_id}/offboard-flows:
+    get:
+      tags:
+      - Account
+      summary: Preview Agent Offboard Flows
+      description: List affected flows and eligible replacements before offboarding.
+      operationId: preview_agent_offboard_flows_api_v1_agents__agent_id__offboard_flows_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Agent Id
+      - name: agent_cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Agent Cursor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OffboardFlowPlan'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/agents/{agent_id}/enrollments/{enrollment_id}/cancel:
     post:
       tags:
@@ -63487,6 +63533,10 @@ components:
       description: Historical tool activity grouped by MCP server and tool name.
     ManagedAgentUpdateRequest:
       properties:
+        offboard_flows:
+          anyOf:
+          - $ref: '#/components/schemas/OffboardFlowChoice'
+          - type: 'null'
         owner_user_id:
           anyOf:
           - type: string
@@ -64538,6 +64588,123 @@ components:
       title: ObservedProfile
       description: Keyed local profile scope with fixed failure codes and no clear
         paths.
+    OffboardFlow:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          title: Name
+        uses_agent:
+          type: boolean
+          title: Uses Agent
+        uses_model:
+          type: boolean
+          title: Uses Model
+        is_enabled:
+          type: boolean
+          title: Is Enabled
+      type: object
+      required:
+      - id
+      - name
+      - uses_agent
+      - uses_model
+      - is_enabled
+      title: OffboardFlow
+      description: Which selections on a flow need a replacement.
+    OffboardFlowChoice:
+      properties:
+        action:
+          type: string
+          enum:
+          - disable
+          - retarget
+          title: Action
+        flow_ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          uniqueItems: true
+          title: Flow Ids
+        agent_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Agent Id
+        model_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Model Id
+      type: object
+      required:
+      - action
+      - flow_ids
+      title: OffboardFlowChoice
+      description: Apply a decision to exactly the flows the operator reviewed.
+    OffboardFlowPlan:
+      properties:
+        flows:
+          items:
+            $ref: '#/components/schemas/OffboardFlow'
+          type: array
+          title: Flows
+        agents:
+          items:
+            $ref: '#/components/schemas/OffboardTarget'
+          type: array
+          title: Agents
+        next_agent_cursor:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Next Agent Cursor
+        models:
+          items:
+            $ref: '#/components/schemas/OffboardTarget'
+          type: array
+          title: Models
+        can_edit:
+          type: boolean
+          title: Can Edit
+        hidden_flows:
+          type: integer
+          title: Hidden Flows
+        handback_pending:
+          type: boolean
+          title: Handback Pending
+      type: object
+      required:
+      - flows
+      - agents
+      - models
+      - can_edit
+      - hidden_flows
+      - handback_pending
+      title: OffboardFlowPlan
+      description: Dependencies and replacements valid for all affected selections.
+    OffboardTarget:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          title: Name
+      type: object
+      required:
+      - id
+      - name
+      title: OffboardTarget
+      description: A visible flow or replacement target.
     OmittedKey:
       properties:
         key:
@@ -77015,6 +77182,13 @@ components:
           type: string
           pattern: ^[a-f0-9]{64}$
           title: Delivery Key
+        disabled_flow_ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          uniqueItems: true
+          title: Disabled Flow Ids
       type: object
       required:
       - delivery_key
@@ -77050,6 +77224,13 @@ components:
           - check
           title: Mode
           default: installed
+        disabled_flow_ids:
+          items:
+            type: string
+            format: uuid
+          type: array
+          uniqueItems: true
+          title: Disabled Flow Ids
       type: object
       required:
       - secret_id

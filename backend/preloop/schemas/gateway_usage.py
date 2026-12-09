@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shlex
+from uuid import UUID
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 
@@ -1040,8 +1041,46 @@ class ManagedAgentDetailResponse(BaseModel):
     enrollments: List[ManagedAgentEnrollmentSummary] = Field(default_factory=list)
 
 
+class OffboardTarget(BaseModel):
+    """A visible flow or replacement target."""
+
+    id: UUID
+    name: str
+
+
+class OffboardFlow(OffboardTarget):
+    """Which selections on a flow need a replacement."""
+
+    uses_agent: bool
+    uses_model: bool
+    is_enabled: bool
+
+
+class OffboardFlowPlan(BaseModel):
+    """Dependencies and replacements valid for all affected selections."""
+
+    flows: list[OffboardFlow]
+    agents: list[OffboardTarget]
+    next_agent_cursor: UUID | None = None
+    models: list[OffboardTarget]
+    can_edit: bool
+    hidden_flows: int
+    handback_pending: bool
+
+
+class OffboardFlowChoice(BaseModel):
+    """Apply a decision to exactly the flows the operator reviewed."""
+
+    action: Literal["disable", "retarget"]
+    flow_ids: set[UUID]
+    agent_id: UUID | None = None
+    model_id: UUID | None = None
+
+
 class ManagedAgentUpdateRequest(BaseModel):
     """Operator-driven updates for one managed agent."""
+
+    offboard_flows: OffboardFlowChoice | None = None
 
     owner_user_id: Optional[str] = None
     others_may_start_sessions: Optional[Literal["ask_me", "allow", "deny"]] = None

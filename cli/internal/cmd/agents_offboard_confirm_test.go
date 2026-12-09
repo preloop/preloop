@@ -18,7 +18,7 @@ func TestOffboardWithoutAnAnswerFailsAndNamesYes(t *testing.T) {
 
 	var operationErr error
 	out := captureStdout(t, func() error {
-		operationErr = executeOffboard(f.agent, false, offboardCleanupYes, offboardCleanupYes)
+		operationErr = executeOffboard(f.agent, false, offboardCleanupYes, offboardCleanupYes, offboardFlowOptions{})
 		return nil
 	})
 	if operationErr == nil {

@@ -815,6 +815,13 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert plugin_missing.down_revision == developer_scope.revision
     runner_owner = script.get_revision("20270131_org_runner_owner")
     assert runner_owner.down_revision == plugin_missing.revision
+    retained_login = script.get_revision("20270208_retained_subscription")
+    assert retained_login.down_revision == runner_owner.revision
     agent_default_names = script.get_revision("20270201_agent_default_names")
     assert agent_default_names.down_revision == runner_owner.revision
-    assert script.get_heads() == [agent_default_names.revision]
+    agent_state_merge = script.get_revision("20270208_agent_state_merge")
+    assert set(agent_state_merge.down_revision) == {
+        retained_login.revision,
+        agent_default_names.revision,
+    }
+    assert script.get_heads() == [agent_state_merge.revision]
