@@ -114,7 +114,6 @@ jobs:
       frontend_count: ${{ steps.frontend.outputs.count }}
       frontend_groups: ${{ steps.frontend.outputs.groups }}
       routes: ${{ steps.pick.outputs.routes }}
-      light_ready: ${{ steps.light-pool.outputs.ready }}
       evidence_backend: ${{ steps.reuse.outputs.evidence_backend }}
       evidence_frontend: ${{ steps.reuse.outputs.evidence_frontend }}
       evidence_plugins: ${{ steps.reuse.outputs.evidence_plugins }}
@@ -199,25 +198,11 @@ jobs:
             echo "Trusted reuse planner missing on base; running fresh tests."
           fi
 
-      - name: Check light runner rollout
-        id: light-pool
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          # The dedicated runner label is installed when this routing lands.
-          ready=true
-          if [[ -n "$BASE_SHA" ]] &&
-            ! git grep -q '^LIGHT_JOBS = ' "$BASE_SHA" -- .github/scripts/pick_runners.py; then
-            ready=false
-          fi
-          echo "ready=$ready" >> "$GITHUB_OUTPUT"
-
       - name: Pick runners for the next batch
         id: pick
         env:
           GH_TOKEN: ${{ steps.routing-token.outputs.token || github.token }}
           CI_HOSTED_MAX: ${{ vars.CI_HOSTED_MAX }}
-          CI_LIGHT_READY: ${{ steps.light-pool.outputs.ready }}
           TRUSTED_SOURCE: ${{ github.event_name == 'push' || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]') }}
           CI_BATCH: >-
             {
@@ -641,7 +626,6 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.routing-token.outputs.token || github.token }}
           CI_HOSTED_MAX: ${{ vars.CI_HOSTED_MAX }}
-          CI_LIGHT_READY: ${{ needs.changes.outputs.light_ready }}
           TRUSTED_SOURCE: ${{ github.event_name == 'push' || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]') }}
           CI_BATCH: >-
             {
@@ -827,7 +811,7 @@ jobs:
           tests_only=false
           if [[ "$EVENT" == pull_request && -n "$SELECTED_ATTEMPT" && "$SELECTED_ATTEMPT" != "$RUN_ATTEMPT" ]]; then
             previous=$((RUN_ATTEMPT - 1))
-            # python, not jq: the planner may run on a light self-hosted runner.
+            # python, not jq: the planner may run on a self-hosted runner without jq.
             # Keep curl and python separate. A pipe between them is an unpinned
             # download-then-run in Scorecard's Pinned-Dependencies check.
             attempt=$(mktemp)

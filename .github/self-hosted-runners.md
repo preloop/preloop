@@ -417,15 +417,18 @@ GitHub can reuse those outputs when a retry skips a successful picker.
    includes queued and running hosted Linux, Windows and macOS jobs from all
    workflows in this repository. If other repositories share the allowance,
    set the variable to the budget available to this repository.
-2. Queue light overflow on `[self-hosted, preloop-ci-light]`. The picker
-   reserves this label for lint, requirements resolution, CLI Fast, plans,
-   docs, Helm lint and workflow lint.
-3. Queue other overflow on `[self-hosted, preloop-ci]`. At rollout,
-   replace `preloop-ci` with `preloop-ci-light` on execution-host runner
-   registrations, including their registration templates. Leave the common
-   label on the general-purpose pools and autoscaled runners. The control
-   jobs that start or close the workflow use GitHub-hosted Ubuntu. Pull
-   requests against a base that predates light routing keep light jobs hosted.
+2. Queue all overflow on `[self-hosted, preloop-ci]`. The control jobs that
+   start or close the workflow use GitHub-hosted Ubuntu.
+
+Until 2026-12-08 small jobs (lint, plans, docs) overflowed to their own label,
+`preloop-ci-light`, which only the runners on the production execution host
+carried. Those runners were removed after CI filled that host's disk and
+production flow runs failed. No registration template adds the label, so the
+picker no longer uses it: a job queued on a label that no runner has waits
+until it times out. The label was added by hand on 2026-12-08 to `deb1`,
+`deb2`, `deb3`, `deb11`, `deb12` and `preloop-uniform-dnuc-1/2`, because a
+pull request based on an older `main` still runs the old picker. Remove it
+only when no open pull request predates this change.
 
 The current GitHub Free plan allows 20 concurrent standard hosted jobs,
 including up to five macOS jobs. Grant a dedicated GitHub App repository

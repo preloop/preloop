@@ -298,8 +298,8 @@ def test_changed_paths_bootstraps_on_hosted_capacity() -> None:
     assert load_ci_jobs()["changes"]["runs-on"] == picker.HOSTED
 
 
-def test_light_jobs_have_separate_overflow_capacity() -> None:
-    """Spend hosted capacity first and reserve the light label for small jobs."""
+def test_every_overflow_job_uses_the_common_private_label() -> None:
+    """Spend hosted capacity first; no job is queued on a label of its own."""
     picked = picker.routes(
         {
             "cli_fast": 2,
@@ -312,15 +312,22 @@ def test_light_jobs_have_separate_overflow_capacity() -> None:
         private=True,
     )
     assert picked == {
-        "cli_fast": [picker.HOSTED, picker.LIGHT],
-        "backend_plan": [picker.LIGHT],
-        "leaf_docs": [picker.LIGHT],
+        "cli_fast": [picker.HOSTED, picker.PRIVATE],
+        "backend_plan": [picker.PRIVATE],
+        "leaf_docs": [picker.PRIVATE],
         "frontend": [picker.PRIVATE],
         "leaf_fuzz": [picker.PRIVATE],
     }
-    assert picker.routes(
-        {"lint": 1, "backend": 1}, 0, private=True, light_ready=False
-    ) == {"lint": [picker.HOSTED], "backend": [picker.PRIVATE]}
+    assert picker.PRIVATE == ["self-hosted", "preloop-ci"]
+    assert picker.routes({"lint": 1, "backend": 1}, 0, private=False) == {
+        "lint": [picker.HOSTED],
+        "backend": [picker.HOSTED],
+    }
+    # 2026-12-08: the only runners with the dedicated label were removed.
+    source = Path(picker.__file__).read_text()
+    workflow = (Path(picker.__file__).parents[1] / "workflows/ci.yml").read_text()
+    assert "preloop-ci-light" not in source + workflow
+    assert "CI_LIGHT_READY" not in source + workflow
 
 
 def test_queue_estimate_counts_all_hosted_platforms(
