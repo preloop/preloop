@@ -133,7 +133,7 @@ def test_two_team_members(
     assert reply.json()["matches_local"] is False
 
 
-def test_identity_requires_subscription_visibility(client: TestClient) -> None:
+def test_model_viewer_cannot_compare_seats(client: TestClient) -> None:
     """protects: seat visibility / fails_when: a model-only viewer can compare
     members / no_claim: role configuration of a particular deployment.
     """
@@ -141,7 +141,7 @@ def test_identity_requires_subscription_visibility(client: TestClient) -> None:
     def model_viewer(
         context: account_hooks.AuthorizationContext, action: str, resource: object
     ) -> account_hooks.Decision:
-        if action == "view_cost":
+        if action in {"view_cost", "manage_own_agents"}:
             return account_hooks.Decision("deny")
         return account_hooks.ALLOW
 

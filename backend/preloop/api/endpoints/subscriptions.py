@@ -301,7 +301,7 @@ def merge_seat_logins(
 
 
 @router.get("/logins/{secret_id}/identity")
-@require_permission("view_cost")
+@require_permission("manage_own_agents")
 def get_login_identity(
     secret_id: UUID,
     account: Annotated[models.Account, Depends(get_account_for_user)],
@@ -322,7 +322,7 @@ def get_login_identity(
     Args:
         secret_id: Stored subscription login selected by the onboarding plan.
         account: Account that owns the login.
-        current_user: User reading the account's subscription seats.
+        current_user: User comparing a seat for agent enrollment.
         db: Request session.
         email_digest: Optional comparison of the normalized local email.
         account_digest: Optional comparison of the local provider billing account.
@@ -331,9 +331,9 @@ def get_login_identity(
         Masked display labels and a match, mismatch, or unknown result.
 
     Raises:
-        HTTPException: The caller cannot view subscriptions or the login is missing.
+        HTTPException: The caller cannot enroll agents or the login is missing.
     """
-    ensure_permission_in_oss(db, current_user, "view_cost")
+    ensure_permission_in_oss(db, current_user, "manage_own_agents")
     identity = provider_subscription.login_identity(db, account.id, secret_id)
     if identity is None:
         raise HTTPException(404, detail="Subscription login not found")
