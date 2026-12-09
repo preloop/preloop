@@ -55,7 +55,7 @@ func samplePlan(names ...string) onboardPlan {
 			}
 			agent.ModelAlias = "example/model-large"
 			agent.ModelSource = "subscription login"
-			agent.Disclosures = []disclosure{{ID: disclosureSubscriptionCustody, Consent: true, Agents: []string{name}}}
+			agent.Disclosures = []disclosure{{ID: disclosureSubscriptionCustody, Consent: true, IdentityHint: true, Agents: []string{name}}}
 			if name == "Claude Code" {
 				agent.Disclosures = append(agent.Disclosures, disclosure{
 					ID:      disclosureManagedSettingsLoss,

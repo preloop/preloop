@@ -13,7 +13,7 @@ An installed resident runner reports on its own schedule.
 
 ## Reporting during onboarding
 
-The CLI sends the provider account email and plan name with a subscription login during onboarding and OAuth sync.
+During onboarding and OAuth sync, the CLI sends the provider account email and plan name when those labels are available with a local subscription login. An environment-only token carries no device labels.
 
 At every onboarding level, the CLI sends the same inventory as `preloop agents
 discover --report` once after setup. It includes every agent and extension the

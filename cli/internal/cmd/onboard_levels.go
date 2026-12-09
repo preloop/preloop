@@ -60,7 +60,9 @@ func (r *onboardRun) showReview(plan onboardPlan) {
 		for _, d := range agent.Disclosures {
 			switch d.ID {
 			case disclosureSubscriptionCustody:
-				fmt.Fprintln(r.output, "      "+subscriptionIdentityDisclosure)
+				if d.IdentityHint {
+					fmt.Fprintln(r.output, "      "+subscriptionIdentityDisclosure)
+				}
 				if agent.state != nil && agent.state.upstream != nil && agent.state.upstream.CredentialSource == claudeOAuthSourceEnv {
 					fmt.Fprintln(r.output, "      Preloop will store the access token from "+claudeOAuthTokenEnvName+".")
 				} else if isClaudeCodeAgent(agent.Agent) {

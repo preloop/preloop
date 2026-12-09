@@ -57,9 +57,10 @@ const (
 // disclosure is a fact the person should see before confirming. Short is
 // what the review prints; the full wording is printed by --explain.
 type disclosure struct {
-	ID      string
-	Short   string
-	DocsURL string
+	IdentityHint bool
+	ID           string
+	Short        string
+	DocsURL      string
 	// Consent marks a disclosure that must be on screen before the
 	// confirmation: confirming is the consent to it.
 	Consent bool
@@ -210,6 +211,7 @@ func (p onboardPlan) allDisclosures() []disclosure {
 	index := map[string]int{}
 	add := func(item disclosure) {
 		if at, ok := index[item.ID]; ok {
+			merged[at].IdentityHint = merged[at].IdentityHint || item.IdentityHint
 			merged[at].Agents = append(merged[at].Agents, item.Agents...)
 			return
 		}
@@ -242,9 +244,13 @@ const subscriptionIdentityDisclosure = "The CLI sends the provider account email
 func disclosureShortText(item disclosure) string {
 	switch item.ID {
 	case disclosureSubscriptionCustody:
+		info := ""
+		if item.IdentityHint {
+			info = " " + subscriptionIdentityDisclosure
+		}
 		if len(item.Agents) > 1 {
 			return fmt.Sprintf(
-				"Preloop will hold and rotate %d subscription logins (%s). Offboard returns them. "+subscriptionIdentityDisclosure,
+				"Preloop will hold and rotate %d subscription logins (%s). Offboard returns them."+info,
 				len(item.Agents), strings.Join(item.Agents, ", "),
 			)
 		}
@@ -252,7 +258,7 @@ func disclosureShortText(item disclosure) string {
 		if len(item.Agents) == 1 {
 			name = item.Agents[0]
 		}
-		return fmt.Sprintf("Preloop will hold and rotate the %s subscription login. Offboard returns it. "+subscriptionIdentityDisclosure, name)
+		return fmt.Sprintf("Preloop will hold and rotate the %s subscription login. Offboard returns it."+info, name)
 	}
 	return item.Short
 }
@@ -580,6 +586,9 @@ func writeEnrollmentExplanation(w io.Writer, state *enrollmentPlanState, dryRun 
 	state.writeOrgPolicyReview(w)
 	fmt.Fprint(w, state.notices) //nolint:errcheck
 	printCredentialCustody(w, state.custody)
+	if state.upstream != nil && state.upstream.IdentityHint != nil && len(state.upstream.CredentialPayload) > 0 {
+		fmt.Fprintln(w, "    "+subscriptionIdentityDisclosure)
+	}
 	if state.blocked != nil {
 		// The custody summary explains the refusal that follows it.
 		return
@@ -705,7 +714,8 @@ func describeEnrollmentPlan(state *enrollmentPlanState) agentPlan {
 		if item.SubscriptionTransfer {
 			plan.Disclosures = append(plan.Disclosures, disclosure{
 				ID: disclosureSubscriptionCustody, Consent: true, Agents: []string{name},
-				DocsURL: onboardingDocsURL,
+				IdentityHint: state.upstream != nil && state.upstream.IdentityHint != nil && len(state.upstream.CredentialPayload) > 0,
+				DocsURL:      onboardingDocsURL,
 			})
 			break
 		}
