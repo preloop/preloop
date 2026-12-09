@@ -14052,8 +14052,10 @@ paths:
         \ session.\n    email_digest: Optional comparison of the normalized local\
         \ email.\n    account_digest: Optional comparison of the local provider billing\
         \ account.\n\nReturns:\n    Masked display labels and a match, mismatch, or\
-        \ unknown result.\n\nRaises:\n    HTTPException: The caller cannot enroll\
-        \ agents or the login is missing."
+        \ unknown result.\n    An email match stays unknown when the stored billing\
+        \ account has not\n    been resolved, whether or not the caller sent an account\
+        \ digest.\n\nRaises:\n    HTTPException: The caller cannot enroll agents or\
+        \ the login is missing."
       operationId: get_login_identity_api_v1_account_subscriptions_logins__secret_id__identity_get
       security:
       - bearerAuth: []

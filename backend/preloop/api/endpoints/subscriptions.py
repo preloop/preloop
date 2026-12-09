@@ -362,6 +362,8 @@ def get_login_identity(
 
     Returns:
         Masked display labels and a match, mismatch, or unknown result.
+        An email match stays unknown when the stored billing account has not
+        been resolved, whether or not the caller sent an account digest.
 
     Raises:
         HTTPException: The caller cannot enroll agents or the login is missing.
@@ -387,12 +389,14 @@ def get_login_identity(
         if masked and email_digest
         else None
     )
-    if account_digest and billing_account:
-        if not hmac.compare_digest(digest(billing_account), account_digest):
-            matches = False
-    elif account_digest and matches:
-        # The email matches, but the requested billing account is still unknown.
-        matches = None
+    if not billing_account:
+        # Email alone cannot confirm a seat whose billing workspace is unknown.
+        if matches:
+            matches = None
+    elif account_digest and not hmac.compare_digest(
+        digest(billing_account), account_digest
+    ):
+        matches = False
     return SubscriptionLoginIdentity(
         masked_email=masked, subscription_label=plan, matches_local=matches
     )

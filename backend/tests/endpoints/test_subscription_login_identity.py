@@ -181,15 +181,25 @@ def test_device_email_without_resolved_workspace(
     assert seat.email == "jane@example.com"
     db_session.commit()
     path = f"/api/v1/account/subscriptions/logins/{key}/identity"
+    email_header = hmac.digest(
+        str(key).encode(), b"preloop-seat-compare:v1:jane@example.com", "sha256"
+    ).hex()
+    # The CLI omits the account digest when it cannot read the local workspace.
+    reply = client.get(path, headers={"X-Preloop-Seat-Email": email_header})
+    assert reply.status_code == 200
+    assert reply.json()["masked_email"] == "j***@example.com"
+    assert reply.json()["matches_local"] is None
     headers = {
-        "X-Preloop-Seat-Email": hmac.digest(
-            str(key).encode(), b"preloop-seat-compare:v1:jane@example.com", "sha256"
-        ).hex(),
+        "X-Preloop-Seat-Email": email_header,
         "X-Preloop-Seat-Account": hmac.digest(
             str(key).encode(), b"preloop-seat-compare:v1:team", "sha256"
         ).hex(),
     }
     reply = client.get(path, headers=headers)
     assert reply.status_code == 200
-    assert reply.json()["masked_email"] == "j***@example.com"
     assert reply.json()["matches_local"] is None
+    other = hmac.digest(
+        str(key).encode(), b"preloop-seat-compare:v1:other@example.com", "sha256"
+    ).hex()
+    reply = client.get(path, headers={"X-Preloop-Seat-Email": other})
+    assert reply.json()["matches_local"] is False
