@@ -46,9 +46,48 @@ var orgRemoval = orgRemovalDeps{
 // errOptOutRefused is returned when the organization disallows opt-out.
 var errOptOutRefused = errors.New("your organization does not allow opting this device out; nothing was changed")
 
+// removeRequestedOrgBootstrap runs only for an explicit local --remove.
+// Automatic bootstrap and organization runner frames have no authority over
+// a separate attended setup or the user's agent configuration.
+func removeRequestedOrgBootstrap(out io.Writer) error {
+	a := AgentConfig{Name: "Claude Code", ConfigPath: claudeUserSettingsPath()}
+	baseURL := ""
+	if state, err := readOrgBootstrapState(); err == nil {
+		baseURL = state.URL
+	}
+	// An unattended MCP-only enrollment is keyed on the user registration.
+	for _, path := range []string{a.ConfigPath, claudeMCPPath(a)} {
+		candidate := a
+		candidate.ConfigPath = path
+		state, err := readLocalEnrollmentState(candidate)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if state != nil && state.BackupPath != "" && state.RestoredAt == nil && !state.OffboardArchived {
+			fmt.Fprintln(out, "Claude Code has a separate local enrollment. To restore it, run preloop agents offboard \"Claude Code\" --local-only.")
+			return removeOrgBootstrapWithBinary(orgStateOffboarded, false, true, out)
+		}
+	}
+	changes, err := orphanedAgentConfig(a, baseURL)
+	if err != nil {
+		return err
+	}
+	if err := cleanOrphanedAgentConfig(changes); err != nil {
+		return err
+	}
+	if len(changes) > 0 {
+		fmt.Fprintln(out, "Removed orphaned Preloop settings from Claude Code.")
+	}
+	return removeOrgBootstrap(orgStateOffboarded, false, out)
+}
+
 // removeOrgBootstrap removes the bootstrap from this device. kind is the
 // status posted: offboarded or opted_out.
 func removeOrgBootstrap(kind string, fromService bool, out io.Writer) error {
+	return removeOrgBootstrapWithBinary(kind, fromService, false, out)
+}
+
+func removeOrgBootstrapWithBinary(kind string, fromService, keepBinary bool, out io.Writer) error {
 	started := time.Now()
 	dir, err := orgBootstrapDir()
 	if err != nil {
@@ -85,7 +124,7 @@ func removeOrgBootstrap(kind string, fromService bool, out io.Writer) error {
 	if owned && !fromService {
 		_ = orgRemoval.stopService()
 	}
-	removedBinary := removeBootstrapBinary(dir, state)
+	removedBinary := !keepBinary && removeBootstrapBinary(dir, state)
 	if err := clearOrgBootstrapState(dir); err != nil {
 		logOrgBootstrapStep("remove", orgStateFailed, "other", started)
 		return err

@@ -344,6 +344,10 @@ func applyUnattendedEnrollment(opts unattendedOptions, home, uid, keyID string, 
 		sanitizeConfigSnapshot(discoveredSafe)
 		sanitizeConfigSnapshot(managedSafe)
 		plan := managedMCPEnrollmentPlan{Agent: agent, ManagedServerName: "preloop", ManagedServerURL: opts.URL + "/mcp/v1", SanitizedDiscovered: discoveredSafe, SanitizedManaged: managedSafe}
+		snapshot, err := captureConfig([]string{agent.ConfigPath})
+		if err != nil {
+			return err
+		}
 		state, err = createLocalEnrollmentBackup(agent, existed, original, plan)
 		if err != nil {
 			return err
@@ -357,10 +361,17 @@ func applyUnattendedEnrollment(opts unattendedOptions, home, uid, keyID string, 
 			return err
 		}
 		if err := protectUnattendedConfig(agent.ConfigPath); err != nil {
-			return err
+			return errors.Join(err, snapshot.rollback())
+		}
+		writes, err := snapshot.writes()
+		if err != nil {
+			return errors.Join(err, snapshot.rollback())
+		}
+		if err := storeConfigWrites(state, writes); err != nil {
+			return errors.Join(err, snapshot.rollback())
 		}
 		if err := saveLocalEnrollmentState(state); err != nil {
-			return err
+			return errors.Join(err, snapshot.rollback())
 		}
 		if err := acknowledgeUnattendedApply(opts.URL, &checkpoint, index, keyID); err != nil {
 			return err

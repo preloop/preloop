@@ -13,13 +13,13 @@ import re
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import get_current_active_user
 from preloop.api.common import get_account_for_user
 from preloop.models import models
-from preloop.models.crud import crud_discovery_device
+from preloop.models.crud import crud_account, crud_audit_log, crud_discovery_device
 from preloop.models.db.session import get_db_session
 from preloop.schemas.agent_discovery import HEX_SHA256_PATTERN
 from preloop.schemas.discovery_device import (
@@ -164,3 +164,41 @@ def set_discovery_device_label(
         logger.warning("Device label audit row was not written: %s", type(exc).__name__)
     items, _ = _directory(db, current_user, account.id, fingerprints=[fingerprint])
     return DiscoveryDevice.model_validate(items[0])
+
+
+@router.delete("/agents/discovery-devices/{fingerprint}", status_code=204)
+@require_permission("manage_agents")
+def delete_discovery_device(
+    request: Request,
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    fingerprint: str = Path(pattern=HEX_SHA256_PATTERN),
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> None:
+    """Delete the device's discovery reports, inventory and fleet findings."""
+    ensure_permission_in_oss(db, current_user, "manage_agents")
+    # Discovery ingestion takes this same lock before updating the projections.
+    crud_account.lock_for_update(db, account_id=account.id)
+    counts = crud_discovery_device.delete_for_account(
+        db, account_id=account.id, fingerprint=fingerprint
+    )
+    if not any(counts.values()):
+        raise HTTPException(404, detail="Device not found")
+    crud_audit_log.log_action(
+        db,
+        account_id=account.id,
+        user_id=current_user.id,
+        action="configuration_change",
+        resource_type="discovery_device",
+        resource_id=fingerprint,
+        status="success",
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+        details={
+            "config_type": "discovery_device",
+            "action": "deleted",
+            "counts": counts,
+        },
+        commit=False,
+    )
+    db.commit()

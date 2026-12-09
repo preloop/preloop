@@ -43,7 +43,7 @@ import {
   confirmBulkAction,
   type BulkAction,
 } from '../../../components/list-selection';
-import { confirmDialog } from '../../../components/confirm-dialog';
+import { confirmDialog, showToast } from '../../../components/confirm-dialog';
 import consoleStyles from '../../../styles/console-styles.css?inline';
 import {
   ListTable,
@@ -347,7 +347,7 @@ export class ApiKeysView extends LitElement {
     return parseUTCDate(key.expires_at).getTime() <= Date.now();
   }
 
-  /** A key that can no longer sign a request: nothing to do with it but read it. */
+  /** Whether the key can no longer sign a request. */
   private isRetired(key: ApiKey): boolean {
     return this.isRevoked(key) || this.isExpired(key);
   }
@@ -470,16 +470,16 @@ export class ApiKeysView extends LitElement {
     ];
   }
 
-  /** A revoked or expired key cannot be revoked again: no actions. */
+  /** Retired keys can be removed from the history. */
   private rowActionsFor(key: ApiKey) {
-    if (this.isRetired(key)) return [];
+    const retired = this.isRetired(key);
     return [
       {
-        id: 'revoke',
-        label: 'Revoke key',
+        id: retired ? 'delete' : 'revoke',
+        label: retired ? 'Delete key' : 'Revoke key',
         icon: 'trash',
         variant: 'danger' as const,
-        onClick: () => this.handleDeleteApiKey(key.id, key.name),
+        onClick: () => this.handleDeleteApiKey(key, retired),
       },
     ];
   }
@@ -539,23 +539,34 @@ export class ApiKeysView extends LitElement {
     }
   }
 
-  async handleDeleteApiKey(keyId: string, keyName?: string) {
+  private async handleDeleteApiKey(
+    key: ApiKey,
+    retired: boolean
+  ): Promise<void> {
+    const verb = retired ? 'Delete' : 'Revoke';
     const confirmed = await confirmDialog({
-      title: 'Revoke API key',
-      message: keyName ? `Revoke "${keyName}"?` : 'Revoke this API key?',
-      detail:
-        'Anything still authenticating with this key stops working immediately. This cannot be undone.',
-      confirmLabel: 'Revoke key',
+      title: `${verb} API key`,
+      message: `${verb} "${key.name}"?`,
+      detail: retired
+        ? 'This permanently deletes the retired key and its credential record.'
+        : 'Anything still authenticating with this key stops working immediately. This cannot be undone.',
+      confirmLabel: `${verb} key`,
       variant: 'danger',
     });
     if (!confirmed) {
       return;
     }
     try {
-      await deleteApiKey(keyId);
+      await deleteApiKey(key.id);
+      showToast(retired ? 'Key deleted.' : 'Key revoked.', 'success');
       await this.fetchApiKeys();
     } catch (error) {
-      console.error('Failed to delete API key:', error);
+      showToast(
+        error instanceof Error
+          ? error.message
+          : 'The key could not be removed.',
+        'danger'
+      );
     }
   }
 

@@ -1697,7 +1697,9 @@ describe('AttentionView', () => {
     (confirm as HTMLElement).click();
     await waitUntil(() => agentDeletes.length > 0, 'agent removal requested');
 
-    expect(agentDeletes[0]).to.equal('/api/v1/agents/agent-7');
+    expect(agentDeletes[0]).to.equal(
+      '/api/v1/agents/agent-7?detach_subscriptions=true'
+    );
     resetConfirmDialogForTests();
   });
 

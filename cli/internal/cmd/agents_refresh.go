@@ -19,6 +19,7 @@ package cmd
 // for that agent.
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -346,6 +347,10 @@ func refreshAgentManagedModels(
 		return outcome, err
 	}
 
+	snapshot, err := captureConfig(enrollmentConfigPaths(agent, managedEnrollmentOptions{NoAgentControl: true}))
+	if err != nil {
+		return managedModelRefreshOutcome{}, err
+	}
 	if err := writeAgentConfigDocument(agent, outcome.Doc); err != nil {
 		return managedModelRefreshOutcome{}, fmt.Errorf("failed to write refreshed config: %w", err)
 	}
@@ -354,10 +359,8 @@ func refreshAgentManagedModels(
 			return managedModelRefreshOutcome{}, err
 		}
 	}
-	if err := updateLocalEnrollmentManagedSnapshot(agent, outcome.Doc, pinModelFamilies); err != nil {
-		// The config write already succeeded, but the snapshot and persisted
-		// pinning choice may be stale. Warn so the operator can retry.
-		fmt.Fprintf(output, "  Warning: could not save the local managed-config snapshot and family-pinning choice; retry refresh with the same flag: %v\n", err) //nolint:errcheck
+	if err := updateLocalEnrollmentManagedSnapshot(agent, outcome.Doc, pinModelFamilies, snapshot); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return managedModelRefreshOutcome{}, errors.Join(err, snapshot.rollback())
 	}
 	return outcome, nil
 }
@@ -1556,10 +1559,21 @@ func refreshSinglePinnedModelDocument(
 // the rewrite, and records the effective Claude Code family-pinning choice so a
 // later flag-less refresh keeps it. The pre-onboarding backup (what `restore`
 // replays) is left untouched on purpose.
-func updateLocalEnrollmentManagedSnapshot(agent AgentConfig, doc map[string]interface{}, pinModelFamilies bool) error {
+func updateLocalEnrollmentManagedSnapshot(agent AgentConfig, doc map[string]interface{}, pinModelFamilies bool, snapshot configSnapshot) error {
 	state, err := loadLocalEnrollmentState(agent)
 	if err != nil {
 		return err
+	}
+	if len(state.ConfigWriteFiles) > 0 {
+		writes, err := snapshot.writes()
+		if err != nil {
+			return err
+		}
+		if len(writes) > 0 {
+			if err := storeConfigWrites(state, writes); err != nil {
+				return err
+			}
+		}
 	}
 	sanitized, err := deepCopyMap(doc)
 	if err != nil {

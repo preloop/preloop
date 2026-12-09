@@ -3932,6 +3932,38 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+    delete:
+      tags:
+      - Agent discovery
+      summary: Delete Discovery Device
+      description: Delete the device's discovery reports, inventory and fleet findings.
+      operationId: delete_discovery_device_api_v1_agents_discovery_devices__fingerprint__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: fingerprint
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          title: Fingerprint
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/agents/discovery-devices/{fingerprint}/label:
     put:
       tags:
@@ -7139,12 +7171,26 @@ paths:
         schema:
           type: string
           title: Agent Id
+      - name: detach_subscriptions
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Detach the agent and retain its subscription models and logins.
+          default: false
+          title: Detach Subscriptions
+        description: Detach the agent and retain its subscription models and logins.
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Delete Account Managed Agent Api V1 Agents  Agent
+                  Id  Delete
         '422':
           description: Validation Error
           content:
