@@ -6,13 +6,13 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import ColumnElement, and_, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased, defer
 
 from preloop.models import models
 
+from . import provider_seat_quota
 from .audit_log import crud_audit_log
 from .secret_reference import crud_secret_reference
-from .subscription_quota import crud_subscription_quota
 
 PROVIDERS = {
     "oauth_anthropic_claude_code": "anthropic",
@@ -33,7 +33,7 @@ class ProviderIdentity:
 
 
 def _assigned_user(
-    db: Session, account_id: UUID, secret_id: UUID, email: str | None
+    db: Session, account_id: UUID, secret_id: UUID | None, email: str | None
 ) -> UUID | None:
     if email:
         members = db.scalars(
@@ -46,6 +46,8 @@ def _assigned_user(
         ).all()
         if len(members) == 1:
             return members[0]
+    if secret_id is None:
+        return None
     agent, binding, model = (
         models.ManagedAgent,
         models.ManagedAgentAIModelBinding,
@@ -69,24 +71,8 @@ def _assigned_user(
     return owners[0] if len(owners) == 1 else None
 
 
-def _attach(
-    db: Session,
-    account_id: UUID,
-    secret_id: UUID,
-    provider: str,
-    identity: ProviderIdentity | None,
-) -> models.ProviderSubscriptionSeat:
-    secret = crud_secret_reference.get_for_update(
-        db, secret_id=secret_id, account_id=account_id
-    )
-    if (
-        secret is None
-        or PROVIDERS.get((secret.meta_data or {}).get("credential_type", ""))
-        != provider
-    ):
-        raise ValueError(
-            "Subscription credential does not belong to this account and provider"
-        )
+def _lock_account(db: Session, account_id: UUID) -> None:
+    """Serialize parent creation with login attachment and orphan cleanup."""
     # Serialize the short parent lookup/create/move transaction. A NO KEY UPDATE
     # lock remains compatible with other writers referencing this account by FK.
     db.execute(
@@ -94,15 +80,16 @@ def _attach(
         .where(models.Account.id == account_id)
         .with_for_update(key_share=True)
     )
-    login = db.scalar(
-        select(models.ProviderSubscriptionLogin).where(
-            models.ProviderSubscriptionLogin.secret_reference_id == secret_id,
-            models.ProviderSubscriptionLogin.account_id == account_id,
-        )
-    )
-    previous = db.get(models.ProviderSubscriptionSeat, login.seat_id) if login else None
-    if identity is None and previous and previous.identity_source == "none":
-        return previous
+
+
+def _find_or_create_seat(
+    db: Session,
+    account_id: UUID,
+    provider: str,
+    identity: ProviderIdentity | None,
+    secret_id: UUID | None,
+) -> models.ProviderSubscriptionSeat:
+    """Find or create parents while the account lock is held."""
     now = datetime.now(timezone.utc)
     sub, seat = None, None
     if identity:
@@ -150,7 +137,8 @@ def _attach(
         db.flush()
     elif identity:
         seat.email = identity.email or seat.email
-        seat.last_seen_at = now
+        if not seat.last_reading:
+            seat.last_seen_at = now
     assert sub is not None
     if identity and identity.plan_label and sub.plan_source != "manual":
         if identity.source != "device" or sub.plan_source != "provider":
@@ -164,6 +152,99 @@ def _attach(
         sub.plan_label = None
         sub.plan_key = None
         sub.plan_source = "unknown"
+    return seat
+
+
+def attach_seat_identity(
+    db: Session, account_id: UUID, identity: ProviderIdentity
+) -> models.ProviderSubscriptionSeat:
+    """Resolve a verified forwarded seat without using a stored login."""
+    seat, sub = models.ProviderSubscriptionSeat, models.ProviderSubscription
+    existing = db.scalar(
+        select(seat)
+        .join(sub, sub.id == seat.subscription_id)
+        .where(
+            sub.account_id == account_id,
+            sub.provider == identity.provider,
+            sub.external_ref == identity.external_ref,
+            seat.account_id == account_id,
+            seat.external_account_ref == identity.external_account_ref,
+        )
+    )
+    if existing is not None:
+        if identity.email and existing.email != identity.email:
+            existing.email = identity.email
+        return existing
+    _lock_account(db, account_id)
+    return _find_or_create_seat(db, account_id, identity.provider, identity, None)
+
+
+def quota_seat_for_login(
+    db: Session, account_id: UUID, secret_id: UUID, provider: str
+) -> tuple[UUID, list[tuple[UUID, int]]]:
+    """Resolve the binding and sibling throttle keys in one indexed statement."""
+    login = models.ProviderSubscriptionLogin
+    sibling = aliased(login)
+    rows = db.execute(
+        select(login.seat_id, sibling.secret_reference_id, sibling.secret_version)
+        .join(
+            sibling,
+            (sibling.seat_id == login.seat_id) & (sibling.account_id == account_id),
+        )
+        .where(login.account_id == account_id, login.secret_reference_id == secret_id)
+        .limit(256)
+        .with_for_update(read=True, of=login)
+    ).all()
+    if rows:
+        return rows[0].seat_id, [
+            (row.secret_reference_id, row.secret_version) for row in rows
+        ]
+    seat = _attach(db, account_id, secret_id, provider, None, only_if_missing=True)
+    return seat.id, []
+
+
+def _attach(
+    db: Session,
+    account_id: UUID,
+    secret_id: UUID,
+    provider: str,
+    identity: ProviderIdentity | None,
+    *,
+    only_if_missing: bool = False,
+) -> models.ProviderSubscriptionSeat:
+    secret = crud_secret_reference.get_for_update(
+        db, secret_id=secret_id, account_id=account_id
+    )
+    if (
+        secret is None
+        or PROVIDERS.get((secret.meta_data or {}).get("credential_type", ""))
+        != provider
+    ):
+        raise ValueError(
+            "Subscription credential does not belong to this account and provider"
+        )
+    _lock_account(db, account_id)
+    login = db.scalar(
+        select(models.ProviderSubscriptionLogin)
+        .where(
+            models.ProviderSubscriptionLogin.secret_reference_id == secret_id,
+            models.ProviderSubscriptionLogin.account_id == account_id,
+        )
+        .with_for_update()
+    )
+    previous = (
+        db.get(models.ProviderSubscriptionSeat, login.seat_id, populate_existing=True)
+        if login
+        else None
+    )
+    if previous and (
+        only_if_missing or (identity is None and previous.identity_source == "none")
+    ):
+        return previous
+    seat = _find_or_create_seat(db, account_id, provider, identity, secret_id)
+    now = datetime.now(timezone.utc)
+    if previous and previous.id != seat.id and previous.identity_source == "none":
+        provider_seat_quota.move_placeholder(db, previous, seat)
     if login is None:
         login = models.ProviderSubscriptionLogin(
             account_id=account_id, secret_reference_id=secret_id
@@ -190,7 +271,7 @@ def _attach(
             status="success",
             details={
                 "seat_id": str(seat.id),
-                "subscription_id": str(sub.id),
+                "subscription_id": str(seat.subscription_id),
                 "source": identity.source,
             },
             commit=False,
@@ -213,10 +294,94 @@ def attach_unresolved(
 
 
 def list_for_account(db: Session, account_id: UUID) -> list[dict[str, Any]]:
-    """Load each stored login with its subscription, seat, models, agents and quota."""
-    return crud_subscription_quota.list_subscriptions(
-        db, account_id=account_id, with_identity=True
+    """Load seats and their optional logins, models and agents in bounded queries."""
+    login, seat, sub, secret = (
+        models.ProviderSubscriptionLogin,
+        models.ProviderSubscriptionSeat,
+        models.ProviderSubscription,
+        models.SecretReference,
     )
+    records = db.execute(
+        select(secret, login, seat, sub)
+        .select_from(sub)
+        .join(seat, seat.subscription_id == sub.id)
+        .outerjoin(login, (login.seat_id == seat.id) & (login.account_id == account_id))
+        .outerjoin(
+            secret,
+            (secret.id == login.secret_reference_id)
+            & (secret.account_id == account_id),
+        )
+        .options(defer(secret.encrypted_value), defer(secret.external_ref))
+        .where(seat.account_id == account_id, sub.account_id == account_id)
+        .order_by(secret.created_at, secret.id, seat.id)
+    )
+    entries = []
+    result: dict[UUID, dict[str, Any]] = {}
+    for credential, attached, member, subscription in records:
+        entry = dict(
+            secret=credential,
+            login=attached,
+            seat=member,
+            subscription=subscription,
+            agents=[],
+            models=[],
+        )
+        if credential is not None:
+            result[credential.id] = entry
+        entries.append(entry)
+    if not result:
+        return entries
+    secret_ids = list(result)
+    ai_models = (
+        db.execute(
+            select(models.AIModel)
+            .where(
+                models.AIModel.account_id == account_id,
+                models.AIModel.credentials_secret_id.in_(secret_ids),
+            )
+            .order_by(models.AIModel.name)
+        )
+        .scalars()
+        .all()
+    )
+    binding = models.ManagedAgentAIModelBinding
+    agent_rows = db.execute(
+        select(
+            models.AIModel.credentials_secret_id,
+            models.ManagedAgent.id,
+            models.ManagedAgent.display_name,
+            models.ManagedAgent.enrollment_hostname,
+            models.ManagedAgent.owner_user_id,
+            models.ManagedAgent.last_seen_at,
+        )
+        .join(binding, binding.ai_model_id == models.AIModel.id)
+        .join(models.ManagedAgent, models.ManagedAgent.id == binding.managed_agent_id)
+        .where(
+            models.AIModel.account_id == account_id,
+            models.AIModel.credentials_secret_id.in_(secret_ids),
+            binding.account_id == account_id,
+            binding.status != "inactive",
+            models.ManagedAgent.account_id == account_id,
+            models.ManagedAgent.lifecycle_state == "active",
+        )
+        .distinct()
+    ).all()
+    for ai_model in ai_models:
+        if ai_model.credentials_secret_id in result:
+            result[ai_model.credentials_secret_id]["models"].append(ai_model)
+    for secret_id, agent_id, name, host, owner_id, last_seen in agent_rows:
+        if secret_id not in result:
+            continue
+        result[secret_id]["agents"].append(
+            {
+                "id": agent_id,
+                "name": name,
+                "hostname": host,
+                "owner_user_id": owner_id,
+                "last_seen_at": last_seen,
+            }
+        )
+    return entries
 
 
 def _due(now: datetime) -> ColumnElement[bool]:

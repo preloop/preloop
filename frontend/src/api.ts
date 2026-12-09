@@ -11023,7 +11023,9 @@ export interface SubscriptionQuotaWindow {
   observed_at: string;
   scope_ref: string | null;
   at_limit: boolean | null;
-  state: 'current' | 'reset';
+  state: 'current' | 'recent' | 'stale' | 'reset';
+  source?: 'gateway_headers' | 'device' | 'provider_api' | 'derived';
+  remaining_percent?: number | null;
   used_percent: number | null;
   resets_at: string | null;
   window_minutes: number | null;
@@ -11040,6 +11042,7 @@ export interface ProviderSubscriptionSeat {
   email: string | null;
   assigned_user: SubscriptionPerson | null;
   identity_source: string;
+  windows?: SubscriptionQuotaWindow[];
   login_ids: string[];
 }
 

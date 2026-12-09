@@ -2,6 +2,7 @@
 
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy import (
@@ -10,12 +11,14 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Integer,
     Numeric,
     String,
     UniqueConstraint,
     func,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base
@@ -92,6 +95,7 @@ class ProviderSubscriptionSeat(Base):
 
     __tablename__ = "provider_subscription_seat"
     __table_args__ = (
+        UniqueConstraint("id", "account_id", name="uq_provider_seat_account"),
         UniqueConstraint(
             "subscription_id", "external_account_ref", name="uq_provider_seat_ref"
         ),
@@ -116,6 +120,7 @@ class ProviderSubscriptionSeat(Base):
         ForeignKey("user.id", ondelete="SET NULL")
     )
     identity_source: Mapped[str] = mapped_column(String(24))
+    last_reading: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     first_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
@@ -159,3 +164,36 @@ class ProviderSubscriptionLogin(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+QuotaSource = Literal["gateway_headers", "device", "provider_api", "derived"]
+
+
+class ProviderSeatQuotaWindow(Base):
+    """The latest observation of one allowance window for a provider seat."""
+
+    __tablename__ = "provider_seat_quota_window"
+    __table_args__ = (
+        UniqueConstraint("seat_id", "window_key", name="uq_provider_seat_window"),
+        ForeignKeyConstraint(
+            ["seat_id", "account_id"],
+            ["provider_subscription_seat.id", "provider_subscription_seat.account_id"],
+            ondelete="CASCADE",
+        ),
+        CheckConstraint(
+            "source IN ('gateway_headers', 'device', 'provider_api', 'derived')",
+            name="ck_provider_seat_window_source",
+        ),
+    )
+    account_id: Mapped[UUID] = mapped_column(index=True)
+    seat_id: Mapped[UUID]
+    window_key: Mapped[str] = mapped_column(String(64))
+    label: Mapped[str] = mapped_column(String(64))
+    used_percent: Mapped[Decimal | None] = mapped_column(Numeric(5, 1))
+    resets_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    window_minutes: Mapped[int | None]
+    status: Mapped[str | None] = mapped_column(String(64))
+    scope_ref: Mapped[str | None] = mapped_column(String(64))
+    at_limit: Mapped[bool | None]
+    source: Mapped[QuotaSource] = mapped_column(String(24))
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

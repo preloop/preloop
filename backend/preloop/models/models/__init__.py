@@ -197,6 +197,8 @@ from .provider_subscription import (
     ProviderSubscription,
     ProviderSubscriptionSeat,
     ProviderSubscriptionLogin,
+    ProviderSeatQuotaWindow,
+    QuotaSource,
 )
 from .subscription_quota import SubscriptionQuota
 from .session_embedding_setting import SessionEmbeddingSetting
@@ -323,6 +325,8 @@ __all__ = [
     "ProviderSubscription",
     "ProviderSubscriptionSeat",
     "ProviderSubscriptionLogin",
+    "ProviderSeatQuotaWindow",
+    "QuotaSource",
     "SubscriptionQuota",
     "HALT_SCOPES",
     "AgentControlCommand",

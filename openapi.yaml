@@ -68178,6 +68178,11 @@ components:
         identity_source:
           type: string
           title: Identity Source
+        windows:
+          items:
+            $ref: '#/components/schemas/SubscriptionQuotaWindow'
+          type: array
+          title: Windows
         login_ids:
           items:
             type: string
@@ -77439,7 +77444,7 @@ components:
         source:
           type: string
           title: Source
-          description: '''gateway_headers''.'
+          description: Source of the latest seat reading.
         status:
           anyOf:
           - type: string
@@ -77479,7 +77484,7 @@ components:
       - windows
       - observed_at
       title: SubscriptionQuotaRead
-      description: Latest quota observation for one credential.
+      description: Latest seat reading, also returned on each attached login.
     SubscriptionQuotaWindow:
       properties:
         key:
@@ -77506,10 +77511,25 @@ components:
           - type: boolean
           - type: 'null'
           title: At Limit
+        source:
+          type: string
+          enum:
+          - gateway_headers
+          - device
+          - provider_api
+          - derived
+          title: Source
+        remaining_percent:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Remaining Percent
         state:
           type: string
           enum:
           - current
+          - recent
+          - stale
           - reset
           title: State
         used_percent:
@@ -77540,6 +77560,8 @@ components:
       - key
       - label
       - observed_at
+      - source
+      - remaining_percent
       - state
       title: SubscriptionQuotaWindow
       description: One usage window as the provider last reported it.
