@@ -378,6 +378,8 @@ preloop agents restore openclaw        # Restore the most recent local backup
 preloop agents restore hermes
 preloop agents offboard openclaw       # Offboard and restore the local backup
 preloop agents offboard hermes
+preloop agents offboard "Claude Code" --local-only
+preloop agents doctor "Codex CLI"
 preloop agents offboard openclaw --yes --remove-model no --remove-mcp-servers no
 preloop agents offboard openclaw --yes --remove-model yes
 preloop agents refresh                  # Rewrite managed model sections from the catalog
@@ -485,7 +487,11 @@ Installation may need permission to install operating system dependencies.
 
 The CLI provisions credentials and configuration, and `preloop agents install-plugin <agent>` delegates to the runtime's own plugin marketplace installer. The runtime plugin, not the CLI, owns the long-lived WebSocket connection to `/api/v1/agents/control/ws`, reconnect/backoff, heartbeat and status events, capability advertisement, command receipt, and command execution or message injection into the active agent session. Runtime builds that have not loaded the native Agent Control plugin can ignore the control block safely; MCP firewall and gateway routing can still work, but Agent Control is not enabled. `preloop agents validate` reports `control_config_written`, `control_plugin_installed`, `control_plugin_verified`, and `control_channel_configured` separately so a metadata block is not mistaken for a live control channel.
 
-`preloop agents offboard` restores the last local backup and archives the managed agent in Preloop. When model removal is requested for a Claude Code or Codex subscription, hand-back restores the current login to the active local credential store. Keeping the models leaves the credential in Preloop. If required credential recovery fails, offboarding stops and keeps the remote credentials and local enrollment state for retry. A failure during later cleanup also keeps a retry checkpoint; success is reported only when all requested steps finish. Cleanup of account-level resources is controlled separately:
+`preloop agents offboard` undoes the recorded enrollment changes and archives the managed agent in Preloop. The CLI keeps private recovery files on this machine for settings, MCP registrations and hook files. When the installed file still matches, it restores the original bytes, including formatting. When settings have changed, it restores values that still match what onboarding wrote and preserves later edits.
+
+Use `preloop agents offboard "<agent>" --local-only` when disconnected or when the server refuses recovery. This restores the local configuration without fetching a subscription login, archiving the server enrollment or revoking its key. Run regular offboard when connected to finish those steps and to disable or retarget flows. `preloop agents doctor [agent]` inspects local files and offers `--clean` for identifiable orphaned entries. Without a local record, preferences such as telemetry and Bedrock selection may belong to the user and are preserved.
+
+When model removal is requested for a Claude Code or Codex subscription, hand-back restores the current login to the active local credential store. Keeping the models leaves the credential in Preloop. If required credential recovery fails, offboarding stops and keeps the remote credentials and local enrollment state for retry. A failure during later cleanup also keeps a retry checkpoint; success is reported only when all requested steps finish. Cleanup of account-level resources is controlled separately:
 
 - `--remove-model ask|yes|no` controls whether an eligible AI model should also be removed from Preloop
 - `--remove-mcp-servers ask|yes|no` controls whether eligible MCP servers should also be removed from Preloop
