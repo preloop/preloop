@@ -29,11 +29,11 @@ func TestClaudeDeviceIdentity(t *testing.T) {
 		t.Fatal("missing fixture credential")
 	}
 	hint := cred.identityHint()
-	if hint == nil || hint.Email != "jane.doe@example.com" || hint.PlanLabel != "Team Plus" || hint.OrganizationName != "Example Team" || hint.Source != "claude_local_config" {
+	if hint == nil || hint.Email != "jane.doe@example.com" || hint.PlanLabel != "Team Plus" || hint.Source != "claude_local_config" {
 		t.Fatal("wrong Claude identity labels")
 	}
 	raw, err := json.Marshal(hint)
-	if err != nil || strings.Contains(string(raw), "fixture-") {
+	if err != nil || strings.Contains(string(raw), "fixture-") || strings.Contains(string(raw), "Example Team") {
 		t.Fatal("credential material in identity hint")
 	}
 }
@@ -162,7 +162,7 @@ echo '{"id":2,"result":{"account":{"type":"chatgpt","email":"jane.doe@example.co
 		t.Fatal(err)
 	}
 	hint := (&codexOAuthCredential{}).identityHint()
-	if hint == nil || hint.Email != "jane.doe@example.com" || hint.PlanLabel != "pro" || hint.OrganizationName != "Example Team" || hint.Source != "codex_app_server" {
+	if hint == nil || hint.Email != "jane.doe@example.com" || hint.PlanLabel != "pro" || hint.Source != "codex_app_server" {
 		t.Fatal("wrong app-server labels")
 	}
 }

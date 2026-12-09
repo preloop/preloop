@@ -21,10 +21,9 @@ import (
 // credentialIdentityHint is deliberately separate from the credential envelope.
 // Only these display labels can travel with the login.
 type credentialIdentityHint struct {
-	Email            string `json:"email,omitempty"`
-	PlanLabel        string `json:"plan_label,omitempty"`
-	OrganizationName string `json:"organization_name,omitempty"`
-	Source           string `json:"source"`
+	Email     string `json:"email,omitempty"`
+	PlanLabel string `json:"plan_label,omitempty"`
+	Source    string `json:"source"`
 }
 
 func deviceLabel(value string) string {
@@ -35,8 +34,8 @@ func deviceLabel(value string) string {
 }
 
 func (h credentialIdentityHint) validated() *credentialIdentityHint {
-	h.Email, h.PlanLabel, h.OrganizationName = deviceLabel(h.Email), deviceLabel(h.PlanLabel), deviceLabel(h.OrganizationName)
-	if h.Email == "" && h.PlanLabel == "" && h.OrganizationName == "" {
+	h.Email, h.PlanLabel = deviceLabel(h.Email), deviceLabel(h.PlanLabel)
+	if h.Email == "" && h.PlanLabel == "" {
 		return nil
 	}
 	return &h
@@ -48,10 +47,9 @@ func (c *claudeOAuthCredential) identityHint() *credentialIdentityHint {
 	}
 	config := readClaudeOAuthAccount()
 	return (credentialIdentityHint{
-		Email:            firstNonEmptyString(lookupString(config, "email"), lookupString(config, "emailAddress")),
-		OrganizationName: lookupString(config, "organizationName"),
-		PlanLabel:        c.SubscriptionType,
-		Source:           "claude_local_config",
+		Email:     firstNonEmptyString(lookupString(config, "email"), lookupString(config, "emailAddress")),
+		PlanLabel: c.SubscriptionType,
+		Source:    "claude_local_config",
 	}).validated()
 }
 
@@ -109,7 +107,6 @@ func (c *codexOAuthCredential) identityHint() *credentialIdentityHint {
 		if local := codexAccountReader(); local != nil && (hint.Email == "" || strings.EqualFold(local.Email, hint.Email)) {
 			hint.Email = firstNonEmptyString(hint.Email, local.Email)
 			hint.PlanLabel = firstNonEmptyString(hint.PlanLabel, local.PlanLabel)
-			hint.OrganizationName = local.OrganizationName
 			hint.Source = "codex_app_server"
 		}
 	}
@@ -163,16 +160,15 @@ func readCodexAccount() *credentialIdentityHint {
 		case 2:
 			var response struct {
 				Account struct {
-					Type          string
-					Email         string
-					PlanType      string
-					WorkspaceName string
+					Type     string
+					Email    string
+					PlanType string
 				}
 			}
 			if !initialized || json.Unmarshal(msg.Result, &response) != nil || response.Account.Type != "chatgpt" {
 				return nil
 			}
-			return (credentialIdentityHint{Email: response.Account.Email, PlanLabel: response.Account.PlanType, OrganizationName: response.Account.WorkspaceName, Source: "codex_app_server"}).validated()
+			return (credentialIdentityHint{Email: response.Account.Email, PlanLabel: response.Account.PlanType, Source: "codex_app_server"}).validated()
 		}
 	}
 	return nil
