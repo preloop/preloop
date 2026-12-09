@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- The Pi harness install resolves `standardwebhooks` 1.4.2 instead of
+  1.4.1 and no longer installs `@stablelib/ed25519` 1.0.3. Releases
+  through 2.0.2 are
+  [GHSA-x3ff-w252-2g7j](https://osv.dev/GHSA-x3ff-w252-2g7j): `verify()`
+  accepts a second signature for the same message when S is not less
+  than the group order. 1.4.2 keeps symmetric webhook verification on
+  HMAC, which is the call the Anthropic SDK makes.
+- The backend planner saves the previous attempt's JSON and lets Python
+  read that file. Piping curl into Python is the unpinned
+  download-then-run Scorecard reported in `.github/workflows/ci.yml`.
+
 ### Added
 
 - `scripts/fetch-cli-manifest.sh VERSION OUT` renders a published release's

@@ -125,18 +125,18 @@ func TestResumeWithoutTheIssuedKeySaysHowToStartOver(t *testing.T) {
 	}
 }
 
-func TestCancelDoesNotAskToRemoveHooksThatAreHarmlessWithoutAKey(t *testing.T) {
+func TestCancelReportsReadOnlyHooksAndRetainsRecovery(t *testing.T) {
 	rig, home, state := recreatedContainerRig(t)
 	var out bytes.Buffer
 	if err := cancelManualEnrollment(rig.client(), state, &out); err != nil {
 		t.Fatal(err)
 	}
 	text := out.String()
-	if strings.Contains(text, "Remove these keys") || strings.Contains(text, "Manual removal") {
-		t.Fatalf("cancel must not ask the owner to remove hooks that do nothing without a key:\n%s", text)
+	if !strings.Contains(text, "Local cleanup needs the file owner") || !strings.Contains(text, "--local-only") {
+		t.Fatal("cancellation did not report how to finish local recovery")
 	}
-	if !strings.Contains(text, "the Preloop hooks in "+home.settings+" can stay") {
-		t.Fatalf("cancel should say the hooks can stay:\n%s", text)
+	if _, err := readLocalEnrollmentState(home.agent); err != nil {
+		t.Fatal("lost read-only recovery state")
 	}
 	credential, _ := permissionHookCredentialPath(home.agent)
 	if _, err := os.Stat(credential); !os.IsNotExist(err) {

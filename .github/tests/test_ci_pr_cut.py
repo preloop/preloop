@@ -578,6 +578,10 @@ def test_ci_workflow_wires_the_cut() -> None:
     plan = jobs["backend-plan"]
     assert plan["permissions"] == {"contents": "read", "actions": "read"}
     assert any("--rerun-full" in s.get("run", "") for s in plan["steps"])
+    rerun = next(s for s in plan["steps"] if s.get("id") == "rerun")
+    # Scorecard treats `curl | python` as an unpinned download-then-run.
+    assert "| python" not in rerun["run"]
+    assert " -o " in rerun["run"]
     for name in ("test-backend", "backend-fast"):
         steps = jobs[name]["steps"]
         go = next(

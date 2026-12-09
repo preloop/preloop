@@ -3531,9 +3531,15 @@ async def delete_account_managed_agent(
     agent_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
     request: Request,
+    detach_subscriptions: Annotated[
+        bool,
+        Query(
+            description="Detach the agent and retain its subscription models and logins."
+        ),
+    ] = False,
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
-):
+) -> dict[str, str]:
     """Remove one managed-agent registry entry without touching the actual agent."""
     await run_db_off_loop(
         lambda: ensure_permission_in_oss(db, current_user, "manage_own_agents")
@@ -3547,15 +3553,28 @@ async def delete_account_managed_agent(
             status_code=status.HTTP_404_NOT_FOUND, detail="Managed agent not found"
         )
 
-    if crud_ai_model.agent_subscription_model_ids(
-        db, account_id=account.id, agent_id=agent.id
-    ):
+    subscriptions = crud_ai_model.agent_subscription_models(
+        db, account_id=account.id, agent_id=agent.id, for_update=detach_subscriptions
+    )
+    if subscriptions and not detach_subscriptions:
         raise HTTPException(
             409,
             detail="This agent holds a subscription login. Run preloop agents "
             "offboard on the enrolled machine before removing the agent. "
-            "Its local login can only be restored on that machine.",
+            "Alternatively, retry with detach_subscriptions=true to keep the "
+            "models in Preloop without restoring the local login.",
         )
+
+    if any(
+        model.credentials_secret.subscription_return_started for model in subscriptions
+    ):
+        raise HTTPException(
+            409,
+            detail="Finish the pending subscription hand-back on the enrolled machine.",
+        )
+    crud_ai_model.detach_agent_subscription_tags(
+        agent_id=agent.id, subscriptions=subscriptions
+    )
 
     display_name = agent.display_name
     session_source_type = agent.session_source_type
@@ -3587,6 +3606,7 @@ async def delete_account_managed_agent(
             "session_source_id": session_source_id,
             "previous_lifecycle_state": previous_lifecycle_state,
             "revoked_credentials": revoked_keys,
+            "retained_subscription_models": [str(model.id) for model in subscriptions],
             "session_history_retained": True,
             "local_configuration_restored": False,
         },
@@ -3609,6 +3629,13 @@ async def delete_account_managed_agent(
             },
         )
     )
+    if subscriptions:
+        return {
+            "message": (
+                "Managed agent removed. Subscription models and their flow "
+                "selections were retained."
+            )
+        }
     return {"message": "Managed agent removed"}
 
 

@@ -87,6 +87,7 @@ async function agentsRequest<T>(
         ? 'You do not have permission to see this.'
         : 'This could not be loaded. Retry to refresh it.'
     );
+  if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
 }
 
@@ -142,6 +143,13 @@ export function getDiscoveryDevice(
   return agentsRequest(
     `/discovery-devices/${encodeURIComponent(fingerprint)}`,
     { signal }
+  );
+}
+
+export function deleteDiscoveryDevice(fingerprint: string): Promise<void> {
+  return agentsRequest<void>(
+    `/discovery-devices/${encodeURIComponent(fingerprint)}`,
+    { method: 'DELETE' }
   );
 }
 

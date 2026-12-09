@@ -4,6 +4,7 @@ package cmd
 // Tool governance can use its regular user configuration.
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -501,4 +502,67 @@ func uninstallClaudeDesktopRouteArtifact(goos, dest string, existing map[string]
 		return nil
 	}
 	return fmt.Errorf("unsupported OS %q", goos)
+}
+
+// Capture only the policy values the direct-route installer can write.
+func readDesktopPolicyImage() (configImage, error) {
+	values, err := readDesktopRoutePolicyValues()
+	if errors.Is(err, os.ErrNotExist) {
+		return configImage{}, nil
+	}
+	if err != nil {
+		return configImage{}, err
+	}
+	data, err := json.Marshal(values)
+	return configImage{Exists: true, Data: data}, err
+}
+
+// The Windows implementation reads typed values directly from the registry.
+var readDesktopRoutePolicyValues = func() (map[string]desktopPolicyValue, error) {
+	return nil, os.ErrNotExist
+}
+
+type desktopPolicyValue struct {
+	Kind string
+	Data string
+}
+
+func restoreDesktopPolicyImage(w configWrite, current configImage) error {
+	read := func(img configImage) (map[string]desktopPolicyValue, error) {
+		m := map[string]desktopPolicyValue{}
+		if !img.Exists {
+			return m, nil
+		}
+		err := json.Unmarshal(img.Data, &m)
+		return m, err
+	}
+	before, err := read(w.Before)
+	if err != nil {
+		return err
+	}
+	after, err := read(w.After)
+	if err != nil {
+		return err
+	}
+	live, err := read(current)
+	if err != nil {
+		return err
+	}
+	for _, s := range claudeDesktopDirectSettings("", "", false) {
+		installed, changed := after[s.Key]
+		if !changed || installed == before[s.Key] || installed != live[s.Key] {
+			continue
+		}
+		args := []string{"reg", "delete", claudeDesktopWindowsPolicyKey, "/v", s.Key, "/f"}
+		if prior, exists := before[s.Key]; exists {
+			if prior.Kind != "REG_SZ" && prior.Kind != "REG_EXPAND_SZ" && prior.Kind != "REG_DWORD" && prior.Kind != "REG_QWORD" {
+				return errors.New("unknown Desktop policy type in recovery record")
+			}
+			args = []string{"reg", "add", claudeDesktopWindowsPolicyKey, "/v", s.Key, "/t", prior.Kind, "/d", prior.Data, "/f"}
+		}
+		if err := claudeDesktopRunPrivileged(args, false); err != nil {
+			return err
+		}
+	}
+	return nil
 }

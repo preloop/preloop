@@ -35,6 +35,7 @@ const manualRestoreValuePlaceholder = "<your previous value>"
 // localOffboardPlan describes what offboarding needs to do to the agent's
 // configuration file and whether it can.
 type localOffboardPlan struct {
+	desiredBytes  []byte
 	Probe         configWriteProbe
 	Format        string
 	Readable      bool
@@ -151,7 +152,12 @@ func stripPreloopFromDocument(agent AgentConfig, doc, backup map[string]interfac
 		env, _ := asObjectMap(stripped["env"])
 		backupEnv, _ := asObjectMap(backup["env"])
 		managed := urlPointsAtPreloop(lookupString(stripped, "env", "ANTHROPIC_BASE_URL"), baseURL)
-		if env != nil && managed {
+		if backup == nil {
+			removeOrphanedClaudeEnv(env, baseURL)
+			if len(env) == 0 {
+				delete(stripped, "env")
+			}
+		} else if env != nil && managed {
 			for _, key := range append(claudeManagedGatewayEnvKeys(),
 				"CLAUDE_CODE_ENABLE_TELEMETRY", "DISABLE_TELEMETRY",
 				"OTEL_METRICS_EXPORTER", "OTEL_LOGS_EXPORTER", "OTEL_TRACES_EXPORTER") {
@@ -257,6 +263,25 @@ func planLocalOffboard(agent AgentConfig, state *localEnrollmentState, baseURL s
 		return plan
 	}
 	plan.Readable = true
+	if state != nil && len(state.ConfigWriteFiles) > 0 {
+		image, err := readConfigImage(agent.ConfigPath)
+		if err == nil {
+			var desired configImage
+			desired, err = recordedRemoval(state, agent.ConfigPath, image)
+			if err == nil {
+				plan.desiredBytes = desired.Data
+				plan.Desired, err = recoveryDocument(agent.ConfigPath, desired.Data)
+				if err == nil {
+					plan.Merge, plan.Remove = diffConfigDocuments(current, plan.Desired)
+					plan.StillManaged = len(plan.Merge) > 0 || len(plan.Remove) > 0
+					return plan
+				}
+			}
+		}
+		plan.Readable = false
+		plan.ReadProblem = "cannot read the local recovery record"
+		return plan
+	}
 	if state != nil && state.Level == "tools" {
 		// Check only the entry this setup owned. An unrelated Preloop server is
 		// valid, as is a pre-existing preloop entry restored from backup.
@@ -417,6 +442,9 @@ func runManualOffboardRemoval(
 			if err := os.MkdirAll(dir, 0o700); err == nil {
 				candidate := filepath.Join(dir, filepath.Base(agent.ConfigPath))
 				content := renderConfigBlock(plan.Format, plan.Desired) + "\n"
+				if plan.desiredBytes != nil {
+					content = string(plan.desiredBytes)
+				}
 				if err := os.WriteFile(candidate, []byte(content), 0o600); err == nil {
 					_ = os.Chmod(candidate, 0o600)
 					resultFile = candidate
@@ -477,18 +505,34 @@ func cleanLocalAfterAbandonedSetup(state *manualResumeState, output io.Writer) {
 		ConfigPath:         state.ConfigPath,
 		RuntimePrincipalID: state.RuntimePrincipalID,
 	}
-	local, _ := loadLocalEnrollmentState(agent)
+	local, _ := readLocalEnrollmentState(agent)
+	if local != nil && local.EnrollmentID != "" && local.EnrollmentID != state.EnrollmentID {
+		return
+	}
+	if local != nil && local.PendingPrior != nil && local.EnrollmentID == state.EnrollmentID {
+		plan := planLocalOffboard(agent, local, state.BaseURL)
+		local.CancelledLocallyPending = true
+		if err := saveLocalEnrollmentState(local); err != nil {
+			printManualLine(output, "  Could not save local recovery state: %v", err)
+			return
+		}
+		if err := restoreCancelledAttempt(agent, local); err != nil {
+			printManualLine(output, "  Local cleanup needs the file owner: %v. Run preloop agents offboard %s --local-only after making it writable.", err, shellQuoteAgentName(resolveAgentDisplayName(agent)))
+			return
+		}
+		if plan.StillManaged {
+			printManualLine(output, "  This machine: removed the Preloop configuration from %s.", agent.ConfigPath)
+		} else {
+			printManualLine(output, "  This machine: %s does not point at Preloop; nothing to change.", agent.ConfigPath)
+		}
+		return
+	}
 	forgetRevokedLocalKey(agent, state.TokenSHA256)
 	plan := planLocalOffboard(agent, local, state.BaseURL)
 	switch {
-	case plan.Readable && plan.StillManaged && !(plan.Probe.Writable && plan.Desired != nil) &&
-		isClaudeCodeAgent(agent) && onlyPreloopHooksRemain(agent, state.BaseURL):
-		// The hook commands hold no key, and onboarding again reuses them, so
-		// there is nothing the owner must do now.
-		printManualLine(output, "  This machine: the Preloop hooks in %s can stay: they hold no key, and onboarding again reuses them.", agent.ConfigPath)
-		printManualLine(output, "  Until then, calls Claude Code would ask permission for are refused. Remove the \"hooks\" block only if this machine will not be onboarded again: %s#offboarding", manualSetupDocsURL)
 	case !plan.Readable:
 		printManualLine(output, "  This machine: %s could not be checked (%s). If it holds the Preloop block, remove it; the key in it no longer works.", agent.ConfigPath, plan.ReadProblem)
+		return
 	case !plan.StillManaged:
 		printManualLine(output, "  This machine: %s does not point at Preloop; nothing to change.", agent.ConfigPath)
 	case plan.Probe.Writable && plan.Desired != nil:
@@ -503,6 +547,7 @@ func cleanLocalAfterAbandonedSetup(state *manualResumeState, output io.Writer) {
 	default:
 		printManualLine(output, "  This machine: %s still holds the Preloop block and cannot be written from here. The key in it no longer works; remove it:", agent.ConfigPath)
 		fmt.Fprint(output, renderManualRemoval(resolveAgentDisplayName(agent), agent, plan, "", detectTermCaps(output, false).Width)) //nolint:errcheck
+		return
 	}
 	if local != nil {
 		_ = removeLocalEnrollmentState(agent)
