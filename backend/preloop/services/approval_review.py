@@ -1,6 +1,5 @@
 """Presentation and access checks for policy-held approval content."""
 
-from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -69,7 +68,7 @@ def policy_review(request: models.ApprovalRequest) -> Review | None:
     return Review(
         f"{requester} wants to {action}{clause}. Allow it?",
         str(context.get("rule_name") or "Sensitive data policy"),
-        reason,
+        str(context.get("explanation") or reason),
     )
 
 
@@ -126,18 +125,6 @@ class Excerpt:
         )
 
 
-def _leaves(value: Any, path: str = "") -> Iterator[tuple[str, str]]:
-    """Yield scalar arguments with the same paths used by policy spans."""
-    if isinstance(value, dict):
-        for key, child in value.items():
-            yield from _leaves(child, f"{path}.{key}" if path else key)
-    elif isinstance(value, list):
-        for index, child in enumerate(value):
-            yield from _leaves(child, f"{path}[{index}]")
-    elif value is not None:
-        yield path, str(value)
-
-
 def held_excerpt(
     request: models.ApprovalRequest, original: dict[str, Any], limit: int
 ) -> Excerpt | None:
@@ -156,10 +143,13 @@ def held_excerpt(
             if isinstance(segment, dict) and isinstance(segment.get("text"), str)
         )
     else:
+        from preloop.services.sensitive_data.tool_policy import flatten_string_leaves
+
         spans = context.get("held_spans") or {}
         flagged = (context.get("detector_summary") or {}).get("classifier.flagged")
         candidates = (
-            (text, spans.get(path), flagged) for path, text in _leaves(original)
+            (text, spans.get(path), flagged)
+            for path, text in flatten_string_leaves(original)
         )
 
     fallback = None

@@ -619,6 +619,7 @@ async def send_approval_request_email(
     timeout_notice: Optional[str] = None,
     policy_review: Optional[Review] = None,
     excerpt: Optional[Excerpt] = None,
+    escalation_notice: Optional[str] = None,
 ) -> None:
     """Send an approval request email to an approver.
 
@@ -634,6 +635,9 @@ async def send_approval_request_email(
             goes in the subject and replaces the generic "An AI agent" line.
         runtime_session_id: Authenticated runtime session for non-native calls.
         timeout_notice: Deadline for automatic approval, when enabled.
+        policy_review: Question, rule, and reason for a policy hold.
+        excerpt: Held-content excerpt for an eligible recipient.
+        escalation_notice: Why the request was escalated and when to respond.
 
     Raises:
         EmailError: If email sending fails.
@@ -646,6 +650,9 @@ async def send_approval_request_email(
         subject = f"{asker} needs approval: {tool_name}"
     else:
         subject = f"Tool Approval Required: {tool_name}"
+
+    if escalation_notice:
+        subject = f"ESCALATED: {subject}"
 
     # Format tool arguments for display (redact sensitive fields)
     import json
@@ -668,6 +675,8 @@ async def send_approval_request_email(
         "Hi,",
         "",
     ]
+    if escalation_notice:
+        text_parts.extend([escalation_notice, ""])
     if ask_text:
         text_parts.extend(
             [
@@ -737,6 +746,8 @@ async def send_approval_request_email(
         return html.escape(str(value), quote=False)
 
     header_title = "Approval Required" if ask_text else "Tool Approval Required"
+    if escalation_notice:
+        header_title = "Escalated Approval"
     html_parts = [
         "<!DOCTYPE html>",
         "<html>",
@@ -767,6 +778,8 @@ async def send_approval_request_email(
         "      <p>Hi,</p>",
     ]
 
+    if escalation_notice:
+        html_parts.append(f'<p class="warning">{esc(escalation_notice)}</p>')
     if ask_text:
         html_parts.extend(
             [

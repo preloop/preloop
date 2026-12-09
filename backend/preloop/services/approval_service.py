@@ -4060,6 +4060,8 @@ class ApprovalService:
         approval_request: ApprovalRequest,
         approval_workflow: ApprovalWorkflow,
         user_ids: Optional[List[uuid.UUID]] = None,
+        *,
+        escalated: bool = False,
     ) -> Dict[str, Any]:
         """Send email notification for approval request.
 
@@ -4068,6 +4070,7 @@ class ApprovalService:
             approval_workflow: The approval workflow
             user_ids: Optional explicit recipient set. When None, all
                 workflow approvers are considered.
+            escalated: Whether the original approval window elapsed.
 
         Returns:
             Dict with send result
@@ -4084,6 +4087,12 @@ class ApprovalService:
         from preloop.utils.email import send_approval_request_email
 
         review = policy_review(approval_request)
+        escalation_notice = None
+        if escalated:
+            deadline = approval_request.expires_at
+            escalation_notice = "The original approvers did not respond in time." + (
+                f" Please respond by {deadline:%Y-%m-%d %H:%M UTC}." if deadline else ""
+            )
 
         def email_recipient(
             db: Session, user_id: uuid.UUID
@@ -4208,6 +4217,11 @@ class ApprovalService:
                     summary=review.question if review else approval_request.summary,
                     **({"policy_review": review, "excerpt": excerpt} if review else {}),
                     **(
+                        {"escalation_notice": escalation_notice}
+                        if escalation_notice
+                        else {}
+                    ),
+                    **(
                         {"timeout_notice": approval_request.timeout_approval_notice}
                         if getattr(approval_request, "timeout_decision", None)
                         == "approve"
@@ -4277,6 +4291,7 @@ class ApprovalService:
         approval_workflow: ApprovalWorkflow,
         *,
         user_ids: Optional[List[uuid.UUID]] = None,
+        escalated: bool = False,
     ) -> Dict[str, Any]:
         """Send mobile push notification for approval request.
 
@@ -4288,6 +4303,7 @@ class ApprovalService:
             approval_request: The approval request
             approval_workflow: The approval workflow
             user_ids: Explicit recipients; None resolves the workflow approvers.
+            escalated: Whether the original approval window elapsed.
 
         Returns:
             Dict with send result
@@ -4445,7 +4461,11 @@ class ApprovalService:
 
         # Derive priority safely - ApprovalRequest doesn't have a priority field
         # Default to "medium" for normal requests
-        priority_str = getattr(approval_request, "priority", None) or "medium"
+        priority_str = (
+            "high"
+            if escalated
+            else getattr(approval_request, "priority", None) or "medium"
+        )
 
         # Build notification payload (redact tool_args for push display)
         from preloop.services.external_approval import external_url
@@ -4460,6 +4480,7 @@ class ApprovalService:
             tool_args={} if review else redact_dict(approval_request.tool_args or {}),
             summary=review.question if review else approval_request.summary,
             **({"policy_review": review} if review else {}),
+            **({"escalated": True} if escalated else {}),
             rule_context=approval_request.rule_context,
             **(
                 {"timeout_notice": approval_request.timeout_approval_notice}
@@ -5079,7 +5100,7 @@ class ApprovalService:
         if policy_review(approval_request):
             from preloop.models.crud import crud_team
 
-            def escalation_recipients(db: Any) -> list[uuid.UUID]:
+            def escalation_recipients(db: Session) -> list[uuid.UUID]:
                 """Resolve direct and team recipients for escalation."""
                 users = set(approval_workflow.escalation_user_ids or ())
                 for team_id in approval_workflow.escalation_team_ids or ():
@@ -5094,10 +5115,10 @@ class ApprovalService:
             if not recipients:
                 return {"success": False, "error": "No escalation targets"}
             email = await self._send_email_notification(
-                approval_request, approval_workflow, user_ids=recipients
+                approval_request, approval_workflow, user_ids=recipients, escalated=True
             )
             push = await self._send_push_notification(
-                approval_request, approval_workflow, user_ids=recipients
+                approval_request, approval_workflow, user_ids=recipients, escalated=True
             )
             return {
                 "success": email.get("success", False) or push.get("success", False),

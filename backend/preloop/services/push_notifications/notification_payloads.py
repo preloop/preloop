@@ -195,6 +195,7 @@ class NotificationPayloadBuilder:
         timeout_notice: Optional[str] = None,
         policy_review: Optional[Review] = None,
         excerpt: Optional[Excerpt] = None,
+        escalated: bool = False,
     ) -> Dict[str, Any]:
         """Build payload for new approval request.
 
@@ -219,6 +220,9 @@ class NotificationPayloadBuilder:
             external_url: Destination for external decisions.
             account_id: Account in which the request can be opened.
             timeout_notice: Deadline for automatic approval, when enabled.
+            policy_review: Question, rule, and reason for a policy hold.
+            excerpt: Held-content excerpt for an eligible device.
+            escalated: Whether the original approval window elapsed.
 
         Returns:
             APNs payload dictionary.
@@ -351,6 +355,8 @@ class NotificationPayloadBuilder:
 
         from preloop.utils.approval_origin import approval_origin_text
 
+        if escalated:
+            title = "Escalated Approval"
         if policy_review:
             body = "\n".join(
                 [

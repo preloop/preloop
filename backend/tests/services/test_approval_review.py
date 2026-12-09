@@ -30,6 +30,7 @@ from preloop.services.sensitive_data import reference
 from preloop.utils import email
 
 HELD = "example-sensitive-value <@everyone>"
+REASON = "The model content policy requires approval to send this prompt."
 ORIGINAL = {
     "segments": [
         {
@@ -62,6 +63,7 @@ def request_row(monkeypatch: pytest.MonkeyPatch) -> models.ApprovalRequest:
         rule_context={
             "source": "model_io_rule",
             "rule_name": "Review sensitive text",
+            "explanation": REASON,
             "detector_summary": {"pii.found": True},
         },
     )
@@ -88,6 +90,7 @@ def test_public_view_has_question_and_metadata_only(
         "flagged by the sensitive data policy. Allow it?"
     )
     assert public.rule_context["rule_name"] == "Review sensitive text"
+    assert public.rule_context["explanation"] == REASON
     assert public.tool_args == {}
     assert public.agent_reasoning is None
     reference.unseal_original.assert_not_called()
@@ -143,6 +146,7 @@ async def test_slack_only_edits_private_dms_with_held_content(
     blocks = message["blocks"]
     assert "Allow it?" in blocks[0]["text"]["text"]
     assert "Review sensitive text" in blocks[0]["text"]["text"]
+    assert REASON in blocks[0]["text"]["text"]
     assert (HELD in json.dumps(blocks)) is direct
     if direct:
         assert blocks[1]["elements"][0]["elements"][1] == {
@@ -154,11 +158,14 @@ async def test_slack_only_edits_private_dms_with_held_content(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize(
+    ("enabled", "escalated"), [(True, False), (False, False), (True, True)]
+)
 async def test_email_opt_in(
     monkeypatch: pytest.MonkeyPatch,
     request_row: models.ApprovalRequest,
     enabled: bool,
+    escalated: bool,
 ) -> None:
     """Default to a sign-in link and escape highlighted opt-in excerpts."""
     actor = models.User(
@@ -190,11 +197,19 @@ async def test_email_opt_in(
     service = approval_service.ApprovalService(db, "https://app.example.com")
 
     result = await service._send_email_notification(
-        request_row, request_row.approval_workflow, [actor.id]
+        request_row,
+        request_row.approval_workflow,
+        [actor.id],
+        escalated=escalated,
     )
 
     assert result["sent"] == 1
-    _, _, plain, html = send.call_args.args
+    _, subject, plain, html = send.call_args.args
+    assert subject.startswith("ESCALATED: ") is escalated
+    assert (
+        f"respond by {request_row.expires_at:%Y-%m-%d %H:%M UTC}" in plain
+    ) is escalated
+    assert REASON in plain
     assert "Sign in to Preloop" in plain
     assert f"/console/approval/{request_row.id}" in plain
     assert "?token=" not in plain
@@ -203,9 +218,14 @@ async def test_email_opt_in(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("platform", ["ios", "android"])
+@pytest.mark.parametrize(
+    ("platform", "escalated"), [("ios", False), ("android", False), ("ios", True)]
+)
 async def test_push_excerpts_only_reach_decision_capable_devices(
-    monkeypatch: pytest.MonkeyPatch, request_row: models.ApprovalRequest, platform: str
+    monkeypatch: pytest.MonkeyPatch,
+    request_row: models.ApprovalRequest,
+    platform: str,
+    escalated: bool,
 ) -> None:
     """Use the same bounded body over both transports for a paired device."""
     actor = models.User(
@@ -258,7 +278,10 @@ async def test_push_excerpts_only_reach_decision_capable_devices(
     service = approval_service.ApprovalService(db, "https://app.example.com")
 
     result = await service._send_push_notification(
-        request_row, request_row.approval_workflow, user_ids=[actor.id]
+        request_row,
+        request_row.approval_workflow,
+        user_ids=[actor.id],
+        escalated=escalated,
     )
 
     assert result["sent"] == 2
@@ -270,6 +293,9 @@ async def test_push_excerpts_only_reach_decision_capable_devices(
     for message in delivered.values():
         assert message["platform"] == platform
         assert "Review sensitive text" in message["body"]
+        assert REASON in message["body"]
+        assert message["priority"] == ("high" if escalated else "normal")
+        assert (message["title"] == "Escalated Approval") is escalated
         assert message["data"]["request_path"] == f"/console/approval/{request_row.id}"
 
 
@@ -286,3 +312,54 @@ def test_push_body_stays_within_provider_budget() -> None:
     assert payload_size(payload) <= PUSH_PAYLOAD_BUDGET_BYTES
     assert excerpt.plain() in payload["aps"]["alert"]["body"]
     assert payload["data"]["request_path"] == "/console/approval/example-id"
+
+
+def test_classifier_only_tool_excerpt_uses_scanned_arguments() -> None:
+    """Skip internal markers, empty values and booleans in a classifier-only hold."""
+    request = models.ApprovalRequest(
+        tool_name="example_tool",
+        tool_args={},
+        rule_context={
+            "source": "sensitive_data_rule",
+            "detector_summary": {"classifier.flagged": True},
+        },
+    )
+    excerpt = approval_review.held_excerpt(
+        request,
+        {
+            "_preloop_origin": {"session_id": "internal"},
+            "enabled": True,
+            "content": HELD,
+        },
+        150,
+    )
+    assert excerpt is not None
+    assert excerpt.flagged == HELD
+
+
+@pytest.mark.asyncio
+async def test_policy_hold_escalation_delivers_escalated_notifications(
+    monkeypatch: pytest.MonkeyPatch, request_row: models.ApprovalRequest
+) -> None:
+    """Route a policy hold to the escalation contacts with escalation context."""
+    db = AsyncMock()
+    db.run_sync.side_effect = lambda method: method(Mock(spec=Session))
+    workflow = request_row.approval_workflow
+    recipient = uuid4()
+    workflow.escalation_user_ids = [recipient]
+    service = approval_service.ApprovalService(db, "https://app.example.com")
+    monkeypatch.setattr(service, "_record_event", AsyncMock())
+    email = AsyncMock(return_value={"success": True})
+    push = AsyncMock(return_value={"success": True, "sent": 1})
+    monkeypatch.setattr(service, "_send_email_notification", email)
+    monkeypatch.setattr(service, "_send_push_notification", push)
+
+    result = await service._send_escalation_notifications(request_row, workflow)
+
+    assert result["push_sent"] == 1
+    email.assert_awaited_once_with(
+        request_row, workflow, user_ids=[recipient], escalated=True
+    )
+    push.assert_awaited_once_with(
+        request_row, workflow, user_ids=[recipient], escalated=True
+    )
