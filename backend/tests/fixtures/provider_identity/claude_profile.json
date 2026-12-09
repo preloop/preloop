@@ -1,0 +1,13 @@
+{
+  "account": {
+    "uuid": "00000000-0000-4000-8000-000000000001",
+    "email": "seat@example.com"
+  },
+  "organization": {
+    "uuid": "00000000-0000-4000-8000-000000000002",
+    "organization_type": "claude_max",
+    "rate_limit_tier": "default_claude_max_20x",
+    "plan_display_name": "Ultra",
+    "plan_display_label": "Ultra plan"
+  }
+}

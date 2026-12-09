@@ -819,9 +819,23 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert retained_login.down_revision == runner_owner.revision
     agent_default_names = script.get_revision("20270201_agent_default_names")
     assert agent_default_names.down_revision == runner_owner.revision
+    provider_subscriptions = script.get_revision("20270208_provider_subscriptions")
+    assert provider_subscriptions.down_revision == runner_owner.revision
+    provider_seats_merge = script.get_revision("20270209_provider_seats_merge")
+    assert set(provider_seats_merge.down_revision) == {
+        agent_default_names.revision,
+        provider_subscriptions.revision,
+    }
     agent_state_merge = script.get_revision("20270208_agent_state_merge")
     assert set(agent_state_merge.down_revision) == {
         retained_login.revision,
         agent_default_names.revision,
     }
-    assert script.get_heads() == [agent_state_merge.revision]
+    final_merge = script.get_revision("20270210_sub_agent_merge")
+    assert set(final_merge.down_revision) == {
+        provider_seats_merge.revision,
+        agent_state_merge.revision,
+    }
+    seat_quota = script.get_revision("20270211_seat_quota_windows")
+    assert seat_quota.down_revision == final_merge.revision
+    assert script.get_heads() == [seat_quota.revision]

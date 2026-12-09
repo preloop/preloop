@@ -239,6 +239,10 @@ tracked as follow-up work.
 | `provider_billing_snapshot.provider_api_key_id` | Not a secret: identifier, dedupe or lookup key | `20260712_add_provider_billing` |
 | `provider_billing_snapshot.uncached_input_tokens` | Not a secret: count, type or timestamp | `20260712_add_provider_billing` |
 | `provider_billing_snapshot.cached_input_tokens` | Not a secret: count, type or timestamp | `20260712_add_provider_billing` |
+| `provider_seat_quota_window.window_key` | Provider quota window identifier, such as `5h` or `primary` | `20270211_seat_quota_windows` |
+| `provider_subscription.plan_key` | Plan catalog identifier | `20270208_provider_subscriptions` |
+| `provider_subscription_login.secret_reference_id` | Reference to the stored login in `secret_reference.encrypted_value` (Fernet) | `20270208_provider_subscriptions` |
+| `provider_subscription_login.secret_version` | Credential rotation counter used to refresh identity metadata | `20270208_provider_subscriptions` |
 | `provider_billing_snapshot.cache_creation_tokens` | Not a secret: count, type or timestamp | `20260712_add_provider_billing` |
 | `provider_billing_snapshot.output_tokens` | Not a secret: count, type or timestamp | `20260712_add_provider_billing` |
 | `provider_billing_snapshot.dedup_key` | Not a secret: identifier, dedupe or lookup key | `20260712_add_provider_billing` |

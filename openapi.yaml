@@ -13971,8 +13971,8 @@ paths:
       summary: List Subscriptions
       description: "List every subscription login on the account with its latest quota.\n\
         \nArgs:\n    account: The caller's account.\n    current_user: The caller.\n\
-        \    db: Database session.\n\nReturns:\n    One row per stored subscription\
-        \ credential that a model uses, and a\n    coverage note per provider."
+        \    db: Database session.\n\nReturns:\n    The stored logins, their subscription\
+        \ and seat membership, and provider coverage."
       operationId: list_subscriptions_api_v1_account_subscriptions_get
       responses:
         '200':
@@ -68183,6 +68183,92 @@ components:
       - next_after
       title: ProposalPage
       description: One bounded page of proposals visible to the operator.
+    ProviderSeatRead:
+      properties:
+        id:
+          type: string
+          title: Id
+        email:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Email
+        assigned_user:
+          anyOf:
+          - $ref: '#/components/schemas/SubscriptionPerson'
+          - type: 'null'
+        identity_source:
+          type: string
+          title: Identity Source
+        windows:
+          items:
+            $ref: '#/components/schemas/SubscriptionQuotaWindow'
+          type: array
+          title: Windows
+        login_ids:
+          items:
+            type: string
+          type: array
+          title: Login Ids
+          description: Credential secret reference ids.
+      type: object
+      required:
+      - id
+      - email
+      - assigned_user
+      - identity_source
+      title: ProviderSeatRead
+      description: A provider identity and the credentials attached to it.
+    ProviderSubscriptionRead:
+      properties:
+        id:
+          type: string
+          title: Id
+        provider:
+          type: string
+          title: Provider
+          description: Billing provider key. For ChatGPT, this is 'openai'. The corresponding
+            login rows and provider coverage entries use the legacy key 'openai-codex'.
+            Match logins to groups by subscription_id or seat login_ids.
+        provider_label:
+          type: string
+          title: Provider Label
+        plan_label:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Plan Label
+        plan_source:
+          type: string
+          title: Plan Source
+        origin:
+          type: string
+          title: Origin
+        unresolved_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Unresolved Reason
+        owner:
+          anyOf:
+          - $ref: '#/components/schemas/SubscriptionPerson'
+          - type: 'null'
+        seats:
+          items:
+            $ref: '#/components/schemas/ProviderSeatRead'
+          type: array
+          title: Seats
+      type: object
+      required:
+      - id
+      - provider
+      - provider_label
+      - plan_label
+      - plan_source
+      - origin
+      - owner
+      title: ProviderSubscriptionRead
+      description: A provider billing relationship within the current account.
     PruneRequest:
       properties:
         older_than_days:
@@ -77276,8 +77362,33 @@ components:
       - removed_models
       title: SubscriptionHandbackResult
       description: Family model names and the credential removed on confirmation.
+    SubscriptionIdentity:
+      properties:
+        email:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Email
+        source:
+          type: string
+          title: Source
+        status:
+          type: string
+          title: Status
+      type: object
+      required:
+      - email
+      - source
+      - status
+      title: SubscriptionIdentity
+      description: Identity evidence for one login.
     SubscriptionListResponse:
       properties:
+        provider_subscriptions:
+          items:
+            $ref: '#/components/schemas/ProviderSubscriptionRead'
+          type: array
+          title: Provider Subscriptions
         subscriptions:
           items:
             $ref: '#/components/schemas/SubscriptionRead'
@@ -77290,6 +77401,7 @@ components:
           title: Providers
       type: object
       required:
+      - provider_subscriptions
       - subscriptions
       - providers
       title: SubscriptionListResponse
@@ -77354,7 +77466,7 @@ components:
         source:
           type: string
           title: Source
-          description: '''gateway_headers''.'
+          description: Source of the latest seat reading.
         status:
           anyOf:
           - type: string
@@ -77394,7 +77506,7 @@ components:
       - windows
       - observed_at
       title: SubscriptionQuotaRead
-      description: Latest quota observation for one credential.
+      description: Latest seat reading, also returned on each attached login.
     SubscriptionQuotaWindow:
       properties:
         key:
@@ -77421,10 +77533,25 @@ components:
           - type: boolean
           - type: 'null'
           title: At Limit
+        source:
+          type: string
+          enum:
+          - gateway_headers
+          - device
+          - provider_api
+          - derived
+          title: Source
+        remaining_percent:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Remaining Percent
         state:
           type: string
           enum:
           - current
+          - recent
+          - stale
           - reset
           title: State
         used_percent:
@@ -77455,6 +77582,8 @@ components:
       - key
       - label
       - observed_at
+      - source
+      - remaining_percent
       - state
       title: SubscriptionQuotaWindow
       description: One usage window as the provider last reported it.
@@ -77476,6 +77605,14 @@ components:
           - type: 'null'
           title: Plan
           description: Plan name; null when the provider does not say.
+        subscription_id:
+          type: string
+          title: Subscription Id
+        seat_id:
+          type: string
+          title: Seat Id
+        identity:
+          $ref: '#/components/schemas/SubscriptionIdentity'
         credential_status:
           type: string
           title: Credential Status
@@ -77528,6 +77665,9 @@ components:
       - id
       - provider
       - provider_label
+      - subscription_id
+      - seat_id
+      - identity
       - credential_status
       - owners
       - models

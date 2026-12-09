@@ -2,6 +2,8 @@ import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import {
   getSubscriptions,
+  type ProviderSubscription,
+  type ProviderSubscriptionSeat,
   type SubscriptionListResponse,
   type SubscriptionProviderNote,
   type SubscriptionQuotaWindow,
@@ -25,6 +27,9 @@ const LIMITED_STATUSES = new Set(['rejected', 'blocked', 'exceeded']);
 
 const SOURCE_LABELS: Record<string, string> = {
   gateway_headers: 'Gateway headers',
+  device: 'Device',
+  provider_api: 'Provider API',
+  derived: 'Derived',
 };
 
 /** Tone of one window's meter and chip, per DESIGN.md "Colour, semantically". */
@@ -100,6 +105,15 @@ export class SubscriptionsView extends LitElement {
       td {
         vertical-align: top;
       }
+      .group-heading {
+        text-align: left;
+        background: var(--sl-color-neutral-50);
+        border-block-start: 1px solid var(--console-hairline);
+      }
+      .group-heading .muted {
+        margin-inline-start: var(--sl-spacing-small);
+        font-weight: normal;
+      }
       td.owner {
         min-width: 120px;
       }
@@ -134,7 +148,7 @@ export class SubscriptionsView extends LitElement {
     }
   }
 
-  private renderWindow(window: SubscriptionQuotaWindow) {
+  private renderWindow(window: SubscriptionQuotaWindow, latestSource?: string) {
     const label = html`<span class="window-label" title=${window.key}
       >${window.label}</span
     >`;
@@ -149,6 +163,10 @@ export class SubscriptionsView extends LitElement {
     const tone = windowTone(window);
     const used = window.used_percent;
     const width = Math.max(0, Math.min(100, used ?? 0));
+    const showReading =
+      window.state === 'recent' ||
+      window.state === 'stale' ||
+      (window.source && window.source !== latestSource);
     return html`
       <div class="window" data-window=${window.key}>
         <div class="window-line">
@@ -165,6 +183,21 @@ export class SubscriptionsView extends LitElement {
         >
           <span style="width: ${width}%"></span>
         </div>
+        ${
+          showReading && window.observed_at
+            ? html`<div
+                class="muted"
+                title=${formatAbsoluteTime(window.observed_at)}
+              >
+                ${window.state === 'stale' ? 'Stale · read' : 'Read'}
+                ${formatRelativeTime(window.observed_at)}${
+                  window.source
+                    ? ` · ${SOURCE_LABELS[window.source] ?? window.source}`
+                    : ''
+                }
+              </div>`
+            : nothing
+        }
         ${
           window.resets_at
             ? html`<div
@@ -188,13 +221,20 @@ export class SubscriptionsView extends LitElement {
         makes through the gateway.</span
       >`;
     }
-    if (quota.windows.length === 0) {
+    return this.renderWindows(quota.windows, quota.source);
+  }
+
+  private renderWindows(
+    windows: SubscriptionQuotaWindow[],
+    latestSource?: string
+  ) {
+    if (windows.length === 0) {
       return html`<span class="muted"
         >The provider sent no usage windows on the last response.</span
       >`;
     }
     return html`<div class="windows">
-      ${quota.windows.map((w) => this.renderWindow(w))}
+      ${windows.map((w) => this.renderWindow(w, latestSource))}
     </div>`;
   }
 
@@ -224,15 +264,64 @@ export class SubscriptionsView extends LitElement {
     </div>`;
   }
 
-  private renderRow(row: SubscriptionRow) {
+  private renderSeatOwner(seat: ProviderSubscriptionSeat) {
+    return html`<div class="stack">
+      <span>${seat.assigned_user?.name ?? 'Unassigned'}</span>
+      ${seat.email ? html`<span class="muted seat-email">${seat.email}</span>` : nothing}
+    </div>`;
+  }
+
+  private renderReading(
+    reading?: { observed_at: string; source?: string } | null
+  ) {
+    if (!reading) return html`<span class="muted">—</span>`;
+    return html`<div class="stack">
+      <span title=${formatAbsoluteTime(reading.observed_at)}
+        >${formatRelativeTime(reading.observed_at)}</span
+      >
+      ${reading.source ? html`<span class="muted">${SOURCE_LABELS[reading.source] ?? reading.source}</span>` : nothing}
+    </div>`;
+  }
+
+  private renderSeatWithoutLogin(seat: ProviderSubscriptionSeat) {
+    const windows = seat.windows ?? [];
+    const latest = windows.reduce<SubscriptionQuotaWindow | undefined>(
+      (last, w) =>
+        !last || Date.parse(w.observed_at) > Date.parse(last.observed_at)
+          ? w
+          : last,
+      undefined
+    );
+    return html`<tr data-seat=${seat.id}>
+      <td>Provider seat</td>
+      <td><span class="muted">—</span></td>
+      <td class="owner">${this.renderSeatOwner(seat)}</td>
+      <td>
+        ${windows.length ? this.renderWindows(windows, latest?.source) : html`<span class="muted">No quota reported yet.</span>`}
+      </td>
+      <td>${this.renderReading(latest)}</td>
+    </tr>`;
+  }
+
+  private renderRow(
+    row: SubscriptionRow,
+    seat?: ProviderSubscriptionSeat,
+    first = true
+  ) {
     const quota = row.quota;
     const owners = row.owners.map((o) => o.name).join(', ');
     return html`
       <tr data-subscription=${row.id}>
         <td>
           <div class="stack">
-            <strong>${row.provider_label}</strong>
-            <span class="muted">${row.plan ?? 'Plan not reported'}</span>
+            ${
+              seat
+                ? html`<span>${row.models[0]?.name ?? 'Stored login'}</span>`
+                : html`<strong>${row.provider_label}</strong
+                    ><span class="muted"
+                      >${row.plan ?? 'Plan not reported'}</span
+                    >`
+            }
             ${
               row.is_idle
                 ? html`<sl-badge class="chip" variant="neutral" pill
@@ -250,35 +339,78 @@ export class SubscriptionsView extends LitElement {
           </div>
         </td>
         <td>${this.renderUsedBy(row)}</td>
-        <td class="owner">
-          ${
-            owners ||
-            html`<span class="muted"
-              >${
-                quota?.last_user_name
-                  ? `Last used by ${quota.last_user_name}`
-                  : 'Unknown'
-              }</span
-            >`
-          }
-        </td>
+        ${
+          seat
+            ? first
+              ? html`<td class="owner" rowspan=${seat.login_ids.length}>
+                  ${this.renderSeatOwner(seat)}
+                </td>`
+              : nothing
+            : html`<td class="owner">
+                ${owners || html`<span class="muted">${quota?.last_user_name ? `Last used by ${quota.last_user_name}` : 'Unknown'}</span>`}
+              </td>`
+        }
         <td>${this.renderQuota(row)}</td>
-        <td>
-          ${
-            quota
-              ? html`<div class="stack">
-                  <span title=${formatAbsoluteTime(quota.observed_at)}
-                    >${formatRelativeTime(quota.observed_at)}</span
-                  >
-                  <span class="muted"
-                    >${SOURCE_LABELS[quota.source] ?? quota.source}</span
-                  >
-                </div>`
-              : html`<span class="muted">—</span>`
-          }
-        </td>
+        <td>${this.renderReading(quota)}</td>
       </tr>
     `;
+  }
+
+  private renderGroups(data: SubscriptionListResponse) {
+    if (!data.provider_subscriptions) {
+      return html`<tbody>
+        ${data.subscriptions.map((row) => this.renderRow(row))}
+      </tbody>`;
+    }
+    const rows = new Map(data.subscriptions.map((row) => [row.id, row]));
+    const rank = new Map(data.subscriptions.map((row, i) => [row.id, i]));
+    const seatRank = (seat: ProviderSubscriptionSeat) =>
+      seat.login_ids.reduce(
+        (best, id) => Math.min(best, rank.get(id) ?? Infinity),
+        Infinity
+      );
+    const groupRank = (group: ProviderSubscription) =>
+      group.seats.reduce(
+        (best, seat) => Math.min(best, seatRank(seat)),
+        Infinity
+      );
+    return [...data.provider_subscriptions]
+      .sort((a, b) => groupRank(a) - groupRank(b))
+      .map(
+        (group) =>
+          html` <tbody>
+            <tr data-group=${group.id}>
+              <th
+                class="group-heading"
+                scope="rowgroup"
+                colspan="5"
+                title=${group.unresolved_reason ?? ''}
+              >
+                ${group.provider_label} ·
+                ${group.unresolved_reason ? 'Identity not resolved' : (group.plan_label ?? 'Plan not known')}
+                <span class="muted"
+                  >${group.seats.length}
+                  ${group.seats.length === 1 ? 'seat' : 'seats'}</span
+                >
+              </th>
+            </tr>
+            ${[...group.seats]
+              .sort((a, b) => seatRank(a) - seatRank(b))
+              .map((seat) => {
+                if (!seat.login_ids.length)
+                  return this.renderSeatWithoutLogin(seat);
+                return [...seat.login_ids]
+                  .sort(
+                    (a, b) =>
+                      (rank.get(a) ?? Infinity) - (rank.get(b) ?? Infinity)
+                  )
+                  .map((id, i) => {
+                    const row = rows.get(id);
+                    return row ? this.renderRow(row, seat, i === 0) : nothing;
+                  });
+              })}
+          </tbody>`
+      );
   }
 
   private renderProviderNotes(providers: SubscriptionProviderNote[]) {
@@ -329,7 +461,8 @@ export class SubscriptionsView extends LitElement {
               ? html`
                   <sl-card class="table-card">
                     ${
-                      this.data.subscriptions.length === 0
+                      this.data.subscriptions.length === 0 &&
+                      !this.data.provider_subscriptions?.length
                         ? html`<div class="empty-state">
                             No subscription logins yet. Sign in to Claude Code
                             or Codex through Preloop and they appear here.
@@ -337,18 +470,16 @@ export class SubscriptionsView extends LitElement {
                         : html`<table class="styled-table">
                             <thead>
                               <tr>
-                                <th>Subscription</th>
+                                <th>
+                                  ${this.data.provider_subscriptions ? 'Login' : 'Subscription'}
+                                </th>
                                 <th>Used by</th>
                                 <th>Owner</th>
                                 <th>Quota windows</th>
                                 <th>Last updated</th>
                               </tr>
                             </thead>
-                            <tbody>
-                              ${this.data.subscriptions.map((row) =>
-                                this.renderRow(row)
-                              )}
-                            </tbody>
+                            ${this.renderGroups(this.data)}
                           </table>`
                     }
                   </sl-card>

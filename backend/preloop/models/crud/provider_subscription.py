@@ -1,0 +1,523 @@
+"""Account-scoped persistence for provider billing relationships and their seats."""
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import ColumnElement, and_, func, or_, select
+from sqlalchemy.orm import Session, aliased, defer
+
+from preloop.models import models
+
+from . import provider_seat_quota
+from .audit_log import crud_audit_log
+from .secret_reference import crud_secret_reference
+
+PROVIDERS = {
+    "oauth_anthropic_claude_code": "anthropic",
+    "oauth_openai_codex": "openai",
+}
+
+
+@dataclass(frozen=True)
+class ProviderIdentity:
+    """Provider identifiers and labels, scoped to the owning Preloop account."""
+
+    provider: str
+    external_ref: str
+    external_account_ref: str
+    email: str | None
+    source: str
+    plan_label: str | None = None
+
+
+def _assigned_user(
+    db: Session, account_id: UUID, secret_id: UUID | None, email: str | None
+) -> UUID | None:
+    if email:
+        members = db.scalars(
+            select(models.User.id)
+            .where(
+                models.User.account_id == account_id,
+                func.lower(models.User.email) == email.lower(),
+            )
+            .limit(2)
+        ).all()
+        if len(members) == 1:
+            return members[0]
+    if secret_id is None:
+        return None
+    agent, binding, model = (
+        models.ManagedAgent,
+        models.ManagedAgentAIModelBinding,
+        models.AIModel,
+    )
+    owners = db.scalars(
+        select(agent.owner_user_id)
+        .join(binding, binding.managed_agent_id == agent.id)
+        .join(model, model.id == binding.ai_model_id)
+        .where(
+            agent.account_id == account_id,
+            agent.lifecycle_state == "active",
+            binding.account_id == account_id,
+            binding.status != "inactive",
+            model.account_id == account_id,
+            model.credentials_secret_id == secret_id,
+        )
+        .distinct()
+        .limit(2)
+    ).all()
+    return owners[0] if len(owners) == 1 else None
+
+
+def _lock_account(db: Session, account_id: UUID) -> None:
+    """Serialize parent creation with login attachment and orphan cleanup."""
+    # Serialize the short parent lookup/create/move transaction. A NO KEY UPDATE
+    # lock remains compatible with other writers referencing this account by FK.
+    db.execute(
+        select(models.Account.id)
+        .where(models.Account.id == account_id)
+        .with_for_update(key_share=True)
+    )
+
+
+def _find_or_create_seat(
+    db: Session,
+    account_id: UUID,
+    provider: str,
+    identity: ProviderIdentity | None,
+    secret_id: UUID | None,
+) -> models.ProviderSubscriptionSeat:
+    """Find or create parents while the account lock is held."""
+    now = datetime.now(timezone.utc)
+    sub, seat = None, None
+    if identity:
+        sub = db.scalar(
+            select(models.ProviderSubscription)
+            .where(
+                models.ProviderSubscription.account_id == account_id,
+                models.ProviderSubscription.provider == provider,
+                models.ProviderSubscription.external_ref == identity.external_ref,
+            )
+            .with_for_update()
+        )
+    email = identity.email if identity else None
+    if sub is not None and identity:
+        seat = db.scalar(
+            select(models.ProviderSubscriptionSeat).where(
+                models.ProviderSubscriptionSeat.subscription_id == sub.id,
+                models.ProviderSubscriptionSeat.external_account_ref
+                == identity.external_account_ref,
+            )
+        )
+    if seat is None:
+        assignee = _assigned_user(db, account_id, secret_id, email)
+        if sub is None:
+            sub = models.ProviderSubscription(
+                account_id=account_id,
+                provider=provider,
+                origin="detected",
+                owner_user_id=assignee,
+                external_ref=identity.external_ref if identity else None,
+            )
+            db.add(sub)
+            db.flush()
+        seat = models.ProviderSubscriptionSeat(
+            account_id=account_id,
+            subscription_id=sub.id,
+            external_account_ref=identity.external_account_ref if identity else None,
+            email=email,
+            identity_source=identity.source if identity else "none",
+            assigned_user_id=assignee,
+            first_seen_at=now,
+            last_seen_at=now,
+        )
+        db.add(seat)
+        db.flush()
+    elif identity:
+        seat.email = identity.email or seat.email
+        if not seat.last_reading:
+            seat.last_seen_at = now
+    assert sub is not None
+    if identity and identity.plan_label and sub.plan_source != "manual":
+        if identity.source != "device" or sub.plan_source != "provider":
+            sub.plan_label = identity.plan_label
+            sub.plan_source = "device" if identity.source == "device" else "provider"
+    elif (
+        identity
+        and identity.source == "provider_profile"
+        and sub.plan_source == "provider"
+    ):
+        sub.plan_label = None
+        sub.plan_key = None
+        sub.plan_source = "unknown"
+    return seat
+
+
+def attach_seat_identity(
+    db: Session, account_id: UUID, identity: ProviderIdentity
+) -> models.ProviderSubscriptionSeat:
+    """Resolve a verified forwarded seat without using a stored login."""
+    seat, sub = models.ProviderSubscriptionSeat, models.ProviderSubscription
+    existing = db.scalar(
+        select(seat)
+        .join(sub, sub.id == seat.subscription_id)
+        .where(
+            sub.account_id == account_id,
+            sub.provider == identity.provider,
+            sub.external_ref == identity.external_ref,
+            seat.account_id == account_id,
+            seat.external_account_ref == identity.external_account_ref,
+        )
+    )
+    if existing is not None:
+        if identity.email and existing.email != identity.email:
+            existing.email = identity.email
+        return existing
+    _lock_account(db, account_id)
+    return _find_or_create_seat(db, account_id, identity.provider, identity, None)
+
+
+def quota_seat_for_login(
+    db: Session, account_id: UUID, secret_id: UUID, provider: str
+) -> tuple[UUID, list[tuple[UUID, int]]]:
+    """Resolve the binding and sibling throttle keys in one indexed statement."""
+    login = models.ProviderSubscriptionLogin
+    sibling = aliased(login)
+    rows = db.execute(
+        select(login.seat_id, sibling.secret_reference_id, sibling.secret_version)
+        .join(
+            sibling,
+            (sibling.seat_id == login.seat_id) & (sibling.account_id == account_id),
+        )
+        .where(login.account_id == account_id, login.secret_reference_id == secret_id)
+        .limit(256)
+        .with_for_update(read=True, of=login)
+    ).all()
+    if rows:
+        return rows[0].seat_id, [
+            (row.secret_reference_id, row.secret_version) for row in rows
+        ]
+    seat = _attach(db, account_id, secret_id, provider, None, only_if_missing=True)
+    return seat.id, []
+
+
+def _attach(
+    db: Session,
+    account_id: UUID,
+    secret_id: UUID,
+    provider: str,
+    identity: ProviderIdentity | None,
+    *,
+    only_if_missing: bool = False,
+) -> models.ProviderSubscriptionSeat:
+    secret = crud_secret_reference.get_for_update(
+        db, secret_id=secret_id, account_id=account_id
+    )
+    if (
+        secret is None
+        or PROVIDERS.get((secret.meta_data or {}).get("credential_type", ""))
+        != provider
+    ):
+        raise ValueError(
+            "Subscription credential does not belong to this account and provider"
+        )
+    _lock_account(db, account_id)
+    login = db.scalar(
+        select(models.ProviderSubscriptionLogin)
+        .where(
+            models.ProviderSubscriptionLogin.secret_reference_id == secret_id,
+            models.ProviderSubscriptionLogin.account_id == account_id,
+        )
+        .with_for_update()
+    )
+    previous = (
+        db.get(models.ProviderSubscriptionSeat, login.seat_id, populate_existing=True)
+        if login
+        else None
+    )
+    if previous and (
+        only_if_missing or (identity is None and previous.identity_source == "none")
+    ):
+        return previous
+    seat = _find_or_create_seat(db, account_id, provider, identity, secret_id)
+    now = datetime.now(timezone.utc)
+    if previous and previous.id != seat.id and previous.identity_source == "none":
+        provider_seat_quota.move_placeholder(db, previous, seat)
+    if login is None:
+        login = models.ProviderSubscriptionLogin(
+            account_id=account_id, secret_reference_id=secret_id
+        )
+        db.add(login)
+    login.seat_id = seat.id
+    login.identity_status = "resolved" if identity else "unresolved"
+    login.identity_checked_at = now if identity else None
+    login.secret_version = secret.version
+    login.identity_failures = 0
+    db.flush()
+    if identity and (previous is None or previous.id != seat.id):
+        action = (
+            "identity_changed"
+            if previous and previous.identity_source != "none"
+            else "identity_resolved"
+        )
+        crud_audit_log.log_action(
+            db,
+            account_id=account_id,
+            action=f"subscription.{action}",
+            resource_type="secret_reference",
+            resource_id=str(secret_id),
+            status="success",
+            details={
+                "seat_id": str(seat.id),
+                "subscription_id": str(seat.subscription_id),
+                "source": identity.source,
+            },
+            commit=False,
+        )
+    return seat
+
+
+def attach_login(
+    db: Session, account_id: UUID, secret_reference_id: UUID, identity: ProviderIdentity
+) -> models.ProviderSubscriptionSeat:
+    """Attach or move one stored login, leaving the commit to its caller."""
+    return _attach(db, account_id, secret_reference_id, identity.provider, identity)
+
+
+def attach_unresolved(
+    db: Session, account_id: UUID, secret_reference_id: UUID, provider: str
+) -> models.ProviderSubscriptionSeat:
+    """Give an unidentified login its own seat and subscription."""
+    return _attach(db, account_id, secret_reference_id, provider, None)
+
+
+def list_for_account(db: Session, account_id: UUID) -> list[dict[str, Any]]:
+    """Load seats and their optional logins, models and agents in bounded queries."""
+    login, seat, sub, secret = (
+        models.ProviderSubscriptionLogin,
+        models.ProviderSubscriptionSeat,
+        models.ProviderSubscription,
+        models.SecretReference,
+    )
+    records = db.execute(
+        select(secret, login, seat, sub)
+        .select_from(sub)
+        .join(seat, seat.subscription_id == sub.id)
+        .outerjoin(login, (login.seat_id == seat.id) & (login.account_id == account_id))
+        .outerjoin(
+            secret,
+            (secret.id == login.secret_reference_id)
+            & (secret.account_id == account_id),
+        )
+        .options(defer(secret.encrypted_value), defer(secret.external_ref))
+        .where(seat.account_id == account_id, sub.account_id == account_id)
+        .order_by(secret.created_at, secret.id, seat.id)
+    )
+    entries = []
+    result: dict[UUID, dict[str, Any]] = {}
+    for credential, attached, member, subscription in records:
+        entry = dict(
+            secret=credential,
+            login=attached,
+            seat=member,
+            subscription=subscription,
+            agents=[],
+            models=[],
+        )
+        if credential is not None:
+            result[credential.id] = entry
+        entries.append(entry)
+    if not result:
+        return entries
+    secret_ids = list(result)
+    ai_models = (
+        db.execute(
+            select(models.AIModel)
+            .where(
+                models.AIModel.account_id == account_id,
+                models.AIModel.credentials_secret_id.in_(secret_ids),
+            )
+            .order_by(models.AIModel.name)
+        )
+        .scalars()
+        .all()
+    )
+    binding = models.ManagedAgentAIModelBinding
+    agent_rows = db.execute(
+        select(
+            models.AIModel.credentials_secret_id,
+            models.ManagedAgent.id,
+            models.ManagedAgent.display_name,
+            models.ManagedAgent.enrollment_hostname,
+            models.ManagedAgent.owner_user_id,
+            models.ManagedAgent.last_seen_at,
+        )
+        .join(binding, binding.ai_model_id == models.AIModel.id)
+        .join(models.ManagedAgent, models.ManagedAgent.id == binding.managed_agent_id)
+        .where(
+            models.AIModel.account_id == account_id,
+            models.AIModel.credentials_secret_id.in_(secret_ids),
+            binding.account_id == account_id,
+            binding.status != "inactive",
+            models.ManagedAgent.account_id == account_id,
+            models.ManagedAgent.lifecycle_state == "active",
+        )
+        .distinct()
+    ).all()
+    for ai_model in ai_models:
+        if ai_model.credentials_secret_id in result:
+            result[ai_model.credentials_secret_id]["models"].append(ai_model)
+    for secret_id, agent_id, name, host, owner_id, last_seen in agent_rows:
+        if secret_id not in result:
+            continue
+        result[secret_id]["agents"].append(
+            {
+                "id": agent_id,
+                "name": name,
+                "hostname": host,
+                "owner_user_id": owner_id,
+                "last_seen_at": last_seen,
+            }
+        )
+    return entries
+
+
+def _due(now: datetime) -> ColumnElement[bool]:
+    """Whether a credential is new, rotated, or eligible for another attempt."""
+    secret, login = models.SecretReference, models.ProviderSubscriptionLogin
+    return or_(
+        login.id.is_(None),
+        login.secret_version != secret.version,
+        and_(
+            login.identity_status != "resolved",
+            login.identity_failures < 7,
+            or_(
+                login.identity_checked_at.is_(None),
+                login.identity_checked_at <= now - timedelta(days=1),
+            ),
+        ),
+    )
+
+
+def due_logins(db: Session, now: datetime) -> list[tuple[UUID, UUID]]:
+    """Select a bounded, fair batch, including credentials from older writers."""
+    secret, login = models.SecretReference, models.ProviderSubscriptionLogin
+    order = (
+        login.identity_checked_at.asc().nulls_first(),
+        secret.created_at,
+        secret.id,
+    )
+    ranked = (
+        select(
+            secret.account_id,
+            secret.id,
+            func.row_number()
+            .over(partition_by=secret.account_id, order_by=order)
+            .label("position"),
+            login.identity_checked_at,
+        )
+        .outerjoin(login, login.secret_reference_id == secret.id)
+        .where(
+            secret.account_id.is_not(None),
+            secret.backend_type == "local_encrypted",
+            secret.secret_kind == "ai_model_credentials",
+            secret.meta_data["credential_type"].astext.in_(PROVIDERS),
+            secret.status.not_in(("return_pending", "handed_back")),
+            _due(now),
+        )
+        .subquery()
+    )
+    rows = db.execute(
+        select(ranked.c.account_id, ranked.c.id)
+        .where(ranked.c.position <= 20)
+        .order_by(
+            ranked.c.position,
+            ranked.c.identity_checked_at.asc().nulls_first(),
+            ranked.c.id,
+        )
+        .limit(100)
+    )
+    return [(account_id, key) for account_id, key in rows]
+
+
+def claim_identity(
+    db: Session, account_id: UUID, key: UUID, now: datetime
+) -> models.SecretReference | None:
+    """Reserve one attempt. Recheck under lock in case another worker got there."""
+    secret = crud_secret_reference.get_for_update(
+        db, secret_id=key, account_id=account_id
+    )
+    if (
+        secret is None
+        or secret.subscription_return_started
+        or secret.backend_type != "local_encrypted"
+        or secret.secret_kind != "ai_model_credentials"
+    ):
+        return None
+    provider = PROVIDERS.get((secret.meta_data or {}).get("credential_type", ""))
+    if not provider:
+        return None
+    login = db.scalar(
+        select(models.ProviderSubscriptionLogin).where(
+            models.ProviderSubscriptionLogin.secret_reference_id == key
+        )
+    )
+    if login is None:
+        attach_unresolved(db, account_id, key, provider)
+        login = db.scalars(
+            select(models.ProviderSubscriptionLogin).where(
+                models.ProviderSubscriptionLogin.secret_reference_id == key
+            )
+        ).one()
+    if login.secret_version != secret.version:
+        login.identity_failures = 0
+    elif (
+        login.identity_status == "resolved"
+        or login.identity_failures >= 7
+        or (
+            login.identity_checked_at is not None
+            and login.identity_checked_at > now - timedelta(days=1)
+        )
+    ):
+        return None
+    login.secret_version = secret.version
+    login.identity_status = "unresolved"
+    login.identity_checked_at = now
+    db.flush()
+    return secret
+
+
+def finish_identity(
+    db: Session,
+    account_id: UUID,
+    key: UUID,
+    checked_at: datetime,
+    identity: ProviderIdentity | None,
+) -> None:
+    """Apply a lookup only to the same credential version and reservation."""
+    secret = crud_secret_reference.get_for_update(
+        db, secret_id=key, account_id=account_id
+    )
+    if secret is None or secret.subscription_return_started:
+        return
+    login = db.scalar(
+        select(models.ProviderSubscriptionLogin).where(
+            models.ProviderSubscriptionLogin.secret_reference_id == key,
+            models.ProviderSubscriptionLogin.secret_version == secret.version,
+            models.ProviderSubscriptionLogin.identity_checked_at == checked_at,
+        )
+    )
+    if not login:
+        return
+    if identity:
+        attach_login(db, account_id, key, identity)
+        return
+    failures = login.identity_failures + 1
+    provider = PROVIDERS[(secret.meta_data or {})["credential_type"]]
+    attach_unresolved(db, account_id, key, provider)
+    login.identity_checked_at = checked_at
+    login.identity_failures = failures
+    login.identity_status = "failed" if failures < 7 else "unresolved"
+    db.flush()
