@@ -836,4 +836,6 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         provider_seats_merge.revision,
         agent_state_merge.revision,
     }
-    assert script.get_heads() == [final_merge.revision]
+    seat_quota = script.get_revision("20270211_seat_quota_windows")
+    assert seat_quota.down_revision == final_merge.revision
+    assert script.get_heads() == [seat_quota.revision]
