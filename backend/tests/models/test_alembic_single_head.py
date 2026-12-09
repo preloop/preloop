@@ -836,4 +836,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         provider_seats_merge.revision,
         agent_state_merge.revision,
     }
-    assert script.get_heads() == [final_merge.revision]
+    device_hint = script.get_revision("20270211_login_identity_hint")
+    assert device_hint.down_revision == final_merge.revision
+    merge_identity = script.get_revision("20270212_login_merge_identity")
+    assert merge_identity.down_revision == device_hint.revision
+    assert script.get_heads() == [merge_identity.revision]
