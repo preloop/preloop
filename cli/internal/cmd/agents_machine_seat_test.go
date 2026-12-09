@@ -50,7 +50,11 @@ func TestMachineSeatPlan(t *testing.T) {
 			var out bytes.Buffer
 			var previous *seatPreference
 			if tc.saved != "" {
-				previous = &seatPreference{LocalIdentity: localSeatIdentity(upstream.CredentialType, "kim@example.com", ""), Choice: tc.saved}
+				fingerprint, err := localSeatIdentity("original-login", upstream.CredentialType, "kim@example.com", "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				previous = &seatPreference{LocalIdentity: fingerprint, ComparisonScope: "original-login", Choice: tc.saved}
 			}
 			err := chooseSubscriptionSeat(api.NewClientWithToken(server.URL, ""), upstream, &target, previous, tc.flag, tc.answer != "", bufio.NewReader(strings.NewReader(tc.answer)), &out)
 			if err != nil {
@@ -161,5 +165,18 @@ func TestStoredSeatKeepsNativeLogins(t *testing.T) {
 	codex, err := syncCodexOAuthCredentials(AgentConfig{Name: "Codex CLI"}, state, true)
 	if err != nil || !codex.Unchanged {
 		t.Fatal("Codex attempted to sync a different member")
+	}
+}
+
+// protects: durable identity metadata is scoped / fails_when: two independent
+// enrollments yield a linkable email fingerprint / no_claim: transport security.
+func TestSeatIdentityScope(t *testing.T) {
+	first, err := localSeatIdentity("login-a", "anthropic", "jane@example.com", "team")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := localSeatIdentity("login-b", "anthropic", "jane@example.com", "team")
+	if err != nil || len(first) != 64 || first == second {
+		t.Fatal("identity reused across enrollment scopes")
 	}
 }

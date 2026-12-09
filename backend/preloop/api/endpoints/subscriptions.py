@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import hashlib
+import hmac
 
 from datetime import datetime, timezone
 from typing import Annotated, Any, Dict, List, Optional
@@ -337,7 +337,11 @@ def get_login_identity(
     masked = f"{local[0]}***@{domain}" if sep and local and domain else None
 
     def digest(value: str) -> str:
-        return hashlib.sha256(f"{secret_id}:{value}".encode()).hexdigest()
+        return hmac.digest(
+            str(secret_id).encode(),
+            f"preloop-seat-compare:v1:{value}".encode(),
+            "sha256",
+        ).hex()
 
     matches = digest(email) == email_digest if masked and email_digest else None
     if billing_account and account_digest and digest(billing_account) != account_digest:

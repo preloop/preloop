@@ -1,6 +1,6 @@
 """Onboarding compares members without disclosing their email or grant."""
 
-import hashlib
+import hmac
 from uuid import uuid4
 
 import pytest
@@ -87,7 +87,9 @@ def test_two_team_members(
     db_session.commit()
     assert len(set(logins)) == 2
     key = logins[0]
-    comparison = hashlib.sha256(f"{key}:{local.lower()}".encode()).hexdigest()
+    comparison = hmac.digest(
+        str(key).encode(), f"preloop-seat-compare:v1:{local.lower()}".encode(), "sha256"
+    ).hex()
     path = "/api/v1/account/subscriptions/logins/"
     reply = client.get(
         f"{path}{key}/identity", headers={"X-Preloop-Seat-Email": comparison}
@@ -119,12 +121,12 @@ def test_two_team_members(
     reply = client.get(
         f"{path}{key}/identity",
         headers={
-            "X-Preloop-Seat-Email": hashlib.sha256(
-                f"{key}:jane@example.com".encode()
-            ).hexdigest(),
-            "X-Preloop-Seat-Account": hashlib.sha256(
-                f"{key}:another-team".encode()
-            ).hexdigest(),
+            "X-Preloop-Seat-Email": hmac.digest(
+                str(key).encode(), b"preloop-seat-compare:v1:jane@example.com", "sha256"
+            ).hex(),
+            "X-Preloop-Seat-Account": hmac.digest(
+                str(key).encode(), b"preloop-seat-compare:v1:another-team", "sha256"
+            ).hex(),
         },
     )
     assert reply.json()["matches_local"] is False

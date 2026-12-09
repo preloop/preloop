@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"bufio"
+	"crypto/pbkdf2"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -15,17 +17,23 @@ import (
 
 // seatPreference persists the decision without storing the member's email.
 type seatPreference struct {
-	Choice        string `json:"choice"`
-	LocalIdentity string `json:"local_identity"`
-	ModelID       string `json:"model_id,omitempty"`
+	Choice          string `json:"choice"`
+	LocalIdentity   string `json:"local_identity"`
+	ComparisonScope string `json:"comparison_scope"`
+	ModelID         string `json:"model_id,omitempty"`
 }
 
-func seatDigest(scope, value string) string {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(scope+":"+value)))
+// A request compares public labels in the namespace of one login. These
+// short-lived headers never serve as credentials or as persistent identifiers.
+func seatDigest(loginID, value string) string {
+	return hmacHex(loginID, "preloop-seat-compare:v1:"+value)
 }
 
-func localSeatIdentity(provider, email, account string) string {
-	return seatDigest(provider, email+"\x00"+account)
+// Persist only a stretched, enrollment-scoped fingerprint of the device labels.
+// Keep the original scope across re-onboarding even if the primary row changes.
+func localSeatIdentity(scope, provider, email, account string) (string, error) {
+	key, err := pbkdf2.Key(sha256.New, provider+"\x00"+email+"\x00"+account, []byte("preloop-seat-choice:v1:"+scope), 600000, 32)
+	return hex.EncodeToString(key), err
 }
 
 func maskedSeatEmail(email string) string {
@@ -159,7 +167,14 @@ func chooseSubscriptionSeat(client *api.Client, u *managedGatewayUpstream, targe
 	if plan := deviceLabel(result.Label); plan != "" {
 		label += " (" + plan + ")"
 	}
-	identity := localSeatIdentity(u.CredentialType, email, account)
+	scope := key
+	if prior != nil && prior.ComparisonScope != "" {
+		scope = prior.ComparisonScope
+	}
+	identity, err := localSeatIdentity(scope, u.CredentialType, email, account)
+	if err != nil {
+		return errors.New("could not fingerprint the local subscription identity")
+	}
 	choice := "same"
 	if !*result.Matches {
 		choice = "own"
@@ -213,7 +228,7 @@ func chooseSubscriptionSeat(client *api.Client, u *managedGatewayUpstream, targe
 		u.AllowServerCredentialReuse = true
 		u.localCredentialSuperseded = true
 	}
-	u.seatPreference = &seatPreference{Choice: choice, LocalIdentity: identity}
+	u.seatPreference = &seatPreference{Choice: choice, LocalIdentity: identity, ComparisonScope: scope}
 	return nil
 }
 
