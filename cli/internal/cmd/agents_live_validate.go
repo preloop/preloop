@@ -1604,7 +1604,7 @@ func printDeferredLiveValidationLine(
 		status, _ := result.Outcome.ValidationResult["live_validation_status"].(string)
 		if status == "credential_repair_required" {
 			if result.Agent.deferredProbe != nil {
-				fmt.Fprintf(output, "  %s: the provider rejected the imported login. Refresh the login and run preloop agents onboard %s.\n", name, shellQuoteAgentName(name))
+				fmt.Fprintf(output, "  %s: the provider rejected the imported login. Refresh the login and run preloop agents onboard %s.\n", name, shellQuoteAgentName(result.Agent.Name))
 				return
 			}
 			fmt.Fprint(output, formatDeferredLiveValidationRoundTrip(result))                     //nolint:errcheck
@@ -1642,7 +1642,7 @@ func printDeferredLiveValidationLine(
 			fmt.Fprintf(
 				output,
 				"      Run: preloop agents onboard %s\n",
-				shellQuoteAgentName(name),
+				shellQuoteAgentName(result.Agent.Name),
 			)
 		} else {
 			fmt.Fprintf(

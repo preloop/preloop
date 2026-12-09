@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -966,7 +967,14 @@ def test_cli_subscription_lifecycle(
                     "credentials_secret_id": secret_id,
                 },
             )
-            assert "offboard" in cli("remove", "Claude Code", "--force", success=False)
+            agent_list = client.get("/api/v1/agents")
+            assert agent_list.status_code == 200
+            (enrolled,) = agent_list.json()["items"]
+            host = socket.gethostname().strip().split(".", 1)[0].lower()
+            assert enrolled["display_name"] == f"Claude Code on {host}"
+            assert "offboard" in cli(
+                "remove", enrolled["display_name"], "--force", success=False
+            )
             gateway = OpenAIGatewayService(
                 db_session, ModelGatewayAuthContext(token="synthetic", user=test_user)
             )

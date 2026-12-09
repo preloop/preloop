@@ -3067,6 +3067,7 @@ def _link_discovery_candidates(
             agent_kind=agent.agent_kind,
             managed_agent_id=agent.id,
             config_path_hash=payload.config_path_hash,
+            os_user=agent.enrollment_os_user,
             os_family=payload.os_family,
             cli_version=payload.cli_version,
         )

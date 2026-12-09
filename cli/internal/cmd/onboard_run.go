@@ -339,6 +339,7 @@ func (r *onboardRun) namedAgent(agent AgentConfig) AgentConfig {
 	agent = normalizeDiscoveredAgent(agent)
 	if name := strings.TrimSpace(r.sel.Name); len(r.candidates) == 1 && name != "" {
 		agent.DisplayName = name
+		agent.explicitDisplayName = true
 	}
 	return agent
 }
@@ -1090,7 +1091,7 @@ func (r *onboardRun) runProbes(enrolled []AgentConfig, outcomes []agentOnboardin
 			}
 			r.emit(stepEvent{Agent: name, Step: stepProbe, Status: stepStatusFailed, Detail: detailText})
 			if liveValidationGatewayRolledBack(result.Outcome.ValidationResult) {
-				writeWrapped(r.output, "      ", "      ", "Retry setup with: preloop agents onboard "+shellQuoteAgentName(name), r.caps.Width)
+				writeWrapped(r.output, "      ", "      ", "Retry setup with: preloop agents onboard "+shellQuoteAgentName(result.Agent.Name), r.caps.Width)
 			} else {
 				writeWrapped(r.output, "      ", "      ", "Check again with: preloop agents validate "+shellQuoteAgentName(name)+" --live", r.caps.Width)
 			}

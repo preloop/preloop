@@ -195,6 +195,7 @@ export interface AgentListRow {
   isFlow: boolean;
   name: string;
   kindLabel: string;
+  hostname?: string;
   kind: string | null;
   detailUrl: string;
   statusLabel: string;
@@ -3446,6 +3447,17 @@ export class AgentsView extends LitElement {
     return total >= 5 && failed === total;
   }
 
+  private defaultNameHostname(agent: ManagedAgentSummary): string | undefined {
+    const kind = agent.agent_kind || agent.session_source_type;
+    const wasDefault =
+      agent.name_is_default == null &&
+      (agent.display_name === this.getSourceLabel(kind) ||
+        (kind === 'codex' && agent.display_name === 'Codex CLI'));
+    if (agent.name_is_default || wasDefault) {
+      return agent.enrollment_hostname?.split('.')[0] || undefined;
+    }
+  }
+
   private renderAgentIdentityBadges(agent: ManagedAgentSummary) {
     const tags = getVisibleAgentTags(agent.tags);
     // Same taxonomy as the list rows and the detail header, so an agent never
@@ -3824,6 +3836,7 @@ export class AgentsView extends LitElement {
         id: agent.id,
         isFlow: false,
         name: agent.display_name,
+        hostname: this.defaultNameHostname(agent),
         kindLabel: this.getSourceLabel(
           agent.agent_kind || agent.session_source_type
         ),
@@ -3909,8 +3922,12 @@ export class AgentsView extends LitElement {
                   )
             }
             <div class="agent-identity-text">
-              <a class="row-link" href=${row.detailUrl}>${row.name}</a>
-              <div class="row-subtitle">${row.kindLabel}</div>
+              <a class="row-link" href=${row.detailUrl} title=${row.name}
+                >${row.name}</a
+              >
+              <div class="row-subtitle">
+                ${row.kindLabel}${row.hostname ? ` · ${row.hostname}` : ''}
+              </div>
             </div>
           </div>`,
       },
@@ -4215,12 +4232,17 @@ export class AgentsView extends LitElement {
                 <a
                   class="agent-name"
                   href=${detailUrl}
+                  title=${displayName}
                   @click=${(event: Event) => event.stopPropagation()}
                   @pointerdown=${(event: Event) => event.stopPropagation()}
                   >${displayName}</a
                 >
                 <div class="agent-meta">
-                  ${isFlow ? 'Flow' : this.getSourceLabel(agentKind)}
+                  ${isFlow ? 'Flow' : this.getSourceLabel(agentKind)}${
+                    agent && this.defaultNameHostname(agent)
+                      ? ` · ${this.defaultNameHostname(agent)}`
+                      : ''
+                  }
                 </div>
                 ${
                   !isFlow && agent

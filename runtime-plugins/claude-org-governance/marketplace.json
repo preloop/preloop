@@ -12,13 +12,13 @@
       "name": "preloop",
       "source": "./plugins/preloop",
       "description": "Organization inventory and extension decisions (fail open).",
-      "version": "0.2.3"
+      "version": "0.2.4"
     },
     {
       "name": "preloop-strict",
       "source": "./plugins/preloop-strict",
       "description": "The same plugin, failing closed: an extension call is blocked when the check cannot run.",
-      "version": "0.2.3"
+      "version": "0.2.4"
     }
   ]
 }

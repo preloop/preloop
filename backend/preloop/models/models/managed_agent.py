@@ -72,6 +72,8 @@ class ManagedAgent(Base):
     enrollment_hostname: Mapped[Optional[str]] = mapped_column(
         String(255), nullable=True
     )
+    enrollment_os_user: Mapped[Optional[str]] = mapped_column(String(128))
+    name_is_default: Mapped[Optional[bool]] = mapped_column()
     identity_derivation: Mapped[Optional[str]] = mapped_column(
         String(16), nullable=True
     )

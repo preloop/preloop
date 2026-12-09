@@ -17,9 +17,11 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/preloop/preloop/cli/internal/api"
 	"github.com/preloop/preloop/cli/internal/config"
 	"github.com/preloop/preloop/cli/internal/testenv"
 	"github.com/preloop/preloop/cli/internal/version"
@@ -335,47 +337,6 @@ func TestUpdateRunnerLifecycle(t *testing.T) {
 	}
 }
 
-func TestUpdateOffersRunnerSetupAgain(t *testing.T) {
-	testenv.SetTempHome(t)
-	t.Setenv("PRELOOP_TOKEN", "")
-	t.Setenv("PRELOOP_NO_RUNNER", "")
-	oldInstalled, oldTTY := runnerServiceInstalled, loginTerminal
-	runnerServiceInstalled = func() bool { return false }
-	loginTerminal = func() bool { return true }
-	t.Cleanup(func() { runnerServiceInstalled, loginTerminal = oldInstalled, oldTTY })
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"runner_policy": map[string]any{"requirement": "optional"}})
-	}))
-	defer server.Close()
-	saveRunnerSetupClient(t, server.URL)
-	if err := config.SetRunnerPromptAnsweredNow(); err != nil {
-		t.Fatal(err)
-	}
-	shortenRunnerOnlineWait(t)
-	installs := stubRunnerInstall(t)
-	var out bytes.Buffer
-	cmd := &cobra.Command{}
-	cmd.Flags().Bool("yes", false, "")
-	cmd.SetOut(&out)
-	cmd.SetIn(strings.NewReader("n\n"))
-	if err := runUpdateRunner(cmd, nil); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out.String(), "Install a Preloop runner on this machine?") {
-		t.Fatalf("missing prompt: %s", out.String())
-	}
-	if *installs != 0 {
-		t.Fatal("declining installed a runner")
-	}
-	cmd.SetIn(strings.NewReader("y\n\n"))
-	if err := runUpdateRunner(cmd, nil); err != nil {
-		t.Fatal(err)
-	}
-	if *installs != 1 {
-		t.Fatalf("accepting installed %d runners", *installs)
-	}
-}
-
 func TestUpdateRunnerLifecycleUsesInstalledBinary(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture requires a POSIX shell")
@@ -407,195 +368,6 @@ func TestUpdateRunnerLifecycleUsesInstalledBinary(t *testing.T) {
 		if out.String() != want {
 			t.Fatalf("child received %q, want %q", out.String(), want)
 		}
-	}
-}
-
-func TestUpdateSetupAlwaysOffersAgentsInteractively(t *testing.T) {
-	for _, tc := range []struct {
-		name                                    string
-		installed, yes, tty, tokenAuth, envAuth bool
-		fail                                    bool
-		want                                    bool
-	}{
-		{name: "runner already installed", installed: true, tty: true, want: true},
-		{name: "runner declined", tty: true, want: true},
-		{name: "runner failure", installed: true, tty: true, fail: true, want: true},
-		{name: "yes skips installed integrations", installed: true, tty: true, yes: true},
-		{name: "unattended yes", installed: true, yes: true, envAuth: true},
-		{name: "noninteractive", installed: true},
-		{name: "token auth", installed: true, tty: true, tokenAuth: true},
-		{name: "environment auth", installed: true, tty: true, envAuth: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			testenv.SetTempHome(t)
-			oldInstalled, oldInstall, oldAction, oldTTY, oldAgents := runnerServiceInstalled, setupInstallRunner, runnerServiceAction, loginTerminal, updateAgentIntegrations
-			oldToken := FlagToken
-			t.Cleanup(func() {
-				runnerServiceInstalled, setupInstallRunner, runnerServiceAction, loginTerminal, updateAgentIntegrations = oldInstalled, oldInstall, oldAction, oldTTY, oldAgents
-				FlagToken = oldToken
-			})
-			FlagToken = ""
-			if tc.tokenAuth {
-				FlagToken = "synthetic-token"
-			}
-			t.Setenv(config.EnvToken, "")
-			if tc.envAuth {
-				t.Setenv(config.EnvToken, "synthetic-token")
-			}
-			runnerServiceInstalled = func() bool { return tc.installed }
-			loginTerminal = func() bool { return tc.tty }
-			setupInstallRunner = func(io.Writer) error {
-				if tc.fail {
-					return errors.New("refresh failed")
-				}
-				return nil
-			}
-			runnerServiceAction = func(string) error { return nil }
-			calls := 0
-			updateAgentIntegrations = func(*cobra.Command) error { calls++; return nil }
-			cmd := &cobra.Command{}
-			cmd.Flags().Bool("yes", tc.yes, "")
-			var output bytes.Buffer
-			cmd.SetOut(&output)
-			err := runUpdateSetup(cmd, nil)
-			if (err != nil) != tc.fail {
-				t.Fatalf("error = %v", err)
-			}
-			if (calls == 1) != tc.want {
-				t.Fatalf("agent setup calls = %d, want offered = %v", calls, tc.want)
-			}
-			if strings.Contains(output.String(), "Skipped agent integration refresh in unattended mode.") != !tc.want {
-				t.Fatal("the update must report when it skips the integration refresh")
-			}
-		})
-	}
-}
-
-func TestUpdateRefreshesRecordedIntegrationsAtTheirLevels(t *testing.T) {
-	codexSpec, hermesSpec := specByName(t, "Codex CLI"), specByName(t, "Hermes")
-	home := setupDiscoveryHome(t)
-	agentSpecs = []agentSpec{codexSpec, hermesSpec}
-	stubRuntimeProbes(t, map[string]string{"codex": "/synthetic/bin/codex", "hermes": "/synthetic/bin/hermes"})
-	for path, content := range map[string]string{
-		".codex/config.toml":  "",
-		".codex/config.json":  "{}",
-		".hermes/config.yaml": "model: example/model\n",
-	} {
-		full := filepath.Join(home, path)
-		if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte(content), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			t.Errorf("update unexpectedly mutated server: %s %s", r.Method, r.URL.Path)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"items":[]}`)
-	}))
-	defer server.Close()
-	saveRunnerSetupClient(t, server.URL)
-	setFlagURL(t, server.URL)
-	t.Setenv(config.EnvToken, "")
-	oldTTY, oldRefresh := loginTerminal, refreshInstalledAgent
-	oldToken, oldAccount, oldProfile := FlagToken, FlagAccount, FlagProfile
-	FlagToken, FlagAccount, FlagProfile = "", "", ""
-	loginTerminal = func() bool { return true }
-	t.Cleanup(func() {
-		loginTerminal, refreshInstalledAgent = oldTTY, oldRefresh
-		FlagToken, FlagAccount, FlagProfile = oldToken, oldAccount, oldProfile
-	})
-
-	// Discovery chooses config.toml. The enrollment has the older exact path.
-	codexPath := filepath.Join(home, ".codex/config.json")
-	desktopPath := filepath.Join(home, "desktop", "mcp.json")
-	for _, state := range []localEnrollmentState{
-		{AgentName: "Codex CLI", ConfigPath: codexPath, Level: "native", ControlEnabled: true},
-		{AgentName: "Claude Desktop", ConfigPath: desktopPath, Level: "tools"},
-	} {
-		state.ManagedServerURL = server.URL + "/mcp/v1"
-		if err := saveLocalEnrollmentState(&state); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var calls []string
-	refreshInstalledAgent = func(agent AgentConfig, opts managedEnrollmentOptions) error {
-		calls = append(calls, agent.Name)
-		if !opts.NoModelRouting || !opts.SkipLiveValidate || !opts.SkipConfirmation || opts.NoSidecar {
-			t.Fatalf("unexpected refresh options for %s", agent.Name)
-		}
-		switch agent.Name {
-		case "Codex CLI":
-			if agent.ConfigPath != codexPath || opts.Level != "native" || opts.NoAgentControl {
-				t.Fatalf("did not preserve Codex integration")
-			}
-		case "Claude Desktop":
-			if agent.ConfigPath != desktopPath || opts.Level != "tools" || !opts.NoAgentControl {
-				t.Fatalf("did not preserve desktop integration")
-			}
-		}
-		return nil
-	}
-
-	var out bytes.Buffer
-	cmd := &cobra.Command{}
-	cmd.Flags().Bool("yes", false, "")
-	cmd.SetOut(&out)
-	cmd.SetIn(strings.NewReader("y\nn\n"))
-	if err := updateAgentIntegrations(cmd); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(calls, []string{"Claude Desktop", "Codex CLI"}) {
-		t.Fatalf("refreshed %v", calls)
-	}
-	for _, want := range []string{
-		"Installed agent integrations", "Claude Desktop (tools)", "Codex CLI (native)",
-		"Refresh these integrations at their current setup levels? [y/N]",
-		"Set up any newly discovered agents? [y/N]",
-	} {
-		if !strings.Contains(out.String(), want) {
-			t.Fatalf("missing %q in %s", want, out.String())
-		}
-	}
-	if strings.Contains(out.String(), "What do you want to set up?") {
-		t.Fatalf("update opened first-time setup: %s", out.String())
-	}
-	t.Logf("Interactive update output:\n%s", out.String())
-	calls = nil
-	if err := cmd.Flags().Set("yes", "true"); err != nil {
-		t.Fatal(err)
-	}
-	out.Reset()
-	if err := updateAgentIntegrations(cmd); err != nil {
-		t.Fatal(err)
-	}
-	if len(calls) != 2 || strings.Contains(out.String(), "[y/N]") {
-		t.Fatalf("--yes refreshed %v, output: %s", calls, out.String())
-	}
-}
-
-func TestUpdateUpToDateStillOffersInteractiveSetup(t *testing.T) {
-	resetUpdateFlags(t)
-	withVersionCheckServer(t, "1.2.3")
-	oldVersion, oldTTY, oldInstalled, oldAgents := version.Version, loginTerminal, runnerServiceInstalled, updateAgentIntegrations
-	version.Version = "1.2.3"
-	loginTerminal = func() bool { return true }
-	runnerServiceInstalled = func() bool { return false }
-	calls := 0
-	updateAgentIntegrations = func(*cobra.Command) error { calls++; return nil }
-	t.Cleanup(func() {
-		version.Version, loginTerminal, runnerServiceInstalled, updateAgentIntegrations = oldVersion, oldTTY, oldInstalled, oldAgents
-	})
-	updateCmd.SetOut(io.Discard)
-	t.Cleanup(func() { updateCmd.SetOut(nil) })
-	if _, err := captureUpdateStdout(t, func() error { return runUpdate(updateCmd, nil) }); err != nil {
-		t.Fatal(err)
-	}
-	if calls != 1 {
-		t.Fatalf("up-to-date interactive update offered setup %d times", calls)
 	}
 }
 
@@ -771,66 +543,187 @@ func TestUpdateListsAnInstallationRecordedUnderItsHookFileOnce(t *testing.T) {
 	}
 }
 
-// An agent whose installation cannot be confirmed is not offered: the
-// onboarding run would only answer "No agents to set up".
-func TestUpdateDoesNotOfferAgentsItCannotSetUp(t *testing.T) {
-	hermesSpec := specByName(t, "Hermes")
-	home := setupDiscoveryHome(t)
-	agentSpecs = []agentSpec{hermesSpec}
-	stubRuntimeProbes(t, map[string]string{})
-	full := filepath.Join(home, ".hermes/config.yaml")
-	if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
-		t.Fatal(err)
+func TestPostUpdatePreservesLoginAndEnrollment(t *testing.T) {
+	for _, mode := range []struct {
+		name string
+		tty  bool
+		yes  bool
+	}{
+		{name: "interactive", tty: true},
+		{name: "unattended", yes: true},
+	} {
+		for _, legacy := range []bool{false, true} {
+			name := mode.name + "/profiles"
+			if legacy {
+				name = mode.name + "/legacy"
+			}
+			t.Run(name, func(t *testing.T) {
+				testPostUpdatePreservesLoginAndEnrollment(t, mode.tty, mode.yes, legacy)
+			})
+		}
 	}
-	if err := os.WriteFile(full, []byte("model: example/model\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"items":[]}`)
-	}))
-	defer server.Close()
-	saveRunnerSetupClient(t, server.URL)
-	setFlagURL(t, server.URL)
-	t.Setenv(config.EnvToken, "")
-	oldTTY := loginTerminal
-	oldToken, oldAccount, oldProfile := FlagToken, FlagAccount, FlagProfile
-	FlagToken, FlagAccount, FlagProfile = "", "", ""
-	loginTerminal = func() bool { return true }
-	t.Cleanup(func() {
-		loginTerminal = oldTTY
-		FlagToken, FlagAccount, FlagProfile = oldToken, oldAccount, oldProfile
-	})
-	var out bytes.Buffer
-	cmd := &cobra.Command{}
-	cmd.Flags().Bool("yes", false, "")
-	cmd.SetOut(&out)
-	cmd.SetIn(strings.NewReader("y\n"))
-	if err := updateAgentIntegrations(cmd); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(out.String(), "Set up any newly discovered agents?") ||
-		!strings.Contains(out.String(), "Skipping Hermes:") {
-		t.Fatalf("output:\n%s", out.String())
-	}
-	t.Logf("Update output:\n%s", out.String())
 }
 
-// A refreshed model-routed agent is probed once the refresh is written,
-// instead of reporting its routed login as unverified.
-func TestRefreshProbesRoutedAgentsAfterwards(t *testing.T) {
-	agent := AgentConfig{Name: "Claude Code", ConfigPath: "/synthetic/settings.json"}
-	routed := agentIntegrationRefreshOptions(installedAgentIntegration{agent, localEnrollmentState{Level: "spend"}}, nil, nil, nil)
-	if !routed.LiveValidate || !routed.DeferLiveValidate || routed.SkipLiveValidate {
-		t.Fatalf("routed refresh options = %+v", routed)
+func testPostUpdatePreservesLoginAndEnrollment(t *testing.T, tty, yes, legacy bool) {
+	t.Helper()
+	t.Setenv("PRELOOP_DISABLE_TELEMETRY", "true")
+	home := testenv.SetTempHome(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	t.Setenv("OPENCLAW_STATE_DIR", filepath.Join(home, ".openclaw"))
+	t.Setenv("PATH", home)
+	pinClaudeNpmGlobalRoots(t, nil)
+	oldTTY, oldInstalled := loginTerminal, runnerServiceInstalled
+	oldConfig, oldProfile, oldAccount := cfgFile, FlagProfile, FlagAccount
+	loginTerminal = func() bool { return tty }
+	runnerServiceInstalled = func() bool { return false }
+	t.Cleanup(func() {
+		loginTerminal, runnerServiceInstalled = oldTTY, oldInstalled
+		config.SetConfigFile(oldConfig)
+		config.Select(oldProfile, oldAccount)
+	})
+	config.SetConfigFile("")
+	config.Select("", "")
+	setFlagURL(t, "")
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == authUserInfoPath:
+			if r.Header.Get("Authorization") != "Bearer synthetic-selected" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+		case r.Method == http.MethodPost && r.URL.Path == "/anthropic/v1/messages":
+			if r.Header.Get("x-api-key") != "agt_synthetic" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+		default:
+			t.Errorf("unexpected API request during update or verification: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		fmt.Fprint(w, "{}")
+	}))
+	defer server.Close()
+
+	store := fmt.Sprintf(`api_url: %s
+access_token: synthetic-selected
+refresh_token: synthetic-refresh
+`, server.URL)
+	profile, account := config.DefaultProfile, ""
+	if !legacy {
+		profile, account = "work", "example"
+		store = fmt.Sprintf(`api_url: https://example.com
+access_token: synthetic-default
+current_profile: work
+profiles:
+  work:
+    api_url: %s
+    current_account: example
+    accounts:
+      example:
+        access_token: synthetic-selected
+        refresh_token: synthetic-refresh
+      other:
+        access_token: synthetic-other
+`, server.URL)
 	}
-	tools := agentIntegrationRefreshOptions(installedAgentIntegration{agent, localEnrollmentState{Level: "tools"}}, nil, nil, nil)
-	if tools.DeferLiveValidate || !tools.SkipLiveValidate {
-		t.Fatalf("tools refresh options = %+v", tools)
+	settingsPath, err := approvalHookConfigPath(permissionSourceClaudeCode)
+	if err != nil {
+		t.Fatal(err)
 	}
-	var out bytes.Buffer
-	verifyRefreshedRoutes(nil, []AgentConfig{{Name: "Cursor", ConfigPath: "/synthetic/mcp.json"}}, &out)
-	if !strings.Contains(out.String(), "Cursor: not checked; this agent has no direct gateway probe") {
-		t.Fatalf("output:\n%s", out.String())
+	gatewayURL := server.URL + "/anthropic"
+	state := localEnrollmentState{
+		Level: "spend", EnrollmentID: "synthetic-enrollment",
+		AgentName: claudeCodeSubscriptionAgentName, ConfigPath: settingsPath,
+		ManagedServerURL: server.URL + "/mcp/v1",
+		ManagedConfig:    map[string]interface{}{"env": map[string]interface{}{"ANTHROPIC_BASE_URL": gatewayURL}},
+	}
+	if legacy {
+		state.Level = ""
+	}
+	statePath, err := localEnrollmentStatePath(state.AgentName, settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy {
+		statePath, err = legacyLocalEnrollmentStatePath(AgentConfig{Name: state.AgentName, ConfigPath: settingsPath})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	ledger, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{
+		filepath.Join(home, ".preloop", "config.yaml"): []byte(store),
+		filepath.Join(home, ".preloop", "client_id"):   []byte("synthetic-client\n"),
+		statePath:    ledger,
+		settingsPath: []byte(fmt.Sprintf(`{"env":{"ANTHROPIC_BASE_URL":%q,"ANTHROPIC_API_KEY":"agt_synthetic"},"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"example-hook"}]}]}}`, gatewayURL)),
+	}
+	oldTime := time.Unix(1_700_000_000, 0)
+	for path, content := range files {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, content, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cmd := &cobra.Command{Use: postUpdateSetupCommand}
+	cmd.Flags().Bool("yes", yes, "")
+	cmd.SetOut(io.Discard)
+	// Consent to all prompts so an unexpected onboarding offer cannot pass
+	// simply because the input declined it.
+	cmd.SetIn(strings.NewReader("y\ny\ny\n"))
+	if err := runUpdateSetup(cmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	for path, original := range files {
+		got, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(got, original) {
+			t.Errorf("update changed %s (read error: %v)", filepath.Base(path), err)
+		}
+		info, err := os.Stat(path)
+		if err != nil || !info.ModTime().Equal(oldTime) {
+			t.Errorf("update rewrote %s (stat error: %v)", filepath.Base(path), err)
+		}
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Profile != profile || cfg.Account != account || cfg.RefreshToken != "synthetic-refresh" {
+		t.Fatal("the saved login or current selection changed")
+	}
+	client, err := api.NewClient("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Get(authUserInfoPath, &UserInfo{}); err != nil {
+		t.Fatalf("the saved login no longer works: %v", err)
+	}
+	// Probe the credential read from the same settings a new agent sees.
+	doc, err := loadJSONDocument(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, lookupString(doc, "env", "ANTHROPIC_BASE_URL")+"/v1/messages", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("x-api-key", lookupString(doc, "env", "ANTHROPIC_API_KEY"))
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatal("the saved gateway credential no longer works")
 	}
 }

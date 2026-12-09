@@ -1,0 +1,13 @@
+# Scan shipped code only. Test suites are about half of the Python files
+# (1,936 of ~3,950 extracted on run 48184162978), and buildless Python
+# extraction was ~6 of the ~9 minutes of the Python analysis. Test code is
+# never deployed, so excluding it keeps coverage of production code while
+# keeping the Analyze jobs inside their ten-minute timeout.
+name: preloop-codeql
+paths-ignore:
+  - backend/tests
+  - .github/tests
+  - tests
+  - frontend/tests
+  - scripts/manual_tests
+  - '**/node_modules'

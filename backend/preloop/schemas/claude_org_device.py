@@ -99,6 +99,8 @@ class ClaudeOrgDeviceClaim(BaseModel):
     os: Optional[str] = Field(default=None, max_length=16)
     arch: Optional[str] = Field(default=None, max_length=16)
     plugin_version: Optional[str] = Field(default=None, max_length=32)
+    hostname: Optional[str] = Field(default=None, max_length=255)
+    os_user: Optional[str] = Field(default=None, max_length=128)
 
     @field_validator("seat_email")
     @classmethod

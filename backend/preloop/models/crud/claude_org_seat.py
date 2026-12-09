@@ -450,6 +450,9 @@ def link_reported_agent(
         session_source_id=str(device.id),
         agent_kind=candidate.agent_kind,
         display_name="Claude Code",
+        enrollment_hostname=candidate.hostname or device.enrollment_hostname,
+        enrollment_os_user=candidate.os_user or device.enrollment_os_user,
+        use_default_name=True,
         commit=False,
     )
     agent.owner_user_id = device.member_user_id

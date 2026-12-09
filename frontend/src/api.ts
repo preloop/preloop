@@ -10490,6 +10490,8 @@ export type {
 /** One agent tool reported by opt-in workstation discovery. */
 export interface DiscoveredAgentCandidate {
   id: string;
+  display_name?: string | null;
+  hostname?: string | null;
   agent_kind: string;
   agent_version: string | null;
   workstation_fingerprint: string;

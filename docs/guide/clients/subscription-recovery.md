@@ -23,10 +23,8 @@ and after tool calls. If a tool spans expiry and Claude Code renews after it
 finishes, Preloop watches for the new login in the background while the next
 model request retries.
 
-The CLI update installs these hooks for existing routed enrollments. A fresh
-CLI install also repairs them the first time a command loads the enrollment.
-`preloop update --yes` repairs the subscription hooks and skips the interactive
-agent integration refresh.
+After updating, run `preloop agents status "Claude Code"` to load the
+existing enrollment and repair its subscription hooks.
 Onboarding and reconnect install the same hooks, including when approvals
 are disabled. Existing enrollments can keep their local login. If a legacy
 gateway copy expires later than the local login and still has a refresh grant,

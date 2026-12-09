@@ -692,8 +692,9 @@ func onboardingCompletionHeadline(
 
 // liveValidationRollbackError identifies a definitive probe failure during setup.
 type liveValidationRollbackError struct {
-	AgentName string
-	Err       error
+	AgentName     string
+	AgentSelector string
+	Err           error
 }
 
 func (e *liveValidationRollbackError) Error() string {
@@ -706,7 +707,7 @@ func (e *liveValidationRollbackError) Error() string {
 		message,
 		e.AgentName,
 		liveValidationFix(e.Err),
-		shellQuoteAgentName(e.AgentName),
+		shellQuoteAgentName(e.AgentSelector),
 	)
 }
 
@@ -5049,7 +5050,7 @@ func managedRuntimeControlReadinessError(agent AgentConfig, validation map[strin
 	if validation["control_plugin_verified"] == true && validation["control_channel_configured"] == true {
 		return nil
 	}
-	return fmt.Errorf("%s onboarding is incomplete: Agent Control is not ready (%v); fix the control plugin failure and rerun preloop agents onboard %s", resolveAgentDisplayName(agent), validation["control_plugin_verification"], shellQuoteAgentName(resolveAgentDisplayName(agent)))
+	return fmt.Errorf("%s onboarding is incomplete: Agent Control is not ready (%v); fix the control plugin failure and rerun preloop agents onboard %s", resolveAgentDisplayName(agent), validation["control_plugin_verification"], shellQuoteAgentName(agent.Name))
 }
 
 func managedAgentControlSidecarPython() (string, error) {

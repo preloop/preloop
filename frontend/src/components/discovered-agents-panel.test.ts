@@ -84,6 +84,26 @@ describe('discovered-agents-panel', () => {
     expect(cell.getAttribute('title')).to.equal('claude_desktop');
   });
 
+  it('shows the reported hostname and the assigned default name', async () => {
+    const el = await mount([
+      candidate({
+        agent_kind: 'claude_code',
+        hostname: 'workstation',
+        display_name: 'Claude Code on workstation (alex)',
+      }),
+    ]);
+    const row = el.shadowRoot!.querySelector('tbody tr')!;
+    expect(row.querySelector('td')?.textContent?.trim()).to.equal(
+      'Claude Code on workstation (alex)'
+    );
+    expect(row.querySelector('code')?.textContent?.trim()).to.equal(
+      'workstation'
+    );
+    expect(el.shadowRoot!.querySelector('.hint')?.textContent).to.contain(
+      'Agent names may include the OS username.'
+    );
+  });
+
   it('badges only candidates first seen in the last seven days and not onboarded', async () => {
     const el = await mount([
       candidate(),

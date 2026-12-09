@@ -63,7 +63,7 @@ func TestExecuteOffboardArchivesInsteadOfDeleting(t *testing.T) {
 
 	agent := AgentConfig{
 		Name:        "OpenCode",
-		DisplayName: "Workspace Bot",
+		DisplayName: "OpenCode on workstation",
 		ConfigPath:  configPath,
 	}
 	agent = normalizeDiscoveredAgent(agent)
@@ -90,7 +90,7 @@ func TestExecuteOffboardArchivesInsteadOfDeleting(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(managedAgentListResponse{
 				Items: []managedAgentSummary{{
 					ID:                "mgr-1",
-					DisplayName:       "Workspace Bot",
+					DisplayName:       "OpenCode on workstation",
 					SessionSourceType: "opencode",
 					SessionSourceID:   principalID,
 					LifecycleState:    "active",
@@ -100,7 +100,7 @@ func TestExecuteOffboardArchivesInsteadOfDeleting(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(managedAgentDetailResponse{
 				Agent: managedAgentSummary{
 					ID:                "mgr-1",
-					DisplayName:       "Workspace Bot",
+					DisplayName:       "OpenCode on workstation",
 					SessionSourceType: "opencode",
 					SessionSourceID:   principalID,
 					LifecycleState:    "active",
@@ -154,6 +154,17 @@ func TestExecuteOffboardArchivesInsteadOfDeleting(t *testing.T) {
 	}
 	if strings.Contains(out, "Removed managed agent:") {
 		t.Fatalf("did not expect delete message, got:\n%s", out)
+	}
+	if !strings.Contains(out, "To undo: preloop agents onboard OpenCode") ||
+		strings.Contains(out, "preloop agents onboard \"OpenCode on workstation\"") {
+		t.Fatalf("undo must use the selector that still resolves after offboarding:\n%s", out)
+	}
+	fresh := normalizeDiscoveredAgent(AgentConfig{Name: agent.Name, ConfigPath: agent.ConfigPath})
+	if fresh.DisplayName != agent.Name {
+		t.Fatalf("offboarding retained the local display name: %q", fresh.DisplayName)
+	}
+	if _, err := matchAgentConfigs([]AgentConfig{fresh}, "OpenCode"); err != nil {
+		t.Fatalf("the printed onboarding selector must resolve after offboarding: %v", err)
 	}
 }
 
