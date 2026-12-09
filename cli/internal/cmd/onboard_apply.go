@@ -386,6 +386,9 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		if upstream != nil && (upstream.CanRouteThroughGateway() || syncedModel != nil) {
 			var familyAliases []string
 			if syncedModel != nil {
+				if preference := upstream.seatChoice(); preference != nil {
+					preference.ModelID = syncedModel.ID
+				}
 				modelBindings = []managedAgentModelBindingSyncItem{
 					{
 						AIModelID:    syncedModel.ID,
@@ -534,6 +537,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 			OAuthSource:            oauthSource,
 			SetupExpiry:            setupExpiry,
 			SyncClaudeSubscription: syncClaudeSubscription,
+			SeatPreference:         plannedUpstream.seatChoice(),
 			Step:                   ui.step,
 			Detail:                 detail,
 		})
@@ -544,6 +548,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		return err
 	}
 	recordSetupLevel(backupState, opts, serverSync.Added)
+	backupState.SubscriptionSeat = plannedUpstream.seatChoice()
 	backupState.PinModelFamilies = pinModelFamilies
 	if oauthSource != "" {
 		recordClaudeCredentialSource(backupState, oauthSource, setupExpiry)
@@ -753,6 +758,13 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 	}
 
 	appliedAt := timeNowUTC()
+	backupMetadata := map[string]interface{}{
+		"backup_path":          backupState.BackupPath,
+		"runtime_principal_id": backupState.RuntimePrincipalID,
+	}
+	if backupState.SubscriptionSeat != nil {
+		backupMetadata["subscription_seat"] = backupState.SubscriptionSeat
+	}
 	enrollment, err := createManagedEnrollmentRecord(
 		client,
 		managedAgent.ID,
@@ -763,10 +775,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 			TargetConfigPath: agent.ConfigPath,
 			DiscoveredConfig: plan.SanitizedDiscovered,
 			ManagedConfig:    plan.SanitizedManaged,
-			BackupMetadata: map[string]interface{}{
-				"backup_path":          backupState.BackupPath,
-				"runtime_principal_id": backupState.RuntimePrincipalID,
-			},
+			BackupMetadata:   backupMetadata,
 			ValidationResult: validationResult,
 			RestoreAvailable: true,
 			LastAppliedAt:    &appliedAt,

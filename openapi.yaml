@@ -14044,6 +14044,71 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/account/subscriptions/logins/{secret_id}/identity:
+    get:
+      tags:
+      - Subscriptions
+      summary: Get Login Identity
+      description: "Compare the full identity without putting addresses in URLs or\
+        \ responses.\n\nThe CLI hashes each normalized value with the requested login\
+        \ id. Two members\nmay have the same masked address, and one email can belong\
+        \ to two workspaces.\n\nArgs:\n    secret_id: Stored subscription login selected\
+        \ by the onboarding plan.\n    account: Account that owns the login.\n   \
+        \ current_user: User comparing a seat for agent enrollment.\n    db: Request\
+        \ session.\n    email_digest: Optional comparison of the normalized local\
+        \ email.\n    account_digest: Optional comparison of the local provider billing\
+        \ account.\n\nReturns:\n    Masked display labels and a match, mismatch, or\
+        \ unknown result.\n\nRaises:\n    HTTPException: The caller cannot enroll\
+        \ agents or the login is missing."
+      operationId: get_login_identity_api_v1_account_subscriptions_logins__secret_id__identity_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: secret_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Secret Id
+      - name: X-Preloop-Seat-Email
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^[0-9a-f]{64}$
+          - type: 'null'
+          title: X-Preloop-Seat-Email
+      - name: X-Preloop-Seat-Account
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^[0-9a-f]{64}$
+          - type: 'null'
+          title: X-Preloop-Seat-Account
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionLoginIdentity'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/event-webhooks/catalogue:
     get:
       tags:
@@ -77481,6 +77546,30 @@ components:
       - providers
       title: SubscriptionListResponse
       description: Every subscription on the account, plus per-provider coverage.
+    SubscriptionLoginIdentity:
+      properties:
+        masked_email:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Masked Email
+        subscription_label:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Subscription Label
+        matches_local:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Matches Local
+      type: object
+      required:
+      - masked_email
+      - subscription_label
+      - matches_local
+      title: SubscriptionLoginIdentity
+      description: Display labels and an exact comparison with the device's seat.
     SubscriptionMergeLogin:
       properties:
         id:

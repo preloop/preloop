@@ -78,6 +78,7 @@
   "GET /api/v1/account/session-artifacts/settings": "deny",
   "GET /api/v1/account/session-artifacts/usage": "deny",
   "GET /api/v1/account/subscriptions": "deny",
+  "GET /api/v1/account/subscriptions/logins/{secret_id}/identity": "deny",
   "GET /api/v1/account/telemetry/dashboard": "deny",
   "GET /api/v1/agent-deployments/capabilities": "deny",
   "GET /api/v1/agent-sessions": "deny",

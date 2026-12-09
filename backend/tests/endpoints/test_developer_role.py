@@ -25,11 +25,13 @@ from preloop.config import settings
 from preloop.models import models
 from preloop.models.crud import (
     crud_account,
+    crud_ai_model,
     crud_flow,
     crud_flow_execution,
     crud_role,
     crud_user,
     crud_user_role,
+    provider_subscription,
 )
 from preloop.models.schemas.flow import FlowCreate
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
@@ -223,6 +225,45 @@ def test_developer_role_can_onboard_but_not_configure_the_account() -> None:
         "view_others_work",
     ):
         assert withheld not in granted, withheld
+
+
+def test_developer_can_compare_enrollment_seat(
+    client: TestClient, people: People, as_user: Any
+) -> None:
+    """protects: developer seat comparison / fails_when: onboarding requires cost
+    visibility or a viewer can inspect the seat / no_claim: live provider access.
+    """
+    db, account = people.db, people.dev.account_id
+    row = crud_ai_model.create_with_account(
+        db,
+        account_id=account,
+        obj_in={
+            "name": "Enrollment model",
+            "model_identifier": "sample",
+            "provider_name": "anthropic",
+            "credential_type": "oauth_anthropic_claude_code",
+            "credential_payload": {"access": "fixture-grant"},
+        },
+    )
+    key = row.credentials_secret_id
+    provider_subscription.attach_login(
+        db,
+        account,
+        key,
+        provider_subscription.ProviderIdentity(
+            "anthropic", "team", "member", "jane@example.com", "provider_profile"
+        ),
+    )
+    viewer = people._member("enrollment-viewer", "viewer")
+    db.commit()
+    path = f"/api/v1/account/subscriptions/logins/{key}/identity"
+    as_user(people.dev)
+    assert "view_cost" not in SEED.SYSTEM_ROLES["developer"]["permissions"]
+    response = client.get(path)
+    assert response.status_code == 200
+    assert response.json()["masked_email"] == "j***@example.com"
+    as_user(viewer)
+    assert client.get(path).status_code == 403
 
 
 def test_every_role_that_manages_agents_also_manages_its_own() -> None:

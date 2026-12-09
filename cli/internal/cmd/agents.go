@@ -867,6 +867,7 @@ type remoteServerSyncResult struct {
 }
 
 type localEnrollmentState struct {
+	SubscriptionSeat *seatPreference `json:"subscription_seat,omitempty"`
 	// PendingPrior is the local ledger before a manual setup, for cancellation.
 	PendingPrior            *configImage           `json:"pending_prior,omitempty"`
 	CancelledLocallyPending bool                   `json:"cancelled_locally_pending,omitempty"`
@@ -1026,6 +1027,7 @@ func init() {
 	agentsEnrollCmd.Flags().String("target-user", "", "explicit OS target user (required on Linux)")
 	agentsEnrollCmd.Flags().String("device-ref", "", "MDM device reference; only its account-salted hash is sent")
 	agentsEnrollCmd.Flags().Bool("quiet", false, "with --unattended: print nothing on stdout or stderr; the exit status is the result")
+	agentsEnrollCmd.Flags().Bool("stored-login", false, "use the account’s stored subscription login when this machine is signed in to another seat")
 	agentsEnrollCmd.Flags().Bool("no-credential-import", false, "refuse upstream credential import before any apply mutation")
 	agentsEnrollCmd.Flags().Bool("dry-run", false, "preview account and config changes without writing")
 	agentsEnrollCmd.Flags().BoolP("yes", "y", false, "skip the onboarding confirmation prompt")
@@ -1451,6 +1453,7 @@ func runAgentsEnroll(cmd *cobra.Command, args []string) error {
 	}
 	forceManual, _ := cmd.Flags().GetBool("manual")
 	manualOutputDir, _ := cmd.Flags().GetString("manual-output")
+	storedLogin, _ := cmd.Flags().GetBool("stored-login")
 	noCredentialImport, _ := cmd.Flags().GetBool("no-credential-import")
 	autoApprove := isAutoApprove(cmd) || dryRun
 	input := bufio.NewReader(os.Stdin)
@@ -1494,6 +1497,7 @@ func runAgentsEnroll(cmd *cobra.Command, args []string) error {
 		AcceptClaudePolicyLoss: acceptPolicyLoss,
 		ClaudeSetupToken:       setupToken,
 		NoCredentialImport:     noCredentialImport,
+		StoredLogin:            storedLogin,
 		DryRun:                 dryRun,
 		AutoApprove:            autoApprove,
 		LiveValidate:           liveValidate,

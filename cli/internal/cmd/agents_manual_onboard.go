@@ -296,6 +296,7 @@ func resolveManualBundleDir(
 // manualEnrollmentInputs carries the state executeManagedEnrollment has built
 // by the time it would write local files.
 type manualEnrollmentInputs struct {
+	SeatPreference         *seatPreference
 	priorLedger            configImage
 	files                  configSnapshot
 	ImportedServers        []string
@@ -645,6 +646,7 @@ func prepareManualStep(in *manualEnrollmentInputs) (step *manualStep, done bool,
 				return nil, false, err
 			}
 		}
+		backupState.SubscriptionSeat = in.SeatPreference
 		backupState.PinModelFamilies = in.PinFamilies
 		if in.OAuthSource != "" {
 			recordClaudeCredentialSource(backupState, in.OAuthSource, in.SetupExpiry)
@@ -683,6 +685,9 @@ func prepareManualStep(in *manualEnrollmentInputs) (step *manualStep, done bool,
 	backupMetadata := map[string]interface{}{
 		"runtime_principal_id": runtimePrincipalIDForAgent(agent),
 		"created_resources":    in.Rollback.created().payload(),
+	}
+	if in.SeatPreference != nil {
+		backupMetadata["subscription_seat"] = in.SeatPreference
 	}
 	if backupState != nil {
 		backupMetadata["backup_path"] = backupState.BackupPath

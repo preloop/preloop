@@ -455,6 +455,9 @@ func syncClaudeOAuthCredentialsWithMode(
 		}
 		state = loaded
 	}
+	if state.SubscriptionSeat != nil && state.SubscriptionSeat.Choice == "stored" {
+		return claudeOAuthSyncOutcome{Unchanged: true}, nil
+	}
 	if !claudeSubscriptionRoutingEnabled(state) || isClaudeAccessOnlySource(state.ClaudeOAuthCredentialSource) {
 		return claudeOAuthSyncOutcome{Unchanged: true}, nil
 	}

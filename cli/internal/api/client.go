@@ -307,6 +307,11 @@ func (c *Client) Get(path string, result interface{}) error {
 	return c.do(http.MethodGet, path, nil, result)
 }
 
+// GetWithHeaders performs a GET with additional request headers.
+func (c *Client) GetWithHeaders(path string, headers map[string]string, result interface{}) error {
+	return c.doWithHeaders(http.MethodGet, path, nil, headers, result)
+}
+
 // Post performs a POST request to the specified path with the given body.
 func (c *Client) Post(path string, body, result interface{}) error {
 	return c.do(http.MethodPost, path, body, result)

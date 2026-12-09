@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import hmac
+
 from datetime import datetime, timezone
 from typing import Annotated, Any, Dict, List, Optional
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
@@ -26,6 +28,7 @@ from preloop.schemas.subscription_quota import (
     SubscriptionIdentity,
     SubscriptionAgent,
     SubscriptionListResponse,
+    SubscriptionLoginIdentity,
     SubscriptionMergePlan,
     SubscriptionMergeRequest,
     SubscriptionModel,
@@ -295,3 +298,68 @@ def merge_seat_logins(
     if plan is None:
         raise HTTPException(404, detail="Subscription seat not found")
     return plan
+
+
+@router.get("/logins/{secret_id}/identity")
+@require_permission("manage_own_agents")
+def get_login_identity(
+    secret_id: UUID,
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    email_digest: Annotated[
+        str | None, Header(alias="X-Preloop-Seat-Email", pattern="^[0-9a-f]{64}$")
+    ] = None,
+    account_digest: Annotated[
+        str | None, Header(alias="X-Preloop-Seat-Account", pattern="^[0-9a-f]{64}$")
+    ] = None,
+) -> SubscriptionLoginIdentity:
+    """Compare the full identity without putting addresses in URLs or responses.
+
+    The CLI hashes each normalized value with the requested login id. Two members
+    may have the same masked address, and one email can belong to two workspaces.
+
+    Args:
+        secret_id: Stored subscription login selected by the onboarding plan.
+        account: Account that owns the login.
+        current_user: User comparing a seat for agent enrollment.
+        db: Request session.
+        email_digest: Optional comparison of the normalized local email.
+        account_digest: Optional comparison of the local provider billing account.
+
+    Returns:
+        Masked display labels and a match, mismatch, or unknown result.
+
+    Raises:
+        HTTPException: The caller cannot enroll agents or the login is missing.
+    """
+    ensure_permission_in_oss(db, current_user, "manage_own_agents")
+    identity = provider_subscription.login_identity(db, account.id, secret_id)
+    if identity is None:
+        raise HTTPException(404, detail="Subscription login not found")
+    email, plan, billing_account = identity
+    email = (email or "").strip().lower()
+    local, sep, domain = email.rpartition("@")
+    masked = f"{local[0]}***@{domain}" if sep and local and domain else None
+
+    def digest(value: str) -> str:
+        return hmac.digest(
+            str(secret_id).encode(),
+            f"preloop-seat-compare:v1:{value}".encode(),
+            "sha256",
+        ).hex()
+
+    matches = (
+        hmac.compare_digest(digest(email), email_digest)
+        if masked and email_digest
+        else None
+    )
+    if account_digest and billing_account:
+        if not hmac.compare_digest(digest(billing_account), account_digest):
+            matches = False
+    elif account_digest and matches:
+        # The email matches, but the requested billing account is still unknown.
+        matches = None
+    return SubscriptionLoginIdentity(
+        masked_email=masked, subscription_label=plan, matches_local=matches
+    )
