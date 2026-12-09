@@ -575,7 +575,11 @@ async def test_original_until_decided_keeps_raw_args_sealed_until_decision(
         tool_name="get_patient_record",
         tool_args=ARGS,
         timeout_seconds=60,
-        rule_context=None if reference_only else {"source": "sensitive_data_rule"},
+        rule_context=(
+            None
+            if reference_only
+            else {"source": "sensitive_data_rule", "target": "tool.args"}
+        ),
     )
     stored = request.tool_args
     assert is_reference_record(stored) is reference_only

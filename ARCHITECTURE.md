@@ -123,14 +123,6 @@ are audited. See [discovery architecture](docs/architecture/discovery.md) for
 inventory reconciliation, approval pins and content storage, and the
 [content contract](docs/guide/agent-discovery-reporting.md#extension-content).
 It also covers collector versions and coverage gaps; [session identity](docs/architecture/gateway.md#runtime-session-identity) covers subagent lineage.
-Classifier, model I/O and sensitive-data holds keep approver-visible originals
-encrypted on the pending request by default. The authenticated approval detail
-reads them through a decision-permission endpoint. Resolution removes the
-encrypted copy in the same transaction. Notifications carry redacted metadata,
-and policy authors can opt in to metadata-only review. See
-[approvals](docs/architecture/approvals.md) and
-[sensitive data](docs/guide/sensitive-data.md).
-
 Unmatched MCP tool calls read account policy defaults. With approve-once enabled,
 the account-owned `tool_registry_entry` records a decision per proxy server UUID
 or direct-hook server label and exposed tool name. CRUD serializes first sightings

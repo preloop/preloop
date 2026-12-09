@@ -957,7 +957,9 @@ class ApprovalService:
         )
 
         sensitive_args = (
-            policy_source == "sensitive_data_rule" and policy_target != "tool.result"
+            policy_source == "sensitive_data_rule"
+            and policy_target == "tool.args"
+            and tool_name not in {"ask_user", "request_approval"}
         )
         if sensitive_args:
             view = (rule_context or {}).get("approver_view")

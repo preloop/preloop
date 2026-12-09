@@ -3478,7 +3478,9 @@ async def proxied_tool_wrapper({params_str}):
                         "(or mark one as default) and retry."
                     )
                 _rule_workflow_id_var.set(str(workflow_id))
-                _rule_context_var.set(args_outcome.rule_context())
+                _rule_context_var.set(
+                    {**(args_outcome.rule_context() or {}), "target": "tool.args"}
+                )
             else:
                 _rule_workflow_id_var.set(None)
                 _rule_context_var.set(None)
