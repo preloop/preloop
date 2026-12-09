@@ -685,7 +685,7 @@ preloop update                         # Install the latest eligible CLI, includ
 preloop update --pre                   # Also include published alpha and beta releases
 preloop update --version 1.2.3-beta.1  # Select an exact published version
 preloop update --check                 # Print current vs latest and exit
-preloop update --yes                   # Install without prompting or new setup
+preloop update --yes                   # Install without prompting
 ```
 
 The default update channel includes stable releases, release candidates, and other
@@ -696,11 +696,10 @@ limits offers to its supported CLI range, including explicit version selections.
 `preloop update` downloads the GitHub release asset for this OS/architecture
 (the same URL as `scripts/install-cli.sh`) and replaces the current binary
 in place. After an update, the installed CLI refreshes and restarts an existing
-runner service, including with `--yes`. Interactive updates without `--yes`
-offer runner setup and installation or refresh of discovered agent integrations
-(MCP configuration, managed hooks and plugins). Running `preloop update` when
-already current also offers interactive setup. `--yes` skips new runner setup
-and agent integration prompts; it is required when stdin is not a TTY.
+runner service, including with `--yes`. Updates preserve the saved login,
+profiles, account selection and agent enrollment. Run `preloop runner setup`
+to install a runner or `preloop agents onboard` to change agent enrollment.
+Installing a release without a TTY requires `--yes`.
 
 An update also checks installed runtime plugins when the CLI is current.
 The CLI release bundles its Claude, Codex, OpenCode and harness packages.

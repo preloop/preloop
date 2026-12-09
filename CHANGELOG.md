@@ -48,6 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `preloop update` preserves the CLI login, profile and account selection, and
+  agent enrollment. Run `preloop agents onboard` separately to change agent
+  setup or replace its gateway key.
+
 - Claude organization route:
   - A seat registers in the session where Claude Code installs the plugin:
     when the organization block's session start finds no plugin yet, it

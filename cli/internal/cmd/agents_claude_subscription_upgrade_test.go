@@ -86,13 +86,13 @@ func TestClaudeSimultaneousEqualExpiryDropsLegacyRefresh(t *testing.T) {
 	}
 }
 
-func TestClaudePostUpdateSetupRepairsLegacyHooksWithoutApproval(t *testing.T) {
+func TestClaudeLoadingEnrollmentRepairsLegacyHooksWithoutApproval(t *testing.T) {
 	f := newClaudeSyncFixture(t)
 	settings := []byte(`{"env":{"ANTHROPIC_BASE_URL":"https://example.com/api/v1/anthropic"},"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"example-user-hook"}]}]}}`)
 	if err := os.WriteFile(f.agent.ConfigPath, settings, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := repairUpdatedClaudeEnrollment(&cobra.Command{}); err != nil {
+	if _, err := loadLocalEnrollmentState(f.agent); err != nil {
 		t.Fatal(err)
 	}
 	doc, err := loadJSONDocument(f.agent.ConfigPath)

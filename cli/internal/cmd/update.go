@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/preloop/preloop/cli/internal/config"
 	"github.com/preloop/preloop/cli/internal/telemetry"
 	"github.com/preloop/preloop/cli/internal/version"
 )
@@ -31,10 +29,9 @@ Updates include published release candidates and other downloadable releases by
 default. Use --pre to include alpha and beta releases, or --version to select
 an exact published release.
 Use --check to print the latest version and exit without installing.
-Use --yes to skip confirmation and new setup (required when stdin is not a TTY).
+Use --yes to skip confirmation (required when stdin is not a TTY).
 Existing runner services are always refreshed and restarted after an update.
-Interactive updates offer to refresh existing agent integrations at their current
-setup levels and offer new agents separately. --yes skips the integration refresh.
+To change agent enrollment, run preloop agents onboard separately.
 
 The connected instance supplies the eligible releases for all selection modes.
 PRELOOP_DISABLE_TELEMETRY skips version lookup for all three modes.`,
@@ -42,13 +39,13 @@ PRELOOP_DISABLE_TELEMETRY skips version lookup for all three modes.`,
 }
 
 func init() {
-	updateCmd.Flags().BoolP("yes", "y", false, "update without prompting or refreshing agent integrations")
+	updateCmd.Flags().BoolP("yes", "y", false, "update without prompting")
 	updateCmd.Flags().Bool("check", false, "print the latest version and exit")
 	updateCmd.Flags().Bool("pre", false, "include published alpha and beta releases")
 	updateCmd.Flags().String("version", "", "install this exact published release")
 	updateCmd.MarkFlagsMutuallyExclusive("pre", "version")
 	updateCmd.AddCommand(updateSetupCmd, updateRuntimePackageCmd)
-	updateSetupCmd.Flags().Bool("yes", false, "skip new setup")
+	updateSetupCmd.Flags().Bool("yes", false, "skip service restart prompts")
 }
 
 func runUpdate(cmd *cobra.Command, args []string) error {
@@ -65,7 +62,7 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 	pinned, _ := cmd.Flags().GetString("version")
 	if !checkOnly && !pre && pinned == "" && telemetry.Disabled() {
 		fmt.Fprintln(cmd.OutOrStdout(), "CLI version lookup disabled. Checking locally required runtime plugins.")
-		return repairCurrentCLI(cmd, autoYes || !loginTerminal())
+		return reconcileRuntimePackages(cmd)
 	}
 	info, err := version.ForceCheck(pre, pinned, FlagURL)
 	if err != nil {
@@ -97,7 +94,7 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 			return runUpdateSetup(cmd, nil)
 		}
 		if !checkOnly {
-			return repairCurrentCLI(cmd, true)
+			return reconcileRuntimePackages(cmd)
 		}
 		return nil
 	}
@@ -134,16 +131,6 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("CLI updated, but post-update setup failed: %w; retry with preloop update", err)
 	}
 	return nil
-}
-
-const unattendedUpdateIntegrationMessage = "Skipped agent integration refresh in unattended mode. Run preloop update interactively to refresh integrations."
-
-func repairCurrentCLI(cmd *cobra.Command, unattended bool) error {
-	err := errors.Join(reconcileRuntimePackages(cmd), repairUpdatedClaudeEnrollment(cmd))
-	if unattended {
-		fmt.Fprintln(cmd.OutOrStdout(), unattendedUpdateIntegrationMessage)
-	}
-	return err
 }
 
 // Use the installed release's service templates and defaults, rather than
@@ -204,44 +191,15 @@ func runUpdateRunner(cmd *cobra.Command, args []string) error {
 		}
 		return nil
 	}
-	yes, _ := cmd.Flags().GetBool("yes")
-	tty := loginTerminal()
-	if yes || !tty {
-		fmt.Fprintln(out, "Runner not installed. Configure it with: preloop runner setup")
-		return nil
-	}
-	cfg, err := config.Resolve(FlagToken, FlagURL)
-	if err != nil || strings.TrimSpace(cfg.AccessToken) == "" {
-		fmt.Fprintln(out, "Log in first with: preloop login; then run preloop runner setup")
-		return nil
-	}
-	return performRunnerSetup(runnerSetupRequest{
-		Out: out, In: cmd.InOrStdin(), Policy: fetchRunnerPolicy(), Instance: cfg.APIURL, TTY: &tty,
-		Env: runnerSetupEnv{
-			Force:       true,
-			TokenAuth:   strings.TrimSpace(FlagToken) != "",
-			EnvAuth:     strings.TrimSpace(os.Getenv(config.EnvToken)) != "",
-			NoRunnerEnv: os.Getenv("PRELOOP_NO_RUNNER") == "1",
-		},
-	})
+	fmt.Fprintln(out, "Runner not installed. Configure it with: preloop runner setup")
+	return nil
 }
 
-// Keep buffered input across phases so prompts cannot consume later answers.
-// Attempt agent setup even if runner refresh fails.
+// Runtime maintenance is independent of onboarding. It must not re-enroll
+// agents or rewrite their gateway credentials as part of a CLI upgrade.
 func runUpdateSetup(cmd *cobra.Command, args []string) error {
-	cmd.SetIn(bufio.NewReader(cmd.InOrStdin()))
-	runtimeErr := reconcileRuntimePackages(cmd)
-	runnerErr := errors.Join(runtimeErr, runUpdateRunner(cmd, args), repairUpdatedClaudeEnrollment(cmd))
-	yes, _ := cmd.Flags().GetBool("yes")
-	if yes || !loginTerminal() || strings.TrimSpace(FlagToken) != "" ||
-		strings.TrimSpace(os.Getenv(config.EnvToken)) != "" {
-		fmt.Fprintln(cmd.OutOrStdout(), unattendedUpdateIntegrationMessage)
-		return runnerErr
-	}
-	return errors.Join(runnerErr, updateAgentIntegrations(cmd))
+	return errors.Join(reconcileRuntimePackages(cmd), runUpdateRunner(cmd, args))
 }
-
-var updateAgentIntegrations = updateAgentIntegrationsFromState
 
 var verifyUpdatedRunner = func(ctx context.Context) error {
 	deadline := time.Now().Add(20 * time.Second)
@@ -269,26 +227,4 @@ var verifyUpdatedRunner = func(ctx context.Context) error {
 		}
 	}
 	return fmt.Errorf("replacement runner service did not start; run preloop runner status")
-}
-
-func repairUpdatedClaudeEnrollment(cmd *cobra.Command) error {
-	path, err := approvalHookConfigPath(permissionSourceClaudeCode)
-	if err != nil {
-		return err
-	}
-	agent := AgentConfig{Name: claudeCodeSubscriptionAgentName, ConfigPath: path}
-	state, err := readLocalEnrollmentState(agent)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if err := repairClaudeSubscriptionHooks(state); err != nil {
-		return fmt.Errorf("could not update Claude Code subscription hooks: %w", err)
-	}
-	agent.RuntimePrincipalID = state.RuntimePrincipalID
-	observeClaudeSetupTokenExpiry(agent, state)
-	printClaudeSetupTokenExpiry(cmd.ErrOrStderr(), state)
-	return nil
 }
