@@ -146,6 +146,8 @@ export function withoutApprovalMetadata(
     [APPROVAL_SOURCE_KEY]: _source,
     [APPROVAL_REPOSITORY_KEY]: _repository,
     [APPROVAL_ORIGIN_KEY]: _origin,
+    _preloop_sealed_args: _sealedArgs,
+    _preloop_policy_held_args: _heldArgs,
     ...displayArgs
   } = toolArgs;
   return displayArgs;

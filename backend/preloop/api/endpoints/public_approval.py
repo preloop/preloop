@@ -137,14 +137,24 @@ def _to_public_request(
     approval_request: ApprovalRequest, events: Sequence[ApprovalEvent]
 ) -> ApprovalRequestPublic:
     """Build the token-page payload, redacting secrets and identities."""
-    tool_args = approval_request.tool_args or {}
+    from preloop.services.approval_review import policy_review
+
+    review = policy_review(approval_request)
+    tool_args = {} if review else approval_request.tool_args or {}
+    context = _public_rule_context(approval_request)
+    if review:
+        context = {
+            "source": approval_request.rule_context["source"],
+            "rule_name": review.rule,
+            "explanation": review.reason,
+        }
     schema, items = question_form(tool_args)
     options = tool_args.get("options") if isinstance(tool_args, dict) else None
     return ApprovalRequestPublic(
         id=str(approval_request.id),
         tool_name=approval_request.tool_name,
         tool_args=redact_dict(tool_args),
-        agent_reasoning=approval_request.agent_reasoning,
+        agent_reasoning=None if review else approval_request.agent_reasoning,
         execution_notice=_text_or_none(
             getattr(approval_request, "execution_notice", None)
         ),
@@ -159,8 +169,10 @@ def _to_public_request(
         auto_approved_reason=_text_or_none(
             getattr(approval_request, "auto_approved_reason", None)
         ),
-        summary=_text_or_none(getattr(approval_request, "summary", None)),
-        rule_context=_public_rule_context(approval_request),
+        summary=review.question
+        if review
+        else _text_or_none(getattr(approval_request, "summary", None)),
+        rule_context=context,
         is_question=bool(isinstance(tool_args, dict) and tool_args.get("is_question")),
         question=_text_or_none(
             tool_args.get("question") if isinstance(tool_args, dict) else None

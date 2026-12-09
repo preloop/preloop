@@ -332,6 +332,49 @@ describe('SubscriptionsView', () => {
     });
   }
 
+  // protects: forwarded seats / fails_when: no stored login hides the quota / no_claim: live headers.
+  it('renders forwarded seat windows when the account has no logins', async () => {
+    stub({
+      subscriptions: [],
+      provider_subscriptions: [
+        {
+          id: 'team',
+          provider_label: 'Claude',
+          seats: [
+            {
+              id: 'seat-a',
+              login_ids: [],
+              identity_source: 'provider_profile',
+              assigned_user: null,
+              windows: [
+                {
+                  key: '7d',
+                  label: 'Weekly',
+                  used_percent: 61,
+                  state: 'current',
+                  observed_at: '2026-12-01T10:00:00Z',
+                  source: 'gateway_headers',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      providers: PROVIDERS,
+    });
+    const el = await fixture<SubscriptionsView>(
+      html`<subscriptions-view></subscriptions-view>`
+    );
+    await waitUntil(() => text(el).includes('Cursor publishes'));
+    const row = el.shadowRoot!.querySelector('[data-seat="seat-a"]');
+    expect(row?.textContent).to.contain('61% used');
+    expect(row?.textContent).to.contain('Gateway headers');
+    expect(
+      row?.querySelector('[role="meter"]')?.getAttribute('aria-valuenow')
+    ).to.equal('61');
+    expect(text(el)).not.to.contain('No subscription logins yet');
+  });
+
   async function renderQuotaFixture(
     windows: Record<string, unknown>[],
     idleDays: number | null = null,
@@ -367,6 +410,49 @@ describe('SubscriptionsView', () => {
     );
     return el;
   }
+
+  // protects: independent window freshness / fails_when: old scoped data looks current / no_claim: live source.
+  it('shows when recent and stale windows were read and names their individual sources', async () => {
+    const now = Date.now();
+    const el = await renderQuotaFixture([
+      {
+        key: '5h',
+        label: '5-hour',
+        state: 'recent',
+        source: 'provider_api',
+        used_percent: 40,
+        observed_at: new Date(now - 2 * 3600000).toISOString(),
+      },
+      {
+        key: '7d',
+        label: 'Weekly',
+        state: 'stale',
+        source: 'device',
+        used_percent: 61,
+        observed_at: new Date(now - 2 * 86400000).toISOString(),
+      },
+      {
+        key: '7d_oi',
+        label: 'Weekly (some models)',
+        state: 'current',
+        source: 'derived',
+        used_percent: 10,
+        observed_at: new Date(now).toISOString(),
+      },
+    ]);
+    const recent = el.shadowRoot!.querySelector('[data-window="5h"]')!;
+    const stale = el.shadowRoot!.querySelector('[data-window="7d"]')!;
+    const current = el.shadowRoot!.querySelector('[data-window="7d_oi"]')!;
+    expect(recent.textContent?.replace(/\s+/g, ' ')).to.include(
+      'Read 2h ago · Provider API'
+    );
+    expect(stale.textContent?.replace(/\s+/g, ' ')).to.include(
+      'Stale · read 2d ago · Device'
+    );
+    expect(current.textContent?.replace(/\s+/g, ' ')).to.include(
+      'Read just now · Derived'
+    );
+  });
 
   // protects=reset copy; fails_when=old percentage or meter shown; no_claim=provider time.
   it('shows the reset date without the old meter or percentage', async () => {

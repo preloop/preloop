@@ -430,8 +430,7 @@ async def test_the_decide_endpoints_attribute_without_blocking(
 ):
     """approve/decline/cancel are async, so attribution runs on their session.
 
-    Four awaited statements, not four blocking ones on the event loop: the
-    agent, the key, the session, and the run joined to its flow.
+    Attribution awaits one statement per group, including the requester.
     """
     world = attributed_world
     request = _request(
@@ -448,12 +447,16 @@ async def test_the_decide_endpoints_attribute_without_blocking(
             _scalar_result([world.api_key]),
             _scalar_result([world.session]),
             MagicMock(all=MagicMock(return_value=[(world.execution, world.flow)])),
+            _scalar_result(
+                [models.User(id=world.api_key.user_id, full_name="Jane Doe")]
+            ),
         ]
     )
 
     await attributed_async(db, request)
 
-    assert db.execute.await_count == 4
+    assert db.execute.await_count == 5
+    assert request.requester_name == "Jane Doe"
     assert request.agent.name == "Claude Code (laptop)"
     assert request.api_key.name == "claude-code-laptop"
     assert request.session.subject == "feature/attribution"
@@ -482,7 +485,7 @@ def test_a_page_of_requests_is_attributed_in_one_batch(db_session, attributed_wo
     Counted, not assumed: asserting only the resolved names would pass just as
     happily if this degenerated into four queries per row, which is the whole
     property the batching exists for. A page costs one statement per kind of
-    id present, four at most.
+    id present, five at most.
     """
     world = attributed_world
     requests = [
@@ -499,7 +502,7 @@ def test_a_page_of_requests_is_attributed_in_one_batch(db_session, attributed_wo
     with _counting_statements(db_session) as statements:
         attach_attribution(db_session, requests)
 
-    assert len(statements) == 4, statements
+    assert len(statements) == 5, statements
     assert all(r.agent.name == "Claude Code (laptop)" for r in requests)
     assert all(r.api_key.name == "claude-code-laptop" for r in requests)
     assert all(r.session.subject == "feature/attribution" for r in requests)

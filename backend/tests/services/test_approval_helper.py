@@ -205,6 +205,7 @@ class TestRequireApprovalWorkflowErrors:
 class TestRequireApprovalSuccess:
     """Test cases for successful approval flow."""
 
+    @pytest.mark.parametrize("sensitive_hold", [False, True])
     async def test_approval_granted_returns_true(
         self,
         tool_config,
@@ -212,8 +213,10 @@ class TestRequireApprovalSuccess:
         approval_request,
         approval_condition,
         mock_context,
-    ):
+        sensitive_hold: bool,
+    ) -> None:
         """Test that granted approval allows execution."""
+        approval_workflow.async_approval_enabled = sensitive_hold
         mock_db = create_mock_db_session()
         # Set up mock responses
         mock_config_result = AsyncMock()
@@ -263,6 +266,11 @@ class TestRequireApprovalSuccess:
                 return_value=mock_approval_service,
             ),
             patch(
+                "preloop.services.approval_window.should_park",
+                return_value=sensitive_hold,
+            ),
+            patch("preloop.services.approval_helper._park_and_build_payload") as park,
+            patch(
                 "preloop.services.approval_helper.os.getenv",
                 return_value="http://test",
             ),
@@ -273,8 +281,19 @@ class TestRequireApprovalSuccess:
                 account_id="account_123",
                 arguments={"arg": "value"},
                 ctx=mock_context,
+                rule_context=(
+                    {"source": "sensitive_data_rule", "target": "tool.args"}
+                    if sensitive_hold
+                    else None
+                ),
             )
 
+        park.assert_not_awaited()
+        context = mock_approval_service.create_and_notify.call_args.kwargs[
+            "rule_context"
+        ]
+        assert context.get("original_call_only", False) is sensitive_hold
+        assert context["mcp_execution"] == "inline"
         assert approved is True
         assert error == ""
         # Verify progress was reported

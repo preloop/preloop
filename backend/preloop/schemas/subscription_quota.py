@@ -6,7 +6,10 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, computed_field
 
+from preloop.models import models
+
 IDLE_AFTER_DAYS = 14
+WindowState = Literal["current", "recent", "stale", "reset"]
 
 
 class SubscriptionQuotaWindow(BaseModel):
@@ -19,7 +22,9 @@ class SubscriptionQuotaWindow(BaseModel):
         None, description="Opaque provider scope identifier."
     )
     at_limit: Optional[bool] = None
-    state: Literal["current", "reset"]
+    source: models.QuotaSource
+    remaining_percent: float | None
+    state: WindowState
     used_percent: Optional[float] = Field(None, description="0 to 100.")
     resets_at: Optional[datetime] = None
     window_minutes: Optional[int] = None
@@ -29,9 +34,9 @@ class SubscriptionQuotaWindow(BaseModel):
 
 
 class SubscriptionQuotaRead(BaseModel):
-    """Latest quota observation for one credential."""
+    """Latest seat reading, also returned on each attached login."""
 
-    source: str = Field(..., description="'gateway_headers'.")
+    source: str = Field(..., description="Source of the latest seat reading.")
     status: Optional[str] = None
     windows: List[SubscriptionQuotaWindow]
     details: Dict[str, Any] = Field(default_factory=dict)
@@ -80,6 +85,7 @@ class ProviderSeatRead(BaseModel):
     email: str | None
     assigned_user: SubscriptionPerson | None
     identity_source: str
+    windows: list[SubscriptionQuotaWindow] = Field(default_factory=list)
     login_ids: list[str] = Field(
         default_factory=list, description="Credential secret reference ids."
     )

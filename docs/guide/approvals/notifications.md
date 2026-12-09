@@ -42,9 +42,10 @@ Each linked chat connection has its own approval switch, delivery history, and t
 
 ## Email
 
-Every approval email includes the tool name, formatted arguments, the agent's reasoning (if provided), and direct **Approve** / **Decline** links.
-
-The links carry a secure token, so no login is required: click, decide, done. Sensitive argument values are redacted before they are included (see [Redaction](../../security/redaction.md)).
+Standard tool approval emails include the tool name, redacted arguments, the
+agent's reasoning when available, and a review link. Policy holds use the
+[held-content rules below](#policy-held-content). See
+[Redaction](../../security/redaction.md).
 
 ```
 Subject: Approval Required: pay
@@ -54,8 +55,35 @@ Arguments:
   - recipient: alice@example.com
   - amount: $1,000
 
-[Approve] [Decline]
+[Review Request]
 ```
+
+## Policy-held content
+
+Model I/O and sensitive-data holds show the approval question, matched rule
+and reason across channels.
+
+| Channel | What the approver sees |
+|---------|------------------------|
+| Console | The full held prompt, response, tool arguments or tool result while the request is pending, subject to approval access. |
+| Slack DM | Linked, eligible approvers receive a bounded excerpt with the flagged span highlighted and a link to the console. Shared channels and webhook messages show the question and metadata with a review link. |
+| Mobile and watch push | Devices paired with an active decision-capable credential can receive an excerpt in the push body, with brackets around the flagged span where available. Tapping the notification opens the request. Other registered devices get metadata. Display length and mirroring depend on the device and notification settings. |
+| Email | The question, rule, reason and a sign-in link by default. Eligible recipients can receive a bounded excerpt when their account opts in. |
+| Public link | The question, rule and reason. Sign in to the console to review the held content. |
+
+Accounts can opt in to email excerpts with
+`PATCH /api/v1/account/details` and `{"approval_email_held_content": true}`.
+The setting requires account management permission. Set it to `false` to
+stop including excerpts in new emails. Mailboxes can keep, forward and archive
+messages after the decision. Use `approver_view: redacted` on a policy rule
+to keep the original out of all approval views and notifications.
+
+Preloop removes the encrypted original from the approval record when the request
+resolves. Slack and push providers and devices may retain notification copies
+beyond that point. Excerpts may also be visible in lock-screen and watch
+previews according to device settings. Slack DM updates remove the excerpt from
+the active message when the worker reconciles the decision, subject to provider
+availability and retention.
 
 ---
 
@@ -106,8 +134,8 @@ forwards the environment with each iOS push.
 ## Slack and Mattermost
 
 Link-only Slack and Mattermost notifications post to an **incoming webhook**
-configured per approval workflow. The **Review** button opens the token-based
-approval page.
+configured per approval workflow. The **Review** button opens the approval
+page. Policy holds direct reviewers to the signed-in console.
 
 Tool-call messages show the requesting agent or API key, the tool, a short
 preview of redacted arguments, and the matched rule and explanation when

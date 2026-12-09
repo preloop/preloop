@@ -146,7 +146,10 @@ def content_text(content: Any) -> str:
 
 
 def extract_request_segments(
-    messages: Optional[Sequence[Any]], payload: Optional[Dict[str, Any]] = None
+    messages: Optional[Sequence[Any]],
+    payload: Optional[Dict[str, Any]] = None,
+    *,
+    normalize: bool = True,
 ) -> List[Segment]:
     """Segments of a normalized chat request, in order.
 
@@ -158,6 +161,7 @@ def extract_request_segments(
     Args:
         messages: Normalized chat messages.
         payload: The request payload.
+        normalize: Return the classifier input, or original text at the same positions.
 
     Returns:
         Every non-empty segment, assistant segments included (callers drop
@@ -178,8 +182,11 @@ def extract_request_segments(
         raw_input = payload.get("input")
         if isinstance(raw_input, str):
             raw.append((ROLE_USER, raw_input))
-    cleaned = [(role, normalize_text(text)) for role, text in raw]
-    cleaned = [(role, text) for role, text in cleaned if text]
+    cleaned = []
+    for role, text in raw:
+        normalized = normalize_text(text)
+        if normalized:
+            cleaned.append((role, normalized if normalize else text))
     total = len(cleaned)
     return [
         Segment(role=role, index=index, total=total, text=text)

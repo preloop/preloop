@@ -1,11 +1,4 @@
-"""Latest observed quota windows for one subscription credential.
-
-One row per stored subscription-OAuth credential (``SecretReference``). The
-model gateway merges quota headers by window key from proxied responses,
-so it always holds the provider's most recent statement of how much of each
-usage window (5-hour, weekly, ...) the login has spent. Several AI models can
-share one credential; they all update the same row.
-"""
+"""Legacy per-login quota readings retained for downgrade."""
 
 from __future__ import annotations
 

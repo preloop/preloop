@@ -10667,50 +10667,53 @@ class OpenAIGatewayService:
     ) -> None:
         """Store the quota windows a subscription response reported.
 
-        Keyed by the model's credential secret, so every model sharing one
-        login updates one row. Never raises: a failed write is logged and
-        rolled back, and the request it rode on is unaffected.
-
         Args:
             ai_model: Model that served the request.
             headers: Rate-limit headers captured from the upstream response.
             observed_at: When those headers arrived, not when this runs.
             agent_name: Agent or principal that sent the request.
         """
-        from preloop.models.crud import crud_subscription_quota
         from preloop.services import subscription_quota
 
-        secret_id = getattr(ai_model, "credentials_secret_id", None)
-        if secret_id is None:
-            return
         observation = subscription_quota.parse_quota_headers(headers, now=observed_at)
         if observation is None or not observation.windows:
             return
-        if not subscription_quota.should_record(str(secret_id), observation):
-            return
-        user_id = getattr(self.auth_context.user, "id", None)
         try:
-            crud_subscription_quota.record_observation(
-                self.db,
-                account_id=self.auth_context.account_id,
-                secret_reference_id=secret_id,
-                provider=observation.provider,
-                source=subscription_quota.SOURCE_GATEWAY_HEADERS,
-                windows=observation.windows,
-                status=observation.status,
-                details=observation.details,
-                observed_at=observed_at,
-                ai_model_id=getattr(ai_model, "id", None),
-                user_id=user_id,
-                agent_name=agent_name,
+            forwarded = self._seat_oauth_token() is not None
+            profile = self.auth_context.seat_profile if forwarded else None
+            if forwarded and (profile is None or observation.provider != "anthropic"):
+                return
+            secret_id = (
+                None if forwarded else getattr(ai_model, "credentials_secret_id", None)
             )
-            self.db.commit()
-        except Exception as exc:  # noqa: BLE001 - quota must not fail requests
+            if profile is None and secret_id is None:
+                return
+            reading = subscription_quota.GatewayQuotaReading(
+                account_id=self.auth_context.account_id,
+                model_id=getattr(ai_model, "id", None),
+                user_id=getattr(
+                    self.auth_context.gateway_subject, "linked_user_id", None
+                )
+                if forwarded
+                else getattr(self.auth_context.user, "id", None),
+                agent_name=agent_name,
+                observed_at=observed_at,
+                observation=observation,
+                profile=profile,
+                secret_id=secret_id,
+                secret_version=None
+                if forwarded
+                else getattr(ai_model, "credentials_version", None),
+            )
+            if self._owns_db_session:
+                subscription_quota.submit(self._db_bind.engine, reading)
+            else:
+                reading.persist(self.db)
+        except Exception as exc:
             logger.warning(
-                "Could not record subscription quota: error_type=%s",
+                "Could not capture subscription quota: error_type=%s",
                 type(exc).__name__,
             )
-            self.db.rollback()
 
     def _stash_forwardable_response_headers(self, headers: Any) -> None:
         """Keep upstream response headers Anthropic clients act on.

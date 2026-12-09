@@ -840,4 +840,11 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert device_hint.down_revision == final_merge.revision
     merge_identity = script.get_revision("20270212_login_merge_identity")
     assert merge_identity.down_revision == device_hint.revision
-    assert script.get_heads() == [merge_identity.revision]
+    seat_quota = script.get_revision("20270211_seat_quota_windows")
+    assert seat_quota.down_revision == final_merge.revision
+    subscription_merge = script.get_revision("20270213_sub_id_quota_merge")
+    assert set(subscription_merge.down_revision) == {
+        merge_identity.revision,
+        seat_quota.revision,
+    }
+    assert script.get_heads() == [subscription_merge.revision]

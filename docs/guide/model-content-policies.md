@@ -13,6 +13,13 @@ available on model I/O rules (see [Notify-only rules](#notify-only-rules)).
 This is policy on Preloop-governed traffic. It is not a standalone
 guardrail product.
 
+Model I/O approvals show the destination model, the matched rule, and the
+held prompt segments or response in the authenticated console. Classifier
+holds highlight the flagged segments. The original is encrypted until the
+request is decided. Set `approver_view: redacted` on a rule to show metadata
+only. A classifier-bound rule inherits the classifier's setting unless the
+rule overrides it.
+
 ## Targets
 
 Use these stable names:
@@ -236,7 +243,7 @@ sensitive_data:
     - id: patient-tools
       scope: {agents: [], tools: [get_patient_record], servers: [ehr]}
       keep_fields: ["$.consent_id", "$.call.id"]   # dotted keys, [n], [*]
-      approver_view: redacted                       # redacted | original_until_decided
+      approver_view: redacted                       # default for reference-only rules
 ```
 
 A path that starts with `$result` instead of `$` reads the tool result.
@@ -275,15 +282,13 @@ record carries its `salt_id`, so a rotation leaves old records verifiable. `POST
 fingerprint for the caller's account without storing it. The audit chain
 export lists the account's salt ids and never a salt.
 
-Approvals: with `approver_view: redacted` the approver sees the reference
-record. With `original_until_decided` the raw arguments stay encrypted on
-the pending row, are returned by
-`GET /api/v1/approval-requests/{id}/original-args` (console, decide
-permission) while pending, and are deleted in the same transaction as the
-decision. Emails, webhooks and push payloads never carry them. An
-asynchronous post-approval replay of a reference-only call cannot
-reconstruct the arguments and reports that; the in-process approval wait
-keeps the original in memory and is unaffected.
+Reference-only rules show the reference record by default. Set
+`approver_view: original_until_decided` to make the encrypted original
+available to authenticated approvers while pending. The decision transaction
+deletes the copy. Email, webhooks and push notifications carry the redacted
+record. An asynchronous reference-only replay cannot reconstruct the
+arguments after the decision. An in-process wait keeps the original in memory.
+
 
 Retention and legal holds: reference records follow the existing
 retention of their store; a legal hold keeps the records but cannot

@@ -26,6 +26,7 @@ from preloop.models.crud import (
     crud_user,
 )
 from preloop.models.crud.oauth_mcp_token import crud_oauth_mcp_access_token
+from preloop.services.claude_profile import SeatProfile
 from preloop.services.gateway_upstream_identity import GatewaySubjectRef
 from preloop.services.gateway_execution import (
     GatewayApiKeySnapshot,
@@ -66,6 +67,7 @@ class ModelGatewayAuthContext:
     # upstream so the request stays on the seat's own subscription.
     claude_org_connection_id: Any | None = None
     seat_oauth_token: str | None = field(default=None, repr=False)
+    seat_profile: SeatProfile | None = None
 
     @property
     def account_id(self) -> Any:
@@ -147,6 +149,7 @@ class ModelGatewayAuthContext:
             idp_provider_id=self.idp_provider_id,
             claude_org_connection_id=self.claude_org_connection_id,
             seat_oauth_token=self.seat_oauth_token,
+            seat_profile=self.seat_profile,
         )
 
 

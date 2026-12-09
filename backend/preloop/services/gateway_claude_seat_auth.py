@@ -519,6 +519,7 @@ async def _build_context(
         auth_method=AUTH_METHOD_CLAUDE_SEAT,
         claude_org_connection_id=connection["id"],
         seat_oauth_token=token,
+        seat_profile=profile,
     )
 
 
