@@ -440,16 +440,21 @@ def test_serial_lane_uses_only_selected_files_without_xdist(
     assert calls == [[sys.executable, "-m", "pytest", files[0]]]
 
 
-def test_full_shard_fits_the_timeout_on_two_vcpu_private_runners() -> None:
-    """A shard packed to capacity still ends inside the ten-minute timeout.
+def test_planned_shards_fit_the_timeout_on_two_vcpu_private_runners() -> None:
+    """Every planned shard ends inside the ten-minute timeout on private runners.
 
     Two xdist workers on the two-vCPU AWS pool measured as low as 1.4
-    case-seconds per wall second (run 48179847778); at the former 2.0 planning
-    rate, full shards needed ~11 minutes there.
+    case-seconds per wall second (run 48179847778); packed at the former 2.0,
+    full shards needed ~11 minutes there.
     """
-    capacity = (
-        sharding.JOB_BUDGET - sharding.HOSTED_OVERHEAD - sharding.SQLALCHEMY_CHECK
-    ) * sharding.WORKER_RATE
+    durations = json.loads((ROOT / ".github/backend-shard-durations.json").read_text())
+    plan = sharding.budget_plan(sharding.discover_files(ROOT), durations, ROOT)
     slowest_private_rate = 1.4
-    wall = sharding.HOSTED_OVERHEAD + sharding.SQLALCHEMY_CHECK
-    assert wall + capacity / slowest_private_rate <= 600
+    for shard in plan["shards"]:
+        rate = 1.0 if shard["serial"] else slowest_private_rate
+        wall = (
+            sharding.HOSTED_OVERHEAD
+            + sharding.SQLALCHEMY_CHECK
+            + shard["seconds"] / rate
+        )
+        assert wall <= 600, shard["files"][:3]

@@ -108,8 +108,8 @@ def test_codeql_scans_shipped_code_without_test_suites() -> None:
     config = yaml.safe_load((root / config_path).read_text())
     ignored = config["paths-ignore"]
     assert "backend/tests" in ignored
-    for shipped in ("backend", "backend/preloop", "frontend", "frontend/src", "cli"):
-        assert not any(
-            shipped == path or shipped.startswith(path.rstrip("/") + "/")
-            for path in ignored
-        ), shipped
+    # Only test suites and vendored dependencies may be ignored: any entry
+    # outside them (e.g. ``backend/preloop/api``) drops production code.
+    for path in ignored:
+        parts = path.strip("/").split("/")
+        assert parts[-1] in {"tests", "manual_tests", "node_modules"}, path
