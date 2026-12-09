@@ -20,6 +20,7 @@ from preloop.config import settings
 from preloop.models import models
 from preloop.models.schemas.approval_request import utc_isoformat
 from preloop.models.crud.approval_request import NoteApprovalLimitError
+from preloop.services.approval_attribution import CallerAttribution
 from preloop.services.approval_outcome import (
     ApprovalOutcome,
     mcp_approval_outcomes,
@@ -376,6 +377,8 @@ async def require_approval(
     mcp_server_id: Optional[str] = None,
     item_columns: Optional[dict] = None,
     file_only: bool = False,
+    held_content: Optional[dict] = None,
+    caller_attribution: Optional[CallerAttribution] = None,
 ) -> Tuple[bool, str]:
     """Check if tool requires approval and wait for decision with streaming.
 
@@ -412,6 +415,8 @@ async def require_approval(
         item_columns: Human-item columns (services/human_items.py) written on
                       the request right after it is created. None for every
                       approval and for accounts without human items.
+        held_content: Original policy-held content for authenticated pending review.
+        caller_attribution: Authenticated gateway caller, when outside MCP.
         file_only: Return as soon as the request exists, with
                       ``{"status": "filed", "request_id": ...}`` as the
                       message, instead of waiting for a decision. Used for
@@ -763,7 +768,7 @@ async def require_approval(
                 current_caller_attribution,
             )
 
-            caller = current_caller_attribution()
+            caller = caller_attribution or current_caller_attribution()
 
             # Resolve the decision window before the request exists, because
             # expires_at is what a human is actually racing. Precedence: the
@@ -826,6 +831,11 @@ async def require_approval(
                         rule_context=rule_context,
                         timeout_seconds=window.seconds,
                         server_name=server_name,
+                        **(
+                            {"held_content": held_content}
+                            if held_content is not None
+                            else {}
+                        ),
                     )
 
                 # Extract every value needed past this point into plain

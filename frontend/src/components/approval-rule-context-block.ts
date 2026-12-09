@@ -166,7 +166,7 @@ export class ApprovalRuleContextBlock extends LitElement {
       parts.push(`injection ${summary['injection.score']}`);
     }
     if (summary['moderation.flagged']) {
-      parts.push('moderation');
+      parts.push('Content moderation flagged this request');
     }
     return parts.join(', ');
   }
@@ -221,11 +221,9 @@ export class ApprovalRuleContextBlock extends LitElement {
             : nothing
         }
         ${
-          context.detector_summary
-            ? html`<div class="rule-expression">
-                ${Object.entries(context.detector_summary)
-                  .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
-                  .join(' ')}
+          this.detectorHint(context)
+            ? html`<div class="rule-explanation">
+                ${this.detectorHint(context)}
               </div>`
             : nothing
         }

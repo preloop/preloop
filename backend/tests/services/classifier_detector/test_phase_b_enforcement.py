@@ -387,9 +387,7 @@ def test_approved_segment_does_not_ask_again_in_the_same_session(
 
 
 def test_approval_ticket_is_metadata_only(pool: ClassifierPool) -> None:
-    """protects=section 7 metadata-only approver view; fails_when=the ticket
-    lacks rule, classifier, category, confidence, role, position and sizes,
-    or carries text; no_claim=original_until_decided (not offered in v1)."""
+    """The durable ticket carries detector metadata without original text."""
     from preloop.services.model_content_policy import _approval_arguments
 
     rt = runtime(_messages({"role": "user", "content": CANARY}), binding(), pool=pool)
@@ -412,6 +410,28 @@ def test_approval_ticket_is_metadata_only(pool: ClassifierPool) -> None:
     ):
         assert key in summary, key
     assert CANARY not in repr(ticket)
+
+
+def test_classifier_hold_exposes_only_flagged_segments(pool: ClassifierPool) -> None:
+    """The pending display uses flagged positions and honors redacted mode."""
+    from preloop.services.model_content_policy import _held_model_content
+
+    messages = _messages(
+        {"role": "user", "content": "Generic request"},
+        {"role": "user", "content": CANARY},
+    )
+    rt = runtime(messages, binding(), pool=pool)
+    segments = [(item.index, item.role, item.text) for item in rt.segments]
+
+    decision = _evaluate([rule("require_approval")], rt, record=False)
+    assert _held_model_content(decision, segments, None) == {
+        "segments": [{"role": "user", "text": CANARY, "flagged": True, "spans": []}]
+    }
+    hidden_rule = rule("require_approval").model_copy(
+        update={"approver_view": "redacted"}
+    )
+    decision = _evaluate([hidden_rule], rt, record=False)
+    assert _held_model_content(decision, segments, None) is None
 
 
 def test_canary_never_reaches_logs(

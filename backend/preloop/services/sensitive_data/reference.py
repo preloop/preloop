@@ -48,6 +48,7 @@ REFERENCE_MARKER = "_preloop_reference"
 #: Key under which the encrypted original arguments ride on a pending
 #: approval when ``approver_view`` is ``original_until_decided``.
 SEALED_ARGS_KEY = "_preloop_sealed_args"
+POLICY_HELD_ARGS_KEY = "_preloop_policy_held_args"
 #: Schema tag written into every record.
 RECORD_SCHEMA = "preloop.sensitive_data.reference/v1"
 HMAC_DOMAIN = b"preloop.sensitive_data.reference/v1\n"
@@ -651,7 +652,9 @@ def tool_args_for_replay(stored: Any) -> Any:
                 "Re-issue the tool call while the approval is pending."
             )
         return unsealed
-    if is_reference_record(stored):
+    if is_reference_record(stored) or (
+        isinstance(stored, dict) and stored.get(POLICY_HELD_ARGS_KEY)
+    ):
         raise RuntimeError(
             "This approval is reference-only: the original arguments were "
             "never stored, so the call cannot be replayed asynchronously. "

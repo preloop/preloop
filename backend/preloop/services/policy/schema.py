@@ -895,6 +895,13 @@ class SensitiveDataScope(BaseModel):
         return True
 
 
+class ApproverView(str, Enum):
+    """What an approver can see while a request is pending."""
+
+    REDACTED = "redacted"
+    ORIGINAL_UNTIL_DECIDED = "original_until_decided"
+
+
 class SensitiveDataRule(BaseModel):
     """One rule: which payloads to scan, for which types, and what to do.
 
@@ -918,6 +925,13 @@ class SensitiveDataRule(BaseModel):
     )
     action: ConditionAction = Field(
         ..., description="notify, deny, require_approval or redact"
+    )
+    approver_view: Optional[ApproverView] = Field(
+        None,
+        description=(
+            "Pending content visibility override. Defaults to the classifier "
+            "setting or original_until_decided."
+        ),
     )
     approval_workflow: Optional[str] = Field(
         None, description="Approval workflow name for require_approval"
@@ -1119,13 +1133,6 @@ class SensitiveDataRule(BaseModel):
         return str(getattr(self.action, "value", self.action))
 
 
-class ApproverView(str, Enum):
-    """What an approver sees for a reference-only call."""
-
-    REDACTED = "redacted"
-    ORIGINAL_UNTIL_DECIDED = "original_until_decided"
-
-
 #: JSONPath subset for ``keep_fields``: dotted keys, ``[n]`` and ``[*]``.
 #: ``$result`` as the root reads the tool result instead of the arguments.
 KEEP_FIELD_RE = re.compile(
@@ -1161,7 +1168,7 @@ class ReferenceOnlyRule(BaseModel):
         ),
     )
     approver_view: ApproverView = Field(
-        ApproverView.REDACTED,
+        ApproverView.ORIGINAL_UNTIL_DECIDED,
         description=(
             "redacted: approvers see the reference record. "
             "original_until_decided: the raw arguments are kept encrypted on "
@@ -1367,6 +1374,13 @@ class ModelIORule(BaseModel):
     target: ModelIOTarget = Field(..., description="model.request or model.response")
     enabled: bool = Field(True, description="Whether this rule is evaluated")
     description: Optional[str] = Field(None, description="Human-readable description")
+    approver_view: Optional[ApproverView] = Field(
+        None,
+        description=(
+            "Pending content visibility override. Defaults to the classifier "
+            "setting or original_until_decided."
+        ),
+    )
     approval_workflow: Optional[str] = Field(
         None, description="Approval workflow name for require_approval"
     )

@@ -50,6 +50,7 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from preloop.models.crud import crud_account, crud_approval_workflow
 from preloop.services.audit.async_writer import outbox_enabled
+from preloop.services.approval_attribution import CallerAttribution
 from preloop.services.approval_rule_context import (
     SOURCE_MODEL_IO_RULE,
     build_rule_context,
@@ -177,6 +178,7 @@ class ModelIODecision:
     #: Classifier outcome behind a classifier match (#2760). Metadata only;
     #: used to store a per-segment approval once the hold is approved.
     classifier: Optional[Any] = field(default=None, repr=False)
+    show_held_content: bool = True
 
     def upstream_redaction_segments(self) -> List[tuple[int, Optional[str]]]:
         """Segments to replace upstream, first hit's category per index."""
@@ -1199,6 +1201,9 @@ def evaluate_model_io(
                 text_sha256=digest,
                 expression=condition.expression,
                 classifier=hit_outcome,
+                show_held_content=_show_model_hold(
+                    rule, classifier_runtime if reads_classifier else None
+                ),
             )
             _record_blocking_hit(
                 record=record,
@@ -1706,7 +1711,11 @@ def _record_blocking_hit(
     if classifier_condition:
         excerpt = classifier_outcome.excerpt() if classifier_outcome else None
     else:
-        excerpt = build_excerpt(text, expression)
+        excerpt = (
+            None
+            if decision.action == "require_approval"
+            else build_excerpt(text, expression)
+        )
     if (
         classifier_outcome is not None
         and classifier_runtime is not None
@@ -1824,6 +1833,52 @@ def _gateway_error(provider: str, decision: ModelIODecision) -> ModelGatewayAPIE
     )
 
 
+def _show_model_hold(rule: ModelIORule, runtime: Any) -> bool:
+    """Resolve the rule's visibility override or the classifier default."""
+    if rule.approver_view is not None:
+        return rule.approver_view != "redacted"
+    binding = runtime.bindings.get(rule.classifier_name()) if runtime else None
+    return binding is None or binding.config.approver_view != "redacted"
+
+
+def _held_model_content(
+    decision: ModelIODecision,
+    segments: List[tuple[int, str, str]],
+    detector_config: Optional[DetectorConfig],
+) -> Optional[Dict[str, Any]]:
+    """Build the original segment payload for pending review."""
+    if not decision.show_held_content:
+        return None
+
+    from preloop.services.sensitive_data.detectors import detect
+
+    flagged = dict(decision.classifier.positions) if decision.classifier else {}
+    types = decision.detector_summary.get("pii.types_found") or []
+    content = []
+    for index, role, text in segments:
+        spans = (
+            [
+                [item.start, item.end]
+                for item in detect(
+                    text, (detector_config or DetectorConfig()).with_types(types)
+                )
+            ]
+            if types
+            else []
+        )
+        if flagged and index not in flagged and not spans:
+            continue
+        content.append(
+            {
+                "role": role,
+                "text": text,
+                "flagged": index in flagged,
+                "spans": spans,
+            }
+        )
+    return {"segments": content}
+
+
 def _approval_arguments(decision: ModelIODecision, target: str) -> Dict[str, Any]:
     """Approval ticket payload. Hash and detector summary, never raw text."""
     return {
@@ -1855,6 +1910,11 @@ async def hold_for_model_io_approval(
     target: str,
     decision: ModelIODecision,
     release_after_lookup: Optional[Callable[[], None]] = None,
+    model: Optional[str] = None,
+    requester: Optional[str] = None,
+    requester_user_id: Optional[UUID] = None,
+    held_content: Optional[Dict[str, Any]] = None,
+    caller_attribution: Optional[CallerAttribution] = None,
 ) -> bool:
     """Hold on the existing tool-approval workflow.
 
@@ -1891,22 +1951,32 @@ async def hold_for_model_io_approval(
         rule_name=decision.rule_description or decision.rule_id,
         expression=decision.expression,
         explanation=(
-            f"Model I/O rule {decision.rule_id} required approval. "
-            f"Detectors: {decision.detector_summary}"
+            "The model content policy requires approval to send this prompt."
+            if target == "model.request"
+            else "The model content policy requires approval to release this response."
         ),
         detector_summary=decision.detector_summary,
     )
 
     from preloop.services.approval_helper import require_approval
 
+    if requester_user_id is not None:
+        rule_context["requester_user_id"] = str(requester_user_id)
+    arguments = _approval_arguments(decision, target)
+    if model:
+        arguments["model"] = model
+    if requester:
+        arguments["requester"] = requester
     approved, _message = await require_approval(
         tool_name=target,
         tool_source="builtin",
         account_id=str(account_id),
-        arguments=_approval_arguments(decision, target),
+        arguments=arguments,
         halt_scope="gateway",
         workflow_id=workflow_id,
         rule_context=rule_context,
+        caller_attribution=caller_attribution,
+        **({"held_content": held_content} if held_content is not None else {}),
     )
     return approved
 
@@ -1986,11 +2056,22 @@ def _apply_decision(
     target: str,
     provider: str,
     before_provider: bool,  # noqa: ARG001 - reserved for audit context
+    model: Optional[str] = None,
+    segments: Optional[Callable[[], List[tuple[int, str, str]]]] = None,
 ) -> None:
     if decision.action in ("allow", NOTIFY_ACTION, REDACT_ACTION):
         # notify and redact proceed exactly like allow: no hold, no approval.
         return
     if decision.action == "require_approval":
+        auth = gateway.auth_context
+        key = getattr(auth, "api_key", None)
+        caller = CallerAttribution(
+            managed_agent_id=_uuid_or_none(
+                getattr(gateway, "_resolved_managed_agent_id", None)
+            ),
+            runtime_session_id=_uuid_or_none(_session_id_from_gateway(gateway)),
+            api_key_id=_uuid_or_none(getattr(key, "id", None)),
+        )
         approved = _await_model_io_hold(
             hold_for_model_io_approval(
                 db=gateway.db,
@@ -1998,6 +2079,19 @@ def _apply_decision(
                 target=target,
                 decision=decision,
                 release_after_lookup=getattr(gateway, "release_db_for_wait", None),
+                model=model,
+                requester=_agent_ref_from_gateway(gateway),
+                requester_user_id=_uuid_or_none(
+                    getattr(getattr(auth, "user", None), "id", None)
+                ),
+                caller_attribution=caller,
+                held_content=(
+                    _held_model_content(
+                        decision, segments(), _gateway_detector_config(gateway)
+                    )
+                    if segments and decision.show_held_content
+                    else None
+                ),
             )
         )
         if approved:
@@ -2193,6 +2287,16 @@ def enforce_request_policy(
         target="model.request",
         provider=provider,
         before_provider=True,
+        model=_requested_model_alias(payload, ai_model),
+        segments=lambda: (
+            [
+                (segment.index, segment.role, segment.text)
+                for segment in extract_request_segments(
+                    messages, payload, normalize=False
+                )
+            ]
+            or [(1, "user", text)]
+        ),
     )
     # Segments first: their positions refer to the request as it arrived.
     upstream_segments = decision.upstream_redaction_segments()
@@ -2239,6 +2343,8 @@ def enforce_response_policy(
         target="model.response",
         provider=provider,
         before_provider=False,
+        model=_requested_model_alias(payload, ai_model),
+        segments=lambda: [(1, "assistant", response_text or "")],
     )
 
 

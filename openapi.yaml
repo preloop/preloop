@@ -12245,16 +12245,10 @@ paths:
       - Approval Requests
       - approval_requests
       summary: Get Approval Original Args
-      description: 'Raw arguments of a pending reference-only approval (console only).
+      description: 'Return original content for an authenticated pending approval.
 
 
-        Available only while the request is pending and only when the
-
-        reference-only rule set ``approver_view: original_until_decided``. The
-
-        sealed copy is deleted at decision, so a decided request returns 404.
-
-        Email, webhook and push payloads never carry it.'
+        The original is encrypted until decision and excluded from notifications.'
       operationId: get_approval_original_args_api_v1_approval_requests__request_id__original_args_get
       security:
       - bearerAuth: []
@@ -40439,6 +40433,16 @@ components:
           - type: string
           - type: 'null'
           title: Answered By
+        requester_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Requester Name
+        server_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Server Name
         delivery_stale:
           type: boolean
           title: Delivery Stale
@@ -41282,6 +41286,13 @@ components:
       type: object
       title: ApprovalWorkflowUpdate
       description: Schema for updating approval workflow.
+    ApproverView:
+      type: string
+      enum:
+      - redacted
+      - original_until_decided
+      title: ApproverView
+      description: What an approver can see while a request is pending.
     ArtifactExcerpt:
       properties:
         text:
@@ -45195,12 +45206,7 @@ components:
       - redacted
       - original_until_decided
       title: ClassifierApproverView
-      description: 'What an approver sees on a classifier hold.
-
-
-        v1 ships metadata-only approvals (open decision 2 of #2760):
-
-        ``original_until_decided`` is reserved and rejected at validation.'
+      description: What an approver sees on a classifier hold.
     ClassifierCategory:
       properties:
         name:
@@ -45287,8 +45293,8 @@ components:
           default: true
         approver_view:
           $ref: '#/components/schemas/ClassifierApproverView'
-          description: What approvers see; only redacted in v1
-          default: redacted
+          description: Visibility of held content on a pending approval
+          default: original_until_decided
         keep_warm:
           type: boolean
           title: Keep Warm
@@ -45319,9 +45325,9 @@ components:
         \ sent in one call; longer text is\n        split on paragraph boundaries.\n\
         \    scan_roles: Message roles scanned on ``model.request``.\n    skip_local_destinations:\
         \ Skip the call when the destination model\n        is itself local.\n   \
-        \ approver_view: ``redacted`` only in v1.\n    keep_warm: Ping the model periodically\
-        \ so the weights stay loaded.\n    max_concurrency: Concurrent calls to the\
-        \ model for this classifier."
+        \ approver_view: Visibility of held content on a pending approval.\n    keep_warm:\
+        \ Ping the model periodically so the weights stay loaded.\n    max_concurrency:\
+        \ Concurrent calls to the model for this classifier."
     ClassifierEvalPredictionIn:
       properties:
         id:
@@ -64011,6 +64017,12 @@ components:
           - type: 'null'
           title: Description
           description: Human-readable description
+        approver_view:
+          anyOf:
+          - $ref: '#/components/schemas/ApproverView'
+          - type: 'null'
+          description: Pending content visibility override. Defaults to the classifier
+            setting or original_until_decided.
         approval_workflow:
           anyOf:
           - type: string

@@ -351,12 +351,27 @@ def _apply_answered_by(rows: Sequence[Any], deciders: Dict[Any, Any]) -> None:
         request.answered_by = _user_display_name(user) if user is not None else None
 
 
+def _requester_id(
+    request: Any, agents: Dict[Any, Any], api_keys: Dict[Any, Any]
+) -> Optional[uuid.UUID]:
+    """Resolve the owner from the request principal or its authenticated key."""
+    context = getattr(request, "rule_context", None) or {}
+    return (
+        _as_uuid(context.get("requester_user_id"))
+        or _as_uuid(getattr(api_keys.get(request.api_key_id), "user_id", None))
+        or _as_uuid(
+            getattr(agents.get(request.managed_agent_id), "owner_user_id", None)
+        )
+    )
+
+
 def _apply_attribution(
     rows: Sequence[Any],
     agents: Dict[Any, Any],
     api_keys: Dict[Any, Any],
     sessions: Dict[Any, Any],
     runs: Dict[Any, Any],
+    users: Dict[Any, Any],
 ) -> None:
     """Turn the loaded rows into summaries on each request.
 
@@ -364,6 +379,8 @@ def _apply_attribution(
     surface omits them rather than printing a generic label.
     """
     for request in rows:
+        user = users.get(_requester_id(request, agents, api_keys))
+        request.requester_name = _user_display_name(user) if user is not None else None
         agent = agents.get(request.managed_agent_id)
         request.agent = (
             ApprovalAgentSummary(
@@ -412,7 +429,7 @@ def attach_attribution(db: Session, requests: Sequence[Any]) -> List[Any]:
 
     Batched on purpose: the approvals list renders up to 50 rows, and four
     lookups per row would be 200 queries for one page. A page costs at most
-    four statements in total (agents, keys, sessions, runs joined to flows),
+    five statements in total (agents, keys, sessions, runs joined to flows, users),
     and fewer when a kind of id is absent from the whole page.
     """
     rows = [r for r in requests if r is not None]
@@ -426,10 +443,16 @@ def attach_attribution(db: Session, requests: Sequence[Any]) -> List[Any]:
         db, RuntimeSession, (r.runtime_session_id for r in rows), accounts
     )
     runs = _load_runs(db, (_as_uuid(r.execution_id) for r in rows), accounts)
-    deciders = _load_by_id(db, User, (_decider_id(r) for r in rows), accounts)
+    user_ids = {
+        user_id
+        for row in rows
+        for user_id in (_decider_id(row), _requester_id(row, agents, api_keys))
+        if user_id is not None
+    }
+    users = _load_by_id(db, User, user_ids, accounts)
 
-    _apply_attribution(rows, agents, api_keys, sessions, runs)
-    _apply_answered_by(rows, deciders)
+    _apply_attribution(rows, agents, api_keys, sessions, runs, users)
+    _apply_answered_by(rows, users)
     return list(requests)
 
 
@@ -439,7 +462,7 @@ async def attach_attribution_async(
     """Async twin of :func:`attach_attribution`.
 
     The decide endpoints are ``async def`` and already hold an async session,
-    so resolving attribution on the sync request session would run up to four
+    so resolving attribution on the sync request session would run up to five
     blocking queries on the event loop.
     """
     rows = [r for r in requests if r is not None]
@@ -459,12 +482,16 @@ async def attach_attribution_async(
     runs = await _load_runs_async(
         db, (_as_uuid(r.execution_id) for r in rows), accounts
     )
-    deciders = await _load_by_id_async(
-        db, User, (_decider_id(r) for r in rows), accounts
-    )
+    user_ids = {
+        user_id
+        for row in rows
+        for user_id in (_decider_id(row), _requester_id(row, agents, api_keys))
+        if user_id is not None
+    }
+    users = await _load_by_id_async(db, User, user_ids, accounts)
 
-    _apply_attribution(rows, agents, api_keys, sessions, runs)
-    _apply_answered_by(rows, deciders)
+    _apply_attribution(rows, agents, api_keys, sessions, runs, users)
+    _apply_answered_by(rows, users)
     return list(requests)
 
 

@@ -545,8 +545,9 @@ async def test_in_scope_proxied_call_leaves_no_payload_in_any_store(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reference_only", [True, False])
 async def test_original_until_decided_keeps_raw_args_sealed_until_decision(
-    mocker, salts
+    mocker, reference_only: bool, salts
 ) -> None:
     from preloop.services import approval_service as module
 
@@ -554,7 +555,9 @@ async def test_original_until_decided_keeps_raw_args_sealed_until_decision(
     config = _config(
         approver_view="original_until_decided", scope={"tools": ["get_patient_record"]}
     )
-    mocker.patch.object(storage, "resolve_config", return_value=config)
+    mocker.patch.object(
+        storage, "resolve_config", return_value=config if reference_only else None
+    )
     service = module.ApprovalService.__new__(module.ApprovalService)
     service.db = AsyncMock()
     service.db.add = MagicMock()
@@ -572,9 +575,11 @@ async def test_original_until_decided_keeps_raw_args_sealed_until_decision(
         tool_name="get_patient_record",
         tool_args=ARGS,
         timeout_seconds=60,
+        rule_context=None if reference_only else {"source": "sensitive_data_rule"},
     )
     stored = request.tool_args
-    assert is_reference_record(stored)
+    assert is_reference_record(stored) is reference_only
+    assert request.rule_context["has_held_content"] is True
     assert SEALED_ARGS_KEY in stored
     assert unseal_original(stored[SEALED_ARGS_KEY]) == ARGS
     # Notification payloads mask the sealed copy and never held the raw args.
@@ -586,7 +591,7 @@ async def test_original_until_decided_keeps_raw_args_sealed_until_decision(
         assert EMAIL not in blob and "P-77" not in blob
         assert payload[SEALED_ARGS_KEY] == "***REDACTED***"
     # Approver API returns the raw args while pending, 404 after.
-    from fastapi import HTTPException
+    from fastapi import HTTPException, Response
 
     from preloop.api.endpoints import approval_requests as api
 
@@ -594,9 +599,11 @@ async def test_original_until_decided_keeps_raw_args_sealed_until_decision(
     mocker.patch.object(api.crud_approval_request, "get", return_value=request)
     user = MagicMock()
     user.account_id = request.account_id
+    response = Response()
     shown = api.get_approval_original_args(
-        request.id, current_user=user, db=MagicMock()
+        request.id, response, current_user=user, db=MagicMock()
     )
+    assert response.headers["Cache-Control"] == "no-store"
     assert shown["tool_args"] == ARGS
     # Decision: the sealed copy is removed in the same update.
     mocker.patch.object(
@@ -609,9 +616,12 @@ async def test_original_until_decided_keeps_raw_args_sealed_until_decision(
         request.id, ApprovalRequestUpdate(status="approved")
     )
     assert SEALED_ARGS_KEY not in decided.tool_args
-    assert is_reference_record(decided.tool_args)
+    assert is_reference_record(decided.tool_args) is reference_only
+    assert EMAIL not in json.dumps(decided.tool_args)
     with pytest.raises(HTTPException) as exc_info:
-        api.get_approval_original_args(request.id, current_user=user, db=MagicMock())
+        api.get_approval_original_args(
+            request.id, Response(), current_user=user, db=MagicMock()
+        )
     assert exc_info.value.status_code == 404
     storage.invalidate_cache()
 

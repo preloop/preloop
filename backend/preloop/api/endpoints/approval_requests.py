@@ -566,15 +566,13 @@ def get_approval_request(
 @require_permission("decide_approvals")
 def get_approval_original_args(
     request_id: uuid.UUID,
+    response: Response,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> Dict[str, Any]:
-    """Raw arguments of a pending reference-only approval (console only).
+    """Return original content for an authenticated pending approval.
 
-    Available only while the request is pending and only when the
-    reference-only rule set ``approver_view: original_until_decided``. The
-    sealed copy is deleted at decision, so a decided request returns 404.
-    Email, webhook and push payloads never carry it.
+    The original is encrypted until decision and excluded from notifications.
     """
     ensure_permission_in_oss(db, current_user, "decide_approvals")
     from preloop.services.sensitive_data.reference import (
@@ -589,17 +587,27 @@ def get_approval_original_args(
         raise HTTPException(status_code=404, detail="Approval request not found")
     tool_args = approval_request.tool_args or {}
     sealed = tool_args.get(SEALED_ARGS_KEY) if isinstance(tool_args, dict) else None
-    if approval_request.status != "pending" or not sealed:
+    expires_at = approval_request.expires_at
+    if (
+        approval_request.status != "pending"
+        or not sealed
+        or (
+            expires_at is not None
+            and expires_at.replace(tzinfo=timezone.utc) <= datetime.now(timezone.utc)
+        )
+    ):
         raise HTTPException(
             status_code=404,
             detail="No original arguments are available for this request",
         )
+    require_decision_credential(db, current_user, approval_request)
     original = unseal_original(sealed)
     if original is None:
         raise HTTPException(
             status_code=404,
             detail="No original arguments are available for this request",
         )
+    response.headers["Cache-Control"] = "no-store"
     return {"request_id": str(approval_request.id), "tool_args": original}
 
 
