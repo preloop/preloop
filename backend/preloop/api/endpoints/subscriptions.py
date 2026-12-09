@@ -5,7 +5,7 @@ from __future__ import annotations
 import hmac
 
 from datetime import datetime, timedelta, timezone
-from typing import Annotated, Any, Dict, List, Optional
+from typing import Annotated, Dict, List, Optional
 
 from uuid import UUID
 

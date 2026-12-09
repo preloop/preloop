@@ -298,7 +298,11 @@ def _attach(
     if previous and (
         only_if_missing or (identity is None and previous.identity_source == "none")
     ):
-        if identity is None and previous.identity_source == "none" and login.pending_hint:
+        if (
+            identity is None
+            and previous.identity_source == "none"
+            and login.pending_hint
+        ):
             sub = db.get(models.ProviderSubscription, previous.subscription_id)
             assert sub is not None
             _apply_device_hint(db, login, previous, sub, secret.version, None)
