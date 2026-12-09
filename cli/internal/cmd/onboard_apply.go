@@ -281,6 +281,10 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 	}
 
 	rollback.agentID = managedAgent.ID
+	if managedAgent.NameIsDefault && managedAgent.DisplayName != "" {
+		agent.DisplayName = managedAgent.DisplayName
+	}
+
 	if len(opts.Tags) > 0 {
 		err = updateManagedAgentTags(client, managedAgent.ID, opts.Tags)
 		if err != nil {
@@ -936,7 +940,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		if validationResult["live_validation_status"] == "credential_repair_required" {
 			liveValidationErr = errors.New("the provider rejected the imported subscription login")
 		}
-		return &liveValidationRollbackError{AgentName: resolveAgentDisplayName(agent), Err: liveValidationErr}
+		return &liveValidationRollbackError{AgentName: resolveAgentDisplayName(agent), AgentSelector: agent.Name, Err: liveValidationErr}
 	} else if liveValidationErr != nil && liveValidationKeepsGatewayConfig {
 		// A 429 (or a billing refusal) proves the durable credential
 		// authenticated at the gateway and the request reached the upstream

@@ -80,6 +80,9 @@ class DiscoveredAgentCandidate(Base):
     agent_kind: Mapped[str] = mapped_column(String(64), nullable=False)
     #: Hex HMAC-SHA256 of the home-relative config path under the same salt.
     config_path_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    display_name: Mapped[Optional[str]] = mapped_column(String(255))
+    hostname: Mapped[Optional[str]] = mapped_column(String(128))
+    os_user: Mapped[Optional[str]] = mapped_column(String(128))
     agent_version: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     mcp_server_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     #: The CLI's own view: a local or server enrollment existed at report time.

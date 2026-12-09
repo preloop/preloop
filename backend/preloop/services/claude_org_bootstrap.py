@@ -34,6 +34,7 @@ from preloop.plugins.account_hooks import resolve_runner_policy
 from preloop.schemas.claude_org_bootstrap import ClaudeOrgBootstrapExchange
 from preloop.services import extension_content
 from preloop.services.runner_service import hash_runner_token, mint_runner_token
+from preloop.utils.agent_name import short_hostname
 
 AUDIT_RESOURCE = "claude_org_device"
 AUDIT_EXCHANGE = "claude_org_device_bootstrap"
@@ -159,6 +160,13 @@ def exchange(
     device.cli_version = payload.cli_version
     device.os, device.arch = payload.os[:16], payload.arch[:16]
     device.last_seen_at = now
+    from preloop.api.endpoints.agent_discovery import inventory_collection_enabled
+
+    if payload.device and inventory_collection_enabled(ctx.account):
+        if host := short_hostname(payload.device.hostname):
+            device.enrollment_hostname = host
+        if os_user := (payload.device.os_user or "").strip():
+            device.enrollment_os_user = os_user
     rows = crud_flow_runner.for_fingerprint(
         db, account_id=ctx.account.id, fingerprint=payload.workstation_fingerprint
     )

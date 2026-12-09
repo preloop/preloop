@@ -249,6 +249,8 @@ class CRUDClaudeOrgDevice(CRUDBase[ClaudeOrgDevice]):
             "arch",
             "plugin_version",
             "last_session_id",
+            "enrollment_hostname",
+            "enrollment_os_user",
         ):
             if key in fields:
                 setattr(device, key, fields[key])

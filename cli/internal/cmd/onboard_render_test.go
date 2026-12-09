@@ -368,6 +368,9 @@ func TestDefaultOutputFitsBeforeTheConfirmation(t *testing.T) {
 			t.Fatalf("%v: %v\n%s", env, err, output)
 		}
 		output = f.normalize(output)
+		if host, unavailable := enrollmentHostnameLabel(); !unavailable {
+			output = strings.ReplaceAll(output, "Agent name [Claude Code on "+host+"]", "Agent name [Claude Code on workstation]")
+		}
 		if strings.ContainsRune(output, 0x1b) {
 			t.Errorf("%v: escape byte in output:\n%q", env, output)
 		}

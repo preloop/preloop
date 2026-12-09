@@ -859,6 +859,8 @@ export interface ManagedAgentSummary {
   owner_claimed?: boolean;
   agent_kind?: string | null;
   display_name: string;
+  enrollment_hostname?: string | null;
+  name_is_default?: boolean | null;
   session_source_type: string;
   session_source_id: string;
   session_reference: string | null;

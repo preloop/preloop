@@ -38,8 +38,8 @@ from preloop.api.auth.key_scopes import (
     TELEMETRY_INGEST_SCOPE,
 )
 from preloop.models import models
-from preloop.models.crud.claude_org_device import OFFBOARD_CONNECTION_RETIRED
 from preloop.models.crud import (
+    crud_account,
     crud_api_key,
     crud_audit_log,
     crud_claude_org_connection,
@@ -48,11 +48,13 @@ from preloop.models.crud import (
     crud_gateway_subject,
     crud_user,
 )
-from preloop.services import extension_decision_set
+from preloop.models.crud.claude_org_device import OFFBOARD_CONNECTION_RETIRED
 from preloop.schemas.claude_org_device import (
     BOOTSTRAP_REASONS,
     ClaudeOrgDeviceClaim,
 )
+from preloop.services import extension_decision_set
+from preloop.utils.agent_name import short_hostname
 
 logger = logging.getLogger(__name__)
 
@@ -395,6 +397,7 @@ def claim_device(
     """
     context = enrollment_key.context_data or {}
     connection_id = context.get(CONNECTION_CONTEXT)
+    from preloop.api.endpoints.agent_discovery import inventory_collection_enabled
     from preloop.models.crud import crud_expected_device
 
     account_id = enrollment_key.account_id
@@ -481,6 +484,13 @@ def claim_device(
     ):
         raise refuse(409, "device_limit", exclude)
 
+    naming_fields = {}
+    account = crud_account.get(db, id=account_id)
+    if account is not None and inventory_collection_enabled(account):
+        if host := short_hostname(payload.hostname):
+            naming_fields["enrollment_hostname"] = host
+        if os_user := (payload.os_user or "").strip():
+            naming_fields["enrollment_os_user"] = os_user
     now = utcnow()
     previous_token = existing.api_key_id if existing is not None else None
     device = crud_claude_org_device.record_claim(
@@ -497,6 +507,7 @@ def claim_device(
             "arch": payload.arch,
             "plugin_version": payload.plugin_version,
             "last_session_id": payload.session_id,
+            **naming_fields,
         },
         now=now,
     )

@@ -55,7 +55,7 @@ func latestPendingEnrollment(detail *managedAgentDetailResponse) *managedAgentEn
 	return latest
 }
 
-func pendingSetupGoneError(displayName, status string) error {
+func pendingSetupGoneError(displayName, agentName, status string) error {
 	what := "no longer exists"
 	switch status {
 	case "expired":
@@ -65,7 +65,7 @@ func pendingSetupGoneError(displayName, status string) error {
 	}
 	return fmt.Errorf(
 		"the pending setup for %s %s. Run onboarding again: preloop agents onboard %s",
-		displayName, what, shellQuoteAgentName(displayName),
+		displayName, what, shellQuoteAgentName(agentName),
 	)
 }
 
@@ -92,14 +92,14 @@ func resumeManualEnrollment(
 		var apiErr *api.APIError
 		if errors.As(err, &apiErr) && apiErr.StatusCode == 404 {
 			removeManualResumeState(state.AgentName, state.ConfigPath)
-			return pendingSetupGoneError(displayName, "")
+			return pendingSetupGoneError(displayName, agent.Name, "")
 		}
 		return err
 	}
 	enrollment := findEnrollment(detail, state.EnrollmentID)
 	if enrollment == nil {
 		removeManualResumeState(state.AgentName, state.ConfigPath)
-		return pendingSetupGoneError(displayName, "")
+		return pendingSetupGoneError(displayName, agent.Name, "")
 	}
 	switch enrollment.Status {
 	case enrollmentStatusPendingLocal:
@@ -107,7 +107,7 @@ func resumeManualEnrollment(
 		removeManualResumeState(state.AgentName, state.ConfigPath)
 		// The key is gone; do not leave a configuration pointing at it.
 		cleanLocalAfterAbandonedSetup(state, output)
-		return pendingSetupGoneError(displayName, enrollment.Status)
+		return pendingSetupGoneError(displayName, agent.Name, enrollment.Status)
 	case "validated", "applied":
 		removeManualResumeState(state.AgentName, state.ConfigPath)
 		printManualLine(output, "%s is already onboarded; nothing to resume.", displayName)
@@ -514,7 +514,7 @@ func reportManualProbeFailure(
 		if isClaudeCodeAgent(agent) {
 			printManualLine(output, "  Anthropic rejected the login read from %s.", claudeLoginSourceDescription(loadedClaudeLoginSource(agent)))
 		}
-		printManualLine(output, "  Refresh the provider login, then run preloop agents onboard %s.", shellQuoteAgentName(displayName))
+		printManualLine(output, "  Refresh the provider login, then run preloop agents onboard %s.", shellQuoteAgentName(agent.Name))
 	}
 	failure := fmt.Errorf("onboarding incomplete: gateway validation failed: %s", detail)
 	if validationResult["live_validation_status"] != "credential_repair_required" && liveValidationStatusKeepsGatewayConfig(validationResult) {

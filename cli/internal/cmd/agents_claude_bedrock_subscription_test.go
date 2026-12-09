@@ -104,8 +104,9 @@ func TestClaudeBedrockFlagWithAPIKeyAndLoginStillRoutesBedrock(t *testing.T) {
 
 func TestLiveValidationRollbackErrorNamesCauseAndFix(t *testing.T) {
 	err := &liveValidationRollbackError{
-		AgentName: "Claude Code",
-		Err:       errors.New(`API error (status 404): {"type":"error","error":{"type":"not_found_error","message":"Upstream provider amazon-bedrock returned HTTP 404 for this request. Provider message: Access denied. This Model is marked by provider as Legacy and you have not been actively using the model in the last 30 days. Please upgrade to an active model on Amazon Bedrock."}}`),
+		AgentName:     "Claude Code",
+		AgentSelector: "Claude Code",
+		Err:           errors.New(`API error (status 404): {"type":"error","error":{"type":"not_found_error","message":"Upstream provider amazon-bedrock returned HTTP 404 for this request. Provider message: Access denied. This Model is marked by provider as Legacy and you have not been actively using the model in the last 30 days. Please upgrade to an active model on Amazon Bedrock."}}`),
 	}
 	got := err.Error()
 	for _, want := range []string{

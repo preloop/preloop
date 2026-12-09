@@ -1031,3 +1031,40 @@ def test_stateless_report_still_refuses_unknown_fields(
     assert _post(client, device, body).status_code == 422
     assert _rows(client) == []
     assert _listed_stateless(client, device) is False
+
+
+def test_plugin_claim_supplies_default_agent_name(
+    client: TestClient,
+    org: dict,  # noqa: F811 (imported fixture)
+    db_session: Session,
+) -> None:
+    """The first report names each claimed OS user's agent on a shared host."""
+    for user in ("jane", "alex"):
+        claim = _claim(
+            client,
+            org["key"],
+            _claim_body(
+                org["id"],
+                hostname="Shared.Example.com",
+                os_user=user,
+                user_ref=_ref(user),
+            ),
+        )
+        assert claim.status_code == 200, claim.text
+        report = client.post(
+            REPORT,
+            json=_report([]),
+            headers={"Authorization": f"Bearer {claim.json()['token']}"},
+        )
+        assert report.status_code == 200, report.text
+
+    agents = db_session.scalars(
+        select(models.ManagedAgent).where(
+            models.ManagedAgent.session_source_type == "claude_org_device"
+        )
+    ).all()
+    assert {agent.display_name for agent in agents} == {
+        "Claude Code on shared",
+        "Claude Code on shared (alex)",
+    }
+    assert all(agent.name_is_default for agent in agents)
