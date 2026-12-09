@@ -67950,6 +67950,9 @@ components:
         provider:
           type: string
           title: Provider
+          description: Billing provider key. For ChatGPT, this is 'openai'. The corresponding
+            login rows and provider coverage entries use the legacy key 'openai-codex'.
+            Match logins to groups by subscription_id or seat login_ids.
         provider_label:
           type: string
           title: Provider Label

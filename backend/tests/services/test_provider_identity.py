@@ -3,13 +3,15 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import httpx
 from fastapi.testclient import TestClient
 
 import base64
+import asyncio
 import json
+from uuid import uuid4
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 
@@ -341,3 +343,26 @@ def test_retry_succeeds_without_rotation(
     assert len(rows) == 1 and rows[0]["login"].identity_status == "resolved"
     assert db_session.get(models.ProviderSubscription, placeholder) is None
     assert fetch.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_backfill_survives_bad_batch_and_login(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """protects: worker progress / fails_when: one exception stops other accounts
+    or exposes credential material / no_claim: provider uptime.
+    """
+    pairs = [(uuid4(), uuid4()), (uuid4(), uuid4())]
+    marker = "synthetic-private-exception-context"
+    get_due = Mock(side_effect=[RuntimeError(marker), pairs])
+    resolve = Mock(side_effect=[ValueError(marker), True])
+    monkeypatch.setattr(provider_identity, "get_session_factory", lambda: MagicMock())
+    monkeypatch.setattr(subscriptions, "due_logins", get_due)
+    monkeypatch.setattr(provider_identity, "resolve_login", resolve)
+    delay = AsyncMock(side_effect=[None, asyncio.CancelledError()])
+    monkeypatch.setattr(provider_identity.asyncio, "sleep", delay)
+    with pytest.raises(asyncio.CancelledError):
+        await provider_identity.run_identity_backfill()
+    assert [call.args[1:3] for call in resolve.call_args_list] == pairs
+    assert delay.await_count == 2 and get_due.call_count == 2
+    assert marker not in caplog.text

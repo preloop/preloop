@@ -80,7 +80,13 @@ class ProviderSubscriptionRead(BaseModel):
     """A provider billing relationship within the current account."""
 
     id: str
-    provider: str
+    provider: str = Field(
+        description=(
+            "Billing provider key. For ChatGPT, this is 'openai'. The corresponding "
+            "login rows and provider coverage entries use the legacy key 'openai-codex'. "
+            "Match logins to groups by subscription_id or seat login_ids."
+        )
+    )
     provider_label: str
     plan_label: str | None
     plan_source: str

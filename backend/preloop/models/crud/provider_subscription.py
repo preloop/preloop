@@ -156,6 +156,14 @@ def _attach(
         if identity.source != "device" or sub.plan_source != "provider":
             sub.plan_label = identity.plan_label
             sub.plan_source = "device" if identity.source == "device" else "provider"
+    elif (
+        identity
+        and identity.source == "provider_profile"
+        and sub.plan_source == "provider"
+    ):
+        sub.plan_label = None
+        sub.plan_key = None
+        sub.plan_source = "unknown"
     if login is None:
         login = models.ProviderSubscriptionLogin(
             account_id=account_id, secret_reference_id=secret_id

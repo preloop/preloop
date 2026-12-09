@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import event
 from sqlalchemy.orm import Session
 
+from preloop.schemas.subscription_quota import ProviderSubscriptionRead
 from preloop.models import models
 from preloop.models.crud import provider_subscription as subscriptions
 
@@ -79,6 +80,10 @@ def test_each_login_once_with_bounded_queries(
     assert len(login_ids) == 200 and set(login_ids) == ids
     assert len(groups) == 198
     actual = next(g for g in groups if len(g["seats"][0]["login_ids"]) == 3)
+    assert actual["provider"] == "openai"
+    assert all(r["provider"] == "openai-codex" for r in data["subscriptions"])
+    schema = ProviderSubscriptionRead.model_json_schema()
+    assert "openai-codex" in schema["properties"]["provider"]["description"]
     assert actual["owner"]["id"] == str(test_user.id)
     assert actual["seats"][0]["assigned_user"] == actual["owner"]
     rows = {r["id"]: r for r in data["subscriptions"]}

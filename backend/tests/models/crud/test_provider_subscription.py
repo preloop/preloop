@@ -2,6 +2,7 @@
 
 from uuid import UUID, uuid4
 from decimal import Decimal
+from dataclasses import replace
 
 import pytest
 from sqlalchemy.exc import IntegrityError
@@ -243,3 +244,32 @@ def test_reassigned_seat_survives_last_credential(
     db.expire_all()
     assert db.get(models.ProviderSubscriptionSeat, seat_id).assignment_edited
     assert db.get(models.ProviderSubscription, sub_id)
+
+
+@pytest.mark.parametrize(
+    "prior_source,expected",
+    [("provider", None), ("manual", "Entered plan"), ("device", "Device plan")],
+)
+def test_unrecognized_profile_plan(
+    db_session: Session, test_user: models.User, prior_source: str, expected: str | None
+) -> None:
+    """protects: current plan provenance / fails_when: a fresh profile keeps a stale
+    provider plan or clears a manual or device label / no_claim: catalog pricing.
+    """
+    account = test_user.account_id
+    key = login(db_session, account, "oauth_anthropic_claude_code")
+    identity = subscriptions.ProviderIdentity(
+        "anthropic", "team", "member", None, "provider_profile", "Ultra"
+    )
+    seat = subscriptions.attach_login(db_session, account, key, identity)
+    plan = db_session.get(models.ProviderSubscription, seat.subscription_id)
+    assert plan and plan.plan_label == "Ultra"
+    if expected:
+        plan.plan_source = prior_source
+        plan.plan_label = expected
+        db_session.flush()
+    subscriptions.attach_login(
+        db_session, account, key, replace(identity, plan_label=None)
+    )
+    assert plan.plan_label == expected
+    assert plan.plan_source == (prior_source if expected else "unknown")

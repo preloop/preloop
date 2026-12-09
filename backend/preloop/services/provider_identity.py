@@ -8,7 +8,6 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from preloop.models.crud import provider_subscription as subscriptions
@@ -125,14 +124,15 @@ def resolve_login(db: Session, account_id: UUID, key: UUID, now: datetime) -> bo
 
 async def run_identity_backfill() -> None:
     """Check durable upload and retry work on API instances, outside the event loop."""
-    factory = get_session_factory()
 
     def candidates() -> list[tuple[UUID, UUID]]:
-        with factory() as db:
+        session_factory = get_session_factory()
+        with session_factory() as db:
             return subscriptions.due_logins(db, datetime.now(timezone.utc))
 
     def resolve(account: UUID, key: UUID) -> None:
-        with factory() as db:
+        session_factory = get_session_factory()
+        with session_factory() as db:
             resolve_login(db, account, key, datetime.now(timezone.utc))
 
     while True:
@@ -140,11 +140,15 @@ async def run_identity_backfill() -> None:
             for account, key in await asyncio.to_thread(candidates):
                 try:
                     await asyncio.to_thread(resolve, account, key)
-                except SQLAlchemyError:
+                except Exception as exc:
+                    # Credential and provider exceptions can carry sensitive data.
                     logger.warning(
-                        "Subscription identity transaction failed",
+                        "Subscription identity lookup failed (%s)",
+                        type(exc).__name__,
                         extra={"secret_reference_id": str(key)},
                     )
-        except SQLAlchemyError:
-            logger.warning("Could not load subscription identities")
+        except Exception as exc:
+            logger.warning(
+                "Could not load subscription identities (%s)", type(exc).__name__
+            )
         await asyncio.sleep(30)
