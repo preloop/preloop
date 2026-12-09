@@ -319,6 +319,7 @@ describe('ApprovalView', () => {
       pendingQueue?: Record<string, unknown>[];
       permissions?: string[] | null;
       governance?: Record<string, unknown>;
+      heldContent?: Record<string, unknown>;
     } = {}
   ) {
     return sinon
@@ -344,6 +345,12 @@ describe('ApprovalView', () => {
             return json(null);
           }
           return json(opts.request ?? pendingRequest());
+        }
+
+        if (url.endsWith('/req-1/original-args')) {
+          return opts.heldContent
+            ? json({ request_id: 'req-1', tool_args: opts.heldContent })
+            : json({ detail: 'No original content' }, 404);
         }
 
         if (/\/history$/.test(url) && method === 'GET') {
@@ -1202,6 +1209,103 @@ describe('ApprovalView', () => {
     );
   });
 
+  it('shows the held prompt, classifier verdict and a collapsed raw disclosure', async () => {
+    const prompt = 'Project Example is confidential. '.repeat(30);
+    fetchStub = createFetchStub({
+      request: pendingRequest({
+        tool_name: 'model.request',
+        tool_args: { target: 'model.request', model: 'example-model' },
+        rule_context: {
+          source: 'model_io_rule',
+          rule_name: 'Review sensitive prompts',
+          has_held_content: true,
+          detector_summary: {
+            'classifier.name': 'sensitive-info',
+            'classifier.flagged': true,
+            'classifier.category': 'program_name',
+            'classifier.confidence': 0.92,
+          },
+        },
+      }),
+      heldContent: {
+        segments: [{ role: 'user', text: prompt, flagged: true }],
+      },
+    });
+    const view = await fixture<ApprovalView>(
+      html`<approval-view .requestId=${'req-1'}></approval-view>`
+    );
+    await waitUntil(
+      () => !!view.shadowRoot!.querySelector('approval-request-content')
+    );
+    const root = view.shadowRoot!;
+    expect(root.querySelector('.header p')!.textContent).to.contain(
+      'wants to send a prompt to example-model that the sensitive-info classifier flagged as program_name (confidence 0.92). Allow it?'
+    );
+    expect(
+      root.querySelector<HTMLDetailsElement>('.raw-details')!.open
+    ).to.equal(false);
+    const content = root.querySelector('approval-request-content')!;
+    const disclosure = content.shadowRoot!.querySelector('details')!;
+    expect(disclosure.open).to.equal(false);
+    expect(
+      content.shadowRoot!.querySelector('.preview mark')!.textContent!.length
+    ).to.be.lessThan(prompt.length);
+    disclosure.querySelector('summary')!.click();
+    expect(disclosure.open).to.equal(true);
+    expect(disclosure.querySelector('mark')!.textContent).to.equal(prompt);
+  });
+
+  it('highlights out-of-order spans in held content', async () => {
+    const content = await fixture(
+      html`<approval-request-content
+        .segments=${[
+          {
+            role: 'user',
+            text: 'Example A and B',
+            spans: [
+              [14, 99],
+              [8, 9],
+            ],
+          },
+        ]}
+      ></approval-request-content>`
+    );
+    expect(
+      Array.from(
+        content.shadowRoot!.querySelectorAll('mark'),
+        (mark) => mark.textContent
+      )
+    ).to.deep.equal(['A', 'B']);
+  });
+
+  it('renders tool arguments as named values before the raw details', async () => {
+    const view = await renderRequest(
+      pendingRequest({
+        tool_name: 'create_ticket',
+        tool_args: {
+          title: 'Update help center',
+          priority: 'normal',
+          reference_only: true,
+          _preloop_reference: true,
+        },
+      })
+    );
+    const root = view.shadowRoot!;
+    expect(root.querySelector('.header p')!.textContent).to.contain(
+      'wants to run create_ticket. Allow it?'
+    );
+    const content = root.querySelector('approval-request-content')!;
+    expect(content.shadowRoot!.querySelector('dt')!.textContent).to.equal(
+      'title'
+    );
+    expect(content.shadowRoot!.querySelector('dd')!.textContent).to.equal(
+      'Update help center'
+    );
+    expect(
+      root.querySelector<HTMLDetailsElement>('.raw-details')!.open
+    ).to.equal(false);
+  });
+
   it('puts reasoning above a collapsed heavy diff', async () => {
     const content = Array.from({ length: 2000 }, (_, i) => `l${i}`).join('\n');
     const element = await renderRequest({
@@ -1217,6 +1321,14 @@ describe('ApprovalView', () => {
     expect(
       reasoning.compareDocumentPosition(diff) & Node.DOCUMENT_POSITION_FOLLOWING
     ).to.not.equal(0);
+    await diff.updateComplete;
+    diff
+      .shadowRoot!.querySelector<HTMLElement>('[data-testid="raw-toggle"]')!
+      .click();
+    await diff.updateComplete;
+    expect(
+      diff.shadowRoot!.querySelector('[data-testid="args-raw"]')!.textContent
+    ).to.contain('"/srv/big.txt"');
     expect(element.getBoundingClientRect().height).to.be.below(
       3 * window.innerHeight
     );
@@ -1381,7 +1493,9 @@ describe('ApprovalView', () => {
     await waitUntil(() => !(element as any).loading, 'still loading');
     await element.updateComplete;
 
-    expect(element.shadowRoot?.textContent).to.contain('requires human review');
+    expect(element.shadowRoot?.textContent).to.contain(
+      'held until an approver decides'
+    );
   });
 
   it('lists frozen publication destinations for a scoped request_approval', async () => {

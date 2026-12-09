@@ -141,6 +141,10 @@ class ScanSummary:
             text_sha256=self.text_sha256,
             timed_out=self.timed_out,
         )
+        view._matches_by_path = {
+            path: [match for match in matches if match.type in selected]
+            for path, matches in self._matches_by_path.items()
+        }
         view._counts = {name: self._counts.get(name, 0) for name in names}
         view._path_types = {
             path: {name for name in kinds if name in selected}
@@ -148,6 +152,7 @@ class ScanSummary:
         }
         return view
 
+    _matches_by_path: Dict[str, List[Match]] = field(default_factory=dict, repr=False)
     _counts: Dict[str, int] = field(default_factory=dict, repr=False)
     _path_types: Dict[str, set] = field(default_factory=dict, repr=False)
 
@@ -218,7 +223,7 @@ class ToolPolicyOutcome:
 
         summary = self.detector_summary()
         types = ", ".join(summary.get("pii.types_found") or []) or "none"
-        return build_rule_context(
+        context = build_rule_context(
             source=SOURCE_SENSITIVE_DATA_RULE,
             decision=self.action,
             rule_id=self.rule.id,
@@ -229,6 +234,23 @@ class ToolPolicyOutcome:
             ),
             detector_summary=summary,
         )
+        if self.rule.approver_view is not None:
+            context["approver_view"] = self.rule.approver_view
+        elif self.classifier_runtime is not None and self.rule.classifiers:
+            binding = self.classifier_runtime.bindings.get(self.rule.classifiers[0])
+            if binding is not None:
+                context["approver_view"] = binding.config.approver_view
+        if context.get("approver_view") != "redacted":
+            view = self.summary or self.scan
+            if view is not None:
+                spans = {
+                    path: [[match.start, match.end] for match in matches]
+                    for path, matches in view._matches_by_path.items()
+                    if matches
+                }
+                if spans:
+                    context["held_spans"] = spans
+        return context
 
 
 # ---------------------------------------------------------------------------
@@ -371,6 +393,7 @@ def _scan_leaves(
 ) -> ScanSummary:
     """Run the detectors over every leaf and fold the matches into a summary."""
     all_matches: List[Match] = []
+    matches_by_path: Dict[str, List[Match]] = {}
     counts: Dict[str, int] = {}
     path_types: Dict[str, set] = {}
     paths: List[str] = []
@@ -381,6 +404,8 @@ def _scan_leaves(
         if not matches:
             continue
         all_matches.extend(matches)
+        if len(matches_by_path) < MAX_SCANNED_PATHS:
+            matches_by_path[path] = matches
         if path not in path_types:
             path_types[path] = set()
             paths.append(path)
@@ -395,6 +420,7 @@ def _scan_leaves(
         paths=paths[:MAX_SCANNED_PATHS],
         text_sha256=_sha256_hex("\n".join(joined)),
     )
+    summary._matches_by_path = matches_by_path
     summary._counts = counts
     summary._path_types = path_types
     return summary
@@ -905,6 +931,7 @@ def compile_model_io_rules(
                     enabled=True,
                     description=rule.description or f"Sensitive data rule {rule.id}",
                     approval_workflow=rule.approval_workflow,
+                    approver_view=rule.approver_view,
                     detectors=ModelIODetectors(
                         pii=PIIDetectorConfig(types=types) if types else None,
                         classifier=(

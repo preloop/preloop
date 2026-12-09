@@ -19,6 +19,17 @@ its exact session rollout using bounded reads, never transcript content or a
 shared model configuration. MCP approvals retain authenticated runtime session
 links and show an unknown turn model when no authoritative model is reported.
 
+## Review held content
+
+The authenticated approval detail shows the question, requester, matched rule
+and held content. Model I/O and sensitive-data policy holds keep original
+content encrypted on the pending request by default. The console reads it
+through a decision-permission endpoint. Resolution removes the encrypted copy
+in the same transaction. Notifications carry redacted metadata. Policy authors
+can set `approver_view: redacted` for metadata-only review. Reference-only
+rules default to the reference record. See
+[sensitive data](../guide/sensitive-data.md) for rule settings.
+
 ## Check native approval readiness
 
 Full CLI onboarding installs approval hooks for supported agents. New

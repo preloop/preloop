@@ -128,6 +128,18 @@ _BARE_REFERENCE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\b")
 _BOOLEAN_LITERALS = frozenset({"true", "false"})
 
 
+def keeps_original_call(tool_name: str, context: Optional[Dict[str, Any]]) -> bool:
+    """Identify policy holds whose original content only the caller retains."""
+    if not context:
+        return False
+    source = context.get("source")
+    return source == SOURCE_MODEL_IO_RULE or (
+        source == SOURCE_SENSITIVE_DATA_RULE
+        and context.get("target") in {"tool.args", "tool.result"}
+        and tool_name not in {"ask_user", "request_approval"}
+    )
+
+
 def referenced_args(expression: Optional[str]) -> List[str]:
     """Return argument names the expression mentions, in first-seen order.
 

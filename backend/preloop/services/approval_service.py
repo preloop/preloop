@@ -39,7 +39,10 @@ from preloop.models.crud.approval_request import (
     get_approval_request_for_update_async,
 )
 from preloop.models.crud.approval_scope_grant import find_scope_grant_async
-from preloop.services.approval_rule_context import asked_by_argument_rule
+from preloop.services.approval_rule_context import (
+    asked_by_argument_rule,
+    keeps_original_call,
+)
 from preloop.models.crud.approval_bypass import (
     get_active_bypass_async,
     record_bypass_use_async,
@@ -783,6 +786,7 @@ class ApprovalService:
         desktop_requester_id: Optional[uuid.UUID] = None,
         registry_entry_id: Optional[uuid.UUID] = None,
         requester_session_digest: str | None = None,
+        held_content: Optional[Dict[str, Any]] = None,
     ) -> ApprovalRequest:
         """Create a new approval request.
 
@@ -934,13 +938,54 @@ class ApprovalService:
         # in-process approval wait keeps the original in memory; the async
         # replay path re-executes from this stored copy, so a redact rule on
         # a tool also redacts what an asynchronously approved replay sends.
-        stored_tool_args = await self._storage_redacted_tool_args(
-            account_id,
-            tool_name=tool_name,
-            tool_args=tool_args,
-            managed_agent_id=managed_agent_id,
-            server_name=server_name,
+        policy_source = (rule_context or {}).get("source")
+        policy_target = (rule_context or {}).get("target")
+        if policy_source == "model_io_rule" or policy_target == "tool.result":
+            stored_tool_args = dict(tool_args)
+        else:
+            stored_tool_args = await self._storage_redacted_tool_args(
+                account_id,
+                tool_name=tool_name,
+                tool_args=tool_args,
+                managed_agent_id=managed_agent_id,
+                server_name=server_name,
+            )
+
+        # Only the trusted hold path can supply an original.
+        from preloop.services.sensitive_data.reference import (
+            POLICY_HELD_ARGS_KEY,
+            SEALED_ARGS_KEY,
+            is_built_reference_record,
+            seal_original,
         )
+
+        reference_only = is_built_reference_record(stored_tool_args)
+        if reference_only:
+            rule_context = {**(rule_context or {}), "reference_only": True}
+        sensitive_args = policy_target == "tool.args" and keeps_original_call(
+            tool_name, rule_context
+        )
+        if sensitive_args:
+            view = (rule_context or {}).get("approver_view")
+            if not reference_only:
+                # The original call waits in memory and resumes on approval.
+                # This row must carry only metadata once the decision lands.
+                stored_tool_args = {
+                    POLICY_HELD_ARGS_KEY: True,
+                    "target": "tool.args",
+                    "detector_summary": (rule_context or {}).get("detector_summary"),
+                }
+                if view != "redacted":
+                    held_content = tool_args
+            elif view == "redacted":
+                stored_tool_args.pop(SEALED_ARGS_KEY, None)
+        if held_content is not None:
+            try:
+                stored_tool_args[SEALED_ARGS_KEY] = seal_original(held_content)
+            except Exception:  # noqa: BLE001 - keep the redacted copy
+                logger.warning("Approval original could not be sealed")
+        if stored_tool_args.get(SEALED_ARGS_KEY):
+            rule_context = {**(rule_context or {}), "has_held_content": True}
 
         # Create approval request
         new_id = uuid.uuid4()
@@ -2863,6 +2908,17 @@ class ApprovalService:
         from preloop.services.native_flow_park import NATIVE_PARK_MARKER
         from preloop.utils.approval_origin import EXTERNAL_GRANT_MARKER
 
+        from preloop.services.sensitive_data.reference import (
+            POLICY_HELD_ARGS_KEY,
+            REFERENCE_MARKER,
+            SEALED_ARGS_KEY,
+        )
+
+        tool_args = {
+            key: value
+            for key, value in tool_args.items()
+            if key not in (SEALED_ARGS_KEY, POLICY_HELD_ARGS_KEY, REFERENCE_MARKER)
+        }
         control = {
             key: dict(value)
             for key, value in (tool_args.items() if isinstance(tool_args, dict) else ())
@@ -2880,7 +2936,8 @@ class ApprovalService:
             )
             if not isinstance(stored, dict):
                 stored = {}
-            return {**stored, **control}
+            stored.update(control)
+            return stored
         return await self._storage_redacted_user_args(
             account_id,
             tool_name=tool_name,
@@ -2933,12 +2990,12 @@ class ApprovalService:
                 # the pending row, console only, and are removed at decision
                 # (see update_approval_request). Email, webhook and push
                 # payloads mask this key (redact_dict treats it as secret).
-                stored = {
-                    **stored,
-                    reference_module.SEALED_ARGS_KEY: reference_module.seal_original(
-                        tool_args
-                    ),
-                }
+                try:
+                    stored[reference_module.SEALED_ARGS_KEY] = (
+                        reference_module.seal_original(tool_args)
+                    )
+                except Exception:  # noqa: BLE001 - keep the redacted copy
+                    logger.warning("Approval original could not be sealed")
             return stored
 
         try:
@@ -2969,6 +3026,7 @@ class ApprovalService:
         request_id: Optional[uuid.UUID] = None,
         registry_entry_id: Optional[uuid.UUID] = None,
         external_grant: Optional[Dict[str, Any]] = None,
+        held_content: Optional[Dict[str, Any]] = None,
     ) -> ApprovalRequest:
         """Create approval request and send notifications through configured channels.
 
@@ -2995,6 +3053,7 @@ class ApprovalService:
             rule_context: Snapshot of the policy rule that required this
                 approval, built by services/approval_rule_context.py. Passed
                 straight through to the row; None when no rule was evaluated.
+            held_content: Original policy-held content, encrypted until decision.
             external_grant: One-time grant marker for an external runtime call
                 (``{"fingerprint", "source"}``). Only the external decision
                 path sets it; a marker inside ``tool_args`` from any caller is
@@ -3035,6 +3094,7 @@ class ApprovalService:
             broadcast_created=False,
             timeout_workflow=approval_workflow,
             registry_entry_id=registry_entry_id,
+            **({"held_content": held_content} if held_content is not None else {}),
         )
 
         from preloop.services.external_approval import uses_external_link
@@ -3189,10 +3249,16 @@ class ApprovalService:
             )
 
             await self._end_read_transaction()
+            from preloop.utils.redaction import omit_preloop_markers
+
             ai_service = get_ai_approval_service()
             ai_result = await ai_service.evaluate(
                 tool_name=tool_name,
-                tool_args=tool_args,
+                tool_args=(
+                    omit_preloop_markers(approval_request.tool_args)
+                    if (rule_context or {}).get("source") == "sensitive_data_rule"
+                    else tool_args
+                ),
                 workflow=approval_workflow,
                 context={
                     "execution_id": str(execution_id) if execution_id else None,

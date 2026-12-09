@@ -89,7 +89,7 @@ sensitive_data:
         max_chunk_chars: 8000
         scan_roles: [user, tool, system]
         skip_local_destinations: true
-        approver_view: redacted
+        approver_view: original_until_decided
   rules:
     - id: hold-program-secrets
       "on": [model.request, tool.args, tool.result]
@@ -119,7 +119,7 @@ model_io:
 | `max_chunk_chars` | 8000 | Longer text is split on paragraph boundaries with a 200-character overlap; the worst chunk verdict counts. |
 | `scan_roles` | user, tool, system | Assistant text is off by default. |
 | `skip_local_destinations` | true | No call when the destination model is itself local. |
-| `approver_view` | redacted | Approvals show metadata only in this release. |
+| `approver_view` | `original_until_decided` | Pending approvers can see held content in the console. Use `redacted` for metadata only. |
 | `keep_warm` | false | Ping the model so it stays loaded even when no enabled rule uses the classifier. See [Keep the model loaded](#keep-the-model-loaded). |
 | `max_concurrency` | 2 | Concurrent calls to the model for this classifier (1 to 8). |
 
@@ -258,9 +258,10 @@ Without a runtime session id every request asks. A denied segment stays in
 the client's history, so later turns are denied too: start a new session or
 remove the content.
 
-Approvers see metadata only: rule, classifier, category, confidence, segment
-role and position, sizes, the segment key, the classifier model, latency and
-whether the verdict came from the cache. Never the text.
+The console shows the held text with flagged segments highlighted, along
+with the rule, classifier, category and confidence. The original is kept
+encrypted while pending and deleted at decision. Set `approver_view: redacted`
+to opt in to metadata-only approvals.
 
 Hits for a classifier condition never store scanned text. The excerpt is
 synthesised, for example

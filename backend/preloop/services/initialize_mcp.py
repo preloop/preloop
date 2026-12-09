@@ -2516,7 +2516,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     # ToolSearch) is a decision for the harness, not a call
                     # Preloop can run: report it, and leave tool_result
                     # untouched so a native grant can still be claimed (#2595).
-                    if (
+                    if scope_context.get("original_call_only") is True or (
                         scope_context.get("mcp_execution") == "inline"
                         and not approval_request.execution_id
                     ):

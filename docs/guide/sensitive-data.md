@@ -205,13 +205,23 @@ For example, replace the synthetic fingerprint below with the stored
 }
 ```
 
-With `approver_view: redacted`, approvers see only the reference. With
-`original_until_decided`, the original arguments stay encrypted on the pending
-approval, are accessible through the authorized console `original-args`
-endpoint while pending, and are deleted in the decision transaction. They are
-not sent through notification channels. Reference-only asynchronous replay
-cannot reconstruct omitted arguments after the original is removed; an
-in-process wait retains the original in memory.
+Sensitive-data holds default to `approver_view: original_until_decided`.
+Approvers can review the held content in the authenticated console while the
+request is pending. The original stays encrypted on the approval and is
+deleted in the decision transaction. Notification channels receive redacted
+metadata. Set `approver_view: redacted` to show metadata only. A classifier-bound
+hold inherits the classifier setting unless the rule overrides it.
+
+Protected tool calls and results wait on the original call, including with
+a workflow configured for asynchronous replay. Keeping the caller waiting
+lets it continue with the exact payload once approved. If the caller
+disconnects, another call is needed and the policy is evaluated again.
+
+Reference-only rules continue to show only the reference by default. Set
+`approver_view: original_until_decided` on a reference-only rule to show the
+original while pending. Reference-only asynchronous replay cannot reconstruct
+omitted arguments after the original is removed. An in-process wait retains
+the original in memory.
 
 Redaction/reference conversion happens **before** an audit row is sealed into
 its hash chain. Do not edit sealed records by hand; use

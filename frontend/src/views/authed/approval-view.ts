@@ -60,6 +60,12 @@ import '../../components/runner-flow-approval-context';
 import '../../components/attribution-line';
 import '../../components/repository-chip';
 import '../../components/args-diff';
+import {
+  approvalQuestion,
+  approvalTarget,
+} from '../../utils/approval-question';
+import '../../components/approval-request-content';
+import type { HeldSegment } from '../../components/approval-request-content';
 import { fileEditsFromArgs } from '../../components/args-diff';
 import type { QuestionAnswerDetail } from '../../components/question-answer-panel';
 import consoleStyles from '../../styles/console-styles.css?inline';
@@ -110,6 +116,7 @@ export class ApprovalView extends AuthedElement {
   @state()
   private loading = true;
 
+  @state() private heldContent: Record<string, unknown> | null = null;
   @state() private reconciliationRequired = false;
   @state() private reconciling = false;
 
@@ -229,6 +236,7 @@ export class ApprovalView extends AuthedElement {
       }
 
       .header {
+        display: block;
         margin-bottom: 2rem;
       }
 
@@ -605,6 +613,21 @@ export class ApprovalView extends AuthedElement {
         word-break: break-word;
       }
 
+      .raw-details {
+        margin-top: var(--sl-spacing-medium);
+      }
+
+      .raw-details summary {
+        cursor: pointer;
+      }
+
+      .raw-details pre {
+        max-height: 24rem;
+        overflow: auto;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+
       .expired-banner {
         margin-bottom: 1.5rem;
       }
@@ -678,6 +701,7 @@ export class ApprovalView extends AuthedElement {
 
   disconnectedCallback() {
     ++this.requestGeneration;
+    this.heldContent = null;
     super.disconnectedCallback();
     // Disconnect from WebSocket when view is destroyed
     this.unsubscribe?.();
@@ -689,7 +713,10 @@ export class ApprovalView extends AuthedElement {
     if (this.tickTimer) return;
     this.tickTimer = setInterval(() => {
       this.nowMs = Date.now();
-      if (!this.isLive) this.stopTicking();
+      if (!this.isLive) {
+        this.heldContent = null;
+        this.stopTicking();
+      }
     }, 1000);
   }
 
@@ -788,6 +815,8 @@ export class ApprovalView extends AuthedElement {
         resolved_at: message.resolved_at || this.approvalRequest.resolved_at,
       };
 
+      if (!this.isLive) this.heldContent = null;
+
       // Report the change the way the rest of the console reports results,
       // unless this page took the decision: submitDecision already said so and
       // a broadcast echoed back here would toast the same thing twice.
@@ -816,6 +845,7 @@ export class ApprovalView extends AuthedElement {
     const requestId = this.requestId;
     const linkedAction = new URLSearchParams(location.search).get('action');
     this.history = [];
+    this.heldContent = null;
     this.reconciliationRequired = false;
     this.reconciling = false;
     this.comment = '';
@@ -859,7 +889,7 @@ export class ApprovalView extends AuthedElement {
         // in the database long after its expiry. Read the clock here so the
         // page never offers a decision that the backend would reject.
         this.approvalRequest = normalizeApprovalRequest(data);
-        await this.loadHistory();
+        await Promise.all([this.loadHeldContent(), this.loadHistory()]);
         return;
       }
       // Authenticated read failed, whatever the reason: not a member of the
@@ -964,6 +994,26 @@ export class ApprovalView extends AuthedElement {
     } catch (err) {
       console.error('Public token fallback failed:', err);
       return false;
+    }
+  }
+
+  private async loadHeldContent() {
+    const request = this.approvalRequest;
+    if (!request || !this.isLive || !request.rule_context?.has_held_content)
+      return;
+    const generation = this.requestGeneration;
+    try {
+      const response = await fetchWithAuth(
+        `${REST_API_PREFIX}/approval-requests/${request.id}/original-args`,
+        { cache: 'no-store' }
+      );
+      if (!response.ok) return;
+      const data = await response.json();
+      if (generation === this.requestGeneration && this.isLive) {
+        this.heldContent = data.tool_args;
+      }
+    } catch {
+      // The request and its rule context are still available.
     }
   }
 
@@ -1143,6 +1193,7 @@ export class ApprovalView extends AuthedElement {
         return;
       const decided = this.approvalRequest;
       this.approvalRequest = updated;
+      if (!this.isLive) this.heldContent = null;
       this.comment = '';
       this.decisionTaken = true;
       showToast(successMessage, action === 'approve' ? 'success' : 'neutral');
@@ -1640,20 +1691,54 @@ export class ApprovalView extends AuthedElement {
 
     const isQuestion = this.isQuestion;
 
+    const target = approvalTarget(request);
+    const modelHold = target?.startsWith('model.');
+    const content = this.isLive ? this.heldContent : null;
+    const storedArgs = withoutApprovalMetadata(request.tool_args);
+    const isReference = request.rule_context?.reference_only === true;
+    const argumentsToShow =
+      content ?? (target || isReference ? undefined : storedArgs);
+    const segments =
+      modelHold || target === 'tool.result'
+        ? (content?.segments as HeldSegment[] | undefined)
+        : undefined;
+    const isFileDiff = fileEditsFromArgs(argumentsToShow).length > 0;
+    const heading =
+      target === 'model.request'
+        ? 'Held prompt'
+        : target === 'model.response'
+          ? 'Held response'
+          : target === 'tool.result'
+            ? 'Held result'
+            : this.argsHeading(request);
     const argsSection = html`
       <div class="content-section">
-        <h2>${this.argsHeading(request)}</h2>
-        <!-- A file edit is decided by reading what changes, not by
-               reading two escaped strings; args-diff falls back to the raw
-               arguments for every other kind of call. -->
-        <args-diff
-          .args=${withoutApprovalMetadata(request.tool_args)}
-          .raw=${toolArgs}
-        ></args-diff>
+        <h2>${heading}</h2>
+        ${
+          isFileDiff
+            ? html`<args-diff
+                .args=${argumentsToShow}
+                .raw=${JSON.stringify(argumentsToShow, null, 2)}
+              ></args-diff>`
+            : argumentsToShow || segments
+              ? html`<approval-request-content
+                  .args=${segments ? undefined : argumentsToShow}
+                  .segments=${segments}
+                  .argumentSpans=${request.rule_context?.held_spans}
+                  .flagged=${target === 'tool.args' && Boolean(request.rule_context?.detector_summary?.['classifier.flagged'])}
+                ></approval-request-content>`
+              : html`<p>
+                  ${
+                    request.status !== 'pending'
+                      ? 'Original content is unavailable after the decision.'
+                      : request.rule_context?.has_held_content
+                        ? 'Original content is available to approvers in the signed-in console.'
+                        : 'The policy kept the original content redacted.'
+                  }
+                </p>`
+        }
       </div>
     `;
-    const isFileDiff =
-      fileEditsFromArgs(withoutApprovalMetadata(request.tool_args)).length > 0;
     const runnerFlow = request.rule_context?.runner_flow ?? null;
     // A runner owner decides on the device, flow and harness; the ids the
     // decision binds to are for support, so they sit collapsed.
@@ -1681,7 +1766,9 @@ export class ApprovalView extends AuthedElement {
               ? 'Agent question'
               : runnerFlow
                 ? 'Runner approval'
-                : 'Tool execution approval'
+                : modelHold
+                  ? 'Model content approval'
+                  : 'Tool execution approval'
           }
           <sl-badge
             pill
@@ -1719,8 +1806,8 @@ export class ApprovalView extends AuthedElement {
                   : autoApproved
                     ? `${requester}'s tool call ran without review`
                     : isPending
-                      ? `Review ${requester}'s tool execution request`
-                      : `${requester}'s tool execution request`
+                      ? approvalQuestion(request)
+                      : `${requester}'s request for approval`
           }
         </p>
       </div>
@@ -1885,6 +1972,15 @@ export class ApprovalView extends AuthedElement {
         }
         ${isFileDiff ? argsBlock : nothing}
         ${
+          !runnerFlow && !isQuestion
+            ? html`<details class="content-section raw-details">
+                <summary>Raw details</summary>
+                <pre>
+${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, null, 2)}</pre>
+              </details>`
+            : nothing
+        }
+        ${
           this.history.length
             ? html`
                 <div class="content-section">
@@ -1960,7 +2056,9 @@ export class ApprovalView extends AuthedElement {
                     ? 'An automated agent asked this question and is paused until it gets an answer.'
                     : request.rule_context?.runner_flow
                       ? 'The flow run is queued and starts on this runner only if you approve.'
-                      : 'This approval request was generated by an automated agent and requires human review before the tool can be executed.'
+                      : modelHold
+                        ? 'The model content is held until an approver decides.'
+                        : 'The tool call is held until an approver decides.'
                 }
               </div>`
             : ''
@@ -2040,9 +2138,30 @@ export class ApprovalView extends AuthedElement {
     return html`
       <div class="fact-strip">
         <attribution-line class="fact" .source=${request}></attribution-line>
+        ${
+          request.requester_name
+            ? html`<div class="fact">
+                <span class="fact-label">User</span
+                ><span>${request.requester_name}</span>
+              </div>`
+            : nothing
+        }
+        ${
+          request.server_name
+            ? html`<div class="fact">
+                <span class="fact-label">Server</span
+                ><span>${request.server_name}</span>
+              </div>`
+            : nothing
+        }
+
         <div class="fact">
-          <span class="fact-label">Tool</span>
-          <code>${request.tool_name}</code>
+          <span class="fact-label"
+            >${approvalTarget(request)?.startsWith('model.') ? 'Model' : 'Tool'}</span
+          >
+          <code
+            >${approvalTarget(request)?.startsWith('model.') ? request.tool_args.model || 'Unknown' : request.tool_name}</code
+          >
         </div>
         ${
           source

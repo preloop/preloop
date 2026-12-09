@@ -78,11 +78,7 @@ class ClassifierScanRole(str, Enum):
 
 
 class ClassifierApproverView(str, Enum):
-    """What an approver sees on a classifier hold.
-
-    v1 ships metadata-only approvals (open decision 2 of #2760):
-    ``original_until_decided`` is reserved and rejected at validation.
-    """
+    """What an approver sees on a classifier hold."""
 
     REDACTED = "redacted"
     ORIGINAL_UNTIL_DECIDED = "original_until_decided"
@@ -153,7 +149,7 @@ class ClassifierDefinition(BaseModel):
         scan_roles: Message roles scanned on ``model.request``.
         skip_local_destinations: Skip the call when the destination model
             is itself local.
-        approver_view: ``redacted`` only in v1.
+        approver_view: Visibility of held content on a pending approval.
         keep_warm: Ping the model periodically so the weights stay loaded.
         max_concurrency: Concurrent calls to the model for this classifier.
     """
@@ -210,8 +206,8 @@ class ClassifierDefinition(BaseModel):
         True, description="No call when the destination model is local"
     )
     approver_view: ClassifierApproverView = Field(
-        ClassifierApproverView.REDACTED,
-        description="What approvers see; only redacted in v1",
+        ClassifierApproverView.ORIGINAL_UNTIL_DECIDED,
+        description="Visibility of held content on a pending approval",
     )
     keep_warm: bool = Field(
         False, description="Send a one-token request every few minutes"
@@ -251,22 +247,6 @@ class ClassifierDefinition(BaseModel):
     ) -> List[ClassifierScanRole]:
         """Deduplicate, keeping order."""
         return list(dict.fromkeys(value))
-
-    @field_validator("approver_view")
-    @classmethod
-    def validate_approver_view(
-        cls, value: ClassifierApproverView
-    ) -> ClassifierApproverView:
-        """Approvals are metadata only in v1."""
-        if (
-            getattr(value, "value", value)
-            == ClassifierApproverView.ORIGINAL_UNTIL_DECIDED.value
-        ):
-            raise ValueError(
-                "approver_view 'original_until_decided' is not available for "
-                "classifiers yet; approvers see metadata only (redacted)"
-            )
-        return value
 
     @model_validator(mode="after")
     def validate_categories_and_examples(self) -> "ClassifierDefinition":

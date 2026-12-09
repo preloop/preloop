@@ -1,0 +1,51 @@
+import type { ApprovalRequest } from '../types';
+import { approvalRequesterName } from './approval-identity';
+
+export function approvalTarget(request: ApprovalRequest): string | undefined {
+  const context = request.rule_context;
+  if (context?.source === 'model_io_rule') {
+    return request.tool_args.target === 'model.response'
+      ? 'model.response'
+      : 'model.request';
+  }
+  if (context?.source === 'sensitive_data_rule') {
+    return context.target === 'tool.result' ||
+      request.tool_args.target === 'tool.result'
+      ? 'tool.result'
+      : 'tool.args';
+  }
+  return undefined;
+}
+
+export function approvalQuestion(request: ApprovalRequest): string {
+  const target = approvalTarget(request);
+  const model = request.tool_args.model || 'the model';
+  const requester = approvalRequesterName(
+    request,
+    target?.startsWith('model.') &&
+      typeof request.tool_args.requester === 'string'
+      ? request.tool_args.requester
+      : undefined
+  );
+  const summary = request.rule_context?.detector_summary;
+  let action = `run ${request.tool_name}`;
+  if (target === 'model.request') action = `send a prompt to ${model}`;
+  if (target === 'model.response') action = `receive a response from ${model}`;
+  if (target === 'tool.result')
+    action = `receive the result from ${request.tool_name}`;
+
+  let reason = '';
+  if (summary?.['classifier.flagged']) {
+    const classifier = summary['classifier.name'] || 'sensitive-info';
+    const category = summary['classifier.category'] || 'sensitive';
+    const confidence = summary['classifier.confidence'];
+    const score =
+      typeof confidence === 'number'
+        ? ` (confidence ${confidence.toFixed(2)})`
+        : '';
+    reason = ` that the ${classifier} classifier flagged as ${category}${score}`;
+  } else if (summary?.['pii.found']) {
+    reason = ' with content flagged by the sensitive data policy';
+  }
+  return `${requester} wants to ${action}${reason}. Allow it?`;
+}

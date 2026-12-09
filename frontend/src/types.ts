@@ -2869,6 +2869,8 @@ export interface ApprovalRequest {
   approval_workflow_id: string;
   execution_id: string | null;
   tool_name: string;
+  requester_name?: string | null;
+  server_name?: string | null;
   summary?: string | null;
   tool_args: Record<string, any>;
   agent_reasoning: string | null;
@@ -2950,6 +2952,7 @@ export type ApprovalRuleContextSource =
   | 'tool_default_workflow'
   | 'rule_evaluation_error'
   | 'agent_permission_hook'
+  | 'sensitive_data_rule'
   | 'model_io_rule'
   | 'unknown_tools_default'
   | 'registry';
@@ -2963,6 +2966,10 @@ export type ApprovalRuleContextSource =
  * this call, an expression simply evaluated true.
  */
 export interface ApprovalRuleContext {
+  has_held_content?: boolean;
+  reference_only?: boolean;
+  held_spans?: Record<string, [number, number][]>;
+  target?: string;
   caller_stopped_at?: string;
   previous_expired_request_id?: string;
   mcp_execution?: 'inline' | 'poll';
