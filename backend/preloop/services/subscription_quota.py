@@ -16,8 +16,7 @@ Families handled:
 - Anthropic ``anthropic-ratelimit-unified-<window>-{utilization,reset,status}``
   where ``utilization`` is a 0..1 fraction and ``reset`` is epoch seconds.
   Windows seen in practice are ``5h`` and ``7d``, plus model-scoped weekly
-  windows such as ``7d_opus``. Unknown window keys are kept with their key
-  as the label.
+  windows such as ``7d_opus``. Unknown spans keep the provider key as the label.
 - Codex ``x-codex-{primary,secondary}-{used-percent,window-minutes,reset-at,
   reset-after-seconds}`` where ``used-percent`` is 0..100.
 """
@@ -39,7 +38,7 @@ SOURCE_GATEWAY_HEADERS = "gateway_headers"
 _ANTHROPIC_PREFIX = "anthropic-ratelimit-unified-"
 _ANTHROPIC_WINDOW_RE = re.compile(
     r"^anthropic-ratelimit-unified-(?P<window>[a-z0-9_]+)-"
-    r"(?P<field>utilization|reset|status|surpassed-threshold)$"
+    r"(?P<field>utilization|reset|status|surpassed-threshold|at-limit|usage-scope)$"
 )
 _CODEX_WINDOW_RE = re.compile(
     r"^x-codex-(?P<slot>primary|secondary)-"
@@ -75,7 +74,7 @@ class QuotaObservation:
         provider: ``anthropic`` or ``openai-codex``.
         windows: One dict per window: ``key``, ``label``, ``used_percent``,
             ``resets_at`` (ISO 8601 or None), ``window_minutes`` (or None),
-            ``status`` (or None).
+            ``status``, ``scope_ref`` and ``at_limit`` (or None).
         status: The provider's overall verdict when it sends one.
         details: Other provider fields shown next to the windows.
     """
@@ -147,6 +146,17 @@ def _minutes_label(minutes: Optional[int]) -> str:
     return "Window"
 
 
+def anthropic_window_label(key: str) -> tuple[str, int | None]:
+    """Return the window label and duration for an Anthropic header key."""
+    if key in _ANTHROPIC_WINDOW_LABELS:
+        return _ANTHROPIC_WINDOW_LABELS[key]
+    span, _, suffix = key.partition("_")
+    if suffix and span in _ANTHROPIC_WINDOW_LABELS:
+        label, minutes = _ANTHROPIC_WINDOW_LABELS[span]
+        return f"{label} (some models)", minutes
+    return key, None
+
+
 def _parse_anthropic(headers: Mapping[str, str]) -> Optional[QuotaObservation]:
     by_window: Dict[str, Dict[str, str]] = {}
     for key, value in headers.items():
@@ -165,7 +175,7 @@ def _parse_anthropic(headers: Mapping[str, str]) -> Optional[QuotaObservation]:
         utilization = _float(fields.get("utilization"))
         if utilization is None and "reset" not in fields:
             continue
-        label, minutes = _ANTHROPIC_WINDOW_LABELS.get(key, (key, None))
+        label, minutes = anthropic_window_label(key)
         windows.append(
             {
                 "key": key,
@@ -176,6 +186,10 @@ def _parse_anthropic(headers: Mapping[str, str]) -> Optional[QuotaObservation]:
                 "resets_at": _epoch_iso(fields.get("reset")),
                 "window_minutes": minutes,
                 "status": fields.get("status") or None,
+                "scope_ref": fields.get("usage-scope") or None,
+                "at_limit": {"true": True, "false": False}.get(
+                    fields.get("at-limit", "").lower()
+                ),
             }
         )
     windows.sort(key=lambda w: (w["window_minutes"] or 10**9, w["key"]))
@@ -204,14 +218,14 @@ def _parse_codex(
             continue
         used = _float(fields.get("used-percent"))
         minutes_f = _float(fields.get("window-minutes"))
-        minutes = int(minutes_f) if minutes_f else None
+        minutes = int(minutes_f) if minutes_f and minutes_f > 0 else None
         resets_at = _epoch_iso(fields.get("reset-at"))
+        if not minutes and resets_at is None:
+            continue
         if resets_at is None:
             after = _float(fields.get("reset-after-seconds"))
-            if after is not None and after >= 0:
+            if after is not None and after > 0:
                 resets_at = (now + timedelta(seconds=after)).isoformat()
-        if used is None and resets_at is None:
-            continue
         windows.append(
             {
                 "key": slot,
@@ -220,6 +234,8 @@ def _parse_codex(
                 "resets_at": resets_at,
                 "window_minutes": minutes,
                 "status": None,
+                "scope_ref": None,
+                "at_limit": None,
             }
         )
     if not windows:

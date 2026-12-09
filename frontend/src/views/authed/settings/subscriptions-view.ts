@@ -2,6 +2,7 @@ import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import {
   getSubscriptions,
+  type ProviderSubscription,
   type ProviderSubscriptionSeat,
   type SubscriptionListResponse,
   type SubscriptionProviderNote,
@@ -30,7 +31,7 @@ const SOURCE_LABELS: Record<string, string> = {
 
 /** Tone of one window's meter and chip, per DESIGN.md "Colour, semantically". */
 export function windowTone(
-  window: SubscriptionQuotaWindow
+  window: Pick<SubscriptionQuotaWindow, 'status' | 'used_percent'>
 ): 'neutral' | 'warning' | 'danger' {
   const status = (window.status ?? '').toLowerCase();
   if (LIMITED_STATUSES.has(status) || (window.used_percent ?? 0) >= 100) {
@@ -145,13 +146,24 @@ export class SubscriptionsView extends LitElement {
   }
 
   private renderWindow(window: SubscriptionQuotaWindow) {
+    const label = html`<span class="window-label" title=${window.key}
+      >${window.label}</span
+    >`;
+    if (window.state === 'reset') {
+      return html`<div class="window" data-window=${window.key}>
+        <div class="window-line">${label}</div>
+        <div class="muted">
+          Reset on ${formatAbsoluteTime(window.resets_at)}. No reading since.
+        </div>
+      </div>`;
+    }
     const tone = windowTone(window);
     const used = window.used_percent;
     const width = Math.max(0, Math.min(100, used ?? 0));
     return html`
       <div class="window" data-window=${window.key}>
         <div class="window-line">
-          <span class="window-label">${window.label}</span>
+          ${label}
           <span>${used === null ? '—' : `${Math.round(used)}% used`}</span>
         </div>
         <div
@@ -181,6 +193,7 @@ export class SubscriptionsView extends LitElement {
   private renderQuota(row: SubscriptionRow) {
     const quota = row.quota;
     if (!quota) {
+      if (row.is_idle) return html`<span class="muted">—</span>`;
       return html`<span class="muted"
         >No quota reported yet. It appears after the next request this login
         makes through the gateway.</span
@@ -242,6 +255,13 @@ export class SubscriptionsView extends LitElement {
                     >`
             }
             ${
+              row.is_idle
+                ? html`<sl-badge class="chip" variant="neutral" pill
+                    >No traffic for ${row.idle_days} days</sl-badge
+                  >`
+                : nothing
+            }
+            ${
               row.credential_status !== 'active'
                 ? html`<sl-badge class="chip" variant="danger" pill
                     >Needs sign-in again</sl-badge
@@ -291,32 +311,52 @@ export class SubscriptionsView extends LitElement {
       </tbody>`;
     }
     const rows = new Map(data.subscriptions.map((row) => [row.id, row]));
-    return data.provider_subscriptions.map(
-      (group) =>
-        html` <tbody>
-          <tr data-group=${group.id}>
-            <th
-              class="group-heading"
-              scope="rowgroup"
-              colspan="5"
-              title=${group.unresolved_reason ?? ''}
-            >
-              ${group.provider_label} ·
-              ${group.unresolved_reason ? 'Identity not resolved' : (group.plan_label ?? 'Plan not known')}
-              <span class="muted"
-                >${group.seats.length}
-                ${group.seats.length === 1 ? 'seat' : 'seats'}</span
+    const rank = new Map(data.subscriptions.map((row, i) => [row.id, i]));
+    const seatRank = (seat: ProviderSubscriptionSeat) =>
+      seat.login_ids.reduce(
+        (best, id) => Math.min(best, rank.get(id) ?? Infinity),
+        Infinity
+      );
+    const groupRank = (group: ProviderSubscription) =>
+      group.seats.reduce(
+        (best, seat) => Math.min(best, seatRank(seat)),
+        Infinity
+      );
+    return [...data.provider_subscriptions]
+      .sort((a, b) => groupRank(a) - groupRank(b))
+      .map(
+        (group) =>
+          html` <tbody>
+            <tr data-group=${group.id}>
+              <th
+                class="group-heading"
+                scope="rowgroup"
+                colspan="5"
+                title=${group.unresolved_reason ?? ''}
               >
-            </th>
-          </tr>
-          ${group.seats.map((seat) =>
-            seat.login_ids.map((id, i) => {
-              const row = rows.get(id);
-              return row ? this.renderRow(row, seat, i === 0) : nothing;
-            })
-          )}
-        </tbody>`
-    );
+                ${group.provider_label} ·
+                ${group.unresolved_reason ? 'Identity not resolved' : (group.plan_label ?? 'Plan not known')}
+                <span class="muted"
+                  >${group.seats.length}
+                  ${group.seats.length === 1 ? 'seat' : 'seats'}</span
+                >
+              </th>
+            </tr>
+            ${[...group.seats]
+              .sort((a, b) => seatRank(a) - seatRank(b))
+              .map((seat) =>
+                [...seat.login_ids]
+                  .sort(
+                    (a, b) =>
+                      (rank.get(a) ?? Infinity) - (rank.get(b) ?? Infinity)
+                  )
+                  .map((id, i) => {
+                    const row = rows.get(id);
+                    return row ? this.renderRow(row, seat, i === 0) : nothing;
+                  })
+              )}
+          </tbody>`
+      );
   }
 
   private renderProviderNotes(providers: SubscriptionProviderNote[]) {

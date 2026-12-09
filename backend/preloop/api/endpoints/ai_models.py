@@ -1694,11 +1694,19 @@ def read_ai_model_credential_marker(
 
 
 def _handback_family(
-    db: Session, user: User, model_id: uuid.UUID, agent_id: uuid.UUID | None
-) -> tuple[models.SecretReference, list[AIModel]]:
+    db: Session,
+    user: User,
+    model_id: uuid.UUID,
+    agent_id: uuid.UUID | None,
+    disabled_flow_ids: set[uuid.UUID],
+) -> tuple[models.SecretReference, list[AIModel], dict[uuid.UUID, list[models.Flow]]]:
     """Lock the subscription against rotation and check all affected flows."""
-    from preloop.plugins.account_hooks import VISIBLE_AI_MODEL, filter_viewable
-    from preloop.services.ai_model_usage_links import flow_links
+    from preloop.plugins.account_hooks import (
+        VISIBLE_AI_MODEL,
+        VISIBLE_FLOW,
+        filter_viewable,
+    )
+    from preloop.services.ai_model_usage_links import can_access_consumers, flow_links
 
     model = _get_account_ai_model(
         db=db, current_user=user, model_id=model_id, view=True
@@ -1717,22 +1725,58 @@ def _handback_family(
         raise HTTPException(409, detail="The model credential changed; retry offboard")
     if len(filter_viewable(db, user, VISIBLE_AI_MODEL, family)) != len(family):
         raise HTTPException(403, detail="Permission is required for every shared model")
+    from preloop.services.agent_offboard_flows import offboard_fallback_keys
+
+    fallback_keys = offboard_fallback_keys(
+        crud_ai_model.get_selectable_for_account(db, account_id=user.account_id),
+        {str(row.id) for row in family},
+    )
+    consumers = {
+        row.id: crud_flow.list_configured_for_model(
+            db,
+            account_id=str(user.account_id),
+            model_id=str(row.id),
+            limit=None,
+            for_update=True,
+            offboard_fallback_keys=fallback_keys[str(row.id)],
+        )
+        for row in family
+    }
+    reviewed = {
+        flow.id: flow
+        for rows in consumers.values()
+        for flow in rows
+        if flow.id in disabled_flow_ids and not flow.is_enabled
+    }
+    if reviewed and (
+        not can_access_consumers(db, user, "edit_flows")
+        or not can_access_consumers(db, user, "view_flows")
+        or len(filter_viewable(db, user, VISIBLE_FLOW, list(reviewed.values())))
+        != len(reviewed)
+    ):
+        raise HTTPException(
+            403, detail="Permission is required for every disabled flow"
+        )
     flows = {
         flow.id: flow
-        for row in family
-        for flow in crud_flow.list_configured_for_model(
-            db, account_id=str(user.account_id), model_id=str(row.id), limit=None
-        )
+        for rows in consumers.values()
+        for flow in rows
+        if flow.id not in reviewed
     }
     if flows:
         raise HTTPException(
             409,
-            detail=AIModelInUseDetail(
-                message="Change the model selected by these flows before offboarding.",
-                flow_count=len(flows),
-                disabled_flow_count=sum(not flow.is_enabled for flow in flows.values()),
-                flows=flow_links(db, user=user, flows=list(flows.values())),
-            ).model_dump(mode="json"),
+            detail={
+                "can_keep_credential": not secret.subscription_return_started,
+                **AIModelInUseDetail(
+                    message="These flows still select the subscription. Keep the login, disable the flows, or select a replacement.",
+                    flow_count=len(flows),
+                    disabled_flow_count=sum(
+                        not flow.is_enabled for flow in flows.values()
+                    ),
+                    flows=flow_links(db, user=user, flows=list(flows.values())),
+                ).model_dump(mode="json"),
+            },
         )
     from preloop.models.crud import crud_managed_agent_ai_model_binding
 
@@ -1780,10 +1824,11 @@ def _handback_family(
             409,
             detail={
                 "code": "other_agent",
+                "can_keep_credential": not secret.subscription_return_started,
                 "message": "Another agent uses this subscription. Change its model before offboarding.",
             },
         )
-    return secret, family
+    return secret, family, consumers
 
 
 @router.post("/ai-models/{model_id}/credentials/prepare-hand-back", tags=["AI Models"])
@@ -1799,7 +1844,9 @@ def prepare_subscription_handback(
     """Replace the grant atomically with a single sealed delivery for this machine."""
     ensure_permission_in_oss(db, current_user, "edit_ai_models")
     ensure_permission_in_oss(db, current_user, "delete_ai_models")
-    secret, _ = _handback_family(db, current_user, model_id, agent_id)
+    secret, _, _ = _handback_family(
+        db, current_user, model_id, agent_id, delivery.disabled_flow_ids
+    )
     if secret.status == "return_pending":
         # A retry obtains the original ciphertext. No refresh grant remains
         # decryptable with the server's at-rest key, even through an alias.
@@ -1847,7 +1894,9 @@ def confirm_subscription_handback(
     """Remove the frozen credential and every family row after local delivery."""
     ensure_permission_in_oss(db, current_user, "edit_ai_models")
     ensure_permission_in_oss(db, current_user, "delete_ai_models")
-    secret, family = _handback_family(db, current_user, model_id, agent_id)
+    secret, family, consumers = _handback_family(
+        db, current_user, model_id, agent_id, receipt.disabled_flow_ids
+    )
     if secret.id != receipt.secret_id or (
         receipt.mode == "installed" and secret.status != "return_pending"
     ):
@@ -1873,6 +1922,9 @@ def confirm_subscription_handback(
     result = SubscriptionHandbackResult(
         secret_id=secret.id, removed_models=[row.name for row in family]
     )
+    for row in family:
+        if consumers[row.id]:
+            crud_flow.mark_model_orphaned(db, flows=consumers[row.id], model=row)
     crud_ai_model.remove_subscription_family(
         db,
         secret=secret,

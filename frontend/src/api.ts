@@ -3030,6 +3030,20 @@ export async function cancelAgentPendingEnrollment(
   return response.json();
 }
 
+export async function getAgentOffboardFlows(
+  agentId: string,
+  agentCursor?: string
+): Promise<import('./types').OffboardFlowPlan> {
+  const query = agentCursor
+    ? `?agent_cursor=${encodeURIComponent(agentCursor)}`
+    : '';
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/agents/${encodeURIComponent(agentId)}/offboard-flows${query}`
+  );
+  if (!response.ok) throw new Error('Could not load affected flows.');
+  return response.json();
+}
+
 export async function updateAccountAgent(
   agentId: string,
   payload: ManagedAgentUpdateRequest
@@ -3040,7 +3054,12 @@ export async function updateAccountAgent(
     body: JSON.stringify(payload),
   });
   if (!response.ok) {
-    throw new Error('Failed to update managed agent');
+    throw new Error(
+      extractErrorMessage(
+        await response.json().catch(() => ({})),
+        'Failed to update managed agent'
+      )
+    );
   }
   return response.json();
 }
@@ -11001,6 +11020,10 @@ export async function refinalizeExecution(
 export interface SubscriptionQuotaWindow {
   key: string;
   label: string;
+  observed_at: string;
+  scope_ref: string | null;
+  at_limit: boolean | null;
+  state: 'current' | 'reset';
   used_percent: number | null;
   resets_at: string | null;
   window_minutes: number | null;
@@ -11061,6 +11084,9 @@ export interface SubscriptionRow {
     last_agent_name: string | null;
   } | null;
   created_at: string | null;
+  last_reading_at: string | null;
+  idle_days: number | null;
+  is_idle: boolean;
 }
 
 export interface SubscriptionProviderNote {

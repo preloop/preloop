@@ -291,7 +291,7 @@ func TestLocalOnlySkipsRefusingServer(t *testing.T) {
 		defer server.Close()
 		t.Setenv("PRELOOP_URL", server.URL)
 		t.Setenv("PRELOOP_TOKEN", "synthetic-session")
-		err = executeOffboard(agent, true, "no", "no")
+		err = executeOffboard(agent, true, "no", "no", offboardFlowOptions{})
 		if err == nil || requests == 0 {
 			t.Fatal("ordinary offboard did not surface server refusal")
 		}
@@ -300,6 +300,27 @@ func TestLocalOnlySkipsRefusingServer(t *testing.T) {
 		cmd.Flags().Bool("local-only", true, "")
 		cmd.Flags().Bool("yes", true, "")
 		cmd.SetOut(io.Discard)
+		enrolled, err := os.ReadFile(agent.ConfigPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		action := cmd.Flags().String("flow-action", "cancel", "")
+		for _, choice := range []string{"cancel", "disable", "retarget"} {
+			*action = choice
+			err := runAgentsOffboard(cmd, []string{agent.Name})
+			if (choice == "cancel") != (err == nil) {
+				t.Fatalf("unexpected offline %s result: %v", choice, err)
+			}
+			got, readErr := os.ReadFile(agent.ConfigPath)
+			if readErr != nil || !bytes.Equal(enrolled, got) || requests != before {
+				t.Fatalf("offline %s changed enrollment or contacted the server", choice)
+			}
+			record, readErr := readLocalEnrollmentState(agent)
+			if readErr != nil || record.RestoredAt != nil {
+				t.Fatalf("offline %s restored the local enrollment", choice)
+			}
+		}
+		*action = "keep"
 		if err := runAgentsOffboard(cmd, []string{agent.Name}); err != nil {
 			t.Fatal(err)
 		}

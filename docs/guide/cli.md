@@ -218,7 +218,7 @@ tool-scoped API key. See [Connect your MCP client](getting-started/connect-mcp-c
 | `--verbose`, `--explain` | Print detailed planning and results |
 | `--dry-run` | Preview without applying |
 
-Subscription hand-back removes every model sharing the returned login. A flow or another agent using one of those models blocks hand-back until its selection changes. Use `--remove-model no` to keep other models created by the enrollment.
+Offboard lists flows targeting the agent or using any model sharing its login. Choose **Keep** to leave the stored credential and models available to flows. You can also cancel, disable the affected flows, or select replacements. A flow targeting the departing machine needs another connected agent to run.
 
 Use `preloop agents onboard <agent> --yes` to confirm setup for an explicit target. The interactive discovery command opens an empty picker. The old `discover --yes` shortcut directs you to `onboard`.
 
@@ -334,13 +334,15 @@ Before it changes anything in Preloop, `preloop agents onboard` tests whether it
 |------|--------|
 | `--server-only` | Remove the Preloop side even when the local configuration is read-only and still holds the Preloop block. The machine is reported as not offboarded and the command exits non-zero |
 | `--no-login-restore` | Do not write the live subscription login back to this machine (for read-only or shared credential files). Sign in again afterwards |
+| `--flow-action cancel\|keep\|disable\|retarget` | Choose how to handle affected flows. Unattended offboard keeps the stored models and credential by default |
+| `--target-agent ID`, `--target-model ID` | Eligible replacements for agent and model selections with `--flow-action retarget` |
+| `--remove-model no` | Keep every model, including subscription aliases sharing the same login |
 
-For a subscription login, offboard checks every model sharing the credential.
-Move any flows listed in the refusal to another model and retry. After the
-CLI restores the login, the server removes those models and their secret,
-including when ordinary model cleanup is disabled. A failed local write
-leaves the login frozen on the server for an offboard retry. The console
-and `agents remove --force` require offboard on the enrolled machine first.
+For example, `preloop agents offboard <agent> --yes --flow-action disable --remove-model no`
+disables the listed flows, restores the local configuration, and keeps the login
+on the server. With `--remove-model yes`, subscription hand-back removes every
+model sharing the returned login. After a failed local credential write, retry
+with the same choices on the machine that requested hand-back.
 
 Claude Code onboarding sends the workstation login's access token and expiry
 to the gateway. Updated hooks sync newer local logins, request renewal near

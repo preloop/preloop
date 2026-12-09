@@ -377,7 +377,10 @@ def test_agent_removal_requires_handback(
     model = _subscription_model(db_session, test_user.account_id, agent)
     response = client.delete(f"/api/v1/agents/{agent.id}")
     assert response.status_code == 409
-    assert "offboard" in response.text
+    detail = response.json()["detail"]
+    assert "offboard <agent> --remove-model yes" in detail
+    assert "--flow-action disable" in detail and "--flow-action retarget" in detail
+    assert "detach_subscriptions=true" in detail
     assert crud.crud_managed_agent.get(db_session, id=agent.id)
     assert model.credentials_secret_id
 
@@ -994,7 +997,7 @@ def test_cli_subscription_lifecycle(
                     assert renewing.result(timeout=10)
                 before = store.read_bytes()
                 cli("sync-credentials", "Claude Code")
-                cli("offboard", "Claude Code", "--yes")
+                cli("offboard", "Claude Code", "--yes", "--remove-model", "yes")
                 assert store.read_bytes() == before
                 assert list(issuer.uses.values()) == [1]
             elif source == "dedicated-gateway-grant":
@@ -1004,7 +1007,14 @@ def test_cli_subscription_lifecycle(
                 )
                 assert sum(issuer.uses.values()) == 1
                 drop_delivery_reply.set()
-                cli("offboard", "Claude Code", "--yes", success=False)
+                cli(
+                    "offboard",
+                    "Claude Code",
+                    "--yes",
+                    "--remove-model",
+                    "yes",
+                    success=False,
+                )
                 assert not drop_delivery_reply.is_set()
                 assert not store.exists()
                 for row in family:
@@ -1014,7 +1024,7 @@ def test_cli_subscription_lifecycle(
                         )
                         is None
                     )
-                cli("offboard", "Claude Code", "--yes")
+                cli("offboard", "Claude Code", "--yes", "--remove-model", "yes")
                 installed = json.loads(store.read_bytes())["claudeAiOauth"]
                 assert run_claude(store, issuer, installed["expiresAt"] + 1)
                 assert list(issuer.uses.values()) == [1, 1]
@@ -1059,7 +1069,7 @@ def test_cli_subscription_lifecycle(
                     )
                 assert gateway._anthropic_oauth_passthrough_token(family[0])
                 before = store.read_bytes()
-                cli("offboard", "Claude Code", "--yes")
+                cli("offboard", "Claude Code", "--yes", "--remove-model", "yes")
                 assert store.read_bytes() == before
                 active = json.loads(before)["claudeAiOauth"]
                 renewed = run_claude(store, issuer, active["expiresAt"] + 1)

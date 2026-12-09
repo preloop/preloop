@@ -28,7 +28,7 @@ type subscriptionDelivery struct {
 
 // Persist the delivery key before the server relinquishes its grant. Only the
 // ciphertext can be replayed after that transaction, including on a lost reply.
-func receiveSubscriptionLogin(client *api.Client, agent AgentConfig, path, secretID, query string) (exportedModelCredential, string, error) {
+func receiveSubscriptionLogin(client *api.Client, agent AgentConfig, path, secretID, query string, disabled []string) (exportedModelCredential, string, error) {
 	var bundle exportedModelCredential
 	statePath, err := localEnrollmentStatePath(agent.Name, agent.ConfigPath)
 	if err != nil {
@@ -52,7 +52,7 @@ func receiveSubscriptionLogin(client *api.Client, agent AgentConfig, path, secre
 		}
 	}
 	var reply subscriptionDelivery
-	if err := client.Post(path+"prepare-hand-back"+query, map[string]string{"delivery_key": hex.EncodeToString(key)}, &reply); err != nil {
+	if err := client.Post(path+"prepare-hand-back"+query, handbackPayload(map[string]any{"delivery_key": hex.EncodeToString(key)}, disabled), &reply); err != nil {
 		return bundle, keyPath, err
 	}
 	block, err := aes.NewCipher(key)

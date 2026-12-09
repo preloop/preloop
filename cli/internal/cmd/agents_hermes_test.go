@@ -1652,7 +1652,7 @@ func TestExecuteOffboardRestartsHermesGateway(t *testing.T) {
 	})
 
 	out := captureStdout(t, func() error {
-		return executeOffboard(agent, true, offboardCleanupNo, offboardCleanupNo)
+		return executeOffboard(agent, true, offboardCleanupNo, offboardCleanupNo, offboardFlowOptions{})
 	})
 	if !strings.Contains(out, "Hermes gateway restarted") {
 		t.Fatalf("expected gateway restart after offboard, got:\n%s", out)

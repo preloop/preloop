@@ -2,20 +2,21 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Dict, List, Optional
+from datetime import datetime, timezone
+from typing import Annotated, Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.common import get_account_for_user
+from preloop.models import models
 from preloop.models.crud import (
     crud_copilot_import_connection,
-    provider_subscription,
     crud_user,
+    provider_subscription,
 )
 from preloop.models.db.session import get_db_session
-from preloop.models import models
 from preloop.schemas.subscription_quota import (
     ProviderSeatRead,
     ProviderSubscriptionRead,
@@ -29,7 +30,9 @@ from preloop.schemas.subscription_quota import (
     SubscriptionQuotaWindow,
     SubscriptionRead,
 )
+from preloop.services.subscription_quota import anthropic_window_label
 from preloop.utils.permissions import require_permission
+from preloop.utils.reporting_window import as_utc
 
 router = APIRouter(prefix="/account/subscriptions", tags=["Subscriptions"])
 
@@ -41,12 +44,13 @@ _PROVIDERS = {
 _TRACKED_NOTES = {
     "anthropic": (
         "Windows come from the headers Anthropic returns on each request the "
-        "gateway proxies. A window appears once the provider reports it; "
-        "Anthropic does not always send the 5-hour window."
+        "gateway proxies. Which windows exist depends on the plan; some plans "
+        "have no 5-hour limit."
     ),
     "openai-codex": (
         "Windows come from the headers OpenAI returns on each Codex request "
-        "the gateway proxies. Requests that bypass the gateway are not seen."
+        "the gateway proxies. Which windows exist depends on the plan; some plans "
+        "have no 5-hour limit. Requests that bypass the gateway are not seen."
     ),
 }
 
@@ -72,6 +76,24 @@ def _person(user: Optional[models.User]) -> Optional[SubscriptionPerson]:
     return SubscriptionPerson(
         id=str(user.id), name=user.full_name or user.username or str(user.id)
     )
+
+
+def _read_window(
+    window: Dict[str, Any], quota: models.SubscriptionQuota, now: datetime
+) -> SubscriptionQuotaWindow:
+    """Read current and pre-timestamp window JSON using the same response shape."""
+    reading = SubscriptionQuotaWindow.model_validate(
+        {
+            **window,
+            "observed_at": window.get("observed_at") or quota.observed_at,
+            "state": "current",
+        }
+    )
+    if quota.provider == "anthropic" and reading.label == reading.key:
+        reading.label, reading.window_minutes = anthropic_window_label(reading.key)
+    if reading.resets_at and as_utc(reading.resets_at) < now:
+        reading.state = "reset"
+    return reading
 
 
 @router.get("", response_model=SubscriptionListResponse)
@@ -105,6 +127,7 @@ def list_subscriptions(
     }
     groups: dict[str, ProviderSubscriptionRead] = {}
     seats: dict[str, ProviderSeatRead] = {}
+    now = datetime.now(timezone.utc)
     rows: List[SubscriptionRead] = []
     counts: Dict[str, int] = {"anthropic": 0, "openai-codex": 0}
     for entry in entries:
@@ -133,7 +156,7 @@ def list_subscriptions(
             quota_read = SubscriptionQuotaRead(
                 source=quota.source,
                 status=quota.status,
-                windows=[SubscriptionQuotaWindow(**w) for w in quota.windows or []],
+                windows=[_read_window(w, quota, now) for w in quota.windows or []],
                 details=quota.details or {},
                 observed_at=quota.observed_at,
                 last_model_name=model_names.get(str(quota.last_ai_model_id)),
@@ -171,6 +194,8 @@ def list_subscriptions(
             )
             groups[sub_id].seats.append(seats[seat_id])
         seats[seat_id].login_ids.append(str(secret.id))
+        last_reading = quota.observed_at if quota is not None else None
+        days = (now - as_utc(last_reading or secret.created_at)).days
         rows.append(
             SubscriptionRead(
                 id=str(secret.id),
@@ -193,9 +218,12 @@ def list_subscriptions(
                 agents=agents,
                 quota=quota_read,
                 created_at=secret.created_at,
+                last_reading_at=last_reading,
+                idle_days=days if days >= 1 else None,
             )
         )
 
+    rows.sort(key=lambda row: row.is_idle)
     copilot = crud_copilot_import_connection.get_for_account(db, account_id=account.id)
     providers = [
         SubscriptionProviderNote(

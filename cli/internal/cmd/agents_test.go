@@ -3967,7 +3967,7 @@ func TestCollectOffboardCleanupCandidatesHonorsRecentUsage(t *testing.T) {
 		SessionSourceID:   "openclaw-current",
 		ManagedMCPServers: []string{"github", "jira"},
 		LatestModelAlias:  "google/gemini-3.1-pro-preview",
-	})
+	}, true)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -4040,7 +4040,7 @@ func TestCollectOffboardCleanupCandidatesProtectsModelsUsedByFlows(t *testing.T)
 		SessionSourceType: "openclaw",
 		SessionSourceID:   "openclaw-current",
 		LatestModelAlias:  "google/gemini-3.1-pro-preview",
-	})
+	}, true)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

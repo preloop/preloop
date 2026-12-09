@@ -357,25 +357,20 @@ def agent_has_control_config(db: Session, *, account_id: str, agent: Any) -> boo
             enrollment_type="runtime_plugin_control",
         ),
     )
-    for enrollment in enrollments:
-        if enrollment is None:
-            continue
-        validation = (
-            enrollment.validation_result
-            if isinstance(enrollment.validation_result, dict)
-            else {}
+    return any(control_enrollment_verified(enrollment) for enrollment in enrollments)
+
+
+def control_enrollment_verified(enrollment: Any | None) -> bool:
+    """Read the control-channel verification recorded by an enrollment."""
+    validation = getattr(enrollment, "validation_result", None)
+    return isinstance(validation, dict) and bool(
+        validation.get("control_channel_configured")
+        or (
+            validation.get("control_plugin_verified")
+            and validation.get("control_ws_url_ok")
+            and validation.get("control_bearer_token_ok")
         )
-        validation_control_ready = bool(
-            validation.get("control_channel_configured")
-            or (
-                validation.get("control_plugin_verified")
-                and validation.get("control_ws_url_ok")
-                and validation.get("control_bearer_token_ok")
-            )
-        )
-        if validation_control_ready:
-            return True
-    return False
+    )
 
 
 def command_source(metadata: dict[str, Any]) -> Optional[str]:

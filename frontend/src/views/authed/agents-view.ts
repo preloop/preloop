@@ -1,3 +1,4 @@
+import { confirmAgentOffboard } from '../../components/agent-offboard-dialog';
 import { claimedBadge, claimedName } from '../../utils/claimed-identity';
 import { clearOnboardingStep } from '../../utils/cli-install';
 import { getExtensionCount } from '../../extension-inventory-api';
@@ -3009,15 +3010,21 @@ export class AgentsView extends LitElement {
     lifecycleAction: AgentLifecycleAction
   ): Promise<void> {
     const wording = AGENT_LIFECYCLE_WORDING[lifecycleAction];
-    const confirmed = await confirmDialog({
-      title: `${wording.title} agent`,
-      message: `${wording.title} ${agent.display_name}?`,
-      detail: wording.detail,
-      confirmLabel: wording.title,
-      variant: lifecycleAction === 'decommission' ? 'danger' : 'primary',
-    });
-    if (!confirmed) return;
+    const decision =
+      lifecycleAction === 'decommission'
+        ? await confirmAgentOffboard(agent.id, agent.display_name)
+        : (await confirmDialog({
+              title: `${wording.title} agent`,
+              message: `${wording.title} ${agent.display_name}?`,
+              detail: wording.detail,
+              confirmLabel: wording.title,
+              variant: 'primary',
+            }))
+          ? {}
+          : null;
+    if (!decision) return;
     await this.updateAgent(agent, {
+      ...decision,
       lifecycle_action: lifecycleAction,
       reason: agentLifecycleReason(lifecycleAction, 'managed agents view'),
     });
@@ -3339,16 +3346,29 @@ export class AgentsView extends LitElement {
     const rows = this.selection.selectedItems;
     if (rows.length === 0) return;
 
-    const confirmed = await confirmBulkAction({
-      title: `${wording.title} ${rows.length === 1 ? 'agent' : 'agents'}`,
-      message: `${wording.title} ${rows.length} ${
-        rows.length === 1 ? 'agent' : 'agents'
-      }?`,
-      names: rows.map((row) => row.name),
-      detail: wording.detail,
-      confirmLabel: wording.title,
-      variant: action === 'decommission' ? 'danger' : 'primary',
-    });
+    const decisions = new Map<
+      string,
+      Parameters<typeof updateAccountAgent>[1]
+    >();
+    if (action === 'decommission') {
+      for (const row of rows) {
+        const decision = await confirmAgentOffboard(row.id, row.name);
+        if (!decision) return;
+        decisions.set(row.id, decision);
+      }
+    }
+    const confirmed =
+      action === 'decommission' ||
+      (await confirmBulkAction({
+        title: `${wording.title} ${rows.length === 1 ? 'agent' : 'agents'}`,
+        message: `${wording.title} ${rows.length} ${
+          rows.length === 1 ? 'agent' : 'agents'
+        }?`,
+        names: rows.map((row) => row.name),
+        detail: wording.detail,
+        confirmLabel: wording.title,
+        variant: 'primary',
+      }));
     if (!confirmed) return;
 
     await this.selection.run(
@@ -3356,6 +3376,7 @@ export class AgentsView extends LitElement {
       rows.map((row) => ({ id: row.id, name: row.name })),
       (item) =>
         updateAccountAgent(item.id, {
+          ...decisions.get(item.id),
           lifecycle_action: action,
           reason: agentLifecycleReason(action, 'managed agents view'),
         }),
