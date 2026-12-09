@@ -262,6 +262,9 @@ func syncCodexOAuthCredentials(
 		}
 		state = loaded
 	}
+	if state.SubscriptionSeat != nil && state.SubscriptionSeat.Choice == "stored" {
+		return codexOAuthSyncOutcome{Unchanged: true}, nil
+	}
 	checkDue := force || codexOAuthServerCheckDue(state)
 	bundle := evaluateCodexOAuthLocalBundle(state, checkDue)
 	if bundle.Credential == nil {
@@ -909,6 +912,16 @@ func listSubscriptionOAuthGroups(
 	var models []aiModelResponse
 	if err := client.Get(api.RESTPrefix+"/ai-models", &models); err != nil {
 		return nil, fmt.Errorf("list models: %w", err)
+	}
+	if state, err := loadLocalEnrollmentState(agent); err == nil && state.SubscriptionSeat != nil && state.SubscriptionSeat.ModelID != "" {
+		// A re-enrollment can leave this agent's former seat rows in the catalog.
+		// Follow the active primary row, including any explicit merge it adopts.
+		for _, row := range models {
+			if row.ID == state.SubscriptionSeat.ModelID && row.CredentialType == credentialType && row.CredentialsSecretID != "" {
+				return []codexOAuthSyncGroup{{models: []aiModelResponse{row}}}, nil
+			}
+		}
+		return nil, errors.New("the enrolled subscription model is no longer available")
 	}
 	return subscriptionOAuthGroupsForEnrollment(models, agentID, credentialType), nil
 }

@@ -420,13 +420,19 @@ func planManagedEnrollment(
 			upstream = enrollmentSelectedUpstream(
 				agent, upstream, gatewayHints.PreferredModelAlias, gatewayHints.SelectedAIModel, opts,
 			)
-			upstream = preferExistingGatewayCustody(client, agent, upstream)
+			upstream, err = planGatewayCustody(client, agent, upstream, opts, input, output)
+			if err != nil {
+				return nil, err
+			}
 		} else if selected := gatewayHints.SelectedAIModel; selected != nil &&
 			(selected.ProviderName != "anthropic" || selected.IsBuiltIn || !isClaudeSetupTokenEndpoint(selected.APIEndpoint)) {
 			return nil, fmt.Errorf("--setup-token requires a Claude subscription model on the Anthropic endpoint")
 		}
 		plannedUpstream = upstream
 		if upstream != nil {
+			if upstream.seatLine != "" {
+				plan.Notes = append(plan.Notes, upstream.seatLine)
+			}
 			for _, note := range upstream.Notes {
 				// The review shows this one as a disclosure.
 				if note == claudeBedrockOverriddenBySubscriptionNote {
@@ -691,6 +697,9 @@ func describeEnrollmentPlan(state *enrollmentPlanState) agentPlan {
 		plan.PlanLines = append(plan.PlanLines, line)
 	}
 
+	if state.upstream != nil && state.upstream.seatLine != "" {
+		plan.PlanLines = append(plan.PlanLines, state.upstream.seatLine)
+	}
 	name := plan.DisplayName
 	for _, item := range state.custody {
 		if item.SubscriptionTransfer {

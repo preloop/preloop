@@ -183,3 +183,11 @@ class SubscriptionMergePlan(BaseModel):
     keep: SubscriptionMergeLogin
     retire: list[SubscriptionMergeLogin]
     revision: str
+
+
+class SubscriptionLoginIdentity(BaseModel):
+    """Display labels and an exact comparison with the device's seat."""
+
+    masked_email: str | None
+    subscription_label: str | None
+    matches_local: bool | None

@@ -622,6 +622,9 @@ func (r *onboardRun) againCommands(plan onboardPlan) (commands []string, asksOnc
 // repeatCommand formats a single group with the same model and hook choices.
 func (r *onboardRun) repeatCommand(plan onboardPlan) (commands []string, asksOnce bool) {
 	options := []string{"--level " + r.sel.level()}
+	if r.base.StoredLogin && r.sel.ModelRouting {
+		options = append(options, "--stored-login")
+	}
 	if r.sel.Full && !r.sel.ModelRouting {
 		options = append(options, "--no-model-routing")
 	}
@@ -668,7 +671,7 @@ func (r *onboardRun) repeatCommand(plan onboardPlan) (commands []string, asksOnc
 	for _, agent := range plan.Agents {
 		ids = append(ids, onboardAgentID(agent.Agent))
 		for _, item := range agent.Custody {
-			if item.SubscriptionTransfer {
+			if item.SubscriptionTransfer && !item.MachineSeat {
 				asksOnce = true
 			}
 		}

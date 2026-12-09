@@ -130,6 +130,13 @@ func syncClaudeSiblingFamilyAIModels(
 		return nil, nil, nil, fmt.Errorf("failed to list AI models: %w", err)
 	}
 
+	if upstream.ownSeat() || upstream.storedLoginID != "" {
+		// Family aliases may already exist on a different paid member.
+		// Match only the primary login that this enrollment actually selected.
+		scoped := *upstream
+		scoped.storedLoginID = primaryModel.CredentialsSecretID
+		existing = modelsForMachineSeat(existing, &scoped, managedAgent)
+	}
 	bindings := make([]managedAgentModelBindingSyncItem, 0, len(targets))
 	aliases := make([]string, 0, len(targets))
 	notes := make([]string, 0)
@@ -141,6 +148,9 @@ func syncClaudeSiblingFamilyAIModels(
 			ModelIdentifier:   target.identifier,
 			APIEndpoint:       upstream.APIEndpoint,
 			ManagedModelAlias: target.alias,
+		}
+		if upstream.ownSeat() || upstream.storedLoginID != "" {
+			siblingUpstream.storedLoginID = primaryModel.CredentialsSecretID
 		}
 		model, err := ensureClaudeFamilyAIModel(
 			client,
@@ -203,6 +213,10 @@ func ensureClaudeFamilyAIModel(
 	}
 
 	if target := findReusableManagedGatewayAIModel(existing, siblingUpstream, agent); target != nil {
+		gateway, _ := asObjectMap(target.MetaData["gateway"])
+		if siblingUpstream.storedLoginID != "" && target.CredentialsSecretID == siblingUpstream.storedLoginID && gateway["enabled"] == true && gatewayAliasForAIModel(*target) != "" {
+			return target, nil
+		}
 		if alias := strings.TrimSpace(gatewayAliasForAIModel(*target)); alias != "" {
 			siblingUpstream.ManagedModelAlias = alias
 		}

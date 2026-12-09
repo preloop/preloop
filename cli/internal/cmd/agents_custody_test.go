@@ -178,15 +178,8 @@ func TestExistingOAuthCustodyDropsLocalBundle(t *testing.T) {
 			model := claudeGatewayAIModelForTest(true)
 			model.CredentialsSecretID = "synthetic-secret-ref"
 			model.CredentialsStatus = status
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet {
-					t.Errorf("unexpected mutation")
-				}
-				_ = json.NewEncoder(w).Encode([]aiModelResponse{model})
-			}))
-			defer server.Close()
 			upstream := claudeOAuthUpstreamForTest(map[string]interface{}{"access": "synthetic-access", "refresh": "synthetic-refresh"})
-			result := preferExistingGatewayCustody(api.NewClientWithToken(server.URL, "synthetic-token"), AgentConfig{Name: "Claude Code"}, upstream)
+			result := preferExistingGatewayCustody(&model, AgentConfig{Name: "Claude Code"}, upstream)
 			if status == "error" {
 				if !gatewayCredentialCustody(result).SubscriptionTransfer {
 					t.Fatal("repair must remain a transfer")

@@ -263,6 +263,7 @@ var openCodeDefaultEndpointByProvider = map[string]string{
 }
 
 type managedEnrollmentOptions struct {
+	StoredLogin            bool
 	RemoveApprovals        bool
 	Level                  string
 	AcceptClaudePolicyLoss bool
@@ -478,6 +479,9 @@ type managedAgentModelBindingSyncRequest struct {
 }
 
 type managedGatewayUpstream struct {
+	seatPreference    *seatPreference
+	storedLoginID     string
+	seatLine          string
 	SourceAgent       string
 	SourceProviderID  string
 	ProviderName      string
@@ -5946,6 +5950,7 @@ func syncManagedGatewayAIModel(
 		return nil, nil, fmt.Errorf("failed to list AI models: %w", err)
 	}
 
+	existing = modelsForMachineSeat(existing, upstream, managedAgent)
 	candidates := existing
 	dedicated := upstream.CredentialSource == claudeOAuthSourceSetupToken
 	if dedicated {
@@ -5958,6 +5963,18 @@ func syncManagedGatewayAIModel(
 		}
 	}
 	target := findReusableManagedGatewayAIModel(candidates, upstream, agent)
+	if upstream.storedLoginID != "" {
+		if target == nil || !target.HasAPIKey || oauthCredentialStatusIsError(target) {
+			return nil, nil, fmt.Errorf("the reviewed stored login changed; run onboarding again")
+		}
+		gateway, _ := asObjectMap(target.MetaData["gateway"])
+		if alias := gatewayAliasForAIModel(*target); alias != "" && gateway["enabled"] == true {
+			upstream.ManagedModelAlias = alias
+			return target, upstream.Notes, nil
+		}
+		// An imported account model may still need its gateway routing enabled.
+
+	}
 	// An existing model may already own a collision-suffixed alias. Keep it
 	// stable on re-enrollment instead of requesting the occupied alias again.
 	if target != nil {
@@ -5978,6 +5995,9 @@ func syncManagedGatewayAIModel(
 		upstream.ManagedModelAlias,
 		true,
 	)
+	if upstream.ownSeat() {
+		metaData["machine_seat_identity"] = upstream.seatPreference.LocalIdentity
+	}
 	metaData["managed_by"] = "preloop agents onboard"
 	metaData["source_agent"] = upstream.SourceAgent
 	if managedAgent != nil && target == nil && isOAuthCredentialType(upstream.CredentialType) && len(upstream.CredentialPayload) > 0 {
