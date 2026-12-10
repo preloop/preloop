@@ -180,6 +180,23 @@ def approval_context(
         ("Rule", _display(rule_name)),
         ("Explanation", _display(context.get("explanation") or "")),
     ]
+    inspection = context.get("code_inspection")
+    if (
+        inspection
+        and tool_args
+        and not (
+            is_reference_record(tool_args)
+            or context.get("reference_only")
+            or context.get("tool_args_redacted")
+        )
+    ):
+        from preloop.services.code_call_profiles import inspection_question
+
+        headline = inspection_question(tool, inspection)
+        lines = [_display(f"{r['method']} {r['path']}") for r in inspection["requests"]]
+        if not inspection["complete"]:
+            lines.append("The code could not be fully read.")
+        rows.insert(2, ("Requests", "\n".join(lines)))
     return headline, [(label, value) for label, value in rows if value]
 
 

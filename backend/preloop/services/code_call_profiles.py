@@ -1,0 +1,159 @@
+"""Resolve trusted, per-route inspection settings and sanitize decision evidence."""
+
+import logging
+from uuid import UUID
+from dataclasses import replace
+from functools import cache
+from importlib.resources import files
+from typing import Any
+from urllib.parse import urlsplit
+
+import yaml
+from sqlalchemy.orm import Session
+
+from preloop.services.code_call_inspection import Profile
+from preloop.utils.redaction import redact_agent_config, redact_dict
+
+logger = logging.getLogger(__name__)
+
+EXECUTOR_NAMES = {"exec", "execute", "execute_code", "run_code", "run_script"}
+
+
+@cache
+def known_profiles() -> dict[tuple[str, str], tuple[str, Profile]]:
+    """Read the shipped profile registry once, independently of submitted code."""
+    source = files("preloop").joinpath("catalog/code_call_profiles.yaml")
+    catalog = yaml.safe_load(source.read_text(encoding="utf-8"))
+    return {
+        (host, name): (
+            row["name"],
+            Profile(
+                client=row["client"],
+                request=row["request"],
+                fetch=row["fetch"],
+                path_keys=tuple(row["path_keys"]),
+                request_default=row["request_default"],
+            ),
+        )
+        for host, tools in catalog.items()
+        for name, row in tools.items()
+    }
+
+
+def code_argument(name: str, schema: Any) -> str | None:
+    """Identify an execute tool with exactly one required source-string argument."""
+    if (
+        name not in EXECUTOR_NAMES
+        or not isinstance(schema, dict)
+        or schema.get("type") != "object"
+    ):
+        return None
+    if any(key in schema for key in ("anyOf", "allOf", "oneOf")):
+        return None
+    required = schema.get("required")
+    properties = schema.get("properties")
+    if (
+        not isinstance(required, list)
+        or len(required) != 1
+        or not isinstance(properties, dict)
+    ):
+        return None
+    key = required[0]
+    if key not in ("code", "script", "source") or not isinstance(
+        properties.get(key), dict
+    ):
+        return None
+    field = properties[key]
+    return (
+        key
+        if field.get("type") == "string"
+        and "enum" not in field
+        and "const" not in field
+        else None
+    )
+
+
+def resolve_profile(
+    url: str, name: str, schema: Any, setting: Any = None
+) -> Profile | None:
+    """Match the server URL and original tool name, or an explicit tool setting."""
+    arg = code_argument(name, schema)
+    if not arg:
+        return None
+    catalog = known_profiles()
+    known = catalog.get((urlsplit(url).hostname or "", name))
+    if setting is None and known:
+        return replace(known[1], argument=arg)
+    if setting == "fetch":
+        return Profile(argument=arg)
+    for profile_name, profile in catalog.values():
+        if profile_name == setting:
+            return replace(profile, argument=arg)
+    return None
+
+
+def visible_inspection(
+    binding: Any, original: Any, stored: Any
+) -> dict[str, Any] | None:
+    """Withhold derived data whenever storage or credential handling hides input."""
+    from preloop.services.sensitive_data.reference import is_reference_record
+
+    if not binding or not original or stored != original or is_reference_record(stored):
+        return None
+    if redact_agent_config(redact_dict(original)) != original:
+        return None
+    return redact_agent_config(
+        {"complete": binding["complete"], "requests": binding["requests"]}
+    )
+
+
+def inspection_question(tool: str, reading: dict[str, Any]) -> str:
+    """Describe the whole call in the decision bar and notification title."""
+    requests = reading["requests"]
+    if not reading["complete"] or not requests:
+        return f"Allow {tool}? The code could not be fully read."
+    first = requests[0]
+    extra = f" and {len(requests) - 1} more" if len(requests) > 1 else ""
+    return f"Allow {first['method']} {first['path'][:160]}{extra}?"
+
+
+def inspection_input(
+    config: Any, server_id: UUID | None, name: str | None
+) -> tuple[UUID, str, str | None] | None:
+    """Identify a candidate route without a database read for other tools."""
+    name = name or getattr(config, "upstream_name", None)
+    server_id = server_id or getattr(config, "mcp_server_id", None)
+    if not server_id or name not in EXECUTOR_NAMES:
+        return None
+    settings = getattr(config, "custom_config", None)
+    setting = settings.get("code_inspection") if isinstance(settings, dict) else None
+    return server_id, name, setting
+
+
+def route_profile(
+    db: Session, account_id: UUID, route: tuple[UUID, str, str | None]
+) -> Profile | None:
+    """Resolve the current server URL and schema through the owning account."""
+    from preloop.models.crud.mcp_tool import inspection_route
+
+    server_id, name, setting = route
+    identity = inspection_route(db, account_id, server_id, name)
+    if not identity:
+        return None
+    url, schema = identity
+    return resolve_profile(url, name, schema, setting)
+
+
+def inspect_arguments(
+    profile: Profile | None, args: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Keep the binding absent on an internal failure for action-specific matching."""
+    from preloop.services.code_call_inspection import code_binding
+
+    if profile is None:
+        return None
+    try:
+        return code_binding(args.get(profile.argument), profile)
+    except Exception as exc:
+        logger.warning("Code inspection failed (%s)", type(exc).__name__)
+        return None

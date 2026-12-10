@@ -1,0 +1,11 @@
+# Host and upstream tool identify known providers. Optional schema fields are OK.
+mcp.cloudflare.com:
+  execute:
+    name: cloudflare
+    client: cloudflare
+    request: true
+    request_default: GET
+    path_keys: [path]
+    fetch: true
+    source: https://github.com/cloudflare/mcp/blob/4bafae3eaed2ea53d28a868c76e97a605dfd7362/src/tools/execute.ts
+    checked: '2026-12-10'

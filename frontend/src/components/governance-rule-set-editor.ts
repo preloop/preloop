@@ -27,6 +27,7 @@ export class GovernanceRuleSetEditor extends LitElement {
   /** MCP server name and id for an MCP tool; empty for built-in tools. */
   @property({ type: String }) serverName = '';
   @property({ type: String }) serverId = '';
+  @property({ type: Boolean }) globalPresets = false;
   @property({ type: Boolean }) readOnly = false;
   @property({ type: Boolean }) freeFormCode = false;
   @property({ type: Object }) toolSchema: Record<string, unknown> | null = null;
@@ -532,6 +533,7 @@ export class GovernanceRuleSetEditor extends LitElement {
 
       <tool-rule-editor
         ?open=${this._showRuleEditor}
+        .globalPresets=${this.globalPresets}
         .rule=${this._editingRule}
         .toolName=${this.toolName}
         .serverName=${this.serverName}

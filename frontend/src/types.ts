@@ -2967,6 +2967,10 @@ export type ApprovalRuleContextSource =
  * this call, an expression simply evaluated true.
  */
 export interface ApprovalRuleContext {
+  code_inspection?: {
+    complete: boolean;
+    requests: { method: string; path: string; resolved: boolean }[];
+  };
   tool_args_redacted?: boolean;
   has_held_content?: boolean;
   reference_only?: boolean;

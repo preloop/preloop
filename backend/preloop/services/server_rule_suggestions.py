@@ -26,7 +26,7 @@ import json
 import logging
 import re
 import uuid
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple, cast
 
 import yaml
@@ -34,6 +34,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.services.code_call_profiles import code_argument, resolve_profile
+from preloop.services.code_call_inspection import Profile, code_binding
 from preloop.services.mcp_catalog import CatalogServer
 from preloop.services.mcp_tool_discovery import takes_free_form_code
 from preloop.services.policy.schema import (
@@ -102,6 +104,7 @@ class DraftRule(BaseModel):
     """A rule as the client holds it: a suggestion or the user's revision."""
 
     tool: str
+    enable_fetch_inspection: bool = False
     expression: Optional[str] = Field(
         None, description="Condition over args; empty for every call"
     )
@@ -141,9 +144,19 @@ class SuggestionCheck(BaseModel):
     )
 
 
+class CodePreset(BaseModel):
+    """A complete, ordered policy choice for one execute tool."""
+
+    name: str
+    tool: str
+    rules: List[SuggestedRule]
+    checks: List[SuggestionCheck]
+
+
 class RuleSuggestions(BaseModel):
     """Suggested rules for one server."""
 
+    code_presets: List[CodePreset] = Field(default_factory=list)
     server_id: str
     server_label: str
     has_tools: bool
@@ -223,7 +236,12 @@ def _unconditional(rule: DraftRule) -> bool:
     return (rule.expression or "").strip().lower() in {"", "true"}
 
 
-def _evaluates(expression: Optional[str], args: Dict[str, Any]) -> bool:
+def _evaluates(
+    expression: Optional[str],
+    args: Dict[str, Any],
+    context: dict | None = None,
+    action: str | None = None,
+) -> bool:
     """Whether a condition matches ``args`` under the policy evaluator.
 
     Raises:
@@ -235,10 +253,16 @@ def _evaluates(expression: Optional[str], args: Dict[str, Any]) -> bool:
     text = (expression or "").strip()
     if not text or text.lower() == "true":
         return True
-    return bool(_evaluate_rule_condition(text, _detect_condition_type(text), args, {}))
+    return bool(
+        _evaluate_rule_condition(
+            text, _detect_condition_type(text), args, context or {}, action=action
+        )
+    )
 
 
-def type_problem(expression: Optional[str], schema: Dict[str, Any]) -> Optional[str]:
+def type_problem(
+    expression: Optional[str], schema: Dict[str, Any], profile: Profile | None = None
+) -> Optional[str]:
     """Why a condition does not parse or type-check against a schema, if so."""
     text = (expression or "").strip()
     if not text or text.lower() == "true":
@@ -268,7 +292,11 @@ def type_problem(expression: Optional[str], schema: Dict[str, Any]) -> Optional[
         try:
             # CEL, not the simple evaluator: the simple one answers False
             # where CEL reports a type mismatch (``livemode > 5``).
-            _evaluate_cel_condition(text, args, {})
+            _evaluate_cel_condition(
+                text,
+                args,
+                {"_bindings": {"code": code_binding("", profile)}} if profile else {},
+            )
             return None
         except Exception:
             continue
@@ -323,7 +351,13 @@ def rule_problem(
     problems = find_reference_problems(document, None, inventory)
     if problems:
         return problems[0].message
-    if problem := type_problem(rule.expression, tool.input_schema):
+    setting = "fetch" if rule.enable_fetch_inspection else tool.inspection_setting
+    profile = resolve_profile(
+        server.url, tool.upstream_name, tool.input_schema, setting
+    )
+    if rule.enable_fetch_inspection and not profile:
+        return "Fetch inspection requires an execute tool with a source argument."
+    if problem := type_problem(rule.expression, tool.input_schema, profile):
         return f'For "{rule.tool}", {problem}.'
     return None
 
@@ -353,12 +387,20 @@ def _matches(
     example: ExampleCall,
     rules: Sequence[SuggestedRule],
     existing: Dict[str, List[ToolCondition]],
+    profile: Profile | None = None,
 ) -> List[CheckMatch]:
     """Rules an example matches, existing ones first, through the evaluator."""
+    context = (
+        {"_bindings": {"code": code_binding(example.args[profile.argument], profile)}}
+        if profile
+        else {}
+    )
     found: List[CheckMatch] = []
     for condition in existing.get(example.tool, []):
         try:
-            if _evaluates(condition.expression, example.args):
+            if _evaluates(
+                condition.expression, example.args, context, condition.action
+            ):
                 action = str(getattr(condition.action, "value", condition.action))
                 found.append(CheckMatch(rule="existing", action=action))  # type: ignore[arg-type]
         except ValueError:
@@ -367,7 +409,7 @@ def _matches(
         if rule.tool != example.tool:
             continue
         try:
-            if _evaluates(rule.expression, example.args):
+            if _evaluates(rule.expression, example.args, context, rule.action):
                 found.append(CheckMatch(rule=rule.id, action=rule.action))
         except ValueError:
             found.append(CheckMatch(rule=rule.id, action="require_approval"))
@@ -659,6 +701,7 @@ class SuggestionPlan:
     catalog: Optional[CatalogServer]
     draft: List[DraftRule]
     instruction: Optional[str]
+    code_presets: list[CodePreset] = field(default_factory=list)
     edit: Optional[Tuple[PolicyDocument, EditScope]] = None
 
 
@@ -691,6 +734,23 @@ def approval_class(instruction: Optional[str]) -> Optional[str]:
     return subject
 
 
+def _read_inspection_settings(
+    db: Session, account_id: str, server_id: Any, server: InventoryServer
+) -> None:
+    from preloop.models.crud import crud_tool_configuration
+
+    for tool in server.tools.values():
+        if code_argument(tool.upstream_name, tool.input_schema):
+            configs = crud_tool_configuration.get_for_server(
+                db, account_id=account_id, tool_name=tool.name, mcp_server_id=server_id
+            )
+            for config in configs:
+                if config.managed_agent_id is None:
+                    tool.inspection_setting = (config.custom_config or {}).get(
+                        "code_inspection"
+                    )
+
+
 class RuleSuggestionService:
     """Builds and checks suggested rules for one server of an account."""
 
@@ -719,6 +779,7 @@ class RuleSuggestionService:
         inventory = build_tool_inventory(self.db, self.account_id)
         server = inventory._server(server_row.name)
         if server is not None:
+            _read_inspection_settings(self.db, self.account_id, server_row.id, server)
             inventory = ToolInventory(servers={server.name: server})
         existing: Dict[str, List[ToolCondition]] = {}
         if server is not None and server.tools:
@@ -760,6 +821,80 @@ class RuleSuggestionService:
             plan.call_kwargs = self._call_kwargs(model, server, plan)
             plan.call_kwargs["timeout"] = wait_seconds
         return plan
+
+    def code_presets(
+        self, plan: SuggestionPlan, tool_name: str | None = None
+    ) -> list[CodePreset]:
+        """Check each preset against sample source using the runtime inspector."""
+        if not plan.server:
+            return []
+        presets = []
+        for tool in plan.server.tools.values():
+            if tool_name and tool.name != tool_name:
+                continue
+            arg = code_argument(tool.upstream_name, tool.input_schema)
+            if not arg:
+                continue
+            profile = resolve_profile(
+                plan.server.url,
+                tool.upstream_name,
+                tool.input_schema,
+                tool.inspection_setting,
+            )
+            opt_in = profile is None
+            profile = profile or Profile(argument=arg)
+            writes = ("code.writes", "require_approval")
+            reads = ("code.read_only", "allow")
+            deletes = ('code.requests.exists(r, r.method == "DELETE")', "deny")
+            for title, conditions in (
+                ("Reads run, writes need approval", [writes, reads]),
+                ("Every call needs approval", [("true", "require_approval")]),
+                ("Deny deletes, approve other writes", [deletes, writes, reads]),
+            ):
+                rules = [
+                    SuggestedRule(
+                        tool=tool.name,
+                        id=f"code-{idx}",
+                        expression=expr,
+                        sentence=title,
+                        description=title,
+                        action=action,
+                        ticked=True,
+                        enable_fetch_inspection=opt_in,
+                    )
+                    for idx, (expr, action) in enumerate(conditions)
+                ]
+                checks = []
+                for method in ("GET", "PUT", "DELETE", None):
+                    options = f'{{method:"{method}", path:"/zones/demo"}}'
+                    call = (
+                        (
+                            f"{profile.client}.request({options})"
+                            if profile.request
+                            else f'fetch("/zones/demo", {{method:"{method}"}})'
+                        )
+                        if method
+                        else "const call = fetch; return call(destination, options)"
+                    )
+                    snippet = f"async () => {{ {call} }}"
+                    example = ExampleCall(
+                        f"{method} /zones/demo"
+                        if method
+                        else "Indirect call (unreadable)",
+                        tool.name,
+                        {arg: snippet},
+                    )
+                    checks.append(
+                        SuggestionCheck(
+                            label=example.label,
+                            tool=tool.name,
+                            matches=_matches(example, rules, plan.existing, profile),
+                        )
+                    )
+                presets.append(
+                    CodePreset(name=title, tool=tool.name, rules=rules, checks=checks)
+                )
+        return presets
 
     def classify_tools(
         self,
@@ -1068,6 +1203,7 @@ class RuleSuggestionService:
         """A response with nothing to offer."""
         server = plan.server
         return RuleSuggestions(
+            code_presets=plan.code_presets,
             server_id=plan.server_id,
             server_label=server.display_name if server else "",
             has_tools=bool(server and server.tools),
@@ -1252,9 +1388,12 @@ class RuleSuggestionService:
         require_examples: bool,
     ) -> RuleSuggestions:
         assert plan.server is not None
+        covered = {preset.tool for preset in plan.code_presets}
         unique: Dict[str, SuggestedRule] = {}
         for rule in candidates:
-            unique.setdefault(rule.id, rule)
+            if rule.tool not in covered:
+                unique.setdefault(rule.id, rule)
+        examples = [example for example in examples if example.tool not in covered]
         kept, checks, dropped = check_suggestions(
             list(unique.values()),
             examples,
@@ -1269,6 +1408,7 @@ class RuleSuggestionService:
                 len(dropped),
             )
         return RuleSuggestions(
+            code_presets=plan.code_presets,
             server_id=plan.server_id,
             server_label=plan.server.display_name,
             has_tools=True,
@@ -1376,6 +1516,7 @@ def save_rules(
     server = inventory._server(server_row.name)
     if server is None:
         raise ValueError("This server has no tools yet.")
+    _read_inspection_settings(db, account_id, server_row.id, server)
     scoped = ToolInventory(servers={server.name: server})
     for rule in rules:
         problem = rule_problem(rule, server, scoped)
@@ -1433,6 +1574,8 @@ def save_rules(
             amounts=server.amounts_for(rule.tool),
         )
         config = configs[rule.tool]
+        if rule.enable_fetch_inspection:
+            crud_tool_configuration.enable_fetch_inspection(config)
         saved = SavedRule(
             tool=rule.tool,
             action=rule.action,

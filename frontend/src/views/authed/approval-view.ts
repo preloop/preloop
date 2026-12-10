@@ -1720,7 +1720,22 @@ export class ApprovalView extends AuthedElement {
           : target === 'tool.result'
             ? 'Held result'
             : this.argsHeading(request);
+    const inspection =
+      !isReference && !request.rule_context?.tool_args_redacted
+        ? request.rule_context?.code_inspection
+        : undefined;
     const argsSection = html`
+      ${
+        inspection
+          ? html`<section class="content-section">
+              <h2>Requests</h2>
+              <ul>
+                ${inspection.requests.map((r) => html`<li><code>${r.method} ${r.path}</code></li>`)}
+              </ul>
+              ${inspection.complete ? nothing : html`<p>The code could not be fully read.</p>`}
+            </section>`
+          : nothing
+      }
       <div class="content-section">
         <h2>${heading}</h2>
         ${

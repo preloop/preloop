@@ -329,6 +329,24 @@ async def simulate_policy(
             trace=trace,
         )
     else:
+        from preloop.services.code_call_profiles import (
+            inspection_input,
+            route_profile,
+            inspect_arguments,
+        )
+        from preloop.services.mcp_tool_collisions import upstream_tool_name
+
+        if server is not None:
+            route = inspection_input(
+                config, server.id, upstream_tool_name(server.tool_prefix, request.name)
+            )
+            if route:
+                profile = await run_in_threadpool(route_profile, db, account_id, route)
+                binding = await run_in_threadpool(
+                    inspect_arguments, profile, request.args
+                )
+                if binding is not None:
+                    bindings["code"] = binding
         decision = _evaluate_loaded_access_rules(
             rules=rules,
             tool_config=config,

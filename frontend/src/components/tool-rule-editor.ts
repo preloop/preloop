@@ -1,3 +1,5 @@
+import './code-rule-presets';
+import { suggestServerRules, type CodePreset } from '../api';
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
@@ -131,6 +133,9 @@ export class ToolRuleEditor extends LitElement {
   @property({ type: String }) serverName = '';
   /** MCP server id, used to look up known intents for this tool. */
   @property({ type: String }) serverId = '';
+
+  @property({ type: Boolean }) globalPresets = false;
+  @state() private presets: CodePreset[] = [];
 
   /** Known intents for this tool ("a refund"), from the server catalog. */
   @state() private _hints: RuleHint[] = [];
@@ -511,6 +516,28 @@ export class ToolRuleEditor extends LitElement {
 
   updated(changedProperties: Map<string, any>) {
     if (changedProperties.has('open') && this.open) {
+      this.presets = [];
+      if (
+        this.globalPresets &&
+        this.freeFormCode &&
+        !this.rule &&
+        this.serverId
+      ) {
+        const tool = this.toolName;
+        const server = this.serverId;
+        void suggestServerRules(server, { codeTool: tool })
+          .then((data) => {
+            if (
+              this.open &&
+              this.toolName === tool &&
+              this.serverId === server &&
+              !this.rule
+            ) {
+              this.presets = data.code_presets ?? [];
+            }
+          })
+          .catch(() => {});
+      }
       this._initForm();
       void this._loadContext();
     }
@@ -1759,6 +1786,29 @@ export class ToolRuleEditor extends LitElement {
   }
 
   render() {
+    if (this.open && !this.rule && this.presets.length) {
+      return html`<sl-dialog
+        label=${`Add rule for ${this.toolName}`}
+        open
+        @sl-request-close=${this._handleClose}
+        style="--width: 560px;"
+      >
+        <code-rule-presets
+          .serverId=${this.serverId}
+          .presets=${this.presets}
+          @code-rules-added=${() => this._handleClose()}
+        ></code-rule-presets>
+        <sl-button
+          slot="footer"
+          variant="text"
+          size="small"
+          @click=${() => {
+            this.presets = [];
+          }}
+          >Custom condition</sl-button
+        >
+      </sl-dialog>`;
+    }
     return html`
       <sl-dialog
         label="${this._isEditing ? 'Edit' : 'Add'} rule${
