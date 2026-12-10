@@ -246,22 +246,28 @@ def test_rule_that_fails_its_example_calls_is_dropped(
     assert any("a $5.00 refund" in d for d in body["dropped"])
 
 
-def test_unconditional_rule_needs_no_example(
-    client: TestClient, db_session: Session, test_user: Any
+@pytest.mark.parametrize("expression", ["true", "args.customer_id == 'example'"])
+def test_example_coverage_for_unconditional_and_conditional_rules(
+    client: TestClient, db_session: Session, test_user: Any, expression: str
 ) -> None:
     server = _server(db_session, test_user)
     answer = GOOD_REFUND_RULE.replace(
         "rules:\n",
-        """rules:
+        f"""rules:
   - tool: delete_customer
-    expression: "true"
+    expression: "{expression}"
     action: require_approval
 """,
     )
     with patch(ASK, return_value=answer):
         body = _suggest(client, server)
-    assert {r["tool"] for r in body["rules"]} == {"create_refund", "delete_customer"}
-    assert not body["dropped"]
+    tools = {r["tool"] for r in body["rules"]}
+    if expression == "true":
+        assert tools == {"create_refund", "delete_customer"}
+        assert not body["dropped"]
+    else:
+        assert tools == {"create_refund"}
+        assert "delete_customer: no example call checks it" in body["dropped"]
 
 
 @pytest.mark.parametrize(
@@ -738,6 +744,8 @@ def test_class_approval_covers_large_server(
         while True:
             body = _suggest(client, server, **options)
             assert body["tool_class"] == "writes"
+            if annotated:
+                assert body["uncertain_tools"] == []
             rules.extend(body["rules"])
             excluded.extend(body["excluded_tools"])
             if not body["next_tool"]:
