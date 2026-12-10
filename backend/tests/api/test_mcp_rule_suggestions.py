@@ -246,7 +246,7 @@ def test_rule_that_fails_its_example_calls_is_dropped(
     assert any("a $5.00 refund" in d for d in body["dropped"])
 
 
-def test_rule_no_example_checks_is_dropped(
+def test_unconditional_rule_needs_no_example(
     client: TestClient, db_session: Session, test_user: Any
 ) -> None:
     server = _server(db_session, test_user)
@@ -260,8 +260,38 @@ def test_rule_no_example_checks_is_dropped(
     )
     with patch(ASK, return_value=answer):
         body = _suggest(client, server)
-    assert [r["tool"] for r in body["rules"]] == ["create_refund"]
-    assert any("no example call checks it" in d for d in body["dropped"])
+    assert {r["tool"] for r in body["rules"]} == {"create_refund", "delete_customer"}
+    assert not body["dropped"]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [("{}", "require_approval"), ("{customer_id: example}", "allow")],
+)
+def test_bad_example_preserves_unconditional_rule(
+    client: TestClient,
+    db_session: Session,
+    test_user: Any,
+    arguments: str,
+    expected: str,
+) -> None:
+    """Invalid arguments and incorrect predictions cannot invalidate a constant."""
+    server = _server(db_session, test_user)
+    answer = f"""
+rules:
+  - tool: delete_customer
+    action: require_approval
+examples:
+  - label: example deletion
+    tool: delete_customer
+    args: {arguments}
+    expected: {expected}
+"""
+    with patch(ASK, return_value=answer):
+        body = _suggest(client, server)
+    assert [r["tool"] for r in body["rules"]] == ["delete_customer"]
+    assert body["checks"] == []
+    assert body["dropped"]
 
 
 def test_model_allow_rule_that_changes_nothing_is_dropped(
@@ -639,6 +669,24 @@ def test_coverage_lines_count_the_rules_the_server_already_has(
     assert "existing rules" in body["otherwise_line"]
 
 
+def test_stripe_writes_keep_unannotated_tools(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    """Missing hints keep even mixed-purpose tools in the approval draft."""
+    server = _server(db_session, test_user, tools=STRIPE_TOOLS, model=False)
+    body = _suggest(
+        client, server, instruction="all tools that change data need approval"
+    )
+    names = {tool["name"] for tool in STRIPE_TOOLS}
+    assert set(body["uncertain_tools"]) == names
+    assert {rule["tool"] for rule in body["rules"] if rule["ticked"]} == names
+    assert body["excluded_tools"] == []
+    assert body["dropped"] == []
+    assert body["otherwise_line"] == (
+        "Everything else follows your existing rules, or runs if none apply."
+    )
+
+
 @pytest.mark.parametrize("annotated", [True, False])
 def test_class_approval_covers_large_server(
     client: TestClient, db_session: Session, test_user: Any, annotated: bool
@@ -679,15 +727,6 @@ def test_class_approval_covers_large_server(
         db_session, test_user, tools=asyncio.run(inventory()), model=not annotated
     )
 
-    def classify(plan: Any) -> str:
-        """Return a classification for each tool in the supplied batch."""
-        entries = json.loads(plan.call_kwargs["messages"][1]["content"])
-        labels = json.dumps(
-            {e["name"]: e["description"] == "Update a record" for e in entries}
-        )
-
-        return f"```json\n{labels}\n```"
-
     options = {
         "instruction": "All tools that change data should require approval",
         "paged": True,
@@ -695,7 +734,7 @@ def test_class_approval_covers_large_server(
     rules = []
     excluded = []
     started = time.monotonic()
-    with patch(ASK, side_effect=classify) as mock:
+    with patch(ASK) as mock:
         while True:
             body = _suggest(client, server, **options)
             assert body["tool_class"] == "writes"
@@ -708,14 +747,18 @@ def test_class_approval_covers_large_server(
     print(
         f"300 tools, annotations={annotated}: {elapsed:.3f}s, {mock.call_count} calls"
     )
-    assert {r["tool"] for r in rules} == {f"operation_{i}" for i in range(1, 300, 2)}
-    assert set(excluded) == {f"operation_{i}" for i in range(0, 300, 2)}
-    assert mock.call_count == (0 if annotated else 15)
+    assert {r["tool"] for r in rules} == {
+        f"operation_{i}" for i in (range(1, 300, 2) if annotated else range(300))
+    }
+    assert set(excluded) == {
+        f"operation_{i}" for i in (range(0, 300, 2) if annotated else [])
+    }
+    mock.assert_not_called()
     saved = client.post(
         f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save", json={"rules": rules}
     )
     assert saved.status_code == 200, saved.text
-    assert len(saved.json()["results"]) == 150
+    assert len(saved.json()["results"]) == (150 if annotated else 300)
 
 
 def test_bulk_save_rolls_back_new_configs_on_failure(

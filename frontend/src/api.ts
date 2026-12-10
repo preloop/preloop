@@ -11278,6 +11278,7 @@ export interface RuleSuggestions {
   inventory_version?: string | null;
   next_tool?: string | null;
   excluded_tools?: string[];
+  uncertain_tools?: string[];
   dropped?: string[];
   origin: 'catalog' | 'model' | 'revision' | 'none';
   origin_line?: string | null;

@@ -217,6 +217,7 @@ describe('ServerRuleSuggestions', () => {
           { ...REFUND, id: 'update', tool: 'update_record', ticked: true },
         ],
         excluded_tools: [],
+        uncertain_tools: ['update_record'],
       },
     ];
     const el = await mount();
@@ -230,9 +231,14 @@ describe('ServerRuleSuggestions', () => {
     ).click();
     await waitUntil(() =>
       root.querySelector(
-        'sl-details[summary="2 tools that change data need approval"]'
+        'sl-details[summary="Not sure, treated as changing data"]'
       )
     );
+    const uncertain = root.querySelector('sl-details[open] sl-checkbox') as any;
+    expect(uncertain.checked).to.equal(true);
+    uncertain.click();
+    await el.updateComplete;
+    expect(uncertain.checked).to.equal(false);
     expect(
       root.querySelector('sl-details[summary="1 tool left out"]')?.textContent
     ).to.include('list_records');
