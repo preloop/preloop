@@ -326,6 +326,7 @@ export class ServerRuleSuggestions extends LitElement {
         data.rules.push(...page.rules);
         data.checks.push(...page.checks);
         data.excluded_tools?.push(...(page.excluded_tools ?? []));
+        (data.uncertain_tools ??= []).push(...(page.uncertain_tools ?? []));
         data.dropped?.push(...(page.dropped ?? []));
         data.checked_tools = page.checked_tools;
         cursor = page.next_tool;
@@ -425,21 +426,24 @@ export class ServerRuleSuggestions extends LitElement {
         (data.total_tools ?? 0) <= 20)
     )
       return nothing;
-    const rules = html` <ul class="rules">
-      ${this._rules.map(
-        (rule) => html`
-          <li>
-            <sl-checkbox
-              data-rule-id=${rule.id}
-              ?checked=${rule.ticked}
-              @sl-change=${(e: Event) =>
-                this._toggle(rule.id, (e.target as HTMLInputElement).checked)}
-              >${rule.sentence}</sl-checkbox
-            >
-          </li>
-        `
-      )}
-    </ul>`;
+    const uncertain = new Set(data.uncertain_tools);
+    const confirmed = this._rules.filter((rule) => !uncertain.has(rule.tool));
+    const renderRules = (rules: SuggestedRule[]) =>
+      html` <ul class="rules">
+        ${rules.map(
+          (rule) => html`
+            <li>
+              <sl-checkbox
+                data-rule-id=${rule.id}
+                ?checked=${rule.ticked}
+                @sl-change=${(e: Event) =>
+                  this._toggle(rule.id, (e.target as HTMLInputElement).checked)}
+                >${rule.sentence}</sl-checkbox
+              >
+            </li>
+          `
+        )}
+      </ul>`;
     const ticked = this._ticked().length;
     return html`
       <section data-testid="rule-suggestions">
@@ -455,10 +459,20 @@ export class ServerRuleSuggestions extends LitElement {
           data.tool_class
             ? html`
                 <sl-details
-                  summary=${`${this._rules.length} tools that ${data.tool_class === 'writes' ? 'change data' : data.tool_class === 'deletes' ? 'delete data' : 'match the instruction'} need approval`}
+                  summary=${`Tools that ${data.tool_class === 'writes' ? 'change data' : data.tool_class === 'deletes' ? 'delete data' : 'match the instruction'} (${confirmed.length})`}
                 >
-                  ${rules}
+                  ${renderRules(confirmed)}
                 </sl-details>
+                ${
+                  uncertain.size
+                    ? html`<sl-details
+                        open
+                        summary="Not sure, treated as changing data"
+                      >
+                        ${renderRules(this._rules.filter((rule) => uncertain.has(rule.tool)))}
+                      </sl-details>`
+                    : nothing
+                }
                 <sl-details
                   summary=${`${data.excluded_tools?.length ?? 0} tool${data.excluded_tools?.length === 1 ? '' : 's'} left out`}
                 >
@@ -468,15 +482,16 @@ export class ServerRuleSuggestions extends LitElement {
                 </sl-details>
                 ${
                   data.dropped?.length
-                    ? html`<sl-details summary="Rules that failed validation"
-                        ><ul>
+                    ? html`<div role="alert">
+                        <strong>Could not be added</strong>
+                        <ul>
                           ${data.dropped.map((item) => html`<li>${item}</li>`)}
-                        </ul></sl-details
-                      >`
+                        </ul>
+                      </div>`
                     : nothing
                 }
               `
-            : rules
+            : renderRules(this._rules)
         }
         ${
           data.origin === 'catalog' && data.message

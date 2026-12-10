@@ -148,9 +148,10 @@ server's **Suggest rules** action):
   and evaluates without a type error against arguments shaped like the
   tool's input schema; and the rule set is run through the policy evaluator
   against example calls (the catalog's, or the model's, which must fit the
-  tool's schema). A proposed rule whose example comes out differently from
-  what the model said, that no example exercises, or that only allows what
-  already runs, is dropped, never shown as YAML to fix.
+  tool's schema). A proposed conditional rule needs an example that exercises it
+  and produces the expected outcome. An unconditional rule applies to every
+  call, even when an example is missing or invalid. Preloop drops a proposed
+  allow rule if the calls it covers already run without approval.
 - Each rule is a sentence with a checkbox, followed by what is not covered
   ("Reads run without approval", "Everything else runs without approval") and the example
   calls with their outcome under the ticked rules.
@@ -315,11 +316,16 @@ For audit-log generation:
 In **Tools**, open a server's suggested rules and enter a change such as
 “all tools that change data should require approval” or “anything that deletes.”
 Preloop checks the server in batches and shows how many tools it has checked.
-It uses MCP annotations when they answer the question and asks the configured
-model to classify the remaining tools from their names, descriptions and schemas.
+For write approvals, Preloop uses MCP annotations to identify reads and writes.
+Tools without decisive hints start ticked in **Not sure, treated as changing
+data**. The rule suggestions API lists these tools in `uncertain_tools`.
+For other classes, the configured model classifies tools that annotations
+cannot settle, using their names, descriptions and schemas.
 
-Expand the matching tools to review or untick rules. Expand the excluded tools
-to check the other side of the split. Example calls and validation failures
-are available before saving. To choose the tools yourself, use **Apply rule to
-tools** on the server, filter by name, select the matching tools and choose an
-action.
+Review the confirmed and uncertain tools and untick any exceptions. The
+excluded group lists the tools left out. The dialog shows any validation
+failures before saving and explains the fallback: “Everything else follows
+your existing rules, or runs if none apply.”
+
+To choose the tools yourself, use **Apply rule to tools** on the server,
+filter by name, select the matching tools and choose an action.
