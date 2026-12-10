@@ -248,7 +248,7 @@ export class ServerRuleSuggestions extends LitElement {
     this.dispatchEvent(
       new CustomEvent<SuggestionsLoadedDetail>('suggestions-loaded', {
         detail: {
-          offered: this._rules.length > 0,
+          offered: this._rules.length > 0 || (data?.total_tools ?? 0) > 20,
           hasTools: data?.has_tools ?? true,
           message:
             data?.message ??
@@ -289,8 +289,9 @@ export class ServerRuleSuggestions extends LitElement {
     this._revising = true;
     this._revisionNote = null;
     try {
-      const data = await suggestServerRules(this.serverId, {
+      const options = {
         instruction,
+        paged: true,
         draft: this._rules.map(
           ({ tool, expression, action, description, ticked }) => ({
             tool,
@@ -301,8 +302,35 @@ export class ServerRuleSuggestions extends LitElement {
           })
         ),
         waitSeconds: 45,
-      });
-      if (data.rules.length === 0) {
+        signal: this._request?.signal,
+      };
+      this._revisionNote = 'Checking tools…';
+      const data = await suggestServerRules(this.serverId, options);
+      let cursor = data.next_tool;
+      const seen = new Set<string>();
+      while (cursor) {
+        if (seen.has(cursor))
+          throw new Error('The inventory changed. Try again.');
+        seen.add(cursor);
+        this._revisionNote = `Checked ${data.checked_tools} of ${data.total_tools} tools…`;
+        const page = await suggestServerRules(this.serverId, {
+          ...options,
+          startTool: cursor,
+        });
+        if (
+          page.tool_class !== data.tool_class ||
+          page.inventory_version !== data.inventory_version ||
+          page.total_tools !== data.total_tools
+        )
+          throw new Error(page.message || 'The inventory changed. Try again.');
+        data.rules.push(...page.rules);
+        data.checks.push(...page.checks);
+        data.excluded_tools?.push(...(page.excluded_tools ?? []));
+        data.dropped?.push(...(page.dropped ?? []));
+        data.checked_tools = page.checked_tools;
+        cursor = page.next_tool;
+      }
+      if (!data.tool_class && data.rules.length === 0) {
         this._revisionNote =
           data.message || 'Could not make that change. Try other words.';
         return;
@@ -390,7 +418,28 @@ export class ServerRuleSuggestions extends LitElement {
       `;
     }
     const data = this._data;
-    if (!data || this._rules.length === 0) return nothing;
+    if (
+      !data ||
+      (!data.tool_class &&
+        this._rules.length === 0 &&
+        (data.total_tools ?? 0) <= 20)
+    )
+      return nothing;
+    const rules = html` <ul class="rules">
+      ${this._rules.map(
+        (rule) => html`
+          <li>
+            <sl-checkbox
+              data-rule-id=${rule.id}
+              ?checked=${rule.ticked}
+              @sl-change=${(e: Event) =>
+                this._toggle(rule.id, (e.target as HTMLInputElement).checked)}
+              >${rule.sentence}</sl-checkbox
+            >
+          </li>
+        `
+      )}
+    </ul>`;
     const ticked = this._ticked().length;
     return html`
       <section data-testid="rule-suggestions">
@@ -402,24 +451,33 @@ export class ServerRuleSuggestions extends LitElement {
               </p>`
             : nothing
         }
-        <ul class="rules">
-          ${this._rules.map(
-            (rule) => html`
-              <li>
-                <sl-checkbox
-                  data-rule-id=${rule.id}
-                  ?checked=${rule.ticked}
-                  @sl-change=${(e: Event) =>
-                    this._toggle(
-                      rule.id,
-                      (e.target as HTMLInputElement).checked
-                    )}
-                  >${rule.sentence}</sl-checkbox
+        ${
+          data.tool_class
+            ? html`
+                <sl-details
+                  summary=${`${this._rules.length} tools that ${data.tool_class === 'writes' ? 'change data' : data.tool_class === 'deletes' ? 'delete data' : 'match the instruction'} need approval`}
                 >
-              </li>
-            `
-          )}
-        </ul>
+                  ${rules}
+                </sl-details>
+                <sl-details
+                  summary=${`${data.excluded_tools?.length ?? 0} tool${data.excluded_tools?.length === 1 ? '' : 's'} left out`}
+                >
+                  <ul>
+                    ${data.excluded_tools?.map((name) => html`<li>${name}</li>`)}
+                  </ul>
+                </sl-details>
+                ${
+                  data.dropped?.length
+                    ? html`<sl-details summary="Rules that failed validation"
+                        ><ul>
+                          ${data.dropped.map((item) => html`<li>${item}</li>`)}
+                        </ul></sl-details
+                      >`
+                    : nothing
+                }
+              `
+            : rules
+        }
         ${
           data.origin === 'catalog' && data.message
             ? html`<p class="note">${data.message}</p>`
@@ -429,7 +487,7 @@ export class ServerRuleSuggestions extends LitElement {
           ${data.reads_line ? html`<li>${data.reads_line}</li>` : nothing}
           <li>${data.otherwise_line}</li>
         </ul>
-        ${this._renderChecks(data.checks)}
+        ${data.tool_class ? html`<sl-details summary="Example calls">${this._renderChecks(data.checks)}</sl-details>` : this._renderChecks(data.checks)}
         <div class="revise">
           <sl-textarea
             label="Change these in your own words"

@@ -197,6 +197,51 @@ describe('ServerRuleSuggestions', () => {
     expect(text(root)).not.to.contain('over 5000');
   });
 
+  it('collects class batches before showing the split', async () => {
+    const page = {
+      ...REVISED,
+      tool_class: 'writes',
+      total_tools: 3,
+      checked_tools: 2,
+      excluded_tools: ['list_records'],
+      next_tool: 'update_record',
+    };
+    answers = [
+      SUGGESTIONS,
+      page,
+      {
+        ...page,
+        next_tool: null,
+        checked_tools: 3,
+        rules: [
+          { ...REFUND, id: 'update', tool: 'update_record', ticked: true },
+        ],
+        excluded_tools: [],
+      },
+    ];
+    const el = await mount();
+    const root = el.shadowRoot!;
+    const area = root.querySelector('sl-textarea') as any;
+    area.value = 'everything except reads';
+    area.dispatchEvent(new Event('sl-input'));
+    await el.updateComplete;
+    (
+      root.querySelector('[data-testid="suggestions-revise"]') as HTMLElement
+    ).click();
+    await waitUntil(() =>
+      root.querySelector(
+        'sl-details[summary="2 tools that change data need approval"]'
+      )
+    );
+    expect(
+      root.querySelector('sl-details[summary="1 tool left out"]')?.textContent
+    ).to.include('list_records');
+    expect(
+      requests.filter((r) => r.url.endsWith('/rule-suggestions')).at(-1)?.body
+        .start_tool
+    ).to.equal('update_record');
+  });
+
   it('keeps the draft and says so when a revision fails', async () => {
     answers = [
       SUGGESTIONS,

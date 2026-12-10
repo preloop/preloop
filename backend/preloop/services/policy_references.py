@@ -64,6 +64,7 @@ class InventoryTool:
     upstream_name: str
     description: str
     input_schema: Dict[str, Any]
+    annotations: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -216,6 +217,7 @@ def build_tool_inventory(db: Session, account_id: str) -> ToolInventory:
                 upstream_name=tool.name,
                 description=(tool.description or "").strip(),
                 input_schema=tool.input_schema or {},
+                annotations=getattr(tool, "annotations", None),
             )
         inventory.servers[server.name] = entry
     return inventory

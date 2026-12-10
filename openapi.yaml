@@ -10340,6 +10340,72 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/connected-mcp-clients:
+    get:
+      tags:
+      - Connected MCP clients
+      summary: List Clients
+      description: List the caller's clients, or the account's clients for administrators.
+      operationId: list_clients_api_v1_connected_mcp_clients_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/ConnectedClient'
+                type: array
+                title: Response List Clients Api V1 Connected Mcp Clients Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/connected-mcp-clients/{user_id}/{client_id}:
+    delete:
+      tags:
+      - Connected MCP clients
+      summary: Revoke Client
+      description: Revoke one membership's client, serialized with token issuance
+        and rotation.
+      operationId: revoke_client_api_v1_connected_mcp_clients__user_id___client_id__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: User Id
+      - name: client_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Client Id
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/mcp-servers:
     get:
       tags:
@@ -47408,6 +47474,49 @@ components:
       - expires_in
       title: ConfirmedEnrollment
       description: Proof of enrollment replaces the now-revoked current token pair.
+    ConnectedClient:
+      properties:
+        client_id:
+          type: string
+          title: Client Id
+        client_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Client Name
+        user_id:
+          type: string
+          format: uuid
+          title: User Id
+        user_name:
+          type: string
+          title: User Name
+        first_use:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: First Use
+        last_use:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Use
+        tool_calls:
+          type: integer
+          title: Tool Calls
+      type: object
+      required:
+      - client_id
+      - client_name
+      - user_id
+      - user_name
+      - first_use
+      - last_use
+      - tool_calls
+      title: ConnectedClient
+      description: A signed-in client and activity observed on the MCP endpoint.
     ConnectionCreate:
       properties:
         provider:
@@ -71167,6 +71276,34 @@ components:
             $ref: '#/components/schemas/SuggestionCheck'
           type: array
           title: Checks
+        tool_class:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Class
+        next_tool:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Tool
+        inventory_version:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Inventory Version
+        checked_tools:
+          type: integer
+          title: Checked Tools
+          default: 0
+        total_tools:
+          type: integer
+          title: Total Tools
+          default: 0
+        excluded_tools:
+          items:
+            type: string
+          type: array
+          title: Excluded Tools
         reads_line:
           anyOf:
           - type: string
@@ -71217,6 +71354,15 @@ components:
           type: array
           title: Draft
           description: The rules the user is looking at
+        paged:
+          type: boolean
+          title: Paged
+          default: false
+        start_tool:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Start Tool
         wait_seconds:
           type: number
           maximum: 60.0
@@ -74016,7 +74162,7 @@ components:
           items:
             $ref: '#/components/schemas/DraftRule'
           type: array
-          maxItems: 50
+          maxItems: 5000
           minItems: 1
           title: Rules
         approval_workflow_id:

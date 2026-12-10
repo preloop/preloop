@@ -8688,6 +8688,34 @@ export async function scanMCPServer(serverId: string): Promise<any> {
   return response.json();
 }
 
+export interface ConnectedMcpClient {
+  client_id: string;
+  client_name: string | null;
+  user_id: string;
+  user_name: string;
+  first_use: string | null;
+  last_use: string | null;
+  tool_calls: number;
+}
+
+export async function listConnectedMcpClients(): Promise<ConnectedMcpClient[]> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/connected-mcp-clients`
+  );
+  if (!response.ok) throw new Error('Could not load connected clients.');
+  return response.json();
+}
+
+export async function revokeMcpClient(
+  client: ConnectedMcpClient
+): Promise<void> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/connected-mcp-clients/${encodeURIComponent(client.user_id)}/${encodeURIComponent(client.client_id)}`,
+    { method: 'DELETE' }
+  );
+  if (!response.ok) throw new Error('Could not revoke the client.');
+}
+
 export async function getMCPServerTools(serverId: string): Promise<any[]> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/mcp-servers/${serverId}/tools`
@@ -11244,6 +11272,13 @@ export interface RuleSuggestions {
   server_id: string;
   server_label: string;
   has_tools: boolean;
+  tool_class?: string | null;
+  total_tools?: number;
+  checked_tools?: number;
+  inventory_version?: string | null;
+  next_tool?: string | null;
+  excluded_tools?: string[];
+  dropped?: string[];
   origin: 'catalog' | 'model' | 'revision' | 'none';
   origin_line?: string | null;
   rules: SuggestedRule[];
@@ -11264,6 +11299,8 @@ export async function suggestServerRules(
   serverId: string,
   options: {
     instruction?: string;
+    startTool?: string;
+    paged?: boolean;
     draft?: DraftRule[];
     waitSeconds?: number;
     signal?: AbortSignal;
@@ -11277,6 +11314,7 @@ export async function suggestServerRules(
       body: JSON.stringify({
         instruction: options.instruction || null,
         draft: options.draft || [],
+        ...(options.paged && { paged: true, start_tool: options.startTool }),
         wait_seconds: options.waitSeconds ?? 8,
       }),
       signal: options.signal,

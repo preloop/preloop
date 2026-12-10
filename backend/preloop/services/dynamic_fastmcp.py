@@ -2912,6 +2912,20 @@ async def proxied_tool_wrapper({params_str}):
             logger.warning("No user context available for tool call")
             return _tool_error_result("Error: No user context available")
 
+        if (
+            isinstance(getattr(user_context, "oauth_client_id", None), str)
+            and user_context.user_id
+        ):
+            from preloop.services.mcp_client_usage import record_client_use
+
+            await asyncio.to_thread(
+                record_client_use,
+                str(user_context.account_id),
+                str(user_context.user_id),
+                user_context.oauth_client_id,
+                tool_calls=1,
+            )
+
         # Generate the correlation id before any check that can refuse the
         # call. Every outcome of this invocation — including a refusal that
         # never reaches the tool — must share one id so the usage row and the
@@ -5193,6 +5207,7 @@ def create_user_context_from_scope(scope: dict) -> Optional[UserContext]:
             runtime_principal_name = oauth_caller
 
         user_context = UserContext(
+            oauth_client_id=getattr(auth_user.access_token, "oauth_client_id", None),
             requester_session_digest=getattr(
                 auth_user.access_token, "session_digest", None
             ),
