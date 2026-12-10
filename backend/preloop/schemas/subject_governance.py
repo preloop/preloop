@@ -72,6 +72,9 @@ class AccountGovernanceDefaults(BaseModel):
 
 
 class AccountGovernanceDefaultsResponse(BaseModel):
+    mcp_default: Optional[
+        Literal["allow", "deny", "require_approval", "approve_first_use"]
+    ] = Field(None, description="Account policy for MCP calls without a matching rule.")
     defaults: AccountGovernanceDefaults
     # How many managed agents carry an explicit override, so the console can
     # say "N agents override this" next to the default editor.

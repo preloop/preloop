@@ -2189,6 +2189,7 @@ def create_app() -> FastAPI:
             "/api/v1/auth",
             "/approval",  # Public approval endpoints (token-based, no login required)
             "/api/v1/billing/plans",
+            "/api/v1/mcp-servers/oauth/client.json",
             "/api/v1/billing/create-checkout-session",
             "/api/v1/webhooks/flows",
             "/api/v1/employee-events/",

@@ -35,7 +35,7 @@ from fastapi import (
     status,
 )
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, ValidationError, field_validator
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import (
@@ -198,6 +198,7 @@ from preloop.services.model_credentials import (
 )
 from preloop.services.model_gateway_usage import ModelGatewayUsageService
 from preloop.services.runtime_session_explorer import RuntimeSessionExplorerService
+from preloop.services.policy.defaults import POLICY_DEFAULTS_META_KEY, parse_defaults
 from preloop.services.subject_governance import (
     SUBJECT_TYPE_FLOWS,
     SUBJECT_TYPE_MANAGED_AGENTS,
@@ -2319,7 +2320,18 @@ def _governance_defaults_response(
             db, account_id=str(account.id), agent_ids=override_agent_ids
         )
         override_agent_ids = [i for i in override_agent_ids if i in existing]
+    try:
+        policy = parse_defaults((account.meta_data or {}).get(POLICY_DEFAULTS_META_KEY))
+        mcp_default = (
+            "approve_first_use"
+            if policy.require_approval_for_new_tools
+            else policy.unknown_tools
+        )
+    except ValidationError:
+        # Keep the native defaults readable without promising an MCP outcome.
+        mcp_default = None
     return AccountGovernanceDefaultsResponse(
+        mcp_default=mcp_default,
         defaults=AccountGovernanceDefaults.model_validate(
             get_account_governance_defaults(account.meta_data or {})
         ),
@@ -3012,7 +3024,6 @@ def _pending_enrollment_payload(
     Raises:
         HTTPException: 422 when either object has the wrong shape.
     """
-    from pydantic import ValidationError
 
     managed_config = dict(payload.managed_config)
     backup_metadata = dict(payload.backup_metadata)

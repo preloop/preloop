@@ -6,6 +6,8 @@
  * and the summary strip and server headers cannot drift apart again.
  */
 
+import type { McpDefault } from '../types';
+
 export type ToolSort = 'rules' | 'name' | 'used';
 
 export const TOOL_SORTS: ReadonlyArray<{ value: ToolSort; label: string }> = [
@@ -61,6 +63,27 @@ export function toolHasRules(tool: OrganisedTool): boolean {
     tool.approval_workflow_id ||
     tool.has_approval_condition
   );
+}
+
+/** The account-wide policy before an individual agent or call adds restrictions. */
+export function serverAccessText(
+  count: number,
+  policy: McpDefault | null
+): string {
+  const countText =
+    count === 1
+      ? '1 tool enabled. It has no active rule.'
+      : `${count} tools enabled. None has an active rule.`;
+  return `${countText} ${policy ? mcpDefaultText(policy) : 'The account default could not be confirmed.'}`;
+}
+
+export function mcpDefaultText(policy: McpDefault): string {
+  return {
+    allow: 'The account default allows every call.',
+    deny: 'The account default blocks every call.',
+    require_approval: 'The account default requires approval.',
+    approve_first_use: 'The account requires approval before first use.',
+  }[policy];
 }
 
 export interface ToolCounts {
@@ -287,4 +310,16 @@ export function orderServers<T extends OriginServer>(
       (b.created_at || '').localeCompare(a.created_at || '') ||
       a.name.localeCompare(b.name, undefined, { numeric: true })
   );
+}
+
+/** Link between the directory and a server while preserving the list filters. */
+export function serverLocation(id?: string): string {
+  const url = new URL(window.location.href);
+  if (id) {
+    url.searchParams.set('tab', 'mcp');
+    url.searchParams.set('server', id);
+  } else {
+    url.searchParams.delete('server');
+  }
+  return url.pathname + url.search;
 }

@@ -35,8 +35,11 @@ parameters for the authorization request, such as
 `code_challenge_method`, `resource` or `scope`. When the issuer is
 `https://accounts.google.com`, `access_type=offline` and `prompt=consent` are
 sent by default so Google returns a refresh token; `authorization_params`
-overrides either value. If there is no configured client ID, setup attempts
-advertised RFC 7591 dynamic client registration. It accepts a registration when
+overrides either value. With no configured client ID, a publicly reachable HTTPS
+instance can use `/api/v1/mcp-servers/oauth/client.json` as its public client
+ID when the issuer advertises client ID metadata document support. The
+document publishes the exact callback derived from `PRELOOP_URL`. Otherwise
+setup attempts advertised RFC 7591 dynamic client registration. It accepts a registration when
 the returned `redirect_uris` includes the configured callback and the client
 uses a compatible `token_endpoint_auth_method` (`none`,
 `client_secret_post`, or `client_secret_basic`). Confidential registration

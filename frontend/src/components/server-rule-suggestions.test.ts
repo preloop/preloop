@@ -327,6 +327,18 @@ describe('ServerRuleSuggestions', () => {
     expect(requests.some((r) => r.url.endsWith('/save'))).to.equal(false);
   });
 
+  it('explains that suggestions failed and a rule can still be added manually', async () => {
+    fetchStub.resolves(new Response('{}', { status: 503 }));
+    const el = await fixture<ServerRuleSuggestions>(
+      html`<server-rule-suggestions></server-rule-suggestions>`
+    );
+    const loaded = oneEvent(el, 'suggestions-loaded');
+    el.serverId = 'srv-1';
+    expect((await loaded).detail.message).to.contain(
+      'Choose tools to add a rule manually'
+    );
+  });
+
   it('shows no block and reports why when nothing is suggested', async () => {
     answers = [
       {

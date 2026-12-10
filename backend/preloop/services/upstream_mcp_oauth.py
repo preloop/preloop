@@ -58,6 +58,10 @@ class OAuthError(ValueError):
     """A fixed, credential-free error safe for API responses and logs."""
 
 
+class OAuthRedirectRejectedError(OAuthError):
+    """The provider rejected the callback URL during client registration."""
+
+
 class OAuthTokenError(OAuthError):
     """Token failure; ambiguous responses require a fresh authorization."""
 
@@ -273,7 +277,7 @@ class OAuthHTTP:
                     isinstance(error, dict)
                     and error.get("error") == "invalid_redirect_uri"
                 ):
-                    raise OAuthError(
+                    raise OAuthRedirectRejectedError(
                         "OAuth registration failed. Register the Preloop callback URI "
                         "with the provider, then reconnect using that client ID."
                     )
@@ -451,10 +455,27 @@ def _supports(metadata: dict[str, Any], key: str, value: str) -> bool:
     )
 
 
+def client_metadata_url(redirect_uri: str) -> str:
+    """Locate the public client document next to the configured callback."""
+    return redirect_uri.rsplit("/", 1)[0] + "/client.json"
+
+
+async def _public_metadata_available(redirect_uri: str, http: OAuthHTTP) -> bool:
+    """Only offer an HTTPS document on a publicly resolvable instance."""
+    if not redirect_uri.startswith("https://"):
+        return False
+    try:
+        async with asyncio.timeout(5):
+            _, address = await http.validate(redirect_uri)
+        return ipaddress.ip_address(address).is_global
+    except (OAuthError, TimeoutError):
+        return False
+
+
 async def configure_client(
     config: dict[str, Any], metadata: dict[str, Any], redirect_uri: str, http: OAuthHTTP
 ) -> dict[str, Any]:
-    """Use an explicit client or RFC 7591 dynamic client registration."""
+    """Use an explicit client, published client metadata, or dynamic registration."""
     result = dict(config)
     if result.get("client_id") and not isinstance(result["client_id"], str):
         raise OAuthError("OAuth client_id must be a string.")
@@ -467,6 +488,15 @@ async def configure_client(
         "token_endpoint_auth_method",
         "client_secret_post" if result.get("client_secret") else "none",
     )
+    if (
+        not result.get("client_id")
+        and not result.get("client_secret")
+        and method == "none"
+        and metadata.get("client_id_metadata_document_supported") is True
+        and _supports(metadata, "token_endpoint_auth_methods_supported", "none")
+        and await _public_metadata_available(redirect_uri, http)
+    ):
+        result["client_id"] = client_metadata_url(redirect_uri)
     if not result.get("client_id"):
         endpoint = metadata.get("registration_endpoint")
         if not endpoint:

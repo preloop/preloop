@@ -238,8 +238,8 @@ export class ServerRuleSuggestions extends LitElement {
       });
     } catch (err: any) {
       if (request.signal.aborted) return;
-      data = null;
-      this._error = null;
+      this._error =
+        'Preloop could not load rule suggestions. Choose tools to add a rule manually.';
     }
     if (request.signal.aborted) return;
     this._loading = false;
@@ -251,6 +251,7 @@ export class ServerRuleSuggestions extends LitElement {
           offered: this._rules.length > 0 || (data?.total_tools ?? 0) > 20,
           hasTools: data?.has_tools ?? true,
           message:
+            this._error ??
             data?.message ??
             (this._rules.length ? null : 'No suggested rules for this server.'),
         },

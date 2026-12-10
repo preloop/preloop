@@ -641,3 +641,29 @@ async def test_invalid_registration_names_field(
     with pytest.raises(OAuthError, match=field) as error:
         await configure_client({}, {"registration_endpoint": endpoint}, redirect, http)
     assert "unexpected-secret" not in str(error.value)
+
+
+@pytest.mark.asyncio
+async def test_public_client_metadata_or_explicit_id(
+    provider: tuple[OAuthHTTP, dict, list],
+) -> None:
+    """An HTTPS instance can identify itself without registering a client."""
+    from preloop.services.upstream_mcp_oauth import configure_client
+
+    http, _, requests = provider
+    metadata = {
+        "client_id_metadata_document_supported": True,
+        "token_endpoint_auth_methods_supported": ["none"],
+    }
+    callback = "https://console.example.com/api/v1/mcp-servers/oauth/callback"
+    config = await configure_client({}, metadata, callback, http)
+    assert config["client_id"] == callback.removesuffix("callback") + "client.json"
+    assert config["redirect_uri"] == callback
+    assert config["token_endpoint_auth_method"] == "none"
+    explicit = await configure_client(
+        {"client_id": "registered"}, metadata, callback, http
+    )
+    assert explicit["client_id"] == "registered"
+    with pytest.raises(OAuthError, match="Configure a client_id"):
+        await configure_client({}, metadata, callback.replace("https:", "http:"), http)
+    assert not requests
