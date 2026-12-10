@@ -11279,6 +11279,7 @@ export type RuleAction = 'allow' | 'require_approval' | 'deny';
 
 /** A rule in a suggestion draft. */
 export interface DraftRule {
+  enable_fetch_inspection?: boolean;
   tool: string;
   expression?: string | null;
   action: RuleAction;
@@ -11302,7 +11303,15 @@ export interface SuggestionCheck {
 }
 
 /** Suggested rules for one server, checked before they are shown. */
+export interface CodePreset {
+  name: string;
+  tool: string;
+  rules: SuggestedRule[];
+  checks: SuggestionCheck[];
+}
+
 export interface RuleSuggestions {
+  code_presets?: CodePreset[];
   server_id: string;
   server_label: string;
   has_tools: boolean;
@@ -11335,6 +11344,7 @@ export async function suggestServerRules(
   serverId: string,
   options: {
     instruction?: string;
+    codeTool?: string;
     startTool?: string;
     paged?: boolean;
     draft?: DraftRule[];
@@ -11349,6 +11359,7 @@ export async function suggestServerRules(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         instruction: options.instruction || null,
+        ...(options.codeTool && { code_tool: options.codeTool }),
         draft: options.draft || [],
         ...(options.paged && { paged: true, start_tool: options.startTool }),
         wait_seconds: options.waitSeconds ?? 8,

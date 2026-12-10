@@ -35,10 +35,16 @@ parameters for the authorization request, such as
 `code_challenge_method`, `resource` or `scope`. When the issuer is
 `https://accounts.google.com`, `access_type=offline` and `prompt=consent` are
 sent by default so Google returns a refresh token; `authorization_params`
-overrides either value. If there is no configured client ID, setup attempts
-advertised RFC 7591 dynamic client registration. It accepts a registration when
-the returned `redirect_uris` includes the configured callback and the client
-uses a compatible `token_endpoint_auth_method` (`none`,
+overrides either value. Without a configured client ID, setup first attempts
+advertised RFC 7591 dynamic client registration. If the issuer omits a registration
+endpoint or explicitly rejects the callback address, a provider supporting
+client ID metadata documents can use the instance's public client ID. Configure
+the external HTTPS `PRELOOP_URL` and allow anonymous GET requests to
+`/api/v1/mcp-servers/oauth/client.json` through the reverse proxy. The issuer
+must be able to fetch that URL. Preloop checks that it serves the matching
+client document and exact callback before redirecting the browser.
+A dynamic registration succeeds when its returned `redirect_uris` includes the
+callback and the client uses a compatible `token_endpoint_auth_method` (`none`,
 `client_secret_post`, or `client_secret_basic`). Confidential registration
 credentials are stored in the encrypted `SecretReference` when the connection
 completes. Authorization uses S256 PKCE, a state nonce, the exact configured

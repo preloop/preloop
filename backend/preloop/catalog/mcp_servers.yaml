@@ -213,3 +213,24 @@ servers:
     docs_url: https://docs.github.com/en/copilot/how-tos/provide-context/use-mcp/set-up-the-github-mcp-server
     match:
       hosts: [api.githubcopilot.com]
+
+  - id: posthog
+    name: PostHog
+    description: Product analytics, feature flags and experiments.
+    url: https://mcp.posthog.com/mcp
+    auth_type: oauth
+    suggested_prefix: posthog
+    docs_url: https://posthog.com/docs/model-context-protocol
+    match:
+      hosts: [mcp.posthog.com]
+
+  - id: inngest
+    name: Inngest
+    description: Functions, events and runs.
+    url: https://api.inngest.com/mcp
+    auth_type: oauth
+    suggested_prefix: inngest
+    bearer_auth_note: Use an Inngest Cloud API key. Signing keys cannot connect to this server.
+    docs_url: https://www.inngest.com/docs/ai-dev-tools/mcp
+    match:
+      hosts: [api.inngest.com]

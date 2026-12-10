@@ -1,0 +1,347 @@
+"""Static inspection examples. No snippet in this corpus is executed."""
+
+import pytest
+
+from preloop.services.code_call_inspection import Profile, inspect_code
+
+PROFILE = Profile(client="client", verbs=True, request=True)
+
+
+@pytest.mark.parametrize("method", ["GET", "PUT", "DELETE", "PATCH", "POST", "HEAD"])
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        'client.request({method: "METHOD", path: "/zones/x"})',
+        'client.VERB("/zones/x")',
+        'async () => { const m = "METHOD"; return client.request({method:m, path:"/zones/"+"x"}) }',
+        'if (enabled) { client.VERB("/zones/x") }',
+        'for (const x of ids) { client.VERB("/zones/x") }',
+        'const f = (p) => client.VERB(p); f("/zones/x")',
+        '/* client.get("/") */ fetch("/zones/x", { method:"METHOD" })',
+        'const p = "/zones/x"; fetch(`${p}`, {method: "METHOD"})',
+    ],
+)
+def test_known_sites(snippet: str, method: str) -> None:
+    code = snippet.replace("METHOD", method).replace("VERB", method.lower())
+    result = inspect_code(code, PROFILE)
+    assert result == inspect_code(code, PROFILE)
+    assert result["complete"], result
+    assert result["requests"] == [
+        {"method": method, "path": "/zones/x", "resolved": True}
+    ]
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        'client["req"+"uest"]({method:"PUT",path:"/x"})',
+        "const other=client; other.delete('/x')",
+        "const box={client}; box.client.delete('/x')",
+        "invoke(client)",
+        "client.request",
+        "eval(variable)",
+        "Function(variable)",
+        "import(variable)",
+        "const f=(p)=>client.delete(p); f(variable)",
+        "client.request({get method(){ return verb }, path:'/x'})",
+        "client.request({method:'GET',path:'/x',...options})",
+        "client.request({method:'GET',path:'/x',[key]:value})",
+        "fetch('/x', opts)",
+        "fetch(request)",
+        "client.request({method:verb,path:'/x'})",
+        "client.request({__proto__:opts,path:'/x'})",
+        "client.get(",
+        "globalThis.fetch('/x')",
+        "const f=fetch; f('/x')",
+        "const method='GET'; {const method='PUT';client.request({method,path:'/x'})} client.get('/x'); client[verb]('/x')",
+        "client.request = callback",
+        "client.request.call(client, options)",
+        "const client = alternate; client.get('/x')",
+        "client.unknown('/x')",
+        'client.get("/x"); "client.delete()"; other()',
+    ],
+)
+def test_uncertainty(snippet: str) -> None:
+    result = inspect_code(snippet, PROFILE)
+    assert not result["complete"]
+    assert result["reason"]
+
+
+def test_placeholder_and_escaped_write() -> None:
+    result = inspect_code(r"client.\u0070ut(`/zones/${zone}/rules`)", PROFILE)
+    assert result["complete"]
+    assert result["requests"] == [
+        {"method": "PUT", "path": "/zones/{…}/rules", "resolved": True}
+    ]
+
+
+def test_resource_limits_and_language() -> None:
+    assert not inspect_code(" " * 40000, PROFILE)["complete"]
+    assert not inspect_code("client.get('/x')", Profile(language="python"))["complete"]
+
+
+def test_mixed_sites_and_lexical_shadowing() -> None:
+    code = """
+    const method = 'PUT';
+    const send = p => client.request({method, path: p});
+    { const method = 'GET'; send('/zones/one'); }
+    for (let i=0; i<10; i++) client.get(`/zones/${i}`);
+    """
+    assert inspect_code(code, PROFILE)["requests"] == [
+        {"method": "PUT", "path": "/zones/one", "resolved": True},
+        {"method": "GET", "path": "/zones/{…}", "resolved": True},
+    ]
+    assert inspect_code(code, PROFILE)["complete"]
+
+
+def test_limits_interrupt_parsing_and_expansion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from preloop.services import code_call_inspection as service
+
+    with monkeypatch.context() as settings:
+        settings.setattr(service, "MAX_SECONDS", 0)
+        assert not service.code_binding("client.get('/x')", PROFILE)["read_only"]
+    with monkeypatch.context() as settings:
+        settings.setattr(service, "MAX_STEPS", 3)
+        assert not service.inspect_code("client.get('/x')", PROFILE)["complete"]
+    code = (
+        'const x = "abcdefgh";'
+        + "".join(
+            f"const x{i}={prev}+{prev};"
+            for i, prev in enumerate(["x"] + [f"x{n}" for n in range(10)])
+        )
+        + "client.get(x10)"
+    )
+    assert not service.inspect_code(code, PROFILE)["complete"]
+
+
+@pytest.mark.parametrize(
+    "expr", ["dynamic", "`${host}/zones`", '"/zones/../accounts"', r'"/zones\\x"']
+)
+def test_unresolved_targets_are_writes(expr: str) -> None:
+    from preloop.services.code_call_inspection import code_binding
+
+    value = code_binding(f"fetch({expr})", PROFILE)
+    assert value["writes"] and not value["read_only"]
+    assert not value["requests"][0]["resolved"]
+
+
+def test_no_query_values_or_code_in_evidence() -> None:
+    from preloop.services.code_call_profiles import visible_inspection
+
+    source = {"code": 'fetch("/zones/1?q=test#fragment")'}
+    result = inspect_code(source["code"], PROFILE)
+    evidence = visible_inspection(result, source, source)
+    assert evidence == {
+        "requests": [{"method": "GET", "path": "/zones/1", "resolved": True}],
+        "complete": True,
+    }
+    assert visible_inspection(result, source, {"code": "<redacted>"}) is None
+    assert visible_inspection(result, source, {"_preloop_reference": True}) is None
+
+
+@pytest.mark.parametrize(
+    "action,expected", [("deny", True), ("require_approval", True), ("allow", False)]
+)
+@pytest.mark.parametrize("failure", [False, True])
+def test_unavailable_code_binding(
+    action: str, expected: bool, failure: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from uuid import uuid4
+    from unittest.mock import Mock
+    from preloop.services import code_call_inspection, policy_evaluator as evaluator
+    from preloop.models.crud import mcp_tool
+
+    schema = {
+        "type": "object",
+        "properties": {"code": {"type": "string"}},
+        "required": ["code"],
+    }
+    monkeypatch.setattr(
+        mcp_tool,
+        "inspection_route",
+        lambda *args: ("https://mcp.cloudflare.com/mcp", schema) if failure else None,
+    )
+    monkeypatch.setattr(
+        code_call_inspection, "code_binding", Mock(side_effect=RuntimeError("test"))
+    )
+    from preloop.services.code_call_profiles import inspect_arguments, route_profile
+
+    profile = route_profile(Mock(), uuid4(), (uuid4(), "execute", None))
+    assert inspect_arguments(profile, {"code": "test"}) is None
+    # Short-circuiting or a caller's code-shaped argument must not change this.
+    expr = "false && code.writes" if expected else "true || code.read_only"
+    assert (
+        evaluator._evaluate_rule_condition(
+            expr, "cel", {"code": {"writes": False}}, {}, action=action
+        )
+        is expected
+    )
+    assert not evaluator.references_code('args.code == "code"')
+    assert not evaluator.references_code("args.items.exists(code, code.x == 1)")
+
+
+def test_cel_conditions_on_mixed_requests() -> None:
+    from preloop.services.code_call_inspection import code_binding
+    from preloop.services.policy_evaluator import (
+        EXTRA_BINDINGS_KEY,
+        _evaluate_rule_condition,
+    )
+
+    value = code_binding(
+        'client.get("/accounts"); client.delete("/zones/demo")', PROFILE
+    )
+    for expr in [
+        "code.writes",
+        'code.requests.exists(r, r.method == "DELETE")',
+        'code.requests.exists(r, r.path.startsWith("/zones/") && r.method != "GET")',
+    ]:
+        assert _evaluate_rule_condition(
+            expr, "cel", {}, {EXTRA_BINDINGS_KEY: {"code": value}}, action="deny"
+        )
+
+
+@pytest.mark.parametrize(
+    "name,schema,eligible",
+    [
+        (
+            "execute",
+            {"required": ["code"], "properties": {"code": {"type": "string"}}},
+            True,
+        ),
+        (
+            "exec",
+            {"required": ["script"], "properties": {"script": {"type": "string"}}},
+            True,
+        ),
+        (
+            "search",
+            {"required": ["code"], "properties": {"code": {"type": "string"}}},
+            False,
+        ),
+        (
+            "execute",
+            {"required": [], "properties": {"code": {"type": "string"}}},
+            False,
+        ),
+        (
+            "execute",
+            {
+                "required": ["code", "action"],
+                "properties": {"code": {"type": "string"}},
+            },
+            False,
+        ),
+        (
+            "execute",
+            {"required": ["code"], "properties": {"code": {"type": "number"}}},
+            False,
+        ),
+        (
+            "execute",
+            {
+                "required": ["code"],
+                "properties": {"code": {"type": "string", "enum": ["get"]}},
+            },
+            False,
+        ),
+    ],
+)
+def test_profile_requires_both_tool_and_schema(
+    name: str, schema: dict, eligible: bool
+) -> None:
+    from preloop.services.code_call_profiles import resolve_profile
+
+    schema = {"type": "object", **schema}
+    assert (
+        resolve_profile("https://example.com", name, schema, "fetch") is not None
+    ) is eligible
+    assert (
+        resolve_profile("https://mcp.cloudflare.com.example.com", name, schema) is None
+    )
+
+
+def test_audit_withholds_paths_when_arguments_or_derived_evidence_are_redacted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import Mock
+    from uuid import uuid4
+    from preloop.services import policy_evaluator as evaluator
+    from preloop.services.sensitive_data import storage
+
+    raw = {"code": 'fetch("/accounts/" + "demo")'}
+    binding = inspect_code(raw["code"], PROFILE)
+    writer = Mock()
+    monkeypatch.setattr(evaluator, "_get_audit_service", lambda: writer)
+    monkeypatch.setattr(evaluator, "outbox_enabled", lambda: False)
+    monkeypatch.setattr(storage, "has_cached_config", lambda *args: True)
+    token = evaluator._inspected_code.set((PROFILE, binding))
+    try:
+        for hidden in ["code", "requests", None]:
+            monkeypatch.setattr(
+                storage,
+                "apply_storage_redaction",
+                lambda account, value, hidden=hidden, **kw: (
+                    {"redacted": True} if hidden in value else value
+                ),
+            )
+            evaluator._log_policy_decision_async(
+                uuid4(), "execute", "allow", tool_args=raw
+            )
+            details = (
+                writer.log_policy_decision_async.call_args.kwargs["extra_details"] or {}
+            )
+            assert ("code_inspection" in details) is (hidden is None)
+    finally:
+        evaluator._inspected_code.reset(token)
+
+
+def test_local_function_expression_name_has_its_own_scope() -> None:
+    result = inspect_code(
+        'const f = function fetch(p) { fetch("/zones") }; f("/accounts");', PROFILE
+    )
+    assert not result["complete"]
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "if (!flag) client.put('/x')",
+        "void (client.get('/a'), client.put('/x'))",
+        "switch (flag) { case true: client.put('/x'); break }",
+    ],
+)
+def test_control_expressions_include_nested_sites(statement: str) -> None:
+    reading = inspect_code(statement, PROFILE)
+    assert reading["complete"]
+    assert {"method": "PUT", "path": "/x", "resolved": True} in reading["requests"]
+
+
+@pytest.mark.parametrize("expr", ['code == "safe"', 'args.code == "safe"'])
+@pytest.mark.parametrize("action", ["deny", "require_approval", "allow"])
+def test_simple_code_argument_comparison_is_preserved(expr: str, action: str) -> None:
+    from preloop.services.policy.loader import _detect_condition_type
+    from preloop.services.policy_evaluator import _evaluate_rule_condition
+
+    assert _detect_condition_type(expr) == "simple"
+    for context in [{}, {"_bindings": {"code": {"writes": True}}}]:
+        for arg in ["safe", "other"]:
+            assert _evaluate_rule_condition(
+                expr, "simple", {"code": arg}, context, action
+            ) is (arg == "safe")
+
+
+def test_absolute_fetch_origin_is_unverified() -> None:
+    from preloop.services.code_call_inspection import code_binding
+
+    binding = code_binding('fetch("https://example.com/zones/1?q=test")', Profile())
+    assert binding["writes"] and not binding["complete"]
+    assert binding["requests"] == [
+        {"method": "GET", "path": "/zones/1", "resolved": False}
+    ]
+
+
+def test_assignment_target_in_for_of_is_incomplete() -> None:
+    reading = inspect_code("for (x of xs) client.get('/x')", PROFILE)
+    assert not reading["complete"] and reading["reason"]

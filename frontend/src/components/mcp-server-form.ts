@@ -9,17 +9,16 @@ import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
 import type SlInput from '@shoelace-style/shoelace/dist/components/input/input.js';
+import type { MCPServer } from './mcp-server-card';
+import { serverLocation } from '../utils/tools-organisation';
+import '@shoelace-style/shoelace/dist/components/tab-group/tab-group.js';
+import '@shoelace-style/shoelace/dist/components/tab/tab.js';
+import '@shoelace-style/shoelace/dist/components/tab-panel/tab-panel.js';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import './capability-extension';
 import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
 import '@shoelace-style/shoelace/dist/components/details/details.js';
 import { rememberRuleSuggestions } from '../utils/pending-rule-suggestions';
-import './server-rule-suggestions';
-import type {
-  SuggestionsDoneDetail,
-  SuggestionsLoadedDetail,
-} from './server-rule-suggestions';
-
 /**
  * The tool names agents will see for a prefix, as the server stores it: the
  * separator is added for the user, so trailing underscores are dropped.
@@ -32,6 +31,11 @@ export function normalizeToolPrefix(prefix: string): string {
 export class MCPServerForm extends LitElement {
   @property({ type: Object })
   server: any = null;
+
+  @property({ attribute: false }) existingServers: MCPServer[] = [];
+
+  /** Open the key field directly when recovering a failed sign-in. */
+  @property({ type: Boolean }) useApiKey = false;
 
   /**
    * @internal
@@ -73,13 +77,10 @@ export class MCPServerForm extends LitElement {
 
   /** Well-known servers that can be added in one click. */
   @state() private _catalog: api.CatalogServer[] = [];
+  @state() private _choosing = true;
+  @state() private _search = '';
+  @state() private _catalogLoaded = false;
   @state() private _catalogEntry: api.CatalogServer | null = null;
-  /**
-   * The server just added: the dialog then offers its suggested rules
-   * before it closes.
-   */
-  @state() private _added: any = null;
-
   static styles = [
     consoleDialogStyles,
     css`
@@ -100,18 +101,48 @@ export class MCPServerForm extends LitElement {
         margin-bottom: 1rem;
         font-size: 0.875rem;
       }
-      .catalog {
-        margin-bottom: 1rem;
-      }
-      .catalog-title {
-        font-size: var(--console-text-meta, 13px);
-        color: var(--console-meta-color, var(--sl-color-neutral-600));
-        margin: 0 0 0.5rem;
+      sl-dialog {
+        --width: 38rem;
       }
       .catalog-choices {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0.5rem;
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+        gap: var(--sl-spacing-small);
+      }
+      .catalog-card {
+        display: grid;
+        grid-template-columns: 2rem 1fr;
+        align-content: start;
+        gap: 0.25rem 0.6rem;
+        padding: var(--sl-spacing-medium);
+        border: 1px solid var(--console-hairline);
+        border-radius: var(--sl-border-radius-small);
+        background: transparent;
+        color: inherit;
+        text-align: left;
+        font: inherit;
+        cursor: pointer;
+      }
+      a.catalog-card {
+        text-decoration: none;
+      }
+      .catalog-card:hover {
+        background: var(--console-hover-tint);
+      }
+      .initial {
+        grid-row: span 3;
+        font-weight: 600;
+        text-align: center;
+      }
+      .catalog-card small,
+      .catalog-note {
+        color: var(--console-meta-color);
+      }
+      .catalog-card small {
+        font-size: var(--console-text-meta, 13px);
+      }
+      .catalog-card strong {
+        font-size: var(--console-text-card-title, 15px);
       }
       .catalog-note {
         font-size: var(--console-text-body, 14px);
@@ -119,17 +150,13 @@ export class MCPServerForm extends LitElement {
       }
       .catalog-connect {
         font-size: var(--console-text-body, 14px);
-        margin: 0 0 1rem;
+        margin: 1rem 0;
       }
       sl-details.advanced {
         margin-bottom: 1rem;
       }
       .catalog-note a {
         color: var(--console-link-color, var(--sl-color-primary-600));
-      }
-      .added {
-        font-size: var(--console-text-body, 14px);
-        margin: 0 0 1rem;
       }
       .prefix-preview code {
         font-family: var(--sl-font-mono);
@@ -154,13 +181,24 @@ export class MCPServerForm extends LitElement {
         .then(
           (catalog) => (this._catalog = Array.isArray(catalog) ? catalog : [])
         )
-        .catch(() => (this._catalog = []));
+        .catch(() => (this._catalog = []))
+        .finally(() => (this._catalogLoaded = true));
     }
     if (this.server) {
+      if (this.useApiKey) {
+        void this._api
+          .getMcpServerCatalogEntry(this.server.id)
+          .then((entry) => {
+            if (entry?.url === this.serverUrl) this._catalogEntry = entry;
+          })
+          .catch(() => undefined);
+      }
       this.serverName = this.server.name;
       this.serverUrl = this.server.url;
       this.transport = this.server.transport || 'http-streaming';
-      this.authType = this.server.auth_type || 'none';
+      this.authType = this.useApiKey
+        ? 'bearer'
+        : this.server.auth_type || 'none';
       this.bearerToken = this.server.auth_config?.token || '';
       this.toolPrefix = this.server.tool_prefix || '';
       this.oauthClientId = this.server.auth_config?.client_id || '';
@@ -180,22 +218,60 @@ export class MCPServerForm extends LitElement {
     }
   }
 
+  private get guidedConnection() {
+    return this.useApiKey || Boolean(this._catalogEntry && !this.server);
+  }
+
   render() {
-    if (this._added) return this._renderSuggestionsStep();
+    const choosing = !this.server && this._choosing;
+    const entry = this._catalogEntry;
     return html`
       <sl-dialog
-        label="${this.server ? 'Edit' : 'Add'} MCP Server"
+        label=${this.useApiKey ? `Connect ${entry?.name || this.serverName}` : this.server ? 'Edit MCP Server' : entry ? `Connect ${entry.name}` : 'Add MCP Server'}
         ?open=${this.opened}
+        @sl-input=${() => (this.errorMessage = '')}
+        @sl-change=${() => (this.errorMessage = '')}
         @sl-request-close=${() => this.closeModal()}
       >
-        ${this._renderCatalog()}
         ${
-          this._catalogEntry && !this.server
-            ? html`${this._renderCatalogConnect()}
-                <sl-details class="advanced" summary="Advanced">
-                  ${this._renderFields()}
-                </sl-details>`
-            : html`${this._renderFields()}`
+          choosing
+            ? this._renderCatalog()
+            : html` ${
+                !this.server
+                  ? html`<sl-button
+                      size="small"
+                      variant="text"
+                      data-testid="change-server"
+                      @click=${() => this._showCatalog()}
+                    >
+                      <sl-icon name="arrow-left" slot="prefix"></sl-icon>Choose
+                      another server
+                    </sl-button>`
+                  : ''
+              }
+              ${
+                this.guidedConnection
+                  ? html`
+                      ${
+                        entry
+                          ? html`<p class="catalog-note">
+                              ${entry.description}
+                              <a
+                                href=${entry.docs_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                >Setup guide</a
+                              >
+                            </p>`
+                          : ''
+                      }
+                      ${this._renderCredential()}
+                      <sl-details class="advanced" summary="Advanced"
+                        >${this._renderFields()}</sl-details
+                      >
+                    `
+                  : this._renderFields()
+              }`
         }
         ${
           this.errorMessage
@@ -223,13 +299,17 @@ export class MCPServerForm extends LitElement {
 
         <div slot="footer">
           <sl-button @click=${() => this.closeModal()}>Cancel</sl-button>
-          <sl-button
-            variant="primary"
-            @click=${() => this.handleSave()}
-            .loading=${this.isLoading}
-          >
-            ${this.server ? 'Save' : 'Add'}
-          </sl-button>
+          ${
+            choosing
+              ? ''
+              : html`<sl-button
+                  variant="primary"
+                  @click=${() => this.handleSave()}
+                  .loading=${this.isLoading || this.oauthConnecting}
+                >
+                  ${this.server ? 'Save' : this.authType === 'oauth' ? 'Continue to sign-in' : 'Add'}
+                </sl-button>`
+          }
         </div>
       </sl-dialog>
     `;
@@ -285,96 +365,26 @@ export class MCPServerForm extends LitElement {
       </div>
 
       <sl-select
-        label="Authentication Type"
+        label="How to connect"
         name="auth_type"
         .value=${this.authType}
         @sl-change=${(e: any) => (this.authType = e.target.value)}
       >
         <sl-option value="none">None</sl-option>
-        <sl-option value="bearer"
-          >${
-            this._catalogEntry?.bearer_auth_note
-              ? 'Bearer token (agent API key)'
-              : 'Bearer Token'
-          }</sl-option
-        >
-        <sl-option value="oauth">OAuth 2.0</sl-option>
+        <sl-option value="bearer">API key or token</sl-option>
+        <sl-option value="oauth">Sign in with the provider (OAuth)</sl-option>
       </sl-select>
-      ${
-        this._catalogEntry?.bearer_auth_note && this.authType === 'bearer'
-          ? html`<p class="help-text" data-testid="bearer-auth-note">
-              ${this._catalogEntry.bearer_auth_note}
-              <a
-                href=${this._catalogEntry.docs_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                >Docs</a
-              >
-            </p>`
-          : ''
-      }
-      ${
-        this.authType === 'bearer'
-          ? html`
-              <sl-input
-                label="Bearer Token"
-                name="bearer_token"
-                type="password"
-                .value=${this.bearerToken}
-                @sl-input=${(e: any) => (this.bearerToken = e.target.value)}
-                password-toggle
-              ></sl-input>
-            `
-          : ''
-      }
+      ${this.guidedConnection ? '' : this._renderCredential()}
       ${
         this.authType === 'oauth'
           ? html`
               ${
-                // A catalog server already says this above the Advanced section.
-                // Saving a connected server does not start a sign-in.
-                (this._catalogEntry && !this.server) ||
-                this.server?.connection_state === 'connected'
-                  ? ''
-                  : html`<div
-                      class="help-text"
-                      data-testid="oauth-sign-in-note"
-                    >
-                      ${
-                        this.server
-                          ? "Saving opens the provider's sign-in page."
-                          : "Add opens the provider's sign-in page."
-                      }
-                    </div>`
+                this.guidedConnection
+                  ? this._oauthFields()
+                  : html` <sl-details class="advanced" summary="Advanced"
+                      >${this._oauthFields()}</sl-details
+                    >`
               }
-              <sl-input
-                label="Client ID (optional)"
-                .value=${this.oauthClientId}
-                @sl-input=${(e: any) => (this.oauthClientId = e.target.value)}
-                help-text="Leave empty to register automatically, if the server supports it."
-              ></sl-input>
-              <sl-input
-                label="Client secret (optional)"
-                type="password"
-                .value=${this.oauthClientSecret}
-                @sl-input=${(e: any) => (this.oauthClientSecret = e.target.value)}
-                help-text=${
-                  this.server
-                    ? 'Leave empty to keep the saved one.'
-                    : 'Not needed for public clients.'
-                }
-              ></sl-input>
-              <sl-input
-                label="Authorization server issuer (optional)"
-                .value=${this.oauthIssuer}
-                @sl-input=${(e: any) => (this.oauthIssuer = e.target.value)}
-                help-text="Only needed when the server lists several."
-              ></sl-input>
-              <sl-input
-                label="Scopes (optional)"
-                .value=${this.oauthScope}
-                @sl-input=${(e: any) => (this.oauthScope = e.target.value)}
-              ></sl-input>
               ${
                 this.server
                   ? html`<p role="status">
@@ -383,7 +393,7 @@ export class MCPServerForm extends LitElement {
                   : ''
               }
               ${
-                this.server
+                this.server?.connection_state === 'connected'
                   ? html`
                       <sl-button
                         variant="primary"
@@ -395,7 +405,7 @@ export class MCPServerForm extends LitElement {
                           slot="prefix"
                           name="box-arrow-up-right"
                         ></sl-icon>
-                        Connect OAuth Account
+                        Reconnect account
                       </sl-button>
                     `
                   : ''
@@ -406,70 +416,239 @@ export class MCPServerForm extends LitElement {
     `;
   }
 
-  /** How to connect a catalog server: sign in, or paste a token. */
-  private _renderCatalogConnect() {
-    const entry = this._catalogEntry!;
-    if (entry.auth_type === 'bearer') {
-      return html`<sl-input
-        label="Token"
-        name="bearer_token"
+  private _oauthFields() {
+    return html`
+      <sl-input
+        label="Client ID (optional)"
+        .value=${this.oauthClientId}
+        @sl-input=${(e: any) => (this.oauthClientId = e.target.value)}
+        help-text="Leave empty to register automatically, if the server supports it."
+      ></sl-input>
+      <sl-input
+        label="Client secret (optional)"
         type="password"
-        password-toggle
-        .value=${this.bearerToken}
-        @sl-input=${(e: any) => (this.bearerToken = e.target.value)}
-        help-text=${entry.auth_note || 'Paste the access token for this server.'}
-      ></sl-input>`;
+        .value=${this.oauthClientSecret}
+        @sl-input=${(e: any) => (this.oauthClientSecret = e.target.value)}
+        help-text=${
+          this.server
+            ? 'Leave empty to keep the saved one.'
+            : 'Not needed for public clients.'
+        }
+      ></sl-input>
+      <sl-input
+        label="Authorization server issuer (optional)"
+        .value=${this.oauthIssuer}
+        @sl-input=${(e: any) => (this.oauthIssuer = e.target.value)}
+        help-text="Only needed when the server lists several."
+      ></sl-input>
+      <sl-input
+        label="Scopes (optional)"
+        .value=${this.oauthScope}
+        @sl-input=${(e: any) => (this.oauthScope = e.target.value)}
+      ></sl-input>
+    `;
+  }
+
+  private _renderCredential() {
+    const entry = this._catalogEntry;
+    if (this.authType === 'bearer') {
+      return html`<sl-input
+          label="API key or token"
+          name="bearer_token"
+          type="password"
+          password-toggle
+          autocomplete="off"
+          .value=${this.bearerToken}
+          @sl-input=${(e: Event) => (this.bearerToken = (e.target as SlInput).value)}
+          help-text=${entry?.auth_note || 'Paste the key provided by this server.'}
+        >
+        </sl-input>
+        ${entry?.bearer_auth_note ? html`<p class="help-text" data-testid="bearer-auth-note">${entry.bearer_auth_note}</p>` : ''}`;
     }
-    if (entry.auth_type === 'oauth' && this.authType === 'oauth') {
-      return html`<p class="catalog-connect" data-testid="catalog-connect">
-        Add opens ${entry.name}'s sign-in page.
+    if (
+      this.authType === 'oauth' &&
+      this.server?.status !== 'disabled' &&
+      this.server?.connection_state !== 'connected'
+    ) {
+      return html`<p
+        class="catalog-connect"
+        data-testid=${entry ? 'catalog-connect' : 'oauth-sign-in-note'}
+      >
+        ${this.server ? "Saving opens the provider's sign-in page." : `Continue opens ${entry?.name || 'the provider'}'s sign-in page.`}
       </p>`;
     }
     return '';
   }
 
-  /** A row of well-known servers; picking one fills in the form. */
   private _renderCatalog() {
-    if (this.server || this._catalog.length === 0) return '';
-    const entry = this._catalogEntry;
-    return html`
-      <div class="catalog" data-testid="mcp-catalog">
-        <p class="catalog-title">Popular servers, or enter your own below</p>
-        <div class="catalog-choices">
-          ${this._catalog.map(
-            (item) =>
-              html`<sl-button
-                size="small"
-                pill
-                variant=${entry?.id === item.id ? 'primary' : 'default'}
-                data-catalog-id=${item.id}
-                @click=${() => this._pickCatalog(item)}
-                >${item.name}</sl-button
-              >`
-          )}
-        </div>
-        ${
-          entry
-            ? html`<p class="catalog-note">
-                ${entry.description}
-                <a href=${entry.docs_url} target="_blank" rel="noopener"
-                  >Docs</a
+    const search = this._search.trim().toLowerCase();
+    const matches = this._catalog.filter((entry) =>
+      `${entry.name} ${entry.description}`.toLowerCase().includes(search)
+    );
+    const connected = this.existingServers.filter(
+      (server) =>
+        !server.is_shared &&
+        server.status === 'active' &&
+        (server.auth_type !== 'oauth' ||
+          server.connection_state === 'connected')
+    );
+    const connectedMatches = connected.filter((server) => {
+      const entry = this._catalog.find((item) => item.url === server.url);
+      return `${server.name} ${entry?.name || ''} ${entry?.description || ''}`
+        .toLowerCase()
+        .includes(search);
+    });
+    return html`<section class="catalog" data-testid="mcp-catalog">
+      <sl-input
+        name="catalog_search"
+        label="Find a server"
+        type="search"
+        clearable
+        placeholder="Search by name or purpose"
+        .value=${this._search}
+        @sl-input=${(e: Event) => (this._search = (e.target as SlInput).value)}
+      >
+        <sl-icon slot="prefix" name="search"></sl-icon>
+      </sl-input>
+      <sl-tab-group>
+        <sl-tab slot="nav" panel="all">All</sl-tab>
+        <sl-tab slot="nav" panel="connected"
+          >Connected (${connected.length})</sl-tab
+        >
+        <sl-tab-panel name="all">
+          ${
+            !matches.length
+              ? html`<p role="status">
+                  ${
+                    !this._catalogLoaded
+                      ? 'Loading servers…'
+                      : !this._catalog.length
+                        ? 'The catalog is unavailable. You can still add a custom server.'
+                        : 'No matching servers.'
+                  }
+                </p>`
+              : ''
+          }
+          <div class="catalog-choices">
+            ${matches.map(
+              (item) =>
+                html`<button
+                  class="catalog-card"
+                  data-catalog-id=${item.id}
+                  @click=${() => this._pickCatalog(item)}
                 >
-              </p>`
-            : ''
-        }
-      </div>
-    `;
+                  <span class="initial" aria-hidden="true">${item.name[0]}</span
+                  ><strong>${item.name}</strong>
+                  <small>${item.description}</small
+                  ><small
+                    >${item.auth_type === 'oauth' ? 'Provider sign-in' : item.auth_type === 'bearer' ? 'API key or token' : 'No sign-in'}</small
+                  >
+                </button>`
+            )}
+            <button
+              class="catalog-card"
+              data-catalog-id="custom"
+              @click=${() => this._pickCatalog(null)}
+            >
+              <span class="initial" aria-hidden="true">+</span
+              ><strong>Custom server</strong>
+              <small>Connect using an MCP URL.</small>
+            </button>
+          </div>
+        </sl-tab-panel>
+        <sl-tab-panel name="connected">
+          ${
+            connectedMatches.length
+              ? html`<div class="catalog-choices">
+                  ${connectedMatches.map(
+                    (server) =>
+                      html`<a
+                        class="catalog-card"
+                        href=${serverLocation(server.id)}
+                        @click=${(event: MouseEvent) => {
+                          if (
+                            !event.metaKey &&
+                            !event.ctrlKey &&
+                            !event.shiftKey &&
+                            !event.altKey
+                          )
+                            this.closeModal();
+                        }}
+                      >
+                        <span class="initial" aria-hidden="true"
+                          >${server.name.charAt(0).toUpperCase()}</span
+                        >
+                        <strong>${server.name}</strong>
+                        <small
+                          >${server.tool_count == null ? 'Active' : `Active · ${server.tool_count} ${server.tool_count === 1 ? 'tool' : 'tools'}`}</small
+                        >
+                      </a>`
+                  )}
+                </div>`
+              : html`<p>
+                  ${connected.length ? 'No matching connections.' : 'No servers connected yet.'}
+                </p>`
+          }
+        </sl-tab-panel>
+      </sl-tab-group>
+    </section>`;
   }
 
-  private _pickCatalog(entry: api.CatalogServer) {
-    this._catalogEntry = entry;
-    this.serverName = entry.id;
-    this.serverUrl = entry.url;
-    this.transport = entry.transport;
-    this.authType = entry.auth_type;
-    this.toolPrefix = entry.suggested_prefix || '';
+  private _showCatalog() {
+    this._catalogEntry = null;
+    this._choosing = true;
     this.errorMessage = '';
+    this.updateComplete.then(() =>
+      this.shadowRoot
+        ?.querySelector<SlInput>('[name="catalog_search"]')
+        ?.focus()
+    );
+  }
+
+  private _pickCatalog(entry: api.CatalogServer | null) {
+    this._choosing = false;
+    this._catalogEntry = entry;
+    this.serverName = entry?.name || '';
+    this.serverUrl = entry?.url || '';
+    this.transport = entry?.transport || 'http-streaming';
+    this.authType = entry?.auth_type || 'none';
+    this.toolPrefix = entry?.suggested_prefix || '';
+    if (entry) {
+      const usedNames = new Set(
+        this.existingServers.map((server) => server.name.toLowerCase())
+      );
+      const usedPrefixes = new Set(
+        this.existingServers.map((server) => server.tool_prefix)
+      );
+      if (
+        usedNames.has(entry.name.toLowerCase()) ||
+        this.existingServers.some((server) => server.url === entry.url)
+      ) {
+        let suffix = 2;
+        do {
+          this.serverName = `${entry.name} ${suffix}`;
+          this.toolPrefix = `${entry.suggested_prefix || entry.id}_${suffix}`;
+          suffix++;
+        } while (
+          usedNames.has(this.serverName.toLowerCase()) ||
+          usedPrefixes.has(this.toolPrefix)
+        );
+      }
+    }
+    this.bearerToken = '';
+    this.oauthClientId = '';
+    this.oauthClientSecret = '';
+    this.oauthIssuer = '';
+    this.oauthScope = '';
+    this.errorMessage = '';
+    this.updateComplete.then(() => {
+      const field = entry
+        ? this.authType === 'bearer'
+          ? '[name="bearer_token"]'
+          : '[slot="footer"] [variant="primary"]'
+        : '[name="name"]';
+      this.shadowRoot?.querySelector<HTMLElement>(field)?.focus();
+    });
   }
 
   /** What the prefix does to tool names, live, with an example. */
@@ -494,62 +673,8 @@ export class MCPServerForm extends LitElement {
       ${this.server ? 'Changing it renames the tools agents see.' : ''}`;
   }
 
-  /**
-   * After the server is added: its suggested rules, in the same dialog.
-   * With no tools yet, or nothing to suggest, the dialog closes as before.
-   */
-  private _renderSuggestionsStep() {
-    const server = this._added;
-    return html`
-      <sl-dialog
-        label="Add MCP Server"
-        ?open=${this.opened}
-        @sl-request-close=${(e: CustomEvent) => {
-          // Closing here is "not now": the server is added either way.
-          if (e.target === e.currentTarget) this._finishAdd([], null);
-        }}
-      >
-        <p class="added" data-testid="server-added-note">
-          ${server.name} was added.
-        </p>
-        <server-rule-suggestions
-          server-id=${server.id}
-          server-name=${server.name}
-          skip-label="Not now"
-          @suggestions-loaded=${(e: CustomEvent<SuggestionsLoadedDetail>) => {
-            if (!e.detail.offered) {
-              this._finishAdd([], e.detail.hasTools ? e.detail.message : null);
-            }
-          }}
-          @suggestions-done=${(e: CustomEvent<SuggestionsDoneDetail>) =>
-            this._finishAdd(e.detail.results, null)}
-        ></server-rule-suggestions>
-      </sl-dialog>
-    `;
-  }
-
-  /** Tell the page the server was added (and what was saved), then close. */
-  private _finishAdd(
-    savedRules: api.SavedSuggestedRule[],
-    suggestionNote: string | null
-  ) {
-    const server = this._added;
-    if (!server) return;
-    this._added = null;
-    this.dispatchEvent(
-      new CustomEvent('server-added', {
-        detail: {
-          server,
-          catalogId: this._catalogEntry?.id || null,
-          savedRules,
-          suggestionNote,
-        },
-      })
-    );
-    this.closeModal(true);
-  }
-
   async handleSave(connect = false) {
+    if (this.isLoading || this.oauthConnecting) return;
     const connectRequested = connect === true;
     this.isLoading = true;
     this.errorMessage = '';
@@ -569,7 +694,7 @@ export class MCPServerForm extends LitElement {
 
     if (this.authType === 'bearer' && !this.bearerToken.trim()) {
       this.errorMessage =
-        'Bearer token is required when using bearer authentication';
+        'Paste an API key or token from the provider to connect.';
       this.isLoading = false;
       return;
     }
@@ -626,7 +751,7 @@ export class MCPServerForm extends LitElement {
       transport: this.transport,
       auth_type: this.authType,
       auth_config: authConfigObj,
-      status: 'active', // Always active when created/updated
+      ...(this.server?.status === 'error' ? { status: 'active' } : {}),
       tool_prefix: prefix || null,
     };
 
@@ -639,9 +764,10 @@ export class MCPServerForm extends LitElement {
         // If editing an OAuth server, redirect immediately (keep modal open)
         if (
           this.authType === 'oauth' &&
+          updatedServer.status !== 'disabled' &&
           (connectRequested || updatedServer.connection_state !== 'connected')
         ) {
-          this._startOAuthFlow(updatedServer.id);
+          await this._startOAuthFlow(updatedServer.id);
           return;
         }
         this.dispatchEvent(
@@ -652,16 +778,16 @@ export class MCPServerForm extends LitElement {
       } else {
         const newServer = await this._api.createMCPServer(serverData);
         // For new OAuth servers, redirect immediately (keep modal open). The
-        // tools are known only after sign-in, so the suggested rules are
-        // offered when the Tools page sees the server connected.
+        // inventory is available on return, when Tools can offer an access choice.
         if (this.authType === 'oauth') {
           rememberRuleSuggestions(newServer.id);
-          this._startOAuthFlow(newServer.id);
+          this.server = newServer;
+          await this._startOAuthFlow(newServer.id);
           return;
         }
-        // Offer the suggested rules in this dialog; it closes after.
-        this._added = newServer;
-        return;
+        this.dispatchEvent(
+          new CustomEvent('server-added', { detail: { server: newServer } })
+        );
       }
       this.closeModal(true);
     } catch (error: any) {
@@ -686,7 +812,8 @@ export class MCPServerForm extends LitElement {
       );
       if (!response.ok) {
         this.oauthConnecting = false;
-        this.errorMessage = 'Could not start the OAuth flow. Please try again.';
+        this.errorMessage =
+          'Preloop saved the server but could not open provider sign-in. Save to try again.';
         return;
       }
       const { authorize_token: authorizeToken } = await response.json();
@@ -696,7 +823,7 @@ export class MCPServerForm extends LitElement {
     } catch (error) {
       this.oauthConnecting = false;
       this.errorMessage =
-        'Could not connect. Check your sign-in and try again.';
+        'Preloop could not open provider sign-in. Check your connection and save to try again.';
     }
   }
 

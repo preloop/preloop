@@ -987,6 +987,40 @@ class ApprovalService:
                 stored_tool_args[SEALED_ARGS_KEY] = seal_original(held_content)
             except Exception:  # noqa: BLE001 - keep the redacted copy
                 logger.warning("Approval original could not be sealed")
+        if rule_context and "code_profile" in rule_context:
+            from preloop.services.code_call_inspection import Profile
+            from preloop.services.code_call_profiles import (
+                inspect_arguments,
+                visible_inspection,
+            )
+
+            rule_context = dict(rule_context)
+            descriptor = rule_context.pop("code_profile")
+            if not (reference_only or sensitive_args or stored_tool_args != tool_args):
+                reading = {"complete": False, "requests": []}
+                if descriptor:
+                    profile = Profile(**descriptor)
+                    reading = (
+                        await asyncio.to_thread(
+                            inspect_arguments, profile, stored_tool_args
+                        )
+                        or reading
+                    )
+                evidence = visible_inspection(
+                    reading,
+                    tool_args,
+                    stored_tool_args,
+                )
+                if evidence is not None:
+                    stored_evidence = await self._storage_redacted_tool_args(
+                        account_id,
+                        tool_name=tool_name,
+                        tool_args=evidence,
+                        managed_agent_id=managed_agent_id,
+                        server_name=server_name,
+                    )
+                    if stored_evidence == evidence:
+                        rule_context["code_inspection"] = evidence
         if stored_tool_args.get(SEALED_ARGS_KEY):
             rule_context = {**(rule_context or {}), "has_held_content": True}
 
@@ -3135,44 +3169,52 @@ class ApprovalService:
             generate_approval_summary,
         )
 
-        summary = fallback_approval_summary(tool_name, approval_request.tool_args or {})
-        await self._end_read_transaction()
-        try:
-            from preloop.models.db.session import get_session_factory
+        from preloop.services.code_call_profiles import inspection_question
 
-            sync_db = await run_db_off_loop(lambda: get_session_factory()())
-            try:
-                # The summary is stored on the request and shown on every
-                # surface: generate it from the stored (redacted) arguments.
-                generated = await generate_approval_summary(
-                    sync_db,
-                    account_id=account_id,
-                    tool_name=tool_name,
-                    tool_args=approval_request.tool_args or {},
-                    agent_reasoning=agent_reasoning,
-                    managed_agent_name=managed_agent_name,
-                )
-            finally:
-                # Rollback during close is database I/O too. The summary's
-                # worker has drained before returning, including cancellation.
-                await run_db_off_loop(sync_db.close)
-            if generated:
-                # Prefer the model's user-facing ask; otherwise the fallback
-                # computed above is already in place.
-                summary = generated
-            else:
-                logger.warning(
-                    "Approval summary model produced no usable summary for "
-                    "request %s (tool %s); storing deterministic fallback",
-                    approval_request.id,
-                    tool_name,
-                )
-        except Exception as summary_error:
-            logger.warning(
-                "Failed to generate approval summary for %s: %s; storing deterministic fallback",
-                approval_request.id,
-                type(summary_error).__name__,
+        inspection = (approval_request.rule_context or {}).get("code_inspection")
+        await self._end_read_transaction()
+        if isinstance(inspection, dict):
+            summary = inspection_question(tool_name, inspection)
+        else:
+            summary = fallback_approval_summary(
+                tool_name, approval_request.tool_args or {}
             )
+            try:
+                from preloop.models.db.session import get_session_factory
+
+                sync_db = await run_db_off_loop(lambda: get_session_factory()())
+                try:
+                    # The summary is stored on the request and shown on every
+                    # surface: generate it from the stored (redacted) arguments.
+                    generated = await generate_approval_summary(
+                        sync_db,
+                        account_id=account_id,
+                        tool_name=tool_name,
+                        tool_args=approval_request.tool_args or {},
+                        agent_reasoning=agent_reasoning,
+                        managed_agent_name=managed_agent_name,
+                    )
+                finally:
+                    # Rollback during close is database I/O too. The summary's
+                    # worker has drained before returning, including cancellation.
+                    await run_db_off_loop(sync_db.close)
+                if generated:
+                    # Prefer the model's user-facing ask; otherwise the fallback
+                    # computed above is already in place.
+                    summary = generated
+                else:
+                    logger.warning(
+                        "Approval summary model produced no usable summary for "
+                        "request %s (tool %s); storing deterministic fallback",
+                        approval_request.id,
+                        tool_name,
+                    )
+            except Exception as summary_error:
+                logger.warning(
+                    "Failed to generate approval summary for %s: %s; storing deterministic fallback",
+                    approval_request.id,
+                    type(summary_error).__name__,
+                )
 
         # Persist the summary outside the generation try/except so a failure
         # above cannot skip it and leave the stored request null.

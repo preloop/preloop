@@ -182,6 +182,48 @@ class TestCreateApprovalRequest:
         assert mock_db.commit.called
         assert mock_db.refresh.called
 
+    @pytest.mark.parametrize("withheld", ["source", "computed_path", "neither"])
+    async def test_inspection_respects_storage_visibility(
+        self,
+        approval_service: ApprovalService,
+        mock_db: AsyncMock,
+        sample_approval_workflow: MagicMock,
+        withheld: str,
+    ) -> None:
+        """Both the original source and the derived path must be visible."""
+        self._setup_mock_db_for_create(mock_db, sample_approval_workflow)
+        source = {"code": 'fetch("/zones/" + "demo", {method:"PUT"})'}
+        reading = {
+            "complete": True,
+            "requests": [{"method": "PUT", "path": "/zones/demo", "resolved": True}],
+        }
+        stored = (
+            [{"code": "[redacted]"}]
+            if withheld == "source"
+            else [
+                source,
+                {} if withheld == "computed_path" else reading,
+            ]
+        )
+        with (
+            patch.object(
+                approval_service, "_storage_redacted_tool_args", side_effect=stored
+            ),
+            patch("preloop.services.approval_service.get_task_publisher"),
+        ):
+            approval = await approval_service.create_approval_request(
+                account_id="test_account",
+                tool_configuration_id=uuid.uuid4(),
+                approval_workflow_id=sample_approval_workflow.id,
+                tool_name="execute",
+                tool_args=source,
+                rule_context={"code_profile": {"fetch": True}},
+            )
+        assert "code_profile" not in approval.rule_context
+        assert approval.rule_context.get("code_inspection") == (
+            reading if withheld == "neither" else None
+        )
+
     @patch("preloop.services.approval_service.get_task_publisher")
     async def test_create_approval_request_with_execution_id(
         self,

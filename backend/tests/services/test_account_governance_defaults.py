@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import crud_account
@@ -202,3 +204,26 @@ def test_override_ids_skip_agents_that_no_longer_exist(db_session, test_user):
     response = _governance_defaults_response(db_session, account)
 
     assert response.override_agent_ids == [str(live.id)]
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        ({}, "allow"),
+        ({"unknown_tools": "deny"}, "deny"),
+        ({"unknown_tools": "require_approval"}, "require_approval"),
+        ({"require_approval_for_new_tools": True}, "approve_first_use"),
+        ({"unknown_tools": "invalid"}, None),
+    ],
+)
+def test_tools_view_reads_mcp_default(
+    db_session: Session,
+    test_user: Any,
+    stored: dict[str, Any],
+    expected: str | None,
+) -> None:
+    """Expose the account default, including first-use approval and unreadable policy."""
+    from preloop.api.endpoints.account import _governance_defaults_response
+
+    account = _write_meta(db_session, test_user, {"policy_defaults": stored})
+    assert _governance_defaults_response(db_session, account).mcp_default == expected

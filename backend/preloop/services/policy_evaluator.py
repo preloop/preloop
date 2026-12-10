@@ -5,6 +5,8 @@ is executed, based on tool access rules. It supports allow/deny/require_approval
 actions with priority-based rule evaluation.
 """
 
+from dataclasses import asdict
+import asyncio
 import contextvars
 import functools
 import logging
@@ -35,6 +37,12 @@ from preloop.services.approval_rule_context import (
     SOURCE_TOOL_ACCESS_RULE,
     SOURCE_TOOL_DEFAULT_WORKFLOW,
     build_rule_context,
+)
+from preloop.services.code_call_inspection import Profile
+from preloop.services.code_call_profiles import (
+    inspection_input,
+    route_profile,
+    inspect_arguments,
 )
 from preloop.services.db_executor import submit_off_loop
 from preloop.services.audit.async_writer import outbox_enabled
@@ -126,6 +134,78 @@ def _simple_matches(value: Any, pattern: str) -> bool:
     return compiled.search(value) is not None
 
 
+# Bound per evaluation and captured before deferred audit writes leave the call.
+_inspected_code: contextvars.ContextVar[tuple[Profile, dict | None] | None] = (
+    contextvars.ContextVar("policy_inspected_code", default=None)
+)
+
+
+def _install_code_bindings(
+    context: dict, extra: dict | None, profile: Profile | None, binding: dict | None
+) -> None:
+    """Reserve the code root for a reading of this route's actual arguments."""
+    bindings = dict(extra or {})
+    bindings.pop("code", None)
+    if profile is not None:
+        _inspected_code.set((profile, binding))
+        if binding is not None:
+            bindings["code"] = binding
+    if bindings:
+        context[EXTRA_BINDINGS_KEY] = bindings
+
+
+@functools.lru_cache(maxsize=512)
+def references_code(expression: str, *, members_only: bool = False) -> bool:
+    """Recognize the CEL root without mistaking args.code or a literal for it."""
+    if "code" not in expression:
+        return False
+    import celpy
+
+    try:
+        tree = celpy.Environment().compile(expression)
+    except celpy.CELParseError:
+        return False
+    # CEL comprehension variables are local to the macro's predicate.
+    # An existing args.items.exists(code, ...) rule has no detector dependency.
+    stack = [(tree, False)]
+    while stack:
+        node, shadowed = stack.pop()
+        root = node
+        if members_only:
+            # A bare field comparison in the legacy simple grammar reads args.code.
+            # Only a member of the inspection object selects the new grammar.
+            if node.data in {"member_dot", "member_index"}:
+                root = node.children[0]
+                while root.data in {"member", "primary"}:
+                    root = root.children[0]
+        if (
+            root.data in {"dot_ident", "ident"}
+            and (not members_only or root is not node)
+            and root.children == ["code"]
+            and (not shadowed or root.data == "dot_ident")
+        ):
+            return True
+        if node.data == "member_dot_arg" and len(node.children) == 3:
+            receiver, method, args = node.children
+            if (
+                method in {"all", "exists", "exists_one", "filter", "map"}
+                and args.children
+            ):
+                variable = args.children[0]
+                while len(variable.children) == 1 and hasattr(
+                    variable.children[0], "data"
+                ):
+                    variable = variable.children[0]
+                if variable.data == "ident" and variable.children == ["code"]:
+                    stack.append((receiver, shadowed))
+                    stack.extend((child, True) for child in args.children[1:])
+                    continue
+        stack.extend(
+            (child, shadowed) for child in node.children if hasattr(child, "data")
+        )
+    return False
+
+
 class PolicyDecision(tuple):
     """A policy outcome that is still the historical 3-tuple.
 
@@ -171,6 +251,13 @@ class PolicyDecision(tuple):
         decision = super().__new__(
             cls, (action, approval_workflow_id, rule_description)
         )
+        if rule_context is not None and (inspected := _inspected_code.get()):
+            rule_context = {
+                **rule_context,
+                "code_profile": asdict(inspected[0])
+                if inspected[1] is not None
+                else None,
+            }
         decision.rule_context = rule_context
         if source is None and isinstance(rule_context, dict):
             raw_source = rule_context.get("source")
@@ -253,6 +340,7 @@ def _also_matched_rule_ids(
                 continue
             if _evaluate_rule_condition(
                 expression=expression,
+                action=rule.get("action") if isinstance(rule, dict) else rule.action,
                 condition_type=condition_type,
                 tool_args=tool_args,
                 context=context,
@@ -450,6 +538,7 @@ def _log_policy_decision_async(
             has_cached_config,
         )
 
+        inspected = _inspected_code.get()
         bound_server, bound_agent = _policy_storage_scope.get()
         scope = StorageScope(
             target="tool.args",
@@ -465,6 +554,7 @@ def _log_policy_decision_async(
         ) -> None:
             # Stored copy of the arguments: the account's redact rules apply
             # before the row is written and sealed into the chain (#1123).
+            config = None
             if args:
                 if session is not None:
                     from preloop.services.sensitive_data.policy_store import (
@@ -478,6 +568,23 @@ def _log_policy_decision_async(
                         )
                 else:
                     args = apply_storage_redaction(account_id, args, scope=scope)
+            details = extra_details
+            if inspected:
+                from preloop.services.code_call_profiles import visible_inspection
+
+                summary = visible_inspection(
+                    inspected[1] or {"requests": [], "complete": False}, tool_args, args
+                )
+                # A path assembled from constants can contain a sensitive value
+                # even when no individual source literal triggered redaction.
+                if summary is not None and (session is None or config is not None):
+                    redacted = apply_storage_redaction(
+                        account_id, summary, scope=scope, config=config
+                    )
+                    if redacted != summary:
+                        summary = None
+                if summary is not None:
+                    details = {**(details or {}), "code_inspection": summary}
             fields = dict(
                 account_id=account_id,
                 tool_name=tool_name,
@@ -488,7 +595,7 @@ def _log_policy_decision_async(
                 user_id=user_id,
                 execution_id=execution_id,
                 correlation_id=correlation_id,
-                extra_details=extra_details,
+                extra_details=details,
             )
 
             if session is not None:
@@ -612,6 +719,7 @@ def _evaluate_rule_candidates(
         )
         try:
             matches = _evaluate_rule_condition(
+                action=action,
                 expression=condition_expression,
                 condition_type=str(condition_type or "simple"),
                 tool_args=tool_args,
@@ -811,6 +919,7 @@ def _evaluate_loaded_access_rules(
                 sorted(tool_args),
             )
             matches = _evaluate_rule_condition(
+                action=rule.action,
                 expression=rule.condition_expression,
                 condition_type=rule.condition_type,
                 tool_args=tool_args,
@@ -1120,6 +1229,7 @@ def evaluate_policy(
     """
     writes: list[Callable[[Session], None]] = []
     audit_token = _policy_audit_writes.set(writes)
+    code_token = _inspected_code.set(None)
     scope_token = _policy_storage_scope.set(
         _storage_scope_identity(subject_context, server_name or server_label)
     )
@@ -1222,8 +1332,11 @@ def evaluate_policy(
                 "runtime_principal_name"
             ),
         }
-        if extra_bindings:
-            context[EXTRA_BINDINGS_KEY] = dict(extra_bindings)
+        route = inspection_input(tool_config, mcp_server_id, upstream_name)
+        profile = route_profile(db, account_id, route) if route else None
+        _install_code_bindings(
+            context, extra_bindings, profile, inspect_arguments(profile, tool_args)
+        )
         scoped_decision = _evaluate_rule_candidates(
             record=record,
             trace=trace,
@@ -1341,6 +1454,7 @@ def evaluate_policy(
     finally:
         _policy_storage_scope.reset(scope_token)
         _policy_audit_writes.reset(audit_token)
+        _inspected_code.reset(code_token)
         if writes:
             _flush_policy_audit(db, writes)
 
@@ -1350,6 +1464,7 @@ def _evaluate_rule_condition(
     condition_type: str,
     tool_args: Dict[str, Any],
     context: Dict[str, Any],
+    action: str | None = None,
 ) -> bool:
     """Evaluate a rule condition.
 
@@ -1365,6 +1480,13 @@ def _evaluate_rule_condition(
     if not expression:
         # No expression means always match (catch-all rule)
         return True
+
+    if (
+        action
+        and "code" not in _extra_bindings(context)
+        and references_code(expression, members_only=condition_type == "simple")
+    ):
+        return action in {"deny", "require_approval"}
 
     if condition_type == "simple":
         bindings = _extra_bindings(context)
@@ -1857,6 +1979,7 @@ async def evaluate_policy_async(
     writes: list[Callable[[Session], None]] = []
     denial_token = _record_policy_denials.set(record_denials)
     audit_token = _policy_audit_writes.set(writes)
+    code_token = _inspected_code.set(None)
     scope_token = _policy_storage_scope.set(
         _storage_scope_identity(subject_context, server_name or server_label)
     )
@@ -1973,8 +2096,14 @@ async def evaluate_policy_async(
                 "runtime_principal_name"
             ),
         }
-        if extra_bindings:
-            context[EXTRA_BINDINGS_KEY] = dict(extra_bindings)
+        route = inspection_input(tool_config, mcp_server_id, upstream_name)
+        profile = await db.run_sync(route_profile, account_id, route) if route else None
+        binding = (
+            await asyncio.to_thread(inspect_arguments, profile, tool_args)
+            if profile
+            else None
+        )
+        _install_code_bindings(context, extra_bindings, profile, binding)
         scoped_decision = _evaluate_rule_candidates(
             record=record,
             trace=trace,
@@ -2106,5 +2235,6 @@ async def evaluate_policy_async(
         _policy_storage_scope.reset(scope_token)
         _record_policy_denials.reset(denial_token)
         _policy_audit_writes.reset(audit_token)
+        _inspected_code.reset(code_token)
         if writes:
             await db.run_sync(_flush_policy_audit, writes)

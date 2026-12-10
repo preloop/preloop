@@ -65,6 +65,7 @@ class InventoryTool:
     description: str
     input_schema: Dict[str, Any]
     annotations: Optional[Dict[str, Any]] = None
+    inspection_setting: str | None = None
 
 
 @dataclass

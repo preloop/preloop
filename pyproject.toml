@@ -78,6 +78,7 @@ dependencies = [
     "httpx2>=2.10.0,<3",  # MCP SDK v2 transport; other services still use httpx.
     "aiodocker>=0.21.0", # Added for agent container execution
     "kubernetes_asyncio>=30.5.0", # Added for Kubernetes agent execution
+    "esprima2==6.0.0",  # Pure-Python JavaScript parser for execute tool inspection
     "cel-python>=0.1.0", # Added for CEL expression evaluation in approval rules
     "python-dotenv>=1.2.1",
     # Dependencies from preloop-models

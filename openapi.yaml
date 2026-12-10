@@ -11272,6 +11272,35 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/mcp-servers/oauth/client.json:
+    get:
+      tags:
+      - MCP Servers OAuth
+      summary: Mcp Oauth Client Metadata
+      description: Publish the public client identity and its one configured callback.
+      operationId: mcp_oauth_client_metadata_api_v1_mcp_servers_oauth_client_json_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  anyOf:
+                  - type: string
+                  - items:
+                      type: string
+                    type: array
+                type: object
+                title: Response Mcp Oauth Client Metadata Api V1 Mcp Servers Oauth
+                  Client Json Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/mcp-servers/{server_id}/oauth/authorize:
     get:
       tags:
@@ -37517,6 +37546,17 @@ components:
         fallback when both are unset is "enforce" (fail safe).'
     AccountGovernanceDefaultsResponse:
       properties:
+        mcp_default:
+          anyOf:
+          - type: string
+            enum:
+            - allow
+            - deny
+            - require_approval
+            - approve_first_use
+          - type: 'null'
+          title: Mcp Default
+          description: Account policy for MCP calls without a matching rule.
         defaults:
           $ref: '#/components/schemas/AccountGovernanceDefaults'
         override_agent_ids:
@@ -47598,6 +47638,32 @@ components:
       title: CliSessionResponse
       description: One CLI login session (``preloop auth login``) of the signed-in
         user.
+    CodePreset:
+      properties:
+        name:
+          type: string
+          title: Name
+        tool:
+          type: string
+          title: Tool
+        rules:
+          items:
+            $ref: '#/components/schemas/SuggestedRule'
+          type: array
+          title: Rules
+        checks:
+          items:
+            $ref: '#/components/schemas/SuggestionCheck'
+          type: array
+          title: Checks
+      type: object
+      required:
+      - name
+      - tool
+      - rules
+      - checks
+      title: CodePreset
+      description: A complete, ordered policy choice for one execute tool.
     CodeRequest:
       properties:
         code:
@@ -51526,6 +51592,10 @@ components:
         tool:
           type: string
           title: Tool
+        enable_fetch_inspection:
+          type: boolean
+          title: Enable Fetch Inspection
+          default: false
         expression:
           anyOf:
           - type: string
@@ -62870,6 +62940,12 @@ components:
           type: string
           format: date-time
           title: Updated At
+        added_by:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Added By
+          description: Recorded server creator
         connection_state:
           anyOf:
           - type: string
@@ -71670,6 +71746,11 @@ components:
       description: Condition result in evaluation order, including fail-closed errors.
     RuleSuggestions:
       properties:
+        code_presets:
+          items:
+            $ref: '#/components/schemas/CodePreset'
+          type: array
+          title: Code Presets
         server_id:
           type: string
           title: Server Id
@@ -71791,6 +71872,11 @@ components:
           type: array
           title: Draft
           description: The rules the user is looking at
+        code_tool:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Code Tool
         paged:
           type: boolean
           title: Paged
@@ -78719,6 +78805,10 @@ components:
         tool:
           type: string
           title: Tool
+        enable_fetch_inspection:
+          type: boolean
+          title: Enable Fetch Inspection
+          default: false
         expression:
           anyOf:
           - type: string

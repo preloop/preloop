@@ -1240,7 +1240,11 @@ export interface FlowGovernanceResponse extends SubjectGovernanceResponse {
   account_defaults: AccountGovernanceDefaults;
 }
 
+export type McpDefault =
+  'allow' | 'deny' | 'require_approval' | 'approve_first_use';
+
 export interface AccountGovernanceDefaultsResponse {
+  mcp_default?: McpDefault | null;
   defaults: AccountGovernanceDefaults;
   /** Managed agent ids carrying an explicit per-agent override. */
   override_agent_ids: string[];
@@ -2968,6 +2972,10 @@ export type ApprovalRuleContextSource =
  * this call, an expression simply evaluated true.
  */
 export interface ApprovalRuleContext {
+  code_inspection?: {
+    complete: boolean;
+    requests: { method: string; path: string; resolved: boolean }[];
+  };
   tool_args_redacted?: boolean;
   has_held_content?: boolean;
   reference_only?: boolean;

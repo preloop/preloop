@@ -269,3 +269,29 @@ async def test_unconditional_arguments(
         assert 'color: "blue"' in visible
         assert "value: 42" in visible and "active: false" in visible
         assert '"kind":"tag"' in visible
+
+
+def test_inspected_requests_precede_arguments_and_respect_redaction() -> None:
+    from preloop.services.chat_approval_context import approval_context
+
+    ctx = {
+        "code_inspection": {
+            "complete": False,
+            "requests": [{"method": "PUT", "path": "/zones/demo", "resolved": True}],
+        }
+    }
+    headline, rows = approval_context(
+        tool_name="execute", tool_args={"code": "snippet"}, rule_context=ctx
+    )
+    assert "could not be fully read" in headline
+    assert rows.index(
+        ("Requests", "PUT /zones/demo\nThe code could not be fully read.")
+    ) < next(i for i, row in enumerate(rows) if row[0] == "Arguments")
+    for args, context in [
+        ({"_preloop_reference": True}, ctx),
+        ({"code": "…"}, {**ctx, "tool_args_redacted": True}),
+    ]:
+        _, rows = approval_context(
+            tool_name="execute", tool_args=args, rule_context=context
+        )
+        assert "Requests" not in dict(rows)

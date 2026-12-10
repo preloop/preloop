@@ -831,6 +831,26 @@ def test_bulk_save_rolls_back_new_configs_on_failure(
     } == {"exists"}
 
 
+def test_disabled_rule_does_not_count_as_an_explicit_access_choice(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    """Saving a choice creates an active rule even if its old copy is disabled."""
+    from preloop.models.crud import crud_tool_access_rule, crud_tool_configuration
+
+    server = _server(db_session, test_user)
+    route = f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save"
+    payload = {"rules": [{"tool": "create_refund", "action": "require_approval"}]}
+    assert client.post(route, json=payload).status_code == 200
+    [config] = crud_tool_configuration.get_by_mcp_server(db_session, str(server.id))
+    [rule] = crud_tool_access_rule.get_multi_by_config(
+        db_session, config_id=config.id, account_id=test_user.account_id
+    )
+    crud_tool_access_rule.update(db_session, db_obj=rule, obj_in={"is_enabled": False})
+
+    assert client.post(route, json=payload).json()["results"][0]["status"] == "created"
+    assert client.post(route, json=payload).json()["results"][0]["status"] == "exists"
+
+
 def test_bulk_edit_checks_reviewed_rules_and_changes_their_action_atomically(
     client: TestClient, db_session: Session, test_user: Any
 ) -> None:
@@ -885,3 +905,112 @@ def test_bulk_edit_checks_reviewed_rules_and_changes_their_action_atomically(
     )
     assert rejected.status_code == 400
     assert snapshot() == complex_before
+
+
+@pytest.mark.parametrize("host", ["mcp.cloudflare.com", "api.example.com"])
+def test_execute_presets_save_and_decide_on_the_named_route(
+    client: TestClient, db_session: Session, test_user: Any, host: str
+) -> None:
+    """Preview and save a whole preset, including its explicit allow fallback."""
+    schema = {
+        "type": "object",
+        "required": ["code"],
+        "properties": {"code": {"type": "string"}, "truncate": {"type": "boolean"}},
+    }
+    server = _server(
+        db_session,
+        test_user,
+        url=f"https://{host}/mcp",
+        tools=[
+            {
+                "name": "execute",
+                "description": "Execute JavaScript",
+                "input_schema": schema,
+            },
+            {
+                "name": "search",
+                "description": "Search for API methods",
+                "input_schema": schema,
+            },
+        ],
+        model=False,
+    )
+    server.tool_prefix = "demo"
+    db_session.commit()
+    with patch(ASK, side_effect=AssertionError("unexpected model call")):
+        data = _suggest(client, server)
+    assert len(data["code_presets"]) == 3
+    for template, expected in zip(
+        data["code_presets"],
+        [
+            ["allow", "require_approval", "require_approval", "require_approval"],
+            ["require_approval"] * 4,
+            ["allow", "require_approval", "deny", "require_approval"],
+        ],
+        strict=True,
+    ):
+        assert template["tool"] == "demo_execute"
+        assert [c["matches"][0]["action"] for c in template["checks"]] == expected
+    rules = data["code_presets"][2]["rules"]
+    assert all(
+        r["enable_fetch_inspection"] == (host == "api.example.com") for r in rules
+    )
+    saved = client.post(
+        f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save", json={"rules": rules}
+    )
+    assert saved.status_code == 200, saved.text
+    for code, action in [
+        ('fetch("/zones")', "allow"),
+        ('fetch("/zones", {method:"DELETE"})', "deny"),
+        ("fetch(destination, options)", "require_approval"),
+    ]:
+        outcome = evaluate_policy(
+            db_session,
+            tool_name="demo_execute",
+            tool_args={"code": code},
+            account_id=test_user.account_id,
+            tool_source="mcp",
+            mcp_server_id=server.id,
+            upstream_name="execute",
+            record=False,
+        )
+        assert outcome.action == action
+
+
+def test_mixed_server_offers_presets_in_place_of_drafted_code_conditions(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    schema = {
+        "type": "object",
+        "required": ["code"],
+        "properties": {"code": {"type": "string"}},
+    }
+    server = _server(
+        db_session,
+        test_user,
+        tools=[
+            *BILLING_TOOLS,
+            {"name": "execute", "description": "Run code", "input_schema": schema},
+        ],
+    )
+    answer = """
+rules:
+  - tool: execute
+    expression: 'args.code == "example"'
+    action: require_approval
+examples:
+  - tool: execute
+    label: Example
+    args: {code: example}
+    expected: require_approval
+  - tool: execute
+    label: Another source
+    args: {code: another}
+    expected: allow
+"""
+    with patch(ASK, return_value=answer):
+        result = _suggest(client, server)
+    assert len(result["code_presets"]) == 3
+    assert not result["rules"]
+    assert not result["dropped"]
+    assert not result["checks"]

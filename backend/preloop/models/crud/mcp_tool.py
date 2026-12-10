@@ -7,7 +7,7 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
-from .. import models
+from preloop.models import models
 from .base import CRUDBase
 
 
@@ -274,3 +274,20 @@ class CRUDMCPTool(CRUDBase[models.MCPTool]):
 
 
 crud_mcp_tool = CRUDMCPTool()
+
+
+def inspection_route(
+    db: Session, account_id: UUID, server_id: UUID, upstream_name: str
+) -> tuple[str, dict[str, Any]] | None:
+    """Read the current upstream URL and schema for one account's execute tool."""
+    row = (
+        db.query(models.MCPServer.url, models.MCPTool.input_schema)
+        .join(models.MCPTool, models.MCPTool.mcp_server_id == models.MCPServer.id)
+        .filter(
+            models.MCPServer.account_id == account_id,
+            models.MCPServer.id == server_id,
+            models.MCPTool.name == upstream_name,
+        )
+        .one_or_none()
+    )
+    return (row[0], row[1]) if row else None
