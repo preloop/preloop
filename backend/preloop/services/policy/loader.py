@@ -1481,7 +1481,6 @@ class PolicyApplier:
                 for key in (
                     "name",
                     "description",
-                    "blocking_wait_seconds",
                     "timeout_seconds",
                     "require_reason",
                     "is_default",
@@ -1508,6 +1507,8 @@ class PolicyApplier:
                     **(existing.approval_config or {} if existing else {}),
                     **external_options,
                 }
+            if "blocking_wait_seconds" in item.model_fields_set or existing is None:
+                data["blocking_wait_seconds"] = item.blocking_wait_seconds
             # Older policy files leave an existing opt-in alone.
             data["timeout_decision"] = (
                 item.timeout_decision

@@ -23,7 +23,7 @@ same polling instructions as an async call. The approval keeps its original
 deadline. Gates that require the live original call, including held content,
 continue to require that caller. Managed flows can also park for a decision.
 
-**Async approval mode** solves both problems. Instead of blocking, the tool call returns immediately with a `pending_approval` status and a `request_id`. The agent then polls `get_approval_status(request_id)` until the human decides, at which point the tool executes and the result is returned in the poll response.
+With **async approval mode**, a replayable tool call returns immediately with a `pending_approval` status and a `request_id`. The agent then polls `get_approval_status(request_id)` until the human decides, at which point the tool executes and the result is returned in the poll response.
 
 ```
 Agent ──▶ call tool ──▶ Preloop returns {status: "pending_approval", request_id: "..."}

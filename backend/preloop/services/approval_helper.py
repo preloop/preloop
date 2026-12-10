@@ -380,6 +380,7 @@ async def require_approval(
     file_only: bool = False,
     held_content: Optional[dict] = None,
     caller_attribution: Optional[CallerAttribution] = None,
+    original_call_only: bool = False,
 ) -> Tuple[bool, str]:
     """Check if tool requires approval and wait for decision with streaming.
 
@@ -418,6 +419,7 @@ async def require_approval(
                       approval and for accounts without human items.
         held_content: Original policy-held content for authenticated pending review.
         caller_attribution: Authenticated gateway caller, when outside MCP.
+        original_call_only: The caller retains arguments omitted from the record.
         file_only: Return as soon as the request exists, with
                       ``{"status": "filed", "request_id": ...}`` as the
                       message, instead of waiting for a decision. Used for
@@ -790,7 +792,9 @@ async def require_approval(
 
             # These decisions redact the durable record. The original caller
             # retains the exact request and can continue without replay.
-            original_call_only = keeps_original_call(tool_name, rule_context)
+            original_call_only = original_call_only or keeps_original_call(
+                tool_name, rule_context
+            )
             workflow_async_enabled = not original_call_only and bool(
                 getattr(workflow, "async_approval_enabled", False)
             )

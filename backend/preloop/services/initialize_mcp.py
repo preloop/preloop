@@ -1799,6 +1799,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                 tool_source="builtin",
                 account_id=user_context.account_id,
                 arguments={k: v for k, v in arguments.items() if k != "content"},
+                original_call_only=True,
                 ctx=ctx,
                 workflow_id=_rule_workflow_id_var.get(None),
                 correlation_id=_correlation_id_var.get(None),
