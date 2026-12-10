@@ -1,3 +1,4 @@
+import { approvalRuleHref } from '../../utils/approval-question';
 import { testedArguments } from '../../utils/rule-words';
 import { approvalDecisionCause } from '../../utils/approvals';
 import { hasExternalDecision } from '../../actions/approval-actions';
@@ -2275,6 +2276,16 @@ export class ApprovalsView extends AuthedElement {
                 <sl-icon name="cpu"></sl-icon>
                 ${approvalRequesterName(request)}
               </sl-badge>
+              ${
+                !this.isQuestion(request) && approvalRuleHref(request)
+                  ? html` <a
+                      href=${approvalRuleHref(request)!}
+                      @click=${(event: Event) => event.stopPropagation()}
+                    >
+                      Create a rule from this call
+                    </a>`
+                  : nothing
+              }
               <repository-chip .toolArgs=${request.tool_args}></repository-chip>
               ${
                 ['approved', 'declined'].includes(request.status)

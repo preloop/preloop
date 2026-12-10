@@ -1,5 +1,7 @@
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { provideResizeObserver } from '@lit-labs/virtualizer/polyfillLoaders/ResizeObserver.js';
+import { virtualize } from '@lit-labs/virtualizer/virtualize.js';
 import { repeat } from 'lit/directives/repeat.js';
 import type { Tool, ApprovalWorkflow } from './tool-card';
 import type { AccessRuleSummary } from './governance-rule-set-editor';
@@ -19,6 +21,30 @@ import {
   type ServerOrigin,
   type ToolSort,
 } from '../utils/tools-organisation';
+
+// The variable-height layout measures rows and writes their positions.
+// Deliver those measurements after the browser finishes its resize pass.
+provideResizeObserver(
+  class extends ResizeObserver {
+    private frames = new Set<number>();
+
+    constructor(callback: ResizeObserverCallback) {
+      super((entries, observer) => {
+        const frame = requestAnimationFrame(() => {
+          this.frames.delete(frame);
+          callback(entries, observer);
+        });
+        this.frames.add(frame);
+      });
+    }
+
+    disconnect(): void {
+      super.disconnect();
+      this.frames.forEach(cancelAnimationFrame);
+      this.frames.clear();
+    }
+  }
+);
 
 export type ToolWithRules = Omit<Tool, 'access_rules'> & {
   access_rules?: AccessRuleSummary[];
@@ -280,6 +306,14 @@ export class ToolsEditorComponent extends LitElement {
       padding-left: var(--sl-spacing-small);
       z-index: 2;
     }
+    .virtual-tool-list {
+      height: min(60vh, 640px);
+      overflow: auto;
+    }
+    .virtual-tool-list > tool-list-item {
+      display: block;
+      width: 100%;
+    }
     .section-actions sl-icon-button {
       font-size: 1.1rem;
       color: var(--sl-color-neutral-600);
@@ -388,13 +422,16 @@ export class ToolsEditorComponent extends LitElement {
   /**
    * Built-in is half unavailable tools on most accounts, so it starts closed
    * whenever the account has another server; unreachable imports start
-   * closed too. Everything else starts open.
+   * closed too. Individual MCP servers open on request.
    */
   private _defaultCollapsed(group: ToolGroup, groups: ToolGroup[]): boolean {
     if (group.type === 'builtin') {
       return groups.some((other) => other.type !== 'builtin');
     }
-    return group.type === 'imported';
+    return (
+      group.type === 'imported' ||
+      (group.type === 'mcp' && this.mode === 'global')
+    );
   }
 
   private _isCollapsed(group: ToolGroup, groups: ToolGroup[]): boolean {
@@ -786,7 +823,13 @@ export class ToolsEditorComponent extends LitElement {
   }
 
   private _renderToolGroup(group: ToolGroup) {
-    const { rows: visibleTools, listed, folded } = this._rowsFor(group);
+    const {
+      rows: visibleTools,
+      listed,
+      folded,
+    } = group.collapsed
+      ? { rows: [], listed: 0, folded: 0 }
+      : this._rowsFor(group);
     const readOnly =
       this.mode === 'global' &&
       Boolean(group.server?.is_shared || group.server?.read_only);
@@ -800,6 +843,42 @@ export class ToolsEditorComponent extends LitElement {
     );
     const origin = this._originLabel(group);
     const ruleSums = this._ruleSums(group);
+
+    const renderTool = (tool: ToolWithRules) => {
+      // determine rules
+      const hasScopedRules = tool.name in this.scopedToolRules;
+      const rules =
+        this.mode === 'scoped' && hasScopedRules
+          ? this.scopedToolRules[tool.name]
+          : tool.access_rules || [];
+
+      const rulesInherited = this.mode === 'scoped' && !hasScopedRules;
+      const toolIsEnabled =
+        this.mode === 'scoped' && tool.name in this.toolEnabledOverrides
+          ? this.toolEnabledOverrides[tool.name]
+          : tool.is_enabled;
+
+      const rank = searchRank(tool, this.query, group.name);
+      return html`
+        <tool-list-item
+          .highlight=${this.query.trim()}
+          .matchNote=${
+            rank === DESCRIPTION_ONLY_RANK ? 'mentioned in description' : ''
+          }
+          .mode=${this.mode}
+          .readOnly=${readOnly}
+          .tool=${{ ...tool, is_enabled: toolIsEnabled }}
+          .usageStat=${this.toolStats[tool.name] || null}
+          .accessRules=${rules}
+          .rulesInherited=${rulesInherited}
+          .accountAsksByDefault=${this.accountAsksByDefault}
+          .policies=${this.approvalPolicies}
+          .features=${this.features}
+          .expanded=${this.expandedTools.has(this._getToolKey(tool))}
+          @toggle-expand=${this._handleToggleExpand}
+        ></tool-list-item>
+      `;
+    };
 
     return html`
       <div class="tool-group">
@@ -929,101 +1008,75 @@ export class ToolsEditorComponent extends LitElement {
                     class="section-actions"
                     @click=${(e: Event) => e.stopPropagation()}
                   >
-                    ${
-                      group.server.auth_type === 'oauth'
-                        ? html`
-                            <sl-button
-                              size="small"
-                              data-testid="oauth-connect"
-                              ?disabled=${group.server.connection_state === 'connecting'}
-                              @click=${() => this.dispatchEvent(new CustomEvent('connect-oauth', { detail: group.server.id }))}
-                            >
-                              ${group.server.connection_state === 'connecting' ? 'Connecting…' : group.server.connection_state === 'reconnect_required' || group.server.connection_state === 'connected' ? 'Reconnect' : 'Connect'}
-                            </sl-button>
-                            ${
-                              group.server.connection_state &&
-                              group.server.connection_state !== 'disconnected'
-                                ? html` <sl-button
-                                    size="small"
-                                    data-testid="oauth-disconnect"
-                                    @click=${() => this.dispatchEvent(new CustomEvent('disconnect-oauth', { detail: group.server.id }))}
-                                  >
-                                    ${group.server.connection_state === 'connecting' ? 'Cancel connection' : 'Disconnect'}
-                                  </sl-button>`
-                                : ''
-                            }
-                          `
-                        : ''
-                    }
-                    <sl-tooltip
-                      content="Refresh tools: add new ones and update changed arguments"
-                    >
-                      <sl-icon-button
-                        name="arrow-clockwise"
-                        label="Refresh tools"
-                        @click=${() =>
-                          this.dispatchEvent(
-                            new CustomEvent('scan-server', {
-                              detail: group.server.id,
-                            })
-                          )}
-                      ></sl-icon-button>
-                    </sl-tooltip>
-                    <sl-tooltip
-                      content="Suggest rules for this server, checked against example calls"
-                    >
-                      <sl-icon-button
-                        name="magic"
-                        label="Suggest rules"
-                        data-testid="suggest-server-rules"
-                        @click=${() =>
-                          this.dispatchEvent(
-                            new CustomEvent('suggest-rules', {
-                              detail: group.server.id,
-                            })
-                          )}
-                      ></sl-icon-button>
-                    </sl-tooltip>
-                    <sl-button
-                      size="small"
-                      variant="text"
-                      data-testid="describe-server-rule"
-                      title=${
-                        this.hasDefaultAIModel
-                          ? 'Describe a rule for this server in your own words'
-                          : 'Set a default AI model to describe rules in your own words'
-                      }
-                      @click=${() =>
-                        this.dispatchEvent(
-                          new CustomEvent('describe-rule', {
-                            detail: { serverName: group.server!.name },
-                            bubbles: true,
-                            composed: true,
-                          })
-                        )}
-                    >
-                      <sl-icon slot="prefix" name="chat-left-text"></sl-icon>
-                      Describe a rule
-                    </sl-button>
-                    <sl-tooltip content="Edit server">
-                      <sl-icon-button
-                        name="pencil"
-                        label=${`Edit server ${group.name}`}
-                        @click=${() =>
-                          this.dispatchEvent(
-                            new CustomEvent('edit-server', {
-                              detail: group.server,
-                            })
-                          )}
-                      ></sl-icon-button>
-                    </sl-tooltip>
-                    <sl-tooltip content="Delete server">
-                      <sl-icon-button
-                        name="trash"
-                        label=${`Delete server ${group.name}`}
-                        @click=${() => void this._confirmDeleteServer(group)}
-                      ></sl-icon-button>
-                    </sl-tooltip>
+                    <sl-dropdown hoist>
+                      <sl-button
+                        slot="trigger"
+                        size="small"
+                        caret
+                        aria-label=${`Actions for ${group.name}`}
+                        >Actions<sl-visually-hidden>
+                          for ${group.name}</sl-visually-hidden
+                        ></sl-button
+                      >
+                      <sl-menu>
+                        ${
+                          group.server.auth_type === 'oauth'
+                            ? html`
+                                <sl-menu-item
+                                  data-testid="oauth-connect"
+                                  ?disabled=${group.server.connection_state === 'connecting'}
+                                  @click=${() => this.dispatchEvent(new CustomEvent('connect-oauth', { detail: group.server.id }))}
+                                >
+                                  ${group.server.connection_state === 'connecting' ? 'Connecting…' : ['reconnect_required', 'connected'].includes(group.server.connection_state) ? 'Reconnect' : 'Connect'}
+                                </sl-menu-item>
+                                ${
+                                  group.server.connection_state &&
+                                  group.server.connection_state !==
+                                    'disconnected'
+                                    ? html` <sl-menu-item
+                                        data-testid="oauth-disconnect"
+                                        @click=${() => this.dispatchEvent(new CustomEvent('disconnect-oauth', { detail: group.server.id }))}
+                                      >
+                                        ${group.server.connection_state === 'connecting' ? 'Cancel connection' : 'Disconnect'}
+                                      </sl-menu-item>`
+                                    : ''
+                                }
+                              `
+                            : ''
+                        }
+                        <sl-menu-item
+                          data-action="refresh"
+                          aria-label="Refresh tools"
+                          @click=${() => this.dispatchEvent(new CustomEvent('scan-server', { detail: group.id }))}
+                          >Refresh tools</sl-menu-item
+                        >
+                        <sl-menu-item
+                          data-action="suggest"
+                          aria-label="Suggest rules"
+                          data-testid="suggest-server-rules"
+                          @click=${() => this.dispatchEvent(new CustomEvent('suggest-rules', { detail: group.id }))}
+                          >Suggest rules</sl-menu-item
+                        >
+                        <sl-menu-item
+                          data-testid="describe-server-rule"
+                          @click=${() => this.dispatchEvent(new CustomEvent('describe-rule', { detail: { serverName: group.server.name }, bubbles: true, composed: true }))}
+                          >Describe a rule</sl-menu-item
+                        >
+                        <sl-menu-item
+                          data-action="edit"
+                          aria-label=${`Edit server ${group.name}`}
+                          @click=${() => this.dispatchEvent(new CustomEvent('edit-server', { detail: group.server }))}
+                          >Edit server</sl-menu-item
+                        >
+                        <sl-divider></sl-divider>
+                        <sl-menu-item
+                          data-action="delete"
+                          aria-label=${`Delete server ${group.name}`}
+                          @click=${() => void this._confirmDeleteServer(group)}
+                          >Delete server</sl-menu-item
+                        >
+                      </sl-menu>
+                    </sl-dropdown>
                   </div>
                 `
               : ''
@@ -1080,58 +1133,20 @@ export class ToolsEditorComponent extends LitElement {
                                 : ''
                             }
                           </div>`
-                        : repeat(
-                            visibleTools,
-                            (tool) => this._getToolKey(tool),
-                            (tool) => {
-                              // determine rules
-                              const hasScopedRules =
-                                tool.name in this.scopedToolRules;
-                              const rules =
-                                this.mode === 'scoped' && hasScopedRules
-                                  ? this.scopedToolRules[tool.name]
-                                  : tool.access_rules || [];
-
-                              const rulesInherited =
-                                this.mode === 'scoped' && !hasScopedRules;
-                              const toolIsEnabled =
-                                this.mode === 'scoped' &&
-                                tool.name in this.toolEnabledOverrides
-                                  ? this.toolEnabledOverrides[tool.name]
-                                  : tool.is_enabled;
-
-                              const rank = searchRank(
-                                tool,
-                                this.query,
-                                group.name
-                              );
-                              return html`
-                                <tool-list-item
-                                  .highlight=${this.query.trim()}
-                                  .matchNote=${
-                                    rank === DESCRIPTION_ONLY_RANK
-                                      ? 'mentioned in description'
-                                      : ''
-                                  }
-                                  .mode=${this.mode}
-                                  .readOnly=${readOnly}
-                                  .tool=${{ ...tool, is_enabled: toolIsEnabled }}
-                                  .usageStat=${this.toolStats[tool.name] || null}
-                                  .accessRules=${rules}
-                                  .rulesInherited=${rulesInherited}
-                                  .accountAsksByDefault=${
-                                    this.accountAsksByDefault
-                                  }
-                                  .policies=${this.approvalPolicies}
-                                  .features=${this.features}
-                                  .expanded=${this.expandedTools.has(
-                                    this._getToolKey(tool)
-                                  )}
-                                  @toggle-expand=${this._handleToggleExpand}
-                                ></tool-list-item>
-                              `;
-                            }
-                          )
+                        : visibleTools.length > GROUP_TOOL_LIMIT
+                          ? html`<div class="virtual-tool-list">
+                              ${virtualize({
+                                scroller: true,
+                                items: visibleTools,
+                                keyFunction: (tool) => this._getToolKey(tool),
+                                renderItem: renderTool,
+                              })}
+                            </div>`
+                          : repeat(
+                              visibleTools,
+                              (tool) => this._getToolKey(tool),
+                              renderTool
+                            )
                   }
                   ${
                     folded > 0

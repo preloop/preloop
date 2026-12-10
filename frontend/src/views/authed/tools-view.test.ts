@@ -698,6 +698,7 @@ describe('ToolsView (approvals + conditions)', () => {
   });
 
   it('renders the native tool approvals account-default card with override links', async () => {
+    localStorage.setItem('preloop.tools.tab', 'native');
     const element = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(
       () =>
@@ -754,6 +755,7 @@ describe('ToolsView (approvals + conditions)', () => {
   });
 
   it('shows the resolved default workflow name in the workflow select', async () => {
+    localStorage.setItem('preloop.tools.tab', 'native');
     const element = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(
       () =>
@@ -779,6 +781,7 @@ describe('ToolsView (approvals + conditions)', () => {
   });
 
   it('hides the workflow select and shows a notice when approvals are off', async () => {
+    localStorage.setItem('preloop.tools.tab', 'native');
     const element = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(
       () =>
@@ -817,6 +820,7 @@ describe('ToolsView (approvals + conditions)', () => {
     detailAgents = {
       'agent-retired': { id: 'agent-retired', display_name: 'Retired helper' },
     };
+    localStorage.setItem('preloop.tools.tab', 'native');
     const element = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(
       () =>
@@ -855,6 +859,7 @@ describe('ToolsView (approvals + conditions)', () => {
       display_name: `Agent ${index + 1}`,
     }));
 
+    localStorage.setItem('preloop.tools.tab', 'native');
     const element = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(
       () =>
@@ -884,6 +889,7 @@ describe('ToolsView (approvals + conditions)', () => {
   });
 
   it('shows an inline error and reverts the switch when saving fails', async () => {
+    localStorage.setItem('preloop.tools.tab', 'native');
     const element = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(
       () =>
@@ -917,6 +923,7 @@ describe('ToolsView (approvals + conditions)', () => {
   });
 
   it('reverts the workflow select when saving fails', async () => {
+    localStorage.setItem('preloop.tools.tab', 'native');
     const element = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(
       () =>
@@ -950,6 +957,7 @@ describe('ToolsView (approvals + conditions)', () => {
   it('renders a retry fallback when governance defaults fail to load', async () => {
     failGovernanceGet = true;
 
+    localStorage.setItem('preloop.tools.tab', 'native');
     const element = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(
       () => !(element as any).loading && (element as any).governanceLoadFailed,
@@ -1307,6 +1315,49 @@ describe('ToolsView – tabs and toolbar', () => {
     invalidateApiCaches();
   });
 
+  it('starts a large catalogue collapsed and restores only the chosen server', async () => {
+    const servers = Array.from({ length: 7 }, (_, i) => ({
+      id: `server-${i}`,
+      name: `Example server ${i}`,
+    }));
+    tools = Array.from({ length: 450 }, (_, i) => {
+      const server = servers[i % servers.length];
+      return makeTool({
+        name: `operation_${i}`,
+        source: 'mcp',
+        source_id: server.id,
+        source_name: server.name,
+      });
+    });
+    fetchStub
+      .withArgs('/api/v1/mcp-servers')
+      .callsFake(async () => new Response(JSON.stringify(servers)));
+    async function openCatalogue() {
+      const page = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => !(page as any).toolsContextLoading);
+      return page.shadowRoot!.querySelector('tools-editor-component')!
+        .shadowRoot!;
+    }
+    const key = 'preloop.tools.openServers.user-1';
+    try {
+      const first = await openCatalogue();
+      expect(first.querySelectorAll('.section-toggle')).to.have.length(7);
+      expect(first.querySelectorAll('tool-list-item')).to.have.length(0);
+      (first.querySelector('.section-toggle') as HTMLElement).click();
+      await waitUntil(
+        () => JSON.parse(localStorage.getItem(key) || '[]').length === 1
+      );
+      history.replaceState(null, '', location.pathname);
+      const next = await openCatalogue();
+      expect(
+        next.querySelectorAll('.section-toggle[aria-expanded="true"]')
+      ).to.have.length(1);
+      expect(next.querySelectorAll('tool-list-item')).to.have.length(25);
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
   it('defaults to the MCP tab and restores the native tab from localStorage', async () => {
     const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
     await waitUntil(() => !(el as any).loading, 'Still loading');
@@ -1499,15 +1550,18 @@ describe('ToolsView – tabs and toolbar', () => {
     expect(el.shadowRoot?.querySelector('mcp-server-form')).to.exist;
   });
 
-  it('workflows menu opens the workflow dialog for edit and for new', async () => {
+  it('Approval workflows tab opens the workflow dialog for edit and for new', async () => {
     const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
     await waitUntil(() => !(el as any).loading, 'Still loading');
     await el.updateComplete;
 
-    const menu = el.shadowRoot?.querySelector('.workflows-menu sl-menu');
+    expect(
+      el.shadowRoot?.querySelector('sl-tab[panel="workflows"]')?.textContent
+    ).to.contain('Approval workflows');
+    const menu = el.shadowRoot?.querySelector('.workflows-list');
     expect(menu).to.exist;
     const editItem = menu?.querySelector(
-      'sl-menu-item[data-workflow-edit="policy-2"]'
+      'sl-button[data-workflow-edit="policy-2"]'
     ) as HTMLElement;
     expect(editItem).to.exist;
     editItem.click();
@@ -1520,7 +1574,7 @@ describe('ToolsView – tabs and toolbar', () => {
     await el.updateComplete;
 
     const newItem = menu?.querySelector(
-      'sl-menu-item[data-workflow-new]'
+      'sl-button[data-workflow-new]'
     ) as HTMLElement;
     expect(newItem).to.exist;
     newItem.click();
@@ -1848,7 +1902,7 @@ describe('ToolsView – tabs and toolbar', () => {
     );
 
     const strip = el.shadowRoot?.querySelector('.summary-strip');
-    expect(strip?.textContent?.replace(/\s+/g, ' ')).to.contain('1 tool ');
+    expect(strip?.textContent?.replace(/\s+/g, ' ')).to.contain('2 tools ');
 
     const nativeEditor = el.shadowRoot?.querySelector(
       'sl-tab-panel[name="native"] tools-editor-component'
@@ -2606,7 +2660,7 @@ describe('ToolsView – suggested rules', () => {
       'tools-editor-component'
     ) as HTMLElement;
     const refresh = editor.shadowRoot?.querySelector(
-      'sl-icon-button[name="arrow-clockwise"]'
+      'sl-menu-item[data-action="refresh"]'
     ) as HTMLElement | null;
     expect(refresh).to.exist;
     refresh!.click();

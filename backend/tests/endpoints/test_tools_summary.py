@@ -411,3 +411,51 @@ async def test_update_access_rule_rejects_an_active_duplicate(
         rule_in=tools.AccessRuleUpdate(description="Example rule"),
     )
     assert updated.description == "Example rule"
+
+
+@pytest.mark.asyncio
+async def test_insert_rule_before_prompting_approval(
+    db_session: Session, test_user: models.User
+) -> None:
+    """A call-specific decision precedes the prompt and follows earlier rules."""
+    from fastapi import HTTPException
+    from preloop.models.schemas import ToolConfigurationCreate
+
+    account = test_user.account
+    config = tools.crud_tool_configuration.create(
+        db_session,
+        config_in=ToolConfigurationCreate(
+            account_id=str(account.id), tool_name="example", tool_source="builtin"
+        ),
+    )
+    kwargs = dict(
+        config_id=config.id, account=account, current_user=test_user, db=db_session
+    )
+    for priority, action in enumerate(("deny", "require_approval", "allow")):
+        existing = await tools.create_access_rule(
+            **kwargs, rule_in=tools.AccessRuleCreate(action=action, priority=priority)
+        )
+        if action == "require_approval":
+            anchor = UUID(existing.id)
+    draft = tools.AccessRuleCreate(
+        action="allow",
+        condition_expression='args["limit"] == 5',
+        before_approval_rule_id=anchor,
+    )
+    with pytest.raises(HTTPException) as missing:
+        await tools.create_access_rule(
+            **kwargs,
+            rule_in=draft.model_copy(update={"before_approval_rule_id": uuid4()}),
+        )
+    assert missing.value.status_code == 409
+    inserted = await tools.create_access_rule(**kwargs, rule_in=draft)
+    rows = tools.crud_tool_access_rule.get_multi_by_config(
+        db_session, account_id=str(account.id), config_id=str(config.id)
+    )
+    assert [row.action for row in rows] == [
+        "deny",
+        "allow",
+        "require_approval",
+        "allow",
+    ]
+    assert str(rows[1].id) == inserted.id

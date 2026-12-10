@@ -49,3 +49,17 @@ export function approvalQuestion(request: ApprovalRequest): string {
   }
   return `${requester} wants to ${action}${reason}. Allow it?`;
 }
+
+/** Link only calls whose stored payload contains the original arguments. */
+export function approvalRuleHref(request: ApprovalRequest): string | null {
+  if (
+    request.is_question ||
+    approvalTarget(request) ||
+    request.rule_context?.reference_only ||
+    !request.tool_args ||
+    '_preloop_sealed_args' in request.tool_args ||
+    '_preloop_policy_held_args' in request.tool_args
+  )
+    return null;
+  return `/console/policies?from_approval=${encodeURIComponent(request.id)}`;
+}

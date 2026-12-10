@@ -36671,6 +36671,13 @@ components:
           title: Priority
           description: Evaluation order (lower = first)
           default: 0
+        before_approval_rule_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Before Approval Rule Id
+          description: Insert immediately before this tool's active approval rule.
         description:
           anyOf:
           - type: string

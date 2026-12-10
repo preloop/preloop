@@ -1,3 +1,4 @@
+import { approvalRuleHref } from '../../utils/approval-question';
 import '../../components/approval-readiness';
 import { askedByArgumentRule } from '../../utils/talk-control';
 import { approvalDecisionCause } from '../../utils/approvals';
@@ -1953,6 +1954,16 @@ export class ApprovalView extends AuthedElement {
                   .expiresAt=${request.expires_at || ''}
                 ></approval-readiness>
               </details>`
+            : nothing
+        }
+        ${
+          !this.publicOnly && !isQuestion && approvalRuleHref(request)
+            ? html` <a
+                href=${approvalRuleHref(request)!}
+                @click=${(event: Event) => event.stopPropagation()}
+              >
+                Create a rule from this call
+              </a>`
             : nothing
         }
         ${this.renderPublicationDestinations(request)}

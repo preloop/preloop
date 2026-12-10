@@ -12,7 +12,7 @@ export const OBJECT_LOCK_NOTE =
   'Object lock is false. A legal hold is a Preloop control, not a storage guarantee. Preloop cannot verify a property of the storage layer beneath it.';
 
 export const HOLD_DOES =
-  'A hold tells the purge and the evidence janitor to leave one record alone, including its ciphertext past the payload window.';
+  'Use a legal hold to keep this record past its retention period for a dispute or audit. A hold tells the purge and the evidence janitor to leave one record alone, including its ciphertext past the payload window.';
 
 export const HOLD_DOES_NOT =
   'It is not WORM and it is not object lock. An operator with database access can still delete the row, and a backup restore can still bring a purged row back.';

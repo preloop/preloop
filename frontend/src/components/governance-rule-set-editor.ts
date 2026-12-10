@@ -371,7 +371,7 @@ export class GovernanceRuleSetEditor extends LitElement {
   private _renderRuleItem(rule: AccessRuleSummary, index: number) {
     const workflow = rule.approval_workflow_id
       ? this.workflows.find((p) => p.id === rule.approval_workflow_id)
-      : null;
+      : this.workflows.find((p) => p.is_default);
     const actionMeta = ruleActionMeta(rule.action);
     const colorClass = actionMeta.variant;
     const isDragging = this._dragIndex === index;
@@ -407,9 +407,10 @@ export class GovernanceRuleSetEditor extends LitElement {
           <span class="rule-action-label ${colorClass}">
             ${actionMeta.label}${
               rule.action === 'require_approval' && workflow
-                ? html` <span
+                ? html` <a
+                    href=${`/console/tools?tab=workflows&edit_workflow=${encodeURIComponent(workflow.id)}`}
                     style="font-weight: normal; font-size: var(--sl-font-size-x-small);"
-                    >(${workflow.name})</span
+                    >(${workflow.name})</a
                   >`
                 : ''
             }

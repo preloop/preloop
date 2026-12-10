@@ -55,6 +55,7 @@
     "test:fleet-map": "vitest run --config vitest.config.ts"
   },
   "dependencies": {
+    "@lit-labs/virtualizer": "^2.1.1",
     "@novnc/novnc": "file:vendor/novnc",
     "@sentry/browser": "^11.23.0",
     "@shoelace-style/shoelace": "^2.20.1",

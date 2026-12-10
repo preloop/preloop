@@ -1,3 +1,5 @@
+import { withoutApprovalMetadata } from '../../utils/approval-identity';
+import { approvalRuleHref } from '../../utils/approval-question';
 import { parseDocument } from 'yaml';
 import { REST_API_PREFIX } from '../../api-path';
 import { ConsoleStatus } from '../../controllers/console-status';
@@ -5,11 +7,13 @@ import { parseUTCDate } from '../../utils/date';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
+import { guard } from 'lit/directives/guard.js';
 import {
   getToolRules,
   type ToolRuleIndexRow,
   getAccountAgents,
   getMCPServers,
+  getApprovalRequest,
   getApprovalWorkflows,
   createToolConfiguration,
   getFeatures,
@@ -255,6 +259,7 @@ const DETECTOR_FACTS: Array<{
 export class PoliciesView extends LitElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
   @state() private _activeTab = 'rules';
+  private _sensitivePanelVisited = false;
   /** Rule cards are paged: a busy account had 14,000px of them (#1585). */
   @state() private _rulePage = 0;
   /** 95 rules at 10 a page was ten pages to find one (F-05). */
@@ -1073,6 +1078,63 @@ export class PoliciesView extends LitElement {
       // Profile unavailable: fall through and let the API answer.
     }
     await this.loadData();
+    const id = new URLSearchParams(location.search).get('from_approval');
+    if (id && !this._error) {
+      try {
+        const request = await getApprovalRequest(id);
+        const matches = this._tools.filter(
+          (tool) =>
+            tool.name === request.tool_name &&
+            (request.tool_configuration_id
+              ? tool.config_id === request.tool_configuration_id
+              : !request.server_name ||
+                tool.source_name === request.server_name)
+        );
+        if (matches.length !== 1 || !approvalRuleHref(request)) {
+          throw new Error(
+            'The original tool or call arguments are unavailable.'
+          );
+        }
+        this.openModelIODialog();
+        this._approvalTool = matches[0];
+        this._beforeApprovalRuleId =
+          request.rule_context?.source === 'tool_access_rule'
+            ? request.rule_context.rule_id
+            : undefined;
+        this._argumentConditions = Object.entries(
+          withoutApprovalMetadata(request.tool_args)
+        ).map(([name, value]) => ({
+          expression: `args[${JSON.stringify(name)}] == ${JSON.stringify(value)}`,
+          selected: true,
+        }));
+        this._patchModelIOForm({
+          ruleType: 'tool',
+          toolName: matches[0].name,
+          action: 'require_approval',
+          approvalWorkflow:
+            this._approvalPolicies.find(
+              (p) => p.id === request.approval_workflow_id
+            )?.name || '',
+          toolExpression: this._selectedArgumentExpression(),
+        });
+      } catch (error) {
+        this._reportError(error, 'Could not open the call as a rule');
+      }
+    }
+  }
+
+  private _beforeApprovalRuleId?: string;
+  private _approvalTool: ToolRuleIndexRow | null = null;
+  @state() private _argumentConditions: {
+    expression: string;
+    selected: boolean;
+  }[] = [];
+
+  private _selectedArgumentExpression(): string {
+    return this._argumentConditions
+      .filter((item) => item.selected)
+      .map((item) => item.expression)
+      .join(' && ');
   }
 
   private async loadData() {
@@ -1086,6 +1148,7 @@ export class PoliciesView extends LitElement {
           getApprovalWorkflows(),
           getFeatures(),
           listModelIORules(),
+          this._refreshCurrentExport(),
         ]);
 
       this._tools = tools;
@@ -1098,7 +1161,6 @@ export class PoliciesView extends LitElement {
         this._activeTab = 'rules';
       }
       this._modelIORules = modelIORules;
-      await this._refreshCurrentExport();
 
       // One row per access rule. Tools with a config but no rules keep a
       // derived row so a disabled tool or a workflow-only config still shows.
@@ -1239,6 +1301,9 @@ export class PoliciesView extends LitElement {
   private openModelIODialog(
     rule: ModelIORule | { toolRule: ToolAccessRule } | null = null
   ) {
+    this._approvalTool = null;
+    this._beforeApprovalRuleId = undefined;
+    this._argumentConditions = [];
     this._ruleDialogError = '';
     this._editingAccessRuleId = null;
     if (rule && 'toolRule' in rule) {
@@ -1319,6 +1384,9 @@ export class PoliciesView extends LitElement {
 
   private closeModelIODialog() {
     this._showModelIODialog = false;
+    this._argumentConditions = [];
+    this._approvalTool = null;
+    this._beforeApprovalRuleId = undefined;
     this._editingModelIOId = null;
     this._editingAccessRuleId = null;
     this._ruleDialogError = '';
@@ -1556,7 +1624,9 @@ export class PoliciesView extends LitElement {
       this._ruleDialogError = 'Notify is only available for model text rules.';
       return;
     }
-    const tool = this._tools.find((item) => item.name === form.toolName);
+    const tool =
+      this._approvalTool ??
+      this._tools.find((item) => item.name === form.toolName);
     if (!tool) {
       this._ruleDialogError = 'Choose a tool';
       return;
@@ -1569,9 +1639,9 @@ export class PoliciesView extends LitElement {
           tool_name: tool.name,
           tool_source: tool.source,
           mcp_server_id: tool.source_id,
-          is_enabled: action !== 'deny',
+          is_enabled: action !== 'deny' || Boolean(form.toolExpression.trim()),
           approval_workflow_id:
-            action === 'require_approval'
+            action === 'require_approval' && !form.toolExpression.trim()
               ? this._approvalPolicies.find(
                   (p) => p.name === form.approvalWorkflow
                 )?.id ||
@@ -1587,6 +1657,7 @@ export class PoliciesView extends LitElement {
         condition_expression: form.toolExpression.trim() || null,
         condition_type: conditionTypeFor(form.toolExpression),
         is_enabled: form.enabled,
+        before_approval_rule_id: this._beforeApprovalRuleId,
         approval_workflow_id:
           action === 'require_approval'
             ? this._approvalPolicies.find(
@@ -2644,7 +2715,15 @@ export class PoliciesView extends LitElement {
   private renderRulesTab() {
     const rules = this.filteredRules(this.unifiedRules());
     return html`
-      ${this._renderDefaults()}
+      ${guard(
+        [
+          this._yamlDraft,
+          this._yamlUnavailable,
+          this._canManagePolicies,
+          this._approvalPolicies,
+        ],
+        () => this._renderDefaults()
+      )}
       <div class="rule-search-row">
         <sl-input
           data-testid="rule-search"
@@ -2780,6 +2859,11 @@ export class PoliciesView extends LitElement {
                                   >Disabled</sl-badge
                                 >`
                           }
+                          ${this._ruleWorkflowLink(
+                            rule.action,
+                            rule.toolRule?.workflowId,
+                            rule.modelRule?.approval_workflow
+                          )}
                           ${this.renderRuleMenu(rule)}
                         </div>
                       </div>
@@ -2833,6 +2917,27 @@ export class PoliciesView extends LitElement {
     return rules.slice(page * size, page * size + size);
   }
 
+  private _ruleWorkflowLink(
+    action: string,
+    id?: string | null,
+    name?: string | null
+  ) {
+    const workflow = this._approvalPolicies.find((item) =>
+      id
+        ? item.id === id
+        : name
+          ? item.name === name
+          : action === 'require_approval' && item.is_default
+    );
+    return workflow
+      ? html`<a
+          href=${`/console/tools?tab=workflows&edit_workflow=${encodeURIComponent(workflow.id)}`}
+          @click=${(event: Event) => event.stopPropagation()}
+          >${workflow.name}</a
+        >`
+      : nothing;
+  }
+
   private renderModelIODialog() {
     const form = this._modelIOForm;
     const isTool = form.ruleType === 'tool';
@@ -2853,6 +2958,7 @@ export class PoliciesView extends LitElement {
           <label>What does this rule govern?</label>
           <sl-radio-group
             aria-label="Rule type"
+            ?disabled=${Boolean(this._approvalTool)}
             data-testid="rule-type"
             .value=${form.ruleType}
             @sl-change=${(e: any) =>
@@ -2877,6 +2983,7 @@ export class PoliciesView extends LitElement {
                   <label>Tool</label>
                   <sl-select
                     aria-label="Policy tool"
+                    ?disabled=${Boolean(this._approvalTool)}
                     .value=${
                       form.toolName ? encodeURIComponent(form.toolName) : ''
                     }
@@ -2956,9 +3063,13 @@ export class PoliciesView extends LitElement {
             @sl-change=${(e: any) =>
               this._patchModelIOForm({ action: e.target.value })}
           >
-            <sl-option value="allow">Allow</sl-option>
+            <sl-option value="allow"
+              >${this._approvalTool ? 'Allow next time' : 'Allow'}</sl-option
+            >
             <sl-option value="deny">Deny</sl-option>
-            <sl-option value="require_approval">Require approval</sl-option>
+            <sl-option value="require_approval"
+              >${this._approvalTool ? 'Always ask' : 'Require approval'}</sl-option
+            >
             ${
               isTool
                 ? nothing
@@ -3089,8 +3200,22 @@ export class PoliciesView extends LitElement {
     return html`
       <div class="form-group">
         <label>When should it fire?</label>
+        ${this._argumentConditions.map(
+          (condition) =>
+            html` <sl-checkbox
+              .checked=${condition.selected}
+              @sl-change=${(event: Event) => {
+                condition.selected = (event.target as HTMLInputElement).checked;
+                this._patchModelIOForm({
+                  toolExpression: this._selectedArgumentExpression(),
+                });
+              }}
+              ><code>${condition.expression}</code></sl-checkbox
+            >`
+        )}
         <sl-textarea
           aria-label="Policy expression"
+          ?readonly=${Boolean(this._argumentConditions.length)}
           rows="2"
           placeholder="Leave empty to apply to every call to this tool"
           .value=${form.toolExpression}
@@ -3134,6 +3259,7 @@ export class PoliciesView extends LitElement {
     return html`
       <div class="form-group">
         <label>When should it fire?</label>
+
         <sl-radio-group
           aria-label="Condition mode"
           data-testid="condition-mode"
@@ -4277,6 +4403,8 @@ defaults:
     if (!name) {
       return;
     }
+    if (this._activeTab === 'sensitive-data')
+      this._sensitivePanelVisited = true;
     this._activeTab = name;
     if (name === 'tools-seen') void this._loadRegistry();
     if (name === 'files' && !this._yamlDirty) {
@@ -4487,17 +4615,24 @@ defaults:
                       ${this.renderPolicyFilesTab()}
                     </sl-tab-panel>
                     <sl-tab-panel name="sensitive-data">
-                      <sensitive-data-panel
-                        .policyYaml=${this._currentExportYaml}
-                        .agents=${this._sensitiveAgents}
-                        .tools=${[
-                          ...new Set(this._tools.map((tool) => tool.name)),
-                        ]}
-                        .servers=${this._sensitiveServers}
-                        .optionsError=${this._sensitiveOptionsError}
-                        .saving=${this._isUploading}
-                        @sensitive-data-save=${this._handleSensitiveSave}
-                      ></sensitive-data-panel>
+                      ${
+                        this._activeTab === 'sensitive-data' ||
+                        this._sensitivePanelVisited
+                          ? html`<sensitive-data-panel
+                              .policyYaml=${this._currentExportYaml}
+                              .agents=${this._sensitiveAgents}
+                              .tools=${[
+                                ...new Set(
+                                  this._tools.map((tool) => tool.name)
+                                ),
+                              ]}
+                              .servers=${this._sensitiveServers}
+                              .optionsError=${this._sensitiveOptionsError}
+                              .saving=${this._isUploading}
+                              @sensitive-data-save=${this._handleSensitiveSave}
+                            ></sensitive-data-panel>`
+                          : nothing
+                      }
                     </sl-tab-panel>
                     ${
                       hasCapability(this._features, 'abac_rules')
@@ -4535,7 +4670,7 @@ defaults:
                         : ''
                     }
                   </sl-tab-group>
-                  ${this.renderModelIODialog()}
+                  ${this._showModelIODialog ? this.renderModelIODialog() : nothing}
                   ${
                     // Page level, not inside the YAML tab: the Sensitive data
                     // tab saves through the same diff dialog and a dialog in

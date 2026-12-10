@@ -42,6 +42,7 @@ describe('PoliciesView', () => {
       workflows?: unknown[];
       modelIORules?: unknown[];
       toolsFail?: boolean;
+      approval?: Record<string, unknown>;
       registry?: Array<Record<string, unknown>>;
       registryFailure?: boolean;
       emptyVersions?: boolean;
@@ -55,6 +56,8 @@ describe('PoliciesView', () => {
         const url = typeof input === 'string' ? input : input.toString();
         const method = (init?.method || 'GET').toUpperCase();
 
+        if (url.endsWith('/approval-requests/call-1'))
+          return json(opts.approval);
         if (url.includes('/api/v1/tools/registry')) {
           if (opts.registryFailure) return json({}, 403);
           if (method === 'POST') {
@@ -205,6 +208,46 @@ describe('PoliciesView', () => {
     fetchStub?.restore();
     localStorage.clear();
     invalidateApiCaches();
+  });
+
+  it('opens the originating tool and drops only unchecked arguments', async () => {
+    const original = location.href;
+    history.replaceState(null, '', '?from_approval=call-1');
+    try {
+      fetchStub = createFetchStub({
+        tools: [
+          { ...sampleTool, config_id: 'cfg-1' },
+          { ...sampleTool, config_id: 'cfg-2' },
+        ],
+        approval: {
+          id: 'call-1',
+          tool_name: sampleTool.name,
+          tool_configuration_id: 'cfg-2',
+          tool_args: { amount: 0, label: 'a"b' },
+        },
+      });
+      const element = await fixture<PoliciesView>(
+        html`<policies-view></policies-view>`
+      );
+      await waitUntil(() =>
+        element.shadowRoot!.querySelector('sl-checkbox code')
+      );
+      const editor = element as any;
+      expect(editor._approvalTool.config_id).to.equal('cfg-2');
+      expect(editor._modelIOForm.action).to.equal('require_approval');
+      expect(editor._modelIOForm.toolExpression).to.equal(
+        'args["amount"] == 0 && args["label"] == ' + JSON.stringify('a"b')
+      );
+      const checkbox = element.shadowRoot!.querySelector('sl-checkbox code')!
+        .parentElement as HTMLInputElement;
+      checkbox.checked = false;
+      checkbox.dispatchEvent(new CustomEvent('sl-change'));
+      expect(editor._modelIOForm.toolExpression).to.equal(
+        'args["label"] == ' + JSON.stringify('a"b')
+      );
+    } finally {
+      history.replaceState(null, '', original);
+    }
   });
 
   it('fetches nothing when the viewer lacks view_policies', async () => {
@@ -1068,6 +1111,7 @@ describe('PoliciesView', () => {
     await waitUntil(() => !(element as any)._loading, 'still loading');
     // The agent picker loads within the endpoint's page cap, and a failed
     // load is shown rather than leaving the picker silently empty.
+    (element as any)._activeTab = 'sensitive-data';
     agentsFail = true;
     await (element as any)._loadSensitiveOptions();
     await element.updateComplete;
