@@ -349,7 +349,7 @@ ROUTES = [
         "POST",
         "/api/v1/tool-configurations",
         "manage_tools",
-        "crud_tool_configuration.get_multi_by_account",
+        "crud_tool_configuration.get_for_scope",
         {
             "tool_name": "get_issue",
             "account_id": "00000000-0000-0000-0000-000000000002",
