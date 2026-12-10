@@ -504,6 +504,7 @@ class RuleSuggestionsRequest(BaseModel):
     draft: List[DraftRule] = Field(
         default_factory=list, description="The rules the user is looking at"
     )
+    code_tool: Optional[str] = None
     paged: bool = False
     start_tool: Optional[str] = None
     wait_seconds: float = Field(
@@ -584,6 +585,18 @@ def suggest_mcp_server_rules(
     )
     if plan.server is None or not plan.server.tools:
         return service.empty(plan, None)
+    if not plan.instruction:
+        presets = service.code_presets(plan, request.code_tool)
+        plan.code_presets = presets
+        covered = {p.tool for p in presets}
+        if request.code_tool or (
+            presets
+            and all(
+                t.name in covered or t.upstream_name == "search"
+                for t in plan.server.tools.values()
+            )
+        ):
+            return service.empty(plan, None)
     if plan.catalog is not None and plan.instruction is None:
         return service.curated(plan)
     category = approval_class(plan.instruction)

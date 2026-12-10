@@ -29,6 +29,10 @@ logger = logging.getLogger(__name__)
 
 def takes_free_form_code(name: str, schema: Any) -> bool:
     """Identify MCP executors with a single free-form program argument."""
+    from preloop.services.code_call_profiles import code_argument
+
+    if code_argument(name, schema):
+        return True
     if name not in {"exec", "execute"} or not isinstance(schema, dict):
         return False
     properties = schema.get("properties")

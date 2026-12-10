@@ -2828,6 +2828,7 @@ export class ToolsView extends LitElement {
         .hasDefaultAIModel=${this.hasDefaultAIModel}
         mode="global"
         @toggle-enabled=${this._handleToggleEnabled}
+        @code-rules-added=${() => this.loadData()}
         @save-rule=${this._handleSaveRule}
         @delete-rule=${this._handleDeleteRule}
         @policy-created=${this._handlePolicyCreated}
@@ -2997,6 +2998,7 @@ export class ToolsView extends LitElement {
         .features=${this.features}
         mode="global"
         @toggle-enabled=${this._handleToggleEnabled}
+        @code-rules-added=${() => this.loadData()}
         @save-rule=${this._handleSaveRule}
         @delete-rule=${this._handleDeleteRule}
         @policy-created=${this._handlePolicyCreated}

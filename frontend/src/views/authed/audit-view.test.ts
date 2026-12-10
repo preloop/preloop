@@ -1,6 +1,7 @@
 import { expect, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
+import { render } from 'lit';
 
 import './audit-view';
 import type { AuditView } from './audit-view';
@@ -12,6 +13,27 @@ describe('AuditView', () => {
   let wsSubscribeStub: sinon.SinonStub;
   let wsConnectStub: sinon.SinonStub;
   let wsCallback: ((message: any) => void) | null = null;
+
+  it('shows visible inspected requests above the stored arguments', () => {
+    const view = document.createElement('audit-view') as any;
+    const container = document.createElement('div');
+    const details = {
+      tool_args: { code: 'example' },
+      code_inspection: {
+        complete: false,
+        requests: [{ method: 'PUT', path: '/zones/demo', resolved: true }],
+      },
+    };
+    render(view._renderEventDetails(details), container);
+    const content = container.textContent || '';
+    expect(content).to.contain('PUT /zones/demo');
+    expect(content).to.contain('could not be fully read');
+    expect(content.indexOf('Requests')).to.be.lessThan(
+      content.indexOf('Arguments')
+    );
+    render(view._renderEventDetails({ tool_args: {} }), container);
+    expect(container.textContent).not.to.contain('Requests');
+  });
 
   it('draws a pending approval with the shared neutral treatment (#2814)', () => {
     const view = document.createElement('audit-view') as any;

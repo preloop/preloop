@@ -350,6 +350,13 @@ class CRUDToolConfiguration(CRUDBase[models.ToolConfiguration]):
             .count()
         )
 
+    def enable_fetch_inspection(self, config: models.ToolConfiguration) -> None:
+        """Stage explicit fetch inspection in the same transaction as the rules."""
+        config.custom_config = {
+            **(config.custom_config or {}),
+            "code_inspection": "fetch",
+        }
+
     def prepare_server_rules(
         self,
         db: Session,

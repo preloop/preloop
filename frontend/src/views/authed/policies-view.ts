@@ -1,3 +1,4 @@
+import '../../components/code-rule-presets';
 import { withoutApprovalMetadata } from '../../utils/approval-identity';
 import {
   approvalRuleHref,
@@ -3629,6 +3630,22 @@ export class PoliciesView extends LitElement {
       <div class="form-group">
         <label>When should it fire?</label>
         ${tool?.free_form_code ? html`<p class="model-io-hint code-guidance">${CODE_RULE_GUIDANCE}</p>` : nothing}
+        ${
+          tool?.free_form_code &&
+          tool.source_id &&
+          this._showModelIODialog &&
+          !this._editingAccessRule &&
+          !this._approvalTool
+            ? html`<code-rule-presets
+                .serverId=${tool.source_id}
+                .toolName=${tool.name}
+                @code-rules-added=${() => {
+                  this.closeModelIODialog();
+                  void this.loadData();
+                }}
+              ></code-rule-presets>`
+            : nothing
+        }
         ${this._argumentConditions.map(
           (condition) =>
             html` <sl-checkbox

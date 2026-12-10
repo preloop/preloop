@@ -47359,6 +47359,32 @@ components:
       title: CliSessionResponse
       description: One CLI login session (``preloop auth login``) of the signed-in
         user.
+    CodePreset:
+      properties:
+        name:
+          type: string
+          title: Name
+        tool:
+          type: string
+          title: Tool
+        rules:
+          items:
+            $ref: '#/components/schemas/SuggestedRule'
+          type: array
+          title: Rules
+        checks:
+          items:
+            $ref: '#/components/schemas/SuggestionCheck'
+          type: array
+          title: Checks
+      type: object
+      required:
+      - name
+      - tool
+      - rules
+      - checks
+      title: CodePreset
+      description: A complete, ordered policy choice for one execute tool.
     CodeRequest:
       properties:
         code:
@@ -51281,6 +51307,10 @@ components:
         tool:
           type: string
           title: Tool
+        enable_fetch_inspection:
+          type: boolean
+          title: Enable Fetch Inspection
+          default: false
         expression:
           anyOf:
           - type: string
@@ -71412,6 +71442,11 @@ components:
       description: Condition result in evaluation order, including fail-closed errors.
     RuleSuggestions:
       properties:
+        code_presets:
+          items:
+            $ref: '#/components/schemas/CodePreset'
+          type: array
+          title: Code Presets
         server_id:
           type: string
           title: Server Id
@@ -71533,6 +71568,11 @@ components:
           type: array
           title: Draft
           description: The rules the user is looking at
+        code_tool:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Code Tool
         paged:
           type: boolean
           title: Paged
@@ -78376,6 +78416,10 @@ components:
         tool:
           type: string
           title: Tool
+        enable_fetch_inspection:
+          type: boolean
+          title: Enable Fetch Inspection
+          default: false
         expression:
           anyOf:
           - type: string

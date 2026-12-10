@@ -1,3 +1,4 @@
+import './code-rule-presets';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { stringify } from 'yaml';
@@ -294,6 +295,7 @@ export class ServerRuleSuggestions extends LitElement {
       new CustomEvent<SuggestionsLoadedDetail>('suggestions-loaded', {
         detail: {
           offered:
+            !!data?.code_presets?.length ||
             (this.authoring && data?.has_tools !== false) ||
             this._rules.length > 0 ||
             (data?.total_tools ?? 0) > 20,
@@ -572,6 +574,16 @@ export class ServerRuleSuggestions extends LitElement {
           <slot name="pick-tools"></slot>
         </div>`;
     }
+    const presets = data?.code_presets?.length
+      ? html`<code-rule-presets
+          .serverId=${this.serverId}
+          .presets=${data.code_presets}
+          @code-rules-added=${(e: CustomEvent) => this._finish(e.detail.results)}
+        ></code-rule-presets>`
+      : nothing;
+    if (presets !== nothing && !this._rules.length) {
+      return html`${presets}<slot name="pick-tools"></slot>`;
+    }
     if (
       !data ||
       (!this.authoring &&
@@ -640,6 +652,7 @@ export class ServerRuleSuggestions extends LitElement {
     const ticked = this._ticked().length;
     return html`
       <section data-testid="rule-suggestions">
+        ${presets}
         <h3>
           ${data.tool_class ? `${ticked} of ${data.total_tools} tools selected for approval` : `Suggested rules for ${data.server_label}`}
         </h3>
