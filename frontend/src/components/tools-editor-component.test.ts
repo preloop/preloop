@@ -575,6 +575,29 @@ describe('ToolsEditorComponent bounded pages', () => {
       { timeout: 10000 }
     );
     expect(root.querySelectorAll('tool-list-item').length).to.be.lessThan(450);
+    const lastMounted = Array.from(
+      scroller.querySelectorAll('tool-list-item')
+    ).at(-1)!;
+    const nextIndex = Number(lastMounted.dataset.rowIndex) + 1;
+    const toggle =
+      lastMounted.shadowRoot!.querySelector<HTMLButtonElement>(
+        '.expand-toggle'
+      )!;
+    toggle.focus({ preventScroll: true });
+    toggle.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'ArrowDown',
+        bubbles: true,
+        composed: true,
+        cancelable: true,
+      })
+    );
+    await waitUntil(
+      () =>
+        root.activeElement?.getAttribute('data-row-index') ===
+        String(nextIndex),
+      'Focus did not reach the next virtual row'
+    );
     await waitUntil(
       () => {
         // Measuring variable-height rows can revise the final scroll offset.

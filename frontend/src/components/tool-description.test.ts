@@ -22,6 +22,23 @@ describe('tool-description', () => {
     await waitUntil(() => !el.shadowRoot!.querySelector('button'));
   });
 
+  it('preserves HTML-wrapped instructions as inert text and names their disclosure', async () => {
+    const el = await fixture<ToolDescription>(
+      html`<tool-description
+        .toolName=${'query_catalog'}
+        .description=${'<p>Read the catalog.</p>\n<p>Use the cursor.</p>'}
+      ></tool-description>`
+    );
+    const root = el.shadowRoot!;
+    const button = root.querySelector('button')!;
+    expect(button.getAttribute('aria-label')).to.include('query_catalog');
+    button.click();
+    await el.updateComplete;
+    const body = root.querySelector('.markdown-body')!;
+    expect(body.textContent).to.include('Read the catalog.');
+    expect(body.querySelector('p')).to.equal(null);
+  });
+
   it('opens formatted instructions without moving the row or loading third-party content', async () => {
     const description = [
       'Query the catalog. Additional instructions follow.',

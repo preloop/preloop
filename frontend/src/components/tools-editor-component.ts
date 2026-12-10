@@ -1,7 +1,11 @@
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { provideResizeObserver } from '@lit-labs/virtualizer/polyfillLoaders/ResizeObserver.js';
-import { virtualize } from '@lit-labs/virtualizer/virtualize.js';
+import {
+  virtualize,
+  virtualizerRef,
+  type VirtualizerHostElement,
+} from '@lit-labs/virtualizer/virtualize.js';
 import { repeat } from 'lit/directives/repeat.js';
 import type { Tool, ApprovalWorkflow } from './tool-card';
 import type { AccessRuleSummary } from './governance-rule-set-editor';
@@ -736,7 +740,7 @@ export class ToolsEditorComponent extends LitElement {
   }
 
   /** Arrow keys move between rows; Enter on a row opens it. */
-  private _onRowKeydown(e: KeyboardEvent) {
+  private async _onRowKeydown(e: KeyboardEvent): Promise<void> {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     const path = e.composedPath();
     const origin = path[0] as HTMLElement | undefined;
@@ -744,8 +748,25 @@ export class ToolsEditorComponent extends LitElement {
     if (!origin?.classList?.contains('expand-toggle')) return;
     const rows = Array.from(this.renderRoot.querySelectorAll('tool-list-item'));
     const index = rows.findIndex((row) => path.includes(row));
-    const next = rows[index + (e.key === 'ArrowDown' ? 1 : -1)];
-    if (index < 0 || !next) return;
+    if (index < 0) return;
+    const step = e.key === 'ArrowDown' ? 1 : -1;
+    let next = rows[index + step];
+    const host =
+      rows[index].closest<VirtualizerHostElement>('.virtual-tool-list');
+    const virtualizer = host?.[virtualizerRef];
+    if (host && virtualizer && next?.parentElement !== host) {
+      const target = Number(rows[index].getAttribute('data-row-index')) + step;
+      const item = virtualizer.element(target);
+      if (item) {
+        e.preventDefault();
+        item.scrollIntoView({ block: 'nearest' });
+        await virtualizer.layoutComplete;
+        next = host.querySelector(
+          `tool-list-item[data-row-index="${target}"]`
+        )!;
+      }
+    }
+    if (!next) return;
     e.preventDefault();
     (
       next.shadowRoot?.querySelector('.expand-toggle') as HTMLElement | null
@@ -839,7 +860,7 @@ export class ToolsEditorComponent extends LitElement {
     const origin = this._originLabel(group);
     const ruleSums = this._ruleSums(group);
 
-    const renderTool = (tool: ToolWithRules) => {
+    const renderTool = (tool: ToolWithRules, index: number) => {
       // determine rules
       const hasScopedRules = tool.name in this.scopedToolRules;
       const rules =
@@ -856,6 +877,7 @@ export class ToolsEditorComponent extends LitElement {
       const rank = searchRank(tool, this.query, group.name);
       return html`
         <tool-list-item
+          data-row-index=${index}
           .highlight=${this.query.trim()}
           .matchNote=${
             rank === DESCRIPTION_ONLY_RANK ? 'mentioned in description' : ''

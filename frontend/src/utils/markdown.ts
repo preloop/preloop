@@ -47,7 +47,16 @@ const UNTRUSTED_TAGS = [
 const toolMarkdown = new Marked({
   breaks: true,
   renderer: {
-    html: () => '',
+    html(token) {
+      // A block token includes its contents. Preserve those instructions as
+      // literal text without ever passing the original markup to an HTML parser.
+      return token.block
+        ? token.text
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+        : '';
+    },
     image: () => '',
     link(token) {
       return this.parser.parseInline(token.tokens);

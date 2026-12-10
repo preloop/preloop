@@ -115,6 +115,7 @@ export class ToolDescription extends LitElement {
             ? html`<button
                 type="button"
                 aria-haspopup="dialog"
+                aria-label=${`Show more about ${this.toolName || 'this tool'}`}
                 @click=${(event: Event) => {
                   event.stopPropagation();
                   this.open = true;
