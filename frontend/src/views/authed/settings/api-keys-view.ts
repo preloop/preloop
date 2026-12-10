@@ -62,6 +62,8 @@ import {
 } from '../../../utils/scoped-governance';
 import { consoleDialogStyles } from '../../../styles/console-dialog';
 import '../../../components/view-header';
+import '../../../components/tool-set-binding';
+import { toolSetRequest, type ToolSet } from '../../../services/tool-sets';
 
 interface GovernanceToolDefinition {
   name: string;
@@ -71,6 +73,7 @@ interface GovernanceToolDefinition {
 
 @customElement('api-keys-view')
 export class ApiKeysView extends LitElement {
+  @state() private sets: ToolSet[] | null = null;
   private readonly accessibilityStatus = new ConsoleStatus(this);
   @state()
   private apiKeys: ApiKey[] = [];
@@ -195,6 +198,13 @@ export class ApiKeysView extends LitElement {
 
   async connectedCallback() {
     super.connectedCallback();
+    void toolSetRequest<ToolSet[]>()
+      .then((sets) => {
+        this.sets = sets;
+      })
+      .catch(() => {
+        this.sets = null;
+      });
     await this.fetchApiKeys();
     this.connectRealtime();
   }
@@ -424,6 +434,19 @@ export class ApiKeysView extends LitElement {
                 : ''
             }
           </div>`,
+      },
+      {
+        id: 'tool_set',
+        header: 'Tool set',
+        cell: (key) =>
+          html`<tool-set-binding
+            .sets=${this.sets}
+            .value=${key.tool_set_id || ''}
+            .path=${'/keys/' + key.id}
+            @binding-changed=${(e: CustomEvent<string>) => {
+              key.tool_set_id = e.detail || null;
+            }}
+          ></tool-set-binding>`,
       },
       {
         id: 'status',

@@ -351,7 +351,7 @@ async def _get_authenticated_user(request_headers):
 
     token = authorization.split("Bearer ")[1]
     current_user = await get_user_from_token_if_valid(
-        token, db, allow_managed_agent=True
+        token, db, allow_tool_set_key=True, allow_managed_agent=True
     )
     if not current_user:
         raise HTTPException(status_code=401, detail="Not authenticated")
@@ -1172,7 +1172,7 @@ async def _tool_user(db: Session) -> Any:
     user = None
     if authorization.startswith("Bearer "):
         user = await get_user_from_token_if_valid(
-            authorization[7:], db, allow_managed_agent=True
+            authorization[7:], db, allow_tool_set_key=True, allow_managed_agent=True
         )
     if user is None:
         raise HTTPException(status_code=401, detail="Not authenticated")
@@ -1601,7 +1601,7 @@ async def create_issue(
     if authorization and authorization.startswith("Bearer "):
         token = authorization.split("Bearer ")[1]
         current_user = await get_user_from_token_if_valid(
-            token, db, allow_managed_agent=True
+            token, db, allow_tool_set_key=True, allow_managed_agent=True
         )
     if not current_user:
         raise HTTPException(status_code=401, detail="Not authenticated")
@@ -2048,7 +2048,7 @@ async def search_issues(
     if authorization and authorization.startswith("Bearer "):
         token = authorization.split("Bearer ")[1]
         current_user = await get_user_from_token_if_valid(
-            token, db, allow_managed_agent=True
+            token, db, allow_tool_set_key=True, allow_managed_agent=True
         )
     if not current_user:
         raise HTTPException(status_code=401, detail="Not authenticated")
@@ -2427,7 +2427,7 @@ async def add_comment(
     if authorization and authorization.startswith("Bearer "):
         token = authorization.split("Bearer ")[1]
         current_user = await get_user_from_token_if_valid(
-            token, db, allow_managed_agent=True
+            token, db, allow_tool_set_key=True, allow_managed_agent=True
         )
     if not current_user:
         raise HTTPException(status_code=401, detail="Not authenticated")

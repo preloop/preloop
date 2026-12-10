@@ -43,6 +43,7 @@ import type { SavedSuggestedRule } from '../../api';
 import '../../components/server-rule-suggestions';
 import '../../components/tools-editor-component';
 import '../../components/mcp-setup-dialog';
+import '../../components/tool-sets-panel';
 import '../../components/approval-workflow-dialog';
 import '../../components/list-toolbar';
 import type { Tool, ApprovalWorkflow } from '../../components/tool-card';
@@ -105,7 +106,7 @@ import type {
   ToolsEditorAgent,
 } from '../../components/tools-editor-component';
 
-type ToolsTab = 'mcp' | 'native' | 'workflows';
+type ToolsTab = 'mcp' | 'native' | 'workflows' | 'sets';
 
 interface ToolsFilters {
   query: string;
@@ -183,7 +184,12 @@ const EMPTY_NATIVE_FILTERS: NativeFilters = {
 };
 
 function isToolsTab(value: string | null | undefined): value is ToolsTab {
-  return value === 'mcp' || value === 'native' || value === 'workflows';
+  return (
+    value === 'mcp' ||
+    value === 'native' ||
+    value === 'workflows' ||
+    value === 'sets'
+  );
 }
 
 function selectValue(event: Event): string {
@@ -2905,6 +2911,12 @@ export class ToolsView extends LitElement {
           ?active=${this.activeTab === 'workflows'}
           >Approval workflows</sl-tab
         >
+        <sl-tab slot="nav" panel="sets" ?active=${this.activeTab === 'sets'}
+          >Tool sets</sl-tab
+        >
+        <sl-tab-panel name="sets" ?active=${this.activeTab === 'sets'}>
+          ${this.activeTab === 'sets' ? html`<tool-sets-panel .tools=${this.tools} .servers=${this.mcpServers}></tool-sets-panel>` : nothing}
+        </sl-tab-panel>
         <sl-tab-panel
           name="workflows"
           ?active=${this.activeTab === 'workflows'}

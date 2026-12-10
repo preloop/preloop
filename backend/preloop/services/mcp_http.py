@@ -7,6 +7,7 @@ StreamableHTTP transport with JWT authentication.
 import asyncio
 import json
 import logging
+import re
 from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, Request, HTTPException
@@ -58,8 +59,12 @@ class MCPPathRewriteMiddleware:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http" and scope.get("path") == "/mcp":
+        path = scope.get("path", "")
+        selected = re.fullmatch(r"/mcp(?:/v1)?/sets/([a-z0-9]+(?:-[a-z0-9]+)*)/?", path)
+        if scope["type"] == "http" and (path == "/mcp" or selected):
             scope = dict(scope)
+            if selected:
+                scope["preloop.tool_set_slug"] = selected[1]
             scope[MCP_ORIGINAL_PATH_KEY] = scope["path"]
             scope["path"] = "/mcp/v1"
             scope["raw_path"] = b"/mcp/v1"
@@ -128,6 +133,7 @@ class PreloopBearerAuthBackend(AuthenticationBackend):
                 token,
                 db,
                 allow_managed_agent=True,
+                allow_tool_set_key=True,
                 allow_restricted_runtime=getattr(conn, "scope", {}).get("type")
                 == "http",
             )
@@ -216,6 +222,7 @@ class PreloopBearerAuthBackend(AuthenticationBackend):
             object.__setattr__(
                 result[1].access_token, "oauth_client_id", db_token.client_id
             )
+            object.__setattr__(result[1].access_token, "oauth_token_id", db_token.id)
         return result
 
     @staticmethod

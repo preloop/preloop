@@ -12,6 +12,8 @@ import {
   revokeMcpClient,
   type ConnectedMcpClient,
 } from '../api';
+import './tool-set-binding';
+import { toolSetRequest, type ToolSet } from '../services/tool-sets';
 import { confirmDialog } from './confirm-dialog';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import { cliInstallCommand } from '../utils/cli-install';
@@ -33,9 +35,9 @@ type KeyClient = Exclude<McpSetupClient, 'Claude Desktop / Claude web'>;
 export function mcpSetupCommand(
   client: KeyClient,
   key: string,
-  origin: string
+  origin: string,
+  url = origin + '/mcp/v1'
 ): string {
-  const url = origin + '/mcp/v1';
   const header = shellQuote('Authorization: Bearer ' + key);
   switch (client) {
     case 'Claude Code':
@@ -109,6 +111,8 @@ export class MCPSetupDialog extends LitElement {
       }
     `,
   ];
+  @property() setSlug = '';
+  @state() private sets: ToolSet[] | null = null;
   @property({ type: Boolean }) open = false;
   @state() private client: McpSetupClientId = 'claude-code';
   @state() private scope: ClaudeMcpScope = 'project';
@@ -124,7 +128,11 @@ export class MCPSetupDialog extends LitElement {
     this.connections = null;
     this.connectionError = '';
     try {
-      const clients = await listConnectedMcpClients();
+      const [clients, sets] = await Promise.all([
+        listConnectedMcpClients(),
+        toolSetRequest<ToolSet[]>().catch(() => null),
+      ]);
+      if (generation === this.generation) this.sets = sets;
       if (generation === this.generation) this.connections = clients;
     } catch {
       if (generation === this.generation)
@@ -222,7 +230,11 @@ export class MCPSetupDialog extends LitElement {
   render() {
     const origin = window.location.origin;
     const client = MCP_SETUP_CLIENTS[this.client];
-    const signIn = mcpSignInSetup(client, origin, this.scope);
+    const url =
+      origin +
+      '/mcp/v1' +
+      (this.setSlug ? '/sets/' + encodeURIComponent(this.setSlug) : '');
+    const signIn = mcpSignInSetup(client, origin, this.scope, url);
     const connector = client === 'Claude Desktop / Claude web';
     const agentName =
       client === 'VS Code'
@@ -232,7 +244,7 @@ export class MCPSetupDialog extends LitElement {
           : client;
     const command =
       this.open && this.key && !connector
-        ? mcpSetupCommand(client, this.key, origin)
+        ? mcpSetupCommand(client, this.key, origin, url)
         : '';
     return html`<sl-dialog
       label="Connect an agent"
@@ -338,6 +350,17 @@ export class MCPSetupDialog extends LitElement {
                     (client) =>
                       html`<section>
                         <h3>${client.client_name || 'MCP client'}</h3>
+                        <label
+                          >Tool set
+                          <tool-set-binding
+                            .sets=${this.sets}
+                            .value=${client.tool_set_id || ''}
+                            .path=${'/clients/' + encodeURIComponent(client.user_id) + '/' + encodeURIComponent(client.client_id)}
+                            @binding-changed=${(e: CustomEvent<string>) => {
+                              client.tool_set_id = e.detail || null;
+                            }}
+                          ></tool-set-binding
+                        ></label>
                         <p>Signed in as ${client.user_name}</p>
                         <p>
                           First use:

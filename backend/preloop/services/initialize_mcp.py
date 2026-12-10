@@ -189,7 +189,10 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
     from preloop.services.ci_health.tool import register_ci_health_tool
     from preloop.services.flow_state_tools import register_flow_state_tools
 
+    from preloop.services.management_tools import register_management_tools
+
     mcp = create_dynamic_mcp_server()
+    register_management_tools(mcp)
     register_flow_definition_tools(mcp)
     register_flow_state_tools(mcp)
     register_ci_health_tool(mcp)

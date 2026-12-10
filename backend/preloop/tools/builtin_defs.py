@@ -1189,6 +1189,10 @@ def _annotations(
 #: hints for clients (and catalog reviewers); policy enforcement never relies
 #: on them. Proxied tools keep their upstream annotations instead.
 BUILTIN_TOOL_ANNOTATIONS: Dict[str, Dict[str, Any]] = {
+    "search_audit_log": _annotations(
+        "Search audit log", read_only=True, open_world=False
+    ),
+    "export_policy": _annotations("Export policy", read_only=True, open_world=False),
     # Issue trackers (external systems).
     "get_issue": _annotations("Get issue", read_only=True, open_world=True),
     "search_issues": _annotations("Search issues", read_only=True, open_world=True),

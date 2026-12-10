@@ -201,6 +201,7 @@ def _authenticate_with_api_key(
     allow_stale_runtime_session: bool = False,
     allow_ended_runtime_session: bool = False,
     allow_restricted_runtime: bool = False,
+    allow_tool_set_key: bool = False,
     allow_read_only_review: bool = False,
     allow_managed_agent: bool = False,
 ) -> User | ManagedAgentPrincipal:
@@ -218,6 +219,17 @@ def _authenticate_with_api_key(
     """
     from preloop.api.auth.key_scopes import is_read_only_review_api_key
 
+    if (
+        isinstance(getattr(api_key, "tool_set_id", None), uuid.UUID)
+        and not allow_tool_set_key
+    ):
+        raise HTTPException(
+            403,
+            detail={
+                "code": "tool_set_denied",
+                "message": "Use the governed MCP endpoint with a tool-set key",
+            },
+        )
     if is_read_only_review_api_key(api_key) and not allow_read_only_review:
         raise HTTPException(
             403,
@@ -1116,6 +1128,7 @@ async def get_user_from_token_if_valid(
     db_session: Any,
     *,
     allow_restricted_runtime: bool = False,
+    allow_tool_set_key: bool = False,
     allow_managed_agent: bool = False,
 ) -> Optional[User | ManagedAgentPrincipal]:
     """
@@ -1130,6 +1143,7 @@ async def get_user_from_token_if_valid(
             token,
             db_session,
             allow_restricted_runtime=allow_restricted_runtime,
+            allow_tool_set_key=allow_tool_set_key,
             allow_managed_agent=allow_managed_agent,
         )
         if user is not None:
@@ -1147,6 +1161,7 @@ def get_user_from_token_if_valid_sync(
     *,
     allow_ended_runtime_session: bool = False,
     allow_restricted_runtime: bool = False,
+    allow_tool_set_key: bool = False,
     allow_read_only_review: bool = False,
     allow_managed_agent: bool = False,
     request_scope: tuple[str, str] | None = None,
@@ -1178,6 +1193,7 @@ def get_user_from_token_if_valid_sync(
                     api_key,
                     allow_ended_runtime_session=allow_ended_runtime_session,
                     allow_restricted_runtime=allow_restricted_runtime,
+                    allow_tool_set_key=allow_tool_set_key,
                     allow_read_only_review=allow_read_only_review,
                     allow_managed_agent=allow_managed_agent,
                 )

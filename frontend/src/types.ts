@@ -2400,6 +2400,7 @@ export interface SearchIssuesResponse {
 export type IssueStatus = 'opened' | 'closed' | 'all';
 
 export interface ApiKey {
+  tool_set_id?: string | null;
   scopes?: string[];
   id: string;
   name: string;

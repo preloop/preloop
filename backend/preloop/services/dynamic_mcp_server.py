@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from preloop.services.audit.async_writer import outbox_enabled
 
+from preloop.models.crud.tool_sets import ToolSurface
 from preloop.models.models.account import Account
 
 logger = logging.getLogger(__name__)
@@ -175,6 +176,10 @@ class UserContext:
         requester_session_digest: Optional[str] = None,
         oauth_client_id: Optional[str] = None,
     ):
+        self.tool_surface: ToolSurface | None = None
+        self.oauth_token_id: UUID | None = None
+        self.tool_set_slug: str | None = None
+        self.tool_set_unavailable = False
         self.user_id = user_id
         self.account_id = account_id
         self.username = username

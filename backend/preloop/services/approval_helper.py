@@ -471,6 +471,29 @@ async def require_approval(
             else:
                 async with get_async_db_session() as halt_db:
                     scopes = await read_scopes(halt_db)
+            if fresh and tool_source in {"builtin", "mcp"}:
+                from preloop.services.dynamic_fastmcp_http import (
+                    get_current_user_context,
+                )
+                from preloop.services.tool_set_access import recheck_after_approval
+
+                caller = get_current_user_context()
+                if caller and (
+                    caller.api_key_id or caller.oauth_client_id or caller.tool_set_slug
+                ):
+                    allowed = await asyncio.to_thread(
+                        recheck_after_approval,
+                        caller,
+                        tool_name,
+                        tool_source,
+                        mcp_server_id,
+                        upstream_name,
+                    )
+                    if not allowed:
+                        return (
+                            False,
+                            "Access denied: tool outside the current tool set (tool_set_denied)",
+                        )
             if halt_scope in scopes:
                 return False, "Access denied: the account kill switch is active"
         except Exception:

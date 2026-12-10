@@ -499,6 +499,8 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
         status: Optional[str] = None,
         resource_type: Optional[str] = None,
         resource_id: Optional[str] = None,
+        decision: str | None = None,
+        caller: str | None = None,
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
         consent_ref: Optional[str] = None,
@@ -531,6 +533,25 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
         account_id_str = str(account_id) if isinstance(account_id, UUID) else account_id
         query = db.query(AuditLog).filter(AuditLog.account_id == account_id_str)
 
+        if decision:
+            query = query.filter(
+                or_(
+                    AuditLog.status == decision,
+                    AuditLog.details["decision"].astext == decision,
+                    AuditLog.details["policy_decision"].astext == decision,
+                )
+            )
+        if caller:
+            from sqlalchemy import String
+
+            query = query.filter(
+                or_(
+                    AuditLog.user_id.cast(String) == caller,
+                    AuditLog.details["api_key_id"].astext == caller,
+                    AuditLog.details["client_id"].astext == caller,
+                    AuditLog.details["runtime_principal_id"].astext == caller,
+                )
+            )
         if action:
             query = query.filter(AuditLog.action == action)
         if status:

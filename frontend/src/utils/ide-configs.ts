@@ -30,9 +30,9 @@ export function cursorMcpInstallUrl(config: {
 export function mcpSignInSetup(
   client: McpSetupClient,
   origin: string,
-  scope: ClaudeMcpScope = 'project'
+  scope: ClaudeMcpScope = 'project',
+  url = origin + '/mcp/v1'
 ): { code: string; instructions: string } {
-  const url = origin + '/mcp/v1';
   switch (client) {
     case 'Claude Code':
       return {

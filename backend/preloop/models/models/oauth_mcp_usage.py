@@ -14,6 +14,13 @@ class OAuthMCPUsage(Base):
     __tablename__ = "oauth_mcp_usage"
     __table_args__ = (UniqueConstraint("account_id", "user_id", "client_id"),)
 
+    tool_set_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey(
+            "tool_set.id", ondelete="NO ACTION", deferrable=True, initially="DEFERRED"
+        ),
+        index=True,
+    )
+
     account_id: Mapped[UUID] = mapped_column(
         ForeignKey("account.id", ondelete="CASCADE")
     )
