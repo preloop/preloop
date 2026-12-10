@@ -267,6 +267,77 @@ describe('PoliciesView', () => {
     }
   });
 
+  it('requires the originating native configuration even if an MCP tool has the same name', async () => {
+    const original = location.href;
+    history.replaceState(null, '', '?from_approval=call-1');
+    try {
+      fetchStub = createFetchStub({
+        tools: [
+          { ...sampleTool, config_id: 'mcp-1', name: 'Bash', source: 'mcp' },
+        ],
+        approval: {
+          id: 'call-1',
+          tool_name: 'Bash',
+          tool_configuration_id: 'native-1',
+          rule_context: { source: 'agent_permission_hook' },
+          tool_args: { command: 'pwd' },
+        },
+      });
+      const element = await fixture<PoliciesView>(
+        html`<policies-view></policies-view>`
+      );
+      await waitUntil(() =>
+        element.shadowRoot!.textContent!.includes(
+          'The original tool or call arguments are unavailable.'
+        )
+      );
+      expect(element.shadowRoot!.querySelector('.rule-dialog[open]')).to.equal(
+        null
+      );
+    } finally {
+      history.replaceState(null, '', original);
+    }
+  });
+
+  it('explains who decides on demand and links to the workflow from the rule', async () => {
+    fetchStub = createFetchStub({
+      tools: [
+        { ...sampleTool, config_id: 'cfg-1', approval_workflow_id: 'wf-1' },
+      ],
+      workflows: [sampleWorkflow],
+    });
+    const element = await fixture<PoliciesView>(
+      html`<policies-view></policies-view>`
+    );
+    const root = element.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('.access-rule-card'));
+    const card = root.querySelector('.access-rule-card')!;
+    const summary = card.querySelector('summary')!;
+    expect(summary.textContent).to.contain('Who decides');
+    expect(summary.textContent).to.contain('5m');
+    expect(card.querySelector('approval-readiness')).to.equal(null);
+    summary.click();
+    await waitUntil(() => !!card.querySelector('approval-readiness'));
+    expect(
+      (card.querySelector('approval-readiness') as any).workflowId
+    ).to.equal('wf-1');
+    expect(root.querySelector('.rule-dialog[open]')).to.equal(null);
+    const href = '/console/tools?tab=workflows&edit_workflow=wf-1';
+    expect(card.querySelector('a')?.href).to.include(href);
+    (card.querySelector('.access-rule-name') as HTMLElement).click();
+    await waitUntil(() => !!root.querySelector('.rule-dialog[open]'));
+    expect(
+      root.querySelector('.rule-dialog sl-button[href]')?.getAttribute('href')
+    ).to.equal(href);
+    const select = root.querySelector(
+      'sl-select[aria-label="Approval workflow"]'
+    ) as HTMLSelectElement;
+    expect(select.value).to.equal('wf-1');
+    expect(
+      select.querySelector('sl-option[value="wf-1"]')?.textContent?.trim()
+    ).to.equal('Standard Approval');
+  });
+
   it('keeps a retired tool rule visible with its server identity', async () => {
     fetchStub = createFetchStub({
       tools: [

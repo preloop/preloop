@@ -263,15 +263,10 @@ def _require_decide_approvals(
     return db
 
 
-def _check_approval_permission(
-    permission: str,
-    *,
-    request_id: uuid.UUID,
-    current_user: User,
-    db: Session,
-    request: Request | None = None,
+def check_global_approval_permission(
+    permission: str, *, current_user: User, db: Session, request: Request | None = None
 ) -> None:
-    """Allow a bound human owner to decide only their private consent."""
+    """Apply the approval route's global role and account authorization checks."""
 
     @require_permission(permission)
     def global_check(
@@ -282,9 +277,24 @@ def _check_approval_permission(
     ) -> None:
         pass
 
+    global_check(current_user=current_user, db=db, request=request)
+    ensure_permission_in_oss(db, current_user, permission)
+
+
+def _check_approval_permission(
+    permission: str,
+    *,
+    request_id: uuid.UUID,
+    current_user: User,
+    db: Session,
+    request: Request | None = None,
+) -> None:
+    """Allow a bound human owner to decide only their private consent."""
+
     try:
-        global_check(current_user=current_user, db=db, request=request)
-        ensure_permission_in_oss(db, current_user, permission)
+        check_global_approval_permission(
+            permission, current_user=current_user, db=db, request=request
+        )
         return
     except HTTPException as denied:
         if denied.status_code != 403:
@@ -430,6 +440,15 @@ def _record_viewed_event(
         )
 
 
+class ChatDeliveryFailure(BaseModel):
+    """Pending approvals that could not be posted to a chat provider."""
+
+    provider: str
+    count: int
+    since: datetime
+    reason: str
+
+
 class ApprovalRequestStats(BaseModel):
     """Account-wide counts behind the approvals page's stat strip."""
 
@@ -449,6 +468,7 @@ class ApprovalRequestStats(BaseModel):
     avg_response_minutes: Optional[int] = Field(
         None, description="Mean request-to-decision time of decided requests."
     )
+    chat_delivery_failures: list[ChatDeliveryFailure] = Field(default_factory=list)
     has_native_delivery_warning: bool = Field(
         False, description="A native approval lacked a mobile or chat destination."
     )
@@ -472,7 +492,12 @@ def get_approval_request_stats(
     ensure_permission_in_oss(db, current_user, "view_approvals")
     crud_approval_request.expire_stale_pending(db, account_id=current_user.account_id)
     return ApprovalRequestStats(
-        **crud_approval_request.stats_by_account(db, account_id=current_user.account_id)
+        **crud_approval_request.stats_by_account(
+            db, account_id=current_user.account_id
+        ),
+        chat_delivery_failures=crud_approval_request.pending_chat_failures(
+            db, current_user.account_id
+        ),
     )
 
 
@@ -559,11 +584,15 @@ def get_approval_request(
     voted_ids = crud_approval_event.request_ids_with_votes(
         db, account_id=current_user.account_id, request_ids=[approval_request.id]
     )
-    return _for_caller(
+    item = _for_caller(
         attributed(db, approval_request),
         current_user,
         has_vote_event=approval_request.id in voted_ids,
     )
+    item.chat_delivery_status = crud_approval_request.chat_delivery_states(
+        db, current_user.account_id, [approval_request.id]
+    ).get(approval_request.id)
+    return item
 
 
 @router.get("/{request_id}/original-args")
@@ -871,8 +900,12 @@ def list_approval_requests(
     voted_ids = crud_approval_event.request_ids_with_votes(
         db, account_id=current_user.account_id, request_ids=[row.id for row in rows]
     )
+    delivery_states = crud_approval_request.chat_delivery_states(
+        db, current_user.account_id, [row.id for row in rows]
+    )
     for row in attach_attribution(db, rows):
         item = _for_caller(row, current_user, has_vote_event=row.id in voted_ids)
+        item.chat_delivery_status = delivery_states.get(row.id)
         if crud_approval_request.is_stale_pending(
             row, now=now, halt_cutoff=halt_cutoff
         ):

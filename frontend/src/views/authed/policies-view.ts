@@ -1,5 +1,8 @@
 import { withoutApprovalMetadata } from '../../utils/approval-identity';
-import { approvalRuleHref } from '../../utils/approval-question';
+import {
+  approvalRuleHref,
+  isUnmatchedHookCall,
+} from '../../utils/approval-question';
 import {
   serverCoverage,
   type ServerCoverage,
@@ -9,6 +12,8 @@ import { parseDocument } from 'yaml';
 import { CODE_RULE_GUIDANCE } from '../../utils/rule-words';
 import { REST_API_PREFIX } from '../../api-path';
 import { ConsoleStatus } from '../../controllers/console-status';
+import '../../components/approval-readiness';
+import { formatCallDuration } from '../../utils/duration';
 import { parseUTCDate } from '../../utils/date';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
@@ -303,6 +308,7 @@ export class PoliciesView extends LitElement {
   @state() private _sensitiveOptionsError = '';
   private _sensitiveOptionsLoaded = false;
   @state() private _tools: ToolRuleIndexRow[] = [];
+  @state() private _expandedWorkflowRule = '';
   @state() private _approvalPolicies: ApprovalWorkflow[] = [];
   @state() private _loading = false;
   @state() private _error: string | null = null;
@@ -634,6 +640,17 @@ export class PoliciesView extends LitElement {
       /* Destructive last, and coloured only in the menu, per DESIGN.md. */
       .menu-danger::part(base) {
         color: var(--sl-color-danger-600);
+      }
+
+      .workflow-details {
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+        cursor: auto;
+      }
+
+      .workflow-details summary {
+        cursor: pointer;
+        color: var(--console-link-color);
       }
 
       .access-rule-details {
@@ -1178,6 +1195,8 @@ export class PoliciesView extends LitElement {
         const matches = this._tools.filter(
           (tool) =>
             tool.name === request.tool_name &&
+            (!isUnmatchedHookCall(request) ||
+              (tool.source === 'agent' && !tool.missing_tool)) &&
             (request.tool_configuration_id
               ? tool.config_id === request.tool_configuration_id
               : !request.server_name ||
@@ -3202,15 +3221,16 @@ export class PoliciesView extends LitElement {
                                   >Disabled</sl-badge
                                 >`
                           }
-                          ${this._ruleWorkflowLink(
-                            rule.action,
-                            rule.toolRule?.workflowId,
-                            rule.modelRule?.approval_workflow
-                          )}
                           ${this.renderRuleMenu(rule)}
                         </div>
                       </div>
                       ${rule.toolRule?.accessRule?.description ? html`<div class="access-rule-source">${rule.toolRule.accessRule.description}</div>` : nothing}
+                      ${this._renderRuleWorkflow(
+                        rule.key,
+                        rule.action,
+                        rule.toolRule?.workflowId,
+                        rule.modelRule?.approval_workflow
+                      )}
                       ${
                         rule.condition && rule.condition !== 'true'
                           ? html`<div class="access-rule-details">
@@ -3262,7 +3282,8 @@ export class PoliciesView extends LitElement {
     return rules.slice(page * size, page * size + size);
   }
 
-  private _ruleWorkflowLink(
+  private _renderRuleWorkflow(
+    key: string,
     action: string,
     id?: string | null,
     name?: string | null
@@ -3274,17 +3295,58 @@ export class PoliciesView extends LitElement {
           ? item.name === name
           : action === 'require_approval' && item.is_default
     );
+    if (!workflow) return nothing;
+    if (action !== 'require_approval') {
+      return html`<a
+        href=${this._workflowEditorHref(workflow)}
+        @click=${(event: Event) => event.stopPropagation()}
+        >${workflow.name}</a
+      >`;
+    }
+    const expanded = this._expandedWorkflowRule === key;
+    return html`<details
+      class="workflow-details"
+      ?open=${expanded}
+      @click=${(event: Event) => event.stopPropagation()}
+      @toggle=${(event: Event) => {
+        if ((event.currentTarget as HTMLDetailsElement).open) {
+          this._expandedWorkflowRule = key;
+        } else if (this._expandedWorkflowRule === key) {
+          this._expandedWorkflowRule = '';
+        }
+      }}
+    >
+      <summary>
+        Who decides? ·
+        ${workflow.name}${
+          workflow.timeout_seconds
+            ? ` · ${formatCallDuration(workflow.timeout_seconds * 1000)} workflow window`
+            : ''
+        }
+      </summary>
+      ${
+        expanded
+          ? html`<approval-readiness
+              workflowPreview
+              .workflowId=${workflow.id}
+            ></approval-readiness>`
+          : nothing
+      }
+      <a href=${this._workflowEditorHref(workflow)}> Edit workflow </a>
+    </details>`;
+  }
+
+  private _workflowEditorHref(workflow?: ApprovalWorkflow): string {
     return workflow
-      ? html`<a
-          href=${`/console/tools?tab=workflows&edit_workflow=${encodeURIComponent(workflow.id)}`}
-          @click=${(event: Event) => event.stopPropagation()}
-          >${workflow.name}</a
-        >`
-      : nothing;
+      ? `/console/tools?tab=workflows&edit_workflow=${encodeURIComponent(workflow.id)}`
+      : '/console/tools?tab=workflows';
   }
 
   private renderModelIODialog() {
     const form = this._modelIOForm;
+    const workflow = this._approvalPolicies.find(
+      (item) => item.name === form.approvalWorkflow
+    );
     const isTool = form.ruleType === 'tool';
     const warnings = this._modelIOFormWarnings();
     return html`
@@ -3451,18 +3513,22 @@ export class PoliciesView extends LitElement {
                       : html`
                           <sl-select
                             aria-label="Approval workflow"
-                            .value=${encodeURIComponent(form.approvalWorkflow)}
-                            @sl-change=${(e: any) =>
+                            placeholder="Choose a workflow"
+                            .value=${workflow?.id || ''}
+                            @sl-change=${(event: Event) => {
+                              const id = (event.target as HTMLSelectElement)
+                                .value;
                               this._patchModelIOForm({
-                                approvalWorkflow: decodeURIComponent(
-                                  e.target.value
-                                ),
-                              })}
+                                approvalWorkflow:
+                                  this._approvalPolicies.find(
+                                    (item) => item.id === id
+                                  )?.name || '',
+                              });
+                            }}
                           >
                             ${this._approvalPolicies.map(
                               (policy) =>
-                                html`<sl-option
-                                  value=${encodeURIComponent(policy.name)}
+                                html`<sl-option value=${policy.id}
                                   >${policy.name}</sl-option
                                 >`
                             )}
@@ -3472,9 +3538,12 @@ export class PoliciesView extends LitElement {
                   <sl-button
                     size="small"
                     variant="text"
-                    href="/console/approvals"
+                    href=${this._workflowEditorHref(workflow)}
+                    target="_blank"
+                    rel="noopener"
                   >
-                    Manage workflows
+                    ${workflow ? 'Edit workflow' : 'Manage workflows'}
+                    <sl-icon slot="suffix" name="box-arrow-up-right"></sl-icon>
                   </sl-button>
                 </div>
               `

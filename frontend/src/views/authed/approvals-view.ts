@@ -2,6 +2,7 @@ import { approvalRuleHref } from '../../utils/approval-question';
 import { testedArguments } from '../../utils/rule-words';
 import { approvalDecisionCause } from '../../utils/approvals';
 import { hasExternalDecision } from '../../actions/approval-actions';
+import { deliveryFailureText } from '../../services/chat-api';
 import { REST_API_PREFIX } from '../../api-path';
 import { formatCount, formatCountExact } from '../../utils/count-format';
 import { ConsoleStatus } from '../../controllers/console-status';
@@ -129,6 +130,12 @@ interface ApprovalStatsResponse {
   avg_response_minutes: number | null;
   tools: string[];
   has_native_delivery_warning?: boolean;
+  chat_delivery_failures?: Array<{
+    provider: string;
+    count: number;
+    since: string;
+    reason: string;
+  }>;
 }
 
 function isStatsResponse(value: unknown): value is ApprovalStatsResponse {
@@ -1841,6 +1848,7 @@ export class ApprovalsView extends AuthedElement {
       </view-header>
       <div class="column-layout wide">
         <div class="main-column">
+          ${this.renderChatDeliveryFailures()}
           ${
             this.serverStats?.has_native_delivery_warning ||
             this.approvalRequests.some(
@@ -2000,6 +2008,33 @@ export class ApprovalsView extends AuthedElement {
         </div>
       </div>
     `;
+  }
+
+  private renderChatDeliveryFailures() {
+    const failures = this.serverStats?.chat_delivery_failures;
+    if (!failures?.length) return nothing;
+    return html`<sl-alert
+      open
+      variant="danger"
+      data-testid="chat-delivery-failures"
+    >
+      <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
+      ${failures.map(
+        ({ provider, count, since, reason }) =>
+          html`<div>
+            <strong
+              >${count} ${count === 1 ? 'approval' : 'approvals'} could not be
+              delivered to
+              ${provider.charAt(0).toUpperCase() + provider.slice(1)} since
+              ${parseUTCDate(since).toLocaleString()}.</strong
+            >
+            ${deliveryFailureText(reason)}
+          </div>`
+      )}
+      ${failures.length === 1 && failures[0].count === 1 ? 'This request is' : 'These requests are'}
+      waiting for a decision.
+      <a href="/console/settings/chat">Review chat connections</a>
+    </sl-alert>`;
   }
 
   /**
@@ -2324,6 +2359,13 @@ export class ApprovalsView extends AuthedElement {
                     </div>
                   `
                 : ''
+            }
+            ${
+              request.status === 'expired' && request.chat_delivery_status
+                ? html`<div class="approval-meta">
+                    ${{ failed: 'Chat delivery failed', late: 'Expired before chat delivery', sent: 'Delivered to chat · No decision before timeout' }[request.chat_delivery_status]}
+                  </div>`
+                : nothing
             }
             <attribution-line
               class="row-attribution"

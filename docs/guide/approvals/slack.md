@@ -143,7 +143,8 @@ time they act. Channel membership alone does not grant a vote.
    requests that require additional authentication.
 
 The post updates as votes arrive. A quorum workflow can show **1 of 2 approved**.
-A closed post shows its outcome and removes the decision buttons.
+An unanswered request shows its deadline in the post. When the request closes,
+the post shows the outcome and removes the decision buttons.
 
 ![A sample Slack channel selected in the workflow editor](../../pr-screenshots/personal-chat-approvals/slack-channel-setup.png)
 
@@ -226,7 +227,8 @@ in Slack. Turning off the preference keeps your account linked.
 | Slack cannot verify a URL | Check public HTTPS, DNS and ingress routing to the displayed callback. Use the same URL for events and interactivity. Verify again after entering the signing secret. |
 | Discovery reports TLS, DNS, a timeout or a refused token | For TLS, check the API host’s trusted certificate authorities. Check DNS and outbound HTTPS for connection errors. For a refused token, complete installation and copy the Bot User OAuth Token from OAuth & Permissions. |
 | A message arrives but buttons do nothing | Check Interactivity, the signing secret, and the API host clock. Refresh the app manifest and reinstall when adding scopes. |
-| Test message succeeds but test approval or chat is silent | Check **Worker ready**, **Provider event received** and **Your account is linked**. Start the chat worker and check its delivery history. |
+| A test approval is missing | Open **Settings → Chat connections**. Check the destination beside **Test approval** and look in that DM or channel. **My delivery history** shows when Slack received the message and whether a decision is still pending. If the test stays queued, check **Worker ready**. |
+| Approval delivery failed | Open **Approval requests** to decide pending calls. Follow the delivery warning to **Chat connections**, correct the reported problem, and send another test. |
 | Channel is missing or delivery is refused | Invite the app to the channel. Refresh the channel list or enter the ID from **About**. Reinstall older apps with the current scopes. |
 | A click is refused | Link the correct accounts, check workflow voters and quorum, then open the request in Preloop for its live status and account authentication requirements. |
 | No flow responds | DM `help`. Check the alias, enabled state, and the sender’s flow permissions. In channels, mention the bot in the original thread. |

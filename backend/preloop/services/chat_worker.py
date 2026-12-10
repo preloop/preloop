@@ -33,7 +33,7 @@ from preloop.services.chat_providers import (
     send_private_reply,
     external_command,
 )
-from preloop.services.chat_setup import SlackCredentialError
+from preloop.services.chat_setup import SlackCredentialError, SlackDeliveryError
 from preloop.api.endpoints.chat import provider_config
 from preloop.api.auth.permissions import has_permission
 
@@ -738,6 +738,8 @@ async def process_one(db: Session, app: Any) -> bool:
                 else f"Action denied or unavailable ({exc.status_code})"
             ),
         )
+    except SlackDeliveryError as exc:
+        crud_chat.transition(db, row, "failed", last_error=str(exc))
     except (ValueError, ChatProviderError):
         # Never store exception text that might include credentials/provider data.
         crud_chat.transition(
@@ -795,6 +797,7 @@ def enqueue_approval_notifications(
                         payload={
                             "slack_approval": str(request_id),
                             "channel_id": channel,
+                            "channel_name": destination.get("channel_name"),
                         },
                     )
                     count += 1

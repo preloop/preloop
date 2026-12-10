@@ -255,6 +255,7 @@ describe('ApprovalWorkflowDialog', () => {
       ],
       _slackId: 'workspace',
       _slackChannel: 'CEXAMPLE',
+      _slackChannels: [{ id: 'CEXAMPLE', name: 'reviews' }],
       _slackDms: true,
     });
     await (el as any)._handleSave();
@@ -271,6 +272,7 @@ describe('ApprovalWorkflowDialog', () => {
     expect(body.channel_configs.slack_bot).to.deep.equal({
       connection_id: 'workspace',
       channel_id: 'CEXAMPLE',
+      channel_name: 'reviews',
       dms: true,
     });
   });

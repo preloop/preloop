@@ -21,6 +21,7 @@ import '../../../components/view-header';
 import consoleStyles from '../../../styles/console-styles.css?inline';
 import {
   createChatLinkCode,
+  deliveryFailureText,
   confirmSlackLink,
   testSlackDelivery,
   listChatConnections,
@@ -35,6 +36,49 @@ import type {
   ChatDelivery,
   ChatLinkCode,
 } from '../../../services/chat-api';
+
+interface TestResult {
+  message: string;
+  receiptId?: string;
+  delivery?: ChatDelivery;
+  retrying?: boolean;
+}
+
+function deliveryDescription(delivery: ChatDelivery): string {
+  const format = (value: string) => parseUTCDate(value).toLocaleString();
+  const sent = delivery.sent || !!delivery.sent_at;
+  const { status, decision } = delivery;
+  const failed = ['failed', 'uncertain', 'cancelled'].includes(status);
+  let label = status.charAt(0).toUpperCase() + status.slice(1);
+  let when = failed
+    ? delivery.updated_at || delivery.created_at
+    : delivery.created_at;
+  if (sent) {
+    label = 'Sent';
+    when = delivery.sent_at || '';
+  } else if (status === 'uncertain') {
+    label = 'Delivery unconfirmed';
+  } else if (decision && !failed) {
+    label = 'Queued';
+  }
+  const timestamp = when ? format(when) : 'Send time unavailable';
+  const details = [label, delivery.destination, timestamp];
+  if (sent && decision === 'pending') details.push('Waiting for a decision');
+  if (decision && decision !== 'pending') {
+    const outcome =
+      decision === 'declined'
+        ? 'Denied'
+        : decision[0].toUpperCase() + decision.slice(1);
+    details.push(
+      delivery.resolved_at
+        ? `${outcome} ${format(delivery.resolved_at)}`
+        : outcome
+    );
+  }
+  if (delivery.last_error)
+    details.push(deliveryFailureText(delivery.last_error));
+  return details.filter(Boolean).join(' · ');
+}
 
 @customElement('chat-connections-view')
 export class ChatConnectionsView extends LitElement {
@@ -72,6 +116,8 @@ export class ChatConnectionsView extends LitElement {
     this.showForm = false;
     this.error = '';
     this.deliveryConnectionId = '';
+    this.channels = {};
+    this.tests = {};
     this.clearCode();
     this.connections = [];
     this.deliveries = [];
@@ -96,7 +142,8 @@ export class ChatConnectionsView extends LitElement {
     clearTimeout(this.statusTimer);
     if (
       !this.isConnected ||
-      !this.connections.some((c) => c.enabled && c.provider === 'slack')
+      (!this.deliveryConnectionId &&
+        !this.connections.some((c) => c.enabled && c.provider === 'slack'))
     )
       return;
     const generation = this.generation;
@@ -108,7 +155,10 @@ export class ChatConnectionsView extends LitElement {
           !this.loading
         ) {
           const version = this.actionVersion;
-          const result = await listChatConnections();
+          const [result] = await Promise.all([
+            listChatConnections(),
+            this.refreshReceipts(generation, version),
+          ]);
           if (
             this.isConnected &&
             this.generation === generation &&
@@ -299,6 +349,91 @@ export class ChatConnectionsView extends LitElement {
       if (!this.isConnected || generation !== this.generation) return;
       this.deliveries = result.deliveries;
       this.deliveryConnectionId = connection.id;
+      this.scheduleStatusRefresh();
+    });
+  }
+
+  private async refreshReceipts(generation: number, version: number) {
+    const current = () =>
+      this.isConnected &&
+      this.generation === generation &&
+      this.actionVersion === version;
+    const historyId = this.deliveryConnectionId;
+    const history = historyId
+      ? listChatDeliveries(historyId).then(({ deliveries }) => {
+          if (current() && this.deliveryConnectionId === historyId)
+            this.deliveries = deliveries;
+        })
+      : undefined;
+    const tests = Object.entries(this.tests).filter(
+      ([, test]) => test.receiptId
+    );
+    await Promise.all([
+      history,
+      ...tests.map(async ([id, test]) => {
+        let delivery: ChatDelivery | undefined;
+        try {
+          const { deliveries } = await listChatDeliveries(id, test.receiptId);
+          delivery = deliveries.find((d) => d.id === test.receiptId);
+        } catch {
+          // Preserve the last confirmed state while the next poll retries.
+        }
+        if (!current() || this.tests[id] !== test) return;
+        if (!delivery) {
+          this.tests = { ...this.tests, [id]: { ...test, retrying: true } };
+          return;
+        }
+        const waiting =
+          !['failed', 'uncertain', 'cancelled'].includes(delivery.status) &&
+          (delivery.decision === 'pending' ||
+            (!delivery.decision && delivery.status !== 'delivered'));
+        this.tests = {
+          ...this.tests,
+          [id]: {
+            message: test.message,
+            delivery,
+            receiptId: waiting ? test.receiptId : undefined,
+          },
+        };
+      }),
+    ]);
+  }
+
+  private async sendTest(connection: ChatConnection, approval: boolean) {
+    if (this.busy) return;
+    const generation = this.generation;
+    const { id } = connection;
+    const channel = this.channels[id] || '';
+    await this.act(async () => {
+      this.tests = { ...this.tests, [id]: { message: 'Sending…' } };
+      try {
+        const result = await testSlackDelivery(id, channel, approval);
+        if (!this.isConnected || this.generation !== generation) return;
+        this.tests = {
+          ...this.tests,
+          [id]: {
+            message: result.delivery_id
+              ? `Sending test approval · ${channel ? `Slack channel ${channel}` : `DM to ${connection.external_user_id}`}`
+              : result.message,
+            receiptId: result.delivery_id,
+          },
+        };
+      } catch (error) {
+        if (this.isConnected && this.generation === generation)
+          this.tests = {
+            ...this.tests,
+            [id]: { message: this.errorText(error) },
+          };
+        return;
+      }
+      // A receipt may still be queued. The regular status poll follows it.
+      if (this.tests[id].receiptId) {
+        try {
+          await this.refreshReceipts(generation, this.actionVersion);
+        } catch {
+          // Keep the accepted test while the next poll retries the receipt.
+        }
+      }
     });
   }
 
@@ -332,8 +467,8 @@ export class ChatConnectionsView extends LitElement {
     ></chat-setup-wizard>`;
   }
 
-  @state() private channel = '';
-  @state() private slackResult = '';
+  @state() private channels: Record<string, string> = {};
+  @state() private tests: Record<string, TestResult> = {};
   @state() private slackOffer = new URLSearchParams(location.hash.slice(1))
     .get('slack-link')
     ?.split('.');
@@ -352,13 +487,23 @@ export class ChatConnectionsView extends LitElement {
           c.provider === 'slack' &&
           c.name === connection.name
       );
+    const channel = this.channels[connection.id] || '';
+    const test = this.tests[connection.id];
+    const health = connection.approval_delivery;
+    const failure =
+      health?.last_failed_at &&
+      (!health.last_delivered_at ||
+        Date.parse(health.last_failed_at) >=
+          Date.parse(health.last_delivered_at));
     return html`<article aria-label=${connection.name}>
       <div class="heading">
         <h2>${connection.name}</h2>
         <sl-badge variant=${connection.enabled ? 'success' : 'neutral'}
           >${connection.enabled ? 'Enabled' : 'Disabled'}</sl-badge
         >
+        ${failure ? html`<sl-badge variant="danger">${health?.last_failure_status === 'uncertain' ? 'Delivery unconfirmed' : 'Delivery failed'}</sl-badge>` : nothing}
       </div>
+      ${failure ? html`<p class="delivery-error">${health!.last_failure_destination ? `${health!.last_failure_destination} · ` : nothing}${parseUTCDate(health!.last_failed_at!).toLocaleString()} · ${deliveryFailureText(health!.last_failure || 'Check delivery history for details.')}</p>` : nothing}
       <p>
         ${connection.provider} ·
         ${connection.workspace_id}${showSlackAppId ? html` · App ID ${connection.slack_app_id}` : nothing}
@@ -372,6 +517,17 @@ export class ChatConnectionsView extends LitElement {
       <p>
         ${connection.linked ? `Your account is linked (${connection.external_user_id}).` : 'Your account is not linked yet.'}
       </p>
+      ${
+        connection.linked && connection.provider === 'slack'
+          ? html`<p>
+              Approval DMs to ${connection.external_user_id} are
+              ${connection.approval_notifications ? 'on' : 'off'}.
+              <a href="/console/settings/notification-preferences"
+                >Notification preferences</a
+              >
+            </p>`
+          : nothing
+      }
       ${this.canManage ? html`<p class="endpoint">Request URL: <code>${ingressUrl}</code><sl-copy-button value=${ingressUrl} copy-label="Copy request URL"></sl-copy-button></p>` : nothing}
       ${
         this.canManage
@@ -461,31 +617,21 @@ export class ChatConnectionsView extends LitElement {
                   ? html`<sl-input
                         label="Test destination"
                         placeholder="Channel ID, or leave empty for your linked DM"
-                        help-text="Invite the app to the channel. Copy its ID from the bottom of the channel’s About tab."
-                        .value=${this.channel}
-                        @sl-input=${(e: Event) => (this.channel = (e.target as HTMLInputElement).value.trim())}
+                        help-text=${channel ? `Slack channel ${channel}. Invite the app to this channel.` : connection.linked ? `DM to ${connection.external_user_id}. For a channel, copy its ID from the channel’s About tab.` : 'Enter a channel ID or link your account to test a direct message.'}
+                        .value=${channel}
+                        @sl-input=${(e: Event) => (this.channels = { ...this.channels, [connection.id]: (e.target as HTMLInputElement).value.trim() })}
                       ></sl-input>
                       ${[false, true].map(
                         (approval) =>
                           html`<sl-button
                             ?disabled=${this.busy}
-                            @click=${() => {
-                              if (this.busy) return;
-                              return this.act(async () => {
-                                this.slackResult = '';
-                                this.slackResult = (
-                                  await testSlackDelivery(
-                                    connection.id,
-                                    this.channel,
-                                    approval
-                                  )
-                                ).message;
-                              });
-                            }}
+                            @click=${() => this.sendTest(connection, approval)}
                             >${approval ? 'Test approval' : 'Send test message'}</sl-button
                           >`
                       )}
-                      <p role="status">${this.slackResult}</p>`
+                      <p role="status">
+                        ${test?.delivery ? deliveryDescription(test.delivery) : test?.message}${test?.retrying ? ' · Could not refresh delivery status. Retrying…' : nothing}
+                      </p>`
                   : nothing
               }
             `
@@ -540,11 +686,12 @@ export class ChatConnectionsView extends LitElement {
       }
       ${
         this.deliveryConnectionId === connection.id
-          ? html`<div aria-label="My delivery history">
+          ? html`<div class="delivery-history" aria-label="My delivery history">
+              <h3>My delivery history</h3>
               ${
                 this.deliveries.length
                   ? html`<ul>
-                      ${this.deliveries.map((delivery) => html`<li>${delivery.status} · ${parseUTCDate(delivery.created_at).toLocaleString()}${delivery.last_error ? html`<span role="status"> — ${delivery.last_error}</span>` : nothing}</li>`)}
+                      ${this.deliveries.map((delivery) => html`<li>${deliveryDescription(delivery)}</li>`)}
                     </ul>`
                   : html`<p>No deliveries yet.</p>`
               }
@@ -614,6 +761,20 @@ export class ChatConnectionsView extends LitElement {
         padding: var(--sl-spacing-large);
         margin-top: var(--sl-spacing-large);
       }
+      .delivery-history h3 {
+        font-size: var(--sl-font-size-medium);
+        margin: var(--sl-spacing-medium) 0 var(--sl-spacing-x-small);
+      }
+      .delivery-history ul {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .delivery-history li {
+        overflow-wrap: anywhere;
+        padding: var(--sl-spacing-x-small) 0;
+        border-top: 1px solid var(--sl-color-neutral-200);
+      }
       h2 {
         font-size: var(--sl-font-size-large);
         margin: 0;
@@ -641,6 +802,7 @@ export class ChatConnectionsView extends LitElement {
       .endpoint {
         overflow-wrap: anywhere;
       }
+      .delivery-error,
       [role='alert'] {
         color: var(--sl-color-danger-700);
       }

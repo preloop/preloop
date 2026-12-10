@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta
+from typing import Any
 
 import pytest
 from sqlalchemy.orm import Session
@@ -202,3 +203,112 @@ def test_delivery_warning_survives_expiry_and_is_account_scoped(
     assert not crud_approval_request.stats_by_account(
         db_session, account_id=str(uuid.uuid4())
     )["has_native_delivery_warning"]
+
+
+def test_chat_receipts_distinguish_missed_and_delivered_requests(
+    db_session: Session, account: models.Account
+) -> None:
+    """A watcher may be pending or fail an edit after the post was received."""
+    from preloop.models.crud import crud_chat
+
+    requests = crud_approval_request.get_multi_by_account(
+        db_session, account_id=str(account.id)
+    )
+    pending = next(row for row in requests if row.status == "pending")
+    expired = next(row for row in requests if row.status == "expired")
+    connection = crud_chat.connections.create(
+        db_session,
+        obj_in=dict(
+            account_id=account.id,
+            name="Workspace",
+            provider="slack",
+            workspace_id="TEXAMPLE",
+            credentials_encrypted="fixture",
+        ),
+    )
+
+    def receipt(request_id: uuid.UUID, suffix: str, **fields: Any) -> models.ChatWork:
+        """Create a worker receipt in this account for a single destination."""
+        return crud_chat.work.create(
+            db_session,
+            obj_in={
+                "connection_id": connection.id,
+                "account_id": account.id,
+                "event_id": f"approval:{request_id}:{suffix}",
+                "external_user_id": suffix,
+                "payload": {"slack_approval": str(request_id)},
+                **fields,
+            },
+        )
+
+    reason = "Slack rejected the connection credential. Reconnect Slack."
+    first = receipt(pending.id, "channel", status="failed", last_error=reason)
+    receipt(pending.id, "user", status="failed", last_error=reason)
+    receipt(expired.id, "user", status="failed", last_error=reason)
+    ids = [row.id for row in requests]
+    assert crud_approval_request.chat_delivery_states(db_session, account.id, ids) == {
+        expired.id: "failed",
+        pending.id: "failed",
+    }
+    failures = crud_approval_request.pending_chat_failures(db_session, account.id)
+    assert len(failures) == 1
+    assert (failures[0]["provider"], failures[0]["count"], failures[0]["reason"]) == (
+        "slack",
+        1,
+        reason,
+    )
+    assert failures[0]["since"].replace(tzinfo=None) == first.updated_at
+    assert (
+        crud_approval_request.chat_delivery_states(db_session, uuid.uuid4(), ids) == {}
+    )
+
+    sent = receipt(
+        pending.id, "second", status="pending", provider_message_id="message"
+    )
+    assert crud_approval_request.chat_delivery_states(
+        db_session, account.id, [pending.id]
+    ) == {pending.id: "sent"}
+    assert crud_approval_request.pending_chat_failures(db_session, account.id) == []
+    crud_chat.work.update(
+        db_session,
+        db_obj=sent,
+        obj_in={"status": "failed", "last_error": "Edit failed"},
+    )
+    assert crud_approval_request.chat_delivery_states(
+        db_session, account.id, [pending.id]
+    ) == {pending.id: "sent"}
+    receipt(
+        expired.id,
+        "late",
+        status="delivered",
+        provider_message_id="closed",
+        payload={"slack_approval": str(expired.id), "posted_after_expiry": True},
+    )
+    assert crud_approval_request.chat_delivery_states(
+        db_session, account.id, [expired.id]
+    ) == {expired.id: "late"}
+    # A legacy message ID does not say whether the first post was the expiry notice.
+    deadline = datetime.utcnow() - timedelta(hours=2)
+    crud_approval_request.update(
+        db_session, db_obj=expired, obj_in={"expires_at": deadline}
+    )
+    legacy = receipt(
+        expired.id, "legacy", status="delivered", provider_message_id="old"
+    )
+    assert (
+        crud_approval_request.chat_delivery_states(db_session, account.id, [expired.id])
+        == {}
+    )
+    crud_chat.work.update(
+        db_session,
+        db_obj=legacy,
+        obj_in={
+            "payload": {
+                "slack_approval": str(expired.id),
+                "delivered_at": (deadline - timedelta(seconds=3)).isoformat() + "Z",
+            }
+        },
+    )
+    assert crud_approval_request.chat_delivery_states(
+        db_session, account.id, [expired.id]
+    ) == {expired.id: "sent"}

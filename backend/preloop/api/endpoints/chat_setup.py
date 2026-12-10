@@ -32,7 +32,7 @@ from preloop.api.auth.permissions import has_permission
 from preloop.models import models
 from preloop.models.crud import crud_chat
 from preloop.models.crud.chat import SlackConnectionConflictError
-from preloop.models.db.session import get_db_session
+from preloop.models.db.session import end_read_transaction, get_db_session
 from preloop.services.chat_providers import (
     ChatProviderConfig,
     ChatProviderError,
@@ -41,6 +41,7 @@ from preloop.services.chat_providers import (
 from preloop.services.chat_setup import (
     discover,
     install_discord,
+    slack_channel_name,
     slack_manifest,
     SLACK_BOT_SCOPES,
 )
@@ -566,6 +567,12 @@ def test_slack_delivery(
         raise HTTPException(
             422, "Link your account for a DM or enter a Slack channel ID"
         )
+    channel_name = None
+    if payload.channel_id:
+        config = provider_config(connection)
+        end_read_transaction(db)
+
+        channel_name = from_thread.run(slack_channel_name, config, payload.channel_id)
     if not payload.approval:
 
         async def send() -> None:
@@ -589,7 +596,16 @@ def test_slack_delivery(
             raise HTTPException(422, str(exc)) from exc
         except (httpx.HTTPError, TimeoutError) as exc:
             raise HTTPException(422, "Could not reach Slack. Try again.") from exc
-        return {"message": "Test message sent."}
+        destination = (
+            (
+                f"#{channel_name}"
+                if channel_name
+                else f"Slack channel {payload.channel_id}"
+            )
+            if payload.channel_id
+            else f"DM to {identity.external_user_id}"
+        )
+        return {"message": f"Test message sent to {destination}."}
     workflow = crud_approval_workflow.get_default(db, str(user.account_id))
     if not workflow:
         raise HTTPException(
@@ -631,18 +647,20 @@ def test_slack_delivery(
             "Your account is not an eligible approver of the default workflow. "
             "Enter a Slack channel ID to test delivery to its approvers.",
         )
-    crud_chat.receive(
+    row = crud_chat.receive(
         db,
         connection=connection,
+        user_id=user.id,
         event_id=f"slack-test:{request.id}",
         external_user_id=identity.external_user_id if identity else "",
         payload={
             "slack_approval": str(request.id),
             "channel_id": payload.channel_id,
+            "channel_name": channel_name,
             **({} if payload.channel_id else {"actor_id": str(user.id)}),
         },
     )
-    return {"message": "Test approval queued for the chat worker."}
+    return {"message": "Sending test approval…", "delivery_id": str(row.id)}
 
 
 @router.post("/slack/oauth")

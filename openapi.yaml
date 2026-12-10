@@ -31705,6 +31705,7 @@ paths:
       tags:
       - Chat
       summary: List Deliveries
+      description: Show this member's delivery history, or poll one specific test.
       operationId: list_deliveries_api_v1_chat_connections__connection_id__deliveries_get
       security:
       - bearerAuth: []
@@ -31716,6 +31717,15 @@ paths:
           type: string
           format: uuid
           title: Connection Id
+      - name: delivery_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Delivery Id
       responses:
         '200':
           description: Successful Response
@@ -40536,6 +40546,15 @@ components:
         status:
           type: string
           title: Status
+        chat_delivery_status:
+          anyOf:
+          - type: string
+            enum:
+            - sent
+            - failed
+            - late
+          - type: 'null'
+          title: Chat Delivery Status
         requested_at:
           type: string
           format: date-time
@@ -40917,6 +40936,11 @@ components:
           - type: 'null'
           title: Avg Response Minutes
           description: Mean request-to-decision time of decided requests.
+        chat_delivery_failures:
+          items:
+            $ref: '#/components/schemas/ChatDeliveryFailure'
+          type: array
+          title: Chat Delivery Failures
         has_native_delivery_warning:
           type: boolean
           title: Has Native Delivery Warning
@@ -44628,6 +44652,29 @@ components:
       - checkpoints_verified
       title: ChainVerifyRead
       description: Verdict of a server side walk over a range of the chain.
+    ChatDeliveryFailure:
+      properties:
+        provider:
+          type: string
+          title: Provider
+        count:
+          type: integer
+          title: Count
+        since:
+          type: string
+          format: date-time
+          title: Since
+        reason:
+          type: string
+          title: Reason
+      type: object
+      required:
+      - provider
+      - count
+      - since
+      - reason
+      title: ChatDeliveryFailure
+      description: Pending approvals that could not be posted to a chat provider.
     CheckMatch:
       properties:
         rule:

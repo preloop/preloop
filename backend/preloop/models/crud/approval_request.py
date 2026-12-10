@@ -73,8 +73,122 @@ def _escape_like(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def _sent_before_deadline(value: str | None, deadline: datetime) -> bool:
+    """Compare a worker-stamped UTC receipt with the request's naive UTC deadline."""
+    if not value:
+        return False
+    try:
+        posted = datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    if posted.tzinfo:
+        posted = posted.astimezone(timezone.utc).replace(tzinfo=None)
+    return posted < deadline
+
+
 class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
     """CRUD operations for ApprovalRequest model."""
+
+    def _chat_receipts(self, db: Session, account_id: UUID) -> Query:
+        """Join notification work to its request, within the owning account."""
+        work = models.ChatWork
+        request_id = func.coalesce(
+            work.payload["slack_approval"].as_string(),
+            work.payload["approval_request_id"].as_string(),
+        )
+        return (
+            db.query(self.model.id)
+            .join(work, request_id == cast(self.model.id, Text))
+            .filter(
+                self.model.account_id == account_id,
+                work.account_id == account_id,
+                or_(
+                    work.event_id.like("approval:%"), work.event_id.like("slack-test:%")
+                ),
+            )
+        )
+
+    def chat_delivery_states(
+        self, db: Session, account_id: UUID, request_ids: list[UUID]
+    ) -> dict[UUID, str]:
+        """Classify confirmed posts and definitive failures for one page."""
+        if not request_ids:
+            return {}
+        work = models.ChatWork
+        posted = work.provider_message_id.is_not(None)
+        late = func.coalesce(work.payload["posted_after_expiry"].as_boolean(), False)
+        rows = (
+            self._chat_receipts(db, account_id)
+            .filter(self.model.id.in_(request_ids))
+            .group_by(self.model.id)
+            .add_columns(
+                self.model.expires_at,
+                func.bool_or(and_(posted, ~late)),
+                func.min(work.updated_at).filter(posted, ~late),
+                func.min(work.payload["delivered_at"].as_string()).filter(
+                    posted, ~late
+                ),
+                func.bool_or(and_(posted, late)),
+                func.bool_and(work.status.in_(("failed", "cancelled"))),
+            )
+        )
+        result = {}
+        for key, deadline, posted, updated, sent_at, posted_late, failed in rows:
+            # Old channel receipts have a message ID but no first-post timestamp.
+            # An update before the deadline also proves that the post existed then.
+            if posted and (
+                deadline is None
+                or updated < deadline
+                or _sent_before_deadline(sent_at, deadline)
+            ):
+                result[key] = "sent"
+            elif posted_late and not posted:
+                result[key] = "late"
+            elif failed and not posted:
+                result[key] = "failed"
+        return result
+
+    def pending_chat_failures(
+        self, db: Session, account_id: UUID
+    ) -> list[dict[str, Any]]:
+        """Count pending requests whose every delivery to a provider failed."""
+        work, conn = models.ChatWork, models.ChatConnection
+        failures = (
+            self._chat_receipts(db, account_id)
+            .join(conn, conn.id == work.connection_id)
+            .filter(self.model.status == "pending", conn.account_id == account_id)
+            .group_by(self.model.id, conn.provider)
+            .having(
+                func.bool_and(
+                    and_(
+                        work.provider_message_id.is_(None),
+                        work.status.in_(("failed", "cancelled")),
+                    )
+                )
+            )
+            .add_columns(
+                conn.provider,
+                func.min(work.updated_at).label("since"),
+                func.min(work.last_error).label("reason"),
+            )
+            .subquery()
+        )
+        return [
+            dict(
+                provider=provider,
+                reason=reason or "Check the connection and send a test approval.",
+                since=since.replace(tzinfo=timezone.utc),
+                count=count,
+            )
+            for provider, reason, since, count in db.query(
+                failures.c.provider,
+                failures.c.reason,
+                func.min(failures.c.since),
+                func.count(),
+            )
+            .group_by(failures.c.provider, failures.c.reason)
+            .order_by(func.min(failures.c.since))
+        ]
 
     def requiring_credential_check(
         self,
