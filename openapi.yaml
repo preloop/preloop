@@ -12158,7 +12158,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/AccessRuleResponse'
         '409':
-          description: An identical active access rule already exists
+          description: Access rule conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessRuleConflict'
         '422':
           description: Validation Error
           content:
@@ -12203,7 +12207,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/AccessRuleResponse'
         '409':
-          description: An identical active access rule already exists
+          description: Access rule conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessRuleConflict'
         '422':
           description: Validation Error
           content:
@@ -36725,6 +36733,19 @@ components:
       - models
       title: AIModelsUsageOverviewResponse
       description: Usage counters for callers that already have a model inventory.
+    AccessRuleConflict:
+      properties:
+        detail:
+          anyOf:
+          - $ref: '#/components/schemas/DuplicateAccessRuleDetail'
+          - type: string
+          title: Detail
+      type: object
+      required:
+      - detail
+      title: AccessRuleConflict
+      description: Duplicate rule details, or a message if the insertion position
+        changed.
     AccessRuleCreate:
       properties:
         action:
@@ -51285,6 +51306,26 @@ components:
       - action
       title: DraftToolRule
       description: Unsaved rule with the same actions as a tool access rule.
+    DuplicateAccessRuleDetail:
+      properties:
+        code:
+          type: string
+          const: duplicate_access_rule
+          title: Code
+        message:
+          type: string
+          title: Message
+        rule_id:
+          type: string
+          format: uuid
+          title: Rule Id
+      type: object
+      required:
+      - code
+      - message
+      - rule_id
+      title: DuplicateAccessRuleDetail
+      description: Human-readable conflict with the ID of the matching active rule.
     EffectivePublicationPolicy:
       properties:
         mode:
@@ -52668,6 +52709,25 @@ components:
       - exit_code
       title: ExitReport
       description: Exit status from the operating system.
+    ExpectedRule:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        action:
+          type: string
+          enum:
+          - allow
+          - require_approval
+          - deny
+          title: Action
+      type: object
+      required:
+      - id
+      - action
+      title: ExpectedRule
+      description: The sole every-call rule a user reviewed before a bulk edit.
     ExtensionAggregate:
       properties:
         agent_kind:
@@ -71367,6 +71427,11 @@ components:
             type: string
           type: array
           title: Excluded Tools
+        excluded_reasons:
+          additionalProperties:
+            type: string
+          type: object
+          title: Excluded Reasons
         uncertain_tools:
           items:
             type: string
@@ -74233,6 +74298,17 @@ components:
           maxItems: 5000
           minItems: 1
           title: Rules
+        expected_rules:
+          anyOf:
+          - additionalProperties:
+              anyOf:
+              - $ref: '#/components/schemas/ExpectedRule'
+              - type: 'null'
+            type: object
+          - type: 'null'
+          title: Expected Rules
+          description: For a bulk edit, the reviewed every-call rule per tool, or
+            null if none.
         approval_workflow_id:
           anyOf:
           - type: string
@@ -74274,6 +74350,7 @@ components:
           type: string
           enum:
           - created
+          - updated
           - exists
           title: Status
         summary:
@@ -79660,6 +79737,10 @@ components:
       description: Counts of stored tool evidence. No values, paths or text.
     ToolRuleIndexRow:
       properties:
+        shadowed:
+          type: boolean
+          title: Shadowed
+          default: false
         managed_agent_name:
           anyOf:
           - type: string
@@ -79668,6 +79749,10 @@ components:
         missing_tool:
           type: boolean
           title: Missing Tool
+          default: false
+        free_form_code:
+          type: boolean
+          title: Free Form Code
           default: false
         upstream_name:
           anyOf:
@@ -79740,6 +79825,10 @@ components:
         missing_tool:
           type: boolean
           title: Missing Tool
+          default: false
+        free_form_code:
+          type: boolean
+          title: Free Form Code
           default: false
         upstream_name:
           anyOf:

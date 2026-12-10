@@ -253,6 +253,31 @@ describe('ToolListItem – justification settings', () => {
       .trim();
   }
 
+  it('links ruleless MCP tools to the server policy that governs unmatched calls', async () => {
+    stubApi();
+    const el = await createItem();
+    el.tool = {
+      ...el.tool,
+      source: 'mcp',
+      source_id: 'server-1',
+      source_name: 'Records',
+    };
+    el.expanded = true;
+    await el.updateComplete;
+    expect(ruleSummaryText(el)).to.equal('No active rules');
+    const editor = el.shadowRoot!.querySelector('governance-rule-set-editor')!;
+    await editor.updateComplete;
+    expect(
+      editor.shadowRoot!.querySelector('.empty-rules')?.textContent
+    ).not.to.contain('allowed');
+    expect(
+      editor.shadowRoot!.querySelector('.rules-hint a')?.getAttribute('href')
+    ).to.equal('/console/policies?server=server-1');
+    el.tool = { ...el.tool, approval_workflow_id: 'workflow-1' };
+    await el.updateComplete;
+    expect(ruleSummaryText(el)).to.equal('Approval required');
+  });
+
   it('says a ruleless native tool asks a human when the account default is on', async () => {
     stubApi();
     const el = await createNativeItem({ is_enabled: true }, true);

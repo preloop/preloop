@@ -8,6 +8,9 @@
  * shape whichever way the rule was made.
  */
 
+export const CODE_RULE_GUIDANCE =
+  'Rules cannot reliably distinguish reads from writes in free-form code, so choose whether to require approval for every call or allow every call.';
+
 /** One argument path a condition can read, from a tool's input schema. */
 export interface SchemaPath {
   path: string;

@@ -454,6 +454,15 @@ export class ToolListItem extends LitElement {
           >${effect ? `No rules · ${effect}` : 'No rules'}</span
         >`;
       }
+      if (this.tool.source === 'mcp') {
+        return html`<span class="no-rules"
+          >${
+            this.tool.is_enabled && this.tool.approval_workflow_id
+              ? 'Approval required'
+              : 'No active rules'
+          }</span
+        >`;
+      }
       if (this.tool.is_enabled) {
         return html`<span class="no-rules">No rules (allow all)</span>`;
       }
@@ -556,6 +565,11 @@ export class ToolListItem extends LitElement {
     if (!this.tool.is_enabled) {
       return 'No access rules configured. All calls to this tool are blocked (tool disabled).';
     }
+    if (this.tool.source === 'mcp') {
+      return this.tool.approval_workflow_id
+        ? 'The configured workflow requires approval for every call.'
+        : 'No tool-specific access rules configured.';
+    }
     if (this._isNativeTool() && this.accountAsksByDefault === null) {
       return 'No access rules configured.';
     }
@@ -619,6 +633,7 @@ export class ToolListItem extends LitElement {
           .toolName=${this.tool.name}
           .serverName=${this.tool.source === 'mcp' ? this.tool.source_name : ''}
           .serverId=${this.tool.source === 'mcp' ? this.tool.source_id || '' : ''}
+          .freeFormCode=${this.tool.free_form_code === true}
           .toolSchema=${this._toolSchema()}
           .rules=${this.accessRules}
           .workflows=${this.policies}

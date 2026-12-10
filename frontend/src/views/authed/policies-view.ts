@@ -3,7 +3,13 @@ import {
   approvalRuleHref,
   isUnmatchedHookCall,
 } from '../../utils/approval-question';
+import {
+  serverCoverage,
+  type ServerCoverage,
+  type ToolCoverage,
+} from '../../utils/policy-tool-coverage';
 import { parseDocument } from 'yaml';
+import { CODE_RULE_GUIDANCE } from '../../utils/rule-words';
 import { REST_API_PREFIX } from '../../api-path';
 import { ConsoleStatus } from '../../controllers/console-status';
 import '../../components/approval-readiness';
@@ -29,6 +35,7 @@ import {
   patchModelIORule,
   deleteModelIORule,
   createAccessRule,
+  DuplicateAccessRuleError,
   updateAccessRule,
   deleteAccessRule,
   getUserProfile,
@@ -284,6 +291,8 @@ export class PoliciesView extends LitElement {
   @state() private _rulePageSize = 25;
   /** Free text over the rule name, target and condition (F-05). */
   @state() private _ruleQuery = '';
+  @state() private _ruleServer = '';
+  private _savedDefaults: Record<string, unknown> | null = null;
   /** One decision, or '' for all (F-05). */
   @state() private _ruleDecision = '';
   @state() private _ruleFilter:
@@ -316,9 +325,9 @@ export class PoliciesView extends LitElement {
   @state() private _modelIORules: ModelIORule[] = [];
   @state() private _showModelIODialog = false;
   @state() private _editingModelIOId: string | null = null;
-  @state() private _editingAccessRuleId: string | null = null;
+  @state() private _editingAccessRule: AccessRule | null = null;
   @state() private _savingModelIO = false;
-  @state() private _ruleDialogError = '';
+  @state() private _ruleDialogError: string | DuplicateAccessRuleError = '';
   @state() private _modelIOForm = {
     id: '',
     ruleType: 'model' as 'tool' | 'model',
@@ -468,8 +477,78 @@ export class PoliciesView extends LitElement {
         border-bottom: 1px solid var(--console-hairline);
         padding-bottom: var(--sl-spacing-large);
         margin-bottom: var(--sl-spacing-large);
+      }
+
+      .default-controls {
         display: grid;
         gap: var(--sl-spacing-medium);
+      }
+
+      .policy-defaults summary,
+      .condition-reference summary {
+        cursor: pointer;
+        color: var(--console-meta-color);
+      }
+
+      .server-row {
+        display: grid;
+        grid-template-columns: minmax(140px, 1fr) 2fr auto;
+        gap: var(--sl-spacing-small);
+        align-items: center;
+        width: 100%;
+        min-height: 48px;
+        border: 0;
+        border-bottom: 1px solid var(--console-hairline);
+        background: transparent;
+        color: inherit;
+        text-align: left;
+        font: inherit;
+        cursor: pointer;
+      }
+
+      .server-row:hover {
+        background: var(--console-hover-tint);
+      }
+      .coverage-counts {
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+      }
+      .source-heading {
+        margin: var(--sl-spacing-medium) 0;
+      }
+      .condition-reference {
+        margin-bottom: var(--sl-spacing-small);
+      }
+      @media (max-width: 640px) {
+        .server-row {
+          grid-template-columns: 1fr auto;
+          padding-block: 8px;
+        }
+        .server-row .coverage-counts {
+          grid-row: 2;
+          grid-column: 1 / -1;
+        }
+        .access-rule-card .access-rule-header {
+          flex-direction: column;
+          align-items: stretch;
+        }
+        .access-rule-info,
+        .access-rule-actions {
+          flex-wrap: wrap;
+        }
+        .access-rule-info {
+          min-width: 0;
+          overflow-wrap: anywhere;
+        }
+        .rule-menu {
+          margin-left: auto;
+        }
+        .rule-search-row .rule-search,
+        .rule-search-row .rule-decision {
+          width: 100%;
+          flex: 1 1 100%;
+          min-width: 0;
+        }
       }
 
       /* Access Policies Tab */
@@ -1108,6 +1187,7 @@ export class PoliciesView extends LitElement {
       // Profile unavailable: fall through and let the API answer.
     }
     await this.loadData();
+    if (!this._error) this._openRuleLink(new URLSearchParams(location.search));
     const id = new URLSearchParams(location.search).get('from_approval');
     if (id && !this._error) {
       try {
@@ -1174,6 +1254,38 @@ export class PoliciesView extends LitElement {
     }
   }
 
+  /** A query-only link in the Policies editor reuses the mounted view. */
+  onAfterEnter(location: RouterLocation): void {
+    if (!this._loading && !this._permissionDenied && !this._error)
+      this._openRuleLink(location.searchParams);
+  }
+
+  private _openRuleLink(params: URLSearchParams): void {
+    const ruleId = params.get('rule');
+    const toolRule = ruleId
+      ? this._toolAccessRules.find((rule) => rule.accessRuleId === ruleId)
+      : undefined;
+    if (ruleId && !toolRule) {
+      showToast('This rule could not be found.', 'warning');
+      return;
+    }
+    const server = toolRule?.sourceId || params.get('server') || '';
+    if (!server && !toolRule) {
+      this._ruleServer = '';
+      return;
+    }
+    this._ruleFilter = 'all';
+    this._rulePage = 0;
+    this._ruleQuery = '';
+    this._ruleDecision = '';
+    const exists = this._tools.some(
+      (tool) =>
+        !tool.missing_tool && tool.source === 'mcp' && tool.source_id === server
+    );
+    this._ruleServer = server === 'other' || exists ? server : '';
+    if (toolRule) this.openModelIODialog({ toolRule });
+  }
+
   private _approvalRulePosition?: {
     before_approval_rule_id: string;
     before_rule_action: AccessRule['action'];
@@ -1238,7 +1350,12 @@ export class PoliciesView extends LitElement {
             accessRule: rule,
           }));
         }
-        if (!tool.config_id) {
+        if (
+          !tool.config_id ||
+          (tool.source === 'mcp' &&
+            tool.is_enabled &&
+            !tool.approval_workflow_id)
+        ) {
           return [];
         }
         return [
@@ -1273,6 +1390,7 @@ export class PoliciesView extends LitElement {
   }
 
   private async _refreshCurrentExport(): Promise<boolean> {
+    this._savedDefaults = null;
     try {
       const response = await fetchWithAuth(
         REST_API_PREFIX + '/policies/export?format=yaml'
@@ -1284,6 +1402,7 @@ export class PoliciesView extends LitElement {
       }
       this._currentExportYaml = await response.text();
       this._currentExportFailed = false;
+      this._savedDefaults = this._policyDefaults(this._currentExportYaml);
       // An edited draft is the user's work: only resync when it is untouched.
       if (!this._yamlDirty) {
         this._yamlDraft = this._currentExportYaml;
@@ -1365,11 +1484,11 @@ export class PoliciesView extends LitElement {
     this._approvalRulePosition = undefined;
     this._argumentConditions = [];
     this._ruleDialogError = '';
-    this._editingAccessRuleId = null;
+    this._editingAccessRule = null;
     if (rule && 'toolRule' in rule) {
       const toolRule = rule.toolRule;
       this._editingModelIOId = null;
-      this._editingAccessRuleId = toolRule.accessRuleId;
+      this._editingAccessRule = toolRule.accessRule;
       const workflowName =
         this._approvalPolicies.find(
           (policy) => policy.id === toolRule.workflowId
@@ -1379,10 +1498,7 @@ export class PoliciesView extends LitElement {
         ruleType: 'tool',
         toolName: toolRule.toolValue,
         action: toolRule.action,
-        toolExpression:
-          toolRule.condition && toolRule.condition !== '(condition set)'
-            ? toolRule.condition
-            : '',
+        toolExpression: toolRule.accessRule?.condition_expression ?? '',
         enabled: toolRule.isEnabled,
         approvalWorkflow: workflowName,
         conditionMode: 'custom',
@@ -1443,12 +1559,14 @@ export class PoliciesView extends LitElement {
   }
 
   private closeModelIODialog() {
+    if (new URLSearchParams(location.search).has('rule'))
+      this._setServerLocation(this._ruleServer);
     this._showModelIODialog = false;
     this._argumentConditions = [];
     this._approvalTool = null;
     this._approvalRulePosition = undefined;
     this._editingModelIOId = null;
-    this._editingAccessRuleId = null;
+    this._editingAccessRule = null;
     this._ruleDialogError = '';
   }
 
@@ -1713,10 +1831,17 @@ export class PoliciesView extends LitElement {
         });
         configId = created.id;
       }
+      const saved = this._editingAccessRule;
+      const sameCondition =
+        saved && form.toolExpression === (saved.condition_expression ?? '');
       const payload = {
         action,
-        condition_expression: form.toolExpression.trim() || null,
-        condition_type: conditionTypeFor(form.toolExpression),
+        condition_expression: sameCondition
+          ? saved.condition_expression
+          : form.toolExpression.trim() || null,
+        condition_type: sameCondition
+          ? saved.condition_type
+          : conditionTypeFor(form.toolExpression),
         is_enabled: form.enabled,
         ...this._approvalRulePosition,
         approval_workflow_id:
@@ -1726,15 +1851,18 @@ export class PoliciesView extends LitElement {
               )?.id || null
             : null,
       };
-      if (this._editingAccessRuleId) {
-        await updateAccessRule(this._editingAccessRuleId, payload);
+      if (saved) {
+        await updateAccessRule(saved.id, payload);
       } else if (configId) {
         await createAccessRule(configId, payload);
       }
       this.closeModelIODialog();
       await this.loadData();
     } catch (err: any) {
-      this._ruleDialogError = err.message || 'Failed to save tool rule';
+      this._ruleDialogError =
+        err instanceof DuplicateAccessRuleError
+          ? err
+          : err.message || 'Failed to save tool rule';
     } finally {
       this._savingModelIO = false;
     }
@@ -2169,25 +2297,37 @@ export class PoliciesView extends LitElement {
     </section>`;
   }
 
-  private _renderDefaults() {
-    let defaults: Record<string, any> = {};
-    let invalid = false;
+  private _policyDefaults(yaml: string): Record<string, unknown> | null {
+    if (!yaml.trim()) return null;
     try {
-      const doc = parseDocument(this._yamlDraft);
-      invalid = doc.errors.length > 0;
-      defaults = doc.toJS()?.defaults || {};
+      const doc = parseDocument(yaml);
+      return doc.errors.length ? null : doc.toJS()?.defaults || {};
     } catch {
-      invalid = true;
+      return null;
     }
+  }
+
+  private _savedToolFallback(): ToolCoverage {
+    const defaults = this._savedDefaults;
+    if (!defaults || defaults.require_approval_for_new_tools) return 'default';
+    if (defaults.unknown_tools === 'require_approval') {
+      return this._approvalPolicies.some(
+        (w) => w.name === defaults.default_approval_workflow
+      )
+        ? 'require_approval'
+        : 'deny';
+    }
+    return defaults.unknown_tools === 'deny' ? 'deny' : 'allow';
+  }
+
+  private _renderDefaults() {
+    const draft = this._yamlDirty
+      ? this._policyDefaults(this._yamlDraft)
+      : this._savedDefaults;
+    const defaults = draft || {};
     const disabled =
-      invalid || this._yamlUnavailable || !this._canManagePolicies;
-    return html`<section
-      class="policy-defaults"
-      id="policy-defaults"
-      tabindex="-1"
-      aria-labelledby="policy-defaults-title"
-    >
-      <h3 id="policy-defaults-title">Unlisted MCP tools</h3>
+      !draft || this._yamlUnavailable || !this._canManagePolicies;
+    const controls = html`<div class="default-controls">
       <p class="model-io-hint">
         Apply to MCP tools when no rule matches. Native tools keep their client
         permission decision.
@@ -2217,11 +2357,11 @@ export class PoliciesView extends LitElement {
           ? html` <sl-select
               label="Default approval workflow"
               data-testid="defaults-workflow"
-              .value=${defaults.default_approval_workflow || ''}
+              .value=${encodeURIComponent(String(defaults.default_approval_workflow || ''))}
               ?disabled=${disabled}
-              @sl-change=${(event: Event) => this._setDefaults('default_approval_workflow', (event.target as HTMLSelectElement).value)}
+              @sl-change=${(event: Event) => this._setDefaults('default_approval_workflow', decodeURIComponent((event.target as HTMLSelectElement).value))}
             >
-              ${this._approvalPolicies.map((workflow) => html`<sl-option value=${workflow.name}>${workflow.name}</sl-option>`)}
+              ${this._approvalPolicies.map((workflow) => html`<sl-option value=${encodeURIComponent(workflow.name)}>${workflow.name}</sl-option>`)}
             </sl-select>`
           : nothing
       }
@@ -2235,7 +2375,14 @@ export class PoliciesView extends LitElement {
           >Review and save in YAML</sl-button
         >
       </p>
-    </section>`;
+    </div>`;
+    return html`<details class="policy-defaults" id="policy-defaults">
+      <summary>
+        Unlisted MCP tools ·
+        ${draft ? ruleActionLabel(String(defaults.unknown_tools || 'allow')) : 'Default unavailable'}${defaults.require_approval_for_new_tools ? ' · Approval on first use' : ''}${this._yamlDirty ? ' (draft)' : ''}
+      </summary>
+      ${controls}
+    </details>`;
   }
 
   /** Navigate to the existing policy editor without replacing its draft. */
@@ -2251,8 +2398,9 @@ export class PoliciesView extends LitElement {
     await this.updateComplete;
     if (focusDefaults) {
       const section =
-        this.shadowRoot?.querySelector<HTMLElement>('#policy-defaults');
-      section?.focus();
+        this.shadowRoot?.querySelector<HTMLDetailsElement>('#policy-defaults');
+      if (section) section.open = true;
+      section?.querySelector('summary')?.focus();
       section?.scrollIntoView({ block: 'nearest' });
     }
   }
@@ -2760,21 +2908,102 @@ export class PoliciesView extends LitElement {
 
   /** The rules the search and the decision filter leave. */
   private filteredRules<
-    T extends { id: string; target: string; condition: string; action: string },
+    T extends {
+      id: string;
+      target: string;
+      condition: string;
+      action: string;
+      toolRule: ToolAccessRule | null;
+    },
   >(rules: T[]): T[] {
     const query = this._ruleQuery.trim().toLowerCase();
-    return rules.filter(
-      (rule) =>
+    return rules.filter((rule) => {
+      const tool = rule.toolRule;
+      return (
         (!this._ruleDecision || rule.action === this._ruleDecision) &&
         (!query ||
-          `${rule.id} ${rule.target} ${rule.condition}`
-            .toLowerCase()
-            .includes(query))
-    );
+          [
+            rule.id,
+            rule.target,
+            rule.condition,
+            tool?.sourceName,
+            tool?.accessRule?.description,
+          ].some((text) => text?.toLowerCase().includes(query)))
+      );
+    });
+  }
+
+  private _coverageLabel(group: ServerCoverage): string {
+    const counts = group.counts;
+    return [
+      `${group.total} ${group.total === 1 ? 'tool' : 'tools'}`,
+      `${counts.require_approval} require approval`,
+      `${counts.allow} allowed`,
+      `${counts.deny} denied`,
+      counts.conditional && `${counts.conditional} conditional`,
+      counts.disabled && `${counts.disabled} disabled`,
+      counts.unavailable && `${counts.unavailable} unavailable`,
+      counts.default && `${counts.default} follow default`,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  }
+
+  private _setServerLocation(server: string): void {
+    const url = new URL(location.href);
+    url.searchParams.delete('rule');
+    if (server) url.searchParams.set('server', server);
+    else url.searchParams.delete('server');
+    history.replaceState(history.state, '', url);
+  }
+
+  private async _selectRuleServer(server: string): Promise<void> {
+    const previous = this._ruleServer;
+    this._ruleServer = server;
+    this._setServerLocation(server);
+    this._rulePage = 0;
+    await this.updateComplete;
+    const selector = server
+      ? '[data-testid="all-servers"]'
+      : `[data-server="${CSS.escape(previous)}"]`;
+    this.shadowRoot?.querySelector<HTMLElement>(selector)?.focus();
+  }
+
+  private _serverRow(id: string, name: string, counts: string) {
+    return html`<button
+      type="button"
+      class="server-row"
+      data-server=${id}
+      @click=${() => this._selectRuleServer(id)}
+    >
+      <strong>${name}</strong><span class="coverage-counts">${counts}</span>
+      <sl-icon name="chevron-right" aria-hidden="true"></sl-icon>
+    </button>`;
   }
 
   private renderRulesTab() {
-    const rules = this.filteredRules(this.unifiedRules());
+    const groups = serverCoverage(this._tools, this._savedToolFallback());
+    const all = this.unifiedRules();
+    const groupOf = (rule: (typeof all)[number]) =>
+      rule.toolRule?.source === 'mcp' &&
+      groups.has(rule.toolRule.sourceId || '')
+        ? rule.toolRule.sourceId
+        : 'other';
+    const selected = this._ruleServer;
+    const group = groups.get(selected);
+    const inGroup = selected
+      ? all.filter((rule) => groupOf(rule) === selected)
+      : all;
+    const rules = this.filteredRules(inGroup);
+    const searching = Boolean(this._ruleQuery.trim() || this._ruleDecision);
+    const browse =
+      groups.size > 0 &&
+      !selected &&
+      !searching &&
+      (this._ruleFilter === 'all' || this._ruleFilter === 'tools');
+    const others = browse
+      ? all.filter((rule) => groupOf(rule) === 'other').length
+      : 0;
     return html`
       ${guard(
         [
@@ -2790,7 +3019,7 @@ export class PoliciesView extends LitElement {
           data-testid="rule-search"
           size="small"
           clearable
-          placeholder="Search rules, tools or conditions"
+          placeholder="Search rules, tools or servers"
           label="Search rules"
           class="rule-search"
           .value=${this._ruleQuery}
@@ -2805,7 +3034,7 @@ export class PoliciesView extends LitElement {
           data-testid="rule-decision"
           size="small"
           clearable
-          placeholder="Any decision"
+          placeholder="Any rule decision"
           label="Decision"
           class="rule-decision"
           .value=${this._ruleDecision}
@@ -2831,6 +3060,8 @@ export class PoliciesView extends LitElement {
               aria-pressed=${this._ruleFilter === filter ? 'true' : 'false'}
               @click=${() => {
                 this._ruleFilter = filter;
+                this._ruleServer = '';
+                this._setServerLocation('');
                 this._rulePage = 0;
               }}
             >
@@ -2847,29 +3078,89 @@ export class PoliciesView extends LitElement {
           `
         )}
       </div>
-      <p class="model-io-hint" data-testid="condition-attributes">
-        Condition attributes:
-        <code>pii.found</code>, <code>pii.types_found</code>,
-        <code>injection.score</code>, <code>moderation.flagged</code>,
-        <code>model.id</code> (Preloop model UUID),
-        <code>model.name</code> (provider model identifier),
-        <code>session.id</code>.
-      </p>
+      <details
+        class="condition-reference model-io-hint"
+        ?hidden=${this._ruleFilter === 'tools' || selected || browse}
+      >
+        <summary>Model condition attributes</summary>
+        <p data-testid="condition-attributes">
+          Condition attributes:
+          <code>pii.found</code>, <code>pii.types_found</code>,
+          <code>injection.score</code>, <code>moderation.flagged</code>,
+          <code>model.id</code> (Preloop model UUID),
+          <code>model.name</code> (provider model identifier),
+          <code>session.id</code>.
+        </p>
+      </details>
       ${
-        rules.length === 0
+        selected
+          ? html`
+              <sl-button
+                size="small"
+                variant="text"
+                data-testid="all-servers"
+                @click=${() => this._selectRuleServer('')}
+                >← All servers</sl-button
+              >
+              <h3 class="source-heading">${group?.name || 'Other rules'}</h3>
+              ${group ? html`<p class="coverage-counts">${this._coverageLabel(group)}</p>` : nothing}
+            `
+          : nothing
+      }
+      ${
+        browse
+          ? html`
+              <h3 class="source-heading">Tool coverage by server</h3>
+              <p class="coverage-counts">
+                ${all.length} ${all.length === 1 ? 'rule' : 'rules'} ·
+                Account-wide settings include the saved default for unmatched
+                calls.
+              </p>
+              ${Array.from(groups.values())
+                .sort(
+                  (a, b) => b.total - a.total || a.name.localeCompare(b.name)
+                )
+                .map((server) =>
+                  this._serverRow(
+                    server.id,
+                    server.name,
+                    this._coverageLabel(server)
+                  )
+                )}
+              ${others ? this._serverRow('other', 'Other rules', `${others} rules`) : nothing}
+            `
+          : nothing
+      }
+      ${
+        !browse && rules.length === 0
           ? html`
               <table-state
-                kind=${this._ruleFilter === 'all' ? 'empty' : 'no-results'}
+                kind=${searching || selected || this._ruleFilter !== 'all' ? 'no-results' : 'empty'}
                 icon="shield-lock"
                 heading=${
-                  this._ruleFilter === 'all'
-                    ? 'No rules yet'
-                    : 'No rules of this kind'
+                  searching
+                    ? 'No matching rules'
+                    : selected
+                      ? 'No rules configured here'
+                      : this._ruleFilter === 'all'
+                        ? 'No rules yet'
+                        : 'No rules of this kind'
                 }
-                message="Describe a change, add a rule, or import YAML. Unlisted MCP tools follow the defaults above."
+                message=${
+                  searching
+                    ? 'Try another search or decision.'
+                    : 'Unlisted MCP tools follow the defaults above.'
+                }
               ></table-state>
             `
-          : html`
+          : nothing
+      }
+      ${
+        !browse && rules.length > 0
+          ? html`
+              <p class="coverage-counts" aria-live="polite">
+                ${rules.length} of ${inGroup.length} rules
+              </p>
               <div class="access-rules-list">
                 ${repeat(
                   this.rulesOnPage(rules),
@@ -2890,7 +3181,9 @@ export class PoliciesView extends LitElement {
                       <div class="access-rule-header">
                         <div class="access-rule-info">
                           <div class="access-rule-name">${rule.id}</div>
-                          <div class="access-rule-source">${rule.target}</div>
+                          <div class="access-rule-source">
+                            ${rule.toolRule?.sourceName || rule.target}
+                          </div>
                           ${
                             rule.toolRule?.missingTool
                               ? html`<div>
@@ -2931,6 +3224,7 @@ export class PoliciesView extends LitElement {
                           ${this.renderRuleMenu(rule)}
                         </div>
                       </div>
+                      ${rule.toolRule?.accessRule?.description ? html`<div class="access-rule-source">${rule.toolRule.accessRule.description}</div>` : nothing}
                       ${this._renderRuleWorkflow(
                         rule.key,
                         rule.action,
@@ -2970,6 +3264,7 @@ export class PoliciesView extends LitElement {
                 }}
               ></table-pagination>
             `
+          : nothing
       }
     `;
   }
@@ -3058,7 +3353,7 @@ export class PoliciesView extends LitElement {
       <sl-dialog
         class="rule-dialog"
         label=${
-          this._editingModelIOId || this._editingAccessRuleId
+          this._editingModelIOId || this._editingAccessRule
             ? 'Edit rule'
             : 'Add rule'
         }
@@ -3296,7 +3591,14 @@ export class PoliciesView extends LitElement {
             ? html`
                 <sl-alert variant="danger" open data-testid="rule-dialog-error">
                   <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
-                  ${this._ruleDialogError}
+                  ${
+                    this._ruleDialogError instanceof DuplicateAccessRuleError
+                      ? html`${this._ruleDialogError.message}
+                          <a href=${this._ruleDialogError.href}
+                            >Open existing rule</a
+                          >`
+                      : this._ruleDialogError
+                  }
                 </sl-alert>
               `
             : ''
@@ -3320,9 +3622,13 @@ export class PoliciesView extends LitElement {
 
   private _renderToolCondition() {
     const form = this._modelIOForm;
+    const tool = this._tools.find(
+      (item) => toolOptionValue(item) === form.toolName
+    );
     return html`
       <div class="form-group">
         <label>When should it fire?</label>
+        ${tool?.free_form_code ? html`<p class="model-io-hint code-guidance">${CODE_RULE_GUIDANCE}</p>` : nothing}
         ${this._argumentConditions.map(
           (condition) =>
             html` <sl-checkbox
@@ -3346,10 +3652,15 @@ export class PoliciesView extends LitElement {
             this._patchModelIOForm({ toolExpression: e.target.value })}
         ></sl-textarea>
         <p class="model-io-hint">
-          Simple matches a field, for example
-          <code>session.id != ''</code>. CEL can call methods and combine
-          checks, for example <code>args.command.contains("rm")</code>. An empty
-          condition applies to every call to this tool.
+          ${
+            tool?.free_form_code
+              ? 'Leave the condition empty to match every call.'
+              : html`Simple matches a field, for example
+                  <code>session.id != ''</code>. CEL can call methods and
+                  combine checks, for example
+                  <code>args.command.contains("rm")</code>. An empty condition
+                  applies to every call to this tool.`
+          }
         </p>
       </div>
     `;

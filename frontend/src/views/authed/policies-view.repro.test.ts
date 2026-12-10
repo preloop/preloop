@@ -264,7 +264,7 @@ describe('Policies page repro', () => {
     const form = (m.element as any)._modelIOForm;
     expect(form.ruleType).to.equal('tool');
     expect(form.toolName).to.equal('shell');
-    expect((m.element as any)._editingAccessRuleId).to.equal('ar-1');
+    expect((m.element as any)._editingAccessRule?.id).to.equal('ar-1');
     const cardEl = m.element.shadowRoot!.querySelector(
       '[data-rule-id="shell"]'
     ) as HTMLElement;

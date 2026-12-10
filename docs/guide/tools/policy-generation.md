@@ -96,10 +96,10 @@ preloop agents starter-policy github --apply --dry-run # validate only
 
 ## Web UI Usage
 
-1. Open **Policies** and click **Describe a change**. The same box opens,
-   already scoped, from a server (the speech-bubble icon in its header) or
-   from a tool (**Describe a rule** under its rules) on the **Tools** page.
-2. Choose the **From Description** or **From Audit Logs** tab
+1. Open **Policies** and click **Describe a change**. For one MCP tool,
+   open its rules on the **Tools** page and choose **Write a rule for this tool**.
+2. On Policies, choose **From Description** or **From Audit Logs**. The
+   single-tool dialog starts with a description and includes that tool's existing rules.
 3. Say what should happen, for example "any refunds on stripe should require
    human approval", or pick an optional start and end date
 4. Click **Suggest a rule**
@@ -134,7 +134,7 @@ nothing is offered to save: the box lists what was not understood.
 
 After an MCP server is added and its tools are known, the add dialog shows
 "Suggested rules for <server>" (the same block opens later from the
-server's **Suggest rules** action):
+server's **Actions → Write rules for multiple tools** menu):
 
 - A catalog server, recognised by its host or its tool names, offers its
   curated starter rules ("From the Preloop catalog"), ticked as the catalog says.
@@ -156,7 +156,7 @@ server's **Suggest rules** action):
   ("Reads run without approval", "Everything else runs without approval") and the example
   calls with their outcome under the ticked rules.
 - "Change these in your own words" uses the catalog's examples to check
-  revisions to catalog starter rules, just like **Describe a rule**. When
+  revisions to catalog starter rules. When
   a check fails, the dialog explains the failure and keeps the text and
   draft. One **Add rules** action saves the ticked rules. The YAML stays
   folded away.
@@ -313,19 +313,19 @@ For audit-log generation:
 
 ## Rules for a class of tools
 
-In **Tools**, open a server's suggested rules and enter a change such as
+In **Tools**, choose **Actions → Write rules for multiple tools** on a server and enter a change such as
 “all tools that change data should require approval” or “anything that deletes.”
 Preloop checks the server in batches and shows how many tools it has checked.
 For write approvals, Preloop uses MCP annotations to identify reads and writes.
-Tools without decisive hints start ticked in **Not sure, treated as changing
-data**. The rule suggestions API lists these tools in `uncertain_tools`.
+Tools without decisive hints start selected under **Included for review**. The rule suggestions API lists these tools in `uncertain_tools`.
 For other classes, the configured model classifies tools that annotations
 cannot settle, using their names, descriptions and schemas.
 
-Review the confirmed and uncertain tools and untick any exceptions. The
-excluded group lists the tools left out. The dialog shows any validation
-failures before saving and explains the fallback: “Everything else follows
-your existing rules, or runs if none apply.”
+Search the preview to see which tools will get approval rules and why others
+were left out. Untick any exceptions before saving. Other calls follow the
+existing rules and account defaults. The save confirmation links to the
+server's coverage and rules on **Policies**.
 
-To choose the tools yourself, use **Apply rule to tools** on the server,
-filter by name, select the matching tools and choose an action.
+For a specific set, choose **Choose tools manually**, filter by name, select
+the tools and choose an action. This can add a rule or change a tool's sole
+active every-call rule. Edit ordered or conditional rules on the tool itself.

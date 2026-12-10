@@ -274,6 +274,37 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
             rule.priority = position if position < index else position + 1
         return index
 
+    def stage_every_call_action(
+        self,
+        db: Session,
+        *,
+        rule: ToolAccessRule,
+        expected_id: UUID,
+        expected_action: str,
+        action: str,
+        workflow_id: Optional[UUID],
+    ) -> Optional[str]:
+        """Stage a reviewed action change inside the parent's batch transaction."""
+        if rule.id != expected_id:
+            return None
+        current = self.get(
+            db, id=expected_id, account_id=str(rule.account_id), for_update=True
+        )
+        if (
+            current is None
+            or not current.is_enabled
+            or (current.condition_expression or "").strip() not in {"", "true"}
+            or current.action != expected_action
+        ):
+            return None
+        if current.action == action:
+            return "exists"
+        current.action = action
+        current.approval_workflow_id = (
+            workflow_id if action == "require_approval" else None
+        )
+        return "updated"
+
     def save_batch(self, db: Session, *, rules: list[dict[str, Any]]) -> None:
         """Commit staged configurations and their new rules as one batch."""
         if rules:
