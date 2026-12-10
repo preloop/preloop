@@ -11,6 +11,7 @@ import os
 import uuid
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
+from time import monotonic
 from typing import Any, Dict, NamedTuple, Optional, Tuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -431,6 +432,7 @@ async def require_approval(
     # cannot make an MCP call look like a native one (#2595).
     from preloop.utils.approval_origin import strip_hook_markers
 
+    wait_started = monotonic()
     arguments = strip_hook_markers(arguments)
     # Scope the approval audit metadata to THIS call: every `require_approval`
     # sets the ContextVar but only `ask_user` consumes it, and many paths
@@ -795,6 +797,9 @@ async def require_approval(
             if original_call_only:
                 rule_context = {**(rule_context or {}), "original_call_only": True}
 
+            blocking_limit = getattr(workflow, "blocking_wait_seconds", 100)
+            if not isinstance(blocking_limit, int):
+                blocking_limit = 100
             waiting_request_id = uuid.uuid4()
             try:
                 # Create approval request and send notification
@@ -891,6 +896,14 @@ async def require_approval(
                     if timeout_approval
                     else None
                 )
+                from preloop.services.sensitive_data.reference import (
+                    is_reference_record,
+                )
+
+                stored_args = approval_request.tool_args
+                replayable = not is_reference_record(stored_args) and (
+                    not isinstance(stored_args, dict) or stored_args == arguments
+                )
                 resolved_workflow_id = workflow.id
                 from types import SimpleNamespace
 
@@ -965,63 +978,26 @@ async def require_approval(
                             )
                             await event_db.commit()
 
-                # Check if async approval mode is enabled
-                if workflow_async_enabled:
-                    # An async workflow returns here, roughly seventy lines
-                    # before the poll loop where the park handshake lives, so
-                    # on an async workflow the park was simply unreachable:
-                    # park_request_id was never written and the orchestrator
-                    # monitor had nothing to observe. The run then held a
-                    # container and polled until its own timeout killed it,
-                    # which is the exact cost #510 exists to remove.
-                    #
-                    # Staging execution e42c6086-f637-4d18-be09-2395c4d488ca
-                    # (preset 006, approval 6a7cd2dc-a9f8-4fa5-9870-b834f5bc1db2)
-                    # died this way: ask_user returned in 528 ms against a
-                    # three day window, the run was marked FAILED at 16:52:05Z,
-                    # and the human approved at 16:54:25Z with nothing left to
-                    # resume. The workflow was the account's default one, so
-                    # this was default behaviour, not a misconfiguration.
-                    #
-                    # Park before answering, but only for a window that
-                    # agent-side polling cannot cover. A window within the
-                    # interactive default keeps the polling payload exactly as
-                    # it shipped, so this stays additive.
-                    if _beyond_async_polling(workflow_timeout_seconds):
-                        parked_payload = await _park_and_build_payload(
-                            execution_id=caller.execution_id,
-                            approval_request_id=approval_request_id,
-                            expires_at=approval_request_expires_at,
-                            window_seconds=workflow_timeout_seconds,
-                            tool_name=tool_name,
-                            arguments=arguments,
-                            base_url=base_url,
-                            timeout_notice=timeout_notice,
-                        )
-                        if parked_payload is not None:
-                            return (False, parked_payload)
-
-                    logger.info(
-                        f"Async approval enabled for workflow '{workflow_name}' - "
-                        f"returning immediately with polling instructions"
-                    )
-
+                async def pending_response() -> str:
+                    """Describe how the caller can retrieve the decision and result."""
                     # Build approver display names
                     approver_display = []
                     if workflow_approver_user_ids:
                         # Try to resolve user emails
                         try:
-                            from sqlalchemy import select
-                            from preloop.models.models.user import User
+                            from preloop.models.crud import crud_user
 
                             async with get_async_db_session() as user_db:
-                                users_result = await user_db.execute(
-                                    select(User).where(
-                                        User.id.in_(workflow_approver_user_ids)
-                                    )
+                                approver_display = await user_db.run_sync(
+                                    lambda session: [
+                                        user.email or user.username
+                                        for user in crud_user.get_by_ids(
+                                            session,
+                                            account_id=account_id,
+                                            user_ids=workflow_approver_user_ids,
+                                        )
+                                    ]
                                 )
-                                for u in users_result.scalars():
-                                    approver_display.append(u.email or u.username)
                         except Exception:
                             approver_display = [
                                 str(uid) for uid in workflow_approver_user_ids
@@ -1074,7 +1050,31 @@ async def require_approval(
                     if approver_display:
                         async_response["approvers"] = approver_display
 
-                    return (False, json.dumps(async_response))
+                    return json.dumps(async_response)
+
+                # Check if async approval mode is enabled
+                if workflow_async_enabled:
+                    # Park a long-running flow before returning polling instructions.
+                    if _beyond_async_polling(workflow_timeout_seconds):
+                        parked_payload = await _park_and_build_payload(
+                            execution_id=caller.execution_id,
+                            approval_request_id=approval_request_id,
+                            expires_at=approval_request_expires_at,
+                            window_seconds=workflow_timeout_seconds,
+                            tool_name=tool_name,
+                            arguments=arguments,
+                            base_url=base_url,
+                            timeout_notice=timeout_notice,
+                        )
+                        if parked_payload is not None:
+                            return (False, parked_payload)
+
+                    logger.info(
+                        f"Async approval enabled for workflow '{workflow_name}' - "
+                        f"returning immediately with polling instructions"
+                    )
+
+                    return False, await pending_response()
 
                 # A window longer than the in-process wait is a park at
                 # request time. The park row is committed inside
@@ -1129,6 +1129,12 @@ async def require_approval(
                 poll_interval = 2.0
                 timeout_seconds = workflow_timeout_seconds
                 elapsed = 0
+                bounded_wait = (
+                    (tool_source == "mcp" or ctx is not None)
+                    and replayable
+                    and not original_call_only
+                    and not registry_request_id
+                )
                 escalation_triggered = False
 
                 # Check if escalation is configured
@@ -1260,6 +1266,22 @@ async def require_approval(
                         )
                         break
 
+                    if bounded_wait and monotonic() - wait_started >= blocking_limit:
+                        from preloop.models.crud.approval_request import (
+                            hand_off_pending_call,
+                        )
+
+                        async with get_async_db_session() as handoff_db:
+                            transferred = await hand_off_pending_call(
+                                handoff_db, approval_request_id
+                            )
+                            if transferred:
+                                timeout_notice = transferred.timeout_approval_notice
+                        if transferred:
+                            return False, await pending_response()
+                        # A concurrent decision won the lock. Read its outcome.
+                        continue
+
                     # Fallback for a park that could not be recorded at request
                     # time (the execution row was not live yet). Windows at or
                     # under the threshold never park here: should_park is
@@ -1385,7 +1407,7 @@ async def require_approval(
                     # Send progress update every 10 seconds via Context
                     if ctx and int(elapsed) % 10 == 0 and elapsed > 0:
                         try:
-                            progress_pct = int((elapsed / timeout_seconds) * 100)
+                            progress_pct = (elapsed / timeout_seconds) * 100
                             await ctx.report_progress(
                                 progress=progress_pct,
                                 total=100,
@@ -1405,8 +1427,12 @@ async def require_approval(
                                 )
 
                     # Wait before next poll
-                    await asyncio.sleep(poll_interval)
-                    elapsed += poll_interval
+                    sleep_seconds = poll_interval
+                    if bounded_wait:
+                        remaining = blocking_limit - (monotonic() - wait_started)
+                        sleep_seconds = max(0, min(poll_interval, remaining))
+                    await asyncio.sleep(sleep_seconds)
+                    elapsed += sleep_seconds
 
                 # Send completion notification with final status
                 if ctx:

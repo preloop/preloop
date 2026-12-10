@@ -12,10 +12,16 @@ After reading this page you can switch an approval workflow to non-blocking mode
 
 ## Overview
 
-By default, when a tool call requires approval, the MCP connection **blocks**: the agent waits until a human approves or declines. This works well for interactive sessions but has two drawbacks:
+A blocking MCP call waits up to the workflow’s `blocking_wait_seconds` (default
+100 seconds). While waiting, Preloop sends progress notifications to clients
+that supply a progress token. Clients decide whether progress extends their
+timeout. Set the blocking limit below your client’s timeout to allow time for
+the response to arrive.
 
-1. **Client timeouts.** Most MCP clients default to 30–60 s; approval can take minutes.
-2. **Blocked agents.** The agent cannot do other work while waiting.
+If the request is still pending at the limit, a replayable call returns the
+same polling instructions as an async call. The approval keeps its original
+deadline. Gates that require the live original call, including held content,
+continue to require that caller. Managed flows can also park for a decision.
 
 **Async approval mode** solves both problems. Instead of blocking, the tool call returns immediately with a `pending_approval` status and a `request_id`. The agent then polls `get_approval_status(request_id)` until the human decides, at which point the tool executes and the result is returned in the poll response.
 

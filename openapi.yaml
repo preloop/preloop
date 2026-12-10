@@ -40951,6 +40951,12 @@ components:
           title: Require Reason
           description: Whether approver must provide a reason
           default: false
+        blocking_wait_seconds:
+          type: integer
+          minimum: 1.0
+          title: Blocking Wait Seconds
+          description: Maximum blocking MCP wait before returning polling instructions
+          default: 100
         async_approval_enabled:
           anyOf:
           - type: boolean
@@ -41140,6 +41146,12 @@ components:
           title: Require Reason
           description: Whether approver must provide a reason
           default: false
+        blocking_wait_seconds:
+          type: integer
+          minimum: 1.0
+          title: Blocking Wait Seconds
+          description: Maximum blocking MCP wait before returning polling instructions
+          default: 100
         async_approval_enabled:
           type: boolean
           title: Async Approval Enabled
@@ -41346,6 +41358,12 @@ components:
           title: Require Reason
           description: Whether approver must provide a reason
           default: false
+        blocking_wait_seconds:
+          type: integer
+          minimum: 1.0
+          title: Blocking Wait Seconds
+          description: Maximum blocking MCP wait before returning polling instructions
+          default: 100
         async_approval_enabled:
           anyOf:
           - type: boolean

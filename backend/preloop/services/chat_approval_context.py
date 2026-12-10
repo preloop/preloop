@@ -2,21 +2,18 @@
 
 from __future__ import annotations
 
-import ast
 import json
 import re
 from collections.abc import Mapping
 from typing import Any
 
-import celpy
-
 from preloop.models import models
-from preloop.services.cel_programs import compile_cel_program
 from preloop.services.mcp_catalog import amount_phrases
 from preloop.services.runner_flow_consent_context import (
     RUNNER_FLOW_CONTEXT_KEY,
     runner_flow_summary,
 )
+from preloop.services.sensitive_data.reference import is_reference_record
 from preloop.utils.redaction import (
     REDACTED_STRING,
     omit_preloop_markers,
@@ -24,19 +21,6 @@ from preloop.utils.redaction import (
     redact_dict,
 )
 
-# With no rule operands, preview common target fields and list other names.
-_TARGET_FIELDS = {
-    "action",
-    "branch",
-    "environment",
-    "limit",
-    "path",
-    "record",
-    "repo",
-    "repository",
-    "resource",
-    "target",
-}
 _CONTENT_FIELD = re.compile(
     r"(?:^|[_-])(?:prompts?|contents?|body|patch|diff|instructions?|messages?|"
     r"files?|documents?|text|code|stdin)(?:[_-]|$)",
@@ -102,115 +86,44 @@ def _runner_rows(context: Mapping[str, Any]) -> list[tuple[str, str]]:
     return [(label, _display(value)) for label, value in rows if value]
 
 
-def _cel_path(node: celpy.Expression) -> tuple[str | int, ...] | None:
-    """Read only statically named members and constant indexes rooted at args."""
-    while node.data in {"member", "primary"}:
-        node = node.children[0]
-    if node.data == "ident" and str(node.children[0]) == "args":
-        return ()
-    if node.data not in {"member_dot", "member_index"}:
-        return None
-    parent, key = node.children
-    prefix = _cel_path(parent)
-    if prefix is None:
-        return None
-    if node.data == "member_dot":
-        return (*prefix, str(key))
-    while isinstance(key, celpy.Expression) and len(key.children) == 1:
-        if key.data == "literal":
-            try:
-                index = ast.literal_eval(str(key.children[0]))
-            except (ValueError, SyntaxError):
-                return None
-            if type(index) in (str, int):
-                return (*prefix, index)
-            return None
-        if key.data not in {
-            "expr",
-            "conditionalor",
-            "conditionaland",
-            "relation",
-            "addition",
-            "multiplication",
-            "unary",
-            "member",
-            "primary",
-        }:
-            return None
-        key = key.children[0]
-    return None
-
-
-def _argument_paths(context: dict[str, Any]) -> list[tuple[str | int, ...]]:
-    """Extract argument operands without treating quoted text as a field name."""
-    expression = str(context.get("expression") or "").strip()
-    if not expression:
-        return []
-    if context.get("expression_type") != "cel":
-        # Simple rules compare one dotted field to a literal on the right.
-        match = re.match(
-            r"^(?:args\.)?(\w+(?:\.\w+)*?)(?=\s*(?:[!=<>]|\.(?:contains|matches)\s*\())",
-            expression,
-        )
-        return [tuple(match[1].split("."))] if match else []
-    try:
-        tree = compile_cel_program(expression).ast
-        paths = dict.fromkeys(
-            path for member in tree.find_data("member") if (path := _cel_path(member))
-        )
-    except (celpy.CELParseError, RecursionError):
-        return []
-    prefixes = {path[:-1] for path in paths}
-    return [path for path in paths if path not in prefixes]
-
-
 def _is_content_field(part: str) -> bool:
     """Match content names in snake case, kebab case or camel case."""
     normalized = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", part)
     return bool(_CONTENT_FIELD.search(normalized))
 
 
-def _argument_preview(tool: str, args: dict[str, Any], context: dict[str, Any]) -> str:
-    """Preview rule-referenced scalars without expanding containers or content."""
-    money = dict(amount_phrases(tool, args))
-    operands = _argument_paths(context)
-    paths = operands or [(key,) for key in args]
+def _hide_content(value: Any) -> Any:
+    """Hide message and file content at every depth of a chat preview."""
+    if isinstance(value, dict):
+        return {
+            redact_agent_config(key): "(see details in Preloop)"
+            if _is_content_field(key) and item != REDACTED_STRING
+            else _hide_content(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_hide_content(item) for item in value]
+    return value
+
+
+def _argument_preview(tool: str, args: dict[str, Any]) -> str:
+    """Render bounded previews of redacted arguments in call order."""
+    safe = _hide_content(redact_dict(redact_agent_config(args)))
+    money = dict(amount_phrases(tool, safe))
     entries = list(money.values())
-    for parts in paths:
-        path = ""
-        value: Any = args
-        for part in parts:
-            if isinstance(part, int):
-                path += f"[{part}]"
-                if value != REDACTED_STRING:
-                    value = (
-                        value[part]
-                        if isinstance(value, list) and 0 <= part < len(value)
-                        else None
-                    )
-            else:
-                path += ("." if path else "") + part
-                if value != REDACTED_STRING:
-                    value = value.get(part) if isinstance(value, dict) else None
-        if path in money:
+    for key, value in safe.items():
+        if key in money:
             continue
-        if value == REDACTED_STRING:
-            display = REDACTED_STRING
-        elif (
-            isinstance(value, (dict, list))
-            or any(_is_content_field(part) for part in parts if isinstance(part, str))
-            or (not operands and parts[0] not in _TARGET_FIELDS)
-        ):
-            display = "(see details in Preloop)"
+        if value in (REDACTED_STRING, "(see details in Preloop)"):
+            display = value
         else:
-            safe_value = redact_agent_config(value)
-            if isinstance(safe_value, str):
-                safe_value = shorten(safe_value, 78)
-            display = json.dumps(safe_value, ensure_ascii=False)
-        entries.append(f"{_display(path, 45)}: {shorten(display, 85)}")
-        if sum(map(len, entries)) > 350:
+            if isinstance(value, str):
+                value = shorten(value, 78)
+            display = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        entries.append(f"{_display(key, 45)}: {shorten(display, 85)}")
+        if sum(map(len, entries)) > 1800:
             break
-    return shorten(" · ".join(entries), 365)
+    return shorten(" · ".join(entries), 1800)
 
 
 def approval_context(
@@ -251,8 +164,12 @@ def approval_context(
         if api_key_name and not agent_name
         else ("Agent", _display(agent_name or "Unidentified agent"))
     )
-    args = omit_preloop_markers(redact_dict(tool_args or {}))
-    arguments = _argument_preview(tool_name, args, context)
+    args = omit_preloop_markers(tool_args or {})
+    arguments = (
+        "(reference only)"
+        if is_reference_record(tool_args)
+        else _argument_preview(tool_name, args)
+    )
     rule_name = context.get("rule_name") or ""
     if rule_name and rule_name == str(context.get("expression") or "").strip():
         rule_name = "Access rule"

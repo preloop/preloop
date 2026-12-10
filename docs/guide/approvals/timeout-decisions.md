@@ -54,6 +54,15 @@ effective budget when installing hooks. If the hook stops waiting before the
 workflow timeout, the native call stops. Issue a new call to request a new
 decision.
 
+## MCP client timeouts
+
+`timeout_seconds` controls how long a human has to decide.
+`blocking_wait_seconds` controls how long a replayable MCP call waits before
+returning a request ID (default 100 seconds). Poll `get_approval_status` with
+that ID to retrieve the decision and, when approved, the result. If the client
+cancels the original inline call before hand-off, a later vote is recorded.
+The cancelled call cannot deliver a result or execute the tool.
+
 ## Policy as code
 
 Set `timeout_decision` beside `timeout_seconds`. Export carries the value, and

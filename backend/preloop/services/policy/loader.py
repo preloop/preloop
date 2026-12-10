@@ -1481,6 +1481,7 @@ class PolicyApplier:
                 for key in (
                     "name",
                     "description",
+                    "blocking_wait_seconds",
                     "timeout_seconds",
                     "require_reason",
                     "is_default",
@@ -2046,6 +2047,7 @@ def export_current_policy(
             **crud_approval_workflow.export_recipient_names(db, workflow=policy),
             name=policy.name,
             description=policy.description,
+            blocking_wait_seconds=getattr(policy, "blocking_wait_seconds", 100),
             timeout_seconds=policy.timeout_seconds,
             timeout_decision=policy.timeout_decision or "decline",
             require_reason=policy.require_reason,
