@@ -2,7 +2,6 @@
 
 import time
 from dataclasses import dataclass
-from datetime import datetime, UTC
 from uuid import UUID
 
 from sqlalchemy import or_, select
@@ -87,35 +86,19 @@ def client_binding(
     )
 
 
-def current_surface(
+def active_client_binding(
     db: Session,
     account_id: UUID,
-    key_id: UUID | None,
     user_id: UUID | None,
-    client_id: str | None,
+    client_id: str,
     token_id: UUID | None,
-    slug: str | None,
-) -> ToolSurface | None:
-    """Reload a caller's limit after waiting for a human or upstream approval."""
-    bound_id = None
-    if key_id:
-        row = db.execute(
-            select(models.ApiKey.tool_set_id).where(
-                models.ApiKey.id == key_id,
-                models.ApiKey.account_id == account_id,
-                models.ApiKey.is_active.is_(True),
-                or_(
-                    models.ApiKey.expires_at.is_(None),
-                    models.ApiKey.expires_at > datetime.now(UTC).replace(tzinfo=None),
-                ),
-            )
-        ).one_or_none()
-        if row is None:
-            raise LookupError("Credential unavailable")
-        bound_id = row.tool_set_id
-    elif client_id:
-        token = models.OAuthMCPAccessToken
-        if token_id is None or not db.scalar(
+) -> UUID | None:
+    """Reload a signed-in caller's binding only while its access token is valid."""
+    token = models.OAuthMCPAccessToken
+    if (
+        user_id is None
+        or token_id is None
+        or not db.scalar(
             select(token.id)
             .join(models.User, models.User.id == token.user_id)
             .where(
@@ -128,10 +111,10 @@ def current_surface(
                 token.auth_generation >= models.User.auth_generation,
                 or_(token.expires_at.is_(None), token.expires_at > int(time.time())),
             )
-        ):
-            raise LookupError("Connection unavailable")
-        bound_id = client_binding(db, account_id, user_id, client_id)
-    return resolve(db, account_id, bound_id, slug)
+        )
+    ):
+        raise LookupError("Connection unavailable")
+    return client_binding(db, account_id, user_id, client_id)
 
 
 def list_sets(db: Session, account_id: UUID) -> list[models.ToolSet]:

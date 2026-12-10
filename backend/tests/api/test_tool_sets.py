@@ -1,10 +1,13 @@
 """Tenant isolation, inventory lifetime, bindings and served tool surfaces."""
 
-from contextlib import nullcontext
+from contextlib import asynccontextmanager, nullcontext
+from collections.abc import AsyncIterator, Callable
+from unittest.mock import AsyncMock, MagicMock
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+from httpx import Response
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from mcp import MCPError
@@ -18,6 +21,7 @@ from preloop.models.crud import (
     crud_mcp_server,
     crud_mcp_tool,
     crud_tool_configuration,
+    crud_user,
     oauth_mcp_connection,
     tool_sets,
 )
@@ -273,6 +277,16 @@ def test_key_and_client_wire_boundaries(
     monkeypatch.setattr(session, "get_session_factory", lambda: factory)
     monkeypatch.setattr(mcp_client_usage, "record_client_use", lambda *a, **kw: None)
     monkeypatch.setattr(mcp_http, "record_client_use", lambda *a, **kw: None)
+    from mcp.types import TextContent
+    from preloop.services.mcp_client_pool import UpstreamToolContent
+
+    upstream = AsyncMock()
+    upstream.call_tool.return_value = UpstreamToolContent(
+        [TextContent(type="text", text="support result")], is_error=False
+    )
+    pool = AsyncMock()
+    pool.get_client.return_value = upstream
+    monkeypatch.setattr(dynamic_fastmcp, "get_mcp_client_pool", lambda: pool)
     local = server(db_session, test_user)
     form = {
         "name": "Support",
@@ -321,6 +335,9 @@ def test_key_and_client_wire_boundaries(
             json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
         )
         assert response.status_code == 200
+        return envelope(response)
+
+    def envelope(response: Response) -> dict[str, Any]:
         if response.headers["content-type"].startswith("text/event-stream"):
             return next(
                 json.loads(line[5:])
@@ -352,6 +369,20 @@ def test_key_and_client_wire_boundaries(
             == 204
         )
         assert names("/mcp", token) == {"desk_read"}
+        success = admin_client.post(
+            "/api/v1/tools/desk_read/exec",
+            headers={"Host": "localhost", "Authorization": "Bearer " + token},
+            json={},
+        )
+        assert success.status_code == 200
+        assert success.headers["content-type"].startswith(
+            ("application/json", "text/event-stream")
+        )
+        result = envelope(success)
+        assert result["id"] == 1 and not result["result"].get("isError")
+        assert "support result" in result["result"]["content"][0]["text"]
+        upstream.call_tool.assert_awaited_once()
+
         assert (
             admin_client.post(ROOT, json={"name": "Eng", "slug": "eng"}).status_code
             == 201
@@ -518,3 +549,64 @@ def test_held_approval_rechecks_binding_and_route(
         )
         == 5
     )
+    caller.oauth_client_id = None
+    caller.api_key_id = str(key.id)
+    assert (
+        admin_client.put(
+            f"{ROOT}/keys/{key.id}", json={"tool_set_id": None}
+        ).status_code
+        == 204
+    )
+    assert allowed()
+    crud_user.update(db_session, db_obj=test_user, obj_in={"is_active": False})
+    assert not allowed()
+
+
+@pytest.mark.asyncio
+async def test_unbound_builtin_enablement_rechecked_after_approval(
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Replaying an unbound approval observes a later disable and builtin defaults."""
+    from preloop.models.db import session
+    from preloop.services import tool_set_access
+
+    caller = UserContext(str(test_user.id), str(test_user.account_id), "member")
+    mcp = DynamicFastMCP("fixture")
+    mcp.set_user_context_provider(lambda: caller)
+    monkeypatch.setattr(
+        tool_set_access, "get_session_factory", lambda: lambda: nullcontext(db_session)
+    )
+
+    async def read(query: Callable[[Session], bool]) -> bool:
+        return query(db_session)
+
+    @asynccontextmanager
+    async def db() -> AsyncIterator[MagicMock]:
+        yield MagicMock(run_sync=read)
+
+    monkeypatch.setattr(session, "get_async_db_session", db)
+    name = "ask_user"
+    assert await mcp._approval_replay_denial(caller.account_id, name, {}) is None
+    assert tool_set_access.recheck_after_approval(caller, name, "builtin", None, None)
+    caller.allowed_flow_tools = ["send_note", "export_policy"]
+    assert tool_set_access.recheck_after_approval(
+        caller, "send_note", "builtin", None, None
+    )
+    crud_tool_configuration.create(
+        db_session,
+        config_in=schemas.ToolConfigurationCreate(
+            account_id=caller.account_id,
+            tool_source="builtin",
+            tool_name=name,
+            is_enabled=False,
+        ),
+    )
+    for disabled in (name, "export_policy"):
+        assert not tool_set_access.recheck_after_approval(
+            caller, disabled, "builtin", None, None
+        )
+        assert "disabled" in await mcp._approval_replay_denial(
+            caller.account_id, disabled, {}
+        )

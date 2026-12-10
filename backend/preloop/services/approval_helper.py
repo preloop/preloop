@@ -479,7 +479,10 @@ async def require_approval(
 
                 caller = get_current_user_context()
                 if caller and (
-                    caller.api_key_id or caller.oauth_client_id or caller.tool_set_slug
+                    caller.api_key_id
+                    or caller.oauth_client_id
+                    or caller.tool_set_slug
+                    or caller.requester_session_digest
                 ):
                     allowed = await asyncio.to_thread(
                         recheck_after_approval,

@@ -4971,8 +4971,6 @@ async def proxied_tool_wrapper({params_str}):
         """Recheck MCP policy and bind an async grant to its original route."""
         prefix = f"account_{account_id.replace('-', '_')}_"
         client_name = name[len(prefix) :] if name.startswith(prefix) else name
-        if client_name not in self._proxied_tool_servers:
-            return None
         try:
             from preloop.models.db.session import get_async_db_session
             from preloop.models.crud.approval_request import get_approval_request_async
@@ -4982,6 +4980,26 @@ async def proxied_tool_wrapper({params_str}):
             from preloop.services.policy_evaluator import evaluate_policy_async
 
             async with get_async_db_session() as db:
+                if client_name not in self._proxied_tool_servers:
+                    from preloop.services.tool_set_access import (
+                        builtin_enabled_for_replay,
+                    )
+
+                    caller = self._get_current_user_context()
+                    enabled = await db.run_sync(
+                        lambda sync_db: builtin_enabled_for_replay(
+                            sync_db,
+                            account_id,
+                            client_name,
+                            caller,
+                            scoped=getattr(caller, "tool_surface", None) is not None,
+                        )
+                    )
+                    return (
+                        None
+                        if enabled
+                        else "Access denied: approved builtin is disabled"
+                    )
                 request_id = _approved_id_var.get(None)
                 if request_id is None:
                     return "Access denied: approval replay has no grant"
