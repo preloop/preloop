@@ -12,11 +12,15 @@ import {
 } from '../api';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
+import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/details/details.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
 
-const OUTCOME_TEXT: Record<RuleAction, string> = {
+type ExampleOutcome = RuleAction | 'existing_policy';
+
+const OUTCOME_TEXT: Record<ExampleOutcome, string> = {
+  existing_policy: 'follows existing policy',
   allow: 'runs',
   require_approval: 'waits for approval',
   deny: 'is blocked',
@@ -66,6 +70,12 @@ export class ServerRuleSuggestions extends LitElement {
   /** Label of the button that moves on without saving. */
   @property({ attribute: 'skip-label' }) skipLabel = 'Not now';
 
+  /** Keep authoring available when a server has no starter suggestions. */
+  @property({ type: Boolean }) authoring = false;
+
+  @state() private _filter = '';
+  @state() private _showYaml = false;
+  @state() private _showChecks = false;
   @state() private _loading = false;
   @state() private _data: RuleSuggestions | null = null;
   @state() private _rules: SuggestedRule[] = [];
@@ -111,6 +121,31 @@ export class ServerRuleSuggestions extends LitElement {
       padding: 0;
       display: grid;
       gap: 0.25rem;
+    }
+    .coverage {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+      gap: var(--sl-spacing-medium);
+      margin-block: 0.75rem;
+    }
+    .coverage h4,
+    .coverage p {
+      margin: 0 0 0.25rem;
+    }
+    .tool-names {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      max-height: 5.75rem;
+      overflow: auto;
+      font-size: var(--sl-font-size-small);
+    }
+    .tool-names li {
+      overflow-wrap: anywhere;
+      padding-block: 0.125rem;
+    }
+    .tool-names input {
+      accent-color: var(--sl-color-primary-600);
     }
     .checks {
       margin-top: 0.75rem;
@@ -203,6 +238,13 @@ export class ServerRuleSuggestions extends LitElement {
       font-size: var(--sl-font-size-small);
       margin-top: 0.5rem;
     }
+    .class-actions {
+      position: sticky;
+      bottom: 0;
+      padding-block: 0.5rem;
+      border-top: 1px solid var(--console-hairline);
+      background: var(--sl-panel-background-color);
+    }
     .actions {
       display: flex;
       justify-content: flex-end;
@@ -228,6 +270,9 @@ export class ServerRuleSuggestions extends LitElement {
     this._request = request;
     this._loading = true;
     this._data = null;
+    this._filter = '';
+    this._instruction = '';
+    this._revisionNote = null;
     this._rules = [];
     this._error = null;
     let data: RuleSuggestions | null = null;
@@ -236,10 +281,10 @@ export class ServerRuleSuggestions extends LitElement {
         waitSeconds: this.waitSeconds,
         signal: request.signal,
       });
-    } catch (err: any) {
+    } catch {
       if (request.signal.aborted) return;
       this._error =
-        'Preloop could not load rule suggestions. Choose tools to add a rule manually.';
+        'Suggestions could not be loaded. Choose tools to add a rule manually.';
     }
     if (request.signal.aborted) return;
     this._loading = false;
@@ -248,7 +293,10 @@ export class ServerRuleSuggestions extends LitElement {
     this.dispatchEvent(
       new CustomEvent<SuggestionsLoadedDetail>('suggestions-loaded', {
         detail: {
-          offered: this._rules.length > 0 || (data?.total_tools ?? 0) > 20,
+          offered:
+            (this.authoring && data?.has_tools !== false) ||
+            this._rules.length > 0 ||
+            (data?.total_tools ?? 0) > 20,
           hasTools: data?.has_tools ?? true,
           message:
             this._error ??
@@ -275,12 +323,14 @@ export class ServerRuleSuggestions extends LitElement {
    * What happens to an example call: under the ticked rules, or under every
    * suggested rule when `all` is set.
    */
-  private _outcome(check: SuggestionCheck, all = false): RuleAction {
+  private _outcome(check: SuggestionCheck, all = false): ExampleOutcome {
     const ticked = new Set(this._ticked().map((r) => r.id));
     const first = check.matches.find(
       (m) => all || m.rule === 'existing' || ticked.has(m.rule)
     );
-    return first ? first.action : 'allow';
+    return (
+      first?.action ?? (this._data?.tool_class ? 'existing_policy' : 'allow')
+    );
   }
 
   /** Revise the draft through the rule author, in the user's words. */
@@ -327,6 +377,7 @@ export class ServerRuleSuggestions extends LitElement {
         data.rules.push(...page.rules);
         data.checks.push(...page.checks);
         data.excluded_tools?.push(...(page.excluded_tools ?? []));
+        Object.assign((data.excluded_reasons ??= {}), page.excluded_reasons);
         (data.uncertain_tools ??= []).push(...(page.uncertain_tools ?? []));
         data.dropped?.push(...(page.dropped ?? []));
         data.checked_tools = page.checked_tools;
@@ -338,6 +389,9 @@ export class ServerRuleSuggestions extends LitElement {
         return;
       }
       this._data = data;
+      this._filter = '';
+      this._showChecks = false;
+      this._showYaml = false;
       this._rules = data.rules;
       this._instruction = '';
       this._revisionNote = data.message ?? null;
@@ -405,6 +459,94 @@ export class ServerRuleSuggestions extends LitElement {
     });
   }
 
+  private _renderCoverage(data: RuleSuggestions) {
+    const uncertain = new Set(data.uncertain_tools);
+    const search = this._filter.trim().toLowerCase();
+    const matches = (name: string) => name.toLowerCase().includes(search);
+    const group = (
+      title: string,
+      names: string[],
+      reason: string,
+      choices?: Map<string, SuggestedRule>
+    ) => {
+      const visible = names.filter(matches);
+      return html`<section>
+        <h4>
+          ${title} · ${search ? `${visible.length} of ` : ''}${names.length}
+        </h4>
+        <p class="note">${reason}</p>
+        <ul class="tool-names">
+          ${visible.map((name) => {
+            const rule = choices?.get(name);
+            return html`<li>
+              ${
+                rule
+                  ? html`<label
+                      ><input
+                        type="checkbox"
+                        data-rule-id=${rule.id}
+                        .checked=${rule.ticked}
+                        @change=${(e: Event) => this._toggle(rule.id, (e.target as HTMLInputElement).checked)}
+                      />${name}</label
+                    >`
+                  : name
+              }
+            </li>`;
+          })}
+        </ul>
+        ${search && !visible.length ? html`<span class="note">No matches</span>` : nothing}
+      </section>`;
+    };
+    const choices = new Map(this._rules.map((r) => [r.tool, r]));
+    const confirmed = [...choices.keys()].filter(
+      (name) => !uncertain.has(name)
+    );
+    const leftOut = new Map<string, string[]>();
+    for (const name of data.excluded_tools ?? []) {
+      const reason =
+        data.excluded_reasons?.[name] ??
+        (data.tool_class === 'writes'
+          ? 'Marked read-only by the server'
+          : 'Outside the requested class');
+      if (!leftOut.has(reason)) leftOut.set(reason, []);
+      leftOut.get(reason)!.push(name);
+    }
+    return html`
+      <sl-input
+        size="small"
+        clearable
+        label="Find a tool"
+        .value=${this._filter}
+        @sl-input=${(e: Event) => (this._filter = (e.target as HTMLInputElement).value)}
+      ></sl-input>
+      <div class="coverage">
+        ${group('Suggested for approval', confirmed, data.tool_class === 'writes' ? 'Tools that change data' : 'Tools matching the request', choices)}
+        ${
+          uncertain.size
+            ? group(
+                'Included for review',
+                [...choices.keys()].filter((name) => uncertain.has(name)),
+                'Unknown effect. Selected for approval.',
+                choices
+              )
+            : nothing
+        }
+        ${[...leftOut].map(([reason, names]) => group('Left out', names, reason))}
+        ${!leftOut.size ? group('Left out', [], 'No tools excluded by classification.') : nothing}
+      </div>
+      ${
+        data.dropped?.length
+          ? html`<div role="alert">
+              <strong>Could not be added</strong>
+              <ul>
+                ${data.dropped.map((item) => html`<li>${item}</li>`)}
+              </ul>
+            </div>`
+          : nothing
+      }
+    `;
+  }
+
   render() {
     if (this._loading) {
       return html`
@@ -413,6 +555,7 @@ export class ServerRuleSuggestions extends LitElement {
           <span>Finding suggested rules…</span>
         </div>
         <div class="actions">
+          <slot name="pick-tools"></slot>
           <sl-button size="small" @click=${() => this._finish([])}
             >${this.skipLabel}</sl-button
           >
@@ -420,15 +563,23 @@ export class ServerRuleSuggestions extends LitElement {
       `;
     }
     const data = this._data;
+    if (this.authoring && !data && this._error) {
+      return html`<p role="alert">${this._error}</p>
+        <div class="revise-actions">
+          <sl-button size="small" @click=${() => this._load()}
+            >Try again</sl-button
+          >
+          <slot name="pick-tools"></slot>
+        </div>`;
+    }
     if (
       !data ||
-      (!data.tool_class &&
+      (!this.authoring &&
+        !data.tool_class &&
         this._rules.length === 0 &&
         (data.total_tools ?? 0) <= 20)
     )
       return nothing;
-    const uncertain = new Set(data.uncertain_tools);
-    const confirmed = this._rules.filter((rule) => !uncertain.has(rule.tool));
     const renderRules = (rules: SuggestedRule[]) =>
       html` <ul class="rules">
         ${rules.map(
@@ -445,12 +596,55 @@ export class ServerRuleSuggestions extends LitElement {
           `
         )}
       </ul>`;
+    const revise = html`<div class="revise">
+      <sl-textarea
+        label=${this.authoring ? 'Describe the rules for this server' : 'Change these in your own words'}
+        placeholder=${this.authoring ? 'All tools that change data need approval' : 'Only refunds over $50 need approval'}
+        rows="2"
+        resize="auto"
+        .value=${this._instruction}
+        @sl-input=${(e: Event) =>
+          (this._instruction = (e.target as HTMLTextAreaElement).value)}
+        @keydown=${(e: KeyboardEvent) => {
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            void this._revise();
+          }
+        }}
+      ></sl-textarea>
+      <div class="revise-actions">
+        <sl-button
+          size="small"
+          data-testid="suggestions-revise"
+          ?disabled=${!this._instruction.trim()}
+          ?loading=${this._revising}
+          @click=${() => this._revise()}
+          >Preview rules</sl-button
+        >
+        <slot name="pick-tools"></slot>
+        ${
+          this._revisionNote
+            ? html`<span
+                class="note"
+                role="status"
+                data-testid="suggestions-revision-note"
+                >${this._revisionNote}</span
+              >`
+            : nothing
+        }
+      </div>
+    </div>`;
+    if (this.authoring && !data.tool_class && !this._rules.length) {
+      return html`<section data-testid="rule-suggestions">${revise}</section>`;
+    }
     const ticked = this._ticked().length;
     return html`
       <section data-testid="rule-suggestions">
-        <h3>Suggested rules for ${data.server_label}</h3>
+        <h3>
+          ${data.tool_class ? `${ticked} of ${data.total_tools} tools selected for approval` : `Suggested rules for ${data.server_label}`}
+        </h3>
         ${
-          data.origin_line
+          data.origin_line && !data.tool_class
             ? html`<p class="origin" data-testid="suggestions-origin">
                 ${data.origin_line}
               </p>`
@@ -458,40 +652,7 @@ export class ServerRuleSuggestions extends LitElement {
         }
         ${
           data.tool_class
-            ? html`
-                <sl-details
-                  summary=${`Tools that ${data.tool_class === 'writes' ? 'change data' : data.tool_class === 'deletes' ? 'delete data' : 'match the instruction'} (${confirmed.length})`}
-                >
-                  ${renderRules(confirmed)}
-                </sl-details>
-                ${
-                  uncertain.size
-                    ? html`<sl-details
-                        open
-                        summary="Not sure, treated as changing data"
-                      >
-                        ${renderRules(this._rules.filter((rule) => uncertain.has(rule.tool)))}
-                      </sl-details>`
-                    : nothing
-                }
-                <sl-details
-                  summary=${`${data.excluded_tools?.length ?? 0} tool${data.excluded_tools?.length === 1 ? '' : 's'} left out`}
-                >
-                  <ul>
-                    ${data.excluded_tools?.map((name) => html`<li>${name}</li>`)}
-                  </ul>
-                </sl-details>
-                ${
-                  data.dropped?.length
-                    ? html`<div role="alert">
-                        <strong>Could not be added</strong>
-                        <ul>
-                          ${data.dropped.map((item) => html`<li>${item}</li>`)}
-                        </ul>
-                      </div>`
-                    : nothing
-                }
-              `
+            ? this._renderCoverage(data)
             : renderRules(this._rules)
         }
         ${
@@ -503,53 +664,22 @@ export class ServerRuleSuggestions extends LitElement {
           ${data.reads_line ? html`<li>${data.reads_line}</li>` : nothing}
           <li>${data.otherwise_line}</li>
         </ul>
-        ${data.tool_class ? html`<sl-details summary="Example calls">${this._renderChecks(data.checks)}</sl-details>` : this._renderChecks(data.checks)}
-        <div class="revise">
-          <sl-textarea
-            label="Change these in your own words"
-            placeholder="Only refunds over $50 need approval"
-            rows="2"
-            resize="auto"
-            .value=${this._instruction}
-            @sl-input=${(e: Event) =>
-              (this._instruction = (e.target as HTMLTextAreaElement).value)}
-            @keydown=${(e: KeyboardEvent) => {
-              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                e.preventDefault();
-                void this._revise();
-              }
-            }}
-          ></sl-textarea>
-          <div class="revise-actions">
-            <sl-button
-              size="small"
-              data-testid="suggestions-revise"
-              ?disabled=${!this._instruction.trim()}
-              ?loading=${this._revising}
-              @click=${() => this._revise()}
-              >Apply</sl-button
-            >
-            ${
-              this._revisionNote
-                ? html`<span
-                    class="note"
-                    role="status"
-                    data-testid="suggestions-revision-note"
-                    >${this._revisionNote}</span
-                  >`
-                : nothing
-            }
-          </div>
-        </div>
-        <sl-details summary="YAML" data-testid="suggestions-yaml">
-          <pre>${this._yaml()}</pre>
+        ${data.tool_class && data.checks.length ? html`<sl-details summary=${`Example: ${data.checks[0].label} ${OUTCOME_TEXT[this._outcome(data.checks[0])]}`} @sl-show=${() => (this._showChecks = true)} @sl-hide=${() => (this._showChecks = false)}>${this._showChecks ? this._renderChecks(data.checks) : nothing}</sl-details>` : this._renderChecks(data.checks)}
+        ${data.tool_class ? html`<sl-details summary="Revise the instruction">${revise}</sl-details>` : revise}
+        <sl-details
+          summary="YAML"
+          data-testid="suggestions-yaml"
+          @sl-show=${() => (this._showYaml = true)}
+          @sl-hide=${() => (this._showYaml = false)}
+        >
+          ${!data.tool_class || this._showYaml ? html`<pre>${this._yaml()}</pre>` : nothing}
         </sl-details>
         ${
           this._error
             ? html`<div class="error" role="alert">${this._error}</div>`
             : nothing
         }
-        <div class="actions">
+        <div class=${data.tool_class ? 'actions class-actions' : 'actions'}>
           <sl-button
             size="small"
             data-testid="suggestions-skip"
@@ -566,7 +696,9 @@ export class ServerRuleSuggestions extends LitElement {
             @click=${() => this._save()}
             >${
               ticked
-                ? `Add ${ticked === 1 ? 'rule' : `${ticked} rules`}`
+                ? data.tool_class
+                  ? `Save ${ticked} approval rule${ticked === 1 ? '' : 's'}`
+                  : `Add ${ticked === 1 ? 'rule' : `${ticked} rules`}`
                 : 'Continue without rules'
             }</sl-button
           >

@@ -483,7 +483,7 @@ export class ToolListItem extends LitElement {
       if (this.tool.source === 'mcp') {
         const effect = this._mcpNoRulesEffect();
         return html`<span class="no-rules"
-          >${effect ? `No rules. ${effect}` : 'No rules'}</span
+          >${effect ? `No active rules. ${effect}` : 'No active rules'}</span
         >`;
       }
       if (this._isNativeTool()) {
@@ -664,6 +664,7 @@ export class ToolListItem extends LitElement {
           .toolName=${this.tool.name}
           .serverName=${this.tool.source === 'mcp' ? this.tool.source_name : ''}
           .serverId=${this.tool.source === 'mcp' ? this.tool.source_id || '' : ''}
+          .freeFormCode=${this.tool.free_form_code === true}
           .toolSchema=${this._toolSchema()}
           .rules=${this.accessRules}
           .workflows=${this.policies}

@@ -124,6 +124,30 @@ class ChatWork(Base):
     last_error: Mapped[str | None] = mapped_column(String(160), nullable=True)
     provider_message_id: Mapped[str | None] = mapped_column(String(256), nullable=True)
 
+    def delivery_destination(self, provider: str | None = None) -> str:
+        """Describe the provider address used for this work item."""
+        payload = self.payload
+        channel_id = payload.get("channel_id")
+        shared_approval = payload.get("slack_approval") and not payload.get("actor_id")
+        thread_reply = (
+            provider == "slack"
+            and not payload.get("private")
+            and not payload.get("private_account_answer")
+            and (payload.get("flow_conversation") or payload.get("flow_notice"))
+        )
+        if channel_id and (shared_approval or thread_reply):
+            name = payload.get("channel_name")
+            return f"#{name}" if name else f"Slack channel {channel_id}"
+        if self.external_user_id and (
+            payload.get("slack_approval")
+            or payload.get("personal_approval")
+            or payload.get("approval_test")
+            or payload.get("private")
+            or self.status in {"delivered", "reply_ready", "sending"}
+        ):
+            return f"DM to {self.external_user_id}"
+        return "Destination unconfirmed"
+
 
 class ChatConversationBinding(Base):
     """Reserve a chat address before starting its conversation through the API."""

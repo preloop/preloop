@@ -34,6 +34,18 @@ class SlackCredentialError(ChatProviderError):
     """Slack explicitly refused the connection's credential."""
 
 
+class SlackDeliveryError(ChatProviderError):
+    """Fixed, safe guidance for a refusal returned by Slack's delivery API."""
+
+    guidance = {
+        "not_in_channel": "The app is not in this channel. Invite it to the channel and send another test.",
+        "channel_not_found": "Slack could not find this channel. Check the channel ID and invite the app.",
+        "is_archived": "This Slack channel is archived. Choose an active channel.",
+        "missing_scope": "The Slack app needs additional permissions. Reinstall it with the current app manifest.",
+        "user_not_found": "Slack could not find the linked user. Link your Slack account again.",
+    }
+
+
 async def provider_request(
     config: ChatProviderConfig,
     method: str,
@@ -150,6 +162,8 @@ async def provider_request(
                         raise SlackCredentialError(
                             "Slack rejected the connection credential. Reconnect Slack."
                         )
+                    if isinstance(code, str) and code in SlackDeliveryError.guidance:
+                        raise SlackDeliveryError(SlackDeliveryError.guidance[code])
                     if isinstance(code, str) and re.fullmatch(
                         r"[a-z][a-z0-9_]{0,79}", code
                     ):
@@ -207,6 +221,27 @@ async def provider_request(
         raise ChatProviderError(
             "Provider unavailable. Check the server address and bot token."
         ) from exc
+
+
+async def slack_channel_name(config: ChatProviderConfig, channel_id: str) -> str | None:
+    """Resolve the selected channel name when Slack permits a metadata read."""
+    try:
+        async with asyncio.timeout(2):
+            info = await provider_request(
+                config,
+                "GET",
+                "/conversations.info?" + urlencode({"channel": channel_id}),
+            )
+    except (ChatProviderError, httpx.HTTPError, TimeoutError):
+        return None
+    channel = info.get("channel") if isinstance(info, dict) else None
+    if (
+        isinstance(channel, dict)
+        and channel.get("id") == channel_id
+        and isinstance(channel.get("name"), str)
+    ):
+        return channel["name"] or None
+    return None
 
 
 def identifier(value: Any) -> str:

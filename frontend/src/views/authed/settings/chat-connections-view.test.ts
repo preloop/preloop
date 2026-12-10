@@ -233,6 +233,138 @@ describe('Chat connections', () => {
     button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     expect(send.callCount).to.equal(1);
   });
+  it('updates only the tested connection when Slack confirms the post', async () => {
+    manage = true;
+    let decision = 'pending';
+    const connection = { ...row, linked: true, external_user_id: 'UREVIEW' };
+    stub.withArgs('/api/v1/chat/connections').callsFake(async () =>
+      json({
+        connections: [
+          connection,
+          { ...connection, id: 'c-2', name: 'Other chat' },
+        ],
+        can_manage: true,
+      })
+    );
+    stub
+      .withArgs('/api/v1/chat/setup/slack/c-1/test')
+      .callsFake(async () => json({ delivery_id: 'd-1', message: 'Queued' }));
+    stub
+      .withArgs('/api/v1/chat/connections/c-1/deliveries?delivery_id=d-1')
+      .callsFake(async () =>
+        json({
+          deliveries: [
+            {
+              id: 'd-1',
+              status: 'delivered',
+              decision,
+              destination: 'DM to UREVIEW',
+              sent: true,
+              sent_at: '2026-01-02T07:05:00Z',
+              created_at: '2026-01-02T07:04:59Z',
+            },
+          ],
+        })
+      );
+    stub
+      .withArgs('/api/v1/chat/connections/c-1/deliveries?delivery_id=d-1')
+      .onFirstCall()
+      .resolves(json({}, 503));
+    const el = await view();
+    const [first, second] = el.shadowRoot!.querySelectorAll('article');
+    const test = [...first.querySelectorAll('sl-button')].find(
+      (item) => item.textContent!.trim() === 'Test approval'
+    )!;
+    test.click();
+    await waitUntil(() => first.textContent!.includes('Retrying…'));
+    await waitUntil(
+      () => first.textContent!.includes('Waiting for a decision'),
+      'delivery receipt',
+      { timeout: 8000 }
+    );
+    expect(first.textContent).to.include('Sent · DM to UREVIEW');
+    expect(second.textContent).not.to.include('Waiting for a decision');
+    decision = 'approved';
+    await waitUntil(
+      () => first.textContent!.includes('Approved'),
+      'final decision after Slack closed its watch',
+      { timeout: 8000 }
+    );
+    expect(
+      first.querySelector(
+        'a[href="/console/settings/notification-preferences"]'
+      )
+    ).to.exist;
+  });
+
+  it('shows the specific test failure and destination next to its button', async () => {
+    manage = true;
+    stub.withArgs('/api/v1/chat/setup/slack/c-1/test').callsFake(async () =>
+      json({
+        delivery_id: 'd-2',
+        message: 'Queued',
+      })
+    );
+    stub
+      .withArgs('/api/v1/chat/connections/c-1/deliveries?delivery_id=d-2')
+      .callsFake(async () =>
+        json({
+          deliveries: [
+            {
+              id: 'd-2',
+              status: 'failed',
+              destination: '#CREVIEW',
+              last_error: 'Invite the app to the channel.',
+              created_at: '2026-01-02T07:05:00Z',
+            },
+          ],
+        })
+      );
+    const el = await view();
+    const test = [...el.shadowRoot!.querySelectorAll('sl-button')].find(
+      (item) => item.textContent!.trim() === 'Test approval'
+    )!;
+    test.click();
+    await waitUntil(
+      () => el.shadowRoot!.textContent!.includes('#CREVIEW'),
+      'failed receipt',
+      { timeout: 8000 }
+    );
+    expect(el.shadowRoot!.textContent).to.include(
+      'Invite the app to the channel.'
+    );
+  });
+
+  it('marks a failed connection until a later confirmed delivery', async () => {
+    const health = {
+      last_failed_at: '2026-01-02T07:05:00Z',
+      last_failure_destination: '#reviews',
+      last_failure: 'Reconnect Slack.',
+    };
+    stub.withArgs('/api/v1/chat/connections').callsFake(async () =>
+      json({
+        connections: [
+          { ...row, approval_delivery: health },
+          {
+            ...row,
+            id: 'c-2',
+            approval_delivery: {
+              ...health,
+              last_delivered_at: '2026-01-02T08:00:00Z',
+            },
+          },
+        ],
+        can_manage: false,
+      })
+    );
+    const el = await view();
+    const [failed, recovered] = el.shadowRoot!.querySelectorAll('article');
+    expect(failed.textContent).to.include('Delivery failed');
+    expect(failed.textContent).to.include('Reconnect Slack.');
+    expect(failed.textContent).to.include('#reviews');
+    expect(recovered.textContent).not.to.include('Delivery failed');
+  });
+
   it('shows Slack app IDs when the connection names match', async () => {
     stub.withArgs('/api/v1/chat/connections').resolves(
       json({
@@ -386,7 +518,7 @@ describe('Chat connections', () => {
   it('shows delivery failure', async () => {
     const el = await view();
     await click(el, 'deliveries');
-    expect(el.shadowRoot!.textContent).to.include('failed');
+    expect(el.shadowRoot!.textContent).to.include('Failed');
     expect(el.shadowRoot!.textContent).to.include('Provider unavailable');
   });
   it('refreshes callback and worker status while the card is open', async () => {

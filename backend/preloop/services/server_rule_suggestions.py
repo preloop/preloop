@@ -35,6 +35,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.services.mcp_catalog import CatalogServer
+from preloop.services.mcp_tool_discovery import takes_free_form_code
 from preloop.services.policy.schema import (
     PolicyDocument,
     PolicyMetadata,
@@ -158,6 +159,7 @@ class RuleSuggestions(BaseModel):
     checked_tools: int = 0
     total_tools: int = 0
     excluded_tools: List[str] = Field(default_factory=list)
+    excluded_reasons: Dict[str, str] = Field(default_factory=dict)
     uncertain_tools: List[str] = Field(default_factory=list)
     reads_line: Optional[str] = None
     otherwise_line: str = OTHERWISE_LINE
@@ -407,6 +409,16 @@ def check_suggestions(
     dropped: List[str] = []
     kept: List[SuggestedRule] = []
     for rule in rules:
+        tool = server.tools.get(rule.tool)
+        if (
+            tool
+            and not _unconditional(rule)
+            and takes_free_form_code(tool.upstream_name, tool.input_schema)
+        ):
+            dropped.append(
+                f"{rule.tool} takes free-form code. Choose an action for every call."
+            )
+            continue
         problem = rule_problem(rule, server, inventory)
         if problem:
             dropped.append(problem)
@@ -864,7 +876,9 @@ class RuleSuggestionService:
             ).hexdigest()
         result.reads_line = None
         result.uncertain_tools = uncertain
-        result.otherwise_line = OTHERWISE_WITH_EXISTING
+        result.otherwise_line = (
+            "Other calls follow your existing rules and account defaults."
+        )
         result.tool_class = category
         result.next_tool = names[end] if end < total else None
         result.total_tools = total
@@ -872,6 +886,15 @@ class RuleSuggestionService:
         result.excluded_tools = sorted(
             name for name, matches in selected.items() if not matches
         )
+        for name in result.excluded_tools:
+            hints = server.tools[name].annotations or {}
+            if category in {"writes", "deletes"} and hints.get("readOnlyHint") is True:
+                reason = "Marked read-only by the server"
+            elif category == "deletes" and hints.get("destructiveHint") is False:
+                reason = "Marked non-destructive by the server"
+            else:
+                reason = "Classified outside the request by the model"
+            result.excluded_reasons[name] = reason
         return result
 
     @staticmethod
@@ -1306,13 +1329,20 @@ def _reads_line(
 # ----------------------------------------------------------------------
 
 
+class ExpectedRule(BaseModel):
+    """The sole every-call rule a user reviewed before a bulk edit."""
+
+    id: uuid.UUID
+    action: Action
+
+
 class SavedRule(BaseModel):
     """What saving one rule did."""
 
     tool: str
     action: str
     expression: Optional[str] = None
-    status: Literal["created", "exists"]
+    status: Literal["created", "updated", "exists"]
     summary: str
 
 
@@ -1323,6 +1353,7 @@ def save_rules(
     server_row: Any,
     rules: Sequence[DraftRule],
     approval_workflow_id: Optional[str] = None,
+    expected_rules: Optional[Dict[str, Optional[ExpectedRule]]] = None,
 ) -> List[SavedRule]:
     """Check the chosen rules again and create them as access rules.
 
@@ -1358,6 +1389,13 @@ def save_rules(
         )
     if workflow is None:
         workflow = crud_approval_workflow.get_default(db, account_id=account_id)
+
+    if expected_rules is not None and (
+        set(expected_rules) != {rule.tool for rule in rules}
+        or len(expected_rules) != len(rules)
+        or any((rule.expression or "").strip() not in {"", "true"} for rule in rules)
+    ):
+        raise ValueError("Review one every-call rule for each selected tool.")
 
     configs = crud_tool_configuration.prepare_server_rules(
         db,
@@ -1403,6 +1441,25 @@ def save_rules(
             status="created",
             summary=summary,
         )
+        if expected_rules is not None:
+            expected = expected_rules[rule.tool]
+            current = config.access_rules
+            if expected is not None and len(current) == 1:
+                status = crud_tool_access_rule.stage_every_call_action(
+                    db,
+                    rule=current[0],
+                    expected_id=expected.id,
+                    expected_action=expected.action,
+                    action=rule.action,
+                    workflow_id=workflow.id if workflow else None,
+                )
+                if status:
+                    results.append(saved.model_copy(update={"status": status}))
+                    continue
+            if current or expected is not None:
+                raise ValueError(
+                    f"Rules for {rule.tool} changed. Reopen the tool picker to review them."
+                )
         key = (expression, rule.action)
         if key in existing[rule.tool]:
             results.append(saved.model_copy(update={"status": "exists"}))

@@ -59,6 +59,27 @@ describe('Approval readiness', () => {
     expect(el.shadowRoot!.textContent?.trim()).to.equal('');
     expect(fetch.called).to.equal(false);
   });
+  it('shows a rule’s workflow even with account-wide native approvals turned off', async () => {
+    localStorage.setItem('accessToken', 'test-token');
+    sinon.stub(window, 'fetch').resolves(
+      new Response(
+        JSON.stringify({
+          ...route,
+          enforced: false,
+          workflow_id: 'workflow-1',
+        })
+      )
+    );
+    const el = await fixture<ApprovalReadiness>(
+      html`<approval-readiness
+        workflowPreview
+        workflowId="workflow-1"
+      ></approval-readiness>`
+    );
+    await waitUntil(() => !!el.shadowRoot?.querySelector('section'));
+    expect(el.shadowRoot!.textContent).to.contain('Tool review');
+  });
+
   it('uses the stored deadline and request workflow for a waiting request', async () => {
     localStorage.setItem('accessToken', 'test-token');
     const fetch = sinon

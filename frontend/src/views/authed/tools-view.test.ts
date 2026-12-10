@@ -268,7 +268,7 @@ describe('ToolsView (approvals + conditions)', () => {
     const notice = el.shadowRoot!.querySelector(
       '[data-testid="starter-notice"]'
     )!;
-    expect(notice.textContent).to.contain('Rules added.');
+    expect(notice.textContent).to.contain('1 rule added');
     expect(notice.textContent).to.contain('Sentence for refunds.');
     expect(notice.textContent).not.to.contain('Sentence for reads.');
 
@@ -277,6 +277,36 @@ describe('ToolsView (approvals + conditions)', () => {
     expect(
       el.shadowRoot!.querySelector('[data-testid="starter-notice"]')
     ).to.equal(null);
+  });
+
+  it('counts a large save once and opens the rules for the saved server', async () => {
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const results = Array.from({ length: 143 }, (_, i) => ({
+      tool: `update_${i}`,
+      action: 'require_approval',
+      status: 'created',
+      summary: `Review update_${i}`,
+    }));
+    (el as any)._reportSavedRules(results, { id: 'server-1', name: 'Records' });
+    await el.updateComplete;
+    const notice = el.shadowRoot!.querySelector(
+      '[data-testid="starter-notice"]'
+    )!;
+    expect(notice.textContent).to.contain('143 rules added');
+    expect(notice.textContent).to.contain('Records');
+    expect(notice.textContent).not.to.contain('Review update_');
+    expect(notice.querySelector('a')?.getAttribute('href')).to.equal(
+      '/console/policies?server=server-1'
+    );
+
+    const changed = (el as any)._reportSavedRules(
+      [{ ...results[0], status: 'exists' }],
+      { id: 'server-1', name: 'Records' }
+    );
+    await el.updateComplete;
+    expect(changed).to.equal(false);
+    expect(notice.textContent).to.contain('1 rule already exists');
+    expect(notice.textContent).not.to.contain('143');
   });
 
   it('opens the workflow editor from an approval readiness fix link', async () => {
@@ -2923,20 +2953,39 @@ describe('ToolsView – suggested rules', () => {
     }
   });
 
-  it('applies a rule to the filtered selection without requesting suggestions', async () => {
+  it('sets rules for the reviewed selection from the manual picker', async () => {
     servers = [makeServer('srv-1', '2026-02-01T00:00:00Z')];
-    tools = ['read_record', 'update_record', 'update_label'].map((name) =>
-      makeTool('srv-1', name)
-    );
+    tools = [
+      'read_record',
+      'update_record',
+      'update_label',
+      'update_total',
+    ].map((name) => makeTool('srv-1', name));
+    const blanket = {
+      id: 'existing',
+      action: 'allow',
+      is_enabled: true,
+      condition_expression: null,
+    };
+    tools[1].access_rules = [blanket];
+    tools[3].access_rules = [
+      { ...blanket, condition_expression: 'args.amount > 0' },
+    ];
+    tools[0].free_form_code = true;
     const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
     await waitUntil(() => !(el as any).loading);
     el.shadowRoot!.querySelector('tools-editor-component')!.dispatchEvent(
-      new CustomEvent('bulk-server-rule', { detail: 'srv-1' })
+      new CustomEvent('suggest-rules', { detail: 'srv-1' })
     );
     await el.updateComplete;
+    el.shadowRoot!.querySelector<HTMLElement>('[slot="pick-tools"]')!.click();
+    await el.updateComplete;
     const dialog = el.shadowRoot!.querySelector(
-      'sl-dialog[label^="Apply rule"]'
+      'sl-dialog[label^="Set rules"]'
     )!;
+    expect(dialog.textContent?.toLowerCase()).to.contain(
+      'rules cannot reliably distinguish reads from writes'
+    );
     const filter = dialog.querySelector('sl-input') as any;
     filter.value = 'update';
     filter.dispatchEvent(new Event('sl-input'));
@@ -2945,11 +2994,25 @@ describe('ToolsView – suggested rules', () => {
     all.checked = true;
     all.dispatchEvent(new Event('sl-change'));
     await el.updateComplete;
+    expect(dialog.querySelector('p[role="status"]')!.textContent).to.contain(
+      '1 to add · 1 to change · 0 already set'
+    );
+    expect(dialog.querySelectorAll('li sl-checkbox[disabled]')).to.have.length(
+      1
+    );
     (dialog.querySelector('sl-button[variant=primary]') as HTMLElement).click();
-    await waitUntil(() => suggestionCalls().length > 0);
-    expect(suggestionCalls()).to.have.length(1);
-    const call = suggestionCalls()[0];
-    expect(String(call.args[0])).to.match(/rule-suggestions\/save$/);
+    await waitUntil(() =>
+      suggestionCalls().some((call) => String(call.args[0]).endsWith('/save'))
+    );
+    const call = suggestionCalls().find((call) =>
+      String(call.args[0]).endsWith('/save')
+    )!;
+    expect(
+      JSON.parse(String((call.args[1] as RequestInit).body)).expected_rules
+    ).to.deep.equal({
+      update_label: null,
+      update_record: { id: 'existing', action: 'allow' },
+    });
     expect(
       JSON.parse(String((call.args[1] as RequestInit).body))
         .rules.map((r: any) => r.tool)
@@ -3002,11 +3065,11 @@ describe('ToolsView – suggested rules', () => {
     const suggestions = el.shadowRoot!.querySelector<HTMLElement>(
       '[data-testid=suggest-rules-dialog]'
     )!;
-    await waitUntil(() => suggestions.querySelector('p[role=status]'));
+    await waitUntil(() => suggestionCalls().length > 0);
     expect(suggestions.hasAttribute('open')).to.be.true;
-    accessButton(suggestions, 'Choose tools and add a rule').click();
+    accessButton(suggestions, 'Choose tools manually').click();
     await waitUntil(() =>
-      el.shadowRoot!.querySelector('sl-dialog[label^="Apply rule"]')
+      el.shadowRoot!.querySelector('sl-dialog[label^="Set rules on"]')
     );
   });
 

@@ -267,6 +267,77 @@ describe('PoliciesView', () => {
     }
   });
 
+  it('requires the originating native configuration even if an MCP tool has the same name', async () => {
+    const original = location.href;
+    history.replaceState(null, '', '?from_approval=call-1');
+    try {
+      fetchStub = createFetchStub({
+        tools: [
+          { ...sampleTool, config_id: 'mcp-1', name: 'Bash', source: 'mcp' },
+        ],
+        approval: {
+          id: 'call-1',
+          tool_name: 'Bash',
+          tool_configuration_id: 'native-1',
+          rule_context: { source: 'agent_permission_hook' },
+          tool_args: { command: 'pwd' },
+        },
+      });
+      const element = await fixture<PoliciesView>(
+        html`<policies-view></policies-view>`
+      );
+      await waitUntil(() =>
+        element.shadowRoot!.textContent!.includes(
+          'The original tool or call arguments are unavailable.'
+        )
+      );
+      expect(element.shadowRoot!.querySelector('.rule-dialog[open]')).to.equal(
+        null
+      );
+    } finally {
+      history.replaceState(null, '', original);
+    }
+  });
+
+  it('explains who decides on demand and links to the workflow from the rule', async () => {
+    fetchStub = createFetchStub({
+      tools: [
+        { ...sampleTool, config_id: 'cfg-1', approval_workflow_id: 'wf-1' },
+      ],
+      workflows: [sampleWorkflow],
+    });
+    const element = await fixture<PoliciesView>(
+      html`<policies-view></policies-view>`
+    );
+    const root = element.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('.access-rule-card'));
+    const card = root.querySelector('.access-rule-card')!;
+    const summary = card.querySelector('summary')!;
+    expect(summary.textContent).to.contain('Who decides');
+    expect(summary.textContent).to.contain('5m');
+    expect(card.querySelector('approval-readiness')).to.equal(null);
+    summary.click();
+    await waitUntil(() => !!card.querySelector('approval-readiness'));
+    expect(
+      (card.querySelector('approval-readiness') as any).workflowId
+    ).to.equal('wf-1');
+    expect(root.querySelector('.rule-dialog[open]')).to.equal(null);
+    const href = '/console/tools?tab=workflows&edit_workflow=wf-1';
+    expect(card.querySelector('a')?.href).to.include(href);
+    (card.querySelector('.access-rule-name') as HTMLElement).click();
+    await waitUntil(() => !!root.querySelector('.rule-dialog[open]'));
+    expect(
+      root.querySelector('.rule-dialog sl-button[href]')?.getAttribute('href')
+    ).to.equal(href);
+    const select = root.querySelector(
+      'sl-select[aria-label="Approval workflow"]'
+    ) as HTMLSelectElement;
+    expect(select.value).to.equal('wf-1');
+    expect(
+      select.querySelector('sl-option[value="wf-1"]')?.textContent?.trim()
+    ).to.equal('Standard Approval');
+  });
+
   it('keeps a retired tool rule visible with its server identity', async () => {
     fetchStub = createFetchStub({
       tools: [
@@ -655,6 +726,113 @@ describe('PoliciesView', () => {
     );
   });
 
+  it('counts an enabled MCP config with no rules under its default until a rule is added', async () => {
+    const mcp = {
+      ...sampleTool,
+      name: 'read_record',
+      source: 'mcp',
+      source_name: 'Records',
+      source_id: 'records',
+      config_id: 'cfg-1',
+      access_rules: [] as Array<Record<string, unknown>>,
+    };
+    fetchStub = createFetchStub({
+      tools: [
+        mcp,
+        {
+          ...mcp,
+          name: 'write_record',
+          config_id: 'cfg-2',
+          approval_workflow_id: 'wf-1',
+        },
+        {
+          ...mcp,
+          name: 'remove_record',
+          config_id: 'cfg-3',
+          is_enabled: false,
+        },
+        { ...sampleTool, config_id: 'builtin-config' },
+        {
+          ...sampleTool,
+          source: 'agent',
+          name: 'native_tool',
+          config_id: 'agent-config',
+        },
+      ],
+    });
+    fetchStub
+      .withArgs(
+        sinon.match((url: unknown) => String(url).includes('/policies/export'))
+      )
+      .callsFake(
+        async () =>
+          new Response('version: "1.0"\ndefaults:\n  unknown_tools: deny\n')
+      );
+    const create = fetchStub
+      .withArgs(
+        sinon.match((url: unknown) =>
+          String(url).endsWith('/tool-configurations/cfg-1/access-rules')
+        ),
+        sinon.match.has('method', 'POST')
+      )
+      .callsFake(async (_url: unknown, init: RequestInit) => {
+        const rule = { ...JSON.parse(String(init.body)), id: 'explicit-rule' };
+        mcp.access_rules = [rule];
+        return json(rule);
+      });
+
+    const element = await fixture<PoliciesView>(
+      html`<policies-view></policies-view>`
+    );
+    const root = element.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('[data-server="records"]'));
+    const group = root.querySelector<HTMLButtonElement>(
+      '[data-server="records"]'
+    )!;
+    expect(group.textContent).to.contain(
+      '3 tools · 1 require approval · 0 allowed · 1 denied · 1 disabled'
+    );
+    group.click();
+    await element.updateComplete;
+    expect(
+      root
+        .querySelector('.access-rules-list')
+        ?.previousElementSibling?.textContent?.trim()
+    ).to.equal('2 of 2 rules');
+    expect(root.querySelector('[data-rule-id="write_record"]')).to.exist;
+    expect(root.querySelector('[data-rule-id="remove_record"]')).to.exist;
+    const view = element as any;
+    expect(
+      view._toolAccessRules.map((rule: { toolName: string }) => rule.toolName)
+    ).to.include.members(['search_issues', 'native_tool']);
+    view._ruleQuery = 'read_record';
+    for (const decision of ['allow', 'deny']) {
+      view._ruleDecision = decision;
+      await element.updateComplete;
+      expect(
+        root.querySelector('table-state')?.getAttribute('heading')
+      ).to.equal('No matching rules');
+    }
+
+    view.openModelIODialog();
+    view._patchModelIOForm({
+      ruleType: 'tool',
+      toolName: JSON.stringify(['records', 'read_record']),
+      action: 'allow',
+    });
+    await view.saveToolRuleFromForm();
+    expect(create.calledOnce).to.be.true;
+    view._ruleDecision = 'allow';
+    await element.updateComplete;
+    expect(
+      root.querySelector('[data-rule-id="read_record"] [data-action="allow"]')
+    ).to.exist;
+    root
+      .querySelector<HTMLButtonElement>('[data-testid="all-servers"]')!
+      .click();
+    await element.updateComplete;
+  });
+
   it("folds each rule card's actions into one row menu (B-P2)", async () => {
     fetchStub = createFetchStub({
       tools: [
@@ -822,6 +1000,223 @@ describe('PoliciesView', () => {
         .to.exist;
     });
   });
+
+  it('browses server coverage at scale and finds rules by server name', async () => {
+    const tools = Array.from({ length: 270 }, (_, i) => ({
+      ...sampleTool,
+      name: `record_${i}`,
+      source: 'mcp',
+      source_name: 'Records',
+      source_id: 'server-1',
+      config_id: i < 143 ? `config-${i}` : null,
+      access_rules:
+        i < 143
+          ? [
+              {
+                id: `rule-${i}`,
+                action: 'require_approval',
+                is_enabled: true,
+              },
+            ]
+          : [],
+    }));
+    fetchStub = createFetchStub({ tools });
+    const element = await fixture<PoliciesView>(
+      html`<policies-view></policies-view>`
+    );
+    await waitUntil(() => (element as any)._toolAccessRules.length === 143);
+    const root = element.shadowRoot!;
+    const server = root.querySelector<HTMLButtonElement>(
+      '[data-server="server-1"]'
+    );
+    expect(server).to.exist;
+    expect(server!.innerText).to.contain('143 require approval');
+    expect(server!.innerText).to.contain('127 allowed');
+    expect(server!.innerText).to.contain('0 denied');
+    expect(root.querySelectorAll('.access-rule-card')).to.have.length(0);
+    server!.click();
+    await element.updateComplete;
+    expect(root.querySelectorAll('.access-rule-card')).to.have.length(25);
+    expect(new URL(location.href).searchParams.get('server')).to.equal(
+      'server-1'
+    );
+    root
+      .querySelector<HTMLButtonElement>('[data-testid="all-servers"]')!
+      .click();
+    await element.updateComplete;
+    expect(new URL(location.href).searchParams.has('server')).to.be.false;
+    const search = root.querySelector<HTMLInputElement>(
+      '[data-testid="rule-search"]'
+    )!;
+    search.value = 'records';
+    search.dispatchEvent(new CustomEvent('sl-input'));
+    await element.updateComplete;
+    expect(root.querySelector('[data-rule-id="record_0"]')).to.exist;
+    search.value = 'absent';
+    search.dispatchEvent(new CustomEvent('sl-input'));
+    await element.updateComplete;
+    expect(root.querySelector('table-state')?.getAttribute('heading')).to.equal(
+      'No matching rules'
+    );
+  });
+
+  it('shows the saved server settings at a server link, even with an unsaved draft', async () => {
+    const old = location.href;
+    history.replaceState(null, '', '?server=server-1');
+    try {
+      fetchStub = createFetchStub({
+        tools: [
+          {
+            ...sampleTool,
+            source: 'mcp',
+            source_id: 'server-1',
+            source_name: 'Records',
+          },
+        ],
+      });
+      const element = await fixture<PoliciesView>(
+        html`<policies-view></policies-view>`
+      );
+      await waitUntil(
+        () =>
+          element.shadowRoot?.querySelector('.source-heading')?.textContent ===
+          'Records'
+      );
+      const view = element as any;
+      view._onYamlDraftInput(
+        'version: "1.0"\ndefaults:\n  unknown_tools: deny\n'
+      );
+      await element.updateComplete;
+      expect(
+        element.shadowRoot!.querySelector('.coverage-counts')!.textContent
+      ).to.contain('1 allowed');
+      expect(
+        element.shadowRoot!.querySelector('.policy-defaults summary')!
+          .textContent
+      ).to.contain('Deny (draft)');
+      view._savedDefaults = { require_approval_for_new_tools: true };
+      expect(view._savedToolFallback()).to.equal('default');
+      view._savedDefaults = null;
+      expect(view._savedToolFallback()).to.equal('default');
+      view._savedDefaults = {
+        unknown_tools: 'require_approval',
+        default_approval_workflow: 'Missing',
+      };
+      expect(view._savedToolFallback()).to.equal('deny');
+      view._approvalPolicies = [{ name: 'Manual' }];
+      view._savedDefaults.default_approval_workflow = 'Manual';
+      expect(view._savedToolFallback()).to.equal('require_approval');
+    } finally {
+      history.replaceState(null, '', old);
+    }
+  });
+
+  it('opens the editor for an existing rule by id across same-name tools', async () => {
+    const old = location.href;
+    history.replaceState(null, '', '?rule=second');
+    try {
+      fetchStub = createFetchStub({
+        workflows: [sampleWorkflow],
+        tools: ['first', 'second'].map((id) => ({
+          ...sampleTool,
+          source: 'mcp',
+          source_id: id,
+          source_name: id,
+          config_id: `config-${id}`,
+          access_rules: [
+            {
+              id,
+              action: 'require_approval',
+              is_enabled: true,
+              approval_workflow_id: sampleWorkflow.id,
+            },
+          ],
+        })),
+      });
+      const element = await fixture<PoliciesView>(
+        html`<policies-view></policies-view>`
+      );
+      await waitUntil(() => !(element as any)._loading);
+      expect((element as any)._editingAccessRule?.id).to.equal('second');
+      await element.updateComplete;
+      const picker = element.shadowRoot!.querySelector<any>(
+        'sl-select[aria-label="Approval workflow"]'
+      );
+      await waitUntil(
+        () =>
+          picker.selectedOptions[0]?.textContent.trim() === sampleWorkflow.name
+      );
+      (element as any).onAfterEnter({
+        searchParams: new URLSearchParams('rule=first'),
+      });
+      expect((element as any)._editingAccessRule?.id).to.equal('first');
+      expect((element as any)._showModelIODialog).to.be.true;
+    } finally {
+      history.replaceState(null, '', old);
+    }
+  });
+
+  for (const expression of [
+    '  record_id == "example.contains(value)"  ',
+    ' TRUE ',
+  ]) {
+    it(`keeps the original expression and evaluator on action-only Policies edits (${expression.trim()})`, async () => {
+      const rule = {
+        id: 'stored-rule',
+        action: 'deny',
+        is_enabled: true,
+        condition_expression: expression,
+        condition_type: 'simple',
+      };
+      fetchStub = createFetchStub({
+        tools: [
+          { ...sampleTool, config_id: 'configured', access_rules: [rule] },
+        ],
+      });
+      fetchStub
+        .withArgs(
+          sinon.match((url: unknown) =>
+            String(url).endsWith('/access-rules/stored-rule')
+          )
+        )
+        .callsFake(async () => json(rule));
+      const element = await fixture<PoliciesView>(
+        html`<policies-view></policies-view>`
+      );
+      const root = element.shadowRoot!;
+      await waitUntil(() =>
+        root.querySelector('[data-rule-id="search_issues"]')
+      );
+      root
+        .querySelector<HTMLElement>('[data-rule-id="search_issues"]')!
+        .click();
+      await element.updateComplete;
+      const dialog = root.querySelector<HTMLElement>(
+        '[data-testid="rule-dialog"][open]'
+      )!;
+      const action = dialog.querySelector<any>('[aria-label="Policy action"]')!;
+      action.value = 'allow';
+      action.dispatchEvent(new CustomEvent('sl-change'));
+      await element.updateComplete;
+      dialog
+        .querySelector<HTMLElement>('sl-button[slot=footer][variant=primary]')!
+        .click();
+      const request = () =>
+        fetchStub
+          .getCalls()
+          .find(
+            (call) =>
+              String(call.args[0]).endsWith('/access-rules/stored-rule') &&
+              call.args[1]?.method === 'PUT'
+          );
+      await waitUntil(request);
+      expect(JSON.parse(request()!.args[1].body)).to.include({
+        action: 'allow',
+        condition_expression: expression,
+        condition_type: 'simple',
+      });
+    });
+  }
 
   it('loads approval workflows into state', async () => {
     fetchStub = createFetchStub({ workflows: [sampleWorkflow] });

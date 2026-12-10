@@ -28,6 +28,7 @@ export class GovernanceRuleSetEditor extends LitElement {
   @property({ type: String }) serverName = '';
   @property({ type: String }) serverId = '';
   @property({ type: Boolean }) readOnly = false;
+  @property({ type: Boolean }) freeFormCode = false;
   @property({ type: Object }) toolSchema: Record<string, unknown> | null = null;
   @property({ type: Array }) rules: AccessRuleSummary[] = [];
   @property({ type: Array }) workflows: ApprovalWorkflow[] = [];
@@ -195,6 +196,10 @@ export class GovernanceRuleSetEditor extends LitElement {
       justify-content: flex-start;
       gap: var(--sl-spacing-small);
       margin-top: var(--sl-spacing-small);
+    }
+
+    .rules-hint a {
+      color: var(--console-link-color, var(--sl-color-primary-600));
     }
 
     .empty-rules {
@@ -469,8 +474,15 @@ export class GovernanceRuleSetEditor extends LitElement {
 
     return html`
       <p class="rules-hint">
-        Rules are checked top to bottom; the first match decides. No match means
-        allowed.
+        Rules are checked in order. The first matching rule decides.
+        ${
+          this.serverId
+            ? html`<a
+                href=${`/console/policies?server=${encodeURIComponent(this.serverId)}`}
+                >View server policy</a
+              >`
+            : ''
+        }
       </p>
       <div class="rules-list">
         ${
@@ -504,6 +516,7 @@ export class GovernanceRuleSetEditor extends LitElement {
                       detail: {
                         serverName: this.serverName,
                         toolName: this.toolName,
+                        freeFormCode: this.freeFormCode,
                       },
                       bubbles: true,
                       composed: true,
@@ -511,7 +524,7 @@ export class GovernanceRuleSetEditor extends LitElement {
                   )}
               >
                 <sl-icon slot="prefix" name="chat-left-text"></sl-icon>
-                Describe a rule
+                Write a rule for this tool
               </sl-button>`
             : ''
         }
@@ -526,6 +539,7 @@ export class GovernanceRuleSetEditor extends LitElement {
         .workflows=${this.workflows}
         .features=${this.features}
         .toolSchema=${this.toolSchema}
+        .freeFormCode=${this.freeFormCode}
         @save-rule=${this._handleSaveRule}
         @workflow-created=${this._handleWorkflowCreated}
         @close=${this._closeRuleEditor}

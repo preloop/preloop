@@ -12,6 +12,7 @@ import {
 } from '../api';
 import { showToast } from './confirm-dialog';
 import { Router } from '../router';
+import { CODE_RULE_GUIDANCE } from '../utils/rule-words';
 import {
   unifiedYamlDiff,
   yamlDocumentsEqual,
@@ -46,6 +47,7 @@ export class PolicyGenerateDialog extends LitElement {
   @property({ type: String }) scopeServer = '';
   /** Tool the request starts from, the name agents see. Needs scopeServer. */
   @property({ type: String }) scopeTool = '';
+  @property({ type: Boolean }) freeFormCode = false;
   /** The account's approval workflows, to say where an approval goes. */
   @property({ attribute: false }) workflows: WorkflowLike[] = [];
 
@@ -351,18 +353,30 @@ export class PolicyGenerateDialog extends LitElement {
     `,
   ];
 
+  private _renderPrompt() {
+    return html`<div class="form-group">
+      <sl-textarea
+        label="What should happen?"
+        placeholder=${this.scopeTool ? 'e.g. Require approval for every call.' : 'e.g. Require approval for refunds.'}
+        rows="4"
+        .value=${this._prompt}
+        @sl-input=${(e: Event) =>
+          (this._prompt = (e.target as HTMLTextAreaElement).value)}
+        ?disabled=${this._loading}
+      ></sl-textarea>
+    </div>`;
+  }
+
   render() {
     return html`
       <sl-dialog
-        label=${this.scopeServer ? 'Describe a rule' : 'Describe a change'}
+        label=${this.scopeTool ? 'Write a rule for this tool' : this.scopeServer ? 'Describe a rule' : 'Describe a change'}
         ?open=${this.open}
         @sl-request-close=${this._handleClose}
         @sl-after-hide=${this._handleAfterHide}
       >
-        <p class="description">
-          Say what should happen in your own words, for example "refunds on
-          Stripe need approval". You will see what the rule does before anything
-          is saved.
+        <p class="description ${this.freeFormCode ? 'code-guidance' : ''}">
+          ${this.freeFormCode ? CODE_RULE_GUIDANCE : 'Describe what should happen when a tool is called. You can review the proposed rule before saving.'}
         </p>
         ${
           this.scopeServer
@@ -374,77 +388,71 @@ export class PolicyGenerateDialog extends LitElement {
               </p>`
             : ''
         }
+        ${
+          this.scopeTool
+            ? this._renderPrompt()
+            : html`<sl-tab-group @sl-tab-show=${this._handleTabChange}>
+                <sl-tab
+                  slot="nav"
+                  panel="prompt"
+                  ?active=${this._activeTab === 'prompt'}
+                >
+                  From Description
+                </sl-tab>
+                <sl-tab
+                  slot="nav"
+                  panel="audit"
+                  ?active=${this._activeTab === 'audit'}
+                >
+                  From Audit Logs
+                </sl-tab>
 
-        <sl-tab-group @sl-tab-show=${this._handleTabChange}>
-          <sl-tab
-            slot="nav"
-            panel="prompt"
-            ?active=${this._activeTab === 'prompt'}
-          >
-            From Description
-          </sl-tab>
-          <sl-tab
-            slot="nav"
-            panel="audit"
-            ?active=${this._activeTab === 'audit'}
-          >
-            From Audit Logs
-          </sl-tab>
+                <sl-tab-panel name="prompt">
+                  ${this._renderPrompt()}
+                  <div class="options-row">
+                    <sl-switch
+                      ?checked=${this._includeContext}
+                      @sl-change=${(e: Event) =>
+                        (this._includeContext = (e.target as any).checked)}
+                      ?disabled=${this._loading}
+                    >
+                      ${
+                        this.scopeServer
+                          ? `Draft with my current ${this.scopeServer} rules in view`
+                          : 'Draft with my current rules in view'
+                      }
+                    </sl-switch>
+                  </div>
+                </sl-tab-panel>
 
-          <sl-tab-panel name="prompt">
-            <div class="form-group">
-              <sl-textarea
-                label="What should happen?"
-                placeholder="e.g. Refunds on Stripe need approval. Block deleting files. Reads run without approval."
-                rows="4"
-                .value=${this._prompt}
-                @sl-input=${(e: Event) =>
-                  (this._prompt = (e.target as HTMLTextAreaElement).value)}
-                ?disabled=${this._loading}
-              ></sl-textarea>
-            </div>
-            <div class="options-row">
-              <sl-switch
-                ?checked=${this._includeContext}
-                @sl-change=${(e: Event) =>
-                  (this._includeContext = (e.target as any).checked)}
-                ?disabled=${this._loading}
-              >
-                ${
-                  this.scopeServer
-                    ? `Draft with my current ${this.scopeServer} rules in view`
-                    : 'Draft with my current rules in view'
-                }
-              </sl-switch>
-            </div>
-          </sl-tab-panel>
-
-          <sl-tab-panel name="audit">
-            <p class="description">
-              Analyse your historical tool-call patterns and generate a policy
-              that allows normal usage and flags outliers.
-            </p>
-            <div class="form-row">
-              <sl-input
-                label="Start date (optional)"
-                type="date"
-                .value=${this._startDate}
-                @sl-input=${(e: Event) =>
-                  (this._startDate = (e.target as HTMLInputElement).value)}
-                ?disabled=${this._loading}
-              ></sl-input>
-              <sl-input
-                label="End date (optional)"
-                type="date"
-                .value=${this._endDate}
-                @sl-input=${(e: Event) =>
-                  (this._endDate = (e.target as HTMLInputElement).value)}
-                ?disabled=${this._loading}
-              ></sl-input>
-            </div>
-          </sl-tab-panel>
-        </sl-tab-group>
-
+                <sl-tab-panel name="audit">
+                  <p class="description">
+                    Analyse your historical tool-call patterns and generate a
+                    policy that allows normal usage and flags outliers.
+                  </p>
+                  <div class="form-row">
+                    <sl-input
+                      label="Start date (optional)"
+                      type="date"
+                      .value=${this._startDate}
+                      @sl-input=${(e: Event) =>
+                        (this._startDate = (
+                          e.target as HTMLInputElement
+                        ).value)}
+                      ?disabled=${this._loading}
+                    ></sl-input>
+                    <sl-input
+                      label="End date (optional)"
+                      type="date"
+                      .value=${this._endDate}
+                      @sl-input=${(e: Event) =>
+                        (this._endDate = (e.target as HTMLInputElement).value)}
+                      ?disabled=${this._loading}
+                    ></sl-input>
+                  </div>
+                </sl-tab-panel>
+              </sl-tab-group>`
+        }
         ${this._loading ? this._renderProgress() : ''}
         ${
           this._error
@@ -586,7 +594,8 @@ export class PolicyGenerateDialog extends LitElement {
                     @click=${this._generate}
                     ?loading=${this._loading}
                     ?disabled=${
-                      this._activeTab === 'prompt' && !this._prompt.trim()
+                      (this.scopeTool || this._activeTab === 'prompt') &&
+                      !this._prompt.trim()
                     }
                   >
                     <sl-icon slot="prefix" name="magic"></sl-icon>
@@ -820,7 +829,7 @@ export class PolicyGenerateDialog extends LitElement {
 
     try {
       let result;
-      if (this._activeTab === 'audit') {
+      if (!this.scopeTool && this._activeTab === 'audit') {
         result = await generatePolicyFromAudit({
           startDate: this._startDate || undefined,
           endDate: this._endDate || undefined,
@@ -828,8 +837,10 @@ export class PolicyGenerateDialog extends LitElement {
         });
       } else {
         result = await generatePolicy({
-          prompt: this._prompt,
-          includeCurrentConfig: this._includeContext,
+          prompt: this.freeFormCode
+            ? `${this._prompt}\nThis tool runs free-form code. Do not draft argument conditions to infer what the code does.`
+            : this._prompt,
+          includeCurrentConfig: this.scopeTool ? true : this._includeContext,
           scopeMcpServerName: this.scopeServer || undefined,
           scopeToolName: this.scopeTool || undefined,
           signal: this._abort.signal,
@@ -843,6 +854,18 @@ export class PolicyGenerateDialog extends LitElement {
         // The server compared the proposal with the current rules: nothing
         // changes, so there is nothing to save.
         this._already = result.already;
+        return;
+      }
+      if (
+        this.freeFormCode &&
+        result.changes?.some((change) =>
+          change.rules.some(
+            (rule) => rule.new && !['', 'true'].includes(rule.expression.trim())
+          )
+        )
+      ) {
+        this._error =
+          'The draft tried to match the contents of the code. Choose whether every call should require approval or every call should be allowed.';
         return;
       }
       this._generatedYaml = result.yaml;

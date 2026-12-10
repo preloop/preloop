@@ -21,6 +21,7 @@ import {
   getAIModels,
   getToolUsageStats,
   createAccessRule,
+  DuplicateAccessRuleError,
   saveSuggestedRules,
   type RuleAction,
   updateAccessRule,
@@ -40,7 +41,6 @@ import {
 } from '../../utils/pending-rule-suggestions';
 import type { SavedSuggestedRule } from '../../api';
 import '../../components/server-rule-suggestions';
-import type { SuggestionsLoadedDetail } from '../../components/server-rule-suggestions';
 import '../../components/tools-editor-component';
 import '../../components/mcp-setup-dialog';
 import '../../components/approval-workflow-dialog';
@@ -88,6 +88,7 @@ import type { GatewayUsageByTool } from '../../types';
 import { consoleDialogStyles } from '../../styles/console-dialog';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import { ruleActionLabel } from '../../utils/rule-actions';
+import { CODE_RULE_GUIDANCE } from '../../utils/rule-words';
 import { Router } from '../../router';
 import '../../components/view-header';
 import {
@@ -202,6 +203,7 @@ export class ToolsView extends LitElement {
   @state() private _describeScope: {
     serverName: string;
     toolName?: string;
+    freeFormCode?: boolean;
   } | null = null;
   @state() private mcpServers: MCPServer[] = [];
   @state() private approvalPolicies: ApprovalWorkflow[] = [];
@@ -247,16 +249,20 @@ export class ToolsView extends LitElement {
   @state() private editingWithKey = false;
   @state() private oauthAlert: 'success' | 'error' | null = null;
   /** The rules saved from a server's suggestions, until dismissed. */
-  @state() private starterNotice: { created: string[] } | null = null;
+  @state() private starterNotice: {
+    counts: string;
+    summaries: string[];
+    server?: Pick<MCPServer, 'id' | 'name'>;
+  } | null = null;
   @state() private mcpDefault: McpDefault | null = null;
   @state() private accessServer: MCPServer | null = null;
   @state() private accessSaving = false;
   @state() private accessError = '';
-  @state() private emptySuggestions: SuggestionsLoadedDetail | null = null;
   /** The server whose suggested rules are open, and how long to wait. */
   @state() private suggestRulesFor: {
     server: MCPServer;
     waitSeconds: number;
+    authoring: boolean;
   } | null = null;
   @state() private bulkServer: MCPServer | null = null;
   @state() private bulkFilter = '';
@@ -1047,8 +1053,36 @@ export class ToolsView extends LitElement {
   private _openRuleSuggestions(serverId: string) {
     const server = this.mcpServers.find((s) => s.id === serverId);
     if (!server) return;
-    this.emptySuggestions = null;
-    this.suggestRulesFor = { server, waitSeconds: 45 };
+    this.suggestRulesFor = { server, waitSeconds: 45, authoring: true };
+  }
+
+  private _renderCodeGuidance(serverId: string) {
+    const names = this._getServerTools(serverId)
+      .filter((tool) => tool.free_form_code)
+      .map((tool) => tool.name);
+    return names.length
+      ? html`<p><strong>${names.join(', ')}.</strong> ${CODE_RULE_GUIDANCE}</p>`
+      : nothing;
+  }
+
+  private _openBulkRule(server: MCPServer) {
+    this.bulkServer = server;
+    this.suggestRulesFor = null;
+    this.bulkSelected = new Set();
+    this.bulkFilter = '';
+    this.bulkAction = 'require_approval';
+    this.bulkError = '';
+  }
+
+  /** A bulk edit can change one active blanket rule or add a new one. */
+  private _canSetBulkRule(tool: ToolWithRules): boolean {
+    const rules = tool.access_rules ?? [];
+    return (
+      !rules.length ||
+      (rules.length === 1 &&
+        rules[0].is_enabled &&
+        ['', 'true'].includes(rules[0].condition_expression?.trim() || ''))
+    );
   }
 
   private _chooseAccess(server: MCPServer) {
@@ -1219,18 +1253,40 @@ export class ToolsView extends LitElement {
     this.bulkSaving = true;
     this.bulkError = '';
     try {
+      const server = this.bulkServer;
+      const selected = this._getServerTools(server.id).filter((tool) =>
+        this.bulkSelected.has(tool.name)
+      );
+      if (
+        selected.length !== this.bulkSelected.size ||
+        !selected.every((tool) => this._canSetBulkRule(tool))
+      )
+        throw new Error(
+          'Review your selection. Some tools have different rules.'
+        );
+      const expected = Object.fromEntries(
+        selected.map((tool) => {
+          const rule = tool.access_rules?.[0];
+          return [
+            tool.name,
+            rule ? { id: rule.id, action: rule.action } : null,
+          ];
+        })
+      );
       const results = await saveSuggestedRules(
-        this.bulkServer.id,
+        server.id,
         [...this.bulkSelected].map((tool) => ({
           tool,
           action: this.bulkAction,
-        }))
+        })),
+        expected
       );
       this.bulkServer = null;
-      if (this._reportSavedRules(results)) await this.loadData();
+      if (this._reportSavedRules(results, server)) await this.loadData();
     } catch (error) {
       this.bulkError =
         error instanceof Error ? error.message : 'Could not save rules.';
+      await this.loadData();
     } finally {
       this.bulkSaving = false;
     }
@@ -1238,9 +1294,18 @@ export class ToolsView extends LitElement {
 
   private _renderBulkRule() {
     if (!this.bulkServer) return nothing;
-    const visible = this._getServerTools(this.bulkServer.id).filter((tool) =>
+    const tools = this._getServerTools(this.bulkServer.id);
+    const visible = tools.filter((tool) =>
       tool.name.toLowerCase().includes(this.bulkFilter.toLowerCase())
     );
+    const eligible = visible.filter((tool) => this._canSetBulkRule(tool));
+    const selected = tools.filter((tool) => this.bulkSelected.has(tool.name));
+    const changed = selected.filter(
+      (tool) =>
+        tool.access_rules?.length &&
+        tool.access_rules[0].action !== this.bulkAction
+    ).length;
+    const added = selected.filter((tool) => !tool.access_rules?.length).length;
     const toggle = (names: string[], checked: boolean) => {
       const selected = new Set(this.bulkSelected);
       for (const name of names) {
@@ -1251,26 +1316,28 @@ export class ToolsView extends LitElement {
     };
     return html`<sl-dialog
       open
-      label=${`Apply rule to tools on ${this.bulkServer.name}`}
+      label=${`Set rules on ${this.bulkServer.name}`}
       @sl-request-close=${(event: Event) => {
         if (this.bulkSaving) event.preventDefault();
         else this.bulkServer = null;
       }}
     >
+      ${this._renderCodeGuidance(this.bulkServer.id)}
       <sl-input
         label="Filter tools"
         .value=${this.bulkFilter}
         @sl-input=${(event: Event) => (this.bulkFilter = (event.target as HTMLInputElement).value)}
       ></sl-input>
       <sl-checkbox
-        ?checked=${visible.length > 0 && visible.every((tool) => this.bulkSelected.has(tool.name))}
+        ?disabled=${!eligible.length}
+        ?checked=${eligible.length > 0 && eligible.every((tool) => this.bulkSelected.has(tool.name))}
         @sl-change=${(event: Event) =>
           toggle(
-            visible.map((t) => t.name),
+            eligible.map((t) => t.name),
             (event.target as HTMLInputElement).checked
           )}
       >
-        Select all ${visible.length} matching tools
+        Select all ${eligible.length} matching tools
       </sl-checkbox>
       <ul
         style="max-height: 32vh; overflow: auto; list-style: none; padding: 0;"
@@ -1279,9 +1346,11 @@ export class ToolsView extends LitElement {
           (tool) =>
             html`<li>
               <sl-checkbox
+                ?disabled=${!this._canSetBulkRule(tool)}
                 ?checked=${this.bulkSelected.has(tool.name)}
                 @sl-change=${(event: Event) => toggle([tool.name], (event.target as HTMLInputElement).checked)}
-                >${tool.name}</sl-checkbox
+                >${tool.name} ·
+                ${!this._canSetBulkRule(tool) ? 'Edit rules on the tool' : tool.access_rules?.length ? ruleActionLabel(tool.access_rules[0].action) : 'No rule'}</sl-checkbox
               >
             </li>`
         )}
@@ -1295,6 +1364,7 @@ export class ToolsView extends LitElement {
         <sl-option value="deny">Deny</sl-option
         ><sl-option value="allow">Allow</sl-option>
       </sl-select>
+      ${selected.length ? html`<p role="status">${added} to add · ${changed} to change · ${selected.length - added - changed} already set</p>` : nothing}
       ${this.bulkError ? html`<p role="alert">${this.bulkError}</p>` : nothing}
       <sl-button
         slot="footer"
@@ -1308,14 +1378,15 @@ export class ToolsView extends LitElement {
         ?loading=${this.bulkSaving}
         ?disabled=${!this.bulkSelected.size}
         @click=${this._applyBulkRule}
-        >Apply to ${this.bulkSelected.size} tools</sl-button
+        >Save for ${this.bulkSelected.size} tools</sl-button
       >
     </sl-dialog>`;
   }
 
   private _closeRuleSuggestions(results: SavedSuggestedRule[] = []) {
+    const server = this.suggestRulesFor?.server;
     this.suggestRulesFor = null;
-    if (this._reportSavedRules(results)) void this.loadData();
+    if (this._reportSavedRules(results, server)) void this.loadData();
   }
 
   // ─── Event handlers ──────────────────────────────────
@@ -1451,6 +1522,10 @@ export class ToolsView extends LitElement {
         })
       );
     } catch (err: any) {
+      if (err instanceof DuplicateAccessRuleError && reject) {
+        reject(err);
+        return;
+      }
       this.error = err.message || 'Failed to save rule';
       reject?.(this.error);
     }
@@ -1537,27 +1612,39 @@ export class ToolsView extends LitElement {
   private async _handleServerAdded(e: CustomEvent) {
     this.oauthAlert = null;
     this.isAddingMCPServer = false;
+    this._reportSavedRules(e.detail?.savedRules || [], e.detail?.server);
+    if (e.detail?.suggestionNote) {
+      showToast(`Server added. ${e.detail.suggestionNote}`, 'primary');
+    }
     await this.loadData();
     if (e.detail?.server) this._chooseAccess(e.detail.server);
   }
 
-  /**
-   * Say what the saved rules are, one sentence per rule, in a notice that
-   * stays until dismissed.
-   *
-   * @returns True when a rule was created.
-   */
-  private _reportSavedRules(results: SavedSuggestedRule[]): boolean {
-    const created = results.filter((r) => r.status === 'created');
-    if (created.length) {
-      this.starterNotice = {
-        created: [
-          ...(this.starterNotice?.created ?? []),
-          ...created.map((r) => r.summary),
-        ],
-      };
+  /** Report the last save and return whether the inventory needs refreshing. */
+  private _reportSavedRules(
+    results: SavedSuggestedRule[],
+    server?: Pick<MCPServer, 'id' | 'name'>
+  ): boolean {
+    if (!results.length) return false;
+    const counts: string[] = [];
+    for (const [status, label] of [
+      ['created', 'added'],
+      ['updated', 'changed'],
+      ['exists', 'already exist'],
+    ]) {
+      const n = results.filter((r) => r.status === status).length;
+      if (n) {
+        const verb = status === 'exists' && n === 1 ? 'already exists' : label;
+        counts.push(`${n} ${n === 1 ? 'rule' : 'rules'} ${verb}`);
+      }
     }
-    return created.length > 0;
+    const changed = results.filter((r) => r.status !== 'exists');
+    this.starterNotice = {
+      counts: counts.join(' · '),
+      summaries: changed.length <= 3 ? changed.map((r) => r.summary) : [],
+      server,
+    };
+    return changed.length > 0;
   }
 
   private async _handleServerUpdated(
@@ -2753,14 +2840,6 @@ export class ToolsView extends LitElement {
           e.stopPropagation();
           this._describeScope = e.detail;
         }}
-        @bulk-server-rule=${(e: CustomEvent<string>) => {
-          this.bulkServer =
-            this.mcpServers.find((server) => server.id === e.detail) ?? null;
-          this.bulkSelected = new Set();
-          this.bulkFilter = '';
-          this.bulkAction = 'require_approval';
-          this.bulkError = '';
-        }}
         @suggest-rules=${(e: CustomEvent) =>
           this._openRuleSuggestions(e.detail)}
         @edit-server=${this._handleServerEdit}
@@ -3114,6 +3193,7 @@ export class ToolsView extends LitElement {
         .open=${this._describeScope !== null}
         scopeServer=${this._describeScope?.serverName || ''}
         scopeTool=${this._describeScope?.toolName || ''}
+        .freeFormCode=${this._describeScope?.freeFormCode === true}
         .workflows=${this.approvalPolicies}
         @policy-saved=${() => {
           this._describeScope = null;
@@ -3218,10 +3298,24 @@ export class ToolsView extends LitElement {
                   @sl-after-hide=${() => (this.starterNotice = null)}
                 >
                   <sl-icon slot="icon" name="check2-circle"></sl-icon>
-                  <strong>Rules added.</strong>
-                  <ul class="starter-notice-list">
-                    ${this.starterNotice.created.map((s) => html`<li>${s}</li>`)}
-                  </ul>
+                  <strong>${this.starterNotice.counts}</strong>
+                  ${
+                    this.starterNotice.summaries.length
+                      ? html`<ul>
+                          ${this.starterNotice.summaries.map((s) => html`<li>${s}</li>`)}
+                        </ul>`
+                      : nothing
+                  }
+                  ${
+                    this.starterNotice.server
+                      ? html`<div>
+                          <a
+                            href=${`/console/policies?server=${encodeURIComponent(this.starterNotice.server.id)}`}
+                            >View rules for ${this.starterNotice.server.name}</a
+                          >
+                        </div>`
+                      : nothing
+                  }
                 </sl-alert>`
               : ''
           }
@@ -3315,7 +3409,7 @@ export class ToolsView extends LitElement {
 
       ${this._renderAccessChoice()} ${this._renderBulkRule()}
       <sl-dialog
-        label="Suggest rules"
+        label=${`Write rules for ${this.suggestRulesFor?.server.name || 'multiple tools'}`}
         data-testid="suggest-rules-dialog"
         ?open=${this.suggestRulesFor !== null}
         @sl-request-close=${(e: CustomEvent) => {
@@ -3324,40 +3418,31 @@ export class ToolsView extends LitElement {
       >
         ${
           this.suggestRulesFor
-            ? html`<server-rule-suggestions
-                server-id=${this.suggestRulesFor.server.id}
-                server-name=${this.suggestRulesFor.server.name}
-                wait-seconds=${this.suggestRulesFor.waitSeconds}
-                @suggestions-done=${(e: CustomEvent) =>
-                  this._closeRuleSuggestions(e.detail.results)}
-                @suggestions-loaded=${(
-                  e: CustomEvent<SuggestionsLoadedDetail>
-                ) => {
-                  this.emptySuggestions = e.detail.offered ? null : e.detail;
-                }}
-              ></server-rule-suggestions>`
-            : nothing
-        }
-        ${
-          this.suggestRulesFor && this.emptySuggestions
-            ? html`<p role="status">
-                  ${this.emptySuggestions.hasTools ? this.emptySuggestions.message || 'This server has no suggested rules.' : 'The server has not listed any tools. Refresh its tools to check the connection.'}
-                </p>
-                <sl-button
-                  @click=${() => {
-                    const server = this.suggestRulesFor!.server;
-                    this.suggestRulesFor = null;
-                    if (!this.emptySuggestions!.hasTools) {
-                      this._chooseAccess(server);
-                      return;
+            ? html`${this._renderCodeGuidance(this.suggestRulesFor.server.id)}<server-rule-suggestions
+                  .authoring=${this.suggestRulesFor.authoring}
+                  server-id=${this.suggestRulesFor.server.id}
+                  server-name=${this.suggestRulesFor.server.name}
+                  wait-seconds=${this.suggestRulesFor.waitSeconds}
+                  @suggestions-done=${(e: CustomEvent) =>
+                    this._closeRuleSuggestions(e.detail.results)}
+                  @suggestions-loaded=${(e: CustomEvent) => {
+                    if (!e.detail.offered) {
+                      this._closeRuleSuggestions();
+                      showToast(
+                        e.detail.hasTools
+                          ? e.detail.message ||
+                              'No suggested rules for this server.'
+                          : 'This server has not listed any tools yet. Scan it first.',
+                        'primary'
+                      );
                     }
-                    this.bulkServer = server;
-                    this.bulkSelected = new Set();
-                    this.bulkFilter = '';
-                    this.bulkAction = 'require_approval';
-                    this.bulkError = '';
                   }}
-                  >${this.emptySuggestions.hasTools ? 'Choose tools and add a rule' : 'Check connection'}</sl-button
+                  ><sl-button
+                    slot="pick-tools"
+                    size="small"
+                    @click=${() => this.suggestRulesFor && this._openBulkRule(this.suggestRulesFor.server)}
+                    >Choose tools manually</sl-button
+                  ></server-rule-suggestions
                 >`
             : nothing
         }

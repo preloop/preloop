@@ -53,14 +53,45 @@ export function approvalQuestion(request: ApprovalRequest): string {
 const TOOL_RULE_SOURCES = new Set([
   'tool_access_rule',
   'tool_default_workflow',
+  'agent_permission_hook',
   'unknown_tools_default',
   'rule_evaluation_error',
 ]);
+
+/** A native hook escalation has no matched rule to anchor the draft against. */
+export function isUnmatchedHookCall(request: ApprovalRequest): boolean {
+  if (request.rule_context)
+    return request.rule_context.source === 'agent_permission_hook';
+  const args = request.tool_args;
+  return Boolean(
+    args?._preloop_tool_origin || args?._preloop_source || args?._preloop_origin
+  );
+}
+
+/** Destination for writing a rule manually from an incomplete hook record. */
+export function hookToolsTab(request: ApprovalRequest): 'mcp' | 'native' {
+  return request.tool_args?._preloop_tool_origin === 'mcp' ||
+    request.tool_name?.startsWith('mcp__')
+    ? 'mcp'
+    : 'native';
+}
+
+function hookRuleTargetIssue(request: ApprovalRequest): string | null {
+  if (!isUnmatchedHookCall(request)) return null;
+  if (hookToolsTab(request) === 'mcp') {
+    return 'The hook did not verify which connected MCP server handled this call. Choose its server and tool to write a rule.';
+  }
+  if (!request.tool_configuration_id) {
+    return 'This request did not retain its tool configuration. Choose the native tool to create a rule.';
+  }
+  return null;
+}
 
 /** Link only calls whose stored payload contains the original arguments. */
 export function approvalRuleHref(request: ApprovalRequest): string | null {
   if (
     request.is_question ||
+    hookRuleTargetIssue(request) ||
     (request.rule_context?.source &&
       !TOOL_RULE_SOURCES.has(request.rule_context.source)) ||
     (request.rule_context?.source === 'rule_evaluation_error' &&
@@ -81,4 +112,12 @@ export function approvalRuleHref(request: ApprovalRequest): string | null {
   if (stored.includes('[REDACTED:') || stored.includes('***REDACTED***'))
     return null;
   return `/console/policies?from_approval=${encodeURIComponent(request.id)}`;
+}
+
+/** Explain why a hook call without a safe rule draft has no editor link. */
+export function hookRuleUnavailableReason(request: ApprovalRequest): string {
+  return (
+    hookRuleTargetIssue(request) ||
+    'The original call arguments are unavailable. Choose the native tool to write a rule.'
+  );
 }

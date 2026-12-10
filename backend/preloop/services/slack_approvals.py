@@ -436,10 +436,13 @@ async def deliver_approval(
                 **message,
             )
             ts = sent["ts"]
-            if payload.get("personal_approval"):
-                payload["delivered_at"] = datetime.utcnow().isoformat() + "Z"
+            payload["delivered_at"] = datetime.utcnow().isoformat() + "Z"
+            if request.status == "expired" or (
+                request.status == "pending" and not pending
+            ):
+                payload["posted_after_expiry"] = True
         payload["digest"] = digest
-    recipient_id = row.user_id
+    recipient_id = UUID(payload["actor_id"]) if payload.get("actor_id") else None
     account_id = request.account_id
     tool_name = request.tool_name
     crud_chat.transition(

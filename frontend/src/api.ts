@@ -7696,6 +7696,7 @@ export async function getCurrentSubscription() {
 
 // Tools API
 export interface ToolSummary {
+  free_form_code?: boolean;
   name: string;
   description: string;
   source: 'builtin' | 'mcp' | 'agent';
@@ -7733,6 +7734,8 @@ export async function getToolsSummary(): Promise<ToolSummary[]> {
 
 /** One tool's identity and policy state, as the Policies page needs it. */
 export interface ToolRuleIndexRow {
+  free_form_code?: boolean;
+  shadowed?: boolean;
   name: string;
   source: 'builtin' | 'mcp' | 'agent';
   source_id: string | null;
@@ -7910,6 +7913,35 @@ export async function listAccessRules(configId: string): Promise<AccessRule[]> {
   return response.json();
 }
 
+export class DuplicateAccessRuleError extends Error {
+  constructor(
+    message: string,
+    readonly ruleId: string
+  ) {
+    super(message);
+  }
+
+  get href(): string {
+    return `/console/policies?rule=${encodeURIComponent(this.ruleId)}`;
+  }
+}
+
+async function accessRuleError(
+  response: Response,
+  fallback: string
+): Promise<Error> {
+  const data = await response.json().catch(() => ({}));
+  const message = extractErrorMessage(data, fallback);
+  if (
+    response.status === 409 &&
+    data.detail?.code === 'duplicate_access_rule' &&
+    typeof data.detail.rule_id === 'string'
+  ) {
+    return new DuplicateAccessRuleError(message, data.detail.rule_id);
+  }
+  return new Error(message);
+}
+
 export async function createAccessRule(
   configId: string,
   rule: AccessRuleCreate
@@ -7923,10 +7955,7 @@ export async function createAccessRule(
     }
   );
   if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    throw new Error(
-      extractErrorMessage(errorData, 'Failed to create access rule')
-    );
+    throw await accessRuleError(response, 'Failed to create access rule');
   }
   return response.json();
 }
@@ -7944,10 +7973,7 @@ export async function updateAccessRule(
     }
   );
   if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}));
-    throw new Error(
-      extractErrorMessage(errorData, 'Failed to update access rule')
-    );
+    throw await accessRuleError(response, 'Failed to update access rule');
   }
   return response.json();
 }
@@ -11285,6 +11311,7 @@ export interface RuleSuggestions {
   inventory_version?: string | null;
   next_tool?: string | null;
   excluded_tools?: string[];
+  excluded_reasons?: Record<string, string>;
   uncertain_tools?: string[];
   dropped?: string[];
   origin: 'catalog' | 'model' | 'revision' | 'none';
@@ -11342,21 +11369,22 @@ export interface SavedSuggestedRule {
   tool: string;
   action: RuleAction;
   expression?: string | null;
-  status: 'created' | 'exists';
+  status: 'created' | 'updated' | 'exists';
   summary: string;
 }
 
 /** Save the suggested rules the user kept ticked. */
 export async function saveSuggestedRules(
   serverId: string,
-  rules: DraftRule[]
+  rules: DraftRule[],
+  expectedRules?: Record<string, { id: string; action: string } | null>
 ): Promise<SavedSuggestedRule[]> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/mcp-servers/${encodeURIComponent(serverId)}/rule-suggestions/save`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rules }),
+      body: JSON.stringify({ rules, expected_rules: expectedRules }),
     }
   );
   if (!response.ok) {

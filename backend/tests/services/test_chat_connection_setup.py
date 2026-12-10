@@ -181,7 +181,7 @@ def synthetic_provider_dns(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [200, 403])
 async def test_slack_delivery_surfaces_provider_error(status: int) -> None:
-    """The diagnostic can show Slack's actionable error identifier."""
+    """An operator can fix a delivery rejection without knowing Slack error codes."""
     from preloop.services.chat_providers import ChatProviderConfig
     from preloop.services.chat_setup import provider_request
 
@@ -191,7 +191,7 @@ async def test_slack_delivery_surfaces_provider_error(status: int) -> None:
         )
     )
     async with httpx.AsyncClient(transport=transport) as client:
-        with pytest.raises(ChatProviderError, match="not_in_channel"):
+        with pytest.raises(ChatProviderError, match="Invite it to the channel"):
             await provider_request(
                 ChatProviderConfig("slack", "workspace", "", "sample"),
                 "POST",
