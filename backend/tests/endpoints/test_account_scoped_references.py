@@ -279,7 +279,7 @@ async def test_tool_server_visibility_keeps_configuration_owner_scoped(
 async def test_tool_agent_account_scope(mocker: Any, scope: str) -> None:
     account_id, agent_id = uuid4(), uuid4()
     configs = mocker.patch.object(tools, "crud_tool_configuration")
-    configs.get_multi_by_account.return_value = []
+    configs.get_for_scope.return_value = None
     load = mocker.patch.object(
         tools.crud_managed_agent,
         "get_for_account",
@@ -317,8 +317,9 @@ async def _tool_reference_case(
     account_id, reference_id, config_id = uuid4(), uuid4(), uuid4()
     db = MagicMock()
     configs = mocker.patch.object(tools, "crud_tool_configuration")
-    configs.get_multi_by_account.return_value = []
+    configs.get_for_scope.return_value = None
     rules = mocker.patch.object(tools, "crud_tool_access_rule")
+    rules.find_active_duplicate.return_value = None
     loader = mocker.patch.object(
         tools.crud_approval_workflow
         if field == "approval_workflow_id"

@@ -704,7 +704,7 @@ exit $GEMINI_EXIT_CODE
                     has_escalation = False
 
                     tool_configs = tool_config_crud.get_multi_by_account(
-                        db, account_id=account_id, limit=1000
+                        db, account_id=account_id, limit=None
                     )
 
                     for config in tool_configs:

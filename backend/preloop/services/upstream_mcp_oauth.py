@@ -433,7 +433,7 @@ def _supports(metadata: dict[str, Any], key: str, value: str) -> bool:
 async def configure_client(
     config: dict[str, Any], metadata: dict[str, Any], redirect_uri: str, http: OAuthHTTP
 ) -> dict[str, Any]:
-    """Use an explicit client, or RFC 7591 public registration when advertised."""
+    """Use an explicit client or RFC 7591 dynamic client registration."""
     result = dict(config)
     if result.get("client_id") and not isinstance(result["client_id"], str):
         raise OAuthError("OAuth client_id must be a string.")
@@ -448,11 +448,23 @@ async def configure_client(
     )
     if not result.get("client_id"):
         endpoint = metadata.get("registration_endpoint")
-        if not endpoint or not _supports(
-            metadata, "token_endpoint_auth_methods_supported", "none"
-        ):
+        if not endpoint:
             raise OAuthError(
-                "Public client registration is unavailable. Configure a client_id explicitly."
+                "Dynamic client registration is unavailable. Configure a client_id explicitly."
+            )
+        requested_method = next(
+            (
+                candidate
+                for candidate in ("none", "client_secret_basic", "client_secret_post")
+                if _supports(
+                    metadata, "token_endpoint_auth_methods_supported", candidate
+                )
+            ),
+            None,
+        )
+        if requested_method is None:
+            raise OAuthError(
+                "OAuth registration has no supported token_endpoint_auth_method."
             )
         registered = await http.post(
             endpoint,
@@ -460,21 +472,46 @@ async def configure_client(
                 "redirect_uris": [redirect_uri],
                 "grant_types": ["authorization_code", "refresh_token"],
                 "response_types": ["code"],
-                "token_endpoint_auth_method": "none",
+                "token_endpoint_auth_method": requested_method,
                 "client_name": "Preloop MCP Proxy",
             },
         )
+        client_id = registered.get("client_id")
+        if not isinstance(client_id, str) or not client_id.strip():
+            raise OAuthError("OAuth registration returned an invalid client_id.")
+        redirects = registered.get("redirect_uris")
         if (
-            not isinstance(registered.get("client_id"), str)
-            or not registered["client_id"]
-            or registered.get("token_endpoint_auth_method", "none") != "none"
-            or registered.get("redirect_uris", [redirect_uri]) != [redirect_uri]
+            not isinstance(redirects, list)
+            or not all(isinstance(uri, str) and uri for uri in redirects)
+            or redirect_uri not in redirects
+        ):
+            raise OAuthError("OAuth registration returned incompatible redirect_uris.")
+
+        secret = registered.get("client_secret")
+        if "client_secret" in registered and (
+            not isinstance(secret, str) or not secret.strip()
+        ):
+            raise OAuthError("OAuth registration returned an invalid client_secret.")
+        # RFC 7591 defaults confidential clients to HTTP Basic when omitted.
+        method = registered.get(
+            "token_endpoint_auth_method", "client_secret_basic" if secret else "none"
+        )
+        if (
+            method not in ("none", "client_secret_basic", "client_secret_post")
+            or not _supports(metadata, "token_endpoint_auth_methods_supported", method)
+            or (method == "none" and secret is not None)
         ):
             raise OAuthError(
-                "OAuth public client registration returned incompatible metadata."
+                "OAuth registration returned an incompatible token_endpoint_auth_method."
             )
-        result["client_id"] = registered["client_id"]
-        method = "none"
+        if method != "none" and secret is None:
+            raise OAuthError(
+                "OAuth registration did not return a required client_secret."
+            )
+        result["client_id"] = client_id
+        result.pop("client_secret", None)
+        if secret is not None:
+            result["client_secret"] = secret
     if (
         not isinstance(method, str)
         or method

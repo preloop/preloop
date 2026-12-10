@@ -11333,10 +11333,12 @@ paths:
       tags:
       - Tools
       summary: Create Tool Configuration
-      description: "Create a new tool configuration.\n\nArgs:\n    config_data: Tool\
-        \ configuration data\n    account: Current user's account (from dependency)\n\
-        \    db: Database session\n\nReturns:\n    Created tool configuration\n\n\
-        Raises:\n    HTTPException: If configuration already exists or creation fails"
+      description: "Create a tool configuration or return the existing one for its\
+        \ scope.\n\nArgs:\n    config_data: Tool configuration data.\n    account:\
+        \ Current user's account.\n    current_user: The authenticated user.\n   \
+        \ db: Database session.\n\nReturns:\n    The configuration for the requested\
+        \ tool and scope.\n\nRaises:\n    HTTPException: If a reference is invalid\
+        \ or creation fails."
       operationId: create_tool_configuration_api_v1_tool_configurations_post
       requestBody:
         content:
@@ -12089,6 +12091,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AccessRuleResponse'
+        '409':
+          description: An identical active access rule already exists
         '422':
           description: Validation Error
           content:

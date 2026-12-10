@@ -1,6 +1,9 @@
 """CRUD operations for ToolAccessRule model."""
 
-from typing import Dict, List, Optional, Any, Sequence
+from typing import Any, Dict, List, Optional, Sequence
+from uuid import UUID
+
+from sqlalchemy import func
 
 from sqlalchemy.orm import Session
 from sqlalchemy.future import select
@@ -60,6 +63,35 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
         if enabled_only:
             query = query.filter(self.model.is_enabled.is_(True))
         return query.order_by(self.model.priority.asc()).all()
+
+    def find_active_duplicate(
+        self,
+        db: Session,
+        *,
+        config_id: str,
+        account_id: str,
+        action: str,
+        condition_expression: str | None,
+        approval_workflow_id: str | None,
+    ) -> UUID | None:
+        """Find an active rule with the same condition, action and workflow."""
+        return (
+            db.query(self.model.id)
+            .filter(
+                self.model.tool_configuration_id == config_id,
+                self.model.account_id == account_id,
+                self.model.is_enabled.is_(True),
+                self.model.action == action,
+                func.coalesce(self.model.condition_expression, "")
+                == (condition_expression or ""),
+                self.model.approval_workflow_id.is_not_distinct_from(
+                    approval_workflow_id
+                ),
+            )
+            .order_by(self.model.priority, self.model.id)
+            .limit(1)
+            .scalar()
+        )
 
     def has_approval_path(
         self,

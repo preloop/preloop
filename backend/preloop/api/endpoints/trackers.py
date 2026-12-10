@@ -1021,7 +1021,7 @@ async def register_tracker(
         had_tracker = has_tracker(account, db)
         types_before = get_tracker_types(account, db)
         tool_configs = crud_tool_configuration.get_multi_by_account(
-            db, account_id=str(account.id)
+            db, account_id=str(account.id), limit=None
         )
         enabled_by_name = enabled_map_from_configs(tool_configs)
 

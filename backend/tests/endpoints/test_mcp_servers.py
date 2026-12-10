@@ -618,12 +618,15 @@ def test_create_mcp_server_authentication_error_is_actionable_and_safe(
 
 
 @pytest.fixture
-def synthetic_oauth(monkeypatch):
-    """A complete synthetic public-client provider, including separate issuer."""
+def synthetic_oauth(monkeypatch, request):
+    """A synthetic provider with a separate issuer and configurable client authentication."""
+    import json
+
     import httpx
     from preloop.services.upstream_mcp_oauth import OAuthHTTP
     from preloop.api.endpoints import mcp_servers
 
+    registered_auth = getattr(request, "param", {"token_endpoint_auth_method": "none"})
     requests = []
     resource = "https://ext.example/mcp"
     issuer = "https://identity.example.com"
@@ -656,7 +659,14 @@ def synthetic_oauth(monkeypatch):
                 },
             )
         if path == "/register":
-            return httpx.Response(201, json={"client_id": "synthetic-public-client"})
+            return httpx.Response(
+                201,
+                json={
+                    "client_id": "synthetic-public-client",
+                    "redirect_uris": json.loads(request.content)["redirect_uris"],
+                    **registered_auth,
+                },
+            )
         if path == "/token":
             return httpx.Response(
                 200,
@@ -676,11 +686,27 @@ def synthetic_oauth(monkeypatch):
     return requests
 
 
+@pytest.mark.parametrize(
+    "synthetic_oauth, client_secret",
+    [
+        ({"token_endpoint_auth_method": "none"}, None),
+        (
+            {
+                "token_endpoint_auth_method": "client_secret_post",
+                "client_secret": "fixture-oauth-secret",
+            },
+            "fixture-oauth-secret",
+        ),
+    ],
+    indirect=["synthetic_oauth"],
+)
 def test_oauth_durable_callback_and_disconnect(
-    client, db_session, test_user, synthetic_oauth
-):
+    client, db_session, test_user, synthetic_oauth, client_secret: str | None
+) -> None:
     from urllib.parse import parse_qs, urlsplit
+
     from preloop.models import models
+    from preloop.models.crud.upstream_mcp_oauth import crud_upstream_mcp_oauth
 
     server = _oauth_server(db_session, test_user)
     ticket = client.post(
@@ -710,6 +736,19 @@ def test_oauth_durable_callback_and_disconnect(
     assert read["auth_config"]["access_token"] == "***REDACTED***"
     assert "synthetic-access-token" not in str(read)
     assert "synthetic-refresh-token" not in str(read)
+    token_request = next(req for req in synthetic_oauth if req.url.path == "/token")
+    token_body = parse_qs(token_request.content.decode())
+    assert token_body.get("client_secret") == (
+        [client_secret] if client_secret else None
+    )
+    if client_secret:
+        assert client_secret not in str(read)
+        assert "client_secret" not in (server.auth_config or {})
+        snapshot = crud_upstream_mcp_oauth.setup(
+            db_session, server.id, server.account_id
+        )
+        assert snapshot.config["client_secret"] == client_secret
+
     # Echoed write-only markers must preserve the encrypted grant.
     edit = client.put(
         f"/api/v1/mcp-servers/{server.id}",

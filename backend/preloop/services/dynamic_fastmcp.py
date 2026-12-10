@@ -1982,7 +1982,7 @@ class DynamicFastMCP(FastMCP):
                             if tool.name in allowed_resources.get(str(owner.id), set())
                         ]
                     configs = crud_tool_configuration.get_multi_by_account(
-                        db, account_id=str(user_context.account_id), limit=1000
+                        db, account_id=str(user_context.account_id), limit=None
                     )
                     # Scope-aware: agent-scoped rows apply only to the calling
                     # agent and override the account-wide row; rows scoped to
@@ -3017,7 +3017,7 @@ async def proxied_tool_wrapper({params_str}):
                         configs = crud_tool_configuration.get_multi_by_account(
                             db,
                             account_id=str(user_context.account_id),
-                            limit=1000,
+                            limit=None,
                         )
                         # Scope-aware (mirrors list_tools): agent-scoped rows
                         # apply only to the calling agent and override the
