@@ -1071,7 +1071,11 @@ async def test_chat_policy_denial_prevents_bearer_dispatch(
     from preloop.services import authentication_policy, chat_assistant
 
     user = SimpleNamespace(
-        id=uuid4(), account_id=uuid4(), auth_generation=0, non_sso_auth_generation=0
+        id=uuid4(),
+        account_id=uuid4(),
+        auth_generation=0,
+        non_sso_auth_generation=0,
+        passkey_only=True,
     )
     monkeypatch.setattr(crud_chat, "principal", lambda *args: user)
     monkeypatch.setattr(chat_assistant, "has_permission", lambda *args: True)

@@ -14,7 +14,13 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from preloop.models import models
-from preloop.models.crud import crud_approval_event, crud_approval_request, crud_chat
+from preloop.models.crud import (
+    crud_approval_event,
+    crud_approval_request,
+    crud_audit_log,
+    crud_chat,
+    crud_user,
+)
 from preloop.services.chat_providers import (
     ChatProviderConfig,
     ChatProviderError,
@@ -166,6 +172,8 @@ async def test_slack_button_to_console_audit(
         lambda: sessionmaker(bind=f.engine),
     )
     with_dm = decision == "approve" and required == 1
+    if with_dm:
+        crud_user.set_passkey_only(f.db, user=f.user, enabled=True, end_sessions=True)
     destination = {
         "connection_id": str(f.connection.id),
         "channel_id": target,
@@ -190,6 +198,8 @@ async def test_slack_button_to_console_audit(
             "chat.postMessage",
         ]
         assert calls[-1][1]["channel"] == "DEXAMPLE"
+        # Click the button from the private message that the member received.
+        dm_message = calls[-1][1]
         calls.clear()
     deliveries = [
         event.detail
@@ -269,6 +279,14 @@ async def test_slack_button_to_console_audit(
     method, refusal = calls.pop()
     assert method == "chat.postEphemeral" and "eligible" in refusal["text"]
     assert request.responses is None
+    if with_dm:
+        click["actions"] = [
+            b
+            for b in dm_message["blocks"][-1]["elements"]
+            if b["action_id"] == decision
+        ]
+        click["channel"] = {"id": "DEXAMPLE"}
+        click["container"]["channel_id"] = "DEXAMPLE"
     assert (await callback(click)).status_code == 200
     f.db.refresh(f.connection)
     assert f.connection.slack_app_id == "AEXAMPLE"
@@ -311,6 +329,9 @@ async def test_slack_button_to_console_audit(
         else {"approve": "approved", "decline": "declined"}[decision]
     )
     assert request.status == expected
+    assert not crud_audit_log.get_by_account(
+        f.db, account_id=f.account.id, action="auth.passkey_only.login_refused"
+    )
     assert len(request.responses) == 1 and request.responses[0]["user_id"] == str(
         f.user.id
     )

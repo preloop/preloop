@@ -1,6 +1,6 @@
 """Private approval preferences use the member's linked, authorized identity."""
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -13,7 +13,12 @@ from preloop.api.endpoints import chat
 from preloop.models import models
 from preloop.models.crud import (
     crud_approval_request,
+    crud_approval_workflow,
+    crud_audit_log,
     crud_chat,
+    crud_person,
+    crud_user,
+    mfa,
     notification_preferences,
 )
 from preloop.services import chat_worker
@@ -27,14 +32,16 @@ PLATFORMS = ["slack", "mattermost", "discord", "teams"]
 
 def default_request(f: SimpleNamespace) -> models.ApprovalRequest:
     """Create an unrestricted default workflow with no chat destination."""
-    workflow = models.ApprovalWorkflow(
-        account_id=f.account.id,
-        name="Default",
-        is_default=True,
-        approval_type="standard",
-    )
-    f.db.add(workflow)
-    f.db.commit()
+    workflow = crud_approval_workflow.get_default(f.db, account_id=str(f.account.id))
+    if workflow is None:
+        workflow = models.ApprovalWorkflow(
+            account_id=f.account.id,
+            name="Default",
+            is_default=True,
+            approval_type="standard",
+        )
+        f.db.add(workflow)
+        f.db.commit()
     return crud_approval_request.create(
         f.db,
         obj_in={
@@ -44,6 +51,73 @@ def default_request(f: SimpleNamespace) -> models.ApprovalRequest:
             "tool_args": {},
             "expires_at": datetime.utcnow() + timedelta(minutes=5),
         },
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", PLATFORMS)
+async def test_linked_delivery_survives_passkey_only(
+    fixture_db: SimpleNamespace,
+    real_app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+) -> None:
+    """Deliver consecutive requests across a sign-in policy change on the same link."""
+    f = fixture_db
+    connection = crud_chat.connections.update(
+        f.db, db_obj=f.connection, obj_in={"provider": provider}
+    )
+    crud_chat.identities.update(
+        f.db, db_obj=f.identity, obj_in={"approval_notifications": True}
+    )
+    factor = mfa.enroll(f.db, f.user.id, "synthetic-factor")
+    mfa.confirm(f.db, factor, now=datetime.now(UTC))
+    f.db.commit()
+    monkeypatch.setattr(
+        chat_worker, "get_session_factory", lambda: sessionmaker(f.engine)
+    )
+    slack = AsyncMock(
+        side_effect=[
+            {"channel": {"id": "DPRIVATE"}},
+            {"ts": "1.1"},
+            {"channel": {"id": "DPRIVATE"}},
+            {"ts": "2.2"},
+        ]
+    )
+    send = AsyncMock(return_value="sent")
+    monkeypatch.setattr("preloop.services.slack_approvals.slack_post", slack)
+    monkeypatch.setattr(chat_worker, "send_private_reply", send)
+
+    for delivery in (1, 2):
+        if delivery == 2:
+            crud_user.set_passkey_only(
+                f.db, user=f.user, enabled=True, end_sessions=True
+            )
+        request = default_request(f)
+        assert (
+            chat_worker.enqueue_approval_notifications(
+                f.account.id, request.id, [f.user.id]
+            )
+            == 1
+        )
+        assert await chat_worker.process_one(f.db, real_app)
+        (row,) = crud_chat.work.get_multi(
+            f.db,
+            account_id=str(f.account.id),
+            event_id=f"approval:{request.id}:{f.user.id}",
+        )
+        assert row.provider_message_id, row.last_error
+        if provider == "slack":
+            assert slack.await_count == 2 * delivery
+            assert slack.await_args.args[1] == "chat.postMessage"
+        else:
+            assert send.await_count == delivery
+            assert send.await_args.args[1] == f.identity.external_user_id
+
+    broker = ChatBroker(f.db, connection, f.identity.external_user_id, real_app)
+    assert (await broker.read("models"))["items"] == []
+    assert not crud_audit_log.get_by_account(
+        f.db, account_id=f.account.id, action="auth.passkey_only.login_refused"
     )
 
 
@@ -153,7 +227,9 @@ async def test_personal_approval_lifecycle(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reason", ["disabled", "decided", "expired", "voted"])
+@pytest.mark.parametrize(
+    "reason", ["disabled", "decided", "expired", "voted", "suspended_identity"]
+)
 async def test_immediate_chat_rechecks_before_first_send(
     fixture_db: SimpleNamespace,
     real_app: FastAPI,
@@ -191,6 +267,8 @@ async def test_immediate_chat_rechecks_before_first_send(
     assert row.next_attempt_at <= datetime.utcnow()
     if reason == "disabled":
         identity.approval_notifications = False
+    elif reason == "suspended_identity":
+        crud_person.set_status(f.db, person_id=f.user.person_id, status="suspended")
     elif reason == "decided":
         request.status = "approved"
     elif reason == "expired":
@@ -539,7 +617,10 @@ async def test_personal_approval_reports_authentication_refusal(
     from preloop.services.chat_setup import SlackCredentialError
 
     f = fixture_db
-    f.user.passkey_only = refusal == "identity"
+    if refusal == "identity":
+        monkeypatch.setattr(
+            "preloop.plugins.account_hooks.is_token_revoked", lambda *_: True
+        )
     f.identity.approval_notifications = True
     f.db.commit()
     request = default_request(f)
@@ -572,7 +653,7 @@ async def test_personal_approval_reports_authentication_refusal(
         assert deliveries[0]["last_error"] == row.last_error
         return
     assert "linked approver" in row.last_error
-    assert "password_login_disabled" in caplog.text
+    assert "Session revoked" in caplog.text
     post.assert_not_awaited()
     crud_chat.work.update(
         f.db, db_obj=row, obj_in={"last_error": "Action denied or unavailable (401)"}

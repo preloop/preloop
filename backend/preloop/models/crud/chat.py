@@ -787,6 +787,8 @@ class CRUDChat:
             .filter_by(
                 id=identity.user_id, account_id=connection.account_id, is_active=True
             )
+            .join(models.Person, models.User.person_id == models.Person.id)
+            .filter(models.Person.identity_status == "active")
             .first()
         )
 
