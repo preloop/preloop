@@ -803,7 +803,7 @@ def _list_tools(account: Account, db: Session) -> List[Dict]:
     """
     # Get all tool configurations for this account
     tool_configs = crud_tool_configuration.get_multi_by_account(
-        db, account_id=str(account.id)
+        db, account_id=str(account.id), limit=None
     )
 
     # Create a lookup map: (tool_name, source, mcp_server_id) -> config.
@@ -1083,18 +1083,19 @@ async def create_tool_configuration(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> ToolConfigurationResponse:
-    """Create a new tool configuration.
+    """Create a tool configuration or return the existing one for its scope.
 
     Args:
-        config_data: Tool configuration data
-        account: Current user's account (from dependency)
-        db: Database session
+        config_data: Tool configuration data.
+        account: Current user's account.
+        current_user: The authenticated user.
+        db: Database session.
 
     Returns:
-        Created tool configuration
+        The configuration for the requested tool and scope.
 
     Raises:
-        HTTPException: If configuration already exists or creation fails
+        HTTPException: If a reference is invalid or creation fails.
     """
     await run_db_off_loop(
         lambda: ensure_permission_in_oss(db, current_user, "manage_tools")
@@ -1118,33 +1119,16 @@ async def create_tool_configuration(
                 detail="Managed agent not found or access denied",
             )
 
-    # Check if configuration already exists (per scope: an account-wide row
-    # and per-agent rows for the same tool are distinct configurations)
-    # Get all configs and filter in Python since we need multi-field matching
-    all_configs = crud_tool_configuration.get_multi_by_account(
-        db, account_id=str(account.id), limit=1000
-    )
-    requested_agent_id = (
-        str(config_data.managed_agent_id) if config_data.managed_agent_id else None
-    )
-    existing_config = next(
-        (
-            c
-            for c in all_configs
-            if c.tool_name == config_data.tool_name
-            and c.tool_source == config_data.tool_source
-            and c.mcp_server_id == config_data.mcp_server_id
-            and (str(c.managed_agent_id) if c.managed_agent_id else None)
-            == requested_agent_id
-        ),
-        None,
-    )
-
+    scope = {
+        "account_id": str(account.id),
+        "tool_name": config_data.tool_name,
+        "tool_source": config_data.tool_source,
+        "mcp_server_id": config_data.mcp_server_id,
+        "managed_agent_id": config_data.managed_agent_id,
+    }
+    existing_config = crud_tool_configuration.get_for_scope(db, **scope)
     if existing_config:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Configuration for tool '{config_data.tool_name}' already exists",
-        )
+        return ToolConfigurationResponse.model_validate(existing_config)
 
     try:
         # Override account_id from authenticated user for security
@@ -1172,21 +1156,7 @@ async def create_tool_configuration(
             f"Tool configuration for {config_data.tool_name} already exists, fetching existing config"
         )
 
-        # Fetch the existing configuration for the same scope
-        race_configs = crud_tool_configuration.get_multi_by_account(
-            db, account_id=str(account.id), limit=1000
-        )
-        existing_config = next(
-            (
-                c
-                for c in race_configs
-                if c.tool_name == config_data.tool_name
-                and c.tool_source == config_data.tool_source
-                and (str(c.managed_agent_id) if c.managed_agent_id else None)
-                == requested_agent_id
-            ),
-            None,
-        )
+        existing_config = crud_tool_configuration.get_for_scope(db, **scope)
 
         if existing_config:
             # Configuration already exists - return it (idempotent behavior)
@@ -2621,10 +2591,38 @@ async def list_access_rules(
     ]
 
 
+def _reject_duplicate_access_rule(
+    db: Session,
+    *,
+    config_id: str,
+    account_id: str,
+    action: str,
+    condition_expression: str | None,
+    approval_workflow_id: str | UUID | None,
+    exclude_rule_id: UUID | None = None,
+) -> None:
+    """Raise a conflict for a duplicate while holding the configuration lock."""
+    existing_id = crud_tool_access_rule.find_active_duplicate(
+        db,
+        config_id=config_id,
+        account_id=account_id,
+        action=action,
+        condition_expression=condition_expression,
+        approval_workflow_id=approval_workflow_id,
+        exclude_rule_id=exclude_rule_id,
+    )
+    if existing_id is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"An identical active access rule already exists: {existing_id}",
+        )
+
+
 @router.post(
     "/tool-configurations/{config_id}/access-rules",
     response_model=AccessRuleResponse,
     status_code=status.HTTP_201_CREATED,
+    responses={409: {"description": "An identical active access rule already exists"}},
 )
 @require_permission("manage_tools")
 async def create_access_rule(
@@ -2638,8 +2636,9 @@ async def create_access_rule(
     await run_db_off_loop(
         lambda: ensure_permission_in_oss(db, current_user, "manage_tools")
     )
+    # Serialize rule creation requests for the same configuration.
     config = crud_tool_configuration.get(
-        db, id=str(config_id), account_id=str(account.id)
+        db, id=str(config_id), account_id=str(account.id), for_update=True
     )
     if not config:
         raise HTTPException(
@@ -2658,6 +2657,16 @@ async def create_access_rule(
         account_id=current_user.account_id,
         approval_workflow_id=rule_in.approval_workflow_id,
     )
+
+    if rule_in.is_enabled:
+        _reject_duplicate_access_rule(
+            db,
+            config_id=str(config_id),
+            account_id=str(account.id),
+            action=rule_in.action,
+            condition_expression=rule_in.condition_expression,
+            approval_workflow_id=rule_in.approval_workflow_id,
+        )
 
     try:
         rule = crud_tool_access_rule.create(
@@ -2721,6 +2730,7 @@ async def create_access_rule(
 @router.put(
     "/access-rules/{rule_id}",
     response_model=AccessRuleResponse,
+    responses={409: {"description": "An identical active access rule already exists"}},
 )
 @require_permission("manage_tools")
 async def update_access_rule(
@@ -2734,7 +2744,18 @@ async def update_access_rule(
     await run_db_off_loop(
         lambda: ensure_permission_in_oss(db, current_user, "manage_tools")
     )
-    rule = crud_tool_access_rule.get(db, id=rule_id, account_id=str(account.id))
+    account_id = str(account.id)
+    rule = crud_tool_access_rule.get(db, id=rule_id, account_id=account_id)
+    if rule and crud_tool_configuration.get(
+        db, id=str(rule.tool_configuration_id), account_id=account_id, for_update=True
+    ):
+        # Refresh after taking the parent lock so concurrent edits cannot leave
+        # stale rule fields in this session's identity map.
+        rule = crud_tool_access_rule.get(
+            db, id=rule_id, account_id=account_id, for_update=True
+        )
+    else:
+        rule = None
 
     if not rule:
         raise HTTPException(
@@ -2762,6 +2783,21 @@ async def update_access_rule(
         account_id=current_user.account_id,
         approval_workflow_id=rule_in.approval_workflow_id,
     )
+
+    if update_data.get("is_enabled", rule.is_enabled):
+        _reject_duplicate_access_rule(
+            db,
+            config_id=str(rule.tool_configuration_id),
+            account_id=account_id,
+            action=update_data.get("action", rule.action),
+            condition_expression=update_data.get(
+                "condition_expression", rule.condition_expression
+            ),
+            approval_workflow_id=update_data.get(
+                "approval_workflow_id", rule.approval_workflow_id
+            ),
+            exclude_rule_id=rule_id,
+        )
 
     try:
         old_snapshot = {

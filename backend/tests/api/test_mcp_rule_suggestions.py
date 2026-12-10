@@ -523,20 +523,22 @@ def test_saving_creates_the_rules_the_evaluator_then_applies(
     client: TestClient, db_session: Session, test_user: Any
 ) -> None:
     server = _server(db_session, test_user)
-    response = client.post(
-        f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save",
-        json={
-            "rules": [
-                {
-                    "tool": "create_refund",
-                    "expression": "args.amount > 5000",
-                    "action": "require_approval",
-                }
-            ]
-        },
-    )
+    path = f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save"
+    payload = {
+        "rules": [
+            {
+                "tool": "create_refund",
+                "expression": "args.amount > 5000",
+                "action": "require_approval",
+            }
+        ]
+    }
+    response = client.post(path, json=payload)
     assert response.status_code == 200, response.text
     assert [r["status"] for r in response.json()["results"]] == ["created"]
+    repeated = client.post(path, json=payload)
+    assert repeated.status_code == 200, repeated.text
+    assert [r["status"] for r in repeated.json()["results"]] == ["exists"]
 
     def decide(args: Dict[str, Any]) -> str:
         return evaluate_policy(

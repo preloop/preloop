@@ -1185,13 +1185,14 @@ def save_rules(
             hints=server.hints_for(rule.tool),
             amounts=server.amounts_for(rule.tool),
         )
-        configs = crud_tool_configuration.get_for_server(
+        config = crud_tool_configuration.get_for_scope(
             db,
             account_id=account_id,
             tool_name=rule.tool,
+            tool_source="mcp",
             mcp_server_id=str(server_row.id),
+            managed_agent_id=None,
         )
-        config = next((c for c in configs if not c.managed_agent_id), None)
         if config is None:
             config = crud_tool_configuration.create(
                 db,

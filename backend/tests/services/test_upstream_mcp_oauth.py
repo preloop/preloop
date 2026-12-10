@@ -568,3 +568,65 @@ def test_authorization_params_are_public_config():
     assert public_auth_config(config) == {"authorization_params": params}
     # A detail GET echoed back on save keeps the value unchanged.
     assert merge_auth_config(redacted, config) == config
+
+
+@pytest.mark.asyncio
+async def test_posthog_registration_with_additional_redirect(
+    provider: tuple[OAuthHTTP, dict, list],
+) -> None:
+    """Accept the extra redirect returned by PostHog's registration endpoint."""
+    import json
+    from pathlib import Path
+
+    from preloop.services.upstream_mcp_oauth import configure_client
+
+    http, routes, _ = provider
+    recorded = json.loads(
+        (Path(__file__).parent / "fixtures/posthog_mcp_registration.json").read_text()
+    )
+    endpoint = "https://oauth.posthog.com/oauth/register/"
+    routes[endpoint] = (201, recorded, {})
+    redirect = "https://example.com/api/v1/mcp-servers/oauth/callback"
+    config = await configure_client(
+        {}, {"registration_endpoint": endpoint}, redirect, http
+    )
+    assert config["client_id"] == recorded["client_id"]
+    assert config["redirect_uri"] == redirect
+    assert config["token_endpoint_auth_method"] == "none"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "patch, field",
+    [
+        ({"client_id": ""}, "client_id"),
+        ({"redirect_uris": ["https://other.example.com/callback"]}, "redirect_uris"),
+        ({"redirect_uris": None}, "redirect_uris"),
+        (
+            {"token_endpoint_auth_method": "private_key_jwt"},
+            "token_endpoint_auth_method",
+        ),
+        ({"token_endpoint_auth_method": "client_secret_post"}, "client_secret"),
+        ({"client_secret": "unexpected-secret"}, "token_endpoint_auth_method"),
+        ({"client_secret": 123}, "client_secret"),
+    ],
+)
+async def test_invalid_registration_names_field(
+    provider: tuple[OAuthHTTP, dict, list], patch: dict, field: str
+) -> None:
+    """Reject mismatched registration metadata without reflecting its values."""
+    from preloop.services.upstream_mcp_oauth import configure_client
+
+    http, routes, _ = provider
+    endpoint = ISSUER + "/register"
+    redirect = "https://example.com/callback"
+    registered = {
+        "client_id": "fixture-client",
+        "redirect_uris": [redirect],
+        "token_endpoint_auth_method": "none",
+        **patch,
+    }
+    routes[endpoint] = (201, registered, {})
+    with pytest.raises(OAuthError, match=field) as error:
+        await configure_client({}, {"registration_endpoint": endpoint}, redirect, http)
+    assert "unexpected-secret" not in str(error.value)

@@ -1067,7 +1067,7 @@ def ask_user_enabled_for(identity: Any, meta_data: Any) -> bool:
         return False
     with get_session_factory()() as db:
         configs = crud_tool_configuration.get_multi_by_account(
-            db, account_id=str(identity.account_id), limit=1000
+            db, account_id=str(identity.account_id), limit=None
         )
     for config in configs:
         if (
