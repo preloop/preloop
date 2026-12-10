@@ -50,10 +50,19 @@ export function approvalQuestion(request: ApprovalRequest): string {
   return `${requester} wants to ${action}${reason}. Allow it?`;
 }
 
+const TOOL_RULE_SOURCES = new Set([
+  'tool_access_rule',
+  'tool_default_workflow',
+  'unknown_tools_default',
+  'rule_evaluation_error',
+]);
+
 /** Link only calls whose stored payload contains the original arguments. */
 export function approvalRuleHref(request: ApprovalRequest): string | null {
   if (
     request.is_question ||
+    (request.rule_context?.source &&
+      !TOOL_RULE_SOURCES.has(request.rule_context.source)) ||
     approvalTarget(request) ||
     request.rule_context?.reference_only ||
     request.rule_context?.tool_args_redacted ||
