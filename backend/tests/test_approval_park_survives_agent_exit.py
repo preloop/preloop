@@ -180,7 +180,7 @@ class TestAsyncWorkflowParks:
         source = inspect.getsource(approval_helper.require_approval)
         async_at = source.index("if workflow_async_enabled:")
         park_at = source.index("_park_and_build_payload", async_at)
-        pending_at = source.index('"status": "pending_approval"', async_at)
+        pending_at = source.index("return False, await pending_response()", async_at)
         assert park_at < pending_at, (
             "the park attempt must precede the pending_approval payload, "
             "or an async workflow can never park"
