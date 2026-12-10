@@ -425,3 +425,22 @@ async def test_slack_discovery_explains_safe_failures(kind: str) -> None:
     async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
         with pytest.raises(ChatProviderError, match=kind):
             await discover(config("slack"), client=client)
+
+
+@pytest.mark.asyncio
+async def test_slack_delivery_reports_revoked_credential() -> None:
+    """Keep the upstream credential and response body out of delivery history."""
+    from preloop.services.chat_setup import SlackCredentialError
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ok": False, "error": "token_revoked"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(refuse)) as client:
+        with pytest.raises(SlackCredentialError, match="Reconnect Slack"):
+            await provider_request(
+                config("slack"),
+                "POST",
+                "/chat.postMessage",
+                client=client,
+                delivery=True,
+            )

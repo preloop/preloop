@@ -249,22 +249,41 @@ class OAuthHTTP:
         headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Send once. Never include provider error bodies in exceptions."""
+        step = "registration" if body is not None else "token exchange"
         try:
             response = await self._request(
                 "POST", url, data=data, body=body, headers=headers
             )
         except (httpx.TransportError, TimeoutError, OSError):
             raise OAuthTokenError(
-                "OAuth response was not received. Reconnect the account."
+                f"OAuth {step} response was not received. Reconnect the account."
             ) from None
         if response.status_code == 429:
             raise OAuthTokenError(
-                "OAuth provider rate limited the request. Try again later.",
+                f"OAuth {step} was rate limited. Try again later.",
                 retry_after=max(1, retry_delay(response)),
             )
         if response.status_code not in {200, 201}:
+            if body is not None:
+                try:
+                    error = response.json()
+                except (ValueError, UnicodeError):
+                    error = None
+                if (
+                    isinstance(error, dict)
+                    and error.get("error") == "invalid_redirect_uri"
+                ):
+                    raise OAuthError(
+                        "OAuth registration failed. Register the Preloop callback URI "
+                        "with the provider, then reconnect using that client ID."
+                    )
             raise OAuthTokenError(
-                "OAuth authorization was rejected or could not be confirmed. Reconnect the account."
+                f"OAuth {step} failed (HTTP {response.status_code}). "
+                + (
+                    "Check the registered client and redirect URI."
+                    if body is not None
+                    else "Reconnect the account."
+                )
             )
         return metadata_object(response)
 
@@ -326,6 +345,8 @@ async def discover(
     try:
         async with asyncio.timeout(max(0, http.deadline - time.monotonic())):
             return await _discover(resource, config, http)
+    except OAuthError as exc:
+        raise OAuthError(f"OAuth discovery failed. {exc}") from None
     except (TimeoutError, OSError):
         raise OAuthError(
             "OAuth discovery deadline exceeded or DNS is unavailable."

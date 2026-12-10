@@ -82,12 +82,19 @@ async def test_personal_approval_lifecycle(
     monkeypatch.setattr(
         chat_worker, "get_session_factory", lambda: sessionmaker(f.engine)
     )
+    recipients = set()
     assert (
         chat_worker.enqueue_approval_notifications(
-            f.account.id, request.id, [], include_workspace_approvers=True
+            f.account.id,
+            request.id,
+            [],
+            include_workspace_approvers=True,
+            queued_recipients=recipients,
         )
         == 1
     )
+
+    assert recipients == {f.user.id}
 
     slack = AsyncMock(
         side_effect=[{"channel": {"id": "DPRIVATE"}}, {"ts": "1.1"}, {"ok": True}]
@@ -517,3 +524,58 @@ def test_chat_question_answer_validation(
         assert error.value.status_code == 422
     else:
         assert question_decision(question, reply) == {"approved": True, **expected}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusal", ["identity", "slack"])
+async def test_personal_approval_reports_authentication_refusal(
+    fixture_db: SimpleNamespace,
+    real_app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    refusal: str,
+) -> None:
+    """Delivery history distinguishes internal sign-in policy from bot credentials."""
+    from preloop.services.chat_setup import SlackCredentialError
+
+    f = fixture_db
+    f.user.passkey_only = refusal == "identity"
+    f.identity.approval_notifications = True
+    f.db.commit()
+    request = default_request(f)
+    monkeypatch.setattr(
+        chat_worker, "get_session_factory", lambda: sessionmaker(f.engine)
+    )
+    assert (
+        chat_worker.enqueue_approval_notifications(
+            f.account.id, request.id, [f.user.id]
+        )
+        == 1
+    )
+    post = AsyncMock(side_effect=SlackCredentialError())
+    monkeypatch.setattr("preloop.services.slack_approvals.slack_post", post)
+
+    assert await chat_worker.process_one(f.db, real_app)
+    row = crud_chat.work.get_multi(
+        f.db,
+        account_id=str(f.account.id),
+        event_id=f"approval:{request.id}:{f.user.id}",
+    )[0]
+    assert row.status == "failed"
+    if refusal == "slack":
+        post.assert_awaited_once()
+        deliveries = chat.list_deliveries(f.connection.id, f.db, f.user)["deliveries"]
+        assert (
+            row.last_error
+            == "Slack rejected the connection credential. Reconnect Slack."
+        )
+        assert deliveries[0]["last_error"] == row.last_error
+        return
+    assert "linked approver" in row.last_error
+    assert "password_login_disabled" in caplog.text
+    post.assert_not_awaited()
+    crud_chat.work.update(
+        f.db, db_obj=row, obj_in={"last_error": "Action denied or unavailable (401)"}
+    )
+    deliveries = chat.list_deliveries(f.connection.id, f.db, f.user)["deliveries"]
+    assert "linked approver" in deliveries[0]["last_error"]

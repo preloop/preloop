@@ -223,6 +223,21 @@ describe('ToolsView (approvals + conditions)', () => {
     invalidateApiCaches();
   });
 
+  for (const [stage, message] of [
+    ['token_exchange', 'Token exchange failed. Reconnect the account.'],
+    ['authorization', 'Authorization was not completed. Start sign-in again.'],
+    ['saving', 'The connection changed during sign-in. Start again.'],
+    ['unrecognized', 'Try again.'],
+  ]) {
+    it(`shows the OAuth callback failure for ${stage} and consumes the hash`, async () => {
+      window.history.replaceState({}, '', `#setup_mcp=error&stage=${stage}`);
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      const alert = el.shadowRoot!.querySelector('sl-alert[variant="danger"]');
+      expect(alert?.textContent).to.contain(message);
+      expect(window.location.hash).to.equal('');
+    });
+  }
+
   it('keeps the notice of saved suggested rules until dismissed', async () => {
     const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     const created = (el as any)._reportSavedRules([

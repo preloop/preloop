@@ -30,6 +30,7 @@ from preloop.models import models
 from preloop.models.crud import crud_chat, crud_account
 from preloop.models.db.session import get_db_session
 from preloop.services.chat_providers import (
+    LINKED_APPROVER_AUTH_ERROR,
     ChatProviderConfig,
     ChatProviderError,
     MAX_EVENT_BYTES,
@@ -515,7 +516,12 @@ def list_deliveries(
                 "id": str(row.id),
                 "status": row.status,
                 "created_at": row.created_at.isoformat() + "Z",
-                "last_error": row.last_error,
+                "last_error": (
+                    LINKED_APPROVER_AUTH_ERROR
+                    if row.last_error == "Action denied or unavailable (401)"
+                    and row.payload.get("personal_approval")
+                    else row.last_error
+                ),
             }
             for row in rows
         ]
