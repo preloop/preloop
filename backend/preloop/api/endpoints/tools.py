@@ -9,7 +9,7 @@ import logging
 import re
 from urllib.parse import urlparse
 from datetime import datetime, timedelta, timezone
-from typing import Annotated, Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 from uuid import UUID
 
 import httpx
@@ -2509,6 +2509,9 @@ class AccessRuleCreate(BaseModel):
     )
     condition_type: str = Field("cel", description="Type: 'simple' or 'cel'")
     priority: int = Field(0, description="Evaluation order (lower = first)")
+    before_rule_action: Literal["allow", "deny", "require_approval"] = Field(
+        "require_approval", description="Expected action of the rule to insert before."
+    )
     before_approval_rule_id: Optional[UUID] = Field(
         None, description="Insert immediately before this tool's active approval rule."
     )
@@ -2679,6 +2682,7 @@ async def create_access_rule(
                 config_id=str(config_id),
                 account_id=str(account.id),
                 before_id=str(rule_in.before_approval_rule_id),
+                expected_action=rule_in.before_rule_action,
             )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc

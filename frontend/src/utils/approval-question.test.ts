@@ -17,6 +17,7 @@ describe('approval rule drafts', () => {
     for (const payload of [
       { tool_args: { limit: 5 }, rule_context: { tool_args_redacted: true } },
       { tool_args: { nested: [{ text: 'recipient [REDACTED:email]' }] } },
+      { tool_args: {}, rule_context: { source: 'rule_evaluation_error' } },
       { is_question: true, tool_args: {} },
       { tool_args: null },
       { tool_args: { _preloop_sealed_args: 'fixture' } },

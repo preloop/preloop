@@ -459,3 +459,19 @@ async def test_insert_rule_before_prompting_approval(
         "allow",
     ]
     assert str(rows[1].id) == inserted.id
+
+    # An evaluation error can belong to a deny rule. Check its current
+    # action before placing the call-specific decision in front of it.
+    failing = draft.model_copy(
+        update={
+            "before_approval_rule_id": rows[0].id,
+            "condition_expression": 'args["limit"] == 10',
+        }
+    )
+    with pytest.raises(HTTPException) as changed:
+        await tools.create_access_rule(**kwargs, rule_in=failing)
+    assert changed.value.status_code == 409
+    exception = await tools.create_access_rule(
+        **kwargs, rule_in=failing.model_copy(update={"before_rule_action": "deny"})
+    )
+    assert exception.priority == 0

@@ -217,12 +217,17 @@ describe('PoliciesView', () => {
       fetchStub = createFetchStub({
         tools: [
           { ...sampleTool, config_id: 'cfg-1' },
-          { ...sampleTool, config_id: 'cfg-2' },
+          {
+            ...sampleTool,
+            config_id: 'cfg-2',
+            access_rules: [{ id: 'rule-2', is_enabled: true, action: 'deny' }],
+          },
         ],
         approval: {
           id: 'call-1',
           tool_name: sampleTool.name,
           tool_configuration_id: 'cfg-2',
+          rule_context: { source: 'rule_evaluation_error', rule_id: 'rule-2' },
           tool_args: {
             amount: 0,
             label: 'a"b',
@@ -242,6 +247,10 @@ describe('PoliciesView', () => {
       );
       const editor = element as any;
       expect(editor._approvalTool.config_id).to.equal('cfg-2');
+      expect(editor._approvalRulePosition).to.deep.equal({
+        before_approval_rule_id: 'rule-2',
+        before_rule_action: 'deny',
+      });
       expect(editor._modelIOForm.action).to.equal('require_approval');
       expect(editor._modelIOForm.toolExpression).to.equal(
         'args["amount"] == 0 && args["label"] == ' + JSON.stringify('a"b')

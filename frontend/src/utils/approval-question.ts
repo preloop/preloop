@@ -63,6 +63,8 @@ export function approvalRuleHref(request: ApprovalRequest): string | null {
     request.is_question ||
     (request.rule_context?.source &&
       !TOOL_RULE_SOURCES.has(request.rule_context.source)) ||
+    (request.rule_context?.source === 'rule_evaluation_error' &&
+      !request.rule_context.rule_id) ||
     approvalTarget(request) ||
     request.rule_context?.reference_only ||
     request.rule_context?.tool_args_redacted ||

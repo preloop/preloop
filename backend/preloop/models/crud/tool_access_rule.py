@@ -227,7 +227,13 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
         return len(missing), updated
 
     def reserve_before_approval_rule(
-        self, db: Session, *, config_id: str, account_id: str, before_id: str
+        self,
+        db: Session,
+        *,
+        config_id: str,
+        account_id: str,
+        before_id: str,
+        expected_action: str,
     ) -> int:
         """Reserve a position in the caller's locked configuration transaction.
 
@@ -235,7 +241,8 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
             db: Session used to insert the new rule before committing.
             config_id: Locked tool configuration.
             account_id: Account that owns the configuration.
-            before_id: Approval rule that prompted the new rule.
+            before_id: Rule that prompted the approval.
+            expected_action: Its action when the editor opened.
 
         Returns:
             Priority for the new rule, preserving existing evaluation order.
@@ -256,7 +263,7 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
                 i
                 for i, rule in enumerate(rules)
                 if str(rule.id) == before_id
-                and rule.action == "require_approval"
+                and rule.action == expected_action
                 and rule.is_enabled
             ),
             None,

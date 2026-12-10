@@ -1095,12 +1095,31 @@ export class PoliciesView extends LitElement {
             'The original tool or call arguments are unavailable.'
           );
         }
+        const context = request.rule_context;
+        const needsAnchor =
+          context?.source === 'tool_access_rule' ||
+          context?.source === 'rule_evaluation_error';
+        const origin = needsAnchor
+          ? matches[0].access_rules?.find(
+              (rule) => rule.id === context.rule_id && rule.is_enabled
+            )
+          : undefined;
+        if (
+          needsAnchor &&
+          (!origin ||
+            (context.source === 'tool_access_rule' &&
+              origin.action !== 'require_approval'))
+        ) {
+          throw new Error('The original approval rule has changed.');
+        }
         this.openModelIODialog();
         this._approvalTool = matches[0];
-        this._beforeApprovalRuleId =
-          request.rule_context?.source === 'tool_access_rule'
-            ? request.rule_context.rule_id
-            : undefined;
+        if (origin) {
+          this._approvalRulePosition = {
+            before_approval_rule_id: origin.id,
+            before_rule_action: origin.action,
+          };
+        }
         this._argumentConditions = Object.entries(
           withoutApprovalMetadata(request.tool_args)
         ).map(([name, value]) => ({
@@ -1123,7 +1142,10 @@ export class PoliciesView extends LitElement {
     }
   }
 
-  private _beforeApprovalRuleId?: string;
+  private _approvalRulePosition?: {
+    before_approval_rule_id: string;
+    before_rule_action: AccessRule['action'];
+  };
   private _approvalTool: ToolRuleIndexRow | null = null;
   @state() private _argumentConditions: {
     expression: string;
@@ -1302,7 +1324,7 @@ export class PoliciesView extends LitElement {
     rule: ModelIORule | { toolRule: ToolAccessRule } | null = null
   ) {
     this._approvalTool = null;
-    this._beforeApprovalRuleId = undefined;
+    this._approvalRulePosition = undefined;
     this._argumentConditions = [];
     this._ruleDialogError = '';
     this._editingAccessRuleId = null;
@@ -1386,7 +1408,7 @@ export class PoliciesView extends LitElement {
     this._showModelIODialog = false;
     this._argumentConditions = [];
     this._approvalTool = null;
-    this._beforeApprovalRuleId = undefined;
+    this._approvalRulePosition = undefined;
     this._editingModelIOId = null;
     this._editingAccessRuleId = null;
     this._ruleDialogError = '';
@@ -1657,7 +1679,7 @@ export class PoliciesView extends LitElement {
         condition_expression: form.toolExpression.trim() || null,
         condition_type: conditionTypeFor(form.toolExpression),
         is_enabled: form.enabled,
-        before_approval_rule_id: this._beforeApprovalRuleId,
+        ...this._approvalRulePosition,
         approval_workflow_id:
           action === 'require_approval'
             ? this._approvalPolicies.find(
