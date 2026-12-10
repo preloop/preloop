@@ -12158,7 +12158,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/AccessRuleResponse'
         '409':
-          description: An identical active access rule already exists
+          description: Access rule conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessRuleConflict'
         '422':
           description: Validation Error
           content:
@@ -12203,7 +12207,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/AccessRuleResponse'
         '409':
-          description: An identical active access rule already exists
+          description: Access rule conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessRuleConflict'
         '422':
           description: Validation Error
           content:
@@ -36715,6 +36723,19 @@ components:
       - models
       title: AIModelsUsageOverviewResponse
       description: Usage counters for callers that already have a model inventory.
+    AccessRuleConflict:
+      properties:
+        detail:
+          anyOf:
+          - $ref: '#/components/schemas/DuplicateAccessRuleDetail'
+          - type: string
+          title: Detail
+      type: object
+      required:
+      - detail
+      title: AccessRuleConflict
+      description: Duplicate rule details, or a message if the insertion position
+        changed.
     AccessRuleCreate:
       properties:
         action:
@@ -51238,6 +51259,26 @@ components:
       - action
       title: DraftToolRule
       description: Unsaved rule with the same actions as a tool access rule.
+    DuplicateAccessRuleDetail:
+      properties:
+        code:
+          type: string
+          const: duplicate_access_rule
+          title: Code
+        message:
+          type: string
+          title: Message
+        rule_id:
+          type: string
+          format: uuid
+          title: Rule Id
+      type: object
+      required:
+      - code
+      - message
+      - rule_id
+      title: DuplicateAccessRuleDetail
+      description: Human-readable conflict with the ID of the matching active rule.
     EffectivePublicationPolicy:
       properties:
         mode:

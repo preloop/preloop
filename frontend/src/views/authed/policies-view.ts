@@ -319,7 +319,7 @@ export class PoliciesView extends LitElement {
   @state() private _modelIORules: ModelIORule[] = [];
   @state() private _showModelIODialog = false;
   @state() private _editingModelIOId: string | null = null;
-  @state() private _editingAccessRuleId: string | null = null;
+  @state() private _editingAccessRule: AccessRule | null = null;
   @state() private _savingModelIO = false;
   @state() private _ruleDialogError: string | DuplicateAccessRuleError = '';
   @state() private _modelIOForm = {
@@ -1331,7 +1331,12 @@ export class PoliciesView extends LitElement {
             accessRule: rule,
           }));
         }
-        if (!tool.config_id) {
+        if (
+          !tool.config_id ||
+          (tool.source === 'mcp' &&
+            tool.is_enabled &&
+            !tool.approval_workflow_id)
+        ) {
           return [];
         }
         return [
@@ -1460,11 +1465,11 @@ export class PoliciesView extends LitElement {
     this._approvalRulePosition = undefined;
     this._argumentConditions = [];
     this._ruleDialogError = '';
-    this._editingAccessRuleId = null;
+    this._editingAccessRule = null;
     if (rule && 'toolRule' in rule) {
       const toolRule = rule.toolRule;
       this._editingModelIOId = null;
-      this._editingAccessRuleId = toolRule.accessRuleId;
+      this._editingAccessRule = toolRule.accessRule;
       const workflowName =
         this._approvalPolicies.find(
           (policy) => policy.id === toolRule.workflowId
@@ -1474,10 +1479,7 @@ export class PoliciesView extends LitElement {
         ruleType: 'tool',
         toolName: toolRule.toolValue,
         action: toolRule.action,
-        toolExpression:
-          toolRule.condition && toolRule.condition !== '(condition set)'
-            ? toolRule.condition
-            : '',
+        toolExpression: toolRule.accessRule?.condition_expression ?? '',
         enabled: toolRule.isEnabled,
         approvalWorkflow: workflowName,
         conditionMode: 'custom',
@@ -1545,7 +1547,7 @@ export class PoliciesView extends LitElement {
     this._approvalTool = null;
     this._approvalRulePosition = undefined;
     this._editingModelIOId = null;
-    this._editingAccessRuleId = null;
+    this._editingAccessRule = null;
     this._ruleDialogError = '';
   }
 
@@ -1810,10 +1812,17 @@ export class PoliciesView extends LitElement {
         });
         configId = created.id;
       }
+      const saved = this._editingAccessRule;
+      const sameCondition =
+        saved && form.toolExpression === (saved.condition_expression ?? '');
       const payload = {
         action,
-        condition_expression: form.toolExpression.trim() || null,
-        condition_type: conditionTypeFor(form.toolExpression),
+        condition_expression: sameCondition
+          ? saved.condition_expression
+          : form.toolExpression.trim() || null,
+        condition_type: sameCondition
+          ? saved.condition_type
+          : conditionTypeFor(form.toolExpression),
         is_enabled: form.enabled,
         ...this._approvalRulePosition,
         approval_workflow_id:
@@ -1823,8 +1832,8 @@ export class PoliciesView extends LitElement {
               )?.id || null
             : null,
       };
-      if (this._editingAccessRuleId) {
-        await updateAccessRule(this._editingAccessRuleId, payload);
+      if (saved) {
+        await updateAccessRule(saved.id, payload);
       } else if (configId) {
         await createAccessRule(configId, payload);
       }
@@ -3282,7 +3291,7 @@ export class PoliciesView extends LitElement {
       <sl-dialog
         class="rule-dialog"
         label=${
-          this._editingModelIOId || this._editingAccessRuleId
+          this._editingModelIOId || this._editingAccessRule
             ? 'Edit rule'
             : 'Add rule'
         }

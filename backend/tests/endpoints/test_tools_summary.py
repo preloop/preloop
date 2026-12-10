@@ -225,6 +225,31 @@ def test_rules_index_has_typed_openapi_response() -> None:
     assert response["items"]["$ref"].endswith("/ToolRuleIndexRow")
 
 
+def test_duplicate_rule_conflicts_document_the_existing_rule_link() -> None:
+    """Both write routes expose the conflict fields used to open the existing rule."""
+    from fastapi import FastAPI
+
+    app = FastAPI()
+    app.include_router(tools.router)
+    schema = app.openapi()
+    for path, method in (
+        ("/tool-configurations/{config_id}/access-rules", "post"),
+        ("/access-rules/{rule_id}", "put"),
+    ):
+        reply = schema["paths"][path][method]["responses"]["409"]
+        assert reply["content"]["application/json"]["schema"]["$ref"].endswith(
+            "/AccessRuleConflict"
+        )
+    schemas = schema["components"]["schemas"]
+    choices = schemas["AccessRuleConflict"]["properties"]["detail"]["anyOf"]
+    assert {"$ref": "#/components/schemas/DuplicateAccessRuleDetail"} in choices
+    assert {"type": "string"} in choices
+    detail = schemas["DuplicateAccessRuleDetail"]
+    assert set(detail["required"]) == {"code", "message", "rule_id"}
+    assert detail["properties"]["code"]["const"] == "duplicate_access_rule"
+    assert detail["properties"]["rule_id"]["format"] == "uuid"
+
+
 def test_tool_stats_passes_include_agents_through(mocker: Any) -> None:
     """``tools/stats?include_agents=false`` skips the per-agent breakdown."""
     service = mocker.patch.object(tools, "ToolUsageStatsService")

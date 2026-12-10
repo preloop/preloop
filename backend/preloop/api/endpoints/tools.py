@@ -2600,6 +2600,20 @@ class AccessRuleUpdate(BaseModel):
     approval_workflow_id: Optional[str] = None
 
 
+class DuplicateAccessRuleDetail(BaseModel):
+    """Human-readable conflict with the ID of the matching active rule."""
+
+    code: Literal["duplicate_access_rule"]
+    message: str
+    rule_id: UUID
+
+
+class AccessRuleConflict(BaseModel):
+    """Duplicate rule details, or a message if the insertion position changed."""
+
+    detail: DuplicateAccessRuleDetail | str
+
+
 class AccessRuleResponse(BaseModel):
     """Schema for access rule response."""
 
@@ -2694,11 +2708,11 @@ def _reject_duplicate_access_rule(
         )
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": "duplicate_access_rule",
-                "rule_id": str(existing_id),
-                "message": f"{tool_name} already has an active rule to {verb} {calls}.",
-            },
+            detail=DuplicateAccessRuleDetail(
+                code="duplicate_access_rule",
+                rule_id=existing_id,
+                message=f"{tool_name} already has an active rule to {verb} {calls}.",
+            ).model_dump(mode="json"),
         )
 
 
@@ -2706,7 +2720,9 @@ def _reject_duplicate_access_rule(
     "/tool-configurations/{config_id}/access-rules",
     response_model=AccessRuleResponse,
     status_code=status.HTTP_201_CREATED,
-    responses={409: {"description": "An identical active access rule already exists"}},
+    responses={
+        409: {"model": AccessRuleConflict, "description": "Access rule conflict"}
+    },
 )
 @require_permission("manage_tools")
 async def create_access_rule(
@@ -2828,7 +2844,9 @@ async def create_access_rule(
 @router.put(
     "/access-rules/{rule_id}",
     response_model=AccessRuleResponse,
-    responses={409: {"description": "An identical active access rule already exists"}},
+    responses={
+        409: {"model": AccessRuleConflict, "description": "Access rule conflict"}
+    },
 )
 @require_permission("manage_tools")
 async def update_access_rule(
