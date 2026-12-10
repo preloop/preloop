@@ -94,6 +94,8 @@ class TestListAllTools:
             t["name"] for t in tools.BUILTIN_TOOLS if not t.get("default_enabled", True)
         }
         assert default_disabled == {
+            "search_audit_log",
+            "export_policy",
             "estimate_compliance",
             "improve_compliance",
             "permission_prompt",
