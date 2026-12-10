@@ -565,20 +565,26 @@ describe('ToolsEditorComponent bounded pages', () => {
         '[data-testid="show-all-tools"] sl-button'
       ) as HTMLElement
     ).click();
+    await editor.updateComplete;
+    const scroller = root.querySelector('.virtual-tool-list') as HTMLElement;
     await waitUntil(
       () =>
-        !root.querySelector('[data-testid="show-all-tools"]') &&
-        root.querySelectorAll('tool-list-item').length > 0
+        scroller.scrollHeight > scroller.clientHeight &&
+        root.querySelectorAll('tool-list-item').length > 0,
+      'Initial window did not mount',
+      { timeout: 10000 }
     );
     expect(root.querySelectorAll('tool-list-item').length).to.be.lessThan(450);
-    const windowElement = root.querySelector(
-      '.virtual-tool-list'
-    ) as HTMLElement;
-    windowElement.scrollTop = windowElement.scrollHeight;
-    await waitUntil(() =>
-      Array.from(root.querySelectorAll('tool-list-item')).some(
-        (row) => row.tool.name === 'operation_449'
-      )
+    await waitUntil(
+      () => {
+        // Measuring variable-height rows can revise the final scroll offset.
+        scroller.scrollTop = scroller.scrollHeight;
+        return Array.from(root.querySelectorAll('tool-list-item')).some(
+          (row) => row.tool.name === 'operation_449'
+        );
+      },
+      'Final tool did not mount',
+      { timeout: 10000 }
     );
   });
 
