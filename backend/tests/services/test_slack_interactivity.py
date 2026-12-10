@@ -8,7 +8,7 @@ from time import time
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlencode
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -577,6 +577,9 @@ async def test_sample_dm_requires_eligible_approver(
         "has_permission",
         lambda user, perm, db: perm != "decide_approvals" or permitted,
     )
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(chat_setup, "slack_channel_name", AsyncMock(return_value=None))
     path = f"/api/v1/chat/setup/slack/{f.connection.id}/test"
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=real_app), base_url="https://example.com"
@@ -590,3 +593,204 @@ async def test_sample_dm_requires_eligible_approver(
             path, json={"approval": True, "channel_id": "CEXAMPLE"}
         )
         assert shared.status_code == 200, shared.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["", "CREVIEW"])
+async def test_setup_delivery_history_tracks_its_own_receipt(
+    fixture_db: SimpleNamespace,
+    real_app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    channel: str,
+) -> None:
+    """Expose the sample to its sender from queueing through the decision."""
+    from unittest.mock import AsyncMock
+
+    from preloop.api.auth import get_current_active_user
+    from preloop.api.endpoints import chat
+    from preloop.models.crud import crud_approval_workflow
+
+    f = fixture_db
+    real_app.dependency_overrides[get_current_active_user] = lambda: f.user
+    crud_approval_workflow.create(
+        f.db,
+        obj_in={"name": "Review", "is_default": True, "approval_type": "standard"},
+        account_id=str(f.account.id),
+    )
+    monkeypatch.setattr(
+        "preloop.services.slack_approvals.slack_post",
+        AsyncMock(
+            return_value={
+                "ok": True,
+                "ts": "1.1",
+                "channel": {"id": channel or "DDM", "name": "reviews"},
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        "preloop.api.endpoints.chat_setup.slack_channel_name",
+        AsyncMock(return_value="reviews"),
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=real_app), base_url="https://example.com"
+    ) as client:
+        queued_after = datetime.utcnow()
+        response = await client.post(
+            f"/api/v1/chat/setup/slack/{f.connection.id}/test",
+            json={"approval": True, "channel_id": channel},
+        )
+        assert response.status_code == 200
+        receipt_id = UUID(response.json()["delivery_id"])
+
+    def history() -> dict[str, Any]:
+        return chat.list_deliveries(f.connection.id, f.db, f.user, receipt_id)[
+            "deliveries"
+        ][0]
+
+    assert history()["destination"] == (
+        "#reviews" if channel else "DM to external-test"
+    )
+    queued = history()
+    assert queued["sent"] is False
+    created = datetime.fromisoformat(queued["created_at"].removesuffix("Z"))
+    assert queued_after <= created <= datetime.utcnow()
+    assert await process_one(f.db, real_app)
+    assert history()["sent_at"] and history()["decision"] == "pending"
+    receipt = crud_chat.work.get(f.db, id=receipt_id)
+    request = crud_approval_request.get(
+        f.db, id=UUID(receipt.payload["slack_approval"])
+    )
+    # Auto-approval and desktop control have their own timeout authorities.
+    past = datetime.utcnow() - timedelta(seconds=1)
+    crud_approval_request.update(
+        f.db, db_obj=request, obj_in={"expires_at": past, "timeout_decision": "approve"}
+    )
+    assert history()["decision"] == "pending"
+    crud_approval_request.update(
+        f.db,
+        db_obj=request,
+        obj_in={"tool_name": "desktop_control", "timeout_decision": "decline"},
+    )
+    assert history()["decision"] == "pending"
+    now = datetime.utcnow()
+    crud_approval_request.update(
+        f.db, db_obj=request, obj_in={"status": "approved", "resolved_at": now}
+    )
+    assert history()["decision"] == "approved"
+    assert history()["resolved_at"] == now.isoformat() + "Z"
+    assert not crud_chat.recent_deliveries(
+        f.db,
+        connection_id=f.connection.id,
+        account_id=f.account.id,
+        user_id=uuid4(),
+        delivery_id=receipt_id,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["pending", "expired"])
+async def test_first_post_after_deadline_records_only_an_expiry_notice(
+    fixture_db: SimpleNamespace,
+    real_app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    status: str,
+) -> None:
+    """An expiry notice was posted, but nobody received a button in time."""
+    from unittest.mock import AsyncMock
+
+    from preloop.models.crud import crud_approval_workflow
+
+    f = fixture_db
+    workflow = crud_approval_workflow.create(
+        f.db,
+        obj_in={"name": "Review", "approval_type": "standard"},
+        account_id=str(f.account.id),
+    )
+    request = crud_approval_request.create(
+        f.db,
+        obj_in={
+            "account_id": f.account.id,
+            "approval_workflow_id": workflow.id,
+            "tool_name": "sample_tool",
+            "tool_args": {},
+            "expires_at": datetime.utcnow() - timedelta(seconds=1),
+            "status": status,
+        },
+    )
+    receipt = crud_chat.receive(
+        f.db,
+        connection=f.connection,
+        event_id=f"approval:{request.id}:channel",
+        external_user_id="",
+        payload={"channel_id": "CREVIEW", "slack_approval": str(request.id)},
+    )
+    post = AsyncMock(return_value={"ok": True, "ts": "1.1"})
+    monkeypatch.setattr("preloop.services.slack_approvals.slack_post", post)
+    assert await process_one(f.db, real_app)
+    f.db.refresh(receipt)
+    assert receipt.payload["posted_after_expiry"] and receipt.payload["delivered_at"]
+    blocks = post.await_args.kwargs["blocks"]
+    assert blocks[1]["text"]["text"] == "Expired"
+    assert [button["action_id"] for button in blocks[-1]["elements"]] == ["open"]
+
+
+def test_shared_workflow_receipts_follow_management_and_view_permission(
+    fixture_db: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A manager sees shared posts, while private tests and decisions stay scoped."""
+    from fastapi import HTTPException
+    from preloop.api.endpoints import approval_requests, chat
+    from tests.services.test_personal_chat_approvals import default_request
+
+    f = fixture_db
+    request = default_request(f)
+    shared = crud_chat.receive(
+        f.db,
+        connection=f.connection,
+        event_id=f"approval:{request.id}:channel",
+        external_user_id="",
+        payload={
+            "channel_id": "CREVIEW",
+            "channel_name": "reviews",
+            "slack_approval": str(request.id),
+        },
+    )
+    other = crud_chat.receive(
+        f.db,
+        connection=f.connection,
+        event_id=f"slack-test:{uuid4()}",
+        external_user_id="another-member",
+        payload={"actor_id": str(uuid4()), "slack_approval": str(request.id)},
+    )
+    mine = crud_chat.receive(
+        f.db,
+        connection=f.connection,
+        event_id=f"slack-test:{uuid4()}",
+        external_user_id=f.identity.external_user_id,
+        payload={"actor_id": str(f.user.id), "slack_approval": str(request.id)},
+    )
+
+    def rows(receipt: models.ChatWork) -> list[dict[str, Any]]:
+        return chat.list_deliveries(f.connection.id, f.db, f.user, receipt.id)[
+            "deliveries"
+        ]
+
+    assert rows(shared)[0]["destination"] == "#reviews"
+    assert not rows(other)
+    crud_chat.work.update(
+        f.db,
+        db_obj=shared,
+        obj_in={"last_error": "Invite the app.", "status": "failed"},
+    )
+    health = chat.list_connections(f.db, f.user)["connections"][0]["approval_delivery"]
+    assert health["last_failure_destination"] == "#reviews"
+    assert health["last_failure_status"] == "failed"
+    monkeypatch.setattr(chat, "has_permission", lambda *args: False)
+    assert not rows(shared)
+    assert rows(mine)[0]["decision"] == "pending"
+
+    def deny(*args: Any, **kwargs: Any) -> None:
+        raise HTTPException(403)
+
+    monkeypatch.setattr(approval_requests, "check_global_approval_permission", deny)
+    assert rows(mine)[0]["decision"] is None

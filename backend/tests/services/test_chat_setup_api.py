@@ -527,6 +527,7 @@ async def test_manual_slack_install_reserves_callback_and_verifies_workspace(
         }
     )
     monkeypatch.setattr(chat_setup, "discover", discovery)
+    monkeypatch.setattr(chat_setup, "slack_channel_name", AsyncMock(return_value=None))
     post = AsyncMock(return_value={"ok": True})
     monkeypatch.setattr("preloop.services.slack_approvals.slack_post", post)
     async with httpx.AsyncClient(

@@ -162,11 +162,13 @@ def list_connections(
     states = crud_chat.connection_states(
         db, [item.id for item in connections], current_user.id
     )
+    can_manage = has_permission(current_user, MANAGE_PERMISSION, db)
     delivery_statuses = crud_chat.approval_delivery_statuses(
         db,
         current_user.account_id,
         current_user.id,
-        [item.id for item in connections if states[item.id][0] is not None],
+        [item.id for item in connections],
+        include_channels=can_manage,
     )
     return {
         "connections": [
@@ -176,7 +178,7 @@ def list_connections(
             }
             for item in connections
         ],
-        "can_manage": has_permission(current_user, MANAGE_PERMISSION, db),
+        "can_manage": can_manage,
     }
 
 
@@ -295,7 +297,7 @@ def slack_channels(
     current_user: models.User = Depends(get_current_active_user),
 ) -> dict[str, Any]:
     """List bot channels and resolve the saved destination on the first page."""
-    from preloop.services.chat_setup import provider_request
+    from preloop.services.chat_setup import provider_request, slack_channel_name
 
     connection = get_connection(db, connection_id, current_user)
     if not connection.enabled or connection.provider != "slack":
@@ -329,19 +331,11 @@ def slack_channels(
         and not cursor
         and not any(channel["id"] == selected_channel for channel in channels)
     ):
-        try:
-            info = from_thread.run(
-                provider_request,
-                provider_config(connection),
-                "GET",
-                "/conversations.info?" + urlencode({"channel": selected_channel}),
-            )
-        except ChatProviderError:
-            # The saved destination can be deleted or inaccessible to the bot.
-            info = {}
-        saved = info.get("channel", {})
-        if saved.get("id") == selected_channel and saved.get("name"):
-            channels.append({"id": selected_channel, "name": saved["name"]})
+        name = from_thread.run(
+            slack_channel_name, provider_config(connection), selected_channel
+        )
+        if name:
+            channels.append({"id": selected_channel, "name": name})
     return {
         "channels": channels,
         "next_cursor": page.get("response_metadata", {}).get("next_cursor", ""),
@@ -497,32 +491,84 @@ def unlink_identity(
         crud_chat.identities.delete(db, id=identity.id)
 
 
+def _delivery_item(
+    row: models.ChatWork,
+    provider: str,
+    decision: tuple[str, datetime | None, datetime | None] | None,
+) -> dict[str, Any]:
+    """Describe the provider post separately from the durable worker's lifecycle."""
+    status, resolved, deadline = decision or (None, None, None)
+    if status == "expired" and resolved is None:
+        resolved = deadline
+    return {
+        "id": str(row.id),
+        "status": row.status,
+        "created_at": row.created_at.isoformat() + "Z",
+        "updated_at": row.updated_at.isoformat() + "Z",
+        "sent": bool(row.provider_message_id),
+        "sent_at": row.payload.get("delivered_at"),
+        "decision": status,
+        "resolved_at": resolved.isoformat() + "Z" if resolved else None,
+        "destination": row.delivery_destination(provider),
+        "last_error": (
+            LINKED_APPROVER_AUTH_ERROR
+            if row.last_error == "Action denied or unavailable (401)"
+            and row.payload.get("personal_approval")
+            else row.last_error
+        ),
+    }
+
+
 @router.get("/connections/{connection_id}/deliveries")
 def list_deliveries(
     connection_id: UUID,
     db: Session = Depends(get_db_session),
     current_user: models.User = Depends(get_current_active_user),
+    delivery_id: UUID | None = None,
 ) -> dict[str, Any]:
+    """Show this member's delivery history, or poll one specific test."""
     connection = get_connection(db, connection_id, current_user)
+    from preloop.api.endpoints.approval_requests import check_global_approval_permission
+
+    try:
+        check_global_approval_permission(
+            "view_approvals", current_user=current_user, db=db
+        )
+        can_view_decisions = True
+    except HTTPException as exc:
+        if exc.status_code != 403:
+            raise
+        can_view_decisions = False
     rows = crud_chat.recent_deliveries(
         db,
         account_id=current_user.account_id,
         connection_id=connection.id,
         user_id=current_user.id,
+        delivery_id=delivery_id,
+        include_channels=can_view_decisions
+        and has_permission(current_user, MANAGE_PERMISSION, db),
+    )
+    request_ids = {
+        row.id: UUID(request_id)
+        for row in rows
+        if row.status != "cancelled"
+        and (
+            request_id := row.payload.get("slack_approval")
+            or row.payload.get("approval_request_id")
+        )
+    }
+    outcomes = (
+        crud_chat.receipt_decisions(
+            db, current_user.account_id, set(request_ids.values())
+        )
+        if request_ids and can_view_decisions
+        else {}
     )
     return {
         "deliveries": [
-            {
-                "id": str(row.id),
-                "status": row.status,
-                "created_at": row.created_at.isoformat() + "Z",
-                "last_error": (
-                    LINKED_APPROVER_AUTH_ERROR
-                    if row.last_error == "Action denied or unavailable (401)"
-                    and row.payload.get("personal_approval")
-                    else row.last_error
-                ),
-            }
+            _delivery_item(
+                row, connection.provider, outcomes.get(str(request_ids.get(row.id)))
+            )
             for row in rows
         ]
     }

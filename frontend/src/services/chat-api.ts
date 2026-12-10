@@ -17,6 +17,8 @@ export interface ChatConnection {
     last_delivered_at?: string;
     last_failed_at?: string;
     last_failure?: string;
+    last_failure_status?: string;
+    last_failure_destination?: string;
     last_cancelled_at?: string;
     last_cancellation?: string;
   };
@@ -50,6 +52,19 @@ export interface ChatDelivery {
   status: string;
   created_at: string;
   last_error: string | null;
+  destination?: string | null;
+  sent?: boolean;
+  sent_at?: string | null;
+  decision?: string | null;
+  resolved_at?: string | null;
+  updated_at?: string | null;
+}
+
+/** Older workers recorded a refusal without a provider-specific reason. */
+export function deliveryFailureText(reason: string): string {
+  return reason === 'Invalid request or provider refused operation'
+    ? 'The chat service rejected the message. Check the destination and send a test approval.'
+    : reason;
 }
 
 async function chatRequest<T>(
@@ -132,9 +147,9 @@ export const unlinkChatIdentity = (id: string) =>
     'DELETE'
   );
 
-export const listChatDeliveries = (id: string) =>
+export const listChatDeliveries = (id: string, receiptId?: string) =>
   chatRequest<{ deliveries: ChatDelivery[] }>(
-    `/connections/${encodeURIComponent(id)}/deliveries`
+    `/connections/${encodeURIComponent(id)}/deliveries${receiptId ? `?delivery_id=${encodeURIComponent(receiptId)}` : ''}`
   );
 
 export const setChatDefaultFlow = (
@@ -162,7 +177,7 @@ export const testSlackDelivery = (
   channel: string,
   approval: boolean
 ) =>
-  chatRequest<{ message: string }>(
+  chatRequest<{ message: string; delivery_id?: string }>(
     `/setup/slack/${encodeURIComponent(id)}/test`,
     'POST',
     { channel_id: channel, approval }

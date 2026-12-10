@@ -41,7 +41,12 @@ export interface ApprovalWorkflow {
   user?: string;
   channel_configs?: {
     slack?: { url?: string; webhook_url?: string };
-    slack_bot?: { connection_id: string; channel_id?: string; dms: boolean };
+    slack_bot?: {
+      connection_id: string;
+      channel_id?: string;
+      channel_name?: string;
+      dms: boolean;
+    };
     [key: string]: unknown;
   };
   approval_config?: {
@@ -513,6 +518,9 @@ export class ApprovalWorkflowDialog extends LitElement {
         channels.slack_bot = {
           connection_id: this._selectedSlackId(),
           channel_id: this._slackChannel,
+          channel_name: this._slackChannels.find(
+            (c) => c.id === this._slackChannel
+          )?.name,
           dms: this._slackDms,
         };
         policyData.channel_configs = channels;

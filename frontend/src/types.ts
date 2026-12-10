@@ -2854,6 +2854,7 @@ export interface AnswerFieldError {
  * the plain approve/decline UI.
  */
 export interface ApprovalRequest {
+  chat_delivery_status?: 'sent' | 'failed' | 'late' | null;
   /** The signed-in user's own vote, when they cast one. With several
       approvers a Deny or a dismissed question can be one vote of many, so
       the request stays pending for the others but no longer waits on this

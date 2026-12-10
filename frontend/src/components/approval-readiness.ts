@@ -21,6 +21,7 @@ interface Readiness {
 @customElement('approval-readiness')
 export class ApprovalReadiness extends LitElement {
   @property({ type: Boolean }) compact = false;
+  @property({ type: Boolean }) workflowPreview = false;
   @property() agentId = '';
   @property() workflowId = '';
   @property() requestId = '';
@@ -128,7 +129,16 @@ export class ApprovalReadiness extends LitElement {
       </p>`;
     const data = this.data;
     if (!data) return html`<p role="status">Checking approval readiness…</p>`;
-    if (data.enforced === false) return nothing;
+    if (data.enforced === false && !this.workflowPreview) return nothing;
+    if (
+      this.workflowPreview &&
+      data.workflow_id !== this.workflowId &&
+      !data.ai_fallback
+    )
+      return html`<p role="status">
+        This workflow is no longer available. Refresh the rules to see its
+        current assignment.
+      </p>`;
     const details = html`
       ${data.issues?.map((issue) => html`<p class="issue" role="status">${issue}</p>`)}
       <p>

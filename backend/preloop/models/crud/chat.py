@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from sqlalchemy import select, or_, and_, case, func
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 from preloop.models import models
 from preloop.models.crud.audit_chain import postgres_sqlstate
 
@@ -513,6 +513,7 @@ class CRUDChat:
                     }
                     if replaced.workspace_id != values["workspace_id"]:
                         destination["channel_id"] = ""
+                        destination.pop("channel_name", None)
                     row.channel_configs = {**channels, "slack_bot": destination}
                 replaced.enabled = False
                 self.close_bindings(db, replaced.id, commit=False)
@@ -658,16 +659,82 @@ class CRUDChat:
         account_id: uuid.UUID,
         connection_id: uuid.UUID,
         user_id: uuid.UUID,
+        delivery_id: uuid.UUID | None = None,
+        include_channels: bool = False,
     ) -> list[models.ChatWork]:
+        """Return the member's receipts, including legacy Slack DM samples."""
+        work = models.ChatWork
+        query = db.query(work).filter(
+            work.account_id == account_id,
+            work.connection_id == connection_id,
+            self._member_receipts(user_id, include_channels=include_channels),
+        )
+        if delivery_id:
+            query = query.filter(work.id == delivery_id)
         return (
-            db.query(models.ChatWork)
-            .filter_by(
-                account_id=account_id, connection_id=connection_id, user_id=user_id
-            )
-            .order_by(models.ChatWork.created_at.desc(), models.ChatWork.id.desc())
+            query.order_by(models.ChatWork.created_at.desc(), models.ChatWork.id.desc())
             .limit(50)
             .all()
         )
+
+    @staticmethod
+    def _member_receipts(user_id: uuid.UUID, *, include_channels: bool) -> Any:
+        """Scope private receipts to their owner and optionally include shared channels."""
+        work = models.ChatWork
+        visible = or_(
+            work.user_id == user_id,
+            and_(
+                work.user_id.is_(None),
+                work.event_id.like("slack-test:%"),
+                work.payload["actor_id"].as_string() == str(user_id),
+            ),
+        )
+        if include_channels:
+            shared = and_(
+                work.event_id.like("approval:%:channel"),
+                work.payload["slack_approval"].as_string().is_not(None),
+                work.payload["actor_id"].as_string().is_(None),
+            )
+            return or_(visible, shared)
+        return visible
+
+    def receipt_decisions(
+        self, db: Session, account_id: uuid.UUID, request_ids: set[uuid.UUID]
+    ) -> dict[str, tuple[str, datetime | None, datetime | None]]:
+        """Read only the decision and its dates for the visible receipt page."""
+        if not request_ids:
+            return {}
+        from preloop.models.crud import crud_approval_request
+
+        model = models.ApprovalRequest
+        now = datetime.utcnow()
+        cutoff = crud_approval_request.stale_pending_cutoff(db, account_id=account_id)
+        requests = (
+            db.query(model)
+            .options(
+                load_only(
+                    model.id,
+                    model.status,
+                    model.resolved_at,
+                    model.expires_at,
+                    model.tool_name,
+                    model.timeout_decision,
+                )
+            )
+            .filter(model.account_id == account_id, model.id.in_(request_ids))
+        )
+        return {
+            str(row.id): (
+                "expired"
+                if crud_approval_request.is_stale_pending(
+                    row, now=now, halt_cutoff=cutoff
+                )
+                else row.status,
+                row.resolved_at,
+                row.expires_at,
+            )
+            for row in requests
+        }
 
     def approval_delivery_statuses(
         self,
@@ -675,6 +742,8 @@ class CRUDChat:
         account_id: uuid.UUID,
         user_id: uuid.UUID,
         connection_ids: list[uuid.UUID],
+        *,
+        include_channels: bool = False,
     ) -> dict[uuid.UUID, dict[str, Any]]:
         """Return the latest private delivery, failure and cancellation per connection."""
         if not connection_ids:
@@ -682,11 +751,12 @@ class CRUDChat:
         work = models.ChatWork
         rows = db.query(work).filter(
             work.account_id == account_id,
-            work.user_id == user_id,
+            self._member_receipts(user_id, include_channels=include_channels),
             work.connection_id.in_(connection_ids),
             or_(
                 work.event_id.like("approval:%"),
                 work.event_id.like("approval-test:%"),
+                work.event_id.like("slack-test:%"),
             ),
         )
         delivered_at = work.payload["delivered_at"].as_string()
@@ -701,10 +771,7 @@ class CRUDChat:
         cancelled = work.status == "cancelled"
         ranked_outcomes = (
             rows.with_entities(
-                work.connection_id,
-                work.updated_at,
-                work.last_error,
-                cancelled.label("cancelled"),
+                work.id,
                 func.row_number()
                 .over(
                     partition_by=(work.connection_id, cancelled),
@@ -715,22 +782,39 @@ class CRUDChat:
             .filter(
                 work.status.in_(["failed", "cancelled", "uncertain"]),
                 work.last_error.is_not(None),
+                or_(cancelled, work.provider_message_id.is_(None)),
             )
             .subquery()
         )
-        outcomes = db.query(
-            ranked_outcomes.c.connection_id,
-            ranked_outcomes.c.updated_at,
-            ranked_outcomes.c.last_error,
-            ranked_outcomes.c.cancelled,
-        ).filter(ranked_outcomes.c.rank == 1)
-        for connection_id, timestamp, error, was_cancelled in outcomes:
-            status = statuses.setdefault(connection_id, {})
-            occurred_at = timestamp.isoformat() + "Z"
-            if was_cancelled:
-                status.update(last_cancelled_at=occurred_at, last_cancellation=error)
+        outcomes = (
+            db.query(work)
+            .join(ranked_outcomes, ranked_outcomes.c.id == work.id)
+            .options(
+                load_only(
+                    work.connection_id,
+                    work.updated_at,
+                    work.last_error,
+                    work.status,
+                    work.payload,
+                    work.external_user_id,
+                )
+            )
+            .filter(ranked_outcomes.c.rank == 1)
+        )
+        for row in outcomes:
+            status = statuses.setdefault(row.connection_id, {})
+            occurred_at = row.updated_at.isoformat() + "Z"
+            if row.status == "cancelled":
+                status.update(
+                    last_cancelled_at=occurred_at, last_cancellation=row.last_error
+                )
             else:
-                status.update(last_failed_at=occurred_at, last_failure=error)
+                status.update(
+                    last_failed_at=occurred_at,
+                    last_failure=row.last_error,
+                    last_failure_status=row.status,
+                    last_failure_destination=row.delivery_destination(),
+                )
         return statuses
 
     def identity(
@@ -1030,9 +1114,12 @@ class CRUDChat:
         user_id: uuid.UUID | None = None,
         next_attempt_at: datetime | None = None,
     ) -> models.ChatWork:
+        now = datetime.utcnow()
         row = models.ChatWork(
             user_id=user_id,
-            next_attempt_at=next_attempt_at or datetime.utcnow(),
+            created_at=now,
+            updated_at=now,
+            next_attempt_at=next_attempt_at or now,
             account_id=connection.account_id,
             connection_id=connection.id,
             event_id=event_id,

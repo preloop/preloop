@@ -75,6 +75,9 @@ class TestGetApprovalRequest:
             "preloop.api.endpoints.approval_requests.crud_approval_request"
         ) as mock_crud:
             mock_crud.get.return_value = mock_approval_request
+            mock_crud.chat_delivery_states.return_value = {
+                mock_approval_request.id: "sent"
+            }
 
             result = approval_requests.get_approval_request(
                 request_id=mock_approval_request.id,
@@ -84,7 +87,7 @@ class TestGetApprovalRequest:
 
             assert result == ApprovalRequestResponse.model_validate(
                 mock_approval_request
-            )
+            ).model_copy(update={"chat_delivery_status": "sent"})
             mock_crud.get.assert_called_once_with(
                 mock_db_session,
                 id=str(mock_approval_request.id),
@@ -120,6 +123,9 @@ class TestListApprovalRequests:
             "preloop.api.endpoints.approval_requests.crud_approval_request"
         ) as mock_crud:
             mock_crud.is_stale_pending.return_value = False
+            mock_crud.chat_delivery_states.return_value = {
+                mock_approval_request.id: "sent"
+            }
             mock_crud.get_multi_by_account.return_value = [mock_approval_request]
 
             result = approval_requests.list_approval_requests(
@@ -136,7 +142,7 @@ class TestListApprovalRequests:
             assert len(result) == 1
             assert result[0] == ApprovalRequestResponse.model_validate(
                 mock_approval_request
-            )
+            ).model_copy(update={"chat_delivery_status": "sent"})
             # The list is a pure read; the periodic sweep writes expiry.
             mock_crud.expire_stale_pending.assert_not_called()
             mock_crud.get_multi_by_account.assert_called_once_with(
@@ -1447,6 +1453,7 @@ class TestViewedEventRecording:
             ) as mock_event_crud,
         ):
             mock_crud.get.return_value = mock_approval_request
+            mock_crud.chat_delivery_states.return_value = {}
             mock_event_crud.has_event.side_effect = Exception("db down")
 
             result = approval_requests.get_approval_request(

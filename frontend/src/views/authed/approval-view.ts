@@ -1,4 +1,9 @@
-import { approvalRuleHref } from '../../utils/approval-question';
+import {
+  approvalRuleHref,
+  hookRuleUnavailableReason,
+  hookToolsTab,
+  isUnmatchedHookCall,
+} from '../../utils/approval-question';
 import '../../components/approval-readiness';
 import { askedByArgumentRule } from '../../utils/talk-control';
 import { approvalDecisionCause } from '../../utils/approvals';
@@ -1966,7 +1971,14 @@ export class ApprovalView extends AuthedElement {
               >
                 Create a rule from this call
               </a>`
-            : nothing
+            : !this.publicOnly && !isQuestion && isUnmatchedHookCall(request)
+              ? html`<p>
+                  ${hookRuleUnavailableReason(request)}
+                  <a href=${`/console/tools?tab=${hookToolsTab(request)}`}
+                    >Open Tools</a
+                  >
+                </p>`
+              : nothing
         }
         ${this.renderPublicationDestinations(request)}
 
