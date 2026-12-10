@@ -139,6 +139,74 @@ describe('ApprovalsView', () => {
     ).to.exist;
   });
 
+  it('explains outstanding chat failures and links to the connection', async () => {
+    fetchStub = sinon.stub(window, 'fetch').callsFake(
+      async (url) =>
+        new Response(
+          JSON.stringify(
+            String(url).endsWith('/stats')
+              ? {
+                  total: 3,
+                  tools: [],
+                  chat_delivery_failures: [
+                    {
+                      provider: 'slack',
+                      count: 3,
+                      since: '2026-01-02T07:05:00Z',
+                      reason: 'Invalid request or provider refused operation',
+                    },
+                  ],
+                }
+              : []
+          )
+        )
+    );
+    const el = await fixture<ApprovalsView>(
+      html`<approvals-view></approvals-view>`
+    );
+    const banner = () =>
+      el.shadowRoot!.querySelector('[data-testid="chat-delivery-failures"]');
+    await waitUntil(() => Boolean(banner()));
+    expect(banner()!.textContent!.replace(/\s+/g, ' ')).to.contain(
+      '3 approvals could not be delivered to Slack'
+    );
+    expect(banner()!.textContent).to.contain(
+      'Check the destination and send a test approval.'
+    );
+    expect(banner()!.querySelector('a')?.getAttribute('href')).to.equal(
+      '/console/settings/chat'
+    );
+  });
+
+  it('distinguishes expired chat delivery outcomes and leaves unknown history neutral', async () => {
+    window.history.replaceState(null, '', '?status=expired');
+    const el = await renderList([
+      baseRequest({
+        id: 'failed',
+        status: 'expired',
+        chat_delivery_status: 'failed',
+      }),
+      baseRequest({
+        id: 'sent',
+        status: 'expired',
+        chat_delivery_status: 'sent',
+      }),
+      baseRequest({ id: 'unknown', status: 'expired' }),
+      baseRequest({
+        id: 'late',
+        status: 'expired',
+        chat_delivery_status: 'late',
+      }),
+    ]);
+    const row = (id: string) =>
+      el.shadowRoot!.querySelector(`[data-request-id="${id}"]`)!.textContent!;
+    expect(row('failed')).to.include('Chat delivery failed');
+    expect(row('sent')).to.include('Delivered to chat');
+    expect(row('unknown')).not.to.include('Chat delivery failed');
+    expect(row('unknown')).not.to.include('Delivered to chat');
+    expect(row('late')).to.include('Expired before chat delivery');
+  });
+
   it('does not show a delivery warning for ordinary approvals', async () => {
     const element = await renderList([baseRequest()]);
     expect(

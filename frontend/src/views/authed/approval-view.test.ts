@@ -68,6 +68,32 @@ describe('ApprovalView', () => {
     };
   }
 
+  it('explains why a redacted native call cannot be turned into a rule', async () => {
+    fetchStub = createFetchStub({
+      request: pendingRequest({
+        status: 'expired',
+        rule_context: {
+          source: 'agent_permission_hook',
+          tool_args_redacted: true,
+        },
+      }),
+    });
+    const element = await fixture<ApprovalView>(
+      html`<approval-view requestId="req-1"></approval-view>`
+    );
+    await waitUntil(() =>
+      element.shadowRoot!.textContent!.includes(
+        'The original call arguments are unavailable'
+      )
+    );
+    expect(
+      element.shadowRoot!.querySelector('a[href*="from_approval"]')
+    ).to.equal(null);
+    expect(
+      element.shadowRoot!.querySelector('a[href="/console/tools?tab=native"]')
+    ).to.exist;
+  });
+
   it('ignores a detached load and reloads when returning to the same approval', async () => {
     fetchStub = createFetchStub();
     let resolveOld!: (response: Response) => void;

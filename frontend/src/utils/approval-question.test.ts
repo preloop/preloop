@@ -13,6 +13,29 @@ describe('approval rule drafts', () => {
     );
   });
 
+  it('drafts an expired native hook call against its recorded tool configuration', () => {
+    const hook = {
+      id: 'shell-call',
+      tool_name: 'Bash',
+      tool_configuration_id: 'native-config',
+      status: 'expired',
+      rule_context: { source: 'agent_permission_hook' },
+      tool_args: { command: 'pwd', _preloop_tool_origin: 'native' },
+    } as unknown as ApprovalRequest;
+    expect(approvalRuleHref(hook)).to.equal(
+      '/console/policies?from_approval=shell-call'
+    );
+    expect(approvalRuleHref({ ...hook, tool_configuration_id: null })).to.equal(
+      null
+    );
+    expect(
+      approvalRuleHref({ ...hook, tool_args: { command: '[REDACTED:secret]' } })
+    ).to.equal(null);
+    expect(
+      approvalRuleHref({ ...hook, tool_name: 'mcp__server__tool' })
+    ).to.equal(null);
+  });
+
   it('excludes rewritten and reference-only arguments, including older records', () => {
     for (const payload of [
       { tool_args: { limit: 5 }, rule_context: { tool_args_redacted: true } },

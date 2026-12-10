@@ -290,6 +290,7 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     external_result: Optional[Dict[str, Any]] = None
     external_handoff_state: Optional[str] = None
     status: str
+    chat_delivery_status: Literal["sent", "failed", "late"] | None = None
     requested_at: datetime
     resolved_at: Optional[datetime]
     expires_at: Optional[datetime]
