@@ -2,6 +2,9 @@
 
 from copy import deepcopy
 from typing import Any
+from uuid import UUID
+
+from sqlalchemy import select
 
 from sqlalchemy.orm import Session, load_only
 
@@ -98,11 +101,14 @@ def rename_references(
     new_prefix: str | None,
 ) -> None:
     """Update references to this server under the caller's server row lock."""
-    from preloop.models.crud import crud_account, crud_mcp_server, crud_mcp_tool
+    from preloop.models.crud import crud_mcp_tool
+    from preloop.plugins.account_hooks import (
+        VISIBLE_MCP_SERVER,
+        extra_visible_ids,
+        get_visibility_provider,
+    )
 
-    old_name = server.name
     names: dict[str, str] = {}
-    conflicts: set[str] = set()
     if server.tool_prefix != new_prefix:
         names = {
             exposed_tool_name(server.tool_prefix, tool.name): exposed_tool_name(
@@ -111,24 +117,62 @@ def rename_references(
             for tool in crud_mcp_tool.get_by_server(db, server_id=server.id)
             if not tool.shadowed
         }
-        account = crud_account.lock_for_update(db, account_id=server.account_id)
+    accounts = {server.account_id}
+    if get_visibility_provider() is not None:
+        # The visibility hook answers in the consumer direction. Only accounts
+        # with flow or subject settings can have a named reference to rewrite.
+        candidates = select(models.Flow.account_id).union(
+            select(models.Account.id).where(
+                models.Account.meta_data[SUBJECT_GOVERNANCE_KEY]
+                .as_string()
+                .is_not(None)
+            )
+        )
+        for account_id in db.scalars(candidates):
+            if account_id != server.account_id and str(server.id) in {
+                str(shared_id)
+                for shared_id in extra_visible_ids(db, account_id, VISIBLE_MCP_SERVER)
+            }:
+                accounts.add(account_id)
+    for account_id in sorted(accounts):
+        _rename_account_references(db, server, account_id, new_name, names)
+
+
+def _rename_account_references(
+    db: Session,
+    server: models.MCPServer,
+    account_id: UUID,
+    new_name: str,
+    names: dict[str, str],
+) -> None:
+    """Rewrite references in one account that owns or shares the server."""
+    from preloop.models.crud import crud_account, crud_mcp_server, crud_mcp_tool
+
+    old_name = server.name
+    conflicts: set[str] = set()
+    others = {
+        other.id: other
+        for other in crud_mcp_server.get_active_visible_by_account(
+            db, account_id=str(account_id)
+        )
+        if other.id != server.id
+    }
+    server_name_conflicts = {other.name for other in others.values()} & {
+        old_name,
+        new_name,
+    }
+    if names:
+        account = crud_account.lock_for_update(db, account_id=account_id)
         # Flow and subject settings can contain only a published name. If a
         # destination also belongs to another route, never transfer that grant.
-        others = {
-            s.id: s
-            for s in crud_mcp_server.get_active_visible_by_account(
-                db, account_id=str(server.account_id)
-            )
-            if s.id != server.id
-        }
         occupied = {
             exposed_tool_name(others[t.mcp_server_id].tool_prefix, t.name)
             for t in crud_mcp_tool.get_by_visible_servers_for_account(
-                db, account_id=str(server.account_id), server_ids=list(others)
+                db, account_id=str(account_id), server_ids=list(others)
             )
         }
         for old, new in names.items():
-            if new in occupied:
+            if old in occupied or new in occupied:
                 conflicts.update((old, new))
         metadata = account.meta_data or {}
         rewritten = _rename_subjects(metadata, names, conflicts)
@@ -139,14 +183,23 @@ def rename_references(
         .options(
             load_only(models.Flow.allowed_mcp_tools, models.Flow.allowed_mcp_servers)
         )
-        .filter_by(account_id=server.account_id)
+        .filter_by(account_id=account_id)
         .order_by(models.Flow.id)
         .with_for_update(of=models.Flow)
         .populate_existing()
     )
     for flow in flows:
+        if old_name != new_name and server_name_conflicts.intersection(
+            flow.allowed_mcp_servers or []
+        ):
+            raise MCPReferenceConflictError("A flow has an ambiguous MCP server name")
         for entry in flow.allowed_mcp_tools or []:
             reference = _normalize_tool_entry(entry)
+            if reference and reference[0] in server_name_conflicts:
+                if old_name != new_name or reference[1] in names:
+                    raise MCPReferenceConflictError(
+                        "A flow has an ambiguous MCP server name"
+                    )
             if (
                 reference
                 and reference[0] in (old_name, DEFAULT_TOOL_SERVER)

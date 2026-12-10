@@ -79592,6 +79592,11 @@ components:
       description: Counts of stored tool evidence. No values, paths or text.
     ToolRuleIndexRow:
       properties:
+        managed_agent_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Managed Agent Name
         missing_tool:
           type: boolean
           title: Missing Tool

@@ -96,31 +96,38 @@ def repair(bind: Connection, *, dry_run: bool = False) -> int:
     )
     bind.execute(
         sa.text("""
-        UPDATE tool_configuration k SET
-            is_enabled = k.is_enabled AND d.is_enabled,
-            approval_workflow_id = coalesce(k.approval_workflow_id, d.approval_workflow_id),
-            justification_mode = CASE WHEN 'required' IN
-                (k.justification_mode, d.justification_mode) THEN 'required'
-                ELSE coalesce(k.justification_mode, d.justification_mode) END,
-            custom_config = (coalesce(d.custom_config::jsonb, '{}') ||
-                             coalesce(k.custom_config::jsonb, '{}'))::json,
-            tool_description = coalesce(k.tool_description, d.tool_description),
-            tool_schema = coalesce(k.tool_schema, d.tool_schema)
-        FROM mcp_config_pairs p JOIN tool_configuration d ON d.id = p.id
-        WHERE p.id <> p.keeper AND k.id = p.keeper
-    """)
-    )
-    bind.execute(
-        sa.text("""
-        UPDATE tool_access_rules r SET tool_configuration_id = p.keeper,
-            priority = r.priority - ranked.lowest + ranked.next_priority
-        FROM mcp_config_pairs p JOIN LATERAL (
-            SELECT coalesce((SELECT max(priority) + 1 FROM tool_access_rules
-                             WHERE tool_configuration_id = p.keeper), 0) AS next_priority,
-                   (SELECT min(priority) FROM tool_access_rules
-                    WHERE tool_configuration_id = p.id) AS lowest
-        ) ranked ON true
-        WHERE p.id <> p.keeper AND r.tool_configuration_id = p.id
+        DO $$
+        DECLARE pair record;
+        BEGIN
+          FOR pair IN
+            SELECT p.id, p.keeper FROM mcp_config_pairs p
+            JOIN mcp_config_repair r ON r.id = p.id WHERE p.id <> p.keeper
+            ORDER BY p.keeper, r.created_at, p.id
+          LOOP
+            UPDATE tool_configuration k SET
+                is_enabled = k.is_enabled AND d.is_enabled,
+                approval_workflow_id = coalesce(k.approval_workflow_id, d.approval_workflow_id),
+                justification_mode = CASE WHEN 'required' IN
+                    (k.justification_mode, d.justification_mode) THEN 'required'
+                    ELSE coalesce(k.justification_mode, d.justification_mode) END,
+                custom_config = (coalesce(d.custom_config::jsonb, '{}') ||
+                                 coalesce(k.custom_config::jsonb, '{}'))::json,
+                tool_description = coalesce(k.tool_description, d.tool_description),
+                tool_schema = coalesce(k.tool_schema, d.tool_schema)
+            FROM tool_configuration d WHERE k.id = pair.keeper AND d.id = pair.id;
+
+            WITH moved AS (
+                SELECT id, row_number() OVER (ORDER BY priority, created_at, id) AS pos
+                FROM tool_access_rules WHERE tool_configuration_id = pair.id
+            ), existing AS (
+                SELECT coalesce(max(priority), -1) AS last_priority
+                FROM tool_access_rules WHERE tool_configuration_id = pair.keeper
+            )
+            UPDATE tool_access_rules r SET tool_configuration_id = pair.keeper,
+                priority = existing.last_priority + moved.pos
+            FROM moved, existing WHERE r.id = moved.id;
+          END LOOP;
+        END $$;
     """)
     )
     bind.execute(

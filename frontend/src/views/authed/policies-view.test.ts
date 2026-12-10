@@ -223,6 +223,18 @@ describe('PoliciesView', () => {
             { id: 'rule-1', action: 'require_approval', is_enabled: true },
           ],
         },
+        {
+          ...sampleTool,
+          name: 'docs_preview',
+          upstream_name: 'preview',
+          source: 'mcp',
+          source_name: 'Library',
+          source_id: 'server-1',
+          managed_agent_name: 'Document reader',
+          config_id: 'config-2',
+          missing_tool: true,
+          access_rules: [{ id: 'rule-2', action: 'deny', is_enabled: true }],
+        },
       ],
     });
     const element = await fixture<PoliciesView>(
@@ -234,11 +246,20 @@ describe('PoliciesView', () => {
     const row = element.shadowRoot!.querySelector<HTMLElement>(
       '[data-rule-id="docs_preview"]'
     )!;
-    expect(row.textContent).to.contain('Rule for a tool that no longer exists');
+    expect(row.innerText.replace(/\s+/g, ' ')).to.contain(
+      'Rule for a tool that no longer exists'
+    );
+    const scoped = element.shadowRoot!.querySelectorAll<HTMLElement>(
+      '[data-rule-id="docs_preview"]'
+    )[1];
+    expect(scoped.textContent).to.contain('Document reader');
+    expect((element as any)._toolAccessRules[1].toolValue).to.equal(
+      JSON.stringify(['retired', 'config-2'])
+    );
     row.click();
     await element.updateComplete;
     expect((element as any)._modelIOForm.toolName).to.equal(
-      JSON.stringify(['server-1', 'preview'])
+      JSON.stringify(['retired', 'config-1'])
     );
   });
 

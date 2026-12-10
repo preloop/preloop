@@ -121,12 +121,33 @@ async def test_rescan_retains_missing_policy(
     ],
 ) -> None:
     """Rescanning replaces inventory while keeping the retired rule visible and editable."""
+    from datetime import UTC, datetime
     from unittest.mock import AsyncMock
     from mcp.types import Tool
     from preloop.api.endpoints.tools import _list_tools
     from preloop.services import mcp_tool_discovery
 
     server, config, _ = configured_tool
+    now = datetime.now(UTC).replace(tzinfo=None)
+    agent = models.ManagedAgent(
+        account_id=server.account_id,
+        display_name="Document reader",
+        agent_kind="local",
+        session_source_type="local",
+        session_source_id="example-reader",
+        lifecycle_updated_at=now,
+        last_seen_at=now,
+    )
+    scoped = models.ToolConfiguration(
+        account_id=server.account_id,
+        managed_agent=agent,
+        tool_source="mcp",
+        mcp_server_id=server.id,
+        tool_name="preview",
+        approval_workflow_id=config.access_rules[0].approval_workflow_id,
+    )
+    db_session.add(scoped)
+    db_session.flush()
     pool = AsyncMock()
     pool.get_client.return_value.list_tools.return_value = [
         Tool(name="new_preview", inputSchema={})
@@ -134,7 +155,11 @@ async def test_rescan_retains_missing_policy(
     monkeypatch.setattr(mcp_tool_discovery, "get_mcp_client_pool", lambda: pool)
     inventory = await mcp_tool_discovery.scan_mcp_server_tools(server.id, db_session)
     assert [tool.name for tool in inventory] == ["new_preview"]
-    rows = {r["name"]: r for r in _list_tools(server.account, db_session)}
+    catalogue = _list_tools(server.account, db_session)
+    rows = {r["name"]: r for r in catalogue if r["config_id"] != str(scoped.id)}
+    (agent_row,) = [r for r in catalogue if r["config_id"] == str(scoped.id)]
+    assert agent_row["managed_agent_name"] == agent.display_name
+    assert rows["preview"]["enabled_for_agents"] == [str(agent.id)]
     assert rows["preview"]["missing_tool"]
     assert rows["preview"]["config_id"] == str(config.id)
     assert rows["preview"]["access_rules"][0]["action"] == "require_approval"
@@ -142,11 +167,11 @@ async def test_rescan_retains_missing_policy(
 
 
 @pytest.mark.parametrize(
-    "duplicate, extra_rule", [(False, False), (True, False), (True, True)]
+    "duplicate_count, extra_rule", [(0, False), (1, False), (1, True), (2, True)]
 )
 def test_repair_counts_and_preserves_rules(
     db_session: Session,
-    duplicate: bool,
+    duplicate_count: int,
     extra_rule: bool,
     configured_tool: tuple[
         models.MCPServer, models.ToolConfiguration, models.ApprovalWorkflow
@@ -172,13 +197,39 @@ def test_repair_counts_and_preserves_rules(
         text("UPDATE tool_configuration SET upstream_name = NULL WHERE id = :id"),
         {"id": config.id},
     )
-    if duplicate:
+    if duplicate_count == 2:
+        # Exercise databases restored from before per-scope name uniqueness.
+        db_session.execute(
+            text(
+                "ALTER TABLE tool_configuration DROP CONSTRAINT IF EXISTS uq_account_tool_source"
+            )
+        )
+        db_session.execute(text("DROP INDEX IF EXISTS uq_account_tool_source"))
+        third = models.ToolConfiguration(
+            account_id=server.account_id,
+            tool_source="mcp",
+            mcp_server_id=server.id,
+            tool_name="docs_preview",
+            approval_workflow_id=workflow.id,
+            custom_config={"third": True},
+        )
+        db_session.add(third)
+        db_session.flush()
+        db_session.add(
+            models.ToolAccessRule(
+                account_id=server.account_id,
+                tool_configuration_id=third.id,
+                action="allow",
+            )
+        )
+    if duplicate_count:
         other = models.ToolConfiguration(
             account_id=server.account_id,
             tool_source="mcp",
             mcp_server_id=server.id,
             tool_name="docs_preview",
             is_enabled=not extra_rule,
+            custom_config={"other": True},
         )
         db_session.add(other)
         db_session.flush()
@@ -192,14 +243,18 @@ def test_repair_counts_and_preserves_rules(
         )
     db_session.flush()
     bind = db_session.connection()
-    assert migration.repair(bind, dry_run=True) == 1 + int(duplicate)
-    assert migration.repair(bind) == 1 + int(duplicate)
+    assert migration.repair(bind, dry_run=True) == 1 + duplicate_count
+    assert migration.repair(bind) == 1 + duplicate_count
     assert migration.repair(bind) == 0
     db_session.expire_all()
     assert config.upstream_name == "preview"
     assert config.tool_name == "docs_preview"
     assert config.is_enabled is not extra_rule
-    assert len(config.access_rules) == 1 + int(extra_rule)
+    assert len(config.access_rules) == 1 + duplicate_count * int(extra_rule)
+    if duplicate_count == 2:
+        assert config.approval_workflow_id == workflow.id
+        assert config.custom_config == {"other": True, "third": True}
+        assert len({r.priority for r in config.access_rules}) == 3
     assert any(r.approval_workflow_id == workflow.id for r in config.access_rules)
 
 
@@ -340,3 +395,76 @@ async def test_settings_edit_cannot_retarget_rules(
     assert exc.value.status_code == 422
     db_session.refresh(config)
     assert config.tool_name == "preview"
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+def test_shared_flow_follows_server_edit(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    configured_tool: tuple[
+        models.MCPServer, models.ToolConfiguration, models.ApprovalWorkflow
+    ],
+    ambiguous: bool,
+) -> None:
+    """Rewrite a shared consumer's grant or roll back an ambiguous edit."""
+    from unittest.mock import Mock
+    from preloop.models.crud.mcp_tool_references import MCPReferenceConflictError
+    from preloop.plugins import account_hooks
+
+    server, config, _ = configured_tool
+    consumer, unrelated = models.Account(), models.Account()
+    db_session.add_all([consumer, unrelated])
+    db_session.flush()
+    flows = [
+        models.Flow(
+            account_id=account.id,
+            name="Read documents",
+            prompt_template="Preview",
+            agent_config={},
+            allowed_mcp_servers=["Documents"],
+            allowed_mcp_tools=[{"server_name": "preloop-mcp", "tool_name": "preview"}],
+        )
+        for account in (consumer, unrelated)
+    ]
+    db_session.add_all(flows)
+    db_session.flush()
+    provider = Mock(spec=account_hooks.VisibilityProvider)
+    provider.extra_visible_ids.side_effect = lambda db, account_id, kind: (
+        [server.id]
+        if str(account_id) == str(consumer.id)
+        and kind == account_hooks.VISIBLE_MCP_SERVER
+        else []
+    )
+    monkeypatch.setattr(account_hooks, "_visibility_provider", provider)
+    if ambiguous:
+        other = models.MCPServer(
+            account_id=consumer.id,
+            name="Notes",
+            tool_prefix="docs",
+            url="https://example.com/notes",
+            status="active",
+        )
+        db_session.add(other)
+        db_session.flush()
+        db_session.add(
+            models.MCPTool(
+                mcp_server_id=other.id,
+                name="preview",
+                input_schema={},
+                discovered_at="today",
+            )
+        )
+        with pytest.raises(MCPReferenceConflictError), db_session.begin_nested():
+            crud_mcp_server.update(
+                db_session, db_obj=server, obj_in={"tool_prefix": "docs"}
+            )
+        assert config.tool_name == "preview"
+        assert flows[0].allowed_mcp_tools[0]["tool_name"] == "preview"
+    else:
+        crud_mcp_server.update(
+            db_session, db_obj=server, obj_in={"name": "Library", "tool_prefix": "docs"}
+        )
+        assert flows[0].allowed_mcp_tools[0]["tool_name"] == "docs_preview"
+        assert flows[0].allowed_mcp_servers == ["Library"]
+    assert flows[1].allowed_mcp_tools[0]["tool_name"] == "preview"
+    assert flows[1].allowed_mcp_servers == ["Documents"]

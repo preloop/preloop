@@ -51,6 +51,7 @@ class ToolRuleIndexRow(BaseModel):
     only, and the full catalogue is several times larger.
     """
 
+    managed_agent_name: str | None = None
     missing_tool: bool = False
     upstream_name: str | None = None
     name: str

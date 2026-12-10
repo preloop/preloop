@@ -7737,6 +7737,7 @@ export interface ToolRuleIndexRow {
   source: 'builtin' | 'mcp' | 'agent';
   source_id: string | null;
   upstream_name?: string | null;
+  managed_agent_name?: string | null;
   missing_tool?: boolean;
   source_name: string;
   is_enabled: boolean;

@@ -96,6 +96,7 @@ import {
   searchRank,
   toolHasRules,
   type ToolSort,
+  toolRowKey,
 } from '../../utils/tools-organisation';
 import type {
   ToolSectionsState,
@@ -944,14 +945,6 @@ export class ToolsView extends LitElement {
     return tools;
   }
 
-  private _getToolKey(tool: {
-    name: string;
-    source: string;
-    source_id?: string | null;
-  }): string {
-    return `${tool.name}-${tool.source}-${tool.source_id || 'none'}`;
-  }
-
   private _getServerTools(serverId: string): ToolWithRules[] {
     return this.tools.filter(
       (tool) => tool.source === 'mcp' && tool.source_id === serverId
@@ -1103,7 +1096,7 @@ export class ToolsView extends LitElement {
 
     try {
       this.tools = this.tools.map((t) => {
-        if (this._getToolKey(t) === this._getToolKey(tool)) {
+        if (toolRowKey(t) === toolRowKey(tool)) {
           return { ...t, is_enabled: isEnabled };
         }
         return t;
@@ -1123,7 +1116,7 @@ export class ToolsView extends LitElement {
           account_id: '',
         });
         this.tools = this.tools.map((t) => {
-          if (this._getToolKey(t) === this._getToolKey(tool)) {
+          if (toolRowKey(t) === toolRowKey(tool)) {
             return { ...t, config_id: config.id };
           }
           return t;
@@ -1173,7 +1166,7 @@ export class ToolsView extends LitElement {
         });
         configId = config.id;
         this.tools = this.tools.map((t) => {
-          if (this._getToolKey(t) === this._getToolKey(tool)) {
+          if (toolRowKey(t) === toolRowKey(tool)) {
             return { ...t, config_id: configId };
           }
           return t;

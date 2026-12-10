@@ -187,6 +187,7 @@ def test_rules_index_carries_policy_state_without_descriptions(
         "name",
         "upstream_name",
         "missing_tool",
+        "managed_agent_name",
         "source",
         "source_id",
         "source_name",

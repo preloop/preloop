@@ -1015,7 +1015,12 @@ def _list_tools(account: Account, db: Session) -> List[Dict]:
         rules = rules_by_config.get(config_id, [])
         if not rules and not config.approval_workflow_id:
             continue
+        agent_name = (
+            config.managed_agent.display_name if config.managed_agent_id else None
+        )
         reason = "Rule for a tool that no longer exists"
+        if agent_name:
+            reason += f" · {agent_name}"
         tools.append(
             {
                 "name": config.tool_name,
@@ -1025,6 +1030,7 @@ def _list_tools(account: Account, db: Session) -> List[Dict]:
                 "source_name": server.name,
                 "description": reason,
                 "missing_tool": True,
+                "managed_agent_name": agent_name,
                 "is_enabled": config.is_enabled,
                 "is_supported": False,
                 "unsupported_reason": reason,

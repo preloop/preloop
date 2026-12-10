@@ -31,6 +31,17 @@ export interface OrganisedTool {
   access_rules?: Array<{ is_enabled?: boolean }>;
 }
 
+export function toolRowKey(tool: {
+  name: string;
+  source: string;
+  source_id?: string | null;
+  missing_tool?: boolean;
+  config_id?: string | null;
+}): string {
+  if (tool.missing_tool && tool.config_id) return `retired:${tool.config_id}`;
+  return `${tool.name}-${tool.source}-${tool.source_id || 'none'}`;
+}
+
 export function toolIsAvailable(tool: OrganisedTool): boolean {
   return tool.is_supported !== false;
 }

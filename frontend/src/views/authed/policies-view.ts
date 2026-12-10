@@ -95,6 +95,8 @@ type ModelIOFormAction = 'allow' | 'deny' | 'require_approval' | 'notify';
 
 // Types for tool access rules
 function toolOptionValue(tool: ToolRuleIndexRow): string {
+  if (tool.missing_tool && tool.config_id)
+    return JSON.stringify(['retired', tool.config_id]);
   return tool.source === 'mcp' && tool.source_id
     ? JSON.stringify([tool.source_id, tool.upstream_name ?? tool.name])
     : tool.source === 'agent'
@@ -104,6 +106,7 @@ function toolOptionValue(tool: ToolRuleIndexRow): string {
 
 interface ToolAccessRule {
   missingTool?: boolean;
+  managedAgentName?: string | null;
   toolValue: string;
   toolName: string;
   source: string;
@@ -1118,6 +1121,7 @@ export class PoliciesView extends LitElement {
           return accessRules.map((rule) => ({
             toolName: tool.name,
             missingTool: tool.missing_tool,
+            managedAgentName: tool.managed_agent_name,
             toolValue: toolOptionValue(tool),
             source: tool.source,
             sourceId: tool.source_id,
@@ -1138,6 +1142,7 @@ export class PoliciesView extends LitElement {
           {
             toolName: tool.name,
             missingTool: tool.missing_tool,
+            managedAgentName: tool.managed_agent_name,
             toolValue: toolOptionValue(tool),
             source: tool.source,
             sourceId: tool.source_id,
@@ -2536,7 +2541,7 @@ export class PoliciesView extends LitElement {
           Boolean(rule.condition)
       )
       .map((rule) => ({
-        key: `tool:${rule.toolName}:${rule.accessRuleId || 'config'}`,
+        key: `tool:${rule.toolValue}:${rule.accessRuleId || 'config'}`,
         kind: 'tools' as const,
         target: `tool:${rule.toolName}`,
         id: rule.toolName,
@@ -2771,7 +2776,8 @@ export class PoliciesView extends LitElement {
                           ${
                             rule.toolRule?.missingTool
                               ? html`<div>
-                                  Rule for a tool that no longer exists
+                                  Rule for a tool that no longer
+                                  exists${rule.toolRule.managedAgentName ? ' · ' + rule.toolRule.managedAgentName : ''}
                                 </div>`
                               : nothing
                           }
@@ -2913,7 +2919,7 @@ export class PoliciesView extends LitElement {
                       (tool) =>
                         html`<sl-option
                           value=${encodeURIComponent(toolOptionValue(tool))}
-                          >${tool.name}${tool.source === 'mcp' ? ' · ' + tool.source_name : ''}</sl-option
+                          >${tool.name}${tool.source === 'mcp' ? ' · ' + tool.source_name : ''}${tool.managed_agent_name ? ' · ' + tool.managed_agent_name : ''}</sl-option
                         >`
                     )}
                   </sl-select>
