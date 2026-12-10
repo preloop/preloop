@@ -827,7 +827,7 @@ def test_callback_wrong_browser_and_provider_denial_do_not_exchange(
         params={"state": state, "error": "access_denied"},
         follow_redirects=False,
     )
-    assert denied.headers["location"].endswith("setup_mcp=error")
+    assert denied.headers["location"].endswith("setup_mcp=error&stage=authorization")
     assert not any(request.url.path == "/token" for request in synthetic_oauth)
     assert (
         client.get(f"/api/v1/mcp-servers/{server.id}").json()["connection_state"]

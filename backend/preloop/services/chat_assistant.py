@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -36,6 +37,26 @@ from preloop.plugins.account_hooks import (
     ACTION_FLOW_RUN,
     VISIBLE_MANAGED_AGENT,
 )
+
+
+def authentication_refusal_reason(reason: object) -> str:
+    """Return a known authentication diagnostic without logging arbitrary details."""
+    if isinstance(reason, dict):
+        reason = reason.get("code")
+    if reason not in (
+        "Session revoked",
+        "Invalid authentication credentials",
+        "A scoped authorization code is not a session",
+        "step_up_required",
+        "password_login_disabled",
+        "Session revoked, please sign in again",
+        "Identity is unavailable",
+        "Identity or account membership is inactive",
+        "Invalid channel authentication context",
+    ):
+        reason = "unclassified authentication refusal"
+    return str(reason)
+
 
 # No arbitrary paths, shell, credentials, write tools, or unfiltered aggregates.
 READ_TOOLS = {
@@ -341,6 +362,19 @@ class ChatBroker:
                 "Effectful API outcome is uncertain",
                 request=response.request,
                 response=response,
+            )
+        if response.status_code == 401 and permission == "view_approvals":
+            try:
+                failure = response.json()
+            except ValueError:
+                failure = None
+            reason = authentication_refusal_reason(
+                failure.get("detail") if isinstance(failure, dict) else None
+            )
+            logging.getLogger(__name__).warning(
+                "Internal approval lookup rejected for %s: %s",
+                self.connection.provider,
+                reason,
             )
         if response.is_error:
             detail = "Action denied or unavailable"

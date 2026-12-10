@@ -18,16 +18,22 @@ from sqlalchemy.orm import Session
 from preloop.models import models
 from preloop.models.crud import crud_chat
 from preloop.models.db.session import end_read_transaction, get_session_factory
-from preloop.services.chat_assistant import ChatBroker, ChatReadDeferredError
+from preloop.services.chat_assistant import (
+    ChatBroker,
+    ChatReadDeferredError,
+    authentication_refusal_reason,
+)
 from preloop.services.chat_providers import (
     ChatProviderError,
     DISCORD_MESSAGE_CHARS,
+    LINKED_APPROVER_AUTH_ERROR,
     ChatProviderRetryError,
     TeamsInstallRequiredError,
     TEAMS_INSTALL_ERROR,
     send_private_reply,
     external_command,
 )
+from preloop.services.chat_setup import SlackCredentialError
 from preloop.api.endpoints.chat import provider_config
 from preloop.api.auth.permissions import has_permission
 
@@ -694,7 +700,22 @@ async def process_one(db: Session, app: Any) -> bool:
         )
     except TeamsInstallRequiredError:
         crud_chat.transition(db, row, "failed", last_error=TEAMS_INSTALL_ERROR)
+    except SlackCredentialError:
+        logger.warning("Slack credential rejected for chat work %s", row.id)
+        crud_chat.transition(
+            db,
+            row,
+            "failed",
+            last_error="Slack rejected the connection credential. Reconnect Slack.",
+        )
     except HTTPException as exc:
+        logger.warning(
+            "Preloop denied chat work %s for %s (HTTP %d, %s)",
+            row.id,
+            connection.provider,
+            exc.status_code,
+            authentication_refusal_reason(exc.detail),
+        )
         if (
             row.reply is not None
             and row.status in {"processing", "reply_ready"}
@@ -706,7 +727,11 @@ async def process_one(db: Session, app: Any) -> bool:
             db,
             row,
             "failed",
-            last_error=f"Action denied or unavailable ({exc.status_code})",
+            last_error=(
+                LINKED_APPROVER_AUTH_ERROR
+                if exc.status_code == 401 and row.payload.get("personal_approval")
+                else f"Action denied or unavailable ({exc.status_code})"
+            ),
         )
     except (ValueError, ChatProviderError):
         # Never store exception text that might include credentials/provider data.
@@ -745,6 +770,7 @@ def enqueue_approval_notifications(
     *,
     destination: dict[str, Any] | None = None,
     include_workspace_approvers: bool = False,
+    queued_recipients: set[UUID] | None = None,
 ) -> int:
     """Hook called by existing approval notification service after recipients resolve."""
     count = 0
@@ -801,6 +827,8 @@ def enqueue_approval_notifications(
                     "workflow_dm": workflow_dm,
                 },
             )
+            if queued_recipients is not None:
+                queued_recipients.add(user.id)
             count += 1
     return count
 

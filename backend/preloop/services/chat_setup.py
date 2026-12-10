@@ -30,6 +30,10 @@ class ChatProviderRejectedError(ChatProviderError):
         self.status = status
 
 
+class SlackCredentialError(ChatProviderError):
+    """Slack explicitly refused the connection's credential."""
+
+
 async def provider_request(
     config: ChatProviderConfig,
     method: str,
@@ -79,6 +83,10 @@ async def provider_request(
                 follow_redirects=False,
             ) as response,
         ):
+            if delivery and config.provider == "slack" and response.status_code == 401:
+                raise SlackCredentialError(
+                    "Slack rejected the connection credential. Reconnect Slack."
+                )
             if delivery and response.status_code == 429:
                 delay = response.headers.get("retry-after", "5")
                 raise ChatProviderRetryError(
@@ -132,6 +140,16 @@ async def provider_request(
                         )
                 if config.provider == "slack" and delivery:
                     code = data.get("error")
+                    if code in (
+                        "invalid_auth",
+                        "account_inactive",
+                        "token_revoked",
+                        "not_authed",
+                        "token_expired",
+                    ):
+                        raise SlackCredentialError(
+                            "Slack rejected the connection credential. Reconnect Slack."
+                        )
                     if isinstance(code, str) and re.fullmatch(
                         r"[a-z][a-z0-9_]{0,79}", code
                     ):

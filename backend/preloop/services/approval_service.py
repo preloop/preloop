@@ -3591,12 +3591,14 @@ class ApprovalService:
                 configs.get("slack_bot") if isinstance(configs, dict) else None
             )
             routing = {}
+            queued_recipients: set[uuid.UUID] = set()
             if (
                 recipient_user_ids is None
                 and not approval_workflow.approver_user_ids
                 and not approval_workflow.approver_team_ids
             ):
                 routing["include_workspace_approvers"] = True
+                routing["queued_recipients"] = queued_recipients
             if destination and not request_too_old:
                 routing["destination"] = destination
             await self._end_read_transaction()
@@ -3609,6 +3611,7 @@ class ApprovalService:
                     **routing,
                 )
             }
+            approver_user_ids.extend(queued_recipients.difference(approver_user_ids))
         except Exception:
             logger.warning("Failed to enqueue private chat approval notifications")
             results["chat"] = {
@@ -3809,6 +3812,9 @@ class ApprovalService:
                 for user_id in approver_user_ids:
                     prefs = notification_preferences.get_by_user(sync_db, user_id)
                     if not prefs:
+                        # Email is enabled by default until the member opts out.
+                        all_email.append(user_id)
+                        email_only.append(user_id)
                         continue
 
                     has_email = bool(prefs.enable_email)
