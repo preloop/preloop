@@ -87,7 +87,7 @@ def _detect_condition_type(expression: str) -> str:
 
     from preloop.services.policy_evaluator import references_code
 
-    if references_code(expression):
+    if references_code(expression, members_only=True):
         return "cel"
     expression_lower = expression.lower()
 

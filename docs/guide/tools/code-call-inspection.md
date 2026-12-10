@@ -47,7 +47,9 @@ Pair a path-specific rule with a lower-priority `code.writes` approval rule to
 cover calls whose target is unknown. A dynamic segment appears as `{…}`; for
 example a literal prefix followed by an account identifier might appear as
 `PUT /accounts/{…}/workers/scripts/example`. Query parameters and fragments
-are omitted. When a tool has no inspection profile, conditions using `code`
+are omitted. The fetch profile has no trusted API origin. An absolute fetch URL
+therefore requires review under the reads-and-writes preset, even for GET.
+Use a root-relative path for a request to the injected API. When a tool has no inspection profile, conditions using `code`
 match deny and approval rules and skip allow rules.
 
 ## What the reviewer sees

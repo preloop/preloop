@@ -155,7 +155,7 @@ def _install_code_bindings(
 
 
 @functools.lru_cache(maxsize=512)
-def references_code(expression: str) -> bool:
+def references_code(expression: str, *, members_only: bool = False) -> bool:
     """Recognize the CEL root without mistaking args.code or a literal for it."""
     if "code" not in expression:
         return False
@@ -170,10 +170,21 @@ def references_code(expression: str) -> bool:
     stack = [(tree, False)]
     while stack:
         node, shadowed = stack.pop()
-        if node.data in {"ident", "dot_ident"}:
-            if node.children == ["code"] and (not shadowed or node.data == "dot_ident"):
-                return True
-            continue
+        root = node
+        if members_only:
+            # A bare field comparison in the legacy simple grammar reads args.code.
+            # Only a member of the inspection object selects the new grammar.
+            if node.data in {"member_dot", "member_index"}:
+                root = node.children[0]
+                while root.data in {"member", "primary"}:
+                    root = root.children[0]
+        if (
+            root.data in {"dot_ident", "ident"}
+            and (not members_only or root is not node)
+            and root.children == ["code"]
+            and (not shadowed or root.data == "dot_ident")
+        ):
+            return True
         if node.data == "member_dot_arg" and len(node.children) == 3:
             receiver, method, args = node.children
             if (
@@ -1473,7 +1484,7 @@ def _evaluate_rule_condition(
     if (
         action
         and "code" not in _extra_bindings(context)
-        and references_code(expression)
+        and references_code(expression, members_only=condition_type == "simple")
     ):
         return action in {"deny", "require_approval"}
 

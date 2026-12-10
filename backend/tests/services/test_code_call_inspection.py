@@ -130,7 +130,7 @@ def test_unresolved_targets_are_writes(expr: str) -> None:
 def test_no_query_values_or_code_in_evidence() -> None:
     from preloop.services.code_call_profiles import visible_inspection
 
-    source = {"code": 'fetch("https://example.com/zones/1?q=test#fragment")'}
+    source = {"code": 'fetch("/zones/1?q=test#fragment")'}
     result = inspect_code(source["code"], PROFILE)
     evidence = visible_inspection(result, source, source)
     assert evidence == {
@@ -316,3 +316,32 @@ def test_control_expressions_include_nested_sites(statement: str) -> None:
     reading = inspect_code(statement, PROFILE)
     assert reading["complete"]
     assert {"method": "PUT", "path": "/x", "resolved": True} in reading["requests"]
+
+
+@pytest.mark.parametrize("expr", ['code == "safe"', 'args.code == "safe"'])
+@pytest.mark.parametrize("action", ["deny", "require_approval", "allow"])
+def test_simple_code_argument_comparison_is_preserved(expr: str, action: str) -> None:
+    from preloop.services.policy.loader import _detect_condition_type
+    from preloop.services.policy_evaluator import _evaluate_rule_condition
+
+    assert _detect_condition_type(expr) == "simple"
+    for context in [{}, {"_bindings": {"code": {"writes": True}}}]:
+        for arg in ["safe", "other"]:
+            assert _evaluate_rule_condition(
+                expr, "simple", {"code": arg}, context, action
+            ) is (arg == "safe")
+
+
+def test_absolute_fetch_origin_is_unverified() -> None:
+    from preloop.services.code_call_inspection import code_binding
+
+    binding = code_binding('fetch("https://example.com/zones/1?q=test")', Profile())
+    assert binding["writes"] and not binding["complete"]
+    assert binding["requests"] == [
+        {"method": "GET", "path": "/zones/1", "resolved": False}
+    ]
+
+
+def test_assignment_target_in_for_of_is_incomplete() -> None:
+    reading = inspect_code("for (x of xs) client.get('/x')", PROFILE)
+    assert not reading["complete"] and reading["reason"]

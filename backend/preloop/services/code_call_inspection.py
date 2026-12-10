@@ -238,7 +238,9 @@ class Inspection:
                 and n.update.argument.name in local.maps[0]
             ):
                 self.visit(n.update, local)
-        elif kind == "ForOfStatement" and n.left.kind == "const":
+        elif kind == "ForOfStatement":
+            if n.left.type != "VariableDeclaration" or n.left.kind != "const":
+                raise UnreadableError("Unsupported loop binding")
             self.visit(n.right, scope)
             local = scope.new_child()
             self.bind(n.left.declarations[0].id, local, None)
@@ -367,7 +369,9 @@ class Inspection:
             if canonical
             else UNKNOWN
         )
-        resolved = bool(method and path.startswith("/"))
+        resolved = bool(method and path.startswith("/") and not absolute)
+        if supported_url:
+            self.uncertain("Unverified fetch origin")
         request = {"method": method or "?", "path": path, "resolved": resolved}
         site = (id(n), request["method"], path)
         if site not in self.sites:

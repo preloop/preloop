@@ -1302,6 +1302,18 @@ export class AuditView extends AuthedElement {
             : nothing
         }
         ${preferredItems} ${remainingItems} ${recipientChips}
+        ${
+          Array.isArray(details.code_inspection?.requests)
+            ? html`<div class="detail-block">
+                <span class="detail-label">Requests</span>
+                ${details.code_inspection.requests.map(
+                  (r: { method: string; path: string }) =>
+                    html`<div><code>${r.method} ${r.path}</code></div>`
+                )}
+                ${details.code_inspection.complete ? nothing : html`<p>The code could not be fully read.</p>`}
+              </div>`
+            : nothing
+        }
         ${this._renderJsonDetail(
           'Arguments',
           details.tool_args &&
