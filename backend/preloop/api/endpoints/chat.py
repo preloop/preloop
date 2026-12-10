@@ -518,8 +518,7 @@ def list_deliveries(
                 "created_at": row.created_at.isoformat() + "Z",
                 "last_error": (
                     LINKED_APPROVER_AUTH_ERROR
-                    if connection.provider == "slack"
-                    and row.last_error == "Action denied or unavailable (401)"
+                    if row.last_error == "Action denied or unavailable (401)"
                     and row.payload.get("personal_approval")
                     else row.last_error
                 ),

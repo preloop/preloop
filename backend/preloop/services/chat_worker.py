@@ -709,12 +709,17 @@ async def process_one(db: Session, app: Any) -> bool:
             last_error="Slack rejected the connection credential. Reconnect Slack.",
         )
     except HTTPException as exc:
+        diagnostic = (
+            f": {authentication_refusal_reason(exc.detail)}"
+            if exc.status_code == 401
+            else ""
+        )
         logger.warning(
-            "Preloop denied chat work %s for %s (HTTP %d, %s)",
+            "Chat work %s for %s failed (HTTP %d)%s",
             row.id,
             connection.provider,
             exc.status_code,
-            authentication_refusal_reason(exc.detail),
+            diagnostic,
         )
         if (
             row.reply is not None

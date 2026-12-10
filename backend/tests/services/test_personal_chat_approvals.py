@@ -527,15 +527,19 @@ def test_chat_question_answer_validation(
 
 
 @pytest.mark.asyncio
-async def test_personal_approval_reports_sign_in_policy_refusal(
+@pytest.mark.parametrize("refusal", ["identity", "slack"])
+async def test_personal_approval_reports_authentication_refusal(
     fixture_db: SimpleNamespace,
     real_app: FastAPI,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    refusal: str,
 ) -> None:
-    """A linked member's sign-in policy can refuse delivery before Slack is called."""
+    """Delivery history distinguishes internal sign-in policy from bot credentials."""
+    from preloop.services.chat_setup import SlackCredentialError
+
     f = fixture_db
-    f.user.passkey_only = True
+    f.user.passkey_only = refusal == "identity"
     f.identity.approval_notifications = True
     f.db.commit()
     request = default_request(f)
@@ -548,7 +552,7 @@ async def test_personal_approval_reports_sign_in_policy_refusal(
         )
         == 1
     )
-    post = AsyncMock()
+    post = AsyncMock(side_effect=SlackCredentialError())
     monkeypatch.setattr("preloop.services.slack_approvals.slack_post", post)
 
     assert await chat_worker.process_one(f.db, real_app)
@@ -558,6 +562,15 @@ async def test_personal_approval_reports_sign_in_policy_refusal(
         event_id=f"approval:{request.id}:{f.user.id}",
     )[0]
     assert row.status == "failed"
+    if refusal == "slack":
+        post.assert_awaited_once()
+        deliveries = chat.list_deliveries(f.connection.id, f.db, f.user)["deliveries"]
+        assert (
+            row.last_error
+            == "Slack rejected the connection credential. Reconnect Slack."
+        )
+        assert deliveries[0]["last_error"] == row.last_error
+        return
     assert "linked approver" in row.last_error
     assert "password_login_disabled" in caplog.text
     post.assert_not_awaited()
