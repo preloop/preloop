@@ -7882,6 +7882,8 @@ export interface AccessRuleCreate {
   action: 'allow' | 'deny' | 'require_approval';
   condition_expression?: string | null;
   condition_type?: 'simple' | 'cel';
+  before_approval_rule_id?: string;
+  before_rule_action?: AccessRule['action'];
   priority?: number;
   description?: string | null;
   is_enabled?: boolean;

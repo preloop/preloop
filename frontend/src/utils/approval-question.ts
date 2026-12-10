@@ -49,3 +49,36 @@ export function approvalQuestion(request: ApprovalRequest): string {
   }
   return `${requester} wants to ${action}${reason}. Allow it?`;
 }
+
+const TOOL_RULE_SOURCES = new Set([
+  'tool_access_rule',
+  'tool_default_workflow',
+  'unknown_tools_default',
+  'rule_evaluation_error',
+]);
+
+/** Link only calls whose stored payload contains the original arguments. */
+export function approvalRuleHref(request: ApprovalRequest): string | null {
+  if (
+    request.is_question ||
+    (request.rule_context?.source &&
+      !TOOL_RULE_SOURCES.has(request.rule_context.source)) ||
+    (request.rule_context?.source === 'rule_evaluation_error' &&
+      !request.rule_context.rule_id) ||
+    approvalTarget(request) ||
+    request.rule_context?.reference_only ||
+    request.rule_context?.tool_args_redacted ||
+    request.rule_context?.has_held_content ||
+    !request.tool_args ||
+    request.tool_args._preloop_reference === true ||
+    '_preloop_sealed_args' in request.tool_args ||
+    '_preloop_policy_held_args' in request.tool_args
+  )
+    return null;
+  // Older records predate the storage flag. Their redaction tokens can
+  // occur inside a longer string, including inside nested argument values.
+  const stored = JSON.stringify(request.tool_args);
+  if (stored.includes('[REDACTED:') || stored.includes('***REDACTED***'))
+    return null;
+  return `/console/policies?from_approval=${encodeURIComponent(request.id)}`;
+}

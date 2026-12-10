@@ -312,11 +312,19 @@ describe('Heavy console list defaults at 1440x900', () => {
     );
     (more.querySelector('sl-button') as HTMLElement).click();
     await (editor as LitElement).updateComplete;
-    const items = editor.shadowRoot!.querySelectorAll('tool-list-item');
-    expect(items.length).to.equal(200);
+    const scroller =
+      editor.shadowRoot!.querySelector<HTMLElement>('.virtual-tool-list')!;
+    await waitUntil(
+      () =>
+        scroller.scrollHeight > scroller.clientHeight &&
+        editor.shadowRoot!.querySelector('tool-list-item'),
+      'Tool window did not mount',
+      { timeout: 10000 }
+    );
     expect(
-      (items[199] as HTMLElement & { tool: { name: string } }).tool.name
-    ).to.equal('example_tool_199');
+      editor.shadowRoot!.querySelectorAll('tool-list-item').length
+    ).to.be.lessThan(200);
+    expect(await measure(el)).to.be.at.most(VIEWPORT.height * MAX_VIEWPORTS);
   });
   it('keeps Plan comparison available on request', async () => {
     const el = await fixture<LitElement>(html`<plan-view></plan-view>`);

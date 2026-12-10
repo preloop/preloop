@@ -226,6 +226,54 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
         db.flush()
         return len(missing), updated
 
+    def reserve_before_approval_rule(
+        self,
+        db: Session,
+        *,
+        config_id: str,
+        account_id: str,
+        before_id: str,
+        expected_action: str,
+    ) -> int:
+        """Reserve a position in the caller's locked configuration transaction.
+
+        Args:
+            db: Session used to insert the new rule before committing.
+            config_id: Locked tool configuration.
+            account_id: Account that owns the configuration.
+            before_id: Rule that prompted the approval.
+            expected_action: Its action when the editor opened.
+
+        Returns:
+            Priority for the new rule, preserving existing evaluation order.
+
+        Raises:
+            ValueError: The prompting rule is no longer an active approval rule.
+        """
+        rules = (
+            db.query(self.model)
+            .filter_by(tool_configuration_id=config_id, account_id=account_id)
+            .order_by(self.model.priority, self.model.id)
+            .populate_existing()
+            .with_for_update()
+            .all()
+        )
+        index = next(
+            (
+                i
+                for i, rule in enumerate(rules)
+                if str(rule.id) == before_id
+                and rule.action == expected_action
+                and rule.is_enabled
+            ),
+            None,
+        )
+        if index is None:
+            raise ValueError("The original approval rule has changed.")
+        for position, rule in enumerate(rules):
+            rule.priority = position if position < index else position + 1
+        return index
+
     def save_batch(self, db: Session, *, rules: list[dict[str, Any]]) -> None:
         """Commit staged configurations and their new rules as one batch."""
         if rules:

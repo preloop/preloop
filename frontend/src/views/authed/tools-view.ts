@@ -103,7 +103,7 @@ import type {
   ToolsEditorAgent,
 } from '../../components/tools-editor-component';
 
-type ToolsTab = 'mcp' | 'native';
+type ToolsTab = 'mcp' | 'native' | 'workflows';
 
 interface ToolsFilters {
   query: string;
@@ -181,7 +181,7 @@ const EMPTY_NATIVE_FILTERS: NativeFilters = {
 };
 
 function isToolsTab(value: string | null | undefined): value is ToolsTab {
-  return value === 'mcp' || value === 'native';
+  return value === 'mcp' || value === 'native' || value === 'workflows';
 }
 
 function selectValue(event: Event): string {
@@ -363,11 +363,11 @@ export class ToolsView extends LitElement {
         outline-offset: var(--sl-focus-ring-offset);
       }
 
-      .mcp-filter-toggle {
+      .mcp-filter-controls {
         display: none;
       }
 
-      .mcp-filter-controls {
+      .mcp-filter-controls.expanded {
         display: contents;
       }
 
@@ -684,6 +684,28 @@ export class ToolsView extends LitElement {
       ]);
 
       if (generation !== this.toolsLoadGeneration) return;
+      if (
+        currentUser?.id &&
+        !this.currentUser?.id &&
+        !this.layout.open.length &&
+        !this.layout.closed.length
+      ) {
+        try {
+          const saved = JSON.parse(
+            localStorage.getItem(
+              `preloop.tools.openServers.${currentUser.id}`
+            ) || '[]'
+          );
+          if (Array.isArray(saved)) {
+            this.layout = {
+              ...this.layout,
+              open: saved.filter((id) => typeof id === 'string'),
+            };
+          }
+        } catch {
+          /* Storage is optional. */
+        }
+      }
       this.currentUser = currentUser;
       this.toolsContextLoading = false;
       this.features = featuresResponse.features || {};
@@ -1677,6 +1699,16 @@ export class ToolsView extends LitElement {
     family: 'mcp' | 'native',
     e: CustomEvent<ToolSectionsState>
   ) {
+    if (family === 'mcp' && this.currentUser?.id) {
+      try {
+        localStorage.setItem(
+          `preloop.tools.openServers.${this.currentUser.id}`,
+          JSON.stringify(e.detail.open)
+        );
+      } catch {
+        /* The URL still remembers this visit. */
+      }
+    }
     this._setLayout(family, { open: e.detail.open, closed: e.detail.closed });
   }
 
@@ -2267,7 +2299,7 @@ export class ToolsView extends LitElement {
     if (id === 'new' || workflow) this._openPolicyDialog(workflow || null);
     else
       this.error =
-        'The approval workflow is no longer available. Choose a workflow from the Workflows menu.';
+        'The approval workflow is no longer available. Choose a workflow in the Approval workflows tab.';
   }
 
   /**
@@ -2288,44 +2320,35 @@ export class ToolsView extends LitElement {
     this._onFilterPopState();
   }
 
-  private _renderWorkflowsMenu() {
-    const count = this.approvalPolicies.length;
-    return html`
-      <sl-dropdown class="workflows-menu" hoist>
-        <sl-button slot="trigger" caret> Workflows (${count}) </sl-button>
-        <sl-menu>
-          ${this.approvalPolicies.map(
-            (policy) => html`
-              <sl-menu-label>
-                ${policy.name}
-                ${
-                  policy.timeout_decision === 'approve'
-                    ? html`<sl-badge pill class="chip" variant="neutral"
-                        >Approves on timeout</sl-badge
-                      >`
-                    : ''
-                }
-              </sl-menu-label>
-              <sl-menu-item
-                data-workflow-edit=${policy.id}
-                @click=${() => this._openPolicyDialog(policy)}
-                >Edit</sl-menu-item
-              >
-              <sl-menu-item
-                data-workflow-delete=${policy.id}
-                @click=${() => this._handleDeletePolicy(policy)}
-                >Delete</sl-menu-item
-              >
-            `
-          )}
-          <sl-menu-item
-            data-workflow-new
-            @click=${() => this._openPolicyDialog(null)}
-            >New workflow</sl-menu-item
-          >
-        </sl-menu>
-      </sl-dropdown>
-    `;
+  private _renderWorkflows() {
+    return html` <section
+      aria-label="Approval workflows"
+      class="workflows-list"
+    >
+      <sl-button data-workflow-new @click=${() => this._openPolicyDialog(null)}
+        >New workflow</sl-button
+      >
+      ${this.approvalPolicies.map(
+        (policy) =>
+          html` <div class="workflow-row">
+            <sl-button
+              variant="text"
+              data-workflow-edit=${policy.id}
+              @click=${() => this._openPolicyDialog(policy)}
+              >${policy.name}</sl-button
+            >
+            ${policy.timeout_decision === 'approve' ? html`<span>Approves on timeout</span>` : nothing}
+            <sl-button
+              size="small"
+              variant="danger"
+              outline
+              data-workflow-delete=${policy.id}
+              @click=${() => this._handleDeletePolicy(policy)}
+              >Delete</sl-button
+            >
+          </div>`
+      )}
+    </section>`;
   }
 
   private _renderMcpToolbar() {
@@ -2414,7 +2437,7 @@ export class ToolsView extends LitElement {
             </sl-select>
             ${this._renderSortSelect('mcp')}
           </div>
-          ${this._renderWorkflowsMenu()}
+
           <span slot="count"
             >${this._resultsLabel(filtered.length, total)}</span
           >
@@ -2723,7 +2746,7 @@ export class ToolsView extends LitElement {
               html`<sl-option value=${workflow.id}>${workflow.name}</sl-option>`
           )}
         </sl-select>
-        ${this.approvalPolicies.length ? nothing : html`<p>Create a workflow from the Workflows menu first.</p>`}
+        ${this.approvalPolicies.length ? nothing : html`<p>Create a workflow in the Approval workflows tab first.</p>`}
         ${preset.rules.map(
           (rule) => html`
             <details>
@@ -2798,11 +2821,23 @@ export class ToolsView extends LitElement {
         <sl-tab slot="nav" panel="native" ?active=${this.activeTab === 'native'}
           >Native tools ${nativeCount}</sl-tab
         >
+        <sl-tab
+          slot="nav"
+          panel="workflows"
+          ?active=${this.activeTab === 'workflows'}
+          >Approval workflows</sl-tab
+        >
+        <sl-tab-panel
+          name="workflows"
+          ?active=${this.activeTab === 'workflows'}
+        >
+          ${this._renderWorkflows()}
+        </sl-tab-panel>
         <sl-tab-panel name="mcp" ?active=${this.activeTab === 'mcp'}>
-          ${this._renderMcpTab()}
+          ${this.activeTab === 'mcp' ? this._renderMcpTab() : nothing}
         </sl-tab-panel>
         <sl-tab-panel name="native" ?active=${this.activeTab === 'native'}>
-          ${this._renderNativeTab()}
+          ${this.activeTab === 'native' ? this._renderNativeTab() : nothing}
         </sl-tab-panel>
       </sl-tab-group>
     `;

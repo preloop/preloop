@@ -944,6 +944,7 @@ async def test_create_approval_request_persists_the_redacted_copy(
         tool_args={"note": SAMPLE},
         timeout_seconds=60,
     )
+    assert request.rule_context["tool_args_redacted"] is True
     _assert_redacted(json.dumps(request.tool_args))
     added = [call.args[0] for call in service.db.add.call_args_list]
     assert request in added

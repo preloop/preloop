@@ -9,7 +9,7 @@ import logging
 import re
 from urllib.parse import urlparse
 from datetime import datetime, timedelta, timezone
-from typing import Annotated, Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 from uuid import UUID
 
 import httpx
@@ -2569,6 +2569,12 @@ class AccessRuleCreate(BaseModel):
     )
     condition_type: str = Field("cel", description="Type: 'simple' or 'cel'")
     priority: int = Field(0, description="Evaluation order (lower = first)")
+    before_rule_action: Literal["allow", "deny", "require_approval"] = Field(
+        "require_approval", description="Expected action of the rule to insert before."
+    )
+    before_approval_rule_id: Optional[UUID] = Field(
+        None, description="Insert immediately before this tool's active approval rule."
+    )
     description: Optional[str] = Field(
         None, description="Description or denial message"
     )
@@ -2728,6 +2734,19 @@ async def create_access_rule(
             approval_workflow_id=rule_in.approval_workflow_id,
         )
 
+    priority = rule_in.priority
+    if rule_in.before_approval_rule_id is not None:
+        try:
+            priority = crud_tool_access_rule.reserve_before_approval_rule(
+                db,
+                config_id=str(config_id),
+                account_id=str(account.id),
+                before_id=str(rule_in.before_approval_rule_id),
+                expected_action=rule_in.before_rule_action,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
     try:
         rule = crud_tool_access_rule.create(
             db,
@@ -2739,7 +2758,7 @@ async def create_access_rule(
                 "condition_type": _detect_condition_type(
                     rule_in.condition_expression or ""
                 ),
-                "priority": rule_in.priority,
+                "priority": priority,
                 "description": rule_in.description,
                 "is_enabled": rule_in.is_enabled,
                 "approval_workflow_id": rule_in.approval_workflow_id,

@@ -32,6 +32,7 @@ describe('ToolsEditorComponent – MCP server actions', () => {
     const el = await fixture<ToolsEditorComponent>(html`
       <tools-editor-component
         mode="global"
+        .openSections=${[server.id]}
         .mcpServers=${[{ ...server, is_shared: true, read_only: true }]}
         .tools=${[tool]}
       ></tools-editor-component>
@@ -111,15 +112,15 @@ describe('ToolsEditorComponent – MCP server actions', () => {
     });
 
     const refresh = el.shadowRoot?.querySelector(
-      'sl-icon-button[name="arrow-clockwise"]'
+      'sl-menu-item[data-action="refresh"]'
     ) as HTMLElement | null;
     expect(refresh).to.exist;
-    expect(refresh!.getAttribute('label')).to.equal('Refresh tools');
+    expect(refresh!.getAttribute('aria-label')).to.equal('Refresh tools');
     const magic = el.shadowRoot?.querySelector(
-      'sl-icon-button[name="magic"]'
+      'sl-menu-item[data-action="suggest"]'
     ) as HTMLElement | null;
     expect(magic).to.exist;
-    expect(magic!.getAttribute('label')).to.equal('Suggest rules');
+    expect(magic!.getAttribute('aria-label')).to.equal('Suggest rules');
     refresh!.click();
 
     expect(events).to.deep.equal(['scan-server']);
@@ -138,13 +139,13 @@ describe('ToolsEditorComponent – MCP server actions', () => {
 
     expect(
       el.shadowRoot
-        ?.querySelector('sl-icon-button[name="pencil"]')
-        ?.getAttribute('label')
+        ?.querySelector('sl-menu-item[data-action="edit"]')
+        ?.getAttribute('aria-label')
     ).to.equal('Edit server Example MCP Server');
     expect(
       el.shadowRoot
-        ?.querySelector('sl-icon-button[name="trash"]')
-        ?.getAttribute('label')
+        ?.querySelector('sl-menu-item[data-action="delete"]')
+        ?.getAttribute('aria-label')
     ).to.equal('Delete server Example MCP Server');
   });
 
@@ -181,7 +182,7 @@ describe('ToolsEditorComponent – MCP server actions', () => {
     try {
       (
         el.shadowRoot?.querySelector(
-          'sl-icon-button[name="trash"]'
+          'sl-menu-item[data-action="delete"]'
         ) as HTMLElement
       ).click();
       await waitUntil(
@@ -408,16 +409,16 @@ describe('ToolsEditorComponent – native family', () => {
     ).to.deep.equal(['mystery_hook']);
 
     expect(
-      editor.shadowRoot?.querySelector('sl-icon-button[name="arrow-clockwise"]')
+      editor.shadowRoot?.querySelector('sl-menu-item[data-action="refresh"]')
     ).to.equal(null);
     expect(
-      editor.shadowRoot?.querySelector('sl-icon-button[name="magic"]')
+      editor.shadowRoot?.querySelector('sl-menu-item[data-action="suggest"]')
     ).to.equal(null);
     expect(
-      editor.shadowRoot?.querySelector('sl-icon-button[name="pencil"]')
+      editor.shadowRoot?.querySelector('sl-menu-item[data-action="edit"]')
     ).to.equal(null);
     expect(
-      editor.shadowRoot?.querySelector('sl-icon-button[name="trash"]')
+      editor.shadowRoot?.querySelector('sl-menu-item[data-action="delete"]')
     ).to.equal(null);
     expect(editor.shadowRoot?.textContent).to.not.contain('enabled');
   });
@@ -543,6 +544,50 @@ describe('ToolsEditorComponent bounded pages', () => {
     access_rules: [],
   });
 
+  it('mounts a bounded window when a long server list is opened in full', async () => {
+    const tools = Array.from({ length: 450 }, (_, i) =>
+      exampleTool(`operation_${String(i).padStart(3, '0')}`, 'mcp', 'large')
+    );
+    const editor = await fixture<ToolsEditorComponent>(
+      html` <tools-editor-component
+        .tools=${tools}
+        .mcpServers=${[{ id: 'large', name: 'Large server' }]}
+      >
+      </tools-editor-component>`
+    );
+    const root = editor.shadowRoot!;
+    expect(root.querySelectorAll('tool-list-item')).to.have.length(0);
+    (root.querySelector('.section-toggle') as HTMLElement).click();
+    await editor.updateComplete;
+    expect(root.querySelectorAll('tool-list-item')).to.have.length(25);
+    (
+      root.querySelector(
+        '[data-testid="show-all-tools"] sl-button'
+      ) as HTMLElement
+    ).click();
+    await editor.updateComplete;
+    const scroller = root.querySelector('.virtual-tool-list') as HTMLElement;
+    await waitUntil(
+      () =>
+        scroller.scrollHeight > scroller.clientHeight &&
+        root.querySelectorAll('tool-list-item').length > 0,
+      'Initial window did not mount',
+      { timeout: 10000 }
+    );
+    expect(root.querySelectorAll('tool-list-item').length).to.be.lessThan(450);
+    await waitUntil(
+      () => {
+        // Measuring variable-height rows can revise the final scroll offset.
+        scroller.scrollTop = scroller.scrollHeight;
+        return Array.from(root.querySelectorAll('tool-list-item')).some(
+          (row) => row.tool.name === 'operation_449'
+        );
+      },
+      'Final tool did not mount',
+      { timeout: 10000 }
+    );
+  });
+
   it('never splits a server across pages and lists every tool it counts', async () => {
     // "Says 11 tools, I see 7": the old pager cut a server's tools at the
     // page edge while its header still counted all of them.
@@ -555,6 +600,7 @@ describe('ToolsEditorComponent bounded pages', () => {
     );
     const el = await fixture<ToolsEditorComponent>(
       html`<tools-editor-component
+        .openSections=${servers.map((server) => server.id)}
         .pageSize=${10}
         .tools=${tools}
         .mcpServers=${servers}
@@ -588,6 +634,7 @@ describe('ToolsEditorComponent bounded pages', () => {
     );
     const el = await fixture<ToolsEditorComponent>(
       html`<tools-editor-component
+        .openSections=${servers.map((server) => server.id)}
         .pageSize=${10}
         .tools=${tools}
         .mcpServers=${servers}
@@ -728,7 +775,7 @@ describe('ToolsEditorComponent – organisation', () => {
     `);
     expect(groupTitles(el)).to.deep.equal(['payments', 'Built-in']);
     expect(groupFor(el, 'Built-in').querySelector('.tool-list')).not.to.exist;
-    expect(groupFor(el, 'payments').querySelector('.tool-list')).to.exist;
+    expect(groupFor(el, 'payments').querySelector('.tool-list')).not.to.exist;
   });
 
   it('opens Built-in when it is the only server', async () => {
@@ -776,6 +823,7 @@ describe('ToolsEditorComponent – organisation', () => {
     const el = await fixture<ToolsEditorComponent>(html`
       <tools-editor-component
         .tools=${tools}
+        .openSections=${['own']}
         .mcpServers=${[own]}
       ></tools-editor-component>
     `);
@@ -854,7 +902,7 @@ describe('ToolsEditorComponent – organisation', () => {
       <tools-editor-component
         .tools=${tools}
         .mcpServers=${[own]}
-        .openSections=${['builtin']}
+        .openSections=${['builtin', 'own']}
       ></tools-editor-component>
     `);
     expect(groupFor(el, 'Built-in').querySelector('.tool-list')).to.exist;
@@ -923,6 +971,7 @@ describe('ToolsEditorComponent – organisation', () => {
     const el = await fixture<ToolsEditorComponent>(html`
       <tools-editor-component
         .tools=${tools}
+        .openSections=${['own']}
         .mcpServers=${[own]}
       ></tools-editor-component>
     `);

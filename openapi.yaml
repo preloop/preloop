@@ -36737,6 +36737,22 @@ components:
           title: Priority
           description: Evaluation order (lower = first)
           default: 0
+        before_rule_action:
+          type: string
+          enum:
+          - allow
+          - deny
+          - require_approval
+          title: Before Rule Action
+          description: Expected action of the rule to insert before.
+          default: require_approval
+        before_approval_rule_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Before Approval Rule Id
+          description: Insert immediately before this tool's active approval rule.
         description:
           anyOf:
           - type: string

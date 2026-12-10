@@ -1,4 +1,11 @@
-import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
+import {
+  expect,
+  fixture,
+  fixtureCleanup,
+  html,
+  nextFrame,
+  waitUntil,
+} from '@open-wc/testing';
 import { sendKeys, setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import './tools-view';
@@ -54,6 +61,7 @@ describe('Mobile tools and execution lists', () => {
   });
 
   afterEach(async () => {
+    fixtureCleanup();
     sinon.restore();
     localStorage.clear();
     await setViewport({ width: 1024, height: 768 });
@@ -72,26 +80,20 @@ describe('Mobile tools and execution lists', () => {
         root.querySelector<HTMLButtonElement>('.mcp-filter-toggle')!;
       const controls = root.querySelector<HTMLElement>('.mcp-filter-controls')!;
       const editor = root.querySelector<HTMLElement>('tools-editor-component')!;
-      if (width <= 640) {
-        expect(getComputedStyle(controls).display).to.equal('none');
+      expect(getComputedStyle(controls).display).to.equal('none');
+      if (width <= 640)
         expect(editor.getBoundingClientRect().top).to.be.lessThan(650);
-        expect(toggle.getAttribute('aria-expanded')).to.equal('false');
-        expect(toggle.getBoundingClientRect().height).to.be.at.least(44);
-        toggle.focus();
-        await sendKeys({ press: 'Enter' });
-        await el.updateComplete;
-        expect(toggle.getAttribute('aria-expanded')).to.equal('true');
-        for (const select of controls.querySelectorAll<SlSelect>('sl-select')) {
-          const bounds = select.getBoundingClientRect();
-          expect(bounds.width).to.be.greaterThan(100);
-          expect(bounds.right).to.be.at.most(width);
-          expect(select.label).to.not.equal('');
-        }
-      } else {
-        expect(getComputedStyle(toggle).display).to.equal('none');
-        expect(
-          root.querySelector('.status-filter')!.getBoundingClientRect().width
-        ).to.be.greaterThan(0);
+      expect(toggle.getAttribute('aria-expanded')).to.equal('false');
+      expect(toggle.getBoundingClientRect().height).to.be.at.least(44);
+      toggle.focus();
+      await sendKeys({ press: 'Enter' });
+      await el.updateComplete;
+      expect(toggle.getAttribute('aria-expanded')).to.equal('true');
+      for (const select of controls.querySelectorAll<SlSelect>('sl-select')) {
+        const bounds = select.getBoundingClientRect();
+        expect(bounds.width).to.be.greaterThan(100);
+        expect(bounds.right).to.be.at.most(width);
+        expect(select.label).to.not.equal('');
       }
       const status = root.querySelector<SlSelect>('.status-filter')!;
       status.value = 'disabled';

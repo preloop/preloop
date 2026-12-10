@@ -86,6 +86,11 @@ describe('LegalHoldControl', () => {
       el.shadowRoot!.querySelector('[data-testid="place-hold"]') as HTMLElement
     ).click();
     await el.updateComplete;
+    expect(
+      el.shadowRoot!.querySelector('sl-dialog p')?.textContent?.trim()
+    ).to.match(
+      /^Use a legal hold to keep this record past its retention period for a dispute or audit\./
+    );
     const reason = el.shadowRoot!.querySelector(
       '[data-testid="hold-reason"]'
     ) as HTMLInputElement;
