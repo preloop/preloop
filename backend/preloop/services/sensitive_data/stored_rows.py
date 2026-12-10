@@ -542,6 +542,11 @@ class _Pass:
                     changed = True
                     if not self.report.dry_run:
                         setattr(row, attr, result.value)
+                        if attr == "tool_args":
+                            row.rule_context = {
+                                **(row.rule_context or {}),
+                                "tool_args_redacted": True,
+                            }
             if changed:
                 store.changed += 1
                 if not self.report.dry_run:

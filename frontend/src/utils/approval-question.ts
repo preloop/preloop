@@ -56,10 +56,18 @@ export function approvalRuleHref(request: ApprovalRequest): string | null {
     request.is_question ||
     approvalTarget(request) ||
     request.rule_context?.reference_only ||
+    request.rule_context?.tool_args_redacted ||
+    request.rule_context?.has_held_content ||
     !request.tool_args ||
+    request.tool_args._preloop_reference === true ||
     '_preloop_sealed_args' in request.tool_args ||
     '_preloop_policy_held_args' in request.tool_args
   )
+    return null;
+  // Older records predate the storage flag. Their redaction tokens can
+  // occur inside a longer string, including inside nested argument values.
+  const stored = JSON.stringify(request.tool_args);
+  if (stored.includes('[REDACTED:') || stored.includes('***REDACTED***'))
     return null;
   return `/console/policies?from_approval=${encodeURIComponent(request.id)}`;
 }

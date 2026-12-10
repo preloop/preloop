@@ -552,6 +552,7 @@ def test_approvals_are_redacted_except_pending_and_held(db_session, account_id):
     assert item.skipped_pending == 1 and item.skipped_legal_hold == 1
     for row in (done, pending, held):
         db_session.refresh(row)
+    assert done.rule_context["tool_args_redacted"] is True
     assert done.tool_args == {"to": "[REDACTED:email]"}
     assert EMAIL not in str(done.tool_result)
     assert pending.tool_args == {"to": EMAIL}

@@ -142,15 +142,15 @@ export function approvalRequesterName(
 export function withoutApprovalMetadata(
   toolArgs: Record<string, unknown>
 ): Record<string, unknown> {
-  const {
-    [APPROVAL_SOURCE_KEY]: _source,
-    [APPROVAL_REPOSITORY_KEY]: _repository,
-    [APPROVAL_ORIGIN_KEY]: _origin,
-    _preloop_sealed_args: _sealedArgs,
-    _preloop_policy_held_args: _heldArgs,
-    ...displayArgs
-  } = toolArgs;
-  return displayArgs;
+  return Object.fromEntries(
+    Object.entries(toolArgs).filter(
+      ([key]) =>
+        !key.startsWith('_preloop_') &&
+        key !== '_permission_prompt_fingerprint' &&
+        key !== '_permission_prompt_consumed' &&
+        key !== '_claude_tool_use_id'
+    )
+  );
 }
 
 /** Immutable originating hook context, distinct from a shared credential session. */

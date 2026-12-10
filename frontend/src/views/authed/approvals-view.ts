@@ -2206,6 +2206,9 @@ export class ApprovalsView extends AuthedElement {
     const selectable = waiting && offersAction(actions, 'approve');
     const selected = this.selection.isSelected(request.id);
     const isNew = waiting && this.newIds.includes(request.id);
+    const ruleHref = !this.isQuestion(request)
+      ? approvalRuleHref(request)
+      : null;
     return html`
       <div
         class="approval-item ${request.status} ${
@@ -2277,9 +2280,9 @@ export class ApprovalsView extends AuthedElement {
                 ${approvalRequesterName(request)}
               </sl-badge>
               ${
-                !this.isQuestion(request) && approvalRuleHref(request)
+                ruleHref
                   ? html` <a
-                      href=${approvalRuleHref(request)!}
+                      href=${ruleHref}
                       @click=${(event: Event) => event.stopPropagation()}
                     >
                       Create a rule from this call

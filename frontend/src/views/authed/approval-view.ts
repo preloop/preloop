@@ -1692,6 +1692,8 @@ export class ApprovalView extends AuthedElement {
     const requester = approvalRequesterName(request);
 
     const isQuestion = this.isQuestion;
+    const ruleHref =
+      !this.publicOnly && !isQuestion ? approvalRuleHref(request) : null;
 
     const target = approvalTarget(request);
     const modelHold = target?.startsWith('model.');
@@ -1957,9 +1959,9 @@ export class ApprovalView extends AuthedElement {
             : nothing
         }
         ${
-          !this.publicOnly && !isQuestion && approvalRuleHref(request)
+          ruleHref
             ? html` <a
-                href=${approvalRuleHref(request)!}
+                href=${ruleHref}
                 @click=${(event: Event) => event.stopPropagation()}
               >
                 Create a rule from this call

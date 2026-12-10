@@ -2966,6 +2966,7 @@ export type ApprovalRuleContextSource =
  * this call, an expression simply evaluated true.
  */
 export interface ApprovalRuleContext {
+  tool_args_redacted?: boolean;
   has_held_content?: boolean;
   reference_only?: boolean;
   held_spans?: Record<string, [number, number][]>;

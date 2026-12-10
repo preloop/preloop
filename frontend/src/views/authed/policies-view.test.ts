@@ -223,7 +223,15 @@ describe('PoliciesView', () => {
           id: 'call-1',
           tool_name: sampleTool.name,
           tool_configuration_id: 'cfg-2',
-          tool_args: { amount: 0, label: 'a"b' },
+          tool_args: {
+            amount: 0,
+            label: 'a"b',
+            _preloop_tool_origin: 'native',
+            _permission_prompt_fingerprint: 'synthetic',
+            _permission_prompt_consumed: true,
+            _claude_tool_use_id: 'sample',
+            _preloop_native_delivery_warning: 'warning',
+          },
         },
       });
       const element = await fixture<PoliciesView>(

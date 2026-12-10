@@ -951,6 +951,9 @@ class ApprovalService:
                 server_name=server_name,
             )
 
+        if stored_tool_args != tool_args:
+            rule_context = {**(rule_context or {}), "tool_args_redacted": True}
+
         # Only the trusted hold path can supply an original.
         from preloop.services.sensitive_data.reference import (
             POLICY_HELD_ARGS_KEY,
