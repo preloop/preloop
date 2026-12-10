@@ -241,3 +241,31 @@ async def test_slack_question_keeps_prompt_with_answer_action(
         "decline",
         "open",
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("provider", "delivery"), DELIVERIES)
+@pytest.mark.parametrize("reference_only", [False, True])
+async def test_unconditional_arguments(
+    provider: str, delivery: str, reference_only: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Preview ordinary fields and suppress content and reference-record values."""
+    args = {
+        "color": "blue",
+        "value": 42,
+        "active": False,
+        "object_type": {"parts": [{"kind": "tag", "body": "hidden content"}]},
+    }
+    if reference_only:
+        args = {"_preloop_reference": True, "kept": args}
+    message = await render(
+        provider, delivery, {"tool_name": "save_tag", "tool_args": args}, monkeypatch
+    )
+    visible = body(provider, delivery, message)
+    assert "hidden content" not in visible
+    if reference_only:
+        assert "reference only" in visible and "blue" not in visible
+    else:
+        assert 'color: "blue"' in visible
+        assert "value: 42" in visible and "active: false" in visible
+        assert '"kind":"tag"' in visible

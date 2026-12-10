@@ -301,6 +301,7 @@ class ApprovalWorkflowDefinition(BaseModel):
         None,
         description="Name of policy to escalate to when AI is uncertain (for fallback_behavior='escalate')",
     )
+    blocking_wait_seconds: int = Field(100, ge=1)
     async_approval: bool = Field(
         False,
         description="When enabled, tool calls return immediately and agents poll for approval status",

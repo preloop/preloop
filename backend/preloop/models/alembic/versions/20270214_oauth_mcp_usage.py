@@ -5,7 +5,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import UUID
 
 revision = "20270214_oauth_mcp_usage"
-down_revision = "20270213_sub_id_quota_merge"
+down_revision = "20270214_blocking_wait"
 branch_labels = None
 depends_on = None
 

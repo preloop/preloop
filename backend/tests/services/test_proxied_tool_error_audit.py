@@ -712,6 +712,8 @@ async def test_proxy_caller_stops_and_repeats_expired_request(
             decided = await service.approve_request(first, channel="console")
             assert decided.status == "approved"
             assert decided.execution_notice == "Approved, not executed: agent stopped."
+        upstream.call_tool.assert_not_awaited()
+        assert call.cancelled()
         assert _audit_kwargs(audit)["result"] == "cancelled"
 
         call, expired = await open_call()
@@ -731,6 +733,21 @@ async def test_proxy_caller_stops_and_repeats_expired_request(
             request = db.get(models.ApprovalRequest, retry)
             assert retry != expired
             assert request.rule_context["previous_expired_request_id"] == str(expired)
+        upstream.call_tool.assert_not_awaited()
+        with Session(db_engine) as db:
+            db.get(models.ApprovalWorkflow, workflow_id).blocking_wait_seconds = 1
+            db.commit()
+        call, handed_off = await open_call()
+        result = await asyncio.wait_for(call, timeout=5)
+        assert not result.is_error
+        pending = json.loads(result.content[0].text)
+        assert pending["status"] == "pending_approval"
+        assert pending["request_id"] == str(handed_off)
+        assert "get_approval_status" in pending["message"]
+        with Session(db_engine) as db:
+            request = db.get(models.ApprovalRequest, handed_off)
+            assert request.status == "pending"
+            assert request.rule_context["mcp_execution"] == "poll"
         upstream.call_tool.assert_not_awaited()
         global_engine.assert_not_called()
     finally:

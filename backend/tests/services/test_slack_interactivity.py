@@ -151,7 +151,7 @@ async def test_slack_button_to_console_audit(
             "account_id": f.account.id,
             "approval_workflow_id": workflow.id,
             "tool_name": "sample_tool",
-            "tool_args": {"count": 2, "other": "keep-private"},
+            "tool_args": {"count": 2, "body": "keep-private"},
             "api_key_id": key.id,
             "requester_session_digest": None,
             "rule_context": {
@@ -295,7 +295,14 @@ async def test_slack_button_to_console_audit(
             },
         }
         assert (await callback(submission)).status_code == 200
+    method, interim = calls.pop()
+    assert method == "chat.update"
+    label = "Approving..." if decision == "approve" else "Declining..."
+    assert interim["blocks"] == [
+        {"type": "section", "text": {"type": "plain_text", "text": label}}
+    ]
     assert (await callback(submission)).status_code == 200
+    assert not calls
     await process_one(f.db, real_app)
     f.db.expire_all()
     expected = (
@@ -385,8 +392,8 @@ async def test_channel_delivery_rechecks_account(
     assert receipt.status == "cancelled"
 
 
-def test_display_only_checked_scalar_arguments() -> None:
-    """Literals and method names cannot select additional values for Slack."""
+def test_display_arguments_independently_of_condition() -> None:
+    """Show unrelated values and compact JSON while hiding nested content."""
     from preloop.services.slack_approvals import approval_message
 
     request = models.ApprovalRequest(
@@ -395,7 +402,7 @@ def test_display_only_checked_scalar_arguments() -> None:
         tool_args={
             "title": "example phrase",
             "unrelated": "unpublished note",
-            "items": [{"count": 3, "note": "internal memo"}],
+            "items": [{"count": 3, "fileContents": "internal memo"}],
         },
         approval_workflow=models.ApprovalWorkflow(approval_type="standard"),
         rule_context={
@@ -408,7 +415,8 @@ def test_display_only_checked_scalar_arguments() -> None:
     text = message["blocks"][0]["text"]["text"]
     assert 'title: "example phrase"' in text
     assert "3" in text
-    assert "unpublished note" not in text and "internal memo" not in text
+    assert "unpublished note" in text and "internal memo" not in text
+    assert 'items: [{"count":3,' in text
 
 
 def test_slack_display_names_oauth_caller_and_catalog_amount() -> None:
@@ -417,7 +425,7 @@ def test_slack_display_names_oauth_caller_and_catalog_amount() -> None:
 
     approval = models.ApprovalRequest(
         tool_name="billing_stripe_api_write",
-        tool_args={"parameters": {"amount": 8000, "private_note": "omit me"}},
+        tool_args={"parameters": {"amount": 8000, "prompt": "omit me"}},
         managed_agent_name="Claude Code, signed in as Example member",
         status="pending",
         rule_context={

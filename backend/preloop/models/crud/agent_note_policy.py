@@ -222,13 +222,19 @@ def caller_approval_workflow(
             approval_config={"note_caller_user_id": str(user.id)},
             require_reason=workflow.require_reason,
             timeout_seconds=workflow.timeout_seconds,
+            blocking_wait_seconds=workflow.blocking_wait_seconds,
             async_approval_enabled=workflow.async_approval_enabled,
         )
         db.add(bound)
         db.commit()
     else:
         changed = False
-        for field in ("timeout_seconds", "async_approval_enabled", "require_reason"):
+        for field in (
+            "timeout_seconds",
+            "blocking_wait_seconds",
+            "async_approval_enabled",
+            "require_reason",
+        ):
             value = getattr(workflow, field)
             if getattr(bound, field) != value:
                 setattr(bound, field, value)

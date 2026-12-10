@@ -28,6 +28,7 @@ def _workflow(**overrides: Any) -> MagicMock:
         "name": "Default approval",
         "description": None,
         "timeout_seconds": 300,
+        "blocking_wait_seconds": 75,
         "require_reason": False,
         "is_default": True,
         "workflow_type": "simple",
@@ -133,6 +134,7 @@ def test_valid_rows_still_validate(mocker: MockerFixture) -> None:
 
     policy = export_current_policy(MagicMock(), str(uuid.uuid4()))
 
+    assert policy.approval_workflows[0].blocking_wait_seconds == 75
     assert policy.approval_workflows[0].timeout_seconds == 300
     assert policy.mcp_servers[0].transport == "streamable-http"
 

@@ -498,3 +498,119 @@ async def test_media_timing_through_mcp(
         result.structured_content["media_timing"]["step_offsets"]
         == timing["step_offsets"]
     )
+
+
+@pytest.mark.asyncio
+async def test_gated_deposit_keeps_content_with_original_call(
+    app: Any,
+    approval_db_engine: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    """An overdue blocking waiter deposits once, and polling reports its decision."""
+    import asyncio
+    import json
+    from unittest.mock import AsyncMock
+
+    from preloop.models.db.session import get_async_db_session
+    from preloop.services.approval_service import ApprovalService
+
+    account_id = uuid.uuid4()
+    workflow_id = uuid.uuid4()
+
+    def cleanup() -> None:
+        with Session(approval_db_engine) as db:
+            if account := db.get(models.Account, account_id):
+                db.delete(account)
+                db.commit()
+
+    request.addfinalizer(cleanup)
+    with Session(approval_db_engine) as db:
+        db.add(models.Account(id=account_id, organization_name="Example"))
+        db.flush()
+        user = models.User(
+            account_id=account_id,
+            username=f"review-{account_id}",
+            email="review@example.com",
+            hashed_password="unused",
+            is_active=True,
+        )
+        db.add(user)
+        db.flush()
+        runtime = _session(db, account_id, "deposit-review")
+        token = _token(db, user, runtime_session_id=runtime.id)
+        db.add(
+            models.ApprovalWorkflow(
+                id=workflow_id,
+                account_id=account_id,
+                name="Deposit review",
+                approval_type="standard",
+                blocking_wait_seconds=1,
+                timeout_seconds=300,
+            )
+        )
+        db.flush()
+        db.add(
+            models.ToolConfiguration(
+                account_id=account_id,
+                tool_source="builtin",
+                tool_name=TOOL,
+                approval_workflow_id=workflow_id,
+                is_enabled=True,
+            )
+        )
+        db.commit()
+
+    opened: asyncio.Queue[uuid.UUID] = asyncio.Queue()
+    now = 0.0
+
+    async def broadcast(
+        service: ApprovalService, request: models.ApprovalRequest
+    ) -> None:
+        nonlocal now
+        now += 10
+        opened.put_nowait(request.id)
+
+    monkeypatch.setattr("preloop.services.approval_helper.monotonic", lambda: now)
+    monkeypatch.setattr(ApprovalService, "_broadcast_pending", broadcast)
+    monkeypatch.setattr(ApprovalService, "send_notifications", AsyncMock())
+    monkeypatch.setattr(ApprovalService, "_broadcast_approval_update", AsyncMock())
+
+    async def evaluate(**fields: Any) -> tuple[str, Any, str]:
+        if fields["tool_name"] == TOOL:
+            return "require_approval", workflow_id, "Deposit review"
+        return "allow", None, ""
+
+    monkeypatch.setattr(
+        "preloop.services.policy_evaluator.evaluate_policy_async", evaluate
+    )
+    monkeypatch.setattr(artifact_deposit, "ON_STORED", [])
+    async with _mcp(app, token) as mcp:
+        call = asyncio.create_task(
+            mcp.call_tool(
+                TOOL,
+                {
+                    "name": "sample.txt",
+                    "kind": "document",
+                    "content": {"type": "text", "text": "sample"},
+                },
+            )
+        )
+        request_id = await asyncio.wait_for(opened.get(), timeout=10)
+        with Session(approval_db_engine) as db:
+            recorded = db.get(models.ApprovalRequest, request_id)
+            assert recorded.rule_context["original_call_only"] is True
+            assert "content" not in recorded.tool_args
+        async with get_async_db_session() as db:
+            await ApprovalService(db, "https://example.com").approve_request(
+                request_id, channel="console"
+            )
+        result = await asyncio.wait_for(call, timeout=10)
+        assert not result.is_error, result.content
+        assert result.structured_content["tool_result"]["size_bytes"] == 6
+        poll = await mcp.call_tool(
+            "get_approval_status", {"request_id": str(request_id)}
+        )
+        status = json.loads(poll.content[0].text)
+        assert status["status"] == "approved"
+        assert status["execution"] == "handled_by_original_call"

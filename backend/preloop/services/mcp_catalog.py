@@ -399,13 +399,14 @@ def apply_starter_rules(
         if rule.tool not in upstream_names:
             results.append(StarterRuleResult(status="missing_tool", **base))
             continue
-        configs = crud_tool_configuration.get_for_server(
+        config = crud_tool_configuration.get_for_scope(
             db,
             account_id=account_id,
             tool_name=tool_name,
+            tool_source="mcp",
             mcp_server_id=str(server.id),
+            managed_agent_id=None,
         )
-        config = next((c for c in configs if not c.managed_agent_id), None)
         if config is None:
             config = crud_tool_configuration.create(
                 db,

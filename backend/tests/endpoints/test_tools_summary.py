@@ -6,9 +6,10 @@ import json
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy.orm import Session
 
 from preloop.api.endpoints import tools
 from preloop.models import models
@@ -231,3 +232,182 @@ def test_tool_stats_passes_include_agents_through(mocker: Any) -> None:
         asyncio.run(result)
     kwargs = service.return_value.get_account_usage_by_tool.call_args.kwargs
     assert kwargs["include_agents"] is False
+
+
+@pytest.fixture
+def large_catalogue(db_session: Session, test_user: models.User) -> models.Account:
+    """Create 150 configured tools and active rules on one server."""
+    account = test_user.account
+    server = models.MCPServer(
+        account_id=account.id, name="Example", url="https://example.com/mcp"
+    )
+    db_session.add(server)
+    db_session.flush()
+    for i in range(150):
+        name = f"example_{i}"
+        config = models.ToolConfiguration(
+            account_id=account.id,
+            tool_name=name,
+            tool_source="mcp",
+            mcp_server_id=server.id,
+        )
+        config.access_rules.append(
+            models.ToolAccessRule(
+                account_id=account.id,
+                action="require_approval",
+                condition_expression="true",
+            )
+        )
+        db_session.add_all(
+            [
+                config,
+                models.MCPTool(
+                    mcp_server_id=server.id,
+                    name=name,
+                    input_schema={"type": "object"},
+                    discovered_at="2026-01-01",
+                ),
+            ]
+        )
+    db_session.flush()
+    return account
+
+
+@pytest.mark.parametrize("endpoint", [tools.list_all_tools, tools.list_tool_rules])
+def test_large_catalogue_lists_every_rule(
+    db_session: Session,
+    test_user: models.User,
+    large_catalogue: models.Account,
+    endpoint: Any,
+) -> None:
+    """Return all policies in both the full catalogue and rules index."""
+    result = endpoint(account=large_catalogue, current_user=test_user, db=db_session)
+    rows = [row if isinstance(row, dict) else row.model_dump() for row in result]
+    external = {row["name"]: row for row in rows if row["source"] == "mcp"}
+    assert external.keys() == {f"example_{i}" for i in range(150)}
+    configured = [
+        row for row in external.values() if row["config_id"] and row["access_rules"]
+    ]
+    assert len(configured) == 150
+    assert all(
+        row["access_rules"][0]["action"] == "require_approval" for row in configured
+    )
+
+
+def test_large_catalogue_exports_every_rule(
+    db_session: Session, large_catalogue: models.Account
+) -> None:
+    """Export the full set of rules so a policy round-trip can preserve them."""
+    from preloop.services.policy.loader import export_current_policy
+
+    exported = export_current_policy(db_session, large_catalogue.id)
+    assert exported.tools is not None
+    assert {tool.name for tool in exported.tools} == {
+        f"example_{i}" for i in range(150)
+    }
+    for tool in exported.tools:
+        assert tool.source == "Example"
+        assert tool.conditions is not None and len(tool.conditions) == 1
+        assert tool.conditions[0].action == "require_approval"
+
+
+@pytest.mark.asyncio
+async def test_create_access_rule_rejects_an_active_duplicate(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Reject the same active condition, action and workflow on one config."""
+    from fastapi import HTTPException
+
+    account = test_user.account
+    config = models.ToolConfiguration(
+        account_id=account.id, tool_name="example", tool_source="builtin"
+    )
+    db_session.add(config)
+    db_session.flush()
+    kwargs = dict(
+        config_id=config.id, account=account, current_user=test_user, db=db_session
+    )
+    rule = tools.AccessRuleCreate(action="deny", condition_expression="true")
+    first = await tools.create_access_rule(**kwargs, rule_in=rule)
+    with pytest.raises(HTTPException) as conflict:
+        await tools.create_access_rule(
+            **kwargs, rule_in=rule.model_copy(update={"priority": 2})
+        )
+    assert conflict.value.status_code == 409
+    assert first.id in conflict.value.detail
+    rules = tools.crud_tool_access_rule.get_multi_by_config(
+        db_session, config_id=str(config.id), account_id=str(account.id)
+    )
+    assert [str(row.id) for row in rules] == [first.id]
+
+
+@pytest.mark.asyncio
+async def test_existing_tool_configuration_is_returned(
+    db_session: Session, test_user: models.User, large_catalogue: models.Account
+) -> None:
+    """Repeated creates return the existing configuration and preserve its rules."""
+    rows = tools.list_all_tools(
+        account=large_catalogue, current_user=test_user, db=db_session
+    )
+    existing = next(row for row in rows if row["name"] == "example_149")
+    returned = await tools.create_tool_configuration(
+        config_data=tools.ToolConfigurationCreate(
+            account_id=str(large_catalogue.id),
+            tool_name=existing["name"],
+            tool_source="mcp",
+            mcp_server_id=existing["source_id"],
+            is_enabled=False,
+        ),
+        account=large_catalogue,
+        current_user=test_user,
+        db=db_session,
+    )
+    assert str(returned.id) == existing["config_id"]
+    assert returned.is_enabled is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reactivate", [False, True])
+async def test_update_access_rule_rejects_an_active_duplicate(
+    db_session: Session, test_user: models.User, reactivate: bool
+) -> None:
+    """Reject duplicate rules created by editing or reactivating a rule."""
+    from fastapi import HTTPException
+
+    account = test_user.account
+    config = models.ToolConfiguration(
+        account_id=account.id, tool_name="example", tool_source="builtin"
+    )
+    db_session.add(config)
+    db_session.flush()
+    kwargs = dict(account=account, current_user=test_user, db=db_session)
+    original = tools.AccessRuleCreate(action="deny", condition_expression="true")
+    first = await tools.create_access_rule(
+        **kwargs, config_id=config.id, rule_in=original
+    )
+    edited = await tools.create_access_rule(
+        **kwargs,
+        config_id=config.id,
+        rule_in=original.model_copy(
+            update={
+                "action": "deny" if reactivate else "allow",
+                "is_enabled": not reactivate,
+            }
+        ),
+    )
+    with pytest.raises(HTTPException) as conflict:
+        await tools.update_access_rule(
+            **kwargs,
+            rule_id=UUID(edited.id),
+            rule_in=tools.AccessRuleUpdate(is_enabled=True)
+            if reactivate
+            else tools.AccessRuleUpdate(action="deny"),
+        )
+    assert conflict.value.status_code == 409
+    assert first.id in conflict.value.detail
+    updated = await tools.update_access_rule(
+        **kwargs,
+        rule_id=UUID(first.id),
+        rule_in=tools.AccessRuleUpdate(description="Example rule"),
+    )
+    assert updated.description == "Example rule"

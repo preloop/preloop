@@ -18,7 +18,7 @@ class CRUDToolConfiguration(CRUDBase[models.ToolConfiguration]):
         super().__init__(model=models.ToolConfiguration)
 
     def get(
-        self, db: Session, id: str, account_id: str
+        self, db: Session, id: str, account_id: str, *, for_update: bool = False
     ) -> Optional[models.ToolConfiguration]:
         """Retrieve a tool configuration by its ID.
 
@@ -26,18 +26,41 @@ class CRUDToolConfiguration(CRUDBase[models.ToolConfiguration]):
             db: The database session.
             id: The ID of the tool configuration to retrieve.
             account_id: The ID of the account associated with the configuration.
+            for_update: Lock the row until the current transaction ends.
 
         Returns:
             The tool configuration object if found, otherwise None.
         """
-        return (
-            db.query(self.model)
-            .filter(
-                self.model.id == id,
-                self.model.account_id == account_id,
-            )
-            .first()
+        query = db.query(self.model).filter(
+            self.model.id == id,
+            self.model.account_id == account_id,
         )
+        if for_update:
+            query = query.with_for_update()
+        return query.first()
+
+    def get_for_scope(
+        self,
+        db: Session,
+        *,
+        account_id: str,
+        tool_name: str,
+        tool_source: str,
+        mcp_server_id: Optional[str],
+        managed_agent_id: Optional[str],
+    ) -> Optional[models.ToolConfiguration]:
+        """Get the configuration occupying this exact tool and agent scope."""
+        return db.execute(
+            _same_scope_stmt(
+                {
+                    "account_id": account_id,
+                    "tool_name": tool_name,
+                    "tool_source": tool_source,
+                    "mcp_server_id": mcp_server_id,
+                    "managed_agent_id": managed_agent_id,
+                }
+            )
+        ).scalar_one_or_none()
 
     def get_by_tool_identifier(
         self, db: Session, tool_identifier: str, account_id: str

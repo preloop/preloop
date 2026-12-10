@@ -1913,7 +1913,7 @@ exclude = ["*TOKEN*", "*KEY*", "*SECRET*", "*PASSWORD*", "*CREDENTIAL*", "*CAPAB
 
                     # Get all tool configurations for this account
                     tool_configs = tool_config_crud.get_multi_by_account(
-                        db, account_id=account_id, limit=1000
+                        db, account_id=account_id, limit=None
                     )
 
                     # Check each tool configuration for approval workflows

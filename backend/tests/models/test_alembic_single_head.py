@@ -847,6 +847,8 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         merge_identity.revision,
         seat_quota.revision,
     }
+    blocking_wait = script.get_revision("20270214_blocking_wait")
+    assert blocking_wait.down_revision == subscription_merge.revision
     client_usage = script.get_revision("20270214_oauth_mcp_usage")
-    assert client_usage.down_revision == subscription_merge.revision
+    assert client_usage.down_revision == blocking_wait.revision
     assert script.get_heads() == [client_usage.revision]

@@ -955,10 +955,11 @@ class TestRequireApprovalProgressReporting:
         approval_condition,
         mock_context,
         explicit_context: bool,
-    ):
-        """Test that initial progress is reported via Context."""
+    ) -> None:
+        """Send increasing progress while waiting, including for long windows."""
         mock_db = create_mock_db_session()
         approval_request.status = "approved"
+        approval_workflow.timeout_seconds = 3600
 
         mock_config_result = AsyncMock()
         mock_config_result.scalars = MagicMock(
@@ -978,10 +979,13 @@ class TestRequireApprovalProgressReporting:
             return_value=approval_request
         )
 
+        pending_result = MagicMock()
+        pending_result.scalar_one_or_none.return_value = MagicMock(status="pending")
         execute_calls = [
             mock_config_result,
             mock_rules_result,
             mock_workflow_result,
+            *[pending_result] * 6,
             mock_approval_result,
         ]
         mock_db.execute = AsyncMock(side_effect=execute_calls)
@@ -992,6 +996,9 @@ class TestRequireApprovalProgressReporting:
         )
 
         with (
+            patch(
+                "preloop.services.approval_helper.asyncio.sleep", new_callable=AsyncMock
+            ),
             patch("fastmcp.server.dependencies.get_context", return_value=mock_context),
             patch(
                 "preloop.models.db.session.get_async_db_session",
@@ -1015,8 +1022,9 @@ class TestRequireApprovalProgressReporting:
             )
 
         assert approved is True
-        # Verify progress was reported at least twice (initial + completion)
-        assert mock_context.report_progress.call_count >= 2
+        reports = mock_context.report_progress.await_args_list
+        assert len(reports) == 3
+        assert 0 < reports[1].kwargs["progress"] < reports[2].kwargs["progress"]
         message = mock_context.report_progress.await_args_list[0].kwargs["message"]
         assert (
             message

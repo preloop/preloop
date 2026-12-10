@@ -1,7 +1,7 @@
 """Tests for policy loader functionality."""
 
 import json
-from typing import cast
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -478,6 +478,34 @@ tools:
         applied = applier.apply(policy, dry_run=True)
         assert applied.errors == []
         assert applied.success is True
+
+    @pytest.mark.parametrize(
+        ("setting", "expected"), [("", 25), ("blocking_wait_seconds: 45", 45)]
+    )
+    def test_import_preserves_omitted_blocking_limit(
+        self,
+        db_session: Session,
+        existing_objects: tuple,
+        test_user: Any,
+        setting: str,
+        expected: int,
+    ) -> None:
+        """Only explicit blocking limits overwrite a stored workflow setting."""
+        _, workflow = existing_objects
+        workflow.approver_user_ids = [str(test_user.id)]
+        workflow.blocking_wait_seconds = 25
+        db_session.flush()
+        policy, result = load_policy_from_string(
+            f'\nversion: "1.0"\nmetadata: {{name: test}}\napproval_workflows:\n'
+            f"  - name: my-workflow\n    {setting}\n"
+        )
+        assert result.is_valid
+        applied = PolicyApplier(db_session, account_id=str(workflow.account_id)).apply(
+            policy
+        )
+        assert not applied.errors
+        db_session.refresh(workflow)
+        assert workflow.blocking_wait_seconds == expected
 
     def test_existing_workflow_only(self, db_session, test_user, existing_objects):
         policy, result = load_policy_from_string(self._yaml("builtin", "my-workflow"))

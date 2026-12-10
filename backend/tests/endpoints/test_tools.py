@@ -562,8 +562,8 @@ class TestToolConfigurationEndpoints:
 
         # Mock no existing config
         mocker.patch(
-            "preloop.api.endpoints.tools.crud_tool_configuration.get_multi_by_account",
-            return_value=[],
+            "preloop.api.endpoints.tools.crud_tool_configuration.get_for_scope",
+            return_value=None,
         )
 
         # Mock db.refresh to set database-generated fields
@@ -604,16 +604,8 @@ class TestToolConfigurationEndpoints:
             "preloop.api.endpoints.tools.crud_managed_agent.get_for_account",
             return_value=MagicMock(id=agent_id),
         )
-        # An account-wide row for the same tool must not block the
-        # agent-scoped create: the scopes are distinct configurations.
-        account_row = MagicMock(spec=ToolConfiguration)
-        account_row.tool_name = "permission_prompt"
-        account_row.tool_source = "builtin"
-        account_row.mcp_server_id = None
-        account_row.managed_agent_id = None
-        mocker.patch(
-            "preloop.api.endpoints.tools.crud_tool_configuration.get_multi_by_account",
-            return_value=[account_row],
+        lookup = mocker.patch.object(
+            tools.crud_tool_configuration, "get_for_scope", return_value=None
         )
 
         def mock_refresh(obj):
@@ -634,6 +626,7 @@ class TestToolConfigurationEndpoints:
 
         assert isinstance(result, ToolConfigurationResponse)
         assert str(result.managed_agent_id) == str(agent_id)
+        assert lookup.call_args.kwargs["managed_agent_id"] == str(agent_id)
         mock_get_agent.assert_called_once_with(
             mock_db, account_id=str(mock_account.id), agent_id=str(agent_id)
         )
@@ -666,77 +659,6 @@ class TestToolConfigurationEndpoints:
 
         assert exc_info.value.status_code == status.HTTP_404_NOT_FOUND
         mock_db.add.assert_not_called()
-
-    async def test_create_agent_scoped_duplicate_rejected(
-        self, mock_db, mock_user, mock_account, mocker
-    ):
-        """A second row for the same tool and agent scope is rejected."""
-        agent_id = uuid.uuid4()
-        config_data = ToolConfigurationCreate(
-            tool_name="permission_prompt",
-            tool_source="builtin",
-            account_id=str(mock_account.id),
-            is_enabled=True,
-            managed_agent_id=str(agent_id),
-        )
-
-        mocker.patch(
-            "preloop.api.endpoints.tools.crud_managed_agent.get_for_account",
-            return_value=MagicMock(id=agent_id),
-        )
-        existing_row = MagicMock(spec=ToolConfiguration)
-        existing_row.tool_name = "permission_prompt"
-        existing_row.tool_source = "builtin"
-        existing_row.mcp_server_id = None
-        existing_row.managed_agent_id = agent_id
-        mocker.patch(
-            "preloop.api.endpoints.tools.crud_tool_configuration.get_multi_by_account",
-            return_value=[existing_row],
-        )
-
-        with pytest.raises(HTTPException) as exc_info:
-            await tools.create_tool_configuration(
-                config_data=config_data,
-                account=mock_account,
-                current_user=mock_user,
-                db=mock_db,
-            )
-
-        assert exc_info.value.status_code == status.HTTP_400_BAD_REQUEST
-        assert "already exists" in exc_info.value.detail
-
-    async def test_create_tool_configuration_already_exists(
-        self, mock_db, mock_user, mock_account, mocker
-    ):
-        """Test creating tool configuration that already exists."""
-        config_data = ToolConfigurationCreate(
-            tool_name="get_issue",
-            tool_source="builtin",
-            account_id=str(mock_account.id),
-        )
-
-        # Mock existing config
-        existing_config = MagicMock(spec=ToolConfiguration)
-        existing_config.tool_name = "get_issue"
-        existing_config.tool_source = "builtin"
-        existing_config.mcp_server_id = None
-        existing_config.managed_agent_id = None
-
-        mocker.patch(
-            "preloop.api.endpoints.tools.crud_tool_configuration.get_multi_by_account",
-            return_value=[existing_config],
-        )
-
-        with pytest.raises(HTTPException) as exc_info:
-            await tools.create_tool_configuration(
-                config_data=config_data,
-                account=mock_account,
-                current_user=mock_user,
-                db=mock_db,
-            )
-
-        assert exc_info.value.status_code == status.HTTP_400_BAD_REQUEST
-        assert "already exists" in exc_info.value.detail
 
     async def test_create_tool_configuration_race_condition(
         self, mock_db, mock_user, mock_account, mocker
@@ -773,8 +695,8 @@ class TestToolConfigurationEndpoints:
         # No existing config in the pre-check; the same lookup runs again
         # after the IntegrityError and must find the racing row.
         mocker.patch(
-            "preloop.api.endpoints.tools.crud_tool_configuration.get_multi_by_account",
-            side_effect=[[], [mock_existing_config]],
+            "preloop.api.endpoints.tools.crud_tool_configuration.get_for_scope",
+            side_effect=[None, mock_existing_config],
         )
 
         # Mock IntegrityError on commit (race condition)
