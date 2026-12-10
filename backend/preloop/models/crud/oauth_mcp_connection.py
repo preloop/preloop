@@ -1,0 +1,125 @@
+"""Account-scoped OAuth MCP connections and observed use."""
+
+import time
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from preloop.models import models
+from preloop.models.db.session import end_read_transaction
+
+
+def observe(
+    db: Session, *, account_id: UUID, user_id: UUID, client_id: str, tool_calls: int = 0
+) -> None:
+    """Record a verified client request or increment its tool-call count."""
+    usage = models.OAuthMCPUsage
+    stmt = insert(usage).values(
+        account_id=account_id,
+        user_id=user_id,
+        client_id=client_id,
+        tool_calls=tool_calls,
+    )
+    db.execute(
+        stmt.on_conflict_do_update(
+            index_elements=[usage.account_id, usage.user_id, usage.client_id],
+            set_={
+                "updated_at": func.greatest(usage.updated_at, func.now()),
+                "tool_calls": usage.tool_calls + tool_calls,
+            },
+        )
+    )
+    # HTTP auth passes the loaded membership to the MCP request context.
+    end_read_transaction(db)
+
+
+def list_connections(
+    db: Session, *, account_id: UUID, user_id: UUID | None
+) -> list[dict[str, Any]]:
+    """List pairs with a usable access or refresh token, including older grants."""
+    now = int(time.time())
+
+    def active(token: Any) -> Any:
+        """Select current grants within the viewer's membership scope."""
+        query = (
+            select(token.user_id, token.client_id)
+            .join(models.User, models.User.id == token.user_id)
+            .where(
+                token.account_id == account_id,
+                token.is_revoked.is_(False),
+                token.auth_generation >= models.User.auth_generation,
+                models.User.is_active.is_(True),
+                or_(token.expires_at.is_(None), token.expires_at > now),
+            )
+        )
+        return query.where(token.user_id == user_id) if user_id else query
+
+    grants = (
+        active(models.OAuthMCPAccessToken)
+        .union(active(models.OAuthMCPRefreshToken))
+        .subquery()
+    )
+    usage = models.OAuthMCPUsage
+    client = models.OAuthMCPClient
+    user = models.User
+    query = (
+        select(
+            grants.c.client_id,
+            grants.c.user_id,
+            client.client_name,
+            func.coalesce(func.nullif(user.full_name, ""), user.username).label(
+                "user_name"
+            ),
+            usage.created_at.label("first_use"),
+            usage.updated_at.label("last_use"),
+            func.coalesce(usage.tool_calls, 0).label("tool_calls"),
+        )
+        .select_from(grants)
+        .join(user, and_(user.id == grants.c.user_id, user.account_id == account_id))
+        .outerjoin(client, client.client_id == grants.c.client_id)
+        .outerjoin(
+            usage,
+            and_(
+                usage.account_id == account_id,
+                usage.user_id == grants.c.user_id,
+                usage.client_id == grants.c.client_id,
+            ),
+        )
+        .order_by(
+            usage.updated_at.desc().nullslast(), grants.c.client_id, grants.c.user_id
+        )
+    )
+    return [dict(row) for row in db.execute(query).mappings()]
+
+
+def revoke_connection(
+    db: Session, *, account_id: UUID, user_id: UUID, client_id: str
+) -> None:
+    """Invalidate issued credentials and outstanding codes in one transaction."""
+    # Token issuance and rotation lock the canonical person first. Use the same
+    # order so revocation also covers credentials issued by an in-flight rotation.
+    db.execute(
+        select(models.Person.id)
+        .join(models.User, models.User.person_id == models.Person.id)
+        .where(models.User.id == user_id, models.User.account_id == account_id)
+        .with_for_update(of=models.Person)
+    ).all()
+    for model, flag in (
+        (models.OAuthMCPAuthorizationCode, "is_used"),
+        (models.OAuthMCPRefreshToken, "is_revoked"),
+        (models.OAuthMCPAccessToken, "is_revoked"),
+    ):
+        db.execute(
+            update(model)
+            .where(
+                model.account_id == account_id,
+                model.user_id == user_id,
+                model.client_id == client_id,
+                getattr(model, flag).is_(False),
+            )
+            .values({flag: True})
+        )
+    db.commit()

@@ -969,6 +969,17 @@ export class ToolsEditorComponent extends LitElement {
                           )}
                       ></sl-icon-button>
                     </sl-tooltip>
+                    ${
+                      !group.server.read_only && !group.server.is_shared
+                        ? html`<sl-button
+                            size="small"
+                            variant="text"
+                            @click=${() => this.dispatchEvent(new CustomEvent('bulk-server-rule', { detail: group.server.id }))}
+                          >
+                            Apply rule to tools
+                          </sl-button>`
+                        : ''
+                    }
                     <sl-tooltip
                       content="Suggest rules for this server, checked against example calls"
                     >

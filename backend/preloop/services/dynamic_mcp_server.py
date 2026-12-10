@@ -173,6 +173,7 @@ class UserContext:
         api_key_scopes: Optional[tuple[Any, ...]] = None,
         codex_tools: str = "default",
         requester_session_digest: Optional[str] = None,
+        oauth_client_id: Optional[str] = None,
     ):
         self.user_id = user_id
         self.account_id = account_id
@@ -201,6 +202,7 @@ class UserContext:
         self.credential_type = credential_type
         self.api_key_scopes = api_key_scopes
         self.codex_tools = codex_tools
+        self.oauth_client_id = oauth_client_id
         self.requester_session_digest = requester_session_digest
 
 

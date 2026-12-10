@@ -202,7 +202,20 @@ class PreloopBearerAuthBackend(AuthenticationBackend):
         client_name = " ".join((client.client_name or "").split()) if client else ""
         user_name = " ".join((user.full_name or "").split()) or user.username
         label = f"{(client_name or 'MCP client')[:100]}, signed in as {user_name[:140]}"
-        return self._build_auth_result(token, user, oauth_caller_name=label)
+        from preloop.models.crud import oauth_mcp_connection
+
+        result = self._build_auth_result(token, user, oauth_caller_name=label)
+        if result is not None:
+            object.__setattr__(
+                result[1].access_token, "oauth_client_id", db_token.client_id
+            )
+            oauth_mcp_connection.observe(
+                db,
+                account_id=db_token.account_id,
+                user_id=db_token.user_id,
+                client_id=db_token.client_id,
+            )
+        return result
 
     @staticmethod
     def _build_auth_result(

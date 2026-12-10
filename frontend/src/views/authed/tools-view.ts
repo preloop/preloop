@@ -21,6 +21,8 @@ import {
   getAIModels,
   getToolUsageStats,
   createAccessRule,
+  saveSuggestedRules,
+  type RuleAction,
   updateAccessRule,
   deleteAccessRule,
   fetchWithAuth,
@@ -241,6 +243,12 @@ export class ToolsView extends LitElement {
     server: MCPServer;
     waitSeconds: number;
   } | null = null;
+  @state() private bulkServer: MCPServer | null = null;
+  @state() private bulkFilter = '';
+  @state() private bulkSelected = new Set<string>();
+  @state() private bulkAction: RuleAction = 'require_approval';
+  @state() private bulkSaving = false;
+  @state() private bulkError = '';
   @state() private hasDefaultAIModel = false;
   @state() private toolUsageStats: GatewayUsageByTool[] = [];
 
@@ -970,6 +978,105 @@ export class ToolsView extends LitElement {
     const server = this.mcpServers.find((s) => s.id === serverId);
     if (!server) return;
     this.suggestRulesFor = { server, waitSeconds: 45 };
+  }
+
+  private async _applyBulkRule() {
+    if (!this.bulkServer || !this.bulkSelected.size || this.bulkSaving) return;
+    this.bulkSaving = true;
+    this.bulkError = '';
+    try {
+      const results = await saveSuggestedRules(
+        this.bulkServer.id,
+        [...this.bulkSelected].map((tool) => ({
+          tool,
+          action: this.bulkAction,
+        }))
+      );
+      this.bulkServer = null;
+      if (this._reportSavedRules(results)) await this.loadData();
+    } catch (error) {
+      this.bulkError =
+        error instanceof Error ? error.message : 'Could not save rules.';
+    } finally {
+      this.bulkSaving = false;
+    }
+  }
+
+  private _renderBulkRule() {
+    if (!this.bulkServer) return nothing;
+    const visible = this._getServerTools(this.bulkServer.id).filter((tool) =>
+      tool.name.toLowerCase().includes(this.bulkFilter.toLowerCase())
+    );
+    const toggle = (names: string[], checked: boolean) => {
+      const selected = new Set(this.bulkSelected);
+      for (const name of names) {
+        if (checked) selected.add(name);
+        else selected.delete(name);
+      }
+      this.bulkSelected = selected;
+    };
+    return html`<sl-dialog
+      open
+      label=${`Apply rule to tools on ${this.bulkServer.name}`}
+      @sl-request-close=${(event: Event) => {
+        if (this.bulkSaving) event.preventDefault();
+        else this.bulkServer = null;
+      }}
+    >
+      <sl-input
+        label="Filter tools"
+        .value=${this.bulkFilter}
+        @sl-input=${(event: Event) => (this.bulkFilter = (event.target as HTMLInputElement).value)}
+      ></sl-input>
+      <sl-checkbox
+        ?checked=${visible.length > 0 && visible.every((tool) => this.bulkSelected.has(tool.name))}
+        @sl-change=${(event: Event) =>
+          toggle(
+            visible.map((t) => t.name),
+            (event.target as HTMLInputElement).checked
+          )}
+      >
+        Select all ${visible.length} matching tools
+      </sl-checkbox>
+      <ul
+        style="max-height: 32vh; overflow: auto; list-style: none; padding: 0;"
+      >
+        ${visible.map(
+          (tool) =>
+            html`<li>
+              <sl-checkbox
+                ?checked=${this.bulkSelected.has(tool.name)}
+                @sl-change=${(event: Event) => toggle([tool.name], (event.target as HTMLInputElement).checked)}
+                >${tool.name}</sl-checkbox
+              >
+            </li>`
+        )}
+      </ul>
+      <sl-select
+        label="Rule for every call"
+        .value=${this.bulkAction}
+        @sl-change=${(event: Event) => (this.bulkAction = (event.target as HTMLSelectElement).value as RuleAction)}
+      >
+        <sl-option value="require_approval">Require approval</sl-option>
+        <sl-option value="deny">Deny</sl-option
+        ><sl-option value="allow">Allow</sl-option>
+      </sl-select>
+      ${this.bulkError ? html`<p role="alert">${this.bulkError}</p>` : nothing}
+      <sl-button
+        slot="footer"
+        ?disabled=${this.bulkSaving}
+        @click=${() => (this.bulkServer = null)}
+        >Cancel</sl-button
+      >
+      <sl-button
+        slot="footer"
+        variant="primary"
+        ?loading=${this.bulkSaving}
+        ?disabled=${!this.bulkSelected.size}
+        @click=${this._applyBulkRule}
+        >Apply to ${this.bulkSelected.size} tools</sl-button
+      >
+    </sl-dialog>`;
   }
 
   private _closeRuleSuggestions(results: SavedSuggestedRule[] = []) {
@@ -2354,6 +2461,14 @@ export class ToolsView extends LitElement {
           e.stopPropagation();
           this._describeScope = e.detail;
         }}
+        @bulk-server-rule=${(e: CustomEvent<string>) => {
+          this.bulkServer =
+            this.mcpServers.find((server) => server.id === e.detail) ?? null;
+          this.bulkSelected = new Set();
+          this.bulkFilter = '';
+          this.bulkAction = 'require_approval';
+          this.bulkError = '';
+        }}
         @suggest-rules=${(e: CustomEvent) =>
           this._openRuleSuggestions(e.detail)}
         @edit-server=${this._handleServerEdit}
@@ -2847,6 +2962,7 @@ export class ToolsView extends LitElement {
         @saved=${this._handlePolicySaved}
       ></approval-workflow-dialog>
 
+      ${this._renderBulkRule()}
       <sl-dialog
         label="Suggest rules"
         data-testid="suggest-rules-dialog"
