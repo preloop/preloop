@@ -81,6 +81,26 @@ describe('Connect an agent', () => {
     expect(details.textContent).to.include('Revoke');
   });
 
+  it('refreshes an expanded client list on reopen', async () => {
+    let calls = 0;
+    sinon.stub(window, 'fetch').callsFake(async (url) => {
+      if (String(url).endsWith('/connected-mcp-clients')) calls++;
+      return new Response(JSON.stringify([]));
+    });
+    const el = await fixture<MCPSetupDialog>(
+      html`<mcp-setup-dialog open></mcp-setup-dialog>`
+    );
+    const details = el.shadowRoot!.querySelector(
+      'sl-details[summary="Connected clients"]'
+    ) as any;
+    details.open = true;
+    await waitUntil(() => calls === 1);
+    el.open = false;
+    await el.updateComplete;
+    el.open = true;
+    await waitUntil(() => calls === 2);
+  });
+
   it('starts on project sign-in and lets Claude Code users choose user scope', async () => {
     const fetch = sinon.stub(window, 'fetch').callThrough();
     const el = await fixture<MCPSetupDialog>(

@@ -680,9 +680,11 @@ def test_class_approval_covers_large_server(
     def classify(plan: Any) -> str:
         """Return a classification for each tool in the supplied batch."""
         entries = json.loads(plan.call_kwargs["messages"][1]["content"])
-        return json.dumps(
+        labels = json.dumps(
             {e["name"]: e["description"] == "Update a record" for e in entries}
         )
+
+        return f"```json\n{labels}\n```"
 
     options = {
         "instruction": "All tools that change data should require approval",
@@ -712,3 +714,38 @@ def test_class_approval_covers_large_server(
     )
     assert saved.status_code == 200, saved.text
     assert len(saved.json()["results"]) == 150
+
+
+def test_bulk_save_rolls_back_new_configs_on_failure(
+    client: TestClient,
+    db_session: Session,
+    test_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed batch leaves no new configs or rules; retrying saves each rule once."""
+    from preloop.models.crud import crud_tool_access_rule, crud_tool_configuration
+
+    server = _server(db_session, test_user)
+    route = f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save"
+    payload = {
+        "rules": [
+            {"tool": t["name"], "action": "require_approval"} for t in BILLING_TOOLS
+        ]
+    }
+
+    def fail_after_staging(db: Session, *, rules: List[Dict[str, Any]]) -> None:
+        """Simulate a failure after the first insert in the transaction."""
+        db.add(models.ToolAccessRule(**rules[0]))
+        db.flush()
+        raise ValueError("Fixture batch failure")
+
+    with monkeypatch.context() as context:
+        context.setattr(crud_tool_access_rule, "save_batch", fail_after_staging)
+        assert client.post(route, json=payload).status_code == 400
+    assert not crud_tool_configuration.get_by_mcp_server(db_session, str(server.id))
+    assert {
+        r["status"] for r in client.post(route, json=payload).json()["results"]
+    } == {"created"}
+    assert {
+        r["status"] for r in client.post(route, json=payload).json()["results"]
+    } == {"exists"}

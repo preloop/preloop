@@ -4,6 +4,7 @@ This module provides FastAPI integration for the DynamicMCPServer using
 StreamableHTTP transport with JWT authentication.
 """
 
+import asyncio
 import json
 import logging
 from typing import Any, Optional
@@ -21,6 +22,7 @@ from preloop.models.crud.managed_agent_auth import ManagedAgentPrincipal
 from preloop.api.auth.jwt import get_user_from_token_if_valid
 from preloop.api.auth.key_scopes import is_single_purpose_api_key
 from preloop.models import models
+from preloop.services.mcp_client_usage import record_client_use
 from preloop.services.dynamic_mcp_server import (
     DynamicMCPServer,
     has_tracker,
@@ -158,12 +160,19 @@ class PreloopBearerAuthBackend(AuthenticationBackend):
 
             # Fallback: check OAuth MCP opaque access tokens
             result = self._check_oauth_token(db, token)
-            if result:
-                return result
-
-            return None
+            if result is None:
+                return None
+            access = result[1].access_token
+            observed = (
+                str(access.user.account_id),
+                str(access.user.id),
+                access.oauth_client_id,
+            )
         finally:
             db.close()
+
+        await asyncio.to_thread(record_client_use, *observed)
+        return result
 
     def _check_oauth_token(
         self, db: Session, token: str
@@ -202,18 +211,10 @@ class PreloopBearerAuthBackend(AuthenticationBackend):
         client_name = " ".join((client.client_name or "").split()) if client else ""
         user_name = " ".join((user.full_name or "").split()) or user.username
         label = f"{(client_name or 'MCP client')[:100]}, signed in as {user_name[:140]}"
-        from preloop.models.crud import oauth_mcp_connection
-
         result = self._build_auth_result(token, user, oauth_caller_name=label)
         if result is not None:
             object.__setattr__(
                 result[1].access_token, "oauth_client_id", db_token.client_id
-            )
-            oauth_mcp_connection.observe(
-                db,
-                account_id=db_token.account_id,
-                user_id=db_token.user_id,
-                client_id=db_token.client_id,
             )
         return result
 

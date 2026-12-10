@@ -309,3 +309,17 @@ For audit-log generation:
 3. **Same validation and preview flow**
 
 ---
+
+## Rules for a class of tools
+
+In **Tools**, open a server's suggested rules and enter a change such as
+“all tools that change data should require approval” or “anything that deletes.”
+Preloop checks the server in batches and shows how many tools it has checked.
+It uses MCP annotations when they answer the question and asks the configured
+model to classify the remaining tools from their names, descriptions and schemas.
+
+Expand the matching tools to review or untick rules. Expand the excluded tools
+to check the other side of the split. Example calls and validation failures
+are available before saving. To choose the tools yourself, use **Apply rule to
+tools** on the server, filter by name, select the matching tools and choose an
+action.

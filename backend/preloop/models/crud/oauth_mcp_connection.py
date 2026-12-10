@@ -1,6 +1,7 @@
 """Account-scoped OAuth MCP connections and observed use."""
 
 import time
+from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
@@ -9,7 +10,6 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.db.session import end_read_transaction
 
 
 def observe(
@@ -17,6 +17,15 @@ def observe(
 ) -> None:
     """Record a verified client request or increment its tool-call count."""
     usage = models.OAuthMCPUsage
+    if not tool_calls and db.scalar(
+        select(usage.id).where(
+            usage.account_id == account_id,
+            usage.user_id == user_id,
+            usage.client_id == client_id,
+            usage.updated_at >= func.now() - timedelta(minutes=1),
+        )
+    ):
+        return
     stmt = insert(usage).values(
         account_id=account_id,
         user_id=user_id,
@@ -32,8 +41,7 @@ def observe(
             },
         )
     )
-    # HTTP auth passes the loaded membership to the MCP request context.
-    end_read_transaction(db)
+    db.commit()
 
 
 def list_connections(

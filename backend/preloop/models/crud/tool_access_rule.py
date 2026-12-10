@@ -190,6 +190,12 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
         db.flush()
         return len(missing), updated
 
+    def save_batch(self, db: Session, *, rules: list[dict[str, Any]]) -> None:
+        """Commit staged configurations and their new rules as one batch."""
+        if rules:
+            db.execute(self.model.__table__.insert(), rules)
+        db.commit()
+
     def create(self, db: Session, *, obj_in: Dict[str, Any]) -> ToolAccessRule:
         """Create a new access rule.
 

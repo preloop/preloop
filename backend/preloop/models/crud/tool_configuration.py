@@ -3,7 +3,7 @@
 from typing import Any, List, Optional
 
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.future import select
 
 from .. import models, schemas
@@ -324,6 +324,45 @@ class CRUDToolConfiguration(CRUDBase[models.ToolConfiguration]):
             .filter(self.model.approval_workflow_id == workflow_id)
             .count()
         )
+
+    def prepare_server_rules(
+        self, db: Session, *, account_id: str, server_id: str, tool_names: list[str]
+    ) -> dict[str, models.ToolConfiguration]:
+        """Get or create global configs and lock them until the caller saves the rules."""
+        rows = [
+            {
+                "account_id": account_id,
+                "tool_source": "mcp",
+                "mcp_server_id": server_id,
+                "tool_name": name,
+                "is_enabled": True,
+            }
+            for name in sorted(set(tool_names))
+        ]
+        if not rows:
+            return {}
+        db.execute(pg_insert(self.model).on_conflict_do_nothing(), rows)
+        configs = db.scalars(
+            select(self.model)
+            .where(
+                self.model.account_id == account_id,
+                self.model.mcp_server_id == server_id,
+                self.model.tool_source == "mcp",
+                self.model.managed_agent_id.is_(None),
+                self.model.tool_name.in_(tool_names),
+            )
+            .options(
+                selectinload(
+                    self.model.access_rules.and_(
+                        models.ToolAccessRule.account_id == account_id
+                    )
+                )
+            )
+            .order_by(self.model.tool_name)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        return {config.tool_name: config for config in configs}
 
     def get_by_mcp_server(
         self, db: Session, mcp_server_id: str

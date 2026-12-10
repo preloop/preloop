@@ -2916,21 +2916,15 @@ async def proxied_tool_wrapper({params_str}):
             isinstance(getattr(user_context, "oauth_client_id", None), str)
             and user_context.user_id
         ):
-            from preloop.models.crud import oauth_mcp_connection
-            from preloop.models.db.session import get_session_factory
+            from preloop.services.mcp_client_usage import record_client_use
 
-            def count_client_call() -> None:
-                """Count only the outer, authenticated MCP invocation."""
-                with get_session_factory()() as db:
-                    oauth_mcp_connection.observe(
-                        db,
-                        account_id=uuid.UUID(str(user_context.account_id)),
-                        user_id=uuid.UUID(str(user_context.user_id)),
-                        client_id=str(user_context.oauth_client_id),
-                        tool_calls=1,
-                    )
-
-            await asyncio.to_thread(count_client_call)
+            await asyncio.to_thread(
+                record_client_use,
+                str(user_context.account_id),
+                str(user_context.user_id),
+                user_context.oauth_client_id,
+                tool_calls=1,
+            )
 
         # Generate the correlation id before any check that can refuse the
         # call. Every outcome of this invocation — including a refusal that

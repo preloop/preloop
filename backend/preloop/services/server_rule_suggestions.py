@@ -566,6 +566,16 @@ def _examples_block(examples: Sequence[ExampleCall]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _unfence(text: str) -> str:
+    """Read plain or Markdown-fenced model output."""
+    raw = text.strip()
+    if raw.startswith("```"):
+        raw = raw.split("\n", 1)[1] if "\n" in raw else ""
+    if raw.endswith("```"):
+        raw = raw[: raw.rfind("```")]
+    return raw.strip()
+
+
 def parse_model_answer(
     text: str,
 ) -> Tuple[List[DraftRule], List[ExampleCall], List[str]]:
@@ -574,11 +584,7 @@ def parse_model_answer(
     Raises:
         SuggestionError: The answer is not a YAML mapping.
     """
-    raw = text.strip()
-    if raw.startswith("```"):
-        raw = raw.split("\n", 1)[1] if "\n" in raw else ""
-    if raw.endswith("```"):
-        raw = raw[: raw.rfind("```")]
+    raw = _unfence(text)
     try:
         data = yaml.safe_load(raw)
     except yaml.YAMLError as exc:
@@ -801,7 +807,7 @@ class RuleSuggestionService:
                 )
             )
             try:
-                labels = json.loads(answer)
+                labels = json.loads(_unfence(answer))
             except ValueError as exc:
                 raise SuggestionError("Invalid classification response.") from exc
             if (
@@ -1322,7 +1328,6 @@ def save_rules(
         crud_tool_access_rule,
         crud_tool_configuration,
     )
-    from preloop.models.schemas.tool_configuration import ToolConfigurationCreate
     from preloop.services.policy.loader import _detect_condition_type
 
     inventory = build_tool_inventory(db, account_id)
@@ -1343,6 +1348,24 @@ def save_rules(
     if workflow is None:
         workflow = crud_approval_workflow.get_default(db, account_id=account_id)
 
+    configs = crud_tool_configuration.prepare_server_rules(
+        db,
+        account_id=account_id,
+        server_id=str(server_row.id),
+        tool_names=[rule.tool for rule in rules],
+    )
+    existing = {
+        name: {
+            (row.condition_expression or None, row.action)
+            for row in config.access_rules
+        }
+        for name, config in configs.items()
+    }
+    priorities = {
+        name: max((row.priority for row in config.access_rules), default=-1) + 1
+        for name, config in configs.items()
+    }
+    pending: List[Dict[str, Any]] = []
     results: List[SavedRule] = []
     for rule in sorted(rules, key=lambda r: _ORDER[r.action]):
         expression = (rule.expression or "").strip() or None
@@ -1358,27 +1381,7 @@ def save_rules(
             hints=server.hints_for(rule.tool),
             amounts=server.amounts_for(rule.tool),
         )
-        configs = crud_tool_configuration.get_for_server(
-            db,
-            account_id=account_id,
-            tool_name=rule.tool,
-            mcp_server_id=str(server_row.id),
-        )
-        config = next((c for c in configs if not c.managed_agent_id), None)
-        if config is None:
-            config = crud_tool_configuration.create(
-                db,
-                config_in=ToolConfigurationCreate(
-                    tool_name=rule.tool,
-                    account_id=account_id,
-                    tool_source="mcp",
-                    mcp_server_id=str(server_row.id),
-                    is_enabled=True,
-                ),
-            )
-        existing = crud_tool_access_rule.get_multi_by_config(
-            db, config_id=str(config.id), account_id=account_id
-        )
+        config = configs[rule.tool]
         saved = SavedRule(
             tool=rule.tool,
             action=rule.action,
@@ -1386,21 +1389,18 @@ def save_rules(
             status="created",
             summary=summary,
         )
-        if any(
-            (r.condition_expression or None) == expression and r.action == rule.action
-            for r in existing
-        ):
+        key = (expression, rule.action)
+        if key in existing[rule.tool]:
             results.append(saved.model_copy(update={"status": "exists"}))
             continue
-        crud_tool_access_rule.create(
-            db,
-            obj_in={
+        pending.append(
+            {
                 "tool_configuration_id": str(config.id),
                 "account_id": account_id,
                 "action": rule.action,
                 "condition_expression": expression,
                 "condition_type": _detect_condition_type(expression or ""),
-                "priority": len(existing),
+                "priority": priorities[rule.tool],
                 "description": rule.description,
                 "is_enabled": True,
                 "approval_workflow_id": str(workflow.id)
@@ -1408,5 +1408,8 @@ def save_rules(
                 else None,
             },
         )
+        priorities[rule.tool] += 1
+        existing[rule.tool].add(key)
         results.append(saved)
+    crud_tool_access_rule.save_batch(db, rules=pending)
     return results

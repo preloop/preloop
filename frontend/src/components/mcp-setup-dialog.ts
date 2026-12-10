@@ -159,9 +159,19 @@ export class MCPSetupDialog extends LitElement {
   protected willUpdate(changed: Map<PropertyKey, unknown>) {
     if (changed.has('open') && !this.open) {
       this.generation++;
+      this.connections = null;
+      this.connectionError = '';
       this.key = '';
       this.error = '';
       this.pending = false;
+    } else if (
+      changed.has('open') &&
+      this.open &&
+      this.shadowRoot?.querySelector(
+        'sl-details[summary="Connected clients"][open]'
+      )
+    ) {
+      void this.loadConnections();
     }
   }
 
