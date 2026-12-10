@@ -34,6 +34,7 @@ from preloop.models.crud import (
     crud_webauthn_credential,
 )
 from preloop.services.authentication_policy import (
+    AuthenticationPurpose,
     authorize_authentication,
     new_authentication,
     switched_authentication,
@@ -489,6 +490,51 @@ class TestSignInPaths:
         assert event.details["method"] == "password"
         assert PASSWORD not in json.dumps(event.details)
 
+    def test_password_login_after_paired_action(
+        self, api: TestClient, db_session: Session
+    ) -> None:
+        """A scoped channel exchange gives the member no password sign-in exception."""
+        user = _user(db_session, passkey_only=True)
+        context = authorize_authentication(
+            db_session,
+            user,
+            claims={"amr": ["chat"]},
+            purpose="exchange",
+            channel_action=True,
+        )
+        assert context["amr"] == ["chat"]
+        assert not _audit(db_session, user, "auth.passkey_only.login_refused")
+        response = api.post(
+            "/api/v1/auth/token/json",
+            json={"username": user.username, "password": PASSWORD},
+        )
+        assert response.status_code == 401
+        assert response.json()["detail"]["code"] == REFUSED
+        assert "access_token" not in response.json()
+        (event,) = _audit(db_session, user, "auth.passkey_only.login_refused")
+        assert event.details["method"] == "password"
+
+    @pytest.mark.parametrize("purpose", ["exchange", "access"])
+    def test_paired_action_checks_generation(
+        self, db_session: Session, purpose: AuthenticationPurpose
+    ) -> None:
+        """An internal action minted before session revocation is refused."""
+        user = _user(db_session)
+        old_generation = user.non_sso_auth_generation
+        crud_user.set_passkey_only(
+            db_session, user=user, enabled=True, end_sessions=True
+        )
+        with pytest.raises(HTTPException) as refused:
+            authorize_authentication(
+                db_session,
+                user,
+                claims={"amr": ["chat"], "nsg": old_generation},
+                purpose=purpose,
+                channel_action=True,
+            )
+        assert refused.value.status_code == 401
+        assert refused.value.detail == "Session revoked"
+
     @pytest.mark.parametrize("path", ["/api/v1/auth/token/json", "/api/v1/auth/token"])
     def test_wrong_password_reveals_nothing(self, api, db_session, path):
         """protects=the setting is invisible to someone without the password;
@@ -529,12 +575,8 @@ class TestSignInPaths:
         assert response.json()["detail"]["code"] == REFUSED
         assert "access_token" not in response.json()
 
-    def test_chat_exchange_is_refused(self, db_session):
-        """protects=a chat-bridged action cannot act as a passkey-only user;
-        fails_when=the exchange chat_assistant.py performs (amr=chat, purpose
-        exchange) is authorized;
-        no_claim=the chat bridge itself; this calls the same helper with the
-        same claims chat_assistant.py passes before minting its token."""
+    def test_unscoped_chat_exchange_is_refused(self, db_session: Session) -> None:
+        """A chat authentication method alone cannot create a person session."""
         user = _user(db_session, passkey_only=True)
 
         with pytest.raises(HTTPException) as refused:

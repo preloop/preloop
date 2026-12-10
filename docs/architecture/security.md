@@ -464,7 +464,8 @@ Enforcement lives in `preloop.services.authentication_policy`
 | Path | Passkey-only behaviour |
 |---|---|
 | `/auth/token`, `/auth/token/json`, MCP OAuth consent form | Correct password: 401 `password_login_disabled`, no tokens. Wrong password: the usual generic error, so the setting is not revealed |
-| Email link (`/auth/verify-email`), chat exchange, social sign-in | 401 `password_login_disabled`, no tokens |
+| Email link (`/auth/verify-email`), unscoped chat exchange, social sign-in | 401 `password_login_disabled`, no tokens |
+| Paired chat deliveries, reads and votes | Use the existing link and current authorization. Enabling passkey-only requires no relinking. |
 | Account switch from a weaker session | Refused the same way |
 | Password reset | Changes the password, never signs in, never clears the setting |
 | Passkey, SSO (OIDC, SAML) | Unchanged |
@@ -602,10 +603,10 @@ lock. Existing factor holders must prove a strong factor; first-factor setup
 accepts a fresh sign-in so enrollment cannot deadlock.
 
 Paired chat commands use the existing channel principal, resource permissions
-and eligibility checks. Their internal short-lived transport token is an
-paired-channel exchange, not an interactive chat sign-in; only the internal
-broker can select this path. It retains core and edition exchange checks, does
-not trigger an interactive TOTP challenge, and does not grant OTP assurance. Interactive chat sign-in remains challenged.
+and eligibility checks. The broker issues a short-lived token bound to the action's
+HTTP method and path. It checks revocation and the edition's exchange policy.
+The action carries chat assurance. Passkey-only and interactive TOTP checks
+apply to sign-in.
 The legacy OAuth password-consent form redirects enrolled users to console
 sign-in while preserving the authorization request, without exposing a challenge
 in the URL. Password login activity and success audits wait for MFA completion.

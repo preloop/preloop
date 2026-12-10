@@ -319,7 +319,7 @@ class ChatBroker:
             },
             # This is an internal transport for an already paired channel
             # action, not an interactive sign-in or console session exchange.
-            # Keep core revocation/passkey-only and edition exchange checks.
+            # Keep revocation and edition exchange checks.
             purpose="exchange",
             channel_action=True,
         )

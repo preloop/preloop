@@ -164,6 +164,7 @@ def _enforce_core_policy(
     *,
     purpose: AuthenticationPurpose,
     source_ip: str | None,
+    channel_action: bool,
 ) -> None:
     """Apply the core checks that hold with or without a policy plugin.
 
@@ -178,6 +179,12 @@ def _enforce_core_policy(
         and context.get("nsg", 0) < non_sso_generation(user)
     ):
         raise HTTPException(status_code=401, detail="Session revoked")
+    if channel_action:
+        # The broker has already authorized an exact method and route. Its
+        # transport still expires on revocation and carries only chat assurance.
+        if purpose not in {"exchange", "access"} or context.get("amr") != ["chat"]:
+            raise HTTPException(401, "Invalid channel authentication context")
+        return
     methods = list(context.get("amr", []))
     if sign_in_method_allowed(user, methods):
         return
@@ -238,11 +245,14 @@ def authorize_authentication(
                 for key in ("amr", "auth_time", "passkey_uv")
                 if key in bounded
             }
-    _enforce_core_policy(db, user, context, purpose=purpose, source_ip=source_ip)
-    if channel_action and (
-        purpose not in {"exchange", "access"} or context.get("amr") != ["chat"]
-    ):
-        raise HTTPException(401, "Invalid channel authentication context")
+    _enforce_core_policy(
+        db,
+        user,
+        context,
+        purpose=purpose,
+        source_ip=source_ip,
+        channel_action=channel_action,
+    )
     if purpose in {"login", "exchange", "switch"} and not channel_action:
         from preloop.services.mfa import require_challenge
 
