@@ -2583,6 +2583,40 @@ describe('ToolsView – suggested rules', () => {
     expect(generateCall).to.equal(undefined);
   });
 
+  it('applies a rule to the filtered selection without requesting suggestions', async () => {
+    servers = [makeServer('srv-1', '2026-02-01T00:00:00Z')];
+    tools = ['read_record', 'update_record', 'update_label'].map((name) =>
+      makeTool('srv-1', name)
+    );
+    const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
+    await waitUntil(() => !(el as any).loading);
+    el.shadowRoot!.querySelector('tools-editor-component')!.dispatchEvent(
+      new CustomEvent('bulk-server-rule', { detail: 'srv-1' })
+    );
+    await el.updateComplete;
+    const dialog = el.shadowRoot!.querySelector(
+      'sl-dialog[label^="Apply rule"]'
+    )!;
+    const filter = dialog.querySelector('sl-input') as any;
+    filter.value = 'update';
+    filter.dispatchEvent(new Event('sl-input'));
+    await el.updateComplete;
+    const all = dialog.querySelector('sl-checkbox') as any;
+    all.checked = true;
+    all.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    (dialog.querySelector('sl-button[variant=primary]') as HTMLElement).click();
+    await waitUntil(() => suggestionCalls().length > 0);
+    expect(suggestionCalls()).to.have.length(1);
+    const call = suggestionCalls()[0];
+    expect(String(call.args[0])).to.match(/rule-suggestions\/save$/);
+    expect(
+      JSON.parse(String((call.args[1] as RequestInit).body))
+        .rules.map((r: any) => r.tool)
+        .sort()
+    ).to.deep.equal(['update_label', 'update_record']);
+  });
+
   it('opens the suggested rules from a server row and waits longer', async () => {
     servers = [makeServer('srv-1', '2026-02-01T00:00:00Z')];
     tools = [makeTool('srv-1')];

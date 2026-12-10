@@ -467,3 +467,16 @@ The proposer reads its decisions with `list_flow_change_decisions`. After
 the evaluation window closes, the tool computes the same metric over an
 equal window starting at application. The comparison describes an observed
 change and carries the sample size.
+
+## Inbound OAuth client connections
+
+`GET /api/v1/connected-mcp-clients` groups active access and refresh tokens by
+account, membership and OAuth client registration. Account administrators can
+inspect their account's connections. Other members see their own. First use,
+last use and tool-call counts come from observations across token rotations.
+HTTP activity refreshes the timestamp at most once per minute between tool
+calls. Tool dispatch increments the counter on the outer invocation.
+
+`DELETE /api/v1/connected-mcp-clients/{user_id}/{client_id}` revokes the
+membership's access and refresh tokens and consumes its unused authorization
+codes. Revocation and token issuance serialize on the same identity lock.

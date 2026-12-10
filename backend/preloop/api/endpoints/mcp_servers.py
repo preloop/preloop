@@ -65,6 +65,7 @@ from preloop.services.server_rule_suggestions import (
     RuleSuggestionService,
     SavedRule,
     SuggestionError,
+    approval_class,
     save_rules,
 )
 from preloop.services.mcp_tool_discovery import (
@@ -498,6 +499,8 @@ class RuleSuggestionsRequest(BaseModel):
     draft: List[DraftRule] = Field(
         default_factory=list, description="The rules the user is looking at"
     )
+    paged: bool = False
+    start_tool: Optional[str] = None
     wait_seconds: float = Field(
         8.0,
         ge=1.0,
@@ -511,7 +514,7 @@ class RuleSuggestionsRequest(BaseModel):
 class SaveSuggestedRulesRequest(BaseModel):
     """The suggested rules the user kept ticked."""
 
-    rules: List[DraftRule] = Field(..., min_length=1, max_length=50)
+    rules: List[DraftRule] = Field(..., min_length=1, max_length=5000)
     approval_workflow_id: Optional[UUID] = Field(
         None, description="Workflow for approval rules; the default when omitted"
     )
@@ -574,6 +577,14 @@ def suggest_mcp_server_rules(
         return service.empty(plan, None)
     if plan.catalog is not None and plan.instruction is None:
         return service.curated(plan)
+    category = approval_class(plan.instruction)
+    if category:
+        try:
+            return service.classify_tools(
+                plan, category, paged=request.paged, start_tool=request.start_tool
+            )
+        except SuggestionError as exc:
+            return service.empty(plan, str(exc))
     if plan.model is None:
         return service.empty(
             plan,

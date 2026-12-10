@@ -88,6 +88,7 @@ class TestPreloopBearerAuthBackend:
         db = MagicMock()
         token = SimpleNamespace(
             user_id=user.id,
+            account_id=user.account_id,
             client_id="registered-client",
             is_revoked=False,
             expires_at=None,
@@ -116,6 +117,7 @@ class TestPreloopBearerAuthBackend:
         assert context is not None
         assert context.user_id == str(user.id)
         assert context.runtime_principal_type == "mcp_oauth"
+        assert context.oauth_client_id == "registered-client"
         assert context.runtime_principal_name == expected
         caller = attribution_from_user_context(context)
         assert caller.managed_agent_id is None

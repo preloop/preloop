@@ -267,6 +267,12 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
             rule.priority = position if position < index else position + 1
         return index
 
+    def save_batch(self, db: Session, *, rules: list[dict[str, Any]]) -> None:
+        """Commit staged configurations and their new rules as one batch."""
+        if rules:
+            db.execute(self.model.__table__.insert(), rules)
+        db.commit()
+
     def create(self, db: Session, *, obj_in: Dict[str, Any]) -> ToolAccessRule:
         """Create a new access rule.
 

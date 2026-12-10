@@ -1295,6 +1295,9 @@ def _register_control_plane_routes(
         tags=["Trackers"],
         dependencies=[Depends(get_current_active_user)],
     )
+    from preloop.api.endpoints import connected_mcp_clients
+
+    app.include_router(connected_mcp_clients.router, prefix="/api/v1")
     app.include_router(
         mcp_servers.router,
         prefix="/api/v1",

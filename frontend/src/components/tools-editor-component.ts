@@ -1051,6 +1051,10 @@ export class ToolsEditorComponent extends LitElement {
                           >Refresh tools</sl-menu-item
                         >
                         <sl-menu-item
+                          @click=${() => this.dispatchEvent(new CustomEvent('bulk-server-rule', { detail: group.id }))}
+                          >Apply rule to tools</sl-menu-item
+                        >
+                        <sl-menu-item
                           data-action="suggest"
                           aria-label="Suggest rules"
                           data-testid="suggest-server-rules"

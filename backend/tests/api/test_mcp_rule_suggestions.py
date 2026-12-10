@@ -6,6 +6,7 @@ provider is called.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import time
@@ -103,6 +104,7 @@ def _server(
                 name=tool["name"],
                 description=tool["description"],
                 input_schema=tool["input_schema"],
+                annotations=tool.get("annotations"),
                 discovered_at="2026-12-01T00:00:00Z",
             )
         )
@@ -635,3 +637,117 @@ def test_coverage_lines_count_the_rules_the_server_already_has(
         body = _suggest(client, server)
     assert body["reads_line"] is None
     assert "existing rules" in body["otherwise_line"]
+
+
+@pytest.mark.parametrize("annotated", [True, False])
+def test_class_approval_covers_large_server(
+    client: TestClient, db_session: Session, test_user: Any, annotated: bool
+) -> None:
+    """Every write is checked, and reads stay visible in the excluded list."""
+    from fastmcp import Client, FastMCP
+
+    from preloop.services.mcp_tool_discovery import upstream_annotations
+
+    upstream = FastMCP("Record tools")
+
+    def record_operation(record_id: int) -> int:
+        """Return the record identifier for the fixture operation."""
+        return record_id
+
+    for number in range(300):
+        read_only = number % 2 == 0
+        upstream.tool(
+            name=f"operation_{number}",
+            description="Read a record" if read_only else "Update a record",
+            annotations={"readOnlyHint": read_only} if annotated else None,
+        )(record_operation)
+
+    async def inventory() -> List[Dict[str, Any]]:
+        """List the fixture tools over an in-process MCP connection."""
+        async with Client(upstream) as connection:
+            return [
+                {
+                    "name": item.name,
+                    "description": item.description,
+                    "annotations": upstream_annotations(item),
+                    "input_schema": item.input_schema,
+                }
+                for item in await connection.list_tools()
+            ]
+
+    server = _server(
+        db_session, test_user, tools=asyncio.run(inventory()), model=not annotated
+    )
+
+    def classify(plan: Any) -> str:
+        """Return a classification for each tool in the supplied batch."""
+        entries = json.loads(plan.call_kwargs["messages"][1]["content"])
+        labels = json.dumps(
+            {e["name"]: e["description"] == "Update a record" for e in entries}
+        )
+
+        return f"```json\n{labels}\n```"
+
+    options = {
+        "instruction": "All tools that change data should require approval",
+        "paged": True,
+    }
+    rules = []
+    excluded = []
+    started = time.monotonic()
+    with patch(ASK, side_effect=classify) as mock:
+        while True:
+            body = _suggest(client, server, **options)
+            assert body["tool_class"] == "writes"
+            rules.extend(body["rules"])
+            excluded.extend(body["excluded_tools"])
+            if not body["next_tool"]:
+                break
+            options["start_tool"] = body["next_tool"]
+    elapsed = time.monotonic() - started
+    print(
+        f"300 tools, annotations={annotated}: {elapsed:.3f}s, {mock.call_count} calls"
+    )
+    assert {r["tool"] for r in rules} == {f"operation_{i}" for i in range(1, 300, 2)}
+    assert set(excluded) == {f"operation_{i}" for i in range(0, 300, 2)}
+    assert mock.call_count == (0 if annotated else 15)
+    saved = client.post(
+        f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save", json={"rules": rules}
+    )
+    assert saved.status_code == 200, saved.text
+    assert len(saved.json()["results"]) == 150
+
+
+def test_bulk_save_rolls_back_new_configs_on_failure(
+    client: TestClient,
+    db_session: Session,
+    test_user: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed batch leaves no new configs or rules; retrying saves each rule once."""
+    from preloop.models.crud import crud_tool_access_rule, crud_tool_configuration
+
+    server = _server(db_session, test_user)
+    route = f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save"
+    payload = {
+        "rules": [
+            {"tool": t["name"], "action": "require_approval"} for t in BILLING_TOOLS
+        ]
+    }
+
+    def fail_after_staging(db: Session, *, rules: List[Dict[str, Any]]) -> None:
+        """Simulate a failure after the first insert in the transaction."""
+        db.add(models.ToolAccessRule(**rules[0]))
+        db.flush()
+        raise ValueError("Fixture batch failure")
+
+    with monkeypatch.context() as context:
+        context.setattr(crud_tool_access_rule, "save_batch", fail_after_staging)
+        assert client.post(route, json=payload).status_code == 400
+    assert not crud_tool_configuration.get_by_mcp_server(db_session, str(server.id))
+    assert {
+        r["status"] for r in client.post(route, json=payload).json()["results"]
+    } == {"created"}
+    assert {
+        r["status"] for r in client.post(route, json=payload).json()["results"]
+    } == {"exists"}

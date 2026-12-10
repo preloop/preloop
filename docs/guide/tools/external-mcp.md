@@ -800,3 +800,11 @@ If a dispatched tool times out, its outcome may be unknown. Check the provider
 for the result before invoking it again; Preloop does not replay tool calls.
 For self-hosted callback, network, and migration settings, see the
 [upstream OAuth architecture](../../architecture/upstream-mcp-oauth.md).
+
+## Review signed-in clients
+
+Open **Tools → Connect an agent → Connected clients** to see inbound MCP
+sign-ins, the associated users, first and last observed use, and tool-call
+counts. Usage starts when the instance begins recording it. Existing grants
+may show no observed use yet. **Revoke** ends that client's authorization for
+the displayed user. It can connect again by signing in.

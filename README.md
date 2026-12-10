@@ -132,7 +132,7 @@ One Apache 2.0 stack for jobs that teams otherwise buy from several vendors.
 
 | | What it does | Instead of |
 |---|---|---|
-| **[MCP firewall](docs/guide/concepts/safety-layer.md)** | Allow, deny, hold for approval or require a justification on any tool call. Ordered rules in YAML and CEL. Fronts the MCP servers you already use, OAuth ones included. | MCP gateways |
+| **[MCP firewall](docs/guide/concepts/safety-layer.md)** | Allow, deny, hold for approval or require a justification on any tool call. Ordered rules in YAML and CEL. Apply approval rules across a server’s tools and review or revoke signed-in MCP clients. | MCP gateways |
 | **[AI model gateway](docs/guide/concepts/model-gateway.md)** | OpenAI-, Anthropic- and Gemini-compatible endpoints. Allowed-model lists, token accounting, attribution. | LiteLLM, Kong AI |
 | **[Cost and budgets](docs/guide/concepts/cost-analytics.md)** | Spend by model, agent, session, API key and flow. Budgets on the account, a flow, an API key or an agent. A [session optimizer](docs/guide/cost/session-optimization.md) that checks each saving with a replay. | FinOps dashboards, vendor billing exports |
 | **[Human approvals](docs/guide/approvals/notifications.md)** | Phone, watch, Slack, Mattermost, Teams, email, webhook or `preloop approvals`. Agents can also ask you a question with `ask_user`, or with opt-in human items file a question with a kind and a due date and pick the answer up in a later session. | Custom Slack bots |
