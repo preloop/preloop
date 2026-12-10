@@ -17,8 +17,13 @@ import './approval-workflow-dialog';
 import './policy-simulator';
 import type { ApprovalWorkflow } from './tool-card';
 import type { AccessRule, RecentToolCall } from '../api';
-import { getMcpServerCatalogEntry, getRecentToolCalls } from '../api';
 import {
+  DuplicateAccessRuleError,
+  getMcpServerCatalogEntry,
+  getRecentToolCalls,
+} from '../api';
+import {
+  CODE_RULE_GUIDANCE,
   describeRuleSentence,
   schemaPaths,
   splitValues,
@@ -58,6 +63,10 @@ interface SimpleCondition {
   operator: string;
   value: string;
 }
+
+/** Comparisons the simple builder can display as a field, operator and value. */
+const SIMPLE_COMPARISON =
+  /^args\.([\w.]+)\s*(==|!=|>=|<=|>|<)\s*(?:"([^"\\]*)"|'([^'\\]*)'|(-?\d+(?:\.\d+)?)|(true|false))$/;
 
 /** Escape backslashes and quotes for a CEL double-quoted string. */
 export function escapeCelString(value: string): string {
@@ -116,6 +125,7 @@ export class ToolRuleEditor extends LitElement {
   @property({ type: Array }) workflows: ApprovalWorkflow[] = [];
   @property({ type: Object }) features: { [key: string]: boolean | string[] } =
     {};
+  @property({ type: Boolean }) freeFormCode = false;
   @property({ type: Object }) toolSchema: any = null;
   /** MCP server name for an MCP tool; empty for built-in tools. */
   @property({ type: String }) serverName = '';
@@ -138,13 +148,14 @@ export class ToolRuleEditor extends LitElement {
   @state() private _action: 'allow' | 'deny' | 'require_approval' =
     'require_approval';
   @state() private _conditionExpression = '';
-  @state() private _conditionType: 'simple' | 'cel' = 'cel';
   @state() private _description = '';
   @state() private _isEnabled = true;
   @state() private _saving = false;
-  @state() private _error: string | null = null;
+  @state() private _error: string | DuplicateAccessRuleError | null = null;
 
   // Simple condition builder state (OSS: single condition)
+  @state() private _preservedExpression = '';
+  private _originalComparison: SimpleCondition | null = null;
   @state() private _simpleField = '';
   @state() private _simpleOperator = '==';
   @state() private _simpleValue = '';
@@ -547,10 +558,14 @@ export class ToolRuleEditor extends LitElement {
 
   private _initForm() {
     this._initializing = true;
+    this._simpleField = '';
+    this._simpleOperator = '==';
+    this._simpleValue = '';
+    this._preservedExpression = '';
+    this._originalComparison = null;
     if (this.rule) {
       this._action = this.rule.action as 'allow' | 'deny' | 'require_approval';
       this._conditionExpression = this.rule.condition_expression || '';
-      this._conditionType = this.rule.condition_type as 'simple' | 'cel';
       this._description = this.rule.description || '';
       this._isEnabled = this.rule.is_enabled;
 
@@ -583,9 +598,19 @@ export class ToolRuleEditor extends LitElement {
         // OSS mode: try to parse single condition
         const parsed = this._parseSingleCondition(this._conditionExpression);
         if (parsed) {
+          if (SIMPLE_COMPARISON.test(this._conditionExpression.trim()))
+            this._originalComparison = parsed;
           this._simpleField = parsed.field;
           this._simpleOperator = parsed.operator;
           this._simpleValue = parsed.value;
+        }
+        if (
+          this._buildSimpleExpression().trim() !==
+          this._conditionExpression.trim()
+        ) {
+          this._preservedExpression = this._conditionExpression;
+          this._simpleField = '';
+          this._simpleValue = '';
         }
         this._useCelEditor = false;
       } else {
@@ -596,12 +621,8 @@ export class ToolRuleEditor extends LitElement {
     } else {
       this._action = 'require_approval';
       this._conditionExpression = '';
-      this._conditionType = this._hasAdvancedConditions ? 'cel' : 'simple';
       this._description = '';
       this._isEnabled = true;
-      this._simpleField = '';
-      this._simpleOperator = '==';
-      this._simpleValue = '';
       this._conditions = [{ field: '', operator: '==', value: '' }];
       this._conditionOperator = 'AND';
       this._useCelEditor = false;
@@ -639,16 +660,12 @@ export class ToolRuleEditor extends LitElement {
       }
     }
 
-    const match = expr
-      .trim()
-      .match(
-        /^args\.([\w.]+)\s*(==|!=|>=|<=|>|<)\s*(?:"([^"]*)"|(-?\d+(?:\.\d+)?)|(true|false))$/
-      );
+    const match = expr.trim().match(SIMPLE_COMPARISON);
     if (match) {
       return {
         field: match[1],
         operator: match[2],
-        value: match[3] ?? match[4] ?? match[5],
+        value: match[3] ?? match[4] ?? match[5] ?? match[6],
       };
     }
 
@@ -761,7 +778,19 @@ export class ToolRuleEditor extends LitElement {
   }
 
   private _buildSimpleExpression(): string {
-    if (!this._simpleField || !this._simpleValue) return '';
+    if (this._preservedExpression) return this._preservedExpression;
+    const original = this._originalComparison;
+    if (
+      original &&
+      original.field === this._simpleField &&
+      original.operator === this._simpleOperator &&
+      original.value === this._simpleValue
+    ) {
+      return this._conditionExpression;
+    }
+    if (!this._simpleField || !this._simpleValue) {
+      return this.rule?.condition_expression?.trim() === 'true' ? 'true' : '';
+    }
     return this._buildConditionExpression(
       this._simpleField,
       this._simpleOperator,
@@ -1026,16 +1055,31 @@ export class ToolRuleEditor extends LitElement {
     return null;
   }
 
+  private _conditionFields(): Pick<
+    RuleFormData,
+    'condition_expression' | 'condition_type'
+  > {
+    const expression =
+      (this._hasAdvancedConditions
+        ? this._useCelEditor
+          ? this._conditionExpression.trim()
+          : this._buildMultiConditionExpression()
+        : this._buildSimpleExpression()) || null;
+    return {
+      condition_expression: expression,
+      condition_type:
+        this.rule && expression === this.rule.condition_expression
+          ? this.rule.condition_type
+          : expression
+            ? 'cel'
+            : 'simple',
+    };
+  }
+
   private _draftForTest(): Record<string, unknown> {
-    const expression = this._hasAdvancedConditions
-      ? this._useCelEditor
-        ? this._conditionExpression.trim()
-        : this._buildMultiConditionExpression()
-      : this._buildSimpleExpression();
     return {
       action: this._action,
-      condition_expression: expression || null,
-      condition_type: expression ? 'cel' : 'simple',
+      ...this._conditionFields(),
       description: this._description,
       is_enabled: this._isEnabled,
     };
@@ -1047,18 +1091,6 @@ export class ToolRuleEditor extends LitElement {
     if (patternError) {
       this._error = patternError;
       return;
-    }
-    let conditionExpr: string | null = null;
-
-    if (this._hasAdvancedConditions) {
-      if (this._useCelEditor) {
-        conditionExpr = this._conditionExpression.trim() || null;
-      } else {
-        conditionExpr = this._buildMultiConditionExpression() || null;
-      }
-    } else {
-      // OSS simple mode
-      conditionExpr = this._buildSimpleExpression() || null;
     }
 
     // Read the workflow select value directly from the DOM as a safety net
@@ -1077,8 +1109,7 @@ export class ToolRuleEditor extends LitElement {
 
     const formData: RuleFormData = {
       action: this._action,
-      condition_expression: conditionExpr,
-      condition_type: conditionExpr ? 'cel' : 'simple',
+      ...this._conditionFields(),
       description: this._description.trim() || this._globDescriptionFallback(),
       is_enabled: this._isEnabled,
       approval_workflow_id: approvalWorkflowId,
@@ -1093,7 +1124,7 @@ export class ToolRuleEditor extends LitElement {
       this._saving = false;
       this._handleClose();
     };
-    const reject = (message: string) => {
+    const reject = (message: string | DuplicateAccessRuleError) => {
       if (settled) return;
       settled = true;
       this._saving = false;
@@ -1341,7 +1372,7 @@ export class ToolRuleEditor extends LitElement {
       celExpression:
         this._hasAdvancedConditions && this._useCelEditor
           ? this._conditionExpression
-          : undefined,
+          : this._preservedExpression || undefined,
     });
     return html`<p class="rule-sentence" data-testid="rule-sentence">
         ${sentence}
@@ -1746,7 +1777,12 @@ export class ToolRuleEditor extends LitElement {
                 @sl-after-hide=${() => (this._error = null)}
               >
                 <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
-                ${this._error}
+                ${
+                  this._error instanceof DuplicateAccessRuleError
+                    ? html`${this._error.message}
+                        <a href=${this._error.href}>Open existing rule</a>`
+                    : this._error
+                }
               </sl-alert>`
             : ''
         }
@@ -1766,12 +1802,27 @@ export class ToolRuleEditor extends LitElement {
 
         <div class="form-group">
           <label>When does this rule apply?</label>
-          <div class="hint">
-            Pick an argument of the tool and the values to match. Leave it empty
-            to match every call.
-          </div>
-          ${this._renderHintChoices()} ${this._renderConditionEditor()}
-          ${this._renderSentence()}
+          ${
+            this.freeFormCode
+              ? html`<p class="hint code-guidance">${CODE_RULE_GUIDANCE}</p>`
+              : this._preservedExpression
+                ? ''
+                : html`<div class="hint">
+                    Pick an argument of the tool and the values to match. Leave
+                    it empty to match every call.
+                  </div>`
+          }
+          ${
+            this._preservedExpression
+              ? html`<div class="preserved-condition">
+                  <p class="hint">
+                    This saved expression is read-only in the simple editor.
+                  </p>
+                  ${this._renderSentence()}
+                </div>`
+              : html`${this._renderHintChoices()}
+                ${this._renderConditionEditor()} ${this._renderSentence()}`
+          }
         </div>
 
         ${

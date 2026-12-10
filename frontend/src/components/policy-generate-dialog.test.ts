@@ -687,6 +687,54 @@ describe('PolicyGenerateDialog', () => {
   });
 
   // ---------------------------------------------------------------------------
+  it('only offers scoped prompts on one tool and rejects a conditional code draft', async () => {
+    const currentYaml = 'version: "1.0"';
+    const yaml = 'version: "1.0"\ntools: []';
+    let expression = 'args.code.contains("write")';
+    fetchStub.callsFake(async (url: string, init: RequestInit) => {
+      if (url.endsWith('/policies/generate')) {
+        const request = JSON.parse(String(init.body));
+        expect(request.include_current_config).to.equal(true);
+        expect(request.prompt).to.contain('Do not draft argument conditions');
+        return Response.json({
+          yaml,
+          changes: [
+            {
+              tool: 'execute',
+              sentences: [],
+              rules: [{ new: true, expression, action: 'require_approval' }],
+            },
+          ],
+        });
+      }
+      return Response.json({ summary: 'Updated tool rule' });
+    });
+    const el = await fixture<PolicyGenerateDialog>(
+      html`<policy-generate-dialog
+        .open=${true}
+        scopeServer="Code workspace"
+        scopeTool="execute"
+        .currentYaml=${currentYaml}
+        .freeFormCode=${true}
+      ></policy-generate-dialog>`
+    );
+    expect(el.shadowRoot!.querySelector('sl-tab[panel=audit]')).not.to.exist;
+    expect(el.shadowRoot!.querySelector('sl-switch')).not.to.exist;
+    expect(
+      el.shadowRoot!.querySelector('.code-guidance')!.textContent
+    ).to.include('free-form code');
+    const dialog = el as any;
+    dialog._prompt = 'Reads are fine, writes need approval.';
+    await dialog._generate();
+    expect(dialog._error).to.include('tried to match the contents of the code');
+    expect(dialog._generatedYaml).to.equal('');
+    expression = 'true';
+    dialog._prompt = 'Require approval for every call';
+    await dialog._generate();
+    expect(dialog._error).to.equal('');
+    expect(dialog._generatedYaml).to.equal(yaml);
+  });
+
   // Close resets state
   // ---------------------------------------------------------------------------
 

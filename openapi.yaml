@@ -52621,6 +52621,25 @@ components:
       - exit_code
       title: ExitReport
       description: Exit status from the operating system.
+    ExpectedRule:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        action:
+          type: string
+          enum:
+          - allow
+          - require_approval
+          - deny
+          title: Action
+      type: object
+      required:
+      - id
+      - action
+      title: ExpectedRule
+      description: The sole every-call rule a user reviewed before a bulk edit.
     ExtensionAggregate:
       properties:
         agent_kind:
@@ -71320,6 +71339,11 @@ components:
             type: string
           type: array
           title: Excluded Tools
+        excluded_reasons:
+          additionalProperties:
+            type: string
+          type: object
+          title: Excluded Reasons
         uncertain_tools:
           items:
             type: string
@@ -74186,6 +74210,17 @@ components:
           maxItems: 5000
           minItems: 1
           title: Rules
+        expected_rules:
+          anyOf:
+          - additionalProperties:
+              anyOf:
+              - $ref: '#/components/schemas/ExpectedRule'
+              - type: 'null'
+            type: object
+          - type: 'null'
+          title: Expected Rules
+          description: For a bulk edit, the reviewed every-call rule per tool, or
+            null if none.
         approval_workflow_id:
           anyOf:
           - type: string
@@ -74227,6 +74262,7 @@ components:
           type: string
           enum:
           - created
+          - updated
           - exists
           title: Status
         summary:
@@ -79613,6 +79649,10 @@ components:
       description: Counts of stored tool evidence. No values, paths or text.
     ToolRuleIndexRow:
       properties:
+        shadowed:
+          type: boolean
+          title: Shadowed
+          default: false
         managed_agent_name:
           anyOf:
           - type: string
@@ -79621,6 +79661,10 @@ components:
         missing_tool:
           type: boolean
           title: Missing Tool
+          default: false
+        free_form_code:
+          type: boolean
+          title: Free Form Code
           default: false
         upstream_name:
           anyOf:
@@ -79693,6 +79737,10 @@ components:
         missing_tool:
           type: boolean
           title: Missing Tool
+          default: false
+        free_form_code:
+          type: boolean
+          title: Free Form Code
           default: false
         upstream_name:
           anyOf:

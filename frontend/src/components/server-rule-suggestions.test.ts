@@ -229,19 +229,39 @@ describe('ServerRuleSuggestions', () => {
     (
       root.querySelector('[data-testid="suggestions-revise"]') as HTMLElement
     ).click();
-    await waitUntil(() =>
-      root.querySelector(
-        'sl-details[summary="Not sure, treated as changing data"]'
-      )
-    );
-    const uncertain = root.querySelector('sl-details[open] sl-checkbox') as any;
+    await waitUntil(() => root.querySelector('sl-input[label="Find a tool"]'));
+    expect(text(root)).to.contain('Marked read-only by the server');
+    const uncertain = root.querySelector<HTMLInputElement>(
+      '[data-rule-id="update"]'
+    )!;
     expect(uncertain.checked).to.equal(true);
     uncertain.click();
     await el.updateComplete;
     expect(uncertain.checked).to.equal(false);
     expect(
-      root.querySelector('sl-details[summary="1 tool left out"]')?.textContent
-    ).to.include('list_records');
+      text(root.querySelector('[data-testid=suggestions-save]')!)
+    ).to.contain('Save 1 approval rule');
+    const search = root.querySelector('sl-input')!;
+    search.value = 'list_records';
+    search.dispatchEvent(new Event('sl-input'));
+    await el.updateComplete;
+    expect(text(root.querySelector('.coverage')!)).to.contain('list_records');
+    expect(text(root.querySelector('.coverage')!)).not.to.contain(
+      'update_record'
+    );
+    expect(root.querySelector('pre')).to.be.null;
+    expect(
+      text(root.querySelector('[data-testid=suggestions-save]')!)
+    ).to.contain('Save 1 approval rule');
+    search.value = '';
+    search.dispatchEvent(new Event('sl-input'));
+    await el.updateComplete;
+    root
+      .querySelector<HTMLInputElement>('[data-rule-id="refund-small"]')!
+      .click();
+    await el.updateComplete;
+    expect(root.querySelector('sl-details[summary*="follows existing policy"]'))
+      .to.exist;
     expect(
       requests.filter((r) => r.url.endsWith('/rule-suggestions')).at(-1)?.body
         .start_tool
@@ -325,6 +345,26 @@ describe('ServerRuleSuggestions', () => {
     const event = await done;
     expect(event.detail.results).to.deep.equal([]);
     expect(requests.some((r) => r.url.endsWith('/save'))).to.equal(false);
+  });
+
+  it('keeps the explicit manual picker available after a failed suggestion request', async () => {
+    fetchStub.rejects(new Error('Network failed'));
+    const el = await fixture<ServerRuleSuggestions>(
+      html`<server-rule-suggestions authoring server-id="srv-1"
+        ><button slot="pick-tools">
+          Choose tools manually
+        </button></server-rule-suggestions
+      >`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('[role=alert]'));
+    expect(
+      el
+        .shadowRoot!.querySelector<HTMLSlotElement>('slot[name=pick-tools]')!
+        .assignedElements()
+    ).to.have.length(1);
+    expect(text(el.shadowRoot!.querySelector('[role=alert]')!)).to.contain(
+      'Suggestions could not be loaded'
+    );
   });
 
   it('shows no block and reports why when nothing is suggested', async () => {

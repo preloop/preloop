@@ -188,6 +188,29 @@ def test_model_rule_that_passes_every_check_is_offered_unticked(
     assert body["otherwise_line"] == "Everything else runs without approval."
 
 
+def test_server_draft_keeps_normal_rules_and_drops_code_conditions(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    """A matching example cannot validate a predicate over a free-form program."""
+    code_tool = {
+        "name": "execute",
+        "description": "Run code",
+        "input_schema": {"type": "object", "properties": {"code": {"type": "string"}}},
+    }
+    server = _server(db_session, test_user, tools=[*BILLING_TOOLS, code_tool])
+    answer = (
+        GOOD_REFUND_RULE.replace(
+            "rules:\n",
+            "rules:\n  - tool: execute\n    expression: \"args.code == 'edit'\"\n    action: require_approval\n",
+        )
+        + "\n  - label: edit records\n    tool: execute\n    args: {code: edit}\n    expected: require_approval\n"
+    )
+    with patch(ASK, return_value=answer):
+        body = _suggest(client, server, instruction="Review writes")
+    assert [r["tool"] for r in body["rules"]] == ["create_refund"]
+    assert any("free-form code" in reason for reason in body["dropped"])
+
+
 def test_unknown_tool_or_argument_is_dropped(
     client: TestClient, db_session: Session, test_user: Any
 ) -> None:
@@ -689,7 +712,7 @@ def test_stripe_writes_keep_unannotated_tools(
     assert body["excluded_tools"] == []
     assert body["dropped"] == []
     assert body["otherwise_line"] == (
-        "Everything else follows your existing rules, or runs if none apply."
+        "Other calls follow your existing rules and account defaults."
     )
 
 
@@ -746,6 +769,10 @@ def test_class_approval_covers_large_server(
             assert body["tool_class"] == "writes"
             if annotated:
                 assert body["uncertain_tools"] == []
+                assert body["excluded_reasons"] == {
+                    name: "Marked read-only by the server"
+                    for name in body["excluded_tools"]
+                }
             rules.extend(body["rules"])
             excluded.extend(body["excluded_tools"])
             if not body["next_tool"]:
@@ -802,3 +829,59 @@ def test_bulk_save_rolls_back_new_configs_on_failure(
     assert {
         r["status"] for r in client.post(route, json=payload).json()["results"]
     } == {"exists"}
+
+
+def test_bulk_edit_checks_reviewed_rules_and_changes_their_action_atomically(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    """The selected every-call rules change in place after a consistent preview."""
+    from preloop.models.crud import crud_tool_configuration
+
+    server = _server(db_session, test_user)
+    route = f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save"
+    names = ["create_refund", "delete_customer"]
+    rules = [{"tool": name, "action": "require_approval"} for name in names]
+    assert client.post(route, json={"rules": rules}).is_success
+
+    def snapshot() -> dict[str, list[tuple[str, str]]]:
+        """Read the rule identities and actions for each configured tool."""
+        db_session.expire_all()
+        configs = crud_tool_configuration.get_by_mcp_server(db_session, str(server.id))
+        return {
+            c.tool_name: [(str(r.id), r.action) for r in c.access_rules]
+            for c in configs
+        }
+
+    before = snapshot()
+    expected = {
+        name: {"id": rows[0][0], "action": rows[0][1]} for name, rows in before.items()
+    }
+    requested = [{"tool": name, "action": "deny"} for name in names]
+    changed = {**expected, names[1]: {**expected[names[1]], "action": "allow"}}
+    assert (
+        client.post(
+            route, json={"rules": requested, "expected_rules": changed}
+        ).status_code
+        == 400
+    )
+    assert snapshot() == before
+    result = client.post(route, json={"rules": requested, "expected_rules": expected})
+    assert result.is_success, result.text
+    assert [r["status"] for r in result.json()["results"]] == ["updated", "updated"]
+    assert snapshot() == {name: [(rows[0][0], "deny")] for name, rows in before.items()}
+
+    # An existing conditional rule cannot be silently replaced or shadowed.
+    conditional = {"tool": names[0], "action": "allow", "expression": "args.amount > 0"}
+    assert client.post(route, json={"rules": [conditional]}).is_success
+    complex_before = snapshot()
+    rejected = client.post(
+        route,
+        json={
+            "rules": requested,
+            "expected_rules": {
+                name: {**v, "action": "deny"} for name, v in expected.items()
+            },
+        },
+    )
+    assert rejected.status_code == 400
+    assert snapshot() == complex_before

@@ -48,6 +48,7 @@ from preloop.schemas.tool_approval_condition import (
     ConditionTestRequest,
     ConditionTestResponse,
 )
+from preloop.services.mcp_tool_discovery import takes_free_form_code
 from preloop.services.mcp_tool_collisions import (
     warnings_from_loaded,
     exposed_tool_name,
@@ -976,6 +977,9 @@ def _list_tools(account: Account, db: Session) -> List[Dict]:
                     "source_id": str(server.id),
                     "source_name": server.name,
                     "schema": mcp_tool.input_schema,
+                    "free_form_code": takes_free_form_code(
+                        mcp_tool.name, mcp_tool.input_schema
+                    ),
                     "is_enabled": config.is_enabled if config else True,
                     "requires_tracker": False,
                     "required_tracker_types": [],
@@ -2661,6 +2665,7 @@ def _reject_duplicate_access_rule(
     db: Session,
     *,
     config_id: str,
+    tool_name: str,
     account_id: str,
     action: str,
     condition_expression: str | None,
@@ -2678,9 +2683,22 @@ def _reject_duplicate_access_rule(
         exclude_rule_id=exclude_rule_id,
     )
     if existing_id is not None:
+        verb = {
+            "deny": "deny",
+            "allow": "allow",
+            "require_approval": "require approval for",
+        }[action]
+        condition = (condition_expression or "").strip()
+        calls = (
+            f"calls when {condition}" if condition not in {"", "true"} else "every call"
+        )
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"An identical active access rule already exists: {existing_id}",
+            detail={
+                "code": "duplicate_access_rule",
+                "rule_id": str(existing_id),
+                "message": f"{tool_name} already has an active rule to {verb} {calls}.",
+            },
         )
 
 
@@ -2728,6 +2746,7 @@ async def create_access_rule(
         _reject_duplicate_access_rule(
             db,
             config_id=str(config_id),
+            tool_name=config.tool_name,
             account_id=str(account.id),
             action=rule_in.action,
             condition_expression=rule_in.condition_expression,
@@ -2825,18 +2844,24 @@ async def update_access_rule(
     )
     account_id = str(account.id)
     rule = crud_tool_access_rule.get(db, id=rule_id, account_id=account_id)
-    if rule and crud_tool_configuration.get(
-        db, id=str(rule.tool_configuration_id), account_id=account_id, for_update=True
-    ):
+    config = (
+        crud_tool_configuration.get(
+            db,
+            id=str(rule.tool_configuration_id),
+            account_id=account_id,
+            for_update=True,
+        )
+        if rule
+        else None
+    )
+    if rule and config:
         # Refresh after taking the parent lock so concurrent edits cannot leave
         # stale rule fields in this session's identity map.
         rule = crud_tool_access_rule.get(
             db, id=rule_id, account_id=account_id, for_update=True
         )
-    else:
-        rule = None
 
-    if not rule:
+    if not config or not rule:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Access rule not found",
@@ -2853,8 +2878,10 @@ async def update_access_rule(
             detail="Action must be 'allow', 'deny', or 'require_approval'",
         )
 
-    if "condition_expression" in update_data or "condition_type" in update_data:
-        expression = update_data.get("condition_expression", rule.condition_expression)
+    expression = update_data.get("condition_expression", rule.condition_expression)
+    if expression != rule.condition_expression or (
+        update_data.get("condition_type", rule.condition_type) != rule.condition_type
+    ):
         update_data["condition_type"] = _detect_condition_type(expression or "")
 
     _validate_tool_references(
@@ -2867,6 +2894,7 @@ async def update_access_rule(
         _reject_duplicate_access_rule(
             db,
             config_id=str(rule.tool_configuration_id),
+            tool_name=config.tool_name,
             account_id=account_id,
             action=update_data.get("action", rule.action),
             condition_expression=update_data.get(

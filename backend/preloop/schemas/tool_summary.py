@@ -13,6 +13,7 @@ class ToolSummaryResponse(BaseModel):
     """
 
     missing_tool: bool = False
+    free_form_code: bool = False
     upstream_name: str | None = None
     name: str
     description: str
@@ -51,8 +52,10 @@ class ToolRuleIndexRow(BaseModel):
     only, and the full catalogue is several times larger.
     """
 
+    shadowed: bool = False
     managed_agent_name: str | None = None
     missing_tool: bool = False
+    free_form_code: bool = False
     upstream_name: str | None = None
     name: str
     source: Literal["builtin", "mcp", "agent"]

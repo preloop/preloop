@@ -62,6 +62,7 @@ from preloop.plugins.account_hooks import VISIBLE_MCP_SERVER, filter_viewable
 from preloop.services.server_rule_suggestions import (
     NO_SUGGESTIONS,
     DraftRule,
+    ExpectedRule,
     RuleSuggestions,
     RuleSuggestionService,
     SavedRule,
@@ -516,6 +517,10 @@ class SaveSuggestedRulesRequest(BaseModel):
     """The suggested rules the user kept ticked."""
 
     rules: List[DraftRule] = Field(..., min_length=1, max_length=5000)
+    expected_rules: dict[str, ExpectedRule | None] | None = Field(
+        None,
+        description="For a bulk edit, the reviewed every-call rule per tool, or null if none.",
+    )
     approval_workflow_id: Optional[UUID] = Field(
         None, description="Workflow for approval rules; the default when omitted"
     )
@@ -659,6 +664,7 @@ def save_mcp_server_suggested_rules(
             account_id=account_id,
             server_row=server,
             rules=request.rules,
+            expected_rules=request.expected_rules,
             approval_workflow_id=str(request.approval_workflow_id)
             if request.approval_workflow_id
             else None,
@@ -666,16 +672,18 @@ def save_mcp_server_suggested_rules(
     except ValueError as exc:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(exc))
-    created = [r for r in results if r.status == "created"]
-    if created:
+    for operation in ("created", "updated"):
+        changed = [r for r in results if r.status == operation]
+        if not changed:
+            continue
         log_config_change(
             db,
             user=current_user,
             config_type="tool_rule",
-            action="created",
+            action=operation,
             new_value={
                 "server": server.name,
-                "suggested_rules": [r.summary for r in created],
+                "suggested_rules": [r.summary for r in changed],
             },
         )
     return SaveSuggestedRulesResponse(results=results)

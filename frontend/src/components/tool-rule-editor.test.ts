@@ -1,3 +1,4 @@
+import { DuplicateAccessRuleError } from '../api';
 import { html, fixture, expect } from '@open-wc/testing';
 
 import './tool-rule-editor';
@@ -570,6 +571,124 @@ describe('rule save settlement', () => {
     await el.updateComplete;
     expect(closes).to.equal(1);
     expect(editor._saving).to.equal(false);
+  });
+
+  it('shows the existing rule on a duplicate and explains free-form code', async () => {
+    const el = await fixture<ToolRuleEditor>(
+      html`<tool-rule-editor
+        .open=${true}
+        .freeFormCode=${true}
+      ></tool-rule-editor>`
+    );
+    expect(
+      el.shadowRoot!.querySelector('.code-guidance')!.textContent
+    ).to.include('approval for every call');
+    el.addEventListener('save-rule', (event) => {
+      (event as CustomEvent).detail.reject(
+        new DuplicateAccessRuleError('Rule already exists.', 'example-rule')
+      );
+    });
+    (el as any)._handleSave();
+    await el.updateComplete;
+    const link = el.shadowRoot!.querySelector('sl-alert a')!;
+    expect(link.getAttribute('href')).to.equal(
+      '/console/policies?rule=example-rule'
+    );
+    expect(link.textContent).to.equal('Open existing rule');
+  });
+
+  it('keeps an existing complex condition in the simple editor during an action-only update', async () => {
+    const expression =
+      'args.id.startsWith("preview-") && args.id.endsWith("-test")';
+    const rule = {
+      action: 'deny',
+      condition_expression: expression,
+      is_enabled: true,
+    };
+    const el = await fixture<ToolRuleEditor>(
+      html`<tool-rule-editor
+        .open=${true}
+        .rule=${rule}
+        .features=${{}}
+      ></tool-rule-editor>`
+    );
+    const editor = el as any;
+    const draft = editor._draftForTest();
+    expect(draft.condition_expression).to.equal(expression);
+    expect(
+      el.shadowRoot!.querySelector('.preserved-condition')!.textContent
+    ).to.contain(expression);
+    let form;
+    el.addEventListener('save-rule', (event) => {
+      form = (event as CustomEvent).detail.formData;
+    });
+    editor._action = 'allow';
+    editor._handleSave();
+    expect(form).to.include({
+      action: 'allow',
+      condition_expression: expression,
+    });
+    editor._simpleField = 'id';
+    editor._simpleValue = 'prior';
+    editor.rule = { ...rule, condition_expression: null };
+    editor._initForm();
+    expect(editor._draftForTest().condition_expression).to.equal(null);
+  });
+
+  for (const expression of ['TRUE', "record_id == 'preview'"]) {
+    it(`keeps the saved simple evaluator for ${expression} on action-only edits`, async () => {
+      const rule = {
+        action: 'deny',
+        condition_expression: expression,
+        condition_type: 'simple',
+        is_enabled: true,
+      };
+      const el = await fixture<ToolRuleEditor>(
+        html`<tool-rule-editor
+          .open=${true}
+          .rule=${rule}
+          .features=${{}}
+        ></tool-rule-editor>`
+      );
+      const editor = el as any;
+      editor._action = 'allow';
+      const expected = {
+        condition_expression: expression,
+        condition_type: 'simple',
+      };
+      expect(editor._draftForTest()).to.include(expected);
+      let form;
+      el.addEventListener('save-rule', (event) => {
+        form = (event as CustomEvent).detail.formData;
+      });
+      editor._handleSave();
+      expect(form).to.include(expected);
+    });
+  }
+
+  it('can edit a quoted single comparison and keeps its spelling until the condition changes', async () => {
+    const rule = {
+      action: 'deny',
+      condition_expression: "args.id=='preview'",
+      condition_type: 'simple',
+      is_enabled: true,
+    };
+    const el = await fixture<ToolRuleEditor>(
+      html`<tool-rule-editor
+        .open=${true}
+        .rule=${rule}
+        .features=${{}}
+      ></tool-rule-editor>`
+    );
+    const editor = el as any;
+    expect(el.shadowRoot!.querySelector('.simple-condition')).to.exist;
+    expect(editor._draftForTest().condition_expression).to.equal(
+      rule.condition_expression
+    );
+    editor._simpleValue = 'updated';
+    expect(editor._draftForTest().condition_expression).to.equal(
+      'args.id == "updated"'
+    );
   });
 
   it('passes the unsaved condition to the testing panel', async () => {

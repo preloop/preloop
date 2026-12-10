@@ -27,6 +27,24 @@ from preloop.services.mcp_tool_collisions import (
 logger = logging.getLogger(__name__)
 
 
+def takes_free_form_code(name: str, schema: Any) -> bool:
+    """Identify MCP executors with a single free-form program argument."""
+    if name not in {"exec", "execute"} or not isinstance(schema, dict):
+        return False
+    properties = schema.get("properties")
+    if schema.get("type") != "object" or not isinstance(properties, dict):
+        return False
+    if len(properties) != 1 or any(k in schema for k in ("anyOf", "allOf", "oneOf")):
+        return False
+    key, program = next(iter(properties.items()))
+    return (
+        key in {"code", "script"}
+        and isinstance(program, dict)
+        and program.get("type") == "string"
+        and program.keys() <= {"type", "description", "title", "examples", "default"}
+    )
+
+
 def upstream_annotations(tool: Any) -> dict[str, Any] | None:
     """Return an upstream tool's MCP annotations as a JSON-ready dict.
 

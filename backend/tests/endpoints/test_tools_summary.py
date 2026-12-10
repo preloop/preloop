@@ -24,6 +24,7 @@ def catalogue(mocker: Any) -> tuple[Any, ...]:
         models.MCPTool(
             mcp_server_id=server.id,
             name=f"external_{i}",
+            shadowed=i == 1,
             description="External tool",
             input_schema={
                 "type": "object",
@@ -186,6 +187,8 @@ def test_rules_index_carries_policy_state_without_descriptions(
     assert set(row) == {
         "name",
         "upstream_name",
+        "shadowed",
+        "free_form_code",
         "missing_tool",
         "managed_agent_name",
         "source",
@@ -197,6 +200,7 @@ def test_rules_index_carries_policy_state_without_descriptions(
         "has_approval_condition",
         "access_rules",
     }
+    assert next(r for r in index if r.name == "external_1").shadowed
     assert row["upstream_name"] == "external_0"
     assert row["missing_tool"] is False
     assert row["is_enabled"] is False
@@ -339,7 +343,11 @@ async def test_create_access_rule_rejects_an_active_duplicate(
             **kwargs, rule_in=rule.model_copy(update={"priority": 2})
         )
     assert conflict.value.status_code == 409
-    assert first.id in conflict.value.detail
+    assert conflict.value.detail == {
+        "code": "duplicate_access_rule",
+        "rule_id": first.id,
+        "message": "example already has an active rule to deny every call.",
+    }
     rules = tools.crud_tool_access_rule.get_multi_by_config(
         db_session, config_id=str(config.id), account_id=str(account.id)
     )
@@ -409,13 +417,55 @@ async def test_update_access_rule_rejects_an_active_duplicate(
             else tools.AccessRuleUpdate(action="deny"),
         )
     assert conflict.value.status_code == 409
-    assert first.id in conflict.value.detail
+    assert conflict.value.detail == {
+        "code": "duplicate_access_rule",
+        "rule_id": first.id,
+        "message": "example already has an active rule to deny every call.",
+    }
     updated = await tools.update_access_rule(
         **kwargs,
         rule_id=UUID(first.id),
         rule_in=tools.AccessRuleUpdate(description="Example rule"),
     )
     assert updated.description == "Example rule"
+
+
+@pytest.mark.asyncio
+async def test_editing_action_keeps_the_saved_condition_evaluator(
+    db_session: Session, test_user: models.User
+) -> None:
+    """A method name inside a literal is still a simple field comparison."""
+    from preloop.models.schemas import ToolConfigurationCreate
+
+    account = test_user.account
+    config = tools.crud_tool_configuration.create(
+        db_session,
+        config_in=ToolConfigurationCreate(
+            account_id=str(account.id), tool_name="example", tool_source="builtin"
+        ),
+    )
+    expression = 'record_id == "example.contains(value)"'
+    rule = tools.crud_tool_access_rule.create(
+        db_session,
+        obj_in={
+            "tool_configuration_id": config.id,
+            "account_id": account.id,
+            "action": "deny",
+            "condition_type": "simple",
+            "condition_expression": expression,
+        },
+    )
+    saved = await tools.update_access_rule(
+        rule_id=rule.id,
+        account=account,
+        current_user=test_user,
+        db=db_session,
+        rule_in=tools.AccessRuleUpdate(
+            action="allow", condition_expression=expression, condition_type="simple"
+        ),
+    )
+    assert saved.condition_type == "simple"
+    assert saved.condition_expression == expression
 
 
 @pytest.mark.asyncio
@@ -480,3 +530,31 @@ async def test_insert_rule_before_prompting_approval(
         **kwargs, rule_in=failing.model_copy(update={"before_rule_action": "deny"})
     )
     assert exception.priority == 0
+
+
+@pytest.mark.parametrize(
+    ("name", "properties", "expected"),
+    [
+        ("execute", {"code": {"type": "string"}}, True),
+        ("exec", {"script": {"type": "string"}}, True),
+        ("search", {"code": {"type": "string"}}, False),
+        ("execute_job", {"code": {"type": "string"}}, False),
+        ("exec", {"command": {"type": "string"}}, False),
+        ("execute", {"code": {"type": "string", "enum": ["list"]}}, False),
+        ("execute", {"code": {"type": "object"}}, False),
+        ("execute", {"code": {"type": "string"}, "action": {}}, False),
+    ],
+)
+def test_only_code_executors_with_a_free_form_program_are_marked(
+    catalogue: tuple[Any, ...], name: str, properties: dict[str, Any], expected: bool
+) -> None:
+    """Summaries and the rule index use the upstream schema despite prefixes."""
+    account, servers, batch, _, _ = catalogue
+    servers[1].tool_prefix = "demo"
+    tool = batch.return_value[1]
+    tool.name = name
+    tool.input_schema = {"type": "object", "properties": properties}
+    for listing in (tools.list_tool_summaries, tools.list_tool_rules):
+        rows = listing(account=account, current_user=MagicMock(), db=MagicMock())
+        row = next(item for item in rows if item.name == f"demo_{name}")
+        assert row.free_form_code is expected

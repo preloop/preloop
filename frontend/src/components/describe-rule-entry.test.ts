@@ -21,11 +21,12 @@ describe('Describe a rule from a tool', () => {
     const button = el.shadowRoot!.querySelector(
       '[data-testid="describe-tool-rule"]'
     ) as HTMLElement;
-    expect(button.textContent).to.contain('Describe a rule');
+    expect(button.textContent).to.contain('Write a rule for this tool');
     button.click();
     expect(detail).to.deep.equal({
       serverName: 'stripe',
       toolName: 'stripe_api_write',
+      freeFormCode: false,
     });
   });
 

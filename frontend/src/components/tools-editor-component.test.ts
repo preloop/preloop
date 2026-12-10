@@ -120,7 +120,9 @@ describe('ToolsEditorComponent – MCP server actions', () => {
       'sl-menu-item[data-action="suggest"]'
     ) as HTMLElement | null;
     expect(magic).to.exist;
-    expect(magic!.getAttribute('aria-label')).to.equal('Suggest rules');
+    expect(magic!.textContent).to.contain('Write rules for multiple tools');
+    expect(el.shadowRoot!.querySelector('[data-testid=describe-server-rule]'))
+      .to.be.null;
     refresh!.click();
 
     expect(events).to.deep.equal(['scan-server']);
