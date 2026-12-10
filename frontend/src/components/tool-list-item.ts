@@ -524,6 +524,9 @@ export class ToolListItem extends LitElement {
       if (!configId) {
         await createToolConfiguration({
           tool_name: this.tool.name,
+          upstream_name: this.tool.upstream_name,
+          mcp_server_id: this.tool.source_id,
+          account_id: '',
           tool_source: this.tool.source || 'builtin',
           is_enabled: this.tool.is_enabled !== false,
           justification_mode:

@@ -18,6 +18,7 @@ import {
   toolIsAvailable,
   type ServerOrigin,
   type ToolSort,
+  toolRowKey,
 } from '../utils/tools-organisation';
 
 export type ToolWithRules = Omit<Tool, 'access_rules'> & {
@@ -181,7 +182,7 @@ export class ToolsEditorComponent extends LitElement {
       const catalogKey = JSON.stringify(
         this._getToolGroups().map((group) => [
           group.id,
-          ...group.tools.map((tool) => this._getToolKey(tool)),
+          ...group.tools.map((tool) => toolRowKey(tool)),
         ])
       );
       if (catalogKey !== this.pageCatalogKey) this.pageIndex = 0;
@@ -365,14 +366,6 @@ export class ToolsEditorComponent extends LitElement {
       border-bottom: 1px solid var(--sl-color-neutral-200);
     }
   `;
-
-  private _getToolKey(tool: {
-    name: string;
-    source: string;
-    source_id?: string | null;
-  }): string {
-    return `${tool.name}-${tool.source}-${tool.source_id || 'none'}`;
-  }
 
   private _getToolGroups(): ToolGroup[] {
     const groups =
@@ -592,7 +585,7 @@ export class ToolsEditorComponent extends LitElement {
   }
 
   private _handleToggleExpand(e: CustomEvent) {
-    const key = this._getToolKey(e.detail.tool);
+    const key = toolRowKey(e.detail.tool);
     const updated = new Set(this.expandedTools);
     if (updated.has(key)) {
       updated.delete(key);
@@ -739,9 +732,7 @@ export class ToolsEditorComponent extends LitElement {
   } {
     // Sort on the rules and switch state in effect here, then hand back
     // the original tool objects.
-    const byKey = new Map(
-      group.tools.map((tool) => [this._getToolKey(tool), tool])
-    );
+    const byKey = new Map(group.tools.map((tool) => [toolRowKey(tool), tool]));
     const sorted = sortTools(
       group.tools.map((tool) => ({
         ...tool,
@@ -755,14 +746,18 @@ export class ToolsEditorComponent extends LitElement {
       this._toolUsage(),
       this.query,
       group.name
-    ).map((tool) => byKey.get(this._getToolKey(tool))!);
-    const available = sorted.filter(toolIsAvailable);
-    const unavailable = sorted.filter((tool) => !toolIsAvailable(tool));
+    ).map((tool) => byKey.get(toolRowKey(tool))!);
+    const visible = sorted.filter(
+      (tool) => tool.missing_tool || toolIsAvailable(tool)
+    );
+    const unavailable = sorted.filter(
+      (tool) => !tool.missing_tool && !toolIsAvailable(tool)
+    );
     const fold =
       unavailable.length > 0 &&
-      available.length > 0 &&
+      visible.length > 0 &&
       !this.showUnavailable.has(group.id);
-    const listed = fold ? available : [...available, ...unavailable];
+    const listed = fold ? visible : [...visible, ...unavailable];
     const rows =
       this.showAllGroups.has(group.id) || listed.length <= GROUP_TOOL_LIMIT
         ? listed
@@ -1093,7 +1088,7 @@ export class ToolsEditorComponent extends LitElement {
                           </div>`
                         : repeat(
                             visibleTools,
-                            (tool) => this._getToolKey(tool),
+                            (tool) => toolRowKey(tool),
                             (tool) => {
                               // determine rules
                               const hasScopedRules =
@@ -1136,7 +1131,7 @@ export class ToolsEditorComponent extends LitElement {
                                   .policies=${this.approvalPolicies}
                                   .features=${this.features}
                                   .expanded=${this.expandedTools.has(
-                                    this._getToolKey(tool)
+                                    toolRowKey(tool)
                                   )}
                                   @toggle-expand=${this._handleToggleExpand}
                                 ></tool-list-item>

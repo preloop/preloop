@@ -478,7 +478,9 @@ preloop mcp-servers update newer --tool-prefix crm   # read_scope becomes crm_re
 preloop mcp-servers update newer --tool-prefix ""    # clear it
 ```
 
-The prefixed name is the name everywhere: listing, routing, access rules, tool configuration and policy YAML (`tool: crm_read_scope`). The upstream server still receives `read_scope`. A prefix is lowercase `[a-z0-9_]`, at most 32 characters, and the resulting name must be a valid MCP tool name (at most 128 characters from `A-Z a-z 0-9 _ - .`); a tool whose resulting name is invalid is not exposed and gets a warning. Changing a prefix renames the tools agents see, so update prompts and rules that use the old names. Preloop never sets a prefix for you.
+Agents call the published name, such as `crm_read_scope`. Preloop binds the tool configuration, rules, and approval workflows to the server ID and upstream name (`read_scope`). Adding, editing, or clearing a prefix keeps these settings. Update any agent prompts that mention the previous published name.
+
+A prefix accepts up to 32 lowercase letters, digits, or underscores. The published tool name must be at most 128 characters from `A-Z a-z 0-9 _ - .`. The console shows a warning for invalid names. After a successful rescan, Tools and Policies also identify rules whose upstream tool is missing. If the upstream introduces a replacement under a new name, review its behavior before assigning rules to it.
 
 Servers shared into the account by another account rank after the account's own servers.
 

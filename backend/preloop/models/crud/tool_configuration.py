@@ -48,6 +48,7 @@ class CRUDToolConfiguration(CRUDBase[models.ToolConfiguration]):
         tool_source: str,
         mcp_server_id: Optional[str],
         managed_agent_id: Optional[str],
+        upstream_name: Optional[str] = None,
     ) -> Optional[models.ToolConfiguration]:
         """Get the configuration occupying this exact tool and agent scope."""
         return db.execute(
@@ -58,6 +59,7 @@ class CRUDToolConfiguration(CRUDBase[models.ToolConfiguration]):
                     "tool_source": tool_source,
                     "mcp_server_id": mcp_server_id,
                     "managed_agent_id": managed_agent_id,
+                    "upstream_name": upstream_name,
                 }
             )
         ).scalar_one_or_none()
@@ -349,7 +351,12 @@ class CRUDToolConfiguration(CRUDBase[models.ToolConfiguration]):
         )
 
     def prepare_server_rules(
-        self, db: Session, *, account_id: str, server_id: str, tool_names: list[str]
+        self,
+        db: Session,
+        *,
+        account_id: str,
+        server_id: str,
+        upstream_names: dict[str, str],
     ) -> dict[str, models.ToolConfiguration]:
         """Get or create global configs and lock them until the caller saves the rules."""
         rows = [
@@ -358,9 +365,10 @@ class CRUDToolConfiguration(CRUDBase[models.ToolConfiguration]):
                 "tool_source": "mcp",
                 "mcp_server_id": server_id,
                 "tool_name": name,
+                "upstream_name": upstream_names[name],
                 "is_enabled": True,
             }
-            for name in sorted(set(tool_names))
+            for name in sorted(upstream_names)
         ]
         if not rows:
             return {}
@@ -372,7 +380,7 @@ class CRUDToolConfiguration(CRUDBase[models.ToolConfiguration]):
                 self.model.mcp_server_id == server_id,
                 self.model.tool_source == "mcp",
                 self.model.managed_agent_id.is_(None),
-                self.model.tool_name.in_(tool_names),
+                self.model.upstream_name.in_(upstream_names.values()),
             )
             .options(
                 selectinload(
@@ -385,7 +393,10 @@ class CRUDToolConfiguration(CRUDBase[models.ToolConfiguration]):
             .with_for_update()
             .execution_options(populate_existing=True)
         )
-        return {config.tool_name: config for config in configs}
+        by_upstream = {config.upstream_name: config for config in configs}
+        return {
+            name: by_upstream[upstream] for name, upstream in upstream_names.items()
+        }
 
     def get_by_mcp_server(
         self, db: Session, mcp_server_id: str
@@ -518,7 +529,11 @@ def _same_scope_stmt(values: dict[str, Any]) -> Any:
     cfg = models.ToolConfiguration
     return select(cfg).where(
         cfg.account_id == values["account_id"],
-        cfg.tool_name == values["tool_name"],
+        (
+            cfg.upstream_name == values["upstream_name"]
+            if values.get("upstream_name") and values.get("mcp_server_id")
+            else cfg.tool_name == values["tool_name"]
+        ),
         cfg.tool_source == values.get("tool_source", "builtin"),
         cfg.mcp_server_id.is_not_distinct_from(values.get("mcp_server_id")),
         cfg.managed_agent_id.is_not_distinct_from(values.get("managed_agent_id")),
@@ -676,11 +691,38 @@ def _route_query(
     tool_name: str,
     tool_source: str,
     mcp_server_id: Optional[Any] = None,
+    upstream_name: Optional[str] = None,
+    builtin_alias: Optional[str] = None,
 ) -> Any:
     """Select only this dispatch route; never borrow a same-name tool's rules."""
+    cfg = models.ToolConfiguration
+    if builtin_alias and tool_source == "builtin" and mcp_server_id is None:
+        # Keep an empty tracking row from masking a configured spelling.
+        from sqlalchemy import or_
+
+        configured = or_(
+            cfg.approval_workflow_id.is_not(None),
+            cfg.access_rules.any(models.ToolAccessRule.is_enabled.is_(True)),
+        )
+        return (
+            select(cfg)
+            .where(
+                cfg.account_id == account_id,
+                cfg.tool_source == "builtin",
+                cfg.mcp_server_id.is_(None),
+                cfg.managed_agent_id.is_(None),
+                cfg.tool_name.in_((tool_name, builtin_alias)),
+            )
+            .order_by(configured.desc(), (cfg.tool_name == tool_name).desc())
+            .limit(1)
+        )
     return select(models.ToolConfiguration).where(
         models.ToolConfiguration.account_id == account_id,
-        models.ToolConfiguration.tool_name == tool_name,
+        (
+            models.ToolConfiguration.upstream_name == upstream_name
+            if upstream_name is not None and tool_source == "mcp" and mcp_server_id
+            else models.ToolConfiguration.tool_name == tool_name
+        ),
         models.ToolConfiguration.tool_source == tool_source,
         models.ToolConfiguration.mcp_server_id == mcp_server_id,
         models.ToolConfiguration.managed_agent_id.is_(None),

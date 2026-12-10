@@ -94,37 +94,21 @@ async def scan_mcp_server_tools(
             f"Discovered {len(discovered_tools)} tools from server {mcp_server.name}"
         )
 
-        # Get existing tools for this server using CRUD layer
-        existing_tools = crud_mcp_tool.get_by_server(db, server_id=mcp_server_id)
-        existing_tool_names = {tool.name for tool in existing_tools}
-
-        # Track new and updated tools
-        new_tools = []
-        updated_count = 0
-
         discovered_at = datetime.utcnow().isoformat()
-
-        for tool in discovered_tools:
-            if tool.name in existing_tool_names:
-                # Update existing tool
-                existing_tool = next(t for t in existing_tools if t.name == tool.name)
-                existing_tool.description = tool.description
-                existing_tool.input_schema = tool.input_schema
-                existing_tool.annotations = upstream_annotations(tool)
-                existing_tool.discovered_at = discovered_at
-                updated_count += 1
-            else:
-                # Create new tool
-                new_tool = MCPTool(
-                    mcp_server_id=mcp_server_id,
-                    name=tool.name,
-                    description=tool.description,
-                    input_schema=tool.input_schema,
-                    annotations=upstream_annotations(tool),
-                    discovered_at=discovered_at,
-                )
-                db.add(new_tool)
-                new_tools.append(new_tool)
+        crud_mcp_tool.replace_inventory(
+            db,
+            server_id=mcp_server_id,
+            tools=[
+                {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "input_schema": tool.input_schema,
+                    "annotations": upstream_annotations(tool),
+                    "discovered_at": discovered_at,
+                }
+                for tool in discovered_tools
+            ],
+        )
 
         # Update server scan timestamp and status
         mcp_server.last_scan_at = discovered_at
@@ -139,8 +123,7 @@ async def scan_mcp_server_tools(
         recompute_and_audit(db, str(mcp_server.account_id), user)
 
         logger.info(
-            f"Scan complete for {mcp_server.name}: "
-            f"{len(new_tools)} new tools, {updated_count} updated tools"
+            f"Scan complete for {mcp_server.name}: {len(discovered_tools)} tools"
         )
 
         # Return all tools for this server using CRUD layer
@@ -148,6 +131,7 @@ async def scan_mcp_server_tools(
         return all_tools
 
     except Exception as e:
+        db.rollback()
         # Update server with error status
         was_healthy = mcp_server.status != "error"
         mcp_server.status = "error"
@@ -217,9 +201,9 @@ def _get_proxied_tools_sync(
         db, account_id=account_id, tool_source="mcp"
     )
 
-    # Build a map of (tool_name, server_id) -> is_enabled
+    # Key enablement by the same upstream identity used at dispatch.
     config_map = {
-        (tc.tool_name, str(tc.mcp_server_id)): tc.is_enabled for tc in tool_configs
+        (tc.upstream_name, str(tc.mcp_server_id)): tc.is_enabled for tc in tool_configs
     }
 
     # First-wins per exposed name (#1135): servers come own-first, each by
@@ -242,8 +226,7 @@ def _get_proxied_tools_sync(
                 server.name,
             )
             continue
-        # Configuration is keyed by the exposed name and the server.
-        is_enabled = config_map.get((exposed_name, str(server.id)), True)
+        is_enabled = config_map.get((tool.name, str(server.id)), True)
         if is_enabled:
             proxied_tools.append((server, tool))
         else:

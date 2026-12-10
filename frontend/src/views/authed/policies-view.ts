@@ -94,7 +94,20 @@ import {
 type ModelIOFormAction = 'allow' | 'deny' | 'require_approval' | 'notify';
 
 // Types for tool access rules
+function toolOptionValue(tool: ToolRuleIndexRow): string {
+  if (tool.missing_tool && tool.config_id)
+    return JSON.stringify(['retired', tool.config_id]);
+  return tool.source === 'mcp' && tool.source_id
+    ? JSON.stringify([tool.source_id, tool.upstream_name ?? tool.name])
+    : tool.source === 'agent'
+      ? JSON.stringify(['agent', tool.name])
+      : tool.name;
+}
+
 interface ToolAccessRule {
+  missingTool?: boolean;
+  managedAgentName?: string | null;
+  toolValue: string;
   toolName: string;
   source: string;
   sourceId: string | null;
@@ -1107,6 +1120,9 @@ export class PoliciesView extends LitElement {
         if (accessRules.length > 0) {
           return accessRules.map((rule) => ({
             toolName: tool.name,
+            missingTool: tool.missing_tool,
+            managedAgentName: tool.managed_agent_name,
+            toolValue: toolOptionValue(tool),
             source: tool.source,
             sourceId: tool.source_id,
             sourceName: tool.source_name,
@@ -1125,6 +1141,9 @@ export class PoliciesView extends LitElement {
         return [
           {
             toolName: tool.name,
+            missingTool: tool.missing_tool,
+            managedAgentName: tool.managed_agent_name,
+            toolValue: toolOptionValue(tool),
             source: tool.source,
             sourceId: tool.source_id,
             sourceName: tool.source_name,
@@ -1252,7 +1271,7 @@ export class PoliciesView extends LitElement {
       this._modelIOForm = {
         ...this._emptyModelIOForm(),
         ruleType: 'tool',
-        toolName: toolRule.toolName,
+        toolName: toolRule.toolValue,
         action: toolRule.action,
         toolExpression:
           toolRule.condition && toolRule.condition !== '(condition set)'
@@ -1556,7 +1575,9 @@ export class PoliciesView extends LitElement {
       this._ruleDialogError = 'Notify is only available for model text rules.';
       return;
     }
-    const tool = this._tools.find((item) => item.name === form.toolName);
+    const tool = this._tools.find(
+      (item) => toolOptionValue(item) === form.toolName
+    );
     if (!tool) {
       this._ruleDialogError = 'Choose a tool';
       return;
@@ -1567,6 +1588,7 @@ export class PoliciesView extends LitElement {
       if (!configId) {
         const created = await createToolConfiguration({
           tool_name: tool.name,
+          upstream_name: tool.upstream_name,
           tool_source: tool.source,
           mcp_server_id: tool.source_id,
           is_enabled: action !== 'deny',
@@ -2519,7 +2541,7 @@ export class PoliciesView extends LitElement {
           Boolean(rule.condition)
       )
       .map((rule) => ({
-        key: `tool:${rule.toolName}:${rule.accessRuleId || 'config'}`,
+        key: `tool:${rule.toolValue}:${rule.accessRuleId || 'config'}`,
         kind: 'tools' as const,
         target: `tool:${rule.toolName}`,
         id: rule.toolName,
@@ -2751,6 +2773,14 @@ export class PoliciesView extends LitElement {
                         <div class="access-rule-info">
                           <div class="access-rule-name">${rule.id}</div>
                           <div class="access-rule-source">${rule.target}</div>
+                          ${
+                            rule.toolRule?.missingTool
+                              ? html`<div>
+                                  Rule for a tool that no longer
+                                  exists${rule.toolRule.managedAgentName ? ' · ' + rule.toolRule.managedAgentName : ''}
+                                </div>`
+                              : nothing
+                          }
                         </div>
                         <div class="access-rule-actions">
                           <!-- A decision is a state, so a tint (DESIGN.md
@@ -2887,8 +2917,9 @@ export class PoliciesView extends LitElement {
                   >
                     ${this._tools.map(
                       (tool) =>
-                        html`<sl-option value=${encodeURIComponent(tool.name)}
-                          >${tool.name}</sl-option
+                        html`<sl-option
+                          value=${encodeURIComponent(toolOptionValue(tool))}
+                          >${tool.name}${tool.source === 'mcp' ? ' · ' + tool.source_name : ''}${tool.managed_agent_name ? ' · ' + tool.managed_agent_name : ''}</sl-option
                         >`
                     )}
                   </sl-select>

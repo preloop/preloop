@@ -12,6 +12,8 @@ class ToolSummaryResponse(BaseModel):
     agents. Access rules remain available for list filtering and policy editing.
     """
 
+    missing_tool: bool = False
+    upstream_name: str | None = None
     name: str
     description: str
     source: Literal["builtin", "mcp", "agent"]
@@ -49,6 +51,9 @@ class ToolRuleIndexRow(BaseModel):
     only, and the full catalogue is several times larger.
     """
 
+    managed_agent_name: str | None = None
+    missing_tool: bool = False
+    upstream_name: str | None = None
     name: str
     source: Literal["builtin", "mcp", "agent"]
     source_id: str | None

@@ -95,6 +95,12 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
         )
         if invalid:
             raise MCPServerAuthConfigError(invalid)
+        new_name = changes.get("name", server.name)
+        new_prefix = changes.get("tool_prefix", server.tool_prefix)
+        if (new_name, new_prefix) != (server.name, server.tool_prefix):
+            from .mcp_tool_references import rename_references
+
+            rename_references(db, server, new_name, new_prefix)
         for key, value in changes.items():
             setattr(server, key, value)
         changed = (
@@ -316,7 +322,7 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
                 and_(
                     config.account_id == UUID(str(account_id)),
                     config.tool_source == "mcp",
-                    config.tool_name == tool_name,
+                    config.upstream_name == models.MCPTool.name,
                     config.mcp_server_id == self.model.id,
                 ),
             )

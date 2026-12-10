@@ -96,6 +96,7 @@ import {
   searchRank,
   toolHasRules,
   type ToolSort,
+  toolRowKey,
 } from '../../utils/tools-organisation';
 import type {
   ToolSectionsState,
@@ -954,14 +955,6 @@ export class ToolsView extends LitElement {
     return tools;
   }
 
-  private _getToolKey(tool: {
-    name: string;
-    source: string;
-    source_id?: string | null;
-  }): string {
-    return `${tool.name}-${tool.source}-${tool.source_id || 'none'}`;
-  }
-
   private _getServerTools(serverId: string): ToolWithRules[] {
     return this.tools.filter(
       (tool) => tool.source === 'mcp' && tool.source_id === serverId
@@ -1113,7 +1106,7 @@ export class ToolsView extends LitElement {
 
     try {
       this.tools = this.tools.map((t) => {
-        if (this._getToolKey(t) === this._getToolKey(tool)) {
+        if (toolRowKey(t) === toolRowKey(tool)) {
           return { ...t, is_enabled: isEnabled };
         }
         return t;
@@ -1126,13 +1119,14 @@ export class ToolsView extends LitElement {
       } else {
         const config = await createToolConfiguration({
           tool_name: tool.name,
+          upstream_name: tool.upstream_name,
           tool_source: tool.source,
           mcp_server_id: tool.source_id,
           is_enabled: isEnabled,
           account_id: '',
         });
         this.tools = this.tools.map((t) => {
-          if (this._getToolKey(t) === this._getToolKey(tool)) {
+          if (toolRowKey(t) === toolRowKey(tool)) {
             return { ...t, config_id: config.id };
           }
           return t;
@@ -1175,13 +1169,14 @@ export class ToolsView extends LitElement {
       if (!configId) {
         const config = await createToolConfiguration({
           tool_name: tool.name,
+          upstream_name: tool.upstream_name,
           tool_source: tool.source,
           mcp_server_id: tool.source_id,
           account_id: '',
         });
         configId = config.id;
         this.tools = this.tools.map((t) => {
-          if (this._getToolKey(t) === this._getToolKey(tool)) {
+          if (toolRowKey(t) === toolRowKey(tool)) {
             return { ...t, config_id: configId };
           }
           return t;

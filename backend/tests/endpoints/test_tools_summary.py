@@ -185,6 +185,9 @@ def test_rules_index_carries_policy_state_without_descriptions(
     row = next(r for r in index if r.name == "external_0").model_dump()
     assert set(row) == {
         "name",
+        "upstream_name",
+        "missing_tool",
+        "managed_agent_name",
         "source",
         "source_id",
         "source_name",
@@ -194,6 +197,8 @@ def test_rules_index_carries_policy_state_without_descriptions(
         "has_approval_condition",
         "access_rules",
     }
+    assert row["upstream_name"] == "external_0"
+    assert row["missing_tool"] is False
     assert row["is_enabled"] is False
     assert row["has_approval_condition"] is True
     assert row["access_rules"][0]["condition_expression"] == "amount > 10"

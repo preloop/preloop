@@ -460,6 +460,7 @@ class TestGetAllEnabledProxiedTools:
         # Mock tool configuration (tool2 is disabled)
         config = MagicMock(spec=ToolConfiguration)
         config.tool_name = "tool2"
+        config.upstream_name = "tool2"
         config.mcp_server_id = server.id
         config.is_enabled = False
 
