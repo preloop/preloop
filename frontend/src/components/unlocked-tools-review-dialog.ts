@@ -1,3 +1,4 @@
+import './tool-description';
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { Router } from '../router';
@@ -343,7 +344,11 @@ export class UnlockedToolsReviewDialog extends LitElement {
                               }}
                             ></sl-switch>
                           </div>
-                          <div class="tool-desc">${row.tool.description}</div>
+                          <tool-description
+                            class="tool-desc"
+                            .description=${row.tool.description}
+                            .toolName=${row.tool.name}
+                          ></tool-description>
                         </div>
                       `
                     )}

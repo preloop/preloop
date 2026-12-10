@@ -1,4 +1,4 @@
-import { marked } from 'marked';
+import { marked, Marked } from 'marked';
 import DOMPurify from 'dompurify';
 
 /**
@@ -43,6 +43,27 @@ const UNTRUSTED_TAGS = [
   'th',
   'td',
 ];
+
+const toolMarkdown = new Marked({
+  breaks: true,
+  renderer: {
+    html: () => '',
+    image: () => '',
+    link(token) {
+      return this.parser.parseInline(token.tokens);
+    },
+  },
+});
+
+/** Tool descriptions support Markdown structure, with links rendered as text. */
+export function renderToolMarkdown(text: string): string {
+  return DOMPurify.sanitize(toolMarkdown.parse(text, { async: false }), {
+    ALLOWED_TAGS: UNTRUSTED_TAGS,
+    ALLOWED_ATTR: [],
+    ALLOW_DATA_ATTR: false,
+    ALLOW_ARIA_ATTR: false,
+  });
+}
 
 /**
  * Markdown written by a third party, for example an extension author.

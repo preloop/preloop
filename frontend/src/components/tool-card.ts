@@ -1,3 +1,4 @@
+import './tool-description';
 import { REST_API_PREFIX } from '../api-path';
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -565,12 +566,6 @@ export class ToolCard extends LitElement {
         color: var(--sl-color-neutral-700);
         line-height: 1.5;
         margin: 0;
-        height: 4.5em;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        display: -webkit-box;
-        -webkit-line-clamp: 3;
-        -webkit-box-orient: vertical;
       }
 
       sl-card {
@@ -1653,9 +1648,7 @@ export class ToolCard extends LitElement {
               }
             </p>
           </div>
-          <p class="tool-description" title=${this.tool.description}>
-            ${this.tool.description}
-          </p>
+          <tool-description class="tool-description" .description=${this.tool.description} .toolName=${this.tool.name}></tool-description>
         </div>
 
         <div slot="footer">

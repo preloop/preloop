@@ -1,3 +1,4 @@
+import './tool-description';
 import { formatUsd, formatUsdExact } from '../utils/money';
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -605,7 +606,10 @@ export class ToolListItem extends LitElement {
             ? html`<div
                 style="font-size: var(--sl-font-size-x-small); color: var(--sl-color-neutral-600); margin-bottom: var(--sl-spacing-small);"
               >
-                ${this.tool.description}
+                <tool-description
+                  .description=${this.tool.description}
+                  .toolName=${this.tool.name}
+                ></tool-description>
               </div>`
             : ''
         }
@@ -756,9 +760,12 @@ export class ToolListItem extends LitElement {
                 >`
               : ''
           }
-          <span class="tool-description"
-            >${this._marked(this.tool.description || '')}</span
-          >
+          <tool-description
+            class="tool-description"
+            .highlight=${this.highlight}
+            .description=${this.tool.description}
+            .toolName=${this.tool.name}
+          ></tool-description>
 
           <div class="rule-summary">
             ${
