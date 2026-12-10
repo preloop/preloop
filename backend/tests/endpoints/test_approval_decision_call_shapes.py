@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from sqlalchemy.orm import Session
 from fastapi.testclient import TestClient
 
@@ -19,7 +19,7 @@ from preloop.api.auth.jwt import create_access_token
 from preloop.api.endpoints import approval_requests, public_approval
 from preloop.models import models
 from preloop.models.db.session import get_db_session
-from preloop.models.crud import crud_api_key, crud_approval_workflow
+from preloop.models.crud import crud_api_key, crud_approval_workflow, crud_user, mfa
 from preloop.models.models.approval_request import ApprovalRequest
 from preloop.models.models.tool_configuration import ToolConfiguration
 from preloop.models.schemas.approval_request import ApprovalDecision
@@ -532,6 +532,60 @@ def test_decision_credential(
             .one()
         )
         assert audit.user_id == test_user.id
+
+
+@pytest.mark.parametrize("channel", ["email", "mobile"])
+def test_notification_decision_uses_its_own_credential(
+    db_session: Session,
+    test_user: models.User,
+    service: AsyncMock,
+    token_service: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    channel: str,
+) -> None:
+    """Request links and paired device keys can authorize a vote without a login."""
+    from preloop.services import authentication_policy
+
+    row = _pending(db_session, test_user)
+    gate = MagicMock()
+    gate.authorize.side_effect = HTTPException(403, "SSO required")
+    monkeypatch.setattr(
+        authentication_policy,
+        "get_plugin_manager",
+        lambda: MagicMock(get_service=MagicMock(return_value=gate)),
+    )
+    factor = mfa.enroll(db_session, test_user.id, "synthetic-factor")
+    mfa.confirm(db_session, factor, now=datetime.now(UTC))
+    crud_user.set_passkey_only(
+        db_session, user=test_user, enabled=True, end_sessions=True
+    )
+    app = FastAPI()
+    app.dependency_overrides[get_db_session] = lambda: db_session
+    headers = {}
+    if channel == "email":
+        app.include_router(public_approval.router)
+        url = f"/approval/{row.id}/approve?token={TOKEN}"
+        token_service.approve_request.return_value = _resolved(row, "approved")
+    else:
+        app.include_router(approval_requests.router, prefix="/api/v1")
+        _, key = crud_api_key.issue(
+            db_session,
+            obj_in={
+                "name": "Paired device",
+                "account_id": test_user.account_id,
+                "user_id": test_user.id,
+                "scopes": ["decide_approvals", {"device_token": "sample"}],
+            },
+        )
+        url = f"/api/v1/approval-requests/{row.id}/approve"
+        headers["Authorization"] = f"Bearer {key}"
+        service.get_approval_request.return_value = row
+        service.approve_request.side_effect = lambda *a, **k: _row_as(row, "approved")
+    with TestClient(app) as api:
+        response = api.post(url, headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "approved"
+    gate.authorize.assert_not_called()
 
 
 @pytest.mark.parametrize("bound", [True, False])

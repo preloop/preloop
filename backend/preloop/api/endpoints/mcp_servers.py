@@ -49,6 +49,7 @@ from preloop.models.schemas.mcp_server import (
     merge_auth_config,
 )
 from preloop.models.crud.mcp_server import MCPServerAuthConfigError
+from preloop.models.crud.mcp_tool_references import MCPReferenceConflictError
 from preloop.models.schemas.mcp_tool import MCPToolResponse
 from preloop.services.mcp_catalog import (
     CatalogServer,
@@ -894,6 +895,9 @@ async def update_mcp_server(
 
         try:
             server = crud_mcp_server.update(db, db_obj=server, obj_in=update_data)
+        except MCPReferenceConflictError as conflict:
+            db.rollback()
+            raise HTTPException(status_code=409, detail=str(conflict)) from None
         except MCPServerAuthConfigError as invalid:
             # Checked on the merged, locked row: a token-only edit needs no
             # auth_type, and an auth_type change cannot strand introspection.
@@ -1407,12 +1411,15 @@ return to Tools and start sign-in again.</p>
             },
         )
     success = False
+    stage = "authorization"
     try:
         if error is not None or not code:
             raise OAuthError("OAuth authorization was not completed.")
+        stage = "token_exchange"
         config = await request_tokens(
             snapshot.config, OAuthHTTP(), code=code, verifier=snapshot.verifier
         )
+        stage = "saving"
         success = await run_db_off_loop(
             lambda: crud_upstream_mcp_oauth.complete(db, snapshot, config)
         )
@@ -1430,8 +1437,9 @@ return to Tools and start sign-in again.</p>
                 "Post-OAuth scan failed; credentials saved. Rescan from Tools setup."
             )
     frontend = os.getenv("PRELOOP_URL", "http://localhost:8000").rstrip("/")
+    fragment = "setup_mcp=success" if success else f"setup_mcp=error&stage={stage}"
     response = RedirectResponse(
-        f"{frontend}/console/tools#setup_mcp={'success' if success else 'error'}",
+        f"{frontend}/console/tools#{fragment}",
         status_code=302,
     )
     response.delete_cookie(_oauth_cookie(state), path="/api/v1/mcp-servers/oauth")

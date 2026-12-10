@@ -341,6 +341,7 @@ def load_policy_from_string(
         for tool in policy.tools:
             requires_approval = any(
                 condition.action == ConditionAction.REQUIRE_APPROVAL
+                and not condition.approval_workflow
                 for condition in (tool.conditions or [])
             )
             if requires_approval and not tool.approval_workflow:
@@ -904,6 +905,7 @@ class PolicyApplier:
         self._skipped_tools = []
 
         try:
+            policy = self._resolve_server_labels(policy)
             # Pre-validation phase: check all references before making changes
             validation_errors = self._validate_references(policy, skip_missing_servers)
             if validation_errors:
@@ -948,13 +950,13 @@ class PolicyApplier:
             if policy.approval_workflows:
                 self._apply_approval_workflows(policy.approval_workflows, dry_run)
 
+            kept = set()
             if policy.tools:
-                self._apply_tools(policy.tools, dry_run, skip_missing_servers)
+                kept = self._apply_tools(policy.tools, dry_run, skip_missing_servers)
 
             if prune:
                 from preloop.models.crud.tool_configuration import prune_policy_tools
 
-                kept = {(tool.name, tool.source) for tool in policy.tools or []}
                 self._result.tools_removed = prune_policy_tools(
                     self.db, self.account_id, kept, dry_run=dry_run
                 )
@@ -1009,6 +1011,38 @@ class PolicyApplier:
                 self.db.rollback()
 
         return self._result
+
+    def _resolve_server_labels(self, policy: PolicyDocument) -> PolicyDocument:
+        """Resolve local server IDs in exports, retaining portable names on import."""
+        from preloop.models.crud import crud_mcp_server
+
+        if not any(
+            item.server_id
+            for item in [*(policy.tools or []), *(policy.mcp_servers or [])]
+        ):
+            return policy
+        names = {
+            server.id: server.name
+            for server in crud_mcp_server.get_all_by_account(
+                self.db, account_id=self.account_id
+            )
+        }
+        updates = {}
+        if policy.mcp_servers:
+            updates["mcp_servers"] = [
+                server.model_copy(update={"name": names[server.server_id]})
+                if server.server_id in names
+                else server
+                for server in policy.mcp_servers
+            ]
+        if policy.tools:
+            updates["tools"] = [
+                tool.model_copy(update={"source": names[tool.server_id]})
+                if tool.server_id in names
+                else tool
+                for tool in policy.tools
+            ]
+        return policy.model_copy(update=updates)
 
     def _validate_references(
         self,
@@ -1103,6 +1137,14 @@ class PolicyApplier:
                             )
                         )
 
+                for condition in tool.conditions or []:
+                    if (
+                        condition.approval_workflow
+                        and condition.approval_workflow not in all_available_workflows
+                    ):
+                        errors.append(
+                            f"Unknown approval workflow '{condition.approval_workflow}'"
+                        )
                 # Check approval workflow references
                 if tool.approval_workflow:
                     if tool.approval_workflow not in all_available_workflows:
@@ -1371,6 +1413,8 @@ class PolicyApplier:
                         "transport": server_def.transport,
                         "auth_type": server_def.auth_type,
                     }
+                    if "tool_prefix" in server_def.model_fields_set:
+                        changes["tool_prefix"] = server_def.tool_prefix
                     # Only update auth_config if:
                     # 1. It's provided AND
                     # 2. It's NOT a redaction marker
@@ -1425,6 +1469,7 @@ class PolicyApplier:
                             "account_id": self.account_id,
                             "name": server_def.name,
                             "url": server_def.url,
+                            "tool_prefix": server_def.tool_prefix,
                             "transport": server_def.transport,
                             "auth_type": server_def.auth_type,
                             "auth_config": actual_auth_config,
@@ -1455,6 +1500,13 @@ class PolicyApplier:
             for tool in policy.tools or []
             if is_timeout_protected_tool(tool.name)
         }
+        sensitive_bindings.update(
+            condition.approval_workflow
+            for tool in policy.tools or []
+            if is_timeout_protected_tool(tool.name)
+            for condition in tool.conditions or []
+            if condition.action == "require_approval"
+        )
         if policy.sensitive_data is not None:
             sensitive_bindings.update(
                 rule.approval_workflow
@@ -1612,7 +1664,7 @@ class PolicyApplier:
         tools: List[ToolDefinition],
         dry_run: bool,
         skip_missing_servers: bool = False,
-    ) -> None:
+    ) -> set[tuple[str, str]]:
         """Apply tool configuration definitions.
 
         Args:
@@ -1626,6 +1678,7 @@ class PolicyApplier:
             get_or_create_tool_configuration_sync,
         )
 
+        kept = set()
         for tool_def in tools:
             # Skip tools that were marked for skipping during validation
             if tool_def.name in self._skipped_tools:
@@ -1689,13 +1742,28 @@ class PolicyApplier:
                             f"for tool '{tool_def.name}'"
                         )
 
+            published = tool_def.name
+            identity = {}
+            if tool_def.upstream_name and mcp_server_id:
+                from preloop.models.crud import crud_mcp_server
+                from preloop.services.mcp_tool_collisions import exposed_tool_name
+
+                server = crud_mcp_server.get(
+                    self.db, id=mcp_server_id, account_id=self.account_id
+                )
+                published = exposed_tool_name(
+                    server.tool_prefix, tool_def.upstream_name
+                )
+                identity["upstream_name"] = tool_def.upstream_name
+            kept.add((published, tool_def.source))
             # Check if tool config exists
             existing = get_tool_config_for_route(
                 self.db,
                 mcp_server_id=mcp_server_id,
                 account_id=self.account_id,
-                tool_name=tool_def.name,
+                tool_name=published,
                 tool_source=tool_source,
+                **identity,
             )
 
             if existing:
@@ -1726,7 +1794,8 @@ class PolicyApplier:
                 if not dry_run:
                     values = {
                         "account_id": self.account_id,
-                        "tool_name": tool_def.name,
+                        "tool_name": published,
+                        **identity,
                         "tool_source": tool_source,
                         "mcp_server_id": mcp_server_id,
                         "is_enabled": tool_def.enabled,
@@ -1753,6 +1822,7 @@ class PolicyApplier:
 
                 self._result.tools_created += 1
                 logger.info(f"Created tool config: {tool_def.name}")
+        return kept
 
     def _apply_tool_conditions(
         self,
@@ -1837,9 +1907,27 @@ class PolicyApplier:
                 action=action,
                 priority=priority,
                 description=condition.description,
-                is_enabled=True,
+                is_enabled=condition.enabled,
+                approval_workflow_id=self._condition_workflow(
+                    condition.approval_workflow
+                ),
             )
             self.db.add(new_rule)
+
+    def _condition_workflow(self, name: Optional[str]) -> Optional[UUID]:
+        """Resolve a rule-level workflow within this account."""
+        if not name:
+            return None
+        if name in self._policy_map:
+            return self._policy_map[name]
+        from preloop.models.crud import crud_approval_workflow
+
+        workflow = crud_approval_workflow.get_by_name(
+            self.db, account_id=self.account_id, name=name
+        )
+        if workflow is None:
+            raise ValueError(f"Unknown approval workflow '{name}'")
+        return workflow.id
 
     def _apply_defaults(
         self,
@@ -2006,6 +2094,8 @@ def export_current_policy(
                     MCPServerDefinition,
                     name=server.name,
                     url=server.url,
+                    server_id=server.id,
+                    tool_prefix=server.tool_prefix,
                     transport=server.transport,
                     auth_type=server.auth_type,
                     auth_config=auth_config,
@@ -2102,28 +2192,32 @@ def export_current_policy(
             for rule in sorted_rules:
                 # A rule without a condition matches every call. Export it
                 # as ``true`` so applying the export does not delete it.
-                if rule.is_enabled:
-                    # Map action string to ConditionAction enum
-                    action_map = {
-                        "allow": ConditionAction.ALLOW,
-                        "deny": ConditionAction.DENY,
-                        "require_approval": ConditionAction.REQUIRE_APPROVAL,
-                    }
-                    action = action_map.get(
-                        rule.action, ConditionAction.REQUIRE_APPROVAL
+                # Map action string to ConditionAction enum
+                action_map = {
+                    "allow": ConditionAction.ALLOW,
+                    "deny": ConditionAction.DENY,
+                    "require_approval": ConditionAction.REQUIRE_APPROVAL,
+                }
+                action = action_map.get(rule.action, ConditionAction.REQUIRE_APPROVAL)
+                conditions.append(
+                    _export_item(
+                        ToolCondition,
+                        expression=rule.condition_expression or "true",
+                        action=action,
+                        description=rule.description,
+                        condition_type=rule.condition_type,
+                        enabled=rule.is_enabled,
+                        approval_workflow=workflow_name_map.get(
+                            str(rule.approval_workflow_id)
+                        ),
                     )
-                    conditions.append(
-                        _export_item(
-                            ToolCondition,
-                            expression=rule.condition_expression or "true",
-                            action=action,
-                            description=rule.description,
-                        )
-                    )
+                )
 
         tool_def = _export_item(
             ToolDefinition,
             name=config.tool_name,
+            server_id=config.mcp_server_id,
+            upstream_name=config.upstream_name,
             source=source,
             enabled=config.is_enabled,
             approval_workflow=(

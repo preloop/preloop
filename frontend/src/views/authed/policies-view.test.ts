@@ -267,6 +267,62 @@ describe('PoliciesView', () => {
     }
   });
 
+  it('keeps a retired tool rule visible with its server identity', async () => {
+    fetchStub = createFetchStub({
+      tools: [
+        {
+          ...sampleTool,
+          name: 'docs_preview',
+          upstream_name: 'preview',
+          source: 'mcp',
+          source_name: 'Library',
+          source_id: 'server-1',
+          config_id: 'config-1',
+          missing_tool: true,
+          access_rules: [
+            { id: 'rule-1', action: 'require_approval', is_enabled: true },
+          ],
+        },
+        {
+          ...sampleTool,
+          name: 'docs_preview',
+          upstream_name: 'preview',
+          source: 'mcp',
+          source_name: 'Library',
+          source_id: 'server-1',
+          managed_agent_name: 'Document reader',
+          config_id: 'config-2',
+          missing_tool: true,
+          access_rules: [{ id: 'rule-2', action: 'deny', is_enabled: true }],
+        },
+      ],
+    });
+    const element = await fixture<PoliciesView>(
+      html`<policies-view></policies-view>`
+    );
+    await waitUntil(
+      () => !!element.shadowRoot?.querySelector('[data-rule-id="docs_preview"]')
+    );
+    const row = element.shadowRoot!.querySelector<HTMLElement>(
+      '[data-rule-id="docs_preview"]'
+    )!;
+    expect(row.innerText.replace(/\s+/g, ' ')).to.contain(
+      'Rule for a tool that no longer exists'
+    );
+    const scoped = element.shadowRoot!.querySelectorAll<HTMLElement>(
+      '[data-rule-id="docs_preview"]'
+    )[1];
+    expect(scoped.textContent).to.contain('Document reader');
+    expect((element as any)._toolAccessRules[1].toolValue).to.equal(
+      JSON.stringify(['retired', 'config-2'])
+    );
+    row.click();
+    await element.updateComplete;
+    expect((element as any)._modelIOForm.toolName).to.equal(
+      JSON.stringify(['retired', 'config-1'])
+    );
+  });
+
   it('fetches nothing when the viewer lacks view_policies', async () => {
     // B-P1: the gated view stayed connected behind the shell's
     // permission-denied and still fetched tools, workflows and rules.

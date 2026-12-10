@@ -1,6 +1,8 @@
 """CRUD operations for MCPTool model."""
 
-from typing import List, Optional, Sequence
+from typing import Any, List, Optional, Sequence
+
+from sqlalchemy import select
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -43,6 +45,28 @@ class CRUDMCPTool(CRUDBase[models.MCPTool]):
             List of MCP tool objects.
         """
         return db.query(self.model).filter(self.model.mcp_server_id == server_id).all()
+
+    def replace_inventory(
+        self, db: Session, *, server_id: UUID, tools: list[dict[str, Any]]
+    ) -> None:
+        """Stage a complete successful scan, including retirements, under a server lock."""
+        db.execute(
+            select(models.MCPServer.id)
+            .where(models.MCPServer.id == server_id)
+            .with_for_update()
+        ).scalar_one()
+        cached = {
+            tool.name: tool for tool in self.get_by_server(db, server_id=server_id)
+        }
+        for values in tools:
+            row = cached.pop(values["name"], None)
+            if row is None:
+                db.add(self.model(mcp_server_id=server_id, **values))
+            else:
+                for key, value in values.items():
+                    setattr(row, key, value)
+        for retired in cached.values():
+            db.delete(retired)
 
     def get_by_servers_for_account(
         self,

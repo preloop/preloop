@@ -3,7 +3,16 @@
 import uuid
 from typing import TYPE_CHECKING, Dict, List, Optional
 
-from sqlalchemy import ForeignKey, String, Text, UniqueConstraint, Integer, Float
+from sqlalchemy import (
+    ForeignKey,
+    String,
+    Text,
+    UniqueConstraint,
+    Integer,
+    Float,
+    Index,
+    FetchedValue,
+)
 from sqlalchemy.dialects.postgresql import UUID, ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import Boolean, JSON
@@ -53,6 +62,12 @@ class ToolConfiguration(Base):
     # Tool identification
     tool_name: Mapped[str] = mapped_column(
         String(255), nullable=False, index=True, comment="Name of the tool"
+    )
+    upstream_name: Mapped[Optional[str]] = mapped_column(
+        String(255),
+        nullable=True,
+        server_default=FetchedValue(),
+        comment="Stable upstream name of a server-bound MCP tool",
     )
     tool_source: Mapped[str] = mapped_column(
         String(50),
@@ -154,6 +169,7 @@ class ToolConfiguration(Base):
     # NULLS NOT DISTINCT makes the account-wide scope (both NULL) unique too;
     # with default NULL semantics a get-or-create race inserted duplicates.
     __table_args__ = (
+        Index("ix_tool_config_upstream", "mcp_server_id", "upstream_name"),
         UniqueConstraint(
             "account_id",
             "tool_name",

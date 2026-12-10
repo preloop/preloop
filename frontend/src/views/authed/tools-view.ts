@@ -96,6 +96,7 @@ import {
   searchRank,
   toolHasRules,
   type ToolSort,
+  toolRowKey,
 } from '../../utils/tools-organisation';
 import type {
   ToolSectionsState,
@@ -235,6 +236,7 @@ export class ToolsView extends LitElement {
   @state() private mcpFiltersExpanded = false;
   @state() private nativeFilters: NativeFilters = { ...EMPTY_NATIVE_FILTERS };
   @state() private isExporting = false;
+  @state() private oauthFailure = 'Try again.';
   @state() private oauthAlert: 'success' | 'error' | null = null;
   /** The rules saved from a server's suggestions, until dismissed. */
   @state() private starterNotice: { created: string[] } | null = null;
@@ -479,6 +481,15 @@ export class ToolsView extends LitElement {
       if (setupMcp === 'success') {
         this.oauthAlert = 'success';
       } else if (setupMcp === 'error') {
+        const stage = hashParams.get('stage');
+        this.oauthFailure =
+          stage === 'authorization'
+            ? 'Authorization was not completed. Start sign-in again.'
+            : stage === 'token_exchange'
+              ? 'Token exchange failed. Reconnect the account.'
+              : stage === 'saving'
+                ? 'The connection changed during sign-in. Start again.'
+                : 'Try again.';
         this.oauthAlert = 'error';
       }
       // Arriving from an approval's "Review this rule" link. There is no
@@ -966,14 +977,6 @@ export class ToolsView extends LitElement {
     return tools;
   }
 
-  private _getToolKey(tool: {
-    name: string;
-    source: string;
-    source_id?: string | null;
-  }): string {
-    return `${tool.name}-${tool.source}-${tool.source_id || 'none'}`;
-  }
-
   private _getServerTools(serverId: string): ToolWithRules[] {
     return this.tools.filter(
       (tool) => tool.source === 'mcp' && tool.source_id === serverId
@@ -1125,7 +1128,7 @@ export class ToolsView extends LitElement {
 
     try {
       this.tools = this.tools.map((t) => {
-        if (this._getToolKey(t) === this._getToolKey(tool)) {
+        if (toolRowKey(t) === toolRowKey(tool)) {
           return { ...t, is_enabled: isEnabled };
         }
         return t;
@@ -1138,13 +1141,14 @@ export class ToolsView extends LitElement {
       } else {
         const config = await createToolConfiguration({
           tool_name: tool.name,
+          upstream_name: tool.upstream_name,
           tool_source: tool.source,
           mcp_server_id: tool.source_id,
           is_enabled: isEnabled,
           account_id: '',
         });
         this.tools = this.tools.map((t) => {
-          if (this._getToolKey(t) === this._getToolKey(tool)) {
+          if (toolRowKey(t) === toolRowKey(tool)) {
             return { ...t, config_id: config.id };
           }
           return t;
@@ -1187,13 +1191,14 @@ export class ToolsView extends LitElement {
       if (!configId) {
         const config = await createToolConfiguration({
           tool_name: tool.name,
+          upstream_name: tool.upstream_name,
           tool_source: tool.source,
           mcp_server_id: tool.source_id,
           account_id: '',
         });
         configId = config.id;
         this.tools = this.tools.map((t) => {
-          if (this._getToolKey(t) === this._getToolKey(tool)) {
+          if (toolRowKey(t) === toolRowKey(tool)) {
             return { ...t, config_id: configId };
           }
           return t;
@@ -1387,6 +1392,7 @@ export class ToolsView extends LitElement {
         `${REST_API_PREFIX}/mcp-servers/${serverId}/oauth/authorize?code=${encodeURIComponent(token)}`
       );
     } catch {
+      this.oauthFailure = 'Could not start authorization. Try again.';
       this.oauthAlert = 'error';
       await this.loadData();
     }
@@ -1404,6 +1410,7 @@ export class ToolsView extends LitElement {
         server.id === serverId ? updated : server
       );
     } catch {
+      this.oauthFailure = 'Could not disconnect the account. Try again.';
       this.oauthAlert = 'error';
     }
   }
@@ -2948,7 +2955,7 @@ export class ToolsView extends LitElement {
                   @sl-after-hide=${() => (this.oauthAlert = null)}
                 >
                   <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
-                  <strong>Sign-in failed.</strong> Try again.
+                  <strong>Sign-in failed.</strong> ${this.oauthFailure}
                 </sl-alert>`
               : ''
           }

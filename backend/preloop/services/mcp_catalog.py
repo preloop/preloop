@@ -412,6 +412,7 @@ def apply_starter_rules(
                 db,
                 config_in=ToolConfigurationCreate(
                     tool_name=tool_name,
+                    upstream_name=rule.tool,
                     account_id=account_id,
                     tool_source="mcp",
                     mcp_server_id=str(server.id),

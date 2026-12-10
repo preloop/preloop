@@ -344,6 +344,11 @@ async def _tool_reference_case(
             tool_name="example", account_id=str(account_id), **values
         )
     elif operation == "config_update":
+        # Re-submitting the same server is a settings edit.
+        if field == "mcp_server_id":
+            configs.get.return_value.mcp_server_id = (
+                None if scope == "null" else reference_id
+            )
         endpoint = tools.update_tool_configuration
         kwargs.update(
             config_id=config_id, config_update=ToolConfigurationUpdate(**values)

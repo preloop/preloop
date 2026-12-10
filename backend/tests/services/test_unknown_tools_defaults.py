@@ -336,7 +336,13 @@ async def test_replay_rechecks_default_deny(monkeypatch: pytest.MonkeyPatch) -> 
     )
     monkeypatch.setattr(
         "preloop.models.crud.tool_configuration.get_tool_config_by_id_async",
-        AsyncMock(return_value=SimpleNamespace(mcp_server_id=server_id)),
+        AsyncMock(
+            return_value=SimpleNamespace(
+                mcp_server_id=server_id,
+                tool_name=request.tool_name,
+                upstream_name="fetch",
+            )
+        ),
     )
     monkeypatch.setattr(
         evaluator,
@@ -591,7 +597,13 @@ async def test_replay_includes_original_subject_scopes(
     )
     monkeypatch.setattr(
         "preloop.models.crud.tool_configuration.get_tool_config_by_id_async",
-        AsyncMock(return_value=SimpleNamespace(mcp_server_id=server_id)),
+        AsyncMock(
+            return_value=SimpleNamespace(
+                mcp_server_id=server_id,
+                tool_name=request.tool_name,
+                upstream_name="fetch",
+            )
+        ),
     )
     monkeypatch.setattr(evaluator, "_log_policy_decision_async", MagicMock())
     mcp = DynamicFastMCP("subject-replay")

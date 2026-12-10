@@ -51,6 +51,7 @@ def _workflow(**overrides: Any) -> MagicMock:
 
 def _server(**overrides: Any) -> MagicMock:
     server = MagicMock()
+    server.tool_prefix = None
     fields: dict[str, Any] = {
         "id": uuid.uuid4(),
         "name": "github",
@@ -141,12 +142,15 @@ def test_valid_rows_still_validate(mocker: MockerFixture) -> None:
 
 def _tool_config(**overrides: Any) -> MagicMock:
     rule = MagicMock()
+    rule.condition_type = "simple"
+    rule.approval_workflow_id = None
     rule.priority = 0
     rule.is_enabled = True
     rule.condition_expression = "   "
     rule.action = "deny"
     rule.description = "stored with a blank expression"
     config = MagicMock()
+    config.upstream_name = None
     fields: dict[str, Any] = {
         "tool_name": "pay",
         "tool_source": "builtin",

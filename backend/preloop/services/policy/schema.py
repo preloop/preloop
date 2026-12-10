@@ -72,6 +72,7 @@ Example YAML:
 import re
 from datetime import datetime
 from enum import Enum
+from uuid import UUID
 from typing import Any, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -164,6 +165,17 @@ class MCPServerDefinition(BaseModel):
 
     name: str = Field(..., description="Unique name for this MCP server")
     url: str = Field(..., description="Server URL endpoint")
+    server_id: Optional[UUID] = None
+    tool_prefix: Optional[str] = None
+
+    @field_validator("tool_prefix")
+    @classmethod
+    def normalize_prefix(cls, value: Optional[str]) -> Optional[str]:
+        """Apply the same prefix rules as the MCP server editor."""
+        from preloop.services.mcp_tool_collisions import validate_tool_prefix
+
+        return validate_tool_prefix(value)
+
     transport: MCPServerTransport = Field(
         MCPServerTransport.STREAMABLE_HTTP, description="Transport protocol"
     )
@@ -429,6 +441,8 @@ class ToolCondition(BaseModel):
         description: Optional human-readable description.
     """
 
+    approval_workflow: Optional[str] = None
+    enabled: bool = True
     expression: str = Field(..., description="Expression to evaluate against tool args")
     action: ConditionAction = Field(
         ConditionAction.REQUIRE_APPROVAL, description="Action when condition matches"
@@ -480,6 +494,10 @@ class ToolDefinition(BaseModel):
     """
 
     name: str = Field(..., description="Tool name")
+    server_id: Optional[UUID] = None
+    upstream_name: Optional[str] = Field(
+        None, description="Stable name on the MCP server"
+    )
     source: str = Field(
         "builtin",
         description=(

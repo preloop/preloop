@@ -17,6 +17,10 @@ import httpx
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+LINKED_APPROVER_AUTH_ERROR = (
+    "Preloop could not authenticate the linked approver. "
+    "Check the linked account and its sign-in policy."
+)
 MAX_EVENT_BYTES = 65_536
 MAX_MESSAGE_CHARS = 8_000
 DISCORD_MESSAGE_CHARS = 2_000

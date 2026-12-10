@@ -2,7 +2,7 @@
 
 Two active MCP servers in one account can expose a tool with the same name.
 Tools are never renamed automatically, because agents are prompted with tool
-names and policies and tool configuration are keyed by them (#1135). Instead:
+names and callers depend on those published names (#1135):
 
 * The oldest active server (by ``created_at``, then ``id``) owns a name. It is
   listed once, calls route to it and its tool configuration applies.

@@ -167,6 +167,16 @@ async def test_public_registration_and_explicit_client(provider):
         await configure_client({"client_id": "explicit"}, metadata, redirect, http)
     )["client_id"] == "explicit"
     assert len(requests) == count
+    routes[ISSUER + "/register"] = (
+        400,
+        {"error": "invalid_redirect_uri", "error_description": "private value"},
+        {},
+    )
+    with pytest.raises(
+        OAuthError, match="Register the Preloop callback URI"
+    ) as refused:
+        await configure_client({}, metadata, redirect, http)
+    assert "private value" not in str(refused.value)
     metadata.pop("registration_endpoint")
     with pytest.raises(OAuthError, match="Configure a client_id"):
         await configure_client({}, metadata, redirect, http)
@@ -266,6 +276,7 @@ async def test_token_failures_never_retry_or_expose_provider_body(
     with pytest.raises(OAuthError) as caught:
         await request_tokens(config, http)
     assert len(requests) == 1
+    assert "token exchange" in str(caught.value)
     assert "synthetic-do-not-log" not in str(caught.value) + caplog.text
     assert "synthetic-refresh" not in str(caught.value) + caplog.text
 

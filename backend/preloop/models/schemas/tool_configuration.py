@@ -51,6 +51,7 @@ class ToolConfigurationCreate(ToolConfigurationBase):
 
     tool_name: str
     account_id: str
+    upstream_name: Optional[str] = Field(None, description="Stable MCP tool name")
     tool_source: str = "builtin"
     managed_agent_id: Optional[str] = Field(
         None,

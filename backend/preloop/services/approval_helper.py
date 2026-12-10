@@ -376,6 +376,7 @@ async def require_approval(
     requested_timeout_seconds: Optional[int] = None,
     server_name: Optional[str] = None,
     mcp_server_id: Optional[str] = None,
+    upstream_name: Optional[str] = None,
     item_columns: Optional[dict] = None,
     file_only: bool = False,
     held_content: Optional[dict] = None,
@@ -537,13 +538,6 @@ async def require_approval(
         )
 
         async with get_async_db_session() as db:
-            # Always try to look up tool configuration first
-            config = await get_tool_config_by_name_and_source_async(
-                db,
-                account_id=account_id,
-                tool_name=tool_name,
-                tool_source=tool_source,
-            )
             if tool_source == "mcp" and mcp_server_id is not None:
                 from preloop.models.crud.tool_configuration import (
                     get_tool_config_for_route_async,
@@ -555,6 +549,14 @@ async def require_approval(
                     tool_name=tool_name,
                     tool_source="mcp",
                     mcp_server_id=mcp_server_id,
+                    upstream_name=upstream_name,
+                )
+            else:
+                config = await get_tool_config_by_name_and_source_async(
+                    db,
+                    account_id=account_id,
+                    tool_name=tool_name,
+                    tool_source=tool_source,
                 )
             if not config and tool_source == "builtin":
                 alias = TOOL_NAME_ALIASES.get(tool_name)
@@ -607,6 +609,7 @@ async def require_approval(
                         and rule_context.get("source") == "unknown_tools_default"
                         else workflow_id,
                         mcp_server_id=mcp_server_id,
+                        upstream_name=upstream_name,
                         is_enabled=True,
                         custom_config={},
                     )
