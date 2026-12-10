@@ -5,7 +5,6 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import select
-
 from sqlalchemy.orm import Session, load_only
 
 from preloop.models import models
@@ -22,11 +21,15 @@ class MCPReferenceConflictError(ValueError):
 
 
 def _rename_entry(
-    entry: Any, names: dict[str, str], old_server: str, new_server: str
+    entry: Any,
+    names: dict[str, str],
+    routed_names: dict[str, str],
+    old_server: str,
+    new_server: str,
 ) -> Any:
     """Retain the allowlist entry shape used by its client."""
     if isinstance(entry, str):
-        return names.get(entry, entry)
+        return routed_names.get(entry, entry)
     if not isinstance(entry, dict):
         return entry
     owner = entry.get("server_name") or DEFAULT_TOOL_SERVER
@@ -34,8 +37,9 @@ def _rename_entry(
         return entry
     updated = dict(entry)
     key = "tool_name" if "tool_name" in entry else "name"
-    if entry.get(key) in names:
-        updated[key] = names[entry[key]]
+    mapping = routed_names if owner == DEFAULT_TOOL_SERVER else names
+    if entry.get(key) in mapping:
+        updated[key] = mapping[entry[key]]
     if owner == old_server and "server_name" in entry:
         updated["server_name"] = new_server
     return updated
@@ -109,13 +113,12 @@ def rename_references(
     )
 
     names: dict[str, str] = {}
-    if server.tool_prefix != new_prefix:
+    if (server.tool_prefix or "") != (new_prefix or ""):
         names = {
             exposed_tool_name(server.tool_prefix, tool.name): exposed_tool_name(
                 new_prefix, tool.name
             )
             for tool in crud_mcp_tool.get_by_server(db, server_id=server.id)
-            if not tool.shadowed
         }
     accounts = {server.account_id}
     if get_visibility_provider() is not None:
@@ -150,32 +153,46 @@ def _rename_account_references(
 
     old_name = server.name
     conflicts: set[str] = set()
-    others = {
-        other.id: other
-        for other in crud_mcp_server.get_active_visible_by_account(
-            db, account_id=str(account_id)
-        )
-        if other.id != server.id
-    }
+    account = crud_account.lock_for_update(db, account_id=account_id) if names else None
+    visible = crud_mcp_server.get_active_visible_by_account(
+        db, account_id=str(account_id)
+    )
+    others = {other.id: other for other in visible if other.id != server.id}
+    routed_names = names
     server_name_conflicts = {other.name for other in others.values()} & {
         old_name,
         new_name,
     }
-    if names:
-        account = crud_account.lock_for_update(db, account_id=account_id)
+    if account is not None:
         # Flow and subject settings can contain only a published name. If a
         # destination also belongs to another route, never transfer that grant.
-        occupied = {
-            exposed_tool_name(others[t.mcp_server_id].tool_prefix, t.name)
-            for t in crud_mcp_tool.get_by_visible_servers_for_account(
-                db, account_id=str(account_id), server_ids=list(others)
-            )
+        # Visibility is ordered like call resolution: owned servers first,
+        # then shared servers, oldest first within each group. A duplicate
+        # behind this server does not own the old name in this account.
+        preceding = set()
+        for candidate in visible:
+            if candidate.id == server.id:
+                break
+            preceding.add(candidate.id)
+        occupied = set()
+        earlier_names = set()
+        for tool in crud_mcp_tool.get_by_visible_servers_for_account(
+            db, account_id=str(account_id), server_ids=list(others)
+        ):
+            name = exposed_tool_name(others[tool.mcp_server_id].tool_prefix, tool.name)
+            occupied.add(name)
+            if tool.mcp_server_id in preceding:
+                earlier_names.add(name)
+        routed_names = {
+            old: new for old, new in names.items() if old not in earlier_names
         }
         for old, new in names.items():
-            if old in occupied or new in occupied:
-                conflicts.update((old, new))
+            if new in occupied:
+                conflicts.add(new)
+                if old in routed_names:
+                    conflicts.add(old)
         metadata = account.meta_data or {}
-        rewritten = _rename_subjects(metadata, names, conflicts)
+        rewritten = _rename_subjects(metadata, routed_names, conflicts)
         if rewritten != metadata:
             crud_account.save_metadata(db, account=account, meta_data=rewritten)
     flows = (
@@ -209,7 +226,7 @@ def _rename_account_references(
                     "A flow would refer to a different MCP tool"
                 )
         tools = [
-            _rename_entry(entry, names, old_name, new_name)
+            _rename_entry(entry, names, routed_names, old_name, new_name)
             for entry in flow.allowed_mcp_tools or []
         ]
         if tools != flow.allowed_mcp_tools:

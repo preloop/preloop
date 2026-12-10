@@ -468,3 +468,52 @@ def test_shared_flow_follows_server_edit(
         assert flows[0].allowed_mcp_servers == ["Library"]
     assert flows[1].allowed_mcp_tools[0]["tool_name"] == "preview"
     assert flows[1].allowed_mcp_servers == ["Documents"]
+
+
+@pytest.mark.parametrize("edit_owner", [True, False])
+def test_flow_tracks_first_visible_server(
+    db_session: Session,
+    configured_tool: tuple[
+        models.MCPServer, models.ToolConfiguration, models.ApprovalWorkflow
+    ],
+    edit_owner: bool,
+) -> None:
+    """A flow follows the first server when either side of a collision gains a prefix."""
+    from datetime import timedelta
+
+    owner, _, _ = configured_tool
+    other = models.MCPServer(
+        account_id=owner.account_id,
+        name="Archive",
+        created_at=owner.created_at + timedelta(seconds=1),
+        url="https://example.com/archive",
+        status="active",
+    )
+    db_session.add(other)
+    db_session.flush()
+    flow = models.Flow(
+        account_id=owner.account_id,
+        name="Read documents",
+        prompt_template="Preview",
+        agent_config={},
+        allowed_mcp_tools=["preview"],
+    )
+    db_session.add_all(
+        [
+            flow,
+            models.MCPTool(
+                mcp_server_id=other.id,
+                name="preview",
+                input_schema={},
+                discovered_at="today",
+                shadowed=True,
+            ),
+        ]
+    )
+    db_session.flush()
+    crud_mcp_server.update(
+        db_session,
+        db_obj=owner if edit_owner else other,
+        obj_in={"tool_prefix": "docs"},
+    )
+    assert flow.allowed_mcp_tools == (["docs_preview"] if edit_owner else ["preview"])
