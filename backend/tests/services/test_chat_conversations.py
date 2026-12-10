@@ -6,13 +6,14 @@ import hmac
 import json
 import time
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from sqlalchemy.orm import Session
 
 from preloop.api.endpoints.chat import list_deliveries
@@ -25,8 +26,28 @@ from preloop.services.flow_conversations import BUSY_NOTICE
 from tests.services import test_chat_backend as fixtures
 
 fixture_db = fixtures.fixture_db
-real_app = fixtures.real_app
 receive = fixtures.receive
+
+
+@pytest.fixture(scope="module")
+def conversation_app() -> FastAPI:
+    """Build the real chat routes once across the provider matrix."""
+    from preloop.api.app import create_app
+
+    with pytest.MonkeyPatch.context() as environment:
+        environment.setenv("PRELOOP_SERVICE_ROLE", "chat")
+        return create_app()
+
+
+@pytest.fixture
+def real_app(
+    conversation_app: FastAPI,
+    fixture_db: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> FastAPI:
+    """Give each test its own database bindings on the shared routes."""
+    monkeypatch.setenv("PRELOOP_SERVICE_ROLE", "chat")
+    return fixtures.bind_chat_database(conversation_app, fixture_db, monkeypatch)
 
 
 @pytest.fixture(params=["slack", "mattermost", "discord", "teams"])

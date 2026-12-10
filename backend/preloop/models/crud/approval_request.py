@@ -978,12 +978,29 @@ async def get_replay_request_async(
     return result.scalar_one_or_none()
 
 
+async def hand_off_pending_call(
+    db: AsyncSession, request_id: UUID
+) -> Optional[models.ApprovalRequest]:
+    """Transfer execution to the polling client while the decision is pending."""
+    request = await get_approval_request_for_update_async(db, request_id)
+    if request is None or request.status != "pending":
+        return None
+    request.rule_context = {**(request.rule_context or {}), "mcp_execution": "poll"}
+    await db.commit()
+    await db.refresh(request)
+    return request
+
+
 async def mark_caller_stopped(
     db: AsyncSession, request_id: UUID
 ) -> Optional[models.ApprovalRequest]:
     """Record the end of a blocked MCP call independently of the human vote."""
     request = await get_approval_request_for_update_async(db, request_id)
-    if request is None or request.tool_result is not None:
+    if (
+        request is None
+        or request.tool_result is not None
+        or (request.rule_context or {}).get("mcp_execution") == "poll"
+    ):
         return None
     request.rule_context = {
         **(request.rule_context or {}),

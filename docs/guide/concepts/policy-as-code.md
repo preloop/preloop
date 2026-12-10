@@ -115,6 +115,7 @@ Define how approvals are handled. See [AI-Driven Approvals](../approvals/ai-appr
 | `ai_guidelines` | string | n/a | Guidelines for the AI decision (optional) |
 | `ai_confidence_threshold` | float | `0.8` | Minimum confidence for the AI to auto-decide (0.0–1.0) |
 | `ai_fallback_behavior` | string | `escalate` | When AI is uncertain: `escalate`, `approve`, or `deny` |
+| `blocking_wait_seconds` | int | `100` | Maximum blocking MCP wait before a replayable call returns polling instructions |
 | `async_approval` | bool | `false` | Tool calls return immediately; agents poll `get_approval_status` |
 
 ### `tools`

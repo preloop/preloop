@@ -254,6 +254,9 @@ class ApprovalWorkflow(Base):
         default=False,
         comment="Whether approver must provide a reason",
     )
+    blocking_wait_seconds: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=100, server_default="100"
+    )
     async_approval_enabled: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,

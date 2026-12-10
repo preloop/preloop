@@ -7,7 +7,7 @@ import json
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 from fastapi import BackgroundTasks, HTTPException
@@ -466,6 +466,31 @@ async def deliver_approval(
         )
 
 
+async def _acknowledge_decision(
+    config: ChatProviderConfig,
+    channel: str,
+    ts: str,
+    receipt_id: UUID,
+    decision_id: UUID,
+    status: str,
+) -> None:
+    """Replace the buttons as soon as the signed callback has been acknowledged."""
+    from preloop.models.db.session import get_session_factory
+
+    try:
+        await _interaction_response(
+            config,
+            "chat.update",
+            channel=channel,
+            ts=ts,
+            text=status,
+            blocks=[{"type": "section", "text": plain(status)}],
+        )
+    finally:
+        with get_session_factory()() as db:
+            crud_chat.finish_slack_ack(db, receipt_id, decision_id)
+
+
 def handle_interaction(
     db: Session,
     connection: models.ChatConnection,
@@ -557,12 +582,18 @@ def handle_interaction(
             view=(answer_modal if action == "answer" else decline_modal)(str(receipt)),
         )
     else:
-        crud_chat.receive(
+        nonce = str(uuid4())
+        decision = crud_chat.receive(
             db,
             connection=connection,
             external_user_id=user_id,
             event_id="slack-action:" + hashlib.sha256(event.encode()).hexdigest(),
+            next_attempt_at=datetime.utcnow() + timedelta(seconds=10)
+            if action != "answer"
+            else None,
             payload={
+                "ack_nonce": nonce,
+                "receipt_id": str(receipt),
                 "slack_decision": str(request_id),
                 "approved": action == "approve",
                 "comment": reason,
@@ -571,6 +602,16 @@ def handle_interaction(
                 "channel_id": channel,
             },
         )
+        if action != "answer" and decision.payload.get("ack_nonce") == nonce:
+            background.add_task(
+                _acknowledge_decision,
+                config,
+                channel,
+                row.provider_message_id,
+                receipt,
+                decision.id,
+                "Approving..." if action == "approve" else "Declining...",
+            )
     return {}
 
 
@@ -618,4 +659,6 @@ async def decide(
             ),
         )
         raise
+    if receipt_id := row.payload.get("receipt_id"):
+        crud_chat.wake_slack_approval(db, UUID(receipt_id))
     crud_chat.transition(db, row, "delivered")

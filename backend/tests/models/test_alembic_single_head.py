@@ -847,4 +847,6 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         merge_identity.revision,
         seat_quota.revision,
     }
-    assert script.get_heads() == [subscription_merge.revision]
+    blocking_wait = script.get_revision("20270214_blocking_wait")
+    assert blocking_wait.down_revision == subscription_merge.revision
+    assert script.get_heads() == [blocking_wait.revision]

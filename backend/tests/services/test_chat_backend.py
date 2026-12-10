@@ -13,13 +13,14 @@ import json
 import os
 import time
 from datetime import datetime, timedelta
+from collections.abc import Iterator
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import httpx
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from sqlalchemy import create_engine, event
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -111,9 +112,15 @@ def real_app(fixture_db, monkeypatch):
     monkeypatch.setenv("PRELOOP_SERVICE_ROLE", "chat")
     from preloop.api.app import create_app
 
-    app = create_app()
+    return bind_chat_database(create_app(), fixture_db, monkeypatch)
 
-    def session_override():
+
+def bind_chat_database(
+    app: FastAPI, fixture_db: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> FastAPI:
+    """Bind chat routes to this case's isolated database sessions."""
+
+    def session_override() -> Iterator[Session]:
         with Session(fixture_db.engine) as db:
             yield db
 
@@ -126,11 +133,11 @@ def real_app(fixture_db, monkeypatch):
         "preloop.models.db.session._async_session_factory",
         async_sessionmaker(async_engine, expire_on_commit=False),
     )
-    app.dependency_overrides[get_db_session] = session_override
+    monkeypatch.setitem(app.dependency_overrides, get_db_session, session_override)
     # flows uses the legacy get_db alias, which may be a separate function.
     from preloop.api.endpoints.flows import get_db
 
-    app.dependency_overrides[get_db] = session_override
+    monkeypatch.setitem(app.dependency_overrides, get_db, session_override)
     return app
 
 

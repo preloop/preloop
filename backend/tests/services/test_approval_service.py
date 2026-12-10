@@ -1109,7 +1109,7 @@ class TestPostWebhookNotification:
         assert card["body"][1]["facts"] == [
             {"title": "Agent", "value": "Review agent"},
             {"title": "Tool", "value": "test_tool"},
-            {"title": "Arguments", "value": "arg1: (see details in Preloop)"},
+            {"title": "Arguments", "value": 'arg1: "value1"'},
             {"title": "Status", "value": "PENDING"},
         ]
         request = sample_approval_request

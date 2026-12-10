@@ -130,6 +130,11 @@ class ApprovalWorkflowBase(BaseModel):
     require_reason: Optional[bool] = Field(
         False, description="Whether approver must provide a reason"
     )
+    blocking_wait_seconds: int = Field(
+        100,
+        ge=1,
+        description="Maximum blocking MCP wait before returning polling instructions",
+    )
     async_approval_enabled: Optional[bool] = Field(
         False,
         description="When enabled, tool calls return immediately and agents poll for status",

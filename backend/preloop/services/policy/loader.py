@@ -1507,6 +1507,8 @@ class PolicyApplier:
                     **(existing.approval_config or {} if existing else {}),
                     **external_options,
                 }
+            if "blocking_wait_seconds" in item.model_fields_set or existing is None:
+                data["blocking_wait_seconds"] = item.blocking_wait_seconds
             # Older policy files leave an existing opt-in alone.
             data["timeout_decision"] = (
                 item.timeout_decision
@@ -2046,6 +2048,7 @@ def export_current_policy(
             **crud_approval_workflow.export_recipient_names(db, workflow=policy),
             name=policy.name,
             description=policy.description,
+            blocking_wait_seconds=getattr(policy, "blocking_wait_seconds", 100),
             timeout_seconds=policy.timeout_seconds,
             timeout_decision=policy.timeout_decision or "decline",
             require_reason=policy.require_reason,

@@ -1056,6 +1056,29 @@ class CRUDChat:
             )
         return row
 
+    def wake_slack_approval(self, db: Session, receipt_id: uuid.UUID) -> None:
+        """Refresh the clicked copy on the worker’s next pass after a vote."""
+        db.query(models.ChatWork).filter_by(id=receipt_id, status="pending").update(
+            {"next_attempt_at": datetime.utcnow()}, synchronize_session=False
+        )
+        db.commit()
+
+    def finish_slack_ack(
+        self, db: Session, receipt_id: uuid.UUID, decision_id: uuid.UUID
+    ) -> None:
+        """Wake the decision worker and force reconciliation of the edited copy."""
+        now = datetime.utcnow()
+        receipt = (
+            db.query(models.ChatWork).filter_by(id=receipt_id).with_for_update().one()
+        )
+        if receipt.status in {"pending", "delivered"}:
+            receipt.payload = {**receipt.payload, "digest": None}
+            receipt.status = "pending"
+        db.query(models.ChatWork).filter_by(id=decision_id, status="pending").update(
+            {"next_attempt_at": now}, synchronize_session=False
+        )
+        db.commit()
+
     def claim(self, db: Session) -> models.ChatWork | None:
         now = datetime.utcnow()
         # A crashed effectful POST/delivery is ambiguous. Do not replay it.
