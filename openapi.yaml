@@ -12136,6 +12136,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AccessRuleResponse'
+        '409':
+          description: An identical active access rule already exists
         '422':
           description: Validation Error
           content:

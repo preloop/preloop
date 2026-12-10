@@ -637,6 +637,7 @@ async def request_tokens(
             quote_plus(config["client_id"]) + ":" + quote_plus(config["client_secret"])
         )
         headers["Authorization"] = "Basic " + base64.b64encode(pair.encode()).decode()
+        del data["client_id"]
     token = await http.post(config["token_endpoint"], data=data, headers=headers)
     if (
         not isinstance(token.get("access_token"), str)

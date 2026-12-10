@@ -687,22 +687,34 @@ def synthetic_oauth(monkeypatch, request):
 
 
 @pytest.mark.parametrize(
-    "synthetic_oauth, client_secret",
+    "synthetic_oauth, auth_method, client_secret",
     [
-        ({"token_endpoint_auth_method": "none"}, None),
+        ({"token_endpoint_auth_method": "none"}, "none", None),
         (
             {
                 "token_endpoint_auth_method": "client_secret_post",
                 "client_secret": "fixture-oauth-secret",
             },
+            "client_secret_post",
             "fixture-oauth-secret",
+        ),
+        (
+            {"client_secret": "fixture secret:+", "client_id": "fixture client:+"},
+            "client_secret_basic",
+            "fixture secret:+",
         ),
     ],
     indirect=["synthetic_oauth"],
 )
 def test_oauth_durable_callback_and_disconnect(
-    client, db_session, test_user, synthetic_oauth, client_secret: str | None
+    client,
+    db_session,
+    test_user,
+    synthetic_oauth,
+    auth_method: str,
+    client_secret: str | None,
 ) -> None:
+    from base64 import b64decode
     from urllib.parse import parse_qs, urlsplit
 
     from preloop.models import models
@@ -738,8 +750,18 @@ def test_oauth_durable_callback_and_disconnect(
     assert "synthetic-refresh-token" not in str(read)
     token_request = next(req for req in synthetic_oauth if req.url.path == "/token")
     token_body = parse_qs(token_request.content.decode())
+    if auth_method == "client_secret_basic":
+        scheme, encoded = token_request.headers["Authorization"].split()
+        assert scheme == "Basic"
+        assert (
+            b64decode(encoded).decode() == "fixture+client%3A%2B:fixture+secret%3A%2B"
+        )
+        assert "client_id" not in token_body
+    else:
+        assert "Authorization" not in token_request.headers
+        assert token_body["client_id"] == ["synthetic-public-client"]
     assert token_body.get("client_secret") == (
-        [client_secret] if client_secret else None
+        [client_secret] if auth_method == "client_secret_post" else None
     )
     if client_secret:
         assert client_secret not in str(read)

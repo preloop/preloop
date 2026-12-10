@@ -6,7 +6,7 @@ import json
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy.orm import Session
@@ -356,9 +356,58 @@ async def test_existing_tool_configuration_is_returned(
             tool_name=existing["name"],
             tool_source="mcp",
             mcp_server_id=existing["source_id"],
+            is_enabled=False,
         ),
         account=large_catalogue,
         current_user=test_user,
         db=db_session,
     )
     assert str(returned.id) == existing["config_id"]
+    assert returned.is_enabled is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reactivate", [False, True])
+async def test_update_access_rule_rejects_an_active_duplicate(
+    db_session: Session, test_user: models.User, reactivate: bool
+) -> None:
+    """Reject duplicate rules created by editing or reactivating a rule."""
+    from fastapi import HTTPException
+
+    account = test_user.account
+    config = models.ToolConfiguration(
+        account_id=account.id, tool_name="example", tool_source="builtin"
+    )
+    db_session.add(config)
+    db_session.flush()
+    kwargs = dict(account=account, current_user=test_user, db=db_session)
+    original = tools.AccessRuleCreate(action="deny", condition_expression="true")
+    first = await tools.create_access_rule(
+        **kwargs, config_id=config.id, rule_in=original
+    )
+    edited = await tools.create_access_rule(
+        **kwargs,
+        config_id=config.id,
+        rule_in=original.model_copy(
+            update={
+                "action": "deny" if reactivate else "allow",
+                "is_enabled": not reactivate,
+            }
+        ),
+    )
+    with pytest.raises(HTTPException) as conflict:
+        await tools.update_access_rule(
+            **kwargs,
+            rule_id=UUID(edited.id),
+            rule_in=tools.AccessRuleUpdate(is_enabled=True)
+            if reactivate
+            else tools.AccessRuleUpdate(action="deny"),
+        )
+    assert conflict.value.status_code == 409
+    assert first.id in conflict.value.detail
+    updated = await tools.update_access_rule(
+        **kwargs,
+        rule_id=UUID(first.id),
+        rule_in=tools.AccessRuleUpdate(description="Example rule"),
+    )
+    assert updated.description == "Example rule"

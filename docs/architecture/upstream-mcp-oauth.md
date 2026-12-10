@@ -35,10 +35,15 @@ parameters for the authorization request, such as
 `code_challenge_method`, `resource` or `scope`. When the issuer is
 `https://accounts.google.com`, `access_type=offline` and `prompt=consent` are
 sent by default so Google returns a refresh token; `authorization_params`
-overrides either value. Otherwise it attempts advertised RFC 7591 public client
-registration. Authorization uses S256 PKCE, a state nonce, the exact callback URI
-and resource indicators on both authorization and token requests. Configure
-`PRELOOP_URL` as the external console origin to obtain the correct callback URI.
+overrides either value. If there is no configured client ID, setup attempts
+advertised RFC 7591 dynamic client registration. It accepts a registration when
+the returned `redirect_uris` includes the configured callback and the client
+uses a compatible `token_endpoint_auth_method` (`none`,
+`client_secret_post`, or `client_secret_basic`). Confidential registration
+credentials are stored in the encrypted `SecretReference` when the connection
+completes. Authorization uses S256 PKCE, a state nonce, the exact configured
+callback URI, and resource indicators on both authorization and token requests.
+Set `PRELOOP_URL` to the external console origin to configure the callback URI.
 
 The ten-minute transaction stores hashed state/browser nonces, account and user
 identity, the user's authentication generation, server configuration version,

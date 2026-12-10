@@ -20,7 +20,12 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
         super().__init__(model=ToolAccessRule)
 
     def get(
-        self, db: Session, id: Any, *, account_id: Optional[str] = None
+        self,
+        db: Session,
+        id: Any,
+        *,
+        account_id: Optional[str] = None,
+        for_update: bool = False,
     ) -> Optional[ToolAccessRule]:
         """Retrieve an access rule by its ID.
 
@@ -28,6 +33,7 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
             db: The database session.
             id: The ID of the access rule to retrieve.
             account_id: The ID of the account (required for security).
+            for_update: Lock and refresh the row in the current transaction.
 
         Returns:
             The access rule object if found, otherwise None.
@@ -35,6 +41,8 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
         query = db.query(self.model).filter(self.model.id == id)
         if account_id:
             query = query.filter(self.model.account_id == account_id)
+        if for_update:
+            query = query.populate_existing().with_for_update()
         return query.first()
 
     def get_multi_by_config(
@@ -72,26 +80,22 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
         account_id: str,
         action: str,
         condition_expression: str | None,
-        approval_workflow_id: str | None,
+        approval_workflow_id: str | UUID | None,
+        exclude_rule_id: UUID | None = None,
     ) -> UUID | None:
         """Find an active rule with the same condition, action and workflow."""
-        return (
-            db.query(self.model.id)
-            .filter(
-                self.model.tool_configuration_id == config_id,
-                self.model.account_id == account_id,
-                self.model.is_enabled.is_(True),
-                self.model.action == action,
-                func.coalesce(self.model.condition_expression, "")
-                == (condition_expression or ""),
-                self.model.approval_workflow_id.is_not_distinct_from(
-                    approval_workflow_id
-                ),
-            )
-            .order_by(self.model.priority, self.model.id)
-            .limit(1)
-            .scalar()
+        query = db.query(self.model.id).filter(
+            self.model.tool_configuration_id == config_id,
+            self.model.account_id == account_id,
+            self.model.is_enabled.is_(True),
+            self.model.action == action,
+            func.coalesce(self.model.condition_expression, "")
+            == (condition_expression or ""),
+            self.model.approval_workflow_id.is_not_distinct_from(approval_workflow_id),
         )
+        if exclude_rule_id is not None:
+            query = query.filter(self.model.id != exclude_rule_id)
+        return query.order_by(self.model.priority, self.model.id).limit(1).scalar()
 
     def has_approval_path(
         self,

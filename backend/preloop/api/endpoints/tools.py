@@ -2591,6 +2591,33 @@ async def list_access_rules(
     ]
 
 
+def _reject_duplicate_access_rule(
+    db: Session,
+    *,
+    config_id: str,
+    account_id: str,
+    action: str,
+    condition_expression: str | None,
+    approval_workflow_id: str | UUID | None,
+    exclude_rule_id: UUID | None = None,
+) -> None:
+    """Raise a conflict for a duplicate while holding the configuration lock."""
+    existing_id = crud_tool_access_rule.find_active_duplicate(
+        db,
+        config_id=config_id,
+        account_id=account_id,
+        action=action,
+        condition_expression=condition_expression,
+        approval_workflow_id=approval_workflow_id,
+        exclude_rule_id=exclude_rule_id,
+    )
+    if existing_id is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"An identical active access rule already exists: {existing_id}",
+        )
+
+
 @router.post(
     "/tool-configurations/{config_id}/access-rules",
     response_model=AccessRuleResponse,
@@ -2632,7 +2659,7 @@ async def create_access_rule(
     )
 
     if rule_in.is_enabled:
-        existing_id = crud_tool_access_rule.find_active_duplicate(
+        _reject_duplicate_access_rule(
             db,
             config_id=str(config_id),
             account_id=str(account.id),
@@ -2640,11 +2667,6 @@ async def create_access_rule(
             condition_expression=rule_in.condition_expression,
             approval_workflow_id=rule_in.approval_workflow_id,
         )
-        if existing_id is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"An identical active access rule already exists: {existing_id}",
-            )
 
     try:
         rule = crud_tool_access_rule.create(
@@ -2708,6 +2730,7 @@ async def create_access_rule(
 @router.put(
     "/access-rules/{rule_id}",
     response_model=AccessRuleResponse,
+    responses={409: {"description": "An identical active access rule already exists"}},
 )
 @require_permission("manage_tools")
 async def update_access_rule(
@@ -2721,7 +2744,18 @@ async def update_access_rule(
     await run_db_off_loop(
         lambda: ensure_permission_in_oss(db, current_user, "manage_tools")
     )
-    rule = crud_tool_access_rule.get(db, id=rule_id, account_id=str(account.id))
+    account_id = str(account.id)
+    rule = crud_tool_access_rule.get(db, id=rule_id, account_id=account_id)
+    if rule and crud_tool_configuration.get(
+        db, id=str(rule.tool_configuration_id), account_id=account_id, for_update=True
+    ):
+        # Refresh after taking the parent lock so concurrent edits cannot leave
+        # stale rule fields in this session's identity map.
+        rule = crud_tool_access_rule.get(
+            db, id=rule_id, account_id=account_id, for_update=True
+        )
+    else:
+        rule = None
 
     if not rule:
         raise HTTPException(
@@ -2749,6 +2783,21 @@ async def update_access_rule(
         account_id=current_user.account_id,
         approval_workflow_id=rule_in.approval_workflow_id,
     )
+
+    if update_data.get("is_enabled", rule.is_enabled):
+        _reject_duplicate_access_rule(
+            db,
+            config_id=str(rule.tool_configuration_id),
+            account_id=account_id,
+            action=update_data.get("action", rule.action),
+            condition_expression=update_data.get(
+                "condition_expression", rule.condition_expression
+            ),
+            approval_workflow_id=update_data.get(
+                "approval_workflow_id", rule.approval_workflow_id
+            ),
+            exclude_rule_id=rule_id,
+        )
 
     try:
         old_snapshot = {
