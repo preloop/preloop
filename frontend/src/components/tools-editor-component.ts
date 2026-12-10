@@ -8,6 +8,7 @@ import {
   type VirtualizerHostElement,
 } from '@lit-labs/virtualizer/virtualize.js';
 import { repeat } from 'lit/directives/repeat.js';
+import type { MCPServer } from './mcp-server-card';
 import type { Tool, ApprovalWorkflow } from './tool-card';
 import type { AccessRuleSummary } from './governance-rule-set-editor';
 import type { RuleFormData } from './tool-rule-editor';
@@ -96,8 +97,8 @@ interface ToolGroup {
   name: string;
   /** `imported`: unreachable servers one agent import added, as one section. */
   type: 'builtin' | 'mcp' | 'http' | 'agent' | 'imported';
-  server?: any;
-  servers?: any[];
+  server?: MCPServer;
+  servers?: MCPServer[];
   origin?: ServerOrigin;
   tools: ToolWithRules[];
   collapsed: boolean;
@@ -123,7 +124,7 @@ export class ToolsEditorComponent extends LitElement {
   /** Server-wide access messages computed before any search/filter is applied. */
   @property({ attribute: false }) serverAccess: Record<string, string> = {};
   @property({ type: Array }) tools: ToolWithRules[] = [];
-  @property({ type: Array }) mcpServers: any[] = [];
+  @property({ type: Array }) mcpServers: MCPServer[] = [];
   @property({ type: Object }) scopedToolRules: Record<
     string,
     AccessRuleSummary[]
@@ -587,7 +588,7 @@ export class ToolsEditorComponent extends LitElement {
     const servers = orderServers(this.mcpServers, origins);
     const toolsOf = (serverId: string) =>
       tools.filter((t) => t.source === 'mcp' && t.source_id === serverId);
-    const unreachableByAgent = new Map<string, any[]>();
+    const unreachableByAgent = new Map<string, MCPServer[]>();
     for (const server of servers) {
       const origin = origins.get(server.id);
       if (!this.detailView && origin?.unreachable && origin.agent) {
@@ -810,7 +811,7 @@ export class ToolsEditorComponent extends LitElement {
     if (!confirmed) return;
     this.dispatchEvent(
       new CustomEvent('delete-server', {
-        detail: group.server.id,
+        detail: group.id,
       })
     );
   }
@@ -988,6 +989,7 @@ export class ToolsEditorComponent extends LitElement {
 
   private _renderConnection(group: ToolGroup, readOnly: boolean) {
     const server = group.server;
+    if (!server) return nothing;
     const oauth = server.auth_type === 'oauth';
     const signInStates: Record<string, string> = {
       connected: 'Connected',
@@ -1001,7 +1003,8 @@ export class ToolsEditorComponent extends LitElement {
         : server.status === 'error'
           ? 'Cannot connect'
           : oauth
-            ? signInStates[server.connection_state] || 'Disconnected'
+            ? signInStates[server.connection_state || 'disconnected'] ||
+              'Disconnected'
             : server.status === 'active'
               ? 'Active'
               : 'Status unavailable';
@@ -1065,6 +1068,7 @@ export class ToolsEditorComponent extends LitElement {
   }
 
   private _renderToolGroup(group: ToolGroup) {
+    const server = group.server;
     const {
       rows: visibleTools,
       listed,
@@ -1073,8 +1077,7 @@ export class ToolsEditorComponent extends LitElement {
       ? { rows: [], listed: 0, folded: 0 }
       : this._rowsFor(group);
     const readOnly =
-      this.mode === 'global' &&
-      Boolean(group.server?.is_shared || group.server?.read_only);
+      this.mode === 'global' && Boolean(server?.is_shared || server?.read_only);
     const isEnabled = (t: ToolWithRules) =>
       this.mode === 'scoped' && t.name in this.toolEnabledOverrides
         ? this.toolEnabledOverrides[t.name]
@@ -1166,8 +1169,8 @@ export class ToolsEditorComponent extends LitElement {
             ${linked ? nothing : html`<span class="section-title">${group.name}</span>`}
             ${
               linked &&
-              group.server.status === 'active' &&
-              group.server.auth_type !== 'oauth'
+              server?.status === 'active' &&
+              server.auth_type !== 'oauth'
                 ? html`<span class="server-active">Active</span>`
                 : nothing
             }
@@ -1183,42 +1186,42 @@ export class ToolsEditorComponent extends LitElement {
             }
             ${
               group.type === 'mcp' &&
-              group.server?.auth_type !== 'oauth' &&
-              group.server?.status === 'error'
+              server?.auth_type !== 'oauth' &&
+              server?.status === 'error'
                 ? html`<sl-badge
                     variant="danger"
                     data-testid="server-error-state"
-                    title=${group.server.last_error || ''}
+                    title=${server.last_error || ''}
                     >Cannot connect</sl-badge
                   >`
                 : ''
             }
             ${readOnly ? html`<sl-badge variant="neutral">Shared server · read-only</sl-badge>` : ''}
             ${
-              group.type === 'mcp' && group.server?.tool_prefix
+              group.type === 'mcp' && server?.tool_prefix
                 ? html`<span class="section-meta"
-                    >prefix ${group.server.tool_prefix}_</span
+                    >prefix ${server.tool_prefix}_</span
                   >`
                 : ''
             }
             ${
-              group.type === 'mcp' && group.server?.warnings?.length
+              group.type === 'mcp' && server?.warnings?.length
                 ? html`<sl-badge
                     variant="warning"
                     pill
                     data-testid="server-warning-badge"
-                    >${this._warningLabel(group.server.warnings.length)}</sl-badge
+                    >${this._warningLabel(server.warnings.length)}</sl-badge
                   >`
                 : ''
             }
             ${
-              group.type === 'mcp' && group.server?.auth_type === 'oauth'
+              group.type === 'mcp' && server?.auth_type === 'oauth'
                 ? html`<sl-badge
                     data-testid="oauth-connection-state"
                     role="status"
-                    variant=${group.server.connection_state === 'connected' ? 'success' : group.server.connection_state === 'reconnect_required' ? 'warning' : 'neutral'}
+                    variant=${server.connection_state === 'connected' ? 'success' : server.connection_state === 'reconnect_required' ? 'warning' : 'neutral'}
                   >
-                    ${({ disconnected: 'Disconnected', connecting: 'Connecting', connected: 'Connected', reconnect_required: 'Reconnect required' } as Record<string, string>)[group.server.connection_state || 'disconnected']}
+                    ${({ disconnected: 'Disconnected', connecting: 'Connecting', connected: 'Connected', reconnect_required: 'Reconnect required' } as Record<string, string>)[server.connection_state || 'disconnected']}
                   </sl-badge>`
                 : ''
             }
@@ -1270,7 +1273,7 @@ export class ToolsEditorComponent extends LitElement {
           }
           ${
             group.type === 'mcp' &&
-            group.server &&
+            server &&
             this.mode === 'global' &&
             !readOnly
               ? html`
@@ -1291,24 +1294,23 @@ export class ToolsEditorComponent extends LitElement {
                       ></sl-button>
                       <sl-menu>
                         ${
-                          group.server.auth_type === 'oauth'
+                          server.auth_type === 'oauth'
                             ? html`
                                 <sl-menu-item
                                   data-testid="oauth-connect"
-                                  ?disabled=${group.server.connection_state === 'connecting'}
-                                  @click=${() => this.dispatchEvent(new CustomEvent('connect-oauth', { detail: group.server.id }))}
+                                  ?disabled=${server.connection_state === 'connecting'}
+                                  @click=${() => this.dispatchEvent(new CustomEvent('connect-oauth', { detail: server.id }))}
                                 >
-                                  ${group.server.connection_state === 'connecting' ? 'Connecting…' : ['reconnect_required', 'connected'].includes(group.server.connection_state) ? 'Reconnect' : 'Connect'}
+                                  ${server.connection_state === 'connecting' ? 'Connecting…' : ['reconnect_required', 'connected'].includes(server.connection_state || '') ? 'Reconnect' : 'Connect'}
                                 </sl-menu-item>
                                 ${
-                                  group.server.connection_state &&
-                                  group.server.connection_state !==
-                                    'disconnected'
+                                  server.connection_state &&
+                                  server.connection_state !== 'disconnected'
                                     ? html` <sl-menu-item
                                         data-testid="oauth-disconnect"
-                                        @click=${() => this.dispatchEvent(new CustomEvent('disconnect-oauth', { detail: group.server.id }))}
+                                        @click=${() => this.dispatchEvent(new CustomEvent('disconnect-oauth', { detail: server.id }))}
                                       >
-                                        ${group.server.connection_state === 'connecting' ? 'Cancel connection' : 'Disconnect'}
+                                        ${server.connection_state === 'connecting' ? 'Cancel connection' : 'Disconnect'}
                                       </sl-menu-item>`
                                     : ''
                                 }
@@ -1334,13 +1336,13 @@ export class ToolsEditorComponent extends LitElement {
                         >
                         <sl-menu-item
                           data-testid="describe-server-rule"
-                          @click=${() => this.dispatchEvent(new CustomEvent('describe-rule', { detail: { serverName: group.server.name }, bubbles: true, composed: true }))}
+                          @click=${() => this.dispatchEvent(new CustomEvent('describe-rule', { detail: { serverName: server.name }, bubbles: true, composed: true }))}
                           >Describe a rule</sl-menu-item
                         >
                         <sl-menu-item
                           data-action="edit"
                           aria-label=${`Edit server ${group.name}`}
-                          @click=${() => this.dispatchEvent(new CustomEvent('edit-server', { detail: group.server }))}
+                          @click=${() => this.dispatchEvent(new CustomEvent('edit-server', { detail: server }))}
                           >Edit server</sl-menu-item
                         >
                         <sl-divider></sl-divider>
@@ -1397,14 +1399,14 @@ export class ToolsEditorComponent extends LitElement {
                 }
                 <div class="tool-list">
                   ${
-                    group.type === 'mcp' && group.server?.warnings?.length
+                    group.type === 'mcp' && server?.warnings?.length
                       ? html`<div
                           class="server-warnings"
                           role="note"
                           data-testid="server-warnings"
                           style="padding: var(--sl-spacing-small); color: var(--sl-color-warning-700); font-size: var(--sl-font-size-small);"
                         >
-                          ${group.server.warnings.map(
+                          ${server.warnings.map(
                             (warning: string) => html`<div>${warning}</div>`
                           )}
                         </div>`

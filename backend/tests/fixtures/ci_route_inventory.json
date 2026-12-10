@@ -287,6 +287,7 @@
   "GET /api/v1/mcp-servers": "deny",
   "GET /api/v1/mcp-servers/catalog": "deny",
   "GET /api/v1/mcp-servers/oauth/callback": "deny",
+  "GET /api/v1/mcp-servers/oauth/client.json": "deny",
   "GET /api/v1/mcp-servers/{server_id}": "deny",
   "GET /api/v1/mcp-servers/{server_id}/catalog-entry": "deny",
   "GET /api/v1/mcp-servers/{server_id}/oauth/authorize": "deny",

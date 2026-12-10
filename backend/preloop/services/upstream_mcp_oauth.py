@@ -173,9 +173,15 @@ class OAuthHTTP:
         data: dict[str, str] | None,
         body: dict[str, Any] | None,
         headers: dict[str, str] | None,
+        public_only: bool = False,
     ) -> httpx.Response:
         async with asyncio.timeout(timeout):
             original, address = await self.validate(url)
+            if public_only and (
+                original.scheme != "https"
+                or not ipaddress.ip_address(address).is_global
+            ):
+                raise OAuthError("Client metadata requires a public HTTPS address.")
             # Pin DNS without changing certificate validation or HTTP authority.
             async with httpx.AsyncClient(
                 transport=self.transport,
@@ -243,6 +249,31 @@ class OAuthHTTP:
                 redirects += 1
                 continue
             return response
+
+    async def public_client_document(self, url: str) -> dict[str, Any]:
+        """Read the exact public URL once without credentials or redirects."""
+        if not url.startswith("https://"):
+            return {}
+        try:
+            response = await self._send(
+                "GET",
+                url,
+                timeout=5,
+                probe=False,
+                data=None,
+                body=None,
+                headers={"Accept": "application/json"},
+                public_only=True,
+            )
+            media_type = response.headers.get("content-type", "").partition(";")[0]
+            if (
+                response.status_code == 200
+                and media_type.strip().lower() == "application/json"
+            ):
+                return metadata_object(response)
+        except (OAuthError, httpx.HTTPError, TimeoutError, OSError):
+            pass
+        return {}
 
     async def post(
         self,
@@ -460,16 +491,65 @@ def client_metadata_url(redirect_uri: str) -> str:
     return redirect_uri.rsplit("/", 1)[0] + "/client.json"
 
 
-async def _public_metadata_available(redirect_uri: str, http: OAuthHTTP) -> bool:
-    """Only offer an HTTPS document on a publicly resolvable instance."""
-    if not redirect_uri.startswith("https://"):
-        return False
-    try:
-        async with asyncio.timeout(5):
-            _, address = await http.validate(redirect_uri)
-        return ipaddress.ip_address(address).is_global
-    except (OAuthError, TimeoutError):
-        return False
+async def _register_client(
+    config: dict[str, Any],
+    metadata: dict[str, Any],
+    redirect_uri: str,
+    method: str,
+    http: OAuthHTTP,
+) -> dict[str, Any]:
+    """Try advertised registration before checking a public metadata document."""
+    error: OAuthError = OAuthError(
+        "Dynamic client registration is unavailable. Configure a client_id explicitly."
+    )
+    endpoint = metadata.get("registration_endpoint")
+    if endpoint:
+        requested_method = next(
+            (
+                candidate
+                for candidate in ("none", "client_secret_basic", "client_secret_post")
+                if _supports(
+                    metadata, "token_endpoint_auth_methods_supported", candidate
+                )
+            ),
+            None,
+        )
+        if requested_method is None:
+            raise OAuthError(
+                "OAuth registration has no supported token_endpoint_auth_method."
+            )
+        try:
+            return await http.post(
+                endpoint,
+                body={
+                    "redirect_uris": [redirect_uri],
+                    "grant_types": ["authorization_code", "refresh_token"],
+                    "response_types": ["code"],
+                    "token_endpoint_auth_method": requested_method,
+                    "client_name": "Preloop MCP Proxy",
+                },
+            )
+        except OAuthRedirectRejectedError as rejected:
+            error = rejected
+
+    if (
+        not config.get("client_secret")
+        and method == "none"
+        and metadata.get("client_id_metadata_document_supported") is True
+        and _supports(metadata, "token_endpoint_auth_methods_supported", "none")
+    ):
+        client_id = client_metadata_url(redirect_uri)
+        document = await http.public_client_document(client_id)
+        if (
+            document.get("client_id") == client_id
+            and document.get("redirect_uris") == [redirect_uri]
+            and document.get("token_endpoint_auth_method") == "none"
+            and isinstance(document.get("client_name"), str)
+            and document["client_name"].strip()
+            and "client_secret" not in document
+        ):
+            return document
+    raise error
 
 
 async def configure_client(
@@ -488,44 +568,9 @@ async def configure_client(
         "token_endpoint_auth_method",
         "client_secret_post" if result.get("client_secret") else "none",
     )
-    if (
-        not result.get("client_id")
-        and not result.get("client_secret")
-        and method == "none"
-        and metadata.get("client_id_metadata_document_supported") is True
-        and _supports(metadata, "token_endpoint_auth_methods_supported", "none")
-        and await _public_metadata_available(redirect_uri, http)
-    ):
-        result["client_id"] = client_metadata_url(redirect_uri)
     if not result.get("client_id"):
-        endpoint = metadata.get("registration_endpoint")
-        if not endpoint:
-            raise OAuthError(
-                "Dynamic client registration is unavailable. Configure a client_id explicitly."
-            )
-        requested_method = next(
-            (
-                candidate
-                for candidate in ("none", "client_secret_basic", "client_secret_post")
-                if _supports(
-                    metadata, "token_endpoint_auth_methods_supported", candidate
-                )
-            ),
-            None,
-        )
-        if requested_method is None:
-            raise OAuthError(
-                "OAuth registration has no supported token_endpoint_auth_method."
-            )
-        registered = await http.post(
-            endpoint,
-            body={
-                "redirect_uris": [redirect_uri],
-                "grant_types": ["authorization_code", "refresh_token"],
-                "response_types": ["code"],
-                "token_endpoint_auth_method": requested_method,
-                "client_name": "Preloop MCP Proxy",
-            },
+        registered = await _register_client(
+            result, metadata, redirect_uri, method, http
         )
         client_id = registered.get("client_id")
         if not isinstance(client_id, str) or not client_id.strip():

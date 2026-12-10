@@ -18,6 +18,7 @@ export interface MCPServer {
   auth_type: string;
   status: string;
   last_error?: string | null;
+  added_by?: string | null;
   connection_state?:
     'disconnected' | 'connecting' | 'connected' | 'reconnect_required';
   created_at: string;

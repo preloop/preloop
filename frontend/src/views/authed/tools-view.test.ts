@@ -2875,6 +2875,54 @@ describe('ToolsView – suggested rules', () => {
     expect(accessButton(accessDialog(el)!, 'Allow every call')).to.be.undefined;
   });
 
+  it('shows only this scan’s result in the access dialog and clears it on retry', async () => {
+    servers = [
+      { ...makeServer('srv-1', '2026-02-01T00:00:00Z'), auth_type: 'bearer' },
+    ];
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await (el as any)._handleServerAdded(
+      new CustomEvent('server-added', { detail: { server: servers[0] } })
+    );
+    await waitUntil(() => accessDialog(el));
+    const refresh = accessButton(accessDialog(el)!, 'Refresh tools');
+    const scan = fetchStub.withArgs('/api/v1/mcp-servers/srv-1/scan');
+    scan.onFirstCall().resolves(
+      new Response(JSON.stringify({ detail: 'The server timed out.' }), {
+        status: 502,
+      })
+    );
+    refresh.click();
+    await waitUntil(() =>
+      accessDialog(el)
+        ?.querySelector('[role=alert]')
+        ?.textContent?.includes('The server timed out.')
+    );
+
+    let finish!: (response: Response) => void;
+    scan.onSecondCall().returns(
+      new Promise<Response>((resolve) => {
+        finish = resolve;
+      })
+    );
+    // A concurrent page refresh can report an unrelated error after the scan.
+    const reload = sinon.stub(el as any, 'loadData').callsFake(async () => {
+      (el as any).error = 'Approval workflows could not be loaded.';
+    });
+    try {
+      refresh.click();
+      await waitUntil(() => scan.calledTwice);
+      await el.updateComplete;
+      expect((el as any).error).to.be.null;
+      expect(accessDialog(el)!.querySelector('[role=alert]')).to.be.null;
+      finish(new Response('{}'));
+      await waitUntil(() => reload.calledOnce && !(el as any).accessSaving);
+      expect(accessDialog(el)!.querySelector('[role=alert]')).to.be.null;
+    } finally {
+      reload.restore();
+      finish(new Response('{}'));
+    }
+  });
+
   it('applies a rule to the filtered selection without requesting suggestions', async () => {
     servers = [makeServer('srv-1', '2026-02-01T00:00:00Z')];
     tools = ['read_record', 'update_record', 'update_label'].map((name) =>

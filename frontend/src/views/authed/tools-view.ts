@@ -1173,9 +1173,11 @@ export class ToolsView extends LitElement {
                 @click=${async () => {
                   if (this.accessSaving) return;
                   this.accessSaving = true;
+                  this.accessError = '';
                   try {
-                    await this._handleScanMCPServer(server.id);
-                    this.accessError = this.error || '';
+                    this.accessError = await this._handleScanMCPServer(
+                      server.id
+                    );
                   } finally {
                     this.accessSaving = false;
                   }
@@ -1645,15 +1647,20 @@ export class ToolsView extends LitElement {
     }
   }
 
-  private async _handleScanMCPServer(serverId: string) {
+  /** Refresh server health and return only the diagnostic from this scan. */
+  private async _handleScanMCPServer(serverId: string): Promise<string> {
+    this.error = null;
+    let diagnostic = '';
     try {
       await scanMCPServer(serverId);
-      await this.loadData();
-    } catch (err: any) {
-      // A failed scan still updates server health and keeps its cached tools.
-      await this.loadData();
-      this.error = err.message || 'Failed to scan MCP server';
+    } catch (error) {
+      diagnostic =
+        error instanceof Error ? error.message : 'Failed to scan MCP server';
     }
+    // A failed scan still updates server health and keeps its cached tools.
+    await this.loadData();
+    if (diagnostic) this.error = diagnostic;
+    return diagnostic;
   }
 
   /** Remove several servers (unreachable imports) with one reload. */
