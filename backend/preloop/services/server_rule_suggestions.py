@@ -1352,7 +1352,9 @@ def save_rules(
         db,
         account_id=account_id,
         server_id=str(server_row.id),
-        tool_names=[rule.tool for rule in rules],
+        upstream_names={
+            rule.tool: server.tools[rule.tool].upstream_name for rule in rules
+        },
     )
     existing = {
         name: {

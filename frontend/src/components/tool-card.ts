@@ -41,6 +41,8 @@ export interface Tool {
   description: string;
   source: 'builtin' | 'mcp' | 'http' | 'agent';
   source_id: string | null;
+  upstream_name?: string | null;
+  missing_tool?: boolean;
   source_name: string;
   /** Agent adapters that expose this native tool (Claude Code, Cursor, ...). */
   adapters?: string[];

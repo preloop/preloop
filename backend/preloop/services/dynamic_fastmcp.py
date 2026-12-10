@@ -626,6 +626,10 @@ _grant_dispatch_var: ContextVar[Optional[GrantDispatchSnapshot]] = ContextVar(
 )
 
 
+_approved_mcp_route: ContextVar[tuple[str, str | None] | None] = ContextVar(
+    "_approved_mcp_route", default=None
+)
+
 _grant_binding_var: ContextVar[Optional[dict[str, Any]]] = ContextVar(
     "_grant_binding_var", default=None
 )
@@ -1530,6 +1534,8 @@ _RESERVED_WRAPPER_BODY_LOCALS = frozenset(
         "param_name",
         "value",
         "server_id",
+        "approved_route",
+        "_approved_mcp_route",
         "upstream_name",
     }
 )
@@ -2561,6 +2567,13 @@ async def proxied_tool_wrapper({params_str}):
     if snapshot is None:
         return _wrapper_tool_error("Access denied: no active MCP server provides this tool", status="refused")
 
+    from preloop.services.dynamic_fastmcp import _approved_mcp_route
+    approved_route = _approved_mcp_route.get()
+    if approved_route is not None and (
+        snapshot.client_config["server_id"] != approved_route[0]
+        or approved_route[1] is not None and snapshot.upstream_name != approved_route[1]
+    ):
+        return _wrapper_tool_error("Access denied: approved MCP route changed", status="refused")
     if getattr(user_context, "credential_type", "legacy") == "restricted_runtime":
         denial = await self._grant_dispatch_denial(snapshot, user_context)
     else:
@@ -2585,6 +2598,7 @@ async def proxied_tool_wrapper({params_str}):
         justification=justification,
         server_name=snapshot.server_name,
         mcp_server_id=snapshot.client_config["server_id"],
+        upstream_name=snapshot.upstream_name,
     )
 
     if not approved:
@@ -3370,6 +3384,11 @@ async def proxied_tool_wrapper({params_str}):
                         if name in self._proxied_tool_servers
                         else None
                     ),
+                    upstream_name=(
+                        _grant_dispatch_var.get().upstream_name
+                        if name in self._proxied_tool_servers
+                        else None
+                    ),
                     extra_bindings=(
                         {**(sensitive_bindings or {}), "grant": grant_binding}
                         if grant_binding is not None
@@ -4034,6 +4053,8 @@ async def proxied_tool_wrapper({params_str}):
                 workflow_id=str(workflow_id),
                 correlation_id=correlation_id,
                 server_name=snapshot.server_name,
+                mcp_server_id=snapshot.client_config["server_id"],
+                upstream_name=snapshot.upstream_name,
                 rule_context={
                     "source": "upstream_scope_refusal",
                     "server_id": snapshot.client_config["server_id"],
@@ -4885,7 +4906,10 @@ async def proxied_tool_wrapper({params_str}):
                     )
                     if str(legacy_server_id) != server_id:
                         return "Access denied: approved MCP route changed (ambiguous legacy grant)"
-                elif str(config.mcp_server_id) != server_id:
+                elif (
+                    str(config.mcp_server_id) != server_id
+                    or config.tool_name != client_name
+                ):
                     return "Access denied: approved MCP route changed"
                 from preloop.models.crud import crud_flow_execution
 
@@ -4947,6 +4971,7 @@ async def proxied_tool_wrapper({params_str}):
                     decision.approval_workflow_id
                 ) != str(request.approval_workflow_id):
                     return "Access denied: approval workflow changed"
+                _approved_mcp_route.set((server_id, config.upstream_name))
         except Exception:
             logger.error("Unable to recheck policy for approval replay")
             return "Access denied: approval replay policy check failed"
@@ -4983,11 +5008,13 @@ async def proxied_tool_wrapper({params_str}):
                 account_id=account_id,
             )
             return _tool_error_result(denial)
+        _approved_mcp_route.set(None)
         denial = await self._approval_replay_denial(account_id, name, arguments or {})
         if denial:
             return _tool_error_result(denial)
         replay_error = self._replay_schema_error(name, arguments or {})
         if replay_error is not None:
+            _approved_mcp_route.set(None)
             await asyncio.to_thread(
                 self._record_attributed_refusal,
                 name,
@@ -5022,6 +5049,7 @@ async def proxied_tool_wrapper({params_str}):
             )
             return _tool_error_result(replay_error)
         finally:
+            _approved_mcp_route.set(None)
             if translation_token is not None:
                 _is_proxy_translation_var.reset(translation_token)
 

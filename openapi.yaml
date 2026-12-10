@@ -79213,6 +79213,15 @@ components:
       description: A successful governed MCP call of one tool.
     ToolCondition:
       properties:
+        approval_workflow:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Approval Workflow
+        enabled:
+          type: boolean
+          title: Enabled
+          default: true
         expression:
           type: string
           title: Expression
@@ -79319,6 +79328,12 @@ components:
         account_id:
           type: string
           title: Account Id
+        upstream_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Upstream Name
+          description: Stable MCP tool name
         managed_agent_id:
           anyOf:
           - type: string
@@ -79577,6 +79592,15 @@ components:
       description: Counts of stored tool evidence. No values, paths or text.
     ToolRuleIndexRow:
       properties:
+        missing_tool:
+          type: boolean
+          title: Missing Tool
+          default: false
+        upstream_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Upstream Name
         name:
           type: string
           title: Name
@@ -79640,6 +79664,15 @@ components:
         only, and the full catalogue is several times larger.'
     ToolSummaryResponse:
       properties:
+        missing_tool:
+          type: boolean
+          title: Missing Tool
+          default: false
+        upstream_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Upstream Name
         name:
           type: string
           title: Name

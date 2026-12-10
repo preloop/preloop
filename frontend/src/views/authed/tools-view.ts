@@ -1116,6 +1116,7 @@ export class ToolsView extends LitElement {
       } else {
         const config = await createToolConfiguration({
           tool_name: tool.name,
+          upstream_name: tool.upstream_name,
           tool_source: tool.source,
           mcp_server_id: tool.source_id,
           is_enabled: isEnabled,
@@ -1165,6 +1166,7 @@ export class ToolsView extends LitElement {
       if (!configId) {
         const config = await createToolConfiguration({
           tool_name: tool.name,
+          upstream_name: tool.upstream_name,
           tool_source: tool.source,
           mcp_server_id: tool.source_id,
           account_id: '',

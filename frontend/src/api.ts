@@ -7700,6 +7700,8 @@ export interface ToolSummary {
   description: string;
   source: 'builtin' | 'mcp' | 'agent';
   source_id: string | null;
+  upstream_name?: string | null;
+  missing_tool?: boolean;
   source_name: string;
   is_enabled: boolean;
   requires_tracker: boolean;
@@ -7734,6 +7736,8 @@ export interface ToolRuleIndexRow {
   name: string;
   source: 'builtin' | 'mcp' | 'agent';
   source_id: string | null;
+  upstream_name?: string | null;
+  missing_tool?: boolean;
   source_name: string;
   is_enabled: boolean;
   approval_workflow_id: string | null;

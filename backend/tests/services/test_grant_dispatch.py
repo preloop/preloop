@@ -325,6 +325,7 @@ async def test_direct_wrapper_and_async_approval_replay_do_not_bypass_grant(
         mcp,
         account_id=user.account_id,
         tool_name="first_read",
+        upstream_name="read",
         server_id=UUID(row.id),
     ):
         result = await mcp.call_registered_tool_without_policy(

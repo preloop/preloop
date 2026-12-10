@@ -522,7 +522,20 @@ class MCPClient:
                 _init_result,
             ):
                 result = await session.list_tools()
-            return result.tools
+                tools = list(result.tools)
+                cursors: set[str] = set()
+                while result.next_cursor is not None:
+                    cursor = result.next_cursor
+                    if cursor in cursors:
+                        raise ValueError(
+                            "MCP tool inventory repeated a pagination cursor"
+                        )
+                    cursors.add(cursor)
+                    result = await session.list_tools(
+                        params=types.PaginatedRequestParams(cursor=cursor)
+                    )
+                    tools.extend(result.tools)
+            return tools
         except BaseException as e:
             # NOTE: ExceptionGroup (py3.11) subclasses Exception, so a plain
             # `except Exception` would catch it first and re-raise verbatim as

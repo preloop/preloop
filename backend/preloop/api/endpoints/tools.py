@@ -779,7 +779,7 @@ def list_tool_rules(
     """
     fields = ToolRuleIndexRow.model_fields
     return [
-        ToolRuleIndexRow.model_validate({key: row.get(key) for key in fields})
+        ToolRuleIndexRow.model_validate({key: row[key] for key in fields if key in row})
         for row in _list_tools(account, db)
     ]
 
@@ -949,14 +949,16 @@ def _list_tools(account: Account, db: Session) -> List[Dict]:
     mcp_warnings = (
         warnings_from_loaded(mcp_servers, tools_by_server) if mcp_servers else {}
     )
+    discovered_keys = set()
     for server in mcp_servers:
         mcp_tools = tools_by_server.get(str(server.id), [])
 
         for mcp_tool in mcp_tools:
             # Exposed name: '<tool_prefix>_<tool>' on a prefixed server. Tool
-            # configuration is keyed by it (#1135).
+            # configuration publishes this spelling alongside its upstream identity.
             exposed_name = exposed_tool_name(server.tool_prefix, mcp_tool.name)
             mcp_key = (exposed_name, "mcp", str(server.id))
+            discovered_keys.add(mcp_key)
             config = config_map.get(mcp_key)
             config_id = str(config.id) if config else None
             justification_mode = config.justification_mode if config else None
@@ -968,6 +970,7 @@ def _list_tools(account: Account, db: Session) -> List[Dict]:
             tools.append(
                 {
                     "name": exposed_name,
+                    "upstream_name": mcp_tool.name,
                     "description": description,
                     "source": "mcp",
                     "source_id": str(server.id),
@@ -1000,6 +1003,46 @@ def _list_tools(account: Account, db: Session) -> List[Dict]:
                     ),
                 }
             )
+
+    # Keep configured rules editable when a successful rescan retires a tool.
+    servers_by_id = {str(server.id): server for server in mcp_servers}
+    for config in tool_configs:
+        server = servers_by_id.get(str(config.mcp_server_id))
+        key = (config.tool_name, config.tool_source, str(config.mcp_server_id))
+        if config.tool_source != "mcp" or server is None or key in discovered_keys:
+            continue
+        config_id = str(config.id)
+        rules = rules_by_config.get(config_id, [])
+        if not rules and not config.approval_workflow_id:
+            continue
+        reason = "Rule for a tool that no longer exists"
+        tools.append(
+            {
+                "name": config.tool_name,
+                "upstream_name": config.upstream_name,
+                "source": "mcp",
+                "source_id": str(server.id),
+                "source_name": server.name,
+                "description": reason,
+                "missing_tool": True,
+                "is_enabled": config.is_enabled,
+                "is_supported": False,
+                "unsupported_reason": reason,
+                "warnings": [reason],
+                "schema": {},
+                "requires_tracker": False,
+                "required_tracker_types": [],
+                "approval_workflow_id": str(config.approval_workflow_id)
+                if config.approval_workflow_id
+                else None,
+                "config_id": config_id,
+                "access_rules": rules,
+                "has_approval_condition": condition_map.get(config_id, False),
+                "justification_mode": config.justification_mode,
+                "schema_tokens_estimate": 0,
+                "enabled_for_agents": agent_scoped_enables.get(key, []),
+            }
+        )
 
     builtin_and_mcp_count = len(tools)
 
@@ -1125,6 +1168,11 @@ async def create_tool_configuration(
         "tool_source": config_data.tool_source,
         "mcp_server_id": config_data.mcp_server_id,
         "managed_agent_id": config_data.managed_agent_id,
+        **(
+            {"upstream_name": config_data.upstream_name}
+            if config_data.upstream_name
+            else {}
+        ),
     }
     existing_config = crud_tool_configuration.get_for_scope(db, **scope)
     if existing_config:
@@ -1262,6 +1310,12 @@ async def update_tool_configuration(
         approval_workflow_id=config_update.approval_workflow_id,
         mcp_server_id=config_update.mcp_server_id,
     )
+
+    for field in ("tool_name", "tool_source", "mcp_server_id", "http_endpoint_id"):
+        if field in config_update.model_fields_set and str(
+            getattr(config_update, field)
+        ) != str(getattr(config, field)):
+            raise HTTPException(422, "A tool configuration cannot change its identity")
 
     try:
         old_enabled = config.is_enabled

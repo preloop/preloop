@@ -20,6 +20,7 @@ def approved_mcp_replay(
     account_id: str,
     tool_name: str,
     server_id: UUID,
+    upstream_name: str | None = None,
 ) -> Iterator[None]:
     """Supply a valid approved request while exercising the real replay guard.
 
@@ -38,7 +39,12 @@ def approved_mcp_replay(
         managed_agent_id=None,
         runtime_session_id=None,
     )
-    config = SimpleNamespace(mcp_server_id=server_id, tool_source="mcp")
+    config = SimpleNamespace(
+        mcp_server_id=server_id,
+        tool_source="mcp",
+        tool_name=tool_name,
+        upstream_name=upstream_name or tool_name,
+    )
     mcp._proxied_tool_servers[tool_name] = str(server_id)
     with monkeypatch.context() as patch:
         patch.setattr(

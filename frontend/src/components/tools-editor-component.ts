@@ -756,13 +756,17 @@ export class ToolsEditorComponent extends LitElement {
       this.query,
       group.name
     ).map((tool) => byKey.get(this._getToolKey(tool))!);
-    const available = sorted.filter(toolIsAvailable);
-    const unavailable = sorted.filter((tool) => !toolIsAvailable(tool));
+    const visible = sorted.filter(
+      (tool) => tool.missing_tool || toolIsAvailable(tool)
+    );
+    const unavailable = sorted.filter(
+      (tool) => !tool.missing_tool && !toolIsAvailable(tool)
+    );
     const fold =
       unavailable.length > 0 &&
-      available.length > 0 &&
+      visible.length > 0 &&
       !this.showUnavailable.has(group.id);
-    const listed = fold ? available : [...available, ...unavailable];
+    const listed = fold ? visible : [...visible, ...unavailable];
     const rows =
       this.showAllGroups.has(group.id) || listed.length <= GROUP_TOOL_LIMIT
         ? listed

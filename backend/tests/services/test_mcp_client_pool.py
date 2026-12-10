@@ -257,11 +257,11 @@ class TestMCPClientListTools:
         mock_tool1 = types.Tool(name="tool1", description="Tool 1", inputSchema={})
         mock_tool2 = types.Tool(name="tool2", description="Tool 2", inputSchema={})
 
-        mock_result = MagicMock()
-        mock_result.tools = [mock_tool1, mock_tool2]
+        first = types.ListToolsResult(tools=[mock_tool1], nextCursor="next")
+        last = types.ListToolsResult(tools=[mock_tool2])
 
         mock_streams, mock_session = mock_mcp_session()
-        mock_session.list_tools = AsyncMock(return_value=mock_result)
+        mock_session.list_tools = AsyncMock(side_effect=[first, last])
 
         with (
             patch(
@@ -941,6 +941,7 @@ async def test_pooled_handle_reads_current_credentials_before_every_session():
     seen = []
     session = AsyncMock()
     session.list_tools.return_value.tools = []
+    session.list_tools.return_value.next_cursor = None
     client = MCPClient("https://resource.example.com/mcp", auth_type="oauth")
     client.oauth_server_id = uuid4()
 

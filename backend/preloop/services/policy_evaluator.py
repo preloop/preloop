@@ -1079,6 +1079,7 @@ def evaluate_policy(
     trace: Optional[list[dict[str, Any]]] = None,
     tool_source: Optional[str] = None,
     mcp_server_id: Optional[uuid.UUID] = None,
+    upstream_name: Optional[str] = None,
     server_label: Optional[str] = None,
 ) -> PolicyDecision:
     """Evaluate tool access policy and determine the action to take.
@@ -1173,6 +1174,12 @@ def evaluate_policy(
                 tool_name=tool_name,
                 tool_source=tool_source,
                 mcp_server_id=mcp_server_id,
+                **({"upstream_name": upstream_name} if upstream_name else {}),
+                **(
+                    {"builtin_alias": TOOL_NAME_ALIASES[tool_name]}
+                    if tool_source == "builtin" and tool_name in TOOL_NAME_ALIASES
+                    else {}
+                ),
             )
         elif resolve_tool_configuration:
             tool_config = crud_tool_configuration.get_by_tool_name(
@@ -1830,6 +1837,7 @@ async def evaluate_policy_async(
     defer_note_scope: bool = False,
     tool_source: Optional[str] = None,
     mcp_server_id: Optional[uuid.UUID] = None,
+    upstream_name: Optional[str] = None,
     server_label: Optional[str] = None,
     native_check_tool_source: Optional[str] = None,
 ) -> PolicyDecision:
@@ -1914,6 +1922,12 @@ async def evaluate_policy_async(
                 tool_name=tool_name,
                 tool_source=tool_source,
                 mcp_server_id=mcp_server_id,
+                **({"upstream_name": upstream_name} if upstream_name else {}),
+                **(
+                    {"builtin_alias": TOOL_NAME_ALIASES[tool_name]}
+                    if tool_source == "builtin" and tool_name in TOOL_NAME_ALIASES
+                    else {}
+                ),
             )
         elif resolve_tool_configuration:
             tool_config = await get_tool_config_by_tool_name_async(

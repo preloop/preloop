@@ -207,6 +207,41 @@ describe('PoliciesView', () => {
     invalidateApiCaches();
   });
 
+  it('keeps a retired tool rule visible with its server identity', async () => {
+    fetchStub = createFetchStub({
+      tools: [
+        {
+          ...sampleTool,
+          name: 'docs_preview',
+          upstream_name: 'preview',
+          source: 'mcp',
+          source_name: 'Library',
+          source_id: 'server-1',
+          config_id: 'config-1',
+          missing_tool: true,
+          access_rules: [
+            { id: 'rule-1', action: 'require_approval', is_enabled: true },
+          ],
+        },
+      ],
+    });
+    const element = await fixture<PoliciesView>(
+      html`<policies-view></policies-view>`
+    );
+    await waitUntil(
+      () => !!element.shadowRoot?.querySelector('[data-rule-id="docs_preview"]')
+    );
+    const row = element.shadowRoot!.querySelector<HTMLElement>(
+      '[data-rule-id="docs_preview"]'
+    )!;
+    expect(row.textContent).to.contain('Rule for a tool that no longer exists');
+    row.click();
+    await element.updateComplete;
+    expect((element as any)._modelIOForm.toolName).to.equal(
+      JSON.stringify(['server-1', 'preview'])
+    );
+  });
+
   it('fetches nothing when the viewer lacks view_policies', async () => {
     // B-P1: the gated view stayed connected behind the shell's
     // permission-denied and still fetched tools, workflows and rules.

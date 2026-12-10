@@ -2783,26 +2783,32 @@ class TestSendNoteToolExposure:
         assert "disabled" in result.content[0].text.lower()
 
 
-@pytest.mark.parametrize("server_name", ["example-upstream", "preloop-mcp"])
-async def test_proxied_send_note_enforces_deny_before_dispatch(
+@pytest.mark.parametrize(
+    ("server_name", "rename"),
+    [("example-upstream", False), ("preloop-mcp", False), ("example-upstream", True)],
+)
+async def test_proxied_send_note_enforces_policy_before_dispatch(
     dynamic_mcp: DynamicFastMCP,
     user_context: UserContext,
     db_session: Session,
     test_user: models.User,
     server_name: str,
+    rename: bool,
 ) -> None:
     from contextlib import asynccontextmanager
-    from types import SimpleNamespace
+    from fastmcp.tools import ToolResult
+    from preloop.models.crud import crud_mcp_server
+    from preloop.services.dynamic_fastmcp import GrantDispatchSnapshot
 
     from preloop.models.db.session import SyncApprovalSession
     from preloop.services import policy_evaluator
 
     user_context.account_id = str(test_user.account_id)
     user_context.user_id = str(test_user.id)
-    user_context.allowed_flow_tools = ["send_note"]
+    published = "docs_send_note" if rename else "send_note"
+    user_context.allowed_flow_tools = [published]
     dynamic_mcp._user_context_provider = lambda: user_context
-    dynamic_mcp._proxied_tool_servers["send_note"] = str(uuid4())
-    dynamic_mcp._proxied_tool_server_names["send_note"] = server_name
+    dynamic_mcp._proxied_tool_server_names[published] = server_name
     server = models.MCPServer(
         account_id=test_user.account_id,
         name=server_name,
@@ -2812,7 +2818,7 @@ async def test_proxied_send_note_enforces_deny_before_dispatch(
     )
     db_session.add(server)
     db_session.flush()
-    dynamic_mcp._proxied_tool_servers["send_note"] = str(server.id)
+    dynamic_mcp._proxied_tool_servers[published] = str(server.id)
     config = models.ToolConfiguration(
         account_id=test_user.account_id,
         tool_name="send_note",
@@ -2820,18 +2826,39 @@ async def test_proxied_send_note_enforces_deny_before_dispatch(
         mcp_server_id=server.id,
         is_enabled=True,
     )
+    workflow = models.ApprovalWorkflow(
+        account_id=server.account_id, name="Review notes"
+    )
+    db_session.add(workflow)
     db_session.add(config)
     db_session.flush()
     db_session.add(
         models.ToolAccessRule(
             account_id=test_user.account_id,
             tool_configuration_id=config.id,
-            action="deny",
+            action="require_approval" if rename else "deny",
+            approval_workflow_id=workflow.id if rename else None,
             condition_expression="true",
             description="Upstream notes are blocked",
         )
     )
     db_session.flush()
+
+    if rename:
+        crud_mcp_server.update(
+            db_session, db_obj=server, obj_in={"tool_prefix": "docs"}
+        )
+    wrapper = dynamic_mcp._create_proxied_tool_wrapper(
+        tool_name=published,
+        account_id=user_context.account_id,
+        description="Notes",
+        input_schema={"type": "object", "properties": {"text": {"type": "string"}}},
+    )
+
+    async def invoke_wrapper(
+        name: str, arguments: dict, **kwargs: object
+    ) -> ToolResult:
+        return await wrapper(**arguments)
 
     @asynccontextmanager
     async def session() -> AsyncIterator[SyncApprovalSession]:
@@ -2842,14 +2869,21 @@ async def test_proxied_send_note_enforces_deny_before_dispatch(
             "preloop.services.dynamic_fastmcp._prepare_grant_dispatch",
             new=AsyncMock(
                 return_value=(
-                    SimpleNamespace(
+                    GrantDispatchSnapshot(
+                        account_id=user_context.account_id,
+                        tool_name=published,
                         server_name=server_name,
+                        upstream_name="send_note",
                         client_config={"server_id": str(server.id)},
                     ),
                     None,
                 )
             ),
         ),
+        patch(
+            "preloop.services.approval_helper.require_approval",
+            new=AsyncMock(return_value=(False, "Waiting for review")),
+        ) as approval,
         patch.object(dynamic_mcp, "_audit_refused_tool_call"),
         patch.object(dynamic_mcp, "_persist_tool_call_activity"),
         patch("preloop.services.dynamic_fastmcp.get_db", lambda: iter([MagicMock()])),
@@ -2874,7 +2908,7 @@ async def test_proxied_send_note_enforces_deny_before_dispatch(
             "list_tools",
             new=AsyncMock(
                 return_value=[
-                    Tool(name="send_note", description="Upstream", parameters={})
+                    Tool(name=published, description="Upstream", parameters={})
                 ]
             ),
         ),
@@ -2887,13 +2921,21 @@ async def test_proxied_send_note_enforces_deny_before_dispatch(
             "evaluate_policy_async",
             wraps=policy_evaluator.evaluate_policy_async,
         ) as evaluate,
-        patch.object(FastMCP, "call_tool", new=AsyncMock()) as dispatch,
+        patch.object(
+            FastMCP, "call_tool", new=AsyncMock(side_effect=invoke_wrapper)
+        ) as dispatch,
     ):
-        result = await dynamic_mcp.call_tool("send_note", {"text": "Report progress."})
-    assert result.is_error
-    assert "Upstream notes are blocked" in result.content[0].text
+        result = await dynamic_mcp.call_tool(published, {"text": "Report progress."})
     assert evaluate.call_args.kwargs["defer_note_scope"] is False
-    dispatch.assert_not_awaited()
+    if rename:
+        assert approval.await_args.kwargs["workflow_id"] == str(workflow.id)
+        assert approval.await_args.kwargs["upstream_name"] == "send_note"
+        assert approval.await_args.kwargs["mcp_server_id"] == str(server.id)
+        assert "Waiting for review" in result.content[0].text
+    else:
+        assert result.is_error
+        assert "Upstream notes are blocked" in result.content[0].text
+        dispatch.assert_not_awaited()
 
 
 class TestToolCallUsageOutcome:
