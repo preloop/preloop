@@ -71320,6 +71320,11 @@ components:
             type: string
           type: array
           title: Excluded Tools
+        uncertain_tools:
+          items:
+            type: string
+          type: array
+          title: Uncertain Tools
         reads_line:
           anyOf:
           - type: string

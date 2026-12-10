@@ -10,7 +10,7 @@ Either way every rule goes through the same checks before it is shown:
 2. The condition parses and evaluates without a type error against arguments
    shaped like the tool's input schema.
 3. The rule set is run against example calls with the policy evaluator. A
-   model rule whose example comes out differently from what the model said,
+   conditional model rule whose example comes out differently from what the model said,
    or that no example exercises, is dropped.
 
 Model suggestions that fail a check are dropped. Catalog revisions use the
@@ -158,6 +158,7 @@ class RuleSuggestions(BaseModel):
     checked_tools: int = 0
     total_tools: int = 0
     excluded_tools: List[str] = Field(default_factory=list)
+    uncertain_tools: List[str] = Field(default_factory=list)
     reads_line: Optional[str] = None
     otherwise_line: str = OTHERWISE_LINE
     workflow: Optional[str] = Field(
@@ -213,6 +214,11 @@ def _sample(schema: Any, depth: int = 0) -> Any:
     if kind == "boolean":
         return False
     return "x"
+
+
+def _unconditional(rule: DraftRule) -> bool:
+    """Whether the rule matches independently of call arguments."""
+    return (rule.expression or "").strip().lower() in {"", "true"}
 
 
 def _evaluates(expression: Optional[str], args: Dict[str, Any]) -> bool:
@@ -392,7 +398,7 @@ def check_suggestions(
         server: The server the rules are for.
         inventory: The account's tools.
         existing: The server's current rules per tool, evaluated first.
-        require_examples: Drop a rule no example call exercises (model rules).
+        require_examples: Require example coverage for conditional model rules.
 
     Returns:
         ``(kept rules, checks, dropped reasons)``.
@@ -459,6 +465,7 @@ def check_suggestions(
             culprits = [
                 r for r in kept if r.tool == call.tool and r.action == call.expected
             ]
+        culprits = [rule for rule in culprits if not _unconditional(rule)]
         if culprits:
             for rule in culprits:
                 kept.remove(rule)
@@ -468,7 +475,9 @@ def check_suggestions(
                 )
         else:
             calls.remove(call)
-            dropped.append(f'example "{call.label}": no rule decides it')
+            dropped.append(
+                f'example "{call.label}": expected {call.expected}, got {outcome(found)}'
+            )
 
     checks = [
         SuggestionCheck(
@@ -486,7 +495,7 @@ def check_suggestions(
             if check.expected and check.matches
         }
         for rule in list(kept):
-            if rule.id not in exercised:
+            if rule.id not in exercised and not _unconditional(rule):
                 kept.remove(rule)
                 dropped.append(f"{rule.tool}: no example call checks it")
         checks = [
@@ -752,6 +761,7 @@ class RuleSuggestionService:
         assert plan.server is not None
         server = plan.server
         selected: Dict[str, bool] = {}
+        uncertain = []
         unknown = []
         names = sorted(server.tools)
         total = len(names)
@@ -768,6 +778,9 @@ class RuleSuggestionService:
                 selected[tool.name] = False
             elif category == "writes" and (read_only is False or destructive is True):
                 selected[tool.name] = True
+            elif category == "writes":
+                selected[tool.name] = True
+                uncertain.append(tool.name)
             elif category == "deletes" and destructive is False:
                 selected[tool.name] = False
             else:
@@ -777,13 +790,9 @@ class RuleSuggestionService:
             if plan.model is None:
                 raise SuggestionError("An AI model is needed to classify these tools.")
             prompt = (
-                "Classify each tool by whether it changes data."
-                if category == "writes"
-                else (
-                    "Classify each tool by whether it deletes data."
-                    if category == "deletes"
-                    else f"Decide whether each tool belongs to this class: {category}."
-                )
+                "Classify each tool by whether it deletes data."
+                if category == "deletes"
+                else f"Decide whether each tool belongs to this class: {category}."
             )
             payload = [
                 {"name": t.name, "description": t.description, "schema": t.input_schema}
@@ -824,14 +833,14 @@ class RuleSuggestionService:
                 rule = DraftRule(tool=name, action="require_approval")
                 candidates.append(self._suggested(plan, rule, True))
                 args = _sample(server.tools[name].input_schema)
-                examples.append(
-                    ExampleCall(
-                        name,
-                        name,
-                        args if isinstance(args, dict) else {},
-                        "require_approval",
-                    )
+                example = ExampleCall(
+                    name,
+                    name,
+                    args if isinstance(args, dict) else {},
+                    "require_approval",
                 )
+                if _example_problem(example, server) is None:
+                    examples.append(example)
         result = self._finish(
             plan,
             candidates,
@@ -854,6 +863,8 @@ class RuleSuggestionService:
                 json.dumps(snapshot, sort_keys=True).encode()
             ).hexdigest()
         result.reads_line = None
+        result.uncertain_tools = uncertain
+        result.otherwise_line = OTHERWISE_WITH_EXISTING
         result.tool_class = category
         result.next_tool = names[end] if end < total else None
         result.total_tools = total

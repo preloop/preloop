@@ -127,7 +127,11 @@ async def test_external_handoff_acceptance(
 
     from preloop.api.endpoints import public_approval
     from preloop.models import models
-    from preloop.models.crud import crud_approval_workflow, crud_tool_configuration
+    from preloop.models.crud import (
+        crud_approval_workflow,
+        crud_mcp_server,
+        crud_tool_configuration,
+    )
     from preloop.models.schemas.tool_configuration import (
         ApprovalWorkflowCreate,
         ToolConfigurationCreate,
@@ -155,6 +159,14 @@ async def test_external_handoff_acceptance(
             channel_configs={"webhook": {"url": "https://consent.example.com/webhook"}},
         ),
     )
+    mcp_server = crud_mcp_server.create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "name": "upstream",
+            "url": "https://upstream.example.com/mcp",
+        },
+    )
     crud_tool_configuration.create(
         db_session,
         config_in=ToolConfigurationCreate(
@@ -162,6 +174,8 @@ async def test_external_handoff_acceptance(
                 "account_id": str(test_user.account_id),
                 "tool_name": "safe_tool",
                 "tool_source": "mcp",
+                "mcp_server_id": str(mcp_server.id),
+                "upstream_name": "safe_tool",
                 "is_enabled": True,
             }
         ),
@@ -208,7 +222,8 @@ async def test_external_handoff_acceptance(
             }
         ),
     )
-    server.id = "00000000-0000-4000-8000-000000000002"
+    server.id = str(mcp_server.id)
+    mcp._proxied_tool_servers["safe_tool"] = server.id
     pool = MagicMock(get_client=AsyncMock(return_value=client))
     monkeypatch.setattr(
         "preloop.services.dynamic_fastmcp.get_mcp_client_pool", lambda: pool
@@ -444,7 +459,9 @@ async def test_async_status_replays_once_and_withholds_comments(
         "preloop.models.crud.tool_configuration.get_tool_config_by_id_async",
         AsyncMock(
             return_value=SimpleNamespace(
-                mcp_server_id=UUID(proxy._proxied_tool_servers["safe_tool"])
+                mcp_server_id=UUID(server.id),
+                tool_name="safe_tool",
+                upstream_name="safe_tool",
             )
         ),
     )
