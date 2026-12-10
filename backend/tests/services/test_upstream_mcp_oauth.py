@@ -641,3 +641,160 @@ async def test_invalid_registration_names_field(
     with pytest.raises(OAuthError, match=field) as error:
         await configure_client({}, {"registration_endpoint": endpoint}, redirect, http)
     assert "unexpected-secret" not in str(error.value)
+
+
+CALLBACK = "https://console.example.com/api/v1/mcp-servers/oauth/callback"
+CLIENT_URL = CALLBACK.removesuffix("callback") + "client.json"
+CLIENT_DOC = {
+    "client_name": "Preloop",
+    "client_id": CLIENT_URL,
+    "redirect_uris": [CALLBACK],
+    "token_endpoint_auth_method": "none",
+}
+CIMD_METADATA = {
+    "client_id_metadata_document_supported": True,
+    "token_endpoint_auth_methods_supported": ["none"],
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_dcr", [True, False])
+async def test_anonymous_client_document_fallback(
+    provider: tuple[OAuthHTTP, dict, list],
+    with_dcr: bool,
+) -> None:
+    """Verify the canonical document before using it when registration cannot work."""
+    from preloop.services.upstream_mcp_oauth import configure_client
+
+    http, routes, requests = provider
+    metadata = dict(CIMD_METADATA)
+    if with_dcr:
+        metadata["registration_endpoint"] = ISSUER + "/register"
+        routes[ISSUER + "/register"] = (400, {"error": "invalid_redirect_uri"}, {})
+    routes[CLIENT_URL] = (200, CLIENT_DOC, {})
+    config = await configure_client({}, metadata, CALLBACK, http)
+    assert config["client_id"] == CLIENT_URL
+    assert config["redirect_uri"] == CALLBACK
+    assert config["token_endpoint_auth_method"] == "none"
+    assert [r.method for r in requests] == (["POST", "GET"] if with_dcr else ["GET"])
+    doc = requests[-1]
+    assert doc.headers["host"] == "console.example.com"
+    assert "authorization" not in doc.headers and "cookie" not in doc.headers
+
+
+@pytest.mark.asyncio
+async def test_registration_and_explicit_client_take_precedence(
+    provider: tuple[OAuthHTTP, dict, list],
+) -> None:
+    """A working registration or an explicit credential never probes the console."""
+    from preloop.services.upstream_mcp_oauth import configure_client
+
+    http, routes, requests = provider
+    metadata = {
+        **CIMD_METADATA,
+        "registration_endpoint": ISSUER + "/register",
+        "token_endpoint_auth_methods_supported": ["none", "client_secret_basic"],
+    }
+    routes[ISSUER + "/register"] = (
+        201,
+        {"client_id": "dynamic", "redirect_uris": [CALLBACK]},
+        {},
+    )
+    assert (await configure_client({}, metadata, CALLBACK, http))[
+        "client_id"
+    ] == "dynamic"
+    explicit = await configure_client(
+        {
+            "client_id": "registered",
+            "client_secret": "fixture",
+            "token_endpoint_auth_method": "client_secret_basic",
+        },
+        metadata,
+        CALLBACK,
+        http,
+    )
+    assert explicit["client_id"] == "registered"
+    assert explicit["token_endpoint_auth_method"] == "client_secret_basic"
+    assert [r.method for r in requests] == ["POST"]
+
+
+@pytest.mark.asyncio
+async def test_providers_other_registration_failures_are_reported(
+    provider: tuple[OAuthHTTP, dict, list],
+) -> None:
+    """An ambiguous failed registration is not retried through another method."""
+    from preloop.services.upstream_mcp_oauth import configure_client
+
+    http, routes, requests = provider
+    metadata = {**CIMD_METADATA, "registration_endpoint": ISSUER + "/register"}
+    routes[ISSUER + "/register"] = (500, {}, {})
+    with pytest.raises(OAuthError, match="OAuth registration failed"):
+        await configure_client({}, metadata, CALLBACK, http)
+    assert [r.method for r in requests] == ["POST"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_dcr", [True, False])
+@pytest.mark.parametrize(
+    ("status", "document", "headers"),
+    [
+        (403, {}, {}),
+        (302, {}, {"location": "https://login.example.com/"}),
+        (200, {"login": "required"}, {}),
+        (200, {**CLIENT_DOC, "client_id": "https://other.example.com/client.json"}, {}),
+        (
+            200,
+            {**CLIENT_DOC, "redirect_uris": ["https://other.example.com/callback"]},
+            {},
+        ),
+        (200, CLIENT_DOC, {"content-type": "text/html"}),
+    ],
+)
+async def test_unavailable_document_keeps_registration_diagnostic(
+    provider: tuple[OAuthHTTP, dict, list],
+    with_dcr: bool,
+    status: int,
+    document: dict,
+    headers: dict,
+) -> None:
+    """A protected panel or mismatched document leaves the original recovery path."""
+    from preloop.services.upstream_mcp_oauth import configure_client
+
+    http, routes, requests = provider
+    metadata = dict(CIMD_METADATA)
+    if with_dcr:
+        metadata["registration_endpoint"] = ISSUER + "/register"
+        routes[ISSUER + "/register"] = (400, {"error": "invalid_redirect_uri"}, {})
+    routes[CLIENT_URL] = (status, document, headers)
+    with pytest.raises(
+        OAuthError,
+        match="Register the Preloop callback URI"
+        if with_dcr
+        else "Configure a client_id",
+    ):
+        await configure_client({}, metadata, CALLBACK, http)
+    assert [r.method for r in requests] == (["POST", "GET"] if with_dcr else ["GET"])
+
+
+@pytest.mark.asyncio
+async def test_client_metadata_requires_public_https(
+    provider: tuple[OAuthHTTP, dict, list],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A local network exception for upstream providers cannot publish client metadata."""
+    from preloop.services.upstream_mcp_oauth import configure_client
+
+    http, _, requests = provider
+    with pytest.raises(OAuthError, match="Configure a client_id"):
+        await configure_client(
+            {}, CIMD_METADATA, CALLBACK.replace("https:", "http:"), http
+        )
+
+    async def resolve_private(host: str, port: int) -> list[str]:
+        return ["10.0.0.2"]
+
+    monkeypatch.setenv("MCP_OAUTH_ALLOWED_CIDRS", "10.0.0.0/8")
+    http.resolver = resolve_private
+    with pytest.raises(OAuthError, match="Configure a client_id"):
+        await configure_client({}, CIMD_METADATA, CALLBACK, http)
+    assert not requests

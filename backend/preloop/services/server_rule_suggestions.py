@@ -1409,6 +1409,7 @@ def save_rules(
         name: {
             (row.condition_expression or None, row.action)
             for row in config.access_rules
+            if row.is_enabled
         }
         for name, config in configs.items()
     }

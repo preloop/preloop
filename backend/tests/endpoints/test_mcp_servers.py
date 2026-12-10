@@ -191,6 +191,12 @@ def test_create_mcp_server_success(client: TestClient, db_session, test_user):
     response_json = response.json()
     assert response_json["name"] == "New MCP Server"
     assert response_json["url"] == "http://localhost:8080/mcp"
+    server_id = response_json["id"]
+    listing = client.get("/api/v1/mcp-servers").json()
+    assert listing[0]["added_by"] == test_user.full_name
+    assert client.get(f"/api/v1/mcp-servers/{server_id}").json()["added_by"] == (
+        test_user.full_name
+    )
     assert response_json["status"] == "active"
 
     # Critical: Verify UUID serialization (this is the bug we're testing for)
@@ -833,6 +839,72 @@ def test_callback_wrong_browser_and_provider_denial_do_not_exchange(
         client.get(f"/api/v1/mcp-servers/{server.id}").json()["connection_state"]
         == "reconnect_required"
     )
+
+
+def test_oauth_client_metadata_uses_configured_origin(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The public identity does not depend on request or forwarded hosts."""
+    monkeypatch.setenv("PRELOOP_URL", "https://console.example.com")
+    route = "/api/v1/mcp-servers/oauth/client.json"
+    client.headers.pop("Authorization", None)
+    document = client.get(
+        route, headers={"X-Forwarded-Host": "other.example.com"}
+    ).json()
+    assert document["client_id"] == "https://console.example.com" + route
+    assert document["redirect_uris"] == [
+        "https://console.example.com/api/v1/mcp-servers/oauth/callback"
+    ]
+    assert document["token_endpoint_auth_method"] == "none"
+    monkeypatch.setenv("PRELOOP_URL", "http://localhost:8000")
+    assert client.get(route).status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("resource", "has_key"),
+    [("https://api.inngest.com/mcp", True), ("https://example.com/mcp", False)],
+)
+def test_browser_can_recover_from_rejected_registration(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    resource: str,
+    has_key: bool,
+) -> None:
+    """Keep the saved server and offer a key only for its documented endpoint."""
+    from urllib.parse import parse_qs, urlsplit
+
+    from preloop.api.endpoints import mcp_servers
+    from preloop.services.upstream_mcp_oauth import OAuthRedirectRejectedError
+
+    monkeypatch.setattr(mcp_servers, "discover", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        mcp_servers,
+        "configure_client",
+        AsyncMock(
+            side_effect=OAuthRedirectRejectedError("Provider refused the callback.")
+        ),
+    )
+    server = client.post(
+        "/api/v1/mcp-servers",
+        json={"name": "Example", "url": resource, "auth_type": "oauth"},
+    ).json()
+    base = f"/api/v1/mcp-servers/{server['id']}/oauth"
+    ticket = client.post(base + "/authorize-token").json()["authorize_token"]
+    response = client.get(
+        base + "/authorize",
+        params={"code": ticket},
+        headers={"Accept": "text/html"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 302
+    location = urlsplit(response.headers["location"])
+    assert location.path == "/console/tools"
+    fragment = parse_qs(location.fragment)
+    assert fragment["server"] == [server["id"]]
+    assert fragment["stage"] == ["callback_rejected"]
+    assert ("api_key" in fragment) == has_key
+    assert response.headers["referrer-policy"] == "no-referrer"
+    assert ticket not in response.headers["location"]
 
 
 def test_oauth_redirect_rechecks_current_authentication_policy(

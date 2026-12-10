@@ -299,6 +299,11 @@ describe('Heavy console list defaults at 1440x900', () => {
     await waitUntil(() => !(el as any).loading);
     expect(await measure(el)).to.be.at.most(VIEWPORT.height * MAX_VIEWPORTS);
     const editor = el.shadowRoot!.querySelector('tools-editor-component')!;
+    expect(editor.shadowRoot!.querySelector('tool-list-item')).not.to.exist;
+    editor
+      .shadowRoot!.querySelector<HTMLButtonElement>('.section-toggle')!
+      .click();
+    await (editor as LitElement).updateComplete;
     // A server is never split across pages: a long one lists its first
     // tools and says how many there are, with one click to see the rest.
     expect(

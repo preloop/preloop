@@ -87,6 +87,14 @@ describe('MCPServerForm', () => {
       ></mcp-server-form>`
     )) as MCPServerForm;
     await el.updateComplete;
+    if (!server) {
+      (
+        el.shadowRoot!.querySelector(
+          '[data-catalog-id="custom"]'
+        ) as HTMLElement
+      ).click();
+      await el.updateComplete;
+    }
     return el;
   }
 
@@ -136,6 +144,17 @@ describe('MCPServerForm', () => {
       expect(saveButton?.textContent?.trim()).to.equal('Save');
     });
 
+    it('keeps the optional OAuth settings folded for a custom server', async () => {
+      const el = await createForm();
+      (el as any).authType = 'oauth';
+      await el.updateComplete;
+      const advanced = el.shadowRoot!.querySelector(
+        'sl-details.advanced'
+      ) as any;
+      expect(advanced.open).to.be.false;
+      expect(advanced.querySelectorAll('sl-input')).to.have.length(4);
+    });
+
     it('shows bearer token input when auth_type is bearer', async () => {
       const server = {
         id: 'server-1',
@@ -167,6 +186,11 @@ describe('MCPServerForm', () => {
       // Announced to screen readers, not only painted red.
       const error = el.shadowRoot?.querySelector('.error');
       expect(error?.getAttribute('role')).to.equal('alert');
+      const name = el.shadowRoot!.querySelector('sl-input[name="name"]') as any;
+      name.value = 'Example';
+      name.dispatchEvent(new Event('sl-input', { bubbles: true }));
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('.error')).not.to.exist;
     });
 
     it('explains the transport in plain words, without roadmap jargon', async () => {
@@ -202,7 +226,7 @@ describe('MCPServerForm', () => {
       await el.updateComplete;
 
       expect((el as any).errorMessage).to.equal(
-        'Bearer token is required when using bearer authentication'
+        'Paste an API key or token from the provider to connect.'
       );
       expect(writes()).to.be.empty;
     });
@@ -313,7 +337,7 @@ describe('MCPServerForm', () => {
     it('dispatches close-modal event on cancel', async () => {
       const el = await createForm(null);
       const cancelButton = el.shadowRoot?.querySelector(
-        'sl-button:not([variant="primary"])'
+        '[slot="footer"] sl-button:not([variant="primary"])'
       );
       const listener = oneEvent(el, 'close-modal');
       cancelButton?.click();
@@ -390,6 +414,46 @@ describe('MCPServerForm', () => {
       );
       expect((prefix as any)?.value).to.equal('');
     });
+  });
+  it('renames and prefixes a disabled server without enabling it or starting sign-in', async () => {
+    const server = {
+      id: 'disabled',
+      name: 'Reports',
+      url: 'https://example.com/mcp',
+      status: 'disabled',
+      auth_type: 'oauth',
+      connection_state: 'disconnected',
+    };
+    const el = await createForm(server);
+    Object.assign(el, { serverName: 'Monthly reports', toolPrefix: 'monthly' });
+    const update = sinon.stub().resolves(server);
+    (el as any)._api = { ...(el as any)._api, updateMCPServer: update };
+    const connect = sinon.stub(el as any, '_startOAuthFlow').resolves();
+    expect(el.shadowRoot!.querySelector('[data-testid="oauth-sign-in-note"]'))
+      .not.to.exist;
+    await el.handleSave();
+    expect(update.firstCall.args[1]).to.include({
+      name: 'Monthly reports',
+      tool_prefix: 'monthly',
+    });
+    expect(update.firstCall.args[1]).not.to.have.property('status');
+    expect(connect.called).to.be.false;
+  });
+
+  it('reactivates a previously failed connection when a replacement key is saved', async () => {
+    const server = {
+      id: 'failed',
+      name: 'Reports',
+      url: 'https://example.com/mcp',
+      status: 'error',
+      auth_type: 'bearer',
+    };
+    const el = await createForm(server);
+    (el as any).bearerToken = 'synthetic-key';
+    const update = sinon.stub().resolves({ ...server, status: 'active' });
+    (el as any)._api = { ...(el as any)._api, updateMCPServer: update };
+    await el.handleSave();
+    expect(update.firstCall.args[1].status).to.equal('active');
   });
   it('keeps saved secrets write-only and saves explicit OAuth setup without reconnecting an unchanged grant', async () => {
     const server = {

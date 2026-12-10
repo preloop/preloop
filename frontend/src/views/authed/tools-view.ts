@@ -32,7 +32,7 @@ import {
   getAccountAgent,
   getAccountAgents,
 } from '../../api';
-import type { AccountGovernanceDefaults } from '../../types';
+import type { AccountGovernanceDefaults, McpDefault } from '../../types';
 import '../../components/mcp-server-form';
 import '../../components/policy-generate-dialog';
 import {
@@ -93,9 +93,12 @@ import { Router } from '../../router';
 import '../../components/view-header';
 import {
   TOOL_SORTS,
+  serverAccessText,
+  toolCountsAsEnabled,
   countTools,
   isToolSort,
   searchRank,
+  serverLocation,
   toolHasRules,
   type ToolSort,
   toolRowKey,
@@ -236,10 +239,14 @@ export class ToolsView extends LitElement {
   @state() private nativeLayout: ToolsLayout = { ...EMPTY_LAYOUT };
   /** Enrolled agents, to say which agent import added a server. */
   @state() private importAgents: ToolsEditorAgent[] = [];
+  @state() private detailId: string | null = null;
+  @state() private detailQuery = '';
   @state() private mcpFiltersExpanded = false;
   @state() private nativeFilters: NativeFilters = { ...EMPTY_NATIVE_FILTERS };
   @state() private isExporting = false;
-  @state() private oauthFailure = 'Try again.';
+  @state() private oauthFailure = 'Start sign-in again from the server.';
+  @state() private oauthRecovery: { id: string; apiKey: boolean } | null = null;
+  @state() private editingWithKey = false;
   @state() private oauthAlert: 'success' | 'error' | null = null;
   /** The rules saved from a server's suggestions, until dismissed. */
   @state() private starterNotice: {
@@ -247,6 +254,10 @@ export class ToolsView extends LitElement {
     summaries: string[];
     server?: Pick<MCPServer, 'id' | 'name'>;
   } | null = null;
+  @state() private mcpDefault: McpDefault | null = null;
+  @state() private accessServer: MCPServer | null = null;
+  @state() private accessSaving = false;
+  @state() private accessError = '';
   /** The server whose suggested rules are open, and how long to wait. */
   @state() private suggestRulesFor: {
     server: MCPServer;
@@ -270,6 +281,12 @@ export class ToolsView extends LitElement {
     consoleDialogStyles,
     unsafeCSS(consoleStyles),
     css`
+      .access-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-small);
+      }
+
       .shell-preset-dialog sl-select {
         margin-block-end: var(--sl-spacing-medium);
       }
@@ -356,6 +373,16 @@ export class ToolsView extends LitElement {
         margin-bottom: var(--sl-spacing-medium);
       }
 
+      view-header [hidden] {
+        display: none;
+      }
+      .back-to-tools {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.4em;
+        color: var(--sl-color-primary-600);
+        margin-block: 0.5rem;
+      }
       .mcp-filter-toggle {
         border: 1px solid var(--sl-color-neutral-300);
         border-radius: var(--sl-border-radius-medium);
@@ -490,14 +517,31 @@ export class ToolsView extends LitElement {
         this.oauthAlert = 'success';
       } else if (setupMcp === 'error') {
         const stage = hashParams.get('stage');
+        const messages: Record<string, string> = {
+          authorization:
+            'Sign-in ended before the provider granted access. Start sign-in again.',
+          token_exchange:
+            'Preloop could not exchange the provider’s sign-in code. Reconnect the account.',
+          saving:
+            'The connection changed in Preloop during sign-in. Start again.',
+          discovery:
+            'Preloop could not read the provider’s sign-in settings. Check the server URL and try again.',
+          callback_rejected:
+            'The provider rejected the callback address for this Preloop instance. Use a client ID registered for this address in Advanced.',
+          registration:
+            'Preloop could not set up a sign-in client with the provider. Check the client settings in Advanced and try again.',
+          setup:
+            'Preloop could not open this saved connection. Refresh Tools and try again.',
+        };
         this.oauthFailure =
-          stage === 'authorization'
-            ? 'Authorization was not completed. Start sign-in again.'
-            : stage === 'token_exchange'
-              ? 'Token exchange failed. Reconnect the account.'
-              : stage === 'saving'
-                ? 'The connection changed during sign-in. Start again.'
-                : 'Try again.';
+          messages[stage || ''] || 'Start sign-in again from the server.';
+        const id = hashParams.get('server');
+        if (id && /^[0-9a-f-]{36}$/i.test(id)) {
+          this.oauthRecovery = {
+            id,
+            apiKey: hashParams.get('api_key') === '1',
+          };
+        }
         this.oauthAlert = 'error';
       }
       // Arriving from an approval's "Review this rule" link. There is no
@@ -630,7 +674,7 @@ export class ToolsView extends LitElement {
     this.error = null;
 
     // Which agent import added which server. Best effort and off the
-    // critical path: without it every server reads "Added by you".
+    // critical path for showing the configured servers.
     void getAccountAgents({ limit: 100 })
       .then((response) => {
         if (generation === this.toolsLoadGeneration) {
@@ -992,8 +1036,7 @@ export class ToolsView extends LitElement {
   }
 
   /**
-   * Offer the suggested rules of a server added through an OAuth sign-in,
-   * once the page sees it connected (its tools are known then).
+   * Offer the access choice when an OAuth server returns with a connection.
    */
   private _offerPendingRuleSuggestions() {
     const serverId = pendingRuleSuggestions();
@@ -1003,7 +1046,7 @@ export class ToolsView extends LitElement {
     if (server.auth_type === 'oauth' && server.connection_state !== 'connected')
       return;
     clearRuleSuggestions();
-    this.suggestRulesFor = { server, waitSeconds: 8, authoring: false };
+    this._chooseAccess(server);
   }
 
   /** "Suggest rules" from a server's row: the user asked, so wait longer. */
@@ -1040,6 +1083,169 @@ export class ToolsView extends LitElement {
         rules[0].is_enabled &&
         ['', 'true'].includes(rules[0].condition_expression?.trim() || ''))
     );
+  }
+
+  private _chooseAccess(server: MCPServer) {
+    this.accessError = '';
+    this.accessServer = server;
+  }
+
+  private _enabledServerTools(serverId: string): ToolWithRules[] {
+    return this._getServerTools(serverId).filter(
+      (tool) =>
+        toolCountsAsEnabled(tool) && !tool.missing_tool && !tool.shadowed
+    );
+  }
+
+  /** Row copy always uses the whole server, including tools hidden by a filter. */
+  private _serverAccessMessages(): Record<string, string> {
+    const messages: Record<string, string> = {};
+    for (const server of this.mcpServers) {
+      if (
+        server.is_shared ||
+        server.read_only ||
+        server.status !== 'active' ||
+        (server.auth_type === 'oauth' &&
+          server.connection_state !== 'connected')
+      )
+        continue;
+      const enabled = this._enabledServerTools(server.id);
+      if (enabled.length && !enabled.some(toolHasRules)) {
+        messages[server.id] = serverAccessText(enabled.length, this.mcpDefault);
+      }
+    }
+    return messages;
+  }
+
+  private async _saveAccess(
+    server: MCPServer,
+    tools: ToolWithRules[],
+    action: 'allow' | 'require_approval'
+  ) {
+    if (!tools.length || this.accessSaving) return;
+    this.accessSaving = true;
+    this.accessError = '';
+    try {
+      await saveSuggestedRules(
+        server.id,
+        tools.map(({ name }) => ({ tool: name, action }))
+      );
+      this.accessServer = null;
+      showToast(
+        `Saved ${action === 'allow' ? 'allow' : 'approval'} rules for ${tools.length} ${tools.length === 1 ? 'tool' : 'tools'}.`,
+        'success'
+      );
+      await this.loadData();
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : '';
+      this.accessError = `Preloop could not confirm the rules were saved. ${detail} Try again.`;
+    } finally {
+      this.accessSaving = false;
+    }
+  }
+
+  private _renderAccessChoice() {
+    if (!this.accessServer) return nothing;
+    const server =
+      this.mcpServers.find((row) => row.id === this.accessServer?.id) ??
+      this.accessServer;
+    const enabled = this._enabledServerTools(server.id);
+    const needsChoice = enabled.length > 0 && !enabled.some(toolHasRules);
+    const failed = server.status === 'error';
+    return html`<sl-dialog
+      open
+      label=${`${failed ? 'Check connection' : 'Tool access'} · ${server.name}`}
+      data-testid="server-access-dialog"
+      @sl-request-close=${(event: CustomEvent) => {
+        if (event.target !== event.currentTarget) return;
+        if (this.accessSaving) event.preventDefault();
+        else this.accessServer = null;
+      }}
+    >
+      <p>
+        ${
+          failed
+            ? server.last_error ||
+              'Preloop saved this server but could not connect. Check the URL and credentials, then refresh its tools.'
+            : needsChoice
+              ? serverAccessText(enabled.length, this.mcpDefault)
+              : enabled.length
+                ? 'This server already has tool rules. Review them before adding more.'
+                : 'No enabled tools were found. Refresh the tools to check what the server offers.'
+        }
+      </p>
+      ${
+        needsChoice &&
+        !failed &&
+        !this.approvalPolicies.some((policy) => policy.is_default)
+          ? html`<p>
+              Approval rules block calls until a default approval workflow is
+              configured.
+            </p>`
+          : nothing
+      }
+      ${this.accessError ? html`<p role="alert">${this.accessError}</p>` : nothing}
+      <div class="access-actions">
+        ${
+          failed
+            ? html`<sl-button
+                variant="primary"
+                @click=${() => {
+                  this.accessServer = null;
+                  void this._handleServerEdit(
+                    new CustomEvent('edit-server', { detail: server })
+                  );
+                }}
+                >Edit connection</sl-button
+              >`
+            : nothing
+        }
+        ${
+          failed || !enabled.length
+            ? html`<sl-button
+                ?loading=${this.accessSaving}
+                @click=${async () => {
+                  if (this.accessSaving) return;
+                  this.accessSaving = true;
+                  this.accessError = '';
+                  try {
+                    this.accessError = await this._handleScanMCPServer(
+                      server.id
+                    );
+                  } finally {
+                    this.accessSaving = false;
+                  }
+                }}
+                >Refresh tools</sl-button
+              >`
+            : html` <sl-button
+                  ?disabled=${this.accessSaving}
+                  variant="primary"
+                  @click=${() => {
+                    this.accessServer = null;
+                    this._openRuleSuggestions(server.id);
+                  }}
+                  >Add rules</sl-button
+                >
+                ${
+                  needsChoice
+                    ? html`
+                        <sl-button
+                          ?disabled=${this.accessSaving}
+                          @click=${() => this._saveAccess(server, enabled, 'require_approval')}
+                          >Require approval for all</sl-button
+                        >
+                        <sl-button
+                          ?disabled=${this.accessSaving}
+                          @click=${() => this._saveAccess(server, enabled, 'allow')}
+                          >Allow every call</sl-button
+                        >
+                      `
+                    : nothing
+                }`
+        }
+      </div>
+    </sl-dialog>`;
   }
 
   private async _applyBulkRule() {
@@ -1404,12 +1610,14 @@ export class ToolsView extends LitElement {
   }
 
   private async _handleServerAdded(e: CustomEvent) {
+    this.oauthAlert = null;
     this.isAddingMCPServer = false;
     this._reportSavedRules(e.detail?.savedRules || [], e.detail?.server);
     if (e.detail?.suggestionNote) {
       showToast(`Server added. ${e.detail.suggestionNote}`, 'primary');
     }
     await this.loadData();
+    if (e.detail?.server) this._chooseAccess(e.detail.server);
   }
 
   /** Report the last save and return whether the inventory needs refreshing. */
@@ -1439,8 +1647,24 @@ export class ToolsView extends LitElement {
     return changed.length > 0;
   }
 
-  private async _handleServerUpdated() {
+  private async _handleServerUpdated(
+    event: CustomEvent<{ server: MCPServer }>
+  ) {
+    const saved = event.detail.server;
+    const reconnecting =
+      this.editingMCPServer?.status === 'error' ||
+      (saved.auth_type === 'bearer' &&
+        this.editingMCPServer?.auth_type === 'oauth');
     this.editingMCPServer = null;
+    if (reconnecting && saved.status !== 'disabled') {
+      this.oauthAlert = null;
+      this.oauthRecovery = null;
+      await this._handleScanMCPServer(saved.id);
+      this._chooseAccess(
+        this.mcpServers.find((server) => server.id === saved.id) || saved
+      );
+      return;
+    }
     await this.loadData();
   }
 
@@ -1449,12 +1673,17 @@ export class ToolsView extends LitElement {
     this.editingMCPServer = null;
   }
 
-  private async _handleServerEdit(e: CustomEvent) {
-    const server = e.detail.server ?? e.detail;
+  private _handleServerEdit(e: CustomEvent) {
+    return this._editServer((e.detail.server ?? e.detail).id);
+  }
+
+  private async _editServer(id: string, useApiKey = false) {
     try {
       // Lists contain public OAuth config only. Fetch redacted credential
       // markers on demand so an edit preserves stored write-only secrets.
-      this.editingMCPServer = await getMCPServer(server.id);
+      const detail = await getMCPServer(id);
+      this.editingWithKey = useApiKey;
+      this.editingMCPServer = detail;
       this.isAddingMCPServer = false;
     } catch (err: any) {
       this.error = err.message || 'Failed to load MCP server for editing';
@@ -1478,7 +1707,9 @@ export class ToolsView extends LitElement {
         `${REST_API_PREFIX}/mcp-servers/${serverId}/oauth/authorize?code=${encodeURIComponent(token)}`
       );
     } catch {
-      this.oauthFailure = 'Could not start authorization. Try again.';
+      this.oauthRecovery = null;
+      this.oauthFailure =
+        'Preloop could not open provider sign-in. Refresh Tools and reconnect.';
       this.oauthAlert = 'error';
       await this.loadData();
     }
@@ -1496,20 +1727,27 @@ export class ToolsView extends LitElement {
         server.id === serverId ? updated : server
       );
     } catch {
-      this.oauthFailure = 'Could not disconnect the account. Try again.';
+      this.oauthRecovery = null;
+      this.oauthFailure =
+        'Preloop could not disconnect the account. Refresh Tools and try again.';
       this.oauthAlert = 'error';
     }
   }
 
-  private async _handleScanMCPServer(serverId: string) {
+  /** Refresh server health and return only the diagnostic from this scan. */
+  private async _handleScanMCPServer(serverId: string): Promise<string> {
+    this.error = null;
+    let diagnostic = '';
     try {
       await scanMCPServer(serverId);
-      await this.loadData();
-    } catch (err: any) {
-      // A failed scan still updates server health and keeps its cached tools.
-      await this.loadData();
-      this.error = err.message || 'Failed to scan MCP server';
+    } catch (error) {
+      diagnostic =
+        error instanceof Error ? error.message : 'Failed to scan MCP server';
     }
+    // A failed scan still updates server health and keeps its cached tools.
+    await this.loadData();
+    if (diagnostic) this.error = diagnostic;
+    return diagnostic;
   }
 
   /** Remove several servers (unreachable imports) with one reload. */
@@ -1728,6 +1966,9 @@ export class ToolsView extends LitElement {
 
   private _readFilterLocation(): void {
     const params = new URLSearchParams(window.location.search);
+    const detailId = params.get('server');
+    if (detailId !== this.detailId) this.detailQuery = '';
+    this.detailId = detailId;
     this.filters = {
       query: params.get('mcp_q') ?? '',
       statuses: params.getAll('mcp_status'),
@@ -2027,6 +2268,7 @@ export class ToolsView extends LitElement {
   private async _loadGovernanceDefaults() {
     try {
       const response = await getAccountGovernanceDefaults();
+      this.mcpDefault = response.mcp_default ?? null;
       this.governanceDefaults = response.defaults;
       this.governanceLoadFailed = false;
       if (response.override_agent_ids.length > 0) {
@@ -2070,6 +2312,7 @@ export class ToolsView extends LitElement {
       }
     } catch {
       // Card is additive; a load failure must not degrade the Tools page.
+      this.mcpDefault = null;
       this.governanceDefaults = null;
       this.governanceLoadFailed = true;
     }
@@ -2450,7 +2693,7 @@ export class ToolsView extends LitElement {
       <div class="toolbar-wrap">
         <list-toolbar
           .search=${this.filters.query}
-          searchPlaceholder="Search tools"
+          searchPlaceholder="Search tools or servers"
           toggleLabel="Tools view"
           .view=${'cards'}
           .views=${TOOLS_VIEWS}
@@ -2535,16 +2778,29 @@ export class ToolsView extends LitElement {
     `;
   }
 
-  private _renderMcpEditor() {
+  private _renderMcpEditor(detail?: MCPServer) {
+    const tools = detail
+      ? this._getServerTools(detail.id)
+      : this._getFilteredTools();
     return html`
       <tools-editor-component
+        .matchServerNames=${
+          !detail &&
+          Boolean(this.filters.query.trim()) &&
+          !this.filters.statuses.length &&
+          !this.filters.rules.length &&
+          !this.filters.workflows.length &&
+          !this.filters.servers.length
+        }
+        .serverDirectory=${!detail}
+        .detailView=${Boolean(detail)}
         .pageSize=${
-          this.mcpServers.length > SERVER_PAGE_THRESHOLD
+          !detail && this.mcpServers.length > SERVER_PAGE_THRESHOLD
             ? SERVER_PAGE_THRESHOLD
             : 0
         }
-        ?filtered=${this._mcpFiltersActive()}
-        .query=${this.filters.query}
+        ?filtered=${!detail && this._mcpFiltersActive()}
+        .query=${detail ? this.detailQuery : this.filters.query}
         .sort=${this.layout.sort}
         .openSections=${this.layout.open}
         .closedSections=${this.layout.closed}
@@ -2552,14 +2808,21 @@ export class ToolsView extends LitElement {
         @sections-change=${(e: CustomEvent<ToolSectionsState>) =>
           this._onSectionsChange('mcp', e)}
         @clear-filters=${() => this._clearFilters()}
+        @detail-search=${(e: CustomEvent<string>) => (this.detailQuery = e.detail)}
         @delete-servers=${(e: CustomEvent<string[]>) =>
           this._handleDeleteMCPServers(e.detail)}
         ?inert=${this.toolsContextLoading || this.toolsSchemasLoading}
         @toggle-expand=${() => this.loadToolSchemas()}
+        .mcpDefault=${this.mcpDefault}
+        .serverAccess=${this._serverAccessMessages()}
+        @choose-access=${(e: CustomEvent<string>) => {
+          const server = this.mcpServers.find((item) => item.id === e.detail);
+          if (server) this._chooseAccess(server);
+        }}
         family="mcp"
-        .tools=${this._getFilteredTools()}
+        .tools=${tools}
         .toolStats=${Object.fromEntries(this._getToolStatsMap())}
-        .mcpServers=${this.mcpServers}
+        .mcpServers=${detail ? [detail] : this.mcpServers}
         .approvalPolicies=${this.approvalPolicies}
         .features=${this.features}
         .hasDefaultAIModel=${this.hasDefaultAIModel}
@@ -2922,6 +3185,9 @@ export class ToolsView extends LitElement {
   }
 
   render() {
+    const detail = this.detailId
+      ? this.mcpServers.find((s) => s.id === this.detailId)
+      : undefined;
     return html`
       <policy-generate-dialog
         .open=${this._describeScope !== null}
@@ -2936,11 +3202,19 @@ export class ToolsView extends LitElement {
         @closed=${() => (this._describeScope = null)}
       ></policy-generate-dialog>
       <view-header
-        headerText="Tools"
-        description="Tools your agents can call and the rules that govern them."
+        headerText=${this.detailId ? detail?.name || 'MCP server' : 'Tools'}
+        description=${this.detailId ? '' : 'Tools your agents can call and the rules that govern them.'}
         width="extra-wide"
       >
-        <div slot="main-column">
+        ${
+          this.detailId
+            ? html`<a slot="top" class="back-to-tools" href=${serverLocation()}>
+                <sl-icon name="arrow-left" aria-hidden="true"></sl-icon> All
+                tools
+              </a>`
+            : nothing
+        }
+        <div slot="main-column" ?hidden=${Boolean(this.detailId)}>
           <sl-button
             size="small"
             variant="primary"
@@ -2981,7 +3255,12 @@ export class ToolsView extends LitElement {
           ${
             this.isAddingMCPServer
               ? html`<mcp-server-form
+                  .existingServers=${this.mcpServers.map((server) => ({
+                    ...server,
+                    tool_count: this._getServerTools(server.id).length,
+                  }))}
                   @server-added=${this._handleServerAdded}
+                  @server-updated=${this._handleServerUpdated}
                   @close-modal=${this._closeServerForm}
                 ></mcp-server-form>`
               : ''
@@ -2990,6 +3269,7 @@ export class ToolsView extends LitElement {
             this.editingMCPServer
               ? html`<mcp-server-form
                   .server=${this.editingMCPServer}
+                  .useApiKey=${this.editingWithKey}
                   @server-updated=${this._handleServerUpdated}
                   @close-modal=${this._closeServerForm}
                 ></mcp-server-form>`
@@ -3049,6 +3329,29 @@ export class ToolsView extends LitElement {
                 >
                   <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
                   <strong>Sign-in failed.</strong> ${this.oauthFailure}
+                  ${
+                    this.oauthRecovery
+                      ? html`
+                          <sl-button
+                            size="small"
+                            @click=${() => this._editServer(this.oauthRecovery!.id)}
+                          >
+                            Edit connection
+                          </sl-button>
+                          ${
+                            this.oauthRecovery.apiKey
+                              ? html`<sl-button
+                                  size="small"
+                                  variant="primary"
+                                  @click=${() => this._editServer(this.oauthRecovery!.id, true)}
+                                >
+                                  Use an API key
+                                </sl-button>`
+                              : nothing
+                          }
+                        `
+                      : nothing
+                  }
                 </sl-alert>`
               : ''
           }
@@ -3078,7 +3381,14 @@ export class ToolsView extends LitElement {
               ? html`<div class="loading-indicator">
                   <sl-spinner></sl-spinner>
                 </div>`
-              : this._renderTabs()
+              : this.detailId
+                ? detail
+                  ? this._renderMcpEditor(detail)
+                  : html`<p role="status">
+                      This server is unavailable. Return to All tools to see the
+                      servers you can access.
+                    </p>`
+                : this._renderTabs()
           }
           <mcp-setup-dialog
             ?open=${this.showSetupDialog}
@@ -3097,7 +3407,7 @@ export class ToolsView extends LitElement {
         @saved=${this._handlePolicySaved}
       ></approval-workflow-dialog>
 
-      ${this._renderBulkRule()}
+      ${this._renderAccessChoice()} ${this._renderBulkRule()}
       <sl-dialog
         label=${`Write rules for ${this.suggestRulesFor?.server.name || 'multiple tools'}`}
         data-testid="suggest-rules-dialog"

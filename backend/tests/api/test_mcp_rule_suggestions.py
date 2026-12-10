@@ -831,6 +831,26 @@ def test_bulk_save_rolls_back_new_configs_on_failure(
     } == {"exists"}
 
 
+def test_disabled_rule_does_not_count_as_an_explicit_access_choice(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    """Saving a choice creates an active rule even if its old copy is disabled."""
+    from preloop.models.crud import crud_tool_access_rule, crud_tool_configuration
+
+    server = _server(db_session, test_user)
+    route = f"/api/v1/mcp-servers/{server.id}/rule-suggestions/save"
+    payload = {"rules": [{"tool": "create_refund", "action": "require_approval"}]}
+    assert client.post(route, json=payload).status_code == 200
+    [config] = crud_tool_configuration.get_by_mcp_server(db_session, str(server.id))
+    [rule] = crud_tool_access_rule.get_multi_by_config(
+        db_session, config_id=config.id, account_id=test_user.account_id
+    )
+    crud_tool_access_rule.update(db_session, db_obj=rule, obj_in={"is_enabled": False})
+
+    assert client.post(route, json=payload).json()["results"][0]["status"] == "created"
+    assert client.post(route, json=payload).json()["results"][0]["status"] == "exists"
+
+
 def test_bulk_edit_checks_reviewed_rules_and_changes_their_action_atomically(
     client: TestClient, db_session: Session, test_user: Any
 ) -> None:

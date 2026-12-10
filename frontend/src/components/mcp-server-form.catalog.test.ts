@@ -5,41 +5,6 @@ import './mcp-server-form';
 import { normalizeToolPrefix, type MCPServerForm } from './mcp-server-form';
 import { pendingRuleSuggestions } from '../utils/pending-rule-suggestions';
 
-const CURATED = {
-  server_id: 'srv-new',
-  server_label: 'Example',
-  has_tools: true,
-  origin: 'catalog',
-  origin_line: 'From the Preloop catalog',
-  rules: [
-    {
-      id: 'r1',
-      tool: 'stripe_api_write',
-      expression: "args.stripe_api_operation_id in ['PostRefunds']",
-      action: 'require_approval',
-      description: 'Refunds need approval',
-      ticked: true,
-      sentence:
-        'When any agent calls Example stripe_api_write for a refund: ask for approval using Default Approval Workflow.',
-    },
-    {
-      id: 'r2',
-      tool: 'stripe_api_read',
-      expression: null,
-      action: 'allow',
-      description: 'Reads run without approval',
-      ticked: false,
-      sentence:
-        'When any agent calls Example stripe_api_read: let it run without approval.',
-    },
-  ],
-  checks: [],
-  reads_line: null,
-  otherwise_line: 'Everything else runs without approval.',
-  workflow: 'Default Approval Workflow',
-  message: null,
-};
-
 const STRIPE = {
   id: 'stripe',
   name: 'Stripe',
@@ -82,13 +47,11 @@ const TOKEN_SERVER = {
 describe('MCPServerForm catalog', () => {
   let fetchStub: sinon.SinonStub;
   let requests: { url: string; method: string; body: any }[];
-  let suggestions: any;
 
   beforeEach(() => {
     localStorage.setItem('accessToken', 'test-access-token');
     sessionStorage.clear();
     requests = [];
-    suggestions = CURATED;
     fetchStub = sinon
       .stub(window, 'fetch')
       .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -100,24 +63,6 @@ describe('MCPServerForm catalog', () => {
           return new Response(JSON.stringify([STRIPE, TOKEN_SERVER]), {
             status: 200,
           });
-        }
-        if (url.endsWith('/rule-suggestions/save')) {
-          return new Response(
-            JSON.stringify({
-              results: [
-                {
-                  tool: 'stripe_api_write',
-                  action: 'require_approval',
-                  status: 'created',
-                  summary: 'When any agent calls ...',
-                },
-              ],
-            }),
-            { status: 200 }
-          );
-        }
-        if (url.endsWith('/rule-suggestions')) {
-          return new Response(JSON.stringify(suggestions), { status: 200 });
         }
         if (url.endsWith('/mcp-servers') && method === 'POST') {
           return new Response(JSON.stringify({ id: 'srv-new', ...body }), {
@@ -142,7 +87,7 @@ describe('MCPServerForm catalog', () => {
       html`<mcp-server-form .opened=${true}></mcp-server-form>`
     )) as MCPServerForm;
     await waitUntil(
-      () => el.shadowRoot!.querySelector('[data-testid="mcp-catalog"]'),
+      () => el.shadowRoot!.querySelector('[data-catalog-id="stripe"]'),
       'catalog never shown'
     );
     return el;
@@ -154,6 +99,73 @@ describe('MCPServerForm catalog', () => {
     ).click();
   }
 
+  it('searches names and descriptions and keeps a custom URL within reach', async () => {
+    const el = await form();
+    const root = el.shadowRoot!;
+    expect(root.querySelector('sl-input[name="url"]')).not.to.exist;
+    const search = root.querySelector('sl-input[name="catalog_search"]') as any;
+    search.value = 'refunds';
+    search.dispatchEvent(new CustomEvent('sl-input'));
+    await el.updateComplete;
+    expect(root.querySelector('[data-catalog-id="stripe"]')).to.exist;
+    search.value = 'no provider matches';
+    search.dispatchEvent(new CustomEvent('sl-input'));
+    await el.updateComplete;
+    expect(root.querySelector('[data-catalog-id="stripe"]')).not.to.exist;
+    pick(el, 'custom');
+    await el.updateComplete;
+    expect(root.querySelector('sl-input[name="url"]')).to.exist;
+  });
+
+  it('discards credentials when changing providers and renders one key input', async () => {
+    const el = await form();
+    pick(el, 'example');
+    await el.updateComplete;
+    expect(
+      el.shadowRoot!.querySelectorAll('sl-input[name="bearer_token"]')
+    ).to.have.length(1);
+    (el as any).bearerToken = 'synthetic-key';
+    (
+      el.shadowRoot!.querySelector(
+        '[data-testid="change-server"]'
+      ) as HTMLElement
+    ).click();
+    await el.updateComplete;
+    pick(el, 'custom');
+    await el.updateComplete;
+    expect((el as any).bearerToken).to.equal('');
+    expect((el as any).serverUrl).to.equal('');
+  });
+
+  it('links each active connection and offers another account its own name and prefix', async () => {
+    const el = await form();
+    const base = {
+      url: STRIPE.url,
+      status: 'active',
+      auth_type: 'oauth',
+      connection_state: 'connected',
+    };
+    (el as any).existingServers = [
+      { ...base, id: 'one', name: 'stripe', tool_count: 7 },
+      { ...base, id: 'two', name: 'Billing' },
+      { ...base, id: 'other', name: 'Shared', is_shared: true },
+      { ...base, id: 'offline', name: 'Offline', status: 'error' },
+    ];
+    await el.updateComplete;
+    const panel = el.shadowRoot!.querySelector(
+      'sl-tab-panel[name="connected"]'
+    )!;
+    expect(panel.textContent).to.contain('Active · 7 tools');
+    const links = [...panel.querySelectorAll('a')];
+    expect(
+      links.map((a) => new URL(a.href).searchParams.get('server'))
+    ).to.deep.equal(['one', 'two']);
+    pick(el, 'stripe');
+    await el.updateComplete;
+    expect((el as any).serverName).to.equal('Stripe 2');
+    expect((el as any).toolPrefix).to.equal('stripe_2');
+  });
+
   it('fills the form from one click, without rules before the server exists', async () => {
     const el = await form();
     pick(el, 'stripe');
@@ -163,7 +175,7 @@ describe('MCPServerForm catalog', () => {
       'https://mcp.stripe.com'
     );
     expect((root.querySelector('sl-input[name="name"]') as any).value).to.equal(
-      'stripe'
+      'Stripe'
     );
     expect(
       (root.querySelector('sl-select[name="auth_type"]') as any).value
@@ -182,7 +194,7 @@ describe('MCPServerForm catalog', () => {
     const advanced = root.querySelector('sl-details.advanced') as any;
     expect(advanced.open).to.be.false;
     expect(advanced.querySelector('sl-input[name="url"]')).to.exist;
-    expect(advanced.textContent).to.contain('Bearer token (agent API key)');
+    expect(advanced.textContent).to.contain('API key or token');
     expect(root.querySelector('[data-testid="bearer-auth-note"]')).to.equal(
       null
     );
@@ -217,65 +229,13 @@ describe('MCPServerForm catalog', () => {
     await el.updateComplete;
   }
 
-  function block(el: MCPServerForm) {
-    return el.shadowRoot!.querySelector('server-rule-suggestions') as any;
-  }
-
-  it('offers the suggested rules inside the add dialog and saves the ticked ones with one action', async () => {
+  it('hands the saved server to Tools before making any rule decision', async () => {
     const el = await form();
     const added = oneEvent(el, 'server-added');
     await addTokenServer(el);
-    await waitUntil(
-      () =>
-        block(el)?.shadowRoot?.querySelector(
-          '[data-testid="rule-suggestions"]'
-        ),
-      'suggestions never shown'
-    );
-    const root = block(el).shadowRoot!;
-    expect(el.shadowRoot!.textContent).to.contain('was added');
-    expect(root.textContent).to.contain('Suggested rules for Example');
-    expect(root.textContent).to.contain('From the Preloop catalog');
-
-    (
-      root.querySelector('[data-testid="suggestions-save"]') as HTMLElement
-    ).click();
-    const event = await added;
-    const save = requests.find((r) =>
-      r.url.endsWith('/rule-suggestions/save')
-    )!;
-    expect(save.body.rules.map((r: any) => r.tool)).to.deep.equal([
-      'stripe_api_write',
-    ]);
-    expect(event.detail.savedRules[0].status).to.equal('created');
-    expect(event.detail.suggestionNote).to.equal(null);
-  });
-
-  it('completes the add flow with a note when nothing is suggested', async () => {
-    suggestions = {
-      ...CURATED,
-      origin: 'none',
-      origin_line: null,
-      rules: [],
-      message: 'No suggestions. You can describe a rule at any time.',
-    };
-    const el = await form();
-    const added = oneEvent(el, 'server-added');
-    await addTokenServer(el);
-    const event = await added;
-    expect(event.detail.savedRules).to.deep.equal([]);
-    expect(event.detail.suggestionNote).to.equal(
-      'No suggestions. You can describe a rule at any time.'
-    );
-  });
-
-  it('completes the add flow quietly when the server has no tools yet', async () => {
-    suggestions = { ...CURATED, has_tools: false, rules: [], message: null };
-    const el = await form();
-    const added = oneEvent(el, 'server-added');
-    await addTokenServer(el);
-    const event = await added;
-    expect(event.detail.suggestionNote).to.equal(null);
+    expect((await added).detail.server.id).to.equal('srv-new');
+    expect(requests.some((r) => r.url.includes('/rule-suggestions'))).to.be
+      .false;
   });
 
   it('shows the resulting tool name and never doubles the separator', async () => {

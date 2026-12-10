@@ -253,6 +253,34 @@ describe('ToolListItem – justification settings', () => {
       .trim();
   }
 
+  it('carries the unmatched MCP policy into the rule summary and expanded row', async () => {
+    stubApi();
+    const el = await createItem();
+    el.tool = { ...el.tool, source: 'mcp' };
+    for (const [action, text] of [
+      ['allow', 'allows every call'],
+      ['deny', 'blocks every call'],
+      ['require_approval', 'requires approval'],
+      ['approve_first_use', 'approval before first use'],
+    ] as const) {
+      el.mcpDefault = action;
+      await el.updateComplete;
+      expect(ruleSummaryText(el)).to.contain(text);
+      expect((el as any)._emptyRulesMessage()).to.contain(text);
+    }
+    el.mcpDefault = null;
+    await el.updateComplete;
+    expect(ruleSummaryText(el)).to.equal('No active rules');
+    expect((el as any)._emptyRulesMessage()).not.to.contain('allowed');
+    el.tool = { ...el.tool, approval_workflow_id: 'workflow' };
+    el.mcpDefault = 'allow';
+    await el.updateComplete;
+    expect(ruleSummaryText(el)).to.contain('tool workflow requires approval');
+    el.tool = { ...el.tool, shadowed: true };
+    await el.updateComplete;
+    expect(ruleSummaryText(el)).to.contain('unavailable');
+  });
+
   it('links ruleless MCP tools to the server policy that governs unmatched calls', async () => {
     stubApi();
     const el = await createItem();
@@ -275,7 +303,7 @@ describe('ToolListItem – justification settings', () => {
     ).to.equal('/console/policies?server=server-1');
     el.tool = { ...el.tool, approval_workflow_id: 'workflow-1' };
     await el.updateComplete;
-    expect(ruleSummaryText(el)).to.equal('Approval required');
+    expect(ruleSummaryText(el)).to.contain('tool workflow requires approval');
   });
 
   it('says a ruleless native tool asks a human when the account default is on', async () => {

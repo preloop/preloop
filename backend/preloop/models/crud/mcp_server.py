@@ -3,6 +3,7 @@
 from typing import Any, List, Optional, Tuple
 from uuid import UUID, uuid4
 
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from .. import models
@@ -21,6 +22,30 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
     def __init__(self) -> None:
         """Initialize with the MCPServer model."""
         super().__init__(model=models.MCPServer)
+
+    def creators(
+        self, db: Session, *, account_id: UUID, server_ids: list[UUID]
+    ) -> dict[str, str]:
+        """Read recorded creators for visible servers in one account-scoped query."""
+        if not server_ids:
+            return {}
+        audit, user = models.AuditLog, models.User
+        server_id = audit.details["new_value"]["id"].astext
+        rows = db.execute(
+            select(server_id, func.coalesce(user.full_name, user.username))
+            .select_from(audit)
+            .join(user, and_(user.id == audit.user_id, user.account_id == account_id))
+            .where(
+                audit.account_id == account_id,
+                audit.resource_type == "configuration",
+                audit.resource_id == "mcp_server",
+                audit.action == "configuration_change",
+                audit.status == "success",
+                audit.details["action"].astext == "created",
+                server_id.in_([str(item) for item in server_ids]),
+            )
+        )
+        return {key: name for key, name in rows}
 
     def create(
         self, db: Session, *, obj_in: dict[str, Any], commit: bool = True

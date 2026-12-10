@@ -18,10 +18,10 @@ import '@shoelace-style/shoelace/dist/components/radio/radio.js';
 import './governance-rule-set-editor';
 import type { Tool, ApprovalWorkflow } from './tool-card';
 import type { AccessRuleSummary } from './governance-rule-set-editor';
-import type { GatewayUsageByTool } from '../types';
+import type { GatewayUsageByTool, McpDefault } from '../types';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import { ruleActionMeta } from '../utils/rule-actions';
-import { highlightParts } from '../utils/tools-organisation';
+import { highlightParts, mcpDefaultText } from '../utils/tools-organisation';
 
 @customElement('tool-list-item')
 export class ToolListItem extends LitElement {
@@ -30,6 +30,7 @@ export class ToolListItem extends LitElement {
   @property({ type: Array }) policies: ApprovalWorkflow[] = [];
   @property({ type: Object }) features: { [key: string]: boolean | string[] } =
     {};
+  @property({ type: Boolean }) detailView = false;
   @property({ type: Boolean }) expanded = false;
   @property({ type: Boolean }) readOnly = false;
   @property({ type: String }) mode: 'global' | 'scoped' = 'global';
@@ -39,6 +40,7 @@ export class ToolListItem extends LitElement {
   @property({ type: String }) highlight = '';
   /** Why a search shows this row when its name does not match. */
   @property({ type: String }) matchNote = '';
+  @property({ attribute: false }) mcpDefault: McpDefault | null = null;
   /**
    * Account default for native tool calls ("Ask a human before running").
    * `true` / `false` once the defaults have loaded; `null` while unread or
@@ -253,6 +255,21 @@ export class ToolListItem extends LitElement {
         color: var(--sl-color-neutral-600);
       }
 
+      .server-tool:not(.expanded)
+        :is(
+          .tool-description,
+          .rule-summary,
+          .tool-toggle,
+          .tool-menu,
+          .schema-tokens,
+          .usage-stat
+        ) {
+        display: none;
+      }
+      .server-tool:not(.expanded) .tool-badges {
+        flex-basis: auto;
+      }
+
       /* Expanded content */
       .tool-content {
         padding: var(--sl-spacing-small) var(--sl-spacing-medium)
@@ -444,23 +461,35 @@ export class ToolListItem extends LitElement {
     return 'allowed';
   }
 
+  /** A shared server or an unread account policy cannot promise an outcome. */
+  private _mcpNoRulesEffect(): string | null {
+    if (
+      this.tool.missing_tool ||
+      this.tool.shadowed ||
+      this.tool.is_supported === false
+    )
+      return 'This tool is unavailable.';
+    if (!this.tool.is_enabled) return 'This tool is disabled.';
+    if (this.readOnly || this.mode !== 'global') return null;
+    if (this.tool.approval_workflow_id)
+      return 'The tool workflow requires approval.';
+    return this.mcpDefault ? mcpDefaultText(this.mcpDefault) : null;
+  }
+
   private _renderRuleSummaryBadges() {
     const summary = this._getRuleSummary();
 
     if (summary.total === 0) {
+      if (this.tool.source === 'mcp') {
+        const effect = this._mcpNoRulesEffect();
+        return html`<span class="no-rules"
+          >${effect ? `No active rules. ${effect}` : 'No active rules'}</span
+        >`;
+      }
       if (this._isNativeTool()) {
         const effect = this._noRulesEffect();
         return html`<span class="no-rules"
           >${effect ? `No rules · ${effect}` : 'No rules'}</span
-        >`;
-      }
-      if (this.tool.source === 'mcp') {
-        return html`<span class="no-rules"
-          >${
-            this.tool.is_enabled && this.tool.approval_workflow_id
-              ? 'Approval required'
-              : 'No active rules'
-          }</span
         >`;
       }
       if (this.tool.is_enabled) {
@@ -562,13 +591,14 @@ export class ToolListItem extends LitElement {
   }
 
   private _emptyRulesMessage(): string {
+    if (this.tool.source === 'mcp') {
+      const effect = this._mcpNoRulesEffect();
+      return effect
+        ? `No access rules configured. ${effect}`
+        : 'No access rules configured.';
+    }
     if (!this.tool.is_enabled) {
       return 'No access rules configured. All calls to this tool are blocked (tool disabled).';
-    }
-    if (this.tool.source === 'mcp') {
-      return this.tool.approval_workflow_id
-        ? 'The configured workflow requires approval for every call.'
-        : 'No tool-specific access rules configured.';
     }
     if (this._isNativeTool() && this.accountAsksByDefault === null) {
       return 'No access rules configured.';
@@ -582,6 +612,7 @@ export class ToolListItem extends LitElement {
   private _renderExpandedContent() {
     return html`
       <div class="tool-content">
+        ${this.detailView ? html`<p>Tool ID <code>${this.tool.name}</code></p>` : ''}
         ${
           this.mode === 'scoped' && !this.readOnly
             ? this.rulesInherited
@@ -671,7 +702,7 @@ export class ToolListItem extends LitElement {
 
     return html`
       <div
-        class="tool-row ${this.expanded ? 'expanded' : ''} ${
+        class="tool-row ${this.detailView ? 'server-tool' : ''} ${this.expanded ? 'expanded' : ''} ${
           !this.tool.is_enabled ? 'disabled' : ''
         }"
       >
@@ -683,7 +714,7 @@ export class ToolListItem extends LitElement {
             type="button"
             class="expand-toggle"
             aria-expanded=${this.expanded ? 'true' : 'false'}
-            aria-label=${`Rules for ${this.tool.name}`}
+            aria-label=${`${this.detailView ? 'Details' : 'Rules'} for ${this.tool.name}`}
             @click=${(e: Event) => {
               e.stopPropagation();
               this._toggleExpanded();
@@ -775,12 +806,16 @@ export class ToolListItem extends LitElement {
                 >`
               : ''
           }
-          <tool-description
-            class="tool-description"
-            .highlight=${this.highlight}
-            .description=${this.tool.description}
-            .toolName=${this.tool.name}
-          ></tool-description>
+          ${
+            this.detailView
+              ? html`<span class="tool-description"></span>`
+              : html`<tool-description
+                  class="tool-description"
+                  .highlight=${this.highlight}
+                  .description=${this.tool.description}
+                  .toolName=${this.tool.name}
+                ></tool-description>`
+          }
 
           <div class="rule-summary">
             ${

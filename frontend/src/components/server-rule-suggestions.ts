@@ -283,7 +283,8 @@ export class ServerRuleSuggestions extends LitElement {
       });
     } catch {
       if (request.signal.aborted) return;
-      this._error = 'Suggestions could not be loaded.';
+      this._error =
+        'Suggestions could not be loaded. Choose tools to add a rule manually.';
     }
     if (request.signal.aborted) return;
     this._loading = false;
@@ -298,6 +299,7 @@ export class ServerRuleSuggestions extends LitElement {
             (data?.total_tools ?? 0) > 20,
           hasTools: data?.has_tools ?? true,
           message:
+            this._error ??
             data?.message ??
             (this._rules.length ? null : 'No suggested rules for this server.'),
         },

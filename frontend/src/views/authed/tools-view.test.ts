@@ -224,10 +224,19 @@ describe('ToolsView (approvals + conditions)', () => {
   });
 
   for (const [stage, message] of [
-    ['token_exchange', 'Token exchange failed. Reconnect the account.'],
-    ['authorization', 'Authorization was not completed. Start sign-in again.'],
-    ['saving', 'The connection changed during sign-in. Start again.'],
-    ['unrecognized', 'Try again.'],
+    [
+      'token_exchange',
+      'Preloop could not exchange the provider’s sign-in code. Reconnect the account.',
+    ],
+    [
+      'authorization',
+      'Sign-in ended before the provider granted access. Start sign-in again.',
+    ],
+    [
+      'saving',
+      'The connection changed in Preloop during sign-in. Start again.',
+    ],
+    ['unrecognized', 'Start sign-in again from the server.'],
   ]) {
     it(`shows the OAuth callback failure for ${stage} and consumes the hash`, async () => {
       window.history.replaceState({}, '', `#setup_mcp=error&stage=${stage}`);
@@ -356,6 +365,48 @@ describe('ToolsView (approvals + conditions)', () => {
     expect(reload.calledOnce).to.equal(true);
     expect((el as any).error).to.equal(diagnostic);
     reload.restore();
+  });
+
+  it('opens the same saved connection at its key field after a provider rejects registration', async () => {
+    const id = '00000000-0000-4000-8000-000000000001';
+    window.history.replaceState(
+      {},
+      '',
+      `#server=${id}&api_key=1&setup_mcp=error&stage=callback_rejected`
+    );
+    fetchStub.withArgs(`/api/v1/mcp-servers/${id}`).resolves(
+      new Response(
+        JSON.stringify({
+          id,
+          name: 'Example',
+          url: 'https://example.com/mcp',
+          auth_type: 'oauth',
+        })
+      )
+    );
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const alert = el.shadowRoot!.querySelector('sl-alert[variant="danger"]')!;
+    expect(alert.textContent).to.contain(
+      'The provider rejected the callback address'
+    );
+    (
+      alert.querySelector('sl-button[variant="primary"]') as HTMLElement
+    ).click();
+    await waitUntil(() => el.shadowRoot!.querySelector('mcp-server-form'));
+    const form = el.shadowRoot!.querySelector('mcp-server-form') as any;
+    expect(form.server.id).to.equal(id);
+    expect(form.shadowRoot.querySelector('[name="bearer_token"]')).to.exist;
+    expect(form.shadowRoot.querySelector('[name="auth_type"]').value).to.equal(
+      'bearer'
+    );
+    const scan = sinon.stub(el as any, '_handleScanMCPServer').resolves();
+    form.dispatchEvent(
+      new CustomEvent('server-updated', {
+        detail: { server: { ...form.server, auth_type: 'bearer' } },
+      })
+    );
+    expect(scan.calledOnceWithExactly(id)).to.be.true;
+    expect((el as any).oauthAlert).to.equal(null);
   });
 
   it('fetches OAuth edit details on demand and preserves credential markers', async () => {
@@ -1086,6 +1137,10 @@ describe('ToolsView (approvals + conditions)', () => {
     const editor = element.shadowRoot?.querySelector(
       'tools-editor-component'
     ) as HTMLElement;
+    editor
+      .shadowRoot!.querySelector<HTMLButtonElement>('.section-toggle')!
+      .click();
+    await waitUntil(() => editor.shadowRoot!.querySelector('tool-list-item'));
     const toolItem = editor.shadowRoot?.querySelector(
       'tool-list-item'
     ) as HTMLElement;
@@ -1358,6 +1413,105 @@ describe('ToolsView – tabs and toolbar', () => {
     localStorage.clear();
     window.history.replaceState({}, '', window.location.pathname);
     invalidateApiCaches();
+  });
+
+  it('opens a server from a filtered list and keeps that list on return', async () => {
+    const servers = [
+      {
+        id: 'ops',
+        name: 'Operations',
+        status: 'active',
+        auth_type: 'bearer',
+        created_at: '2026-01-03T10:00:00Z',
+        added_by: 'Example operator',
+      },
+      { id: 'docs', name: 'Documents', status: 'active', auth_type: 'none' },
+    ];
+    tools = ['search', 'execute'].map((name) =>
+      makeTool({
+        name,
+        source: 'mcp',
+        source_id: 'ops',
+        source_name: 'Operations',
+      })
+    );
+    fetchStub
+      .withArgs('/api/v1/mcp-servers')
+      .callsFake(async () => new Response(JSON.stringify(servers)));
+    history.replaceState(null, '', '/console/tools?mcp_q=execute');
+    const page = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !(page as any).toolsContextLoading);
+    const editorRoot = () =>
+      page.shadowRoot!.querySelector('tools-editor-component')!.shadowRoot!;
+    const link =
+      editorRoot().querySelector<HTMLAnchorElement>('a.server-link')!;
+    expect(link.textContent).to.contain('Operations');
+    history.pushState(null, '', link.href);
+    page.onAfterEnter();
+    await waitUntil(
+      () => !!editorRoot().querySelector('[aria-label="Connection"]')
+    );
+    expect(editorRoot().textContent).to.contain('Example operator');
+    expect(editorRoot().querySelectorAll('tool-list-item')).to.have.length(2);
+    expect(
+      page.shadowRoot!.querySelector('view-header')!.getAttribute('headerText')
+    ).to.equal('Operations');
+    const search = editorRoot().querySelector('sl-input')!;
+    search.value = 'search';
+    search.dispatchEvent(new CustomEvent('sl-input'));
+    await waitUntil(
+      () => editorRoot().querySelectorAll('tool-list-item').length === 1
+    );
+    const item = editorRoot().querySelector('tool-list-item')!;
+    item
+      .shadowRoot!.querySelector<HTMLButtonElement>('.expand-toggle')!
+      .click();
+    await waitUntil(
+      () => item.shadowRoot!.querySelector('code')?.textContent === 'search'
+    );
+    const back =
+      page.shadowRoot!.querySelector<HTMLAnchorElement>('.back-to-tools')!;
+    expect(new URL(back.href).searchParams.get('mcp_q')).to.equal('execute');
+    history.replaceState(null, '', back.href);
+    page.onAfterEnter();
+    await waitUntil(
+      () => !editorRoot().querySelector('[aria-label="Connection"]')
+    );
+    expect(editorRoot().querySelectorAll('tool-list-item')).to.have.length(1);
+  });
+
+  it('finds a disconnected server by name before it has any tools', async () => {
+    fetchStub.withArgs('/api/v1/mcp-servers').callsFake(
+      async () =>
+        new Response(
+          JSON.stringify([
+            {
+              id: 'ops',
+              name: 'Operations',
+              auth_type: 'oauth',
+              connection_state: 'disconnected',
+            },
+          ])
+        )
+    );
+    history.replaceState(null, '', '/console/tools?mcp_q=oper');
+    const page = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !(page as any).toolsContextLoading);
+    expect(
+      page
+        .shadowRoot!.querySelector('tools-editor-component')!
+        .shadowRoot!.querySelector('.server-link')?.textContent
+    ).to.contain('Operations');
+  });
+
+  it('offers the server list for a stale detail link', async () => {
+    history.replaceState(null, '', '/console/tools?server=removed');
+    const page = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !(page as any).toolsContextLoading);
+    expect(page.shadowRoot!.textContent).to.contain(
+      'This server is unavailable'
+    );
+    expect(page.shadowRoot!.querySelector('a.back-to-tools')).to.exist;
   });
 
   it('starts a large catalogue collapsed and restores only the chosen server', async () => {
@@ -2413,6 +2567,8 @@ describe('ToolsView – suggested rules', () => {
   let servers: any[];
   let tools: any[];
   let aiModels: any[];
+  let mcpDefault: string | null;
+  let failSave: boolean;
   let generatedYaml: string;
   let generatedDiff: any;
 
@@ -2421,6 +2577,8 @@ describe('ToolsView – suggested rules', () => {
     localStorage.setItem('refreshToken', 'test-refresh-token');
 
     servers = [];
+    mcpDefault = 'allow';
+    failSave = false;
     tools = [];
     aiModels = [
       {
@@ -2508,6 +2666,35 @@ describe('ToolsView – suggested rules', () => {
               status: 200,
               headers: { 'Content-Type': 'application/json' },
             }
+          );
+        }
+        if (url.endsWith('/account/governance-defaults')) {
+          return new Response(
+            JSON.stringify({
+              defaults: {},
+              mcp_default: mcpDefault,
+              override_agent_ids: [],
+            })
+          );
+        }
+        if (url.endsWith('/rule-suggestions/save')) {
+          if (failSave) return new Response('{}', { status: 503 });
+          const saved = JSON.parse(String(init?.body)).rules;
+          for (const rule of saved) {
+            const tool = tools.find(
+              (t) =>
+                t.name === rule.tool && url.includes('/' + t.source_id + '/')
+            );
+            if (tool) tool.access_rules = [{ ...rule, is_enabled: true }];
+          }
+          return new Response(
+            JSON.stringify({
+              results: saved.map((rule: object) => ({
+                ...rule,
+                status: 'created',
+                summary: 'Rule saved.',
+              })),
+            })
           );
         }
         if (url.includes('/rule-suggestions') && method === 'POST') {
@@ -2605,27 +2792,165 @@ describe('ToolsView – suggested rules', () => {
       .getCalls()
       .filter((call) => String(call.args[0]).includes('/rule-suggestions'));
 
-  it('does not open a second dialog after a server is added', async () => {
-    servers = [makeServer('srv-1', '2026-02-01T00:00:00Z')];
-    tools = [makeTool('srv-1')];
-    const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
-    await waitUntil(() => !(el as any).loading, 'Initial load did not finish');
+  const accessDialog = (el: ToolsView) =>
+    el.shadowRoot!.querySelector<HTMLElement>(
+      '[data-testid="server-access-dialog"]'
+    );
+  const accessButton = (dialog: HTMLElement, label: string) =>
+    [...dialog.querySelectorAll<HTMLElement>('sl-button')].find(
+      (button) => button.textContent?.trim() === label
+    )!;
 
+  for (const [label, action] of [
+    ['Require approval for all', 'require_approval'],
+    ['Allow every call', 'allow'],
+  ]) {
+    it(`saves the explicit "${label}" choice for this server's enabled tools`, async () => {
+      servers = [
+        { ...makeServer('srv-1', '2026-02-01T00:00:00Z'), auth_type: 'bearer' },
+      ];
+      tools = [
+        makeTool('srv-1', 'read'),
+        makeTool('srv-1', 'write'),
+        { ...makeTool('srv-1', 'off'), is_enabled: false },
+        { ...makeTool('srv-1', 'shadowed'), shadowed: true },
+        { ...makeTool('srv-1', 'retired'), missing_tool: true },
+        makeTool('another', 'unrelated'),
+      ];
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await (el as any)._handleServerAdded(
+        new CustomEvent('server-added', { detail: { server: servers[0] } })
+      );
+      await waitUntil(() =>
+        accessDialog(el)?.textContent?.includes('allows every call')
+      );
+      expect(accessDialog(el)!.textContent).to.contain('2 tools enabled');
+      expect(suggestionCalls()).to.be.empty;
+
+      // Closing explicitly leaves the current policy and the row's warning intact.
+      accessDialog(el)!.dispatchEvent(new CustomEvent('sl-request-close'));
+      await el.updateComplete;
+      const editor = el.shadowRoot!.querySelector('tools-editor-component')!;
+      const choose = editor.shadowRoot!.querySelector<HTMLElement>(
+        '.server-access sl-button'
+      )!;
+      expect(choose).to.exist;
+      choose.click();
+      await waitUntil(() => accessDialog(el));
+      failSave = true;
+      accessButton(accessDialog(el)!, label).click();
+      await waitUntil(() => accessDialog(el)?.querySelector('[role=alert]'));
+      expect(accessDialog(el)!.textContent).to.contain('Try again.');
+      failSave = false;
+      accessButton(accessDialog(el)!, label).click();
+      await waitUntil(
+        () =>
+          !accessDialog(el) &&
+          !editor.shadowRoot!.querySelector('.server-access')
+      );
+      const call = suggestionCalls().at(-1)!;
+      expect(JSON.parse(String(call.args[1].body)).rules).to.deep.equal([
+        { tool: 'read', action },
+        { tool: 'write', action },
+      ]);
+    });
+  }
+
+  it('shows the account policy only when known and ignores tool filters for coverage', async () => {
+    servers = [
+      { ...makeServer('srv-1', '2026-02-01T00:00:00Z'), auth_type: 'bearer' },
+    ];
+    tools = [
+      makeTool('srv-1'),
+      { ...makeTool('srv-1', 'write'), approval_workflow_id: 'workflow' },
+    ];
+    mcpDefault = 'deny';
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => (el as any).mcpDefault === 'deny');
+    (el as any).filters = { ...(el as any).filters, query: 'search_issues' };
+    await el.updateComplete;
+    expect((el as any)._serverAccessMessages()).to.deep.equal({});
+    tools.pop();
+    await (el as any).loadData();
+    expect((el as any)._serverAccessMessages()['srv-1']).to.contain(
+      'blocks every call'
+    );
+    mcpDefault = null;
+    invalidateApiCaches();
+    await (el as any)._loadGovernanceDefaults();
+    expect((el as any)._serverAccessMessages()['srv-1']).to.contain(
+      'could not be confirmed'
+    );
+  });
+
+  it('offers connection repair instead of rule choices when create saved an error', async () => {
+    servers = [
+      {
+        ...makeServer('srv-1', '2026-02-01T00:00:00Z'),
+        auth_type: 'bearer',
+        status: 'error',
+        last_error:
+          'MCP server rejected authentication or authorization (HTTP 401). Check the API key.',
+      },
+    ];
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    (el as any).oauthAlert = 'success';
     await (el as any)._handleServerAdded(
-      new CustomEvent('server-added', {
-        detail: { server: servers[0], savedRules: [], suggestionNote: null },
+      new CustomEvent('server-added', { detail: { server: servers[0] } })
+    );
+    await waitUntil(() => accessDialog(el));
+    expect(accessDialog(el)!.textContent).to.contain('HTTP 401');
+    expect((el as any).oauthAlert).to.be.null;
+    expect(accessButton(accessDialog(el)!, 'Edit connection')).to.exist;
+    expect(accessButton(accessDialog(el)!, 'Allow every call')).to.be.undefined;
+  });
+
+  it('shows only this scan’s result in the access dialog and clears it on retry', async () => {
+    servers = [
+      { ...makeServer('srv-1', '2026-02-01T00:00:00Z'), auth_type: 'bearer' },
+    ];
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await (el as any)._handleServerAdded(
+      new CustomEvent('server-added', { detail: { server: servers[0] } })
+    );
+    await waitUntil(() => accessDialog(el));
+    const refresh = accessButton(accessDialog(el)!, 'Refresh tools');
+    const scan = fetchStub.withArgs('/api/v1/mcp-servers/srv-1/scan');
+    scan.onFirstCall().resolves(
+      new Response(JSON.stringify({ detail: 'The server timed out.' }), {
+        status: 502,
       })
     );
-    await el.updateComplete;
+    refresh.click();
+    await waitUntil(() =>
+      accessDialog(el)
+        ?.querySelector('[role=alert]')
+        ?.textContent?.includes('The server timed out.')
+    );
 
-    expect((el as any).suggestRulesFor).to.equal(null);
-    expect(suggestionCalls()).to.have.length(0);
-    const generateCall = fetchStub
-      .getCalls()
-      .find((call) =>
-        String(call.args[0]).endsWith('/api/v1/policies/generate')
-      );
-    expect(generateCall).to.equal(undefined);
+    let finish!: (response: Response) => void;
+    scan.onSecondCall().returns(
+      new Promise<Response>((resolve) => {
+        finish = resolve;
+      })
+    );
+    // A concurrent page refresh can report an unrelated error after the scan.
+    const reload = sinon.stub(el as any, 'loadData').callsFake(async () => {
+      (el as any).error = 'Approval workflows could not be loaded.';
+    });
+    try {
+      refresh.click();
+      await waitUntil(() => scan.calledTwice);
+      await el.updateComplete;
+      expect((el as any).error).to.be.null;
+      expect(accessDialog(el)!.querySelector('[role=alert]')).to.be.null;
+      finish(new Response('{}'));
+      await waitUntil(() => reload.calledOnce && !(el as any).accessSaving);
+      expect(accessDialog(el)!.querySelector('[role=alert]')).to.be.null;
+    } finally {
+      reload.restore();
+      finish(new Response('{}'));
+    }
   });
 
   it('sets rules for the reviewed selection from the manual picker', async () => {
@@ -2721,7 +3046,7 @@ describe('ToolsView – suggested rules', () => {
     expect(body.wait_seconds).to.equal(45);
   });
 
-  it('offers the suggested rules of an OAuth server once it is connected', async () => {
+  it('keeps the OAuth choice open, including when there are no suggestions', async () => {
     servers = [
       {
         ...makeServer('srv-1', '2026-02-01T00:00:00Z'),
@@ -2730,19 +3055,22 @@ describe('ToolsView – suggested rules', () => {
     ];
     tools = [makeTool('srv-1')];
     rememberRuleSuggestions('srv-1');
-    await fixture(html`<tools-view></tools-view>`);
-    await waitUntil(
-      () => suggestionCalls().length > 0,
-      'suggestions were not offered'
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() =>
+      accessDialog(el)?.textContent?.includes('allows every call')
     );
-    const body = JSON.parse(
-      String((suggestionCalls()[0].args[1] as RequestInit).body)
-    );
-    expect(String(suggestionCalls()[0].args[0])).to.contain(
-      '/mcp-servers/srv-1/rule-suggestions'
-    );
-    expect(body.wait_seconds).to.equal(8);
     expect(pendingRuleSuggestions()).to.equal(null);
+    expect(suggestionCalls()).to.be.empty;
+    accessButton(accessDialog(el)!, 'Add rules').click();
+    const suggestions = el.shadowRoot!.querySelector<HTMLElement>(
+      '[data-testid=suggest-rules-dialog]'
+    )!;
+    await waitUntil(() => suggestionCalls().length > 0);
+    expect(suggestions.hasAttribute('open')).to.be.true;
+    accessButton(suggestions, 'Choose tools manually').click();
+    await waitUntil(() =>
+      el.shadowRoot!.querySelector('sl-dialog[label^="Set rules on"]')
+    );
   });
 
   it('keeps waiting while the OAuth server is not connected', async () => {

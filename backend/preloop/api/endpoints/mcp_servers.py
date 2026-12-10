@@ -7,6 +7,7 @@ import logging
 import os
 import secrets
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlencode
 from uuid import UUID
 
 from anyio import from_thread
@@ -36,6 +37,8 @@ from preloop.models.crud.upstream_mcp_oauth import (
 from preloop.services.upstream_mcp_oauth import (
     OAuthError,
     OAuthHTTP,
+    OAuthRedirectRejectedError,
+    client_metadata_url,
     discover,
     configure_client,
     authorization_url,
@@ -728,9 +731,14 @@ def list_mcp_servers(
             db, account_id=current_user.account_id, resource_type="mcp_server"
         )
         states = crud_upstream_mcp_oauth.states_for_servers(db, servers)
+        creators = crud_mcp_server.creators(
+            db, account_id=current_user.account_id, server_ids=[s.id for s in servers]
+        )
         rows: List[SharedResourceRead | MCPServerResponse] = [
             *[
-                _server_response(db, server, warnings_by_server, states)
+                _server_response(
+                    db, server, warnings_by_server, states, creators.get(str(server.id))
+                )
                 for server in servers
             ],
             *filter_viewable(db, current_user, VISIBLE_MCP_SERVER, shared),
@@ -788,7 +796,10 @@ async def get_mcp_server(
 
     if not filter_viewable(db, current_user, VISIBLE_MCP_SERVER, [server]):
         raise HTTPException(404, "MCP server not found or access denied")
-    return _server_response(db, server)
+    creators = crud_mcp_server.creators(
+        db, account_id=current_user.account_id, server_ids=[server.id]
+    )
+    return _server_response(db, server, added_by=creators.get(str(server.id)))
 
 
 def _server_response(
@@ -796,6 +807,7 @@ def _server_response(
     server: MCPServer,
     warnings_by_server: Dict[str, List[str]] | None = None,
     states: dict[UUID, str | None] | None = None,
+    added_by: str | None = None,
 ) -> SharedResourceRead | MCPServerResponse:
     """Server response with its tool-collision warnings (#1135).
 
@@ -803,6 +815,7 @@ def _server_response(
     Only individual reads load encrypted config to provide redacted edit markers.
     """
     response = MCPServerResponse.model_validate(server)
+    response.added_by = added_by
     response.connection_state = (
         states[server.id]
         if states is not None
@@ -1239,8 +1252,36 @@ async def create_mcp_oauth_authorize_token(
     return {"authorize_token": authorize_token}
 
 
+@oauth_callback_router.get("/api/v1/mcp-servers/oauth/client.json")
+def mcp_oauth_client_metadata() -> dict[str, str | list[str]]:
+    """Publish the public client identity and its one configured callback."""
+    callback = _oauth_callback_uri()
+    if not callback.startswith("https://"):
+        raise HTTPException(404, "Client metadata requires an HTTPS console URL.")
+    return {
+        "client_id": client_metadata_url(callback),
+        "client_name": "Preloop",
+        "redirect_uris": [callback],
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "token_endpoint_auth_method": "none",
+    }
+
+
+def _oauth_failure_location(server_id: str, url: str, stage: str) -> str:
+    """Return a console recovery link containing only fixed diagnostic codes."""
+    params = {"server": server_id}
+    if any(
+        entry.url == url and entry.bearer_auth_note for entry in load_catalog().servers
+    ):
+        params["api_key"] = "1"
+    params.update(setup_mcp="error", stage=stage)
+    return "/console/tools#" + urlencode(params)
+
+
 @oauth_callback_router.get("/api/v1/mcp-servers/{server_id}/oauth/authorize")
 async def mcp_server_oauth_authorize(
+    request: Request,
     server_id: str,
     code: str = Query(
         ..., description="Short-lived authorize token from /oauth/authorize-token"
@@ -1315,6 +1356,7 @@ async def mcp_server_oauth_authorize(
     await run_db_off_loop(
         lambda: ensure_permission_in_oss(db, current_user, "edit_mcp_servers")
     )
+    stage = "setup"
     try:
         snapshot = await run_db_off_loop(
             lambda: crud_upstream_mcp_oauth.setup(
@@ -1322,7 +1364,9 @@ async def mcp_server_oauth_authorize(
             )
         )
         http = OAuthHTTP()
+        stage = "discovery"
         metadata = await discover(snapshot.url, snapshot.config, http)
+        stage = "registration"
         config = await configure_client(
             snapshot.config, metadata, _oauth_callback_uri(), http
         )
@@ -1356,6 +1400,14 @@ async def mcp_server_oauth_authorize(
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
     except (OAuthError, OAuthContextError) as error:
+        if "text/html" in request.headers.get("accept", ""):
+            if isinstance(error, OAuthRedirectRejectedError):
+                stage = "callback_rejected"
+            return RedirectResponse(
+                _oauth_failure_location(server_id, server.url, stage),
+                status_code=302,
+                headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+            )
         raise HTTPException(400, str(error)) from None
 
 
@@ -1445,9 +1497,13 @@ return to Tools and start sign-in again.</p>
                 "Post-OAuth scan failed; credentials saved. Rescan from Tools setup."
             )
     frontend = os.getenv("PRELOOP_URL", "http://localhost:8000").rstrip("/")
-    fragment = "setup_mcp=success" if success else f"setup_mcp=error&stage={stage}"
+    location = (
+        "/console/tools#setup_mcp=success"
+        if success
+        else _oauth_failure_location(str(snapshot.server_id), snapshot.url, stage)
+    )
     response = RedirectResponse(
-        f"{frontend}/console/tools#{fragment}",
+        frontend + location,
         status_code=302,
     )
     response.delete_cookie(_oauth_cookie(state), path="/api/v1/mcp-servers/oauth")

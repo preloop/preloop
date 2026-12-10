@@ -11012,6 +11012,35 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/mcp-servers/oauth/client.json:
+    get:
+      tags:
+      - MCP Servers OAuth
+      summary: Mcp Oauth Client Metadata
+      description: Publish the public client identity and its one configured callback.
+      operationId: mcp_oauth_client_metadata_api_v1_mcp_servers_oauth_client_json_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  anyOf:
+                  - type: string
+                  - items:
+                      type: string
+                    type: array
+                type: object
+                title: Response Mcp Oauth Client Metadata Api V1 Mcp Servers Oauth
+                  Client Json Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/mcp-servers/{server_id}/oauth/authorize:
     get:
       tags:
@@ -37257,6 +37286,17 @@ components:
         fallback when both are unset is "enforce" (fail safe).'
     AccountGovernanceDefaultsResponse:
       properties:
+        mcp_default:
+          anyOf:
+          - type: string
+            enum:
+            - allow
+            - deny
+            - require_approval
+            - approve_first_use
+          - type: 'null'
+          title: Mcp Default
+          description: Account policy for MCP calls without a matching rule.
         defaults:
           $ref: '#/components/schemas/AccountGovernanceDefaults'
         override_agent_ids:
@@ -62585,6 +62625,12 @@ components:
           type: string
           format: date-time
           title: Updated At
+        added_by:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Added By
+          description: Recorded server creator
         connection_state:
           anyOf:
           - type: string
