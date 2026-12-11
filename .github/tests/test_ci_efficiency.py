@@ -118,18 +118,30 @@ def test_non_pr_runs_have_unique_concurrency_groups() -> None:
         )
 
 
-def test_ci_cancels_superseded_pr_and_main_runs_only() -> None:
-    """PRs and main pushes share a slot; tags, queue and backstops never do."""
-    concurrency = workflow("ci.yml")["concurrency"]
-    assert concurrency["group"] == (
-        "${{ github.workflow }}-${{ github.event_name }}-"
-        "${{ github.event.pull_request.number || (github.event_name == 'push' "
-        "&& github.ref == 'refs/heads/main' && 'main') || github.run_id }}"
+def test_ci_leaves_main_cancellation_to_the_hosted_gate() -> None:
+    """Only PR pushes use automatic cancellation."""
+    ci = workflow("ci.yml")
+    assert (
+        "github.event.pull_request.number || github.run_id"
+        in ci["concurrency"]["group"]
     )
-    assert concurrency["cancel-in-progress"] == (
-        "${{ github.event_name == 'pull_request' || (github.event_name == 'push' "
-        "&& github.ref == 'refs/heads/main') }}"
+    assert (
+        ci["concurrency"]["cancel-in-progress"]
+        == "${{ github.event_name == 'pull_request' }}"
     )
+    gate = ci["jobs"]["main-settle"]
+    assert (
+        gate["if"] == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    )
+    assert gate["runs-on"] == "ubuntu-24.04"
+    assert gate["permissions"] == {"contents": "read", "actions": "write"}
+    assert ci["jobs"]["changes"]["needs"] == "main-settle"
+    assert "needs.main-settle.result == 'success'" in ci["jobs"]["changes"]["if"]
+    assert "needs.main-settle.result == 'skipped'" in ci["jobs"]["changes"]["if"]
+    for scan in ("codeql", "zizmor"):
+        assert "branches" not in workflow(f"{scan}.yml")[True]["push"]
+        assert "github.ref == 'refs/heads/main'" in ci["jobs"][f"full-{scan}"]["if"]
+    assert workflow("secret-scan.yml")[True]["push"]["branches"] == ["main"]
 
 
 def test_parallel_pr_work_keeps_fast_cancellation() -> None:
@@ -187,12 +199,9 @@ def test_secret_scanner_download_stays_bounded_and_digest_checked() -> None:
     assert script.index("sha256sum --check") < script.index("tar -xzf")
 
 
-def test_windows_reusable_jobs_join_the_idle_gated_dispatch() -> None:
+def test_windows_reusable_jobs_join_the_nightly_dispatch() -> None:
     """CI includes Windows only when the selector enables nightly coverage."""
     ci = workflow("ci.yml")["jobs"]
-    nightly = workflow("nightly-idle.yml")["jobs"]["gate"]
-    assert 'inputs: {tier: "nightly"}' in nightly["steps"][-1]["run"]
-    assert nightly["steps"][-1]["if"] == "steps.gate.outputs.run == 'true'"
     selected = "needs.changes.outputs.windows == 'true'"
     for job in ("test-cli-windows", "leaf-windows"):
         assert selected in ci[job]["if"]

@@ -45,8 +45,8 @@ jobs:
           fi
 
   nightly:
-    # nightly-idle.yml dispatches the nightly run; ci_control.py checks the
-    # run's receipt says tier=nightly before filing issues.
+    # The scheduler dispatches CI. Only receipts marked tier=nightly can
+    # open nightly follow-up issues.
     if: >-
       github.event_name == 'workflow_run' &&
       (github.event.workflow_run.event == 'schedule' ||

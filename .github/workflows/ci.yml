@@ -1,24 +1,11 @@
 # Preloop Open Source - CI Pipeline
-# Runs unit tests on pull requests and pushes to main.
-# Image publish is release.yml, on version tags only.
-#
-# PR jobs are path-filtered so a docs-only or frontend-only change does not
-# pay for the backend shards. Filters are job-level, not workflow-level:
-# a workflow `on.pull_request.paths` skip made stacked PRs look clean because
-# no checks ran at all. Windows test jobs run on the nightly tier.
-#
-# Backend Tests on a PR push run only the direct impact of the diff (changed
-# tests, test_<module> files, importers up to two hops; scripts/ci_select.py),
-# capped at eight shards. Approval re-runs only the backend shards, with the
-# whole suite, on the unchanged commit (ci_control.py approve); nothing else
-# is repeated. `main` pushes follow the transitive import graph, or reuse the
-# approved PR's tests when the merged tree is identical. Version tags, the
-# `ci:full` label, full reruns, stacked PRs, the merge queue and manual runs
-# can select the whole backend inventory. The idle-gated nightly
-# (nightly-idle.yml dispatches tier=nightly) also enables Windows testing.
-# Fuzzing runs only in full runs outside PR and main pushes; the CLI
-# vulnerability scan runs when cli/go.mod or go.sum change and in them. The
-# receipt (ci-selection artifact) records which files ran and why.
+# Pull requests run direct-impact backend tests (at most eight shards).
+# Approval requests the full backend suite on the same merge candidate.
+# Main pushes wait for a quiet window before running transitive impact
+# against the last green main. An approved pass on identical inputs can
+# satisfy the backend, frontend and plugin suites.
+# Version tags, merge queue, and manual dispatches start immediately.
+# Dispatch tier=nightly to include the full suite and Windows checks.
 #
 # Make the `CI` aggregator the required check. Individual shards may be
 # skipped; skipped-because-paths-did-not-change is success, a red shard is not.
@@ -44,23 +31,17 @@ on:
     types: [opened, synchronize, reopened]
   merge_group:
     types: [checks_requested]
-  # The nightly full run is dispatched by nightly-idle.yml only while no
-  # other CI work is queued or running, so it never competes with PRs.
   workflow_dispatch:
     inputs:
       tier:
-        description: full (manual) or nightly (idle-gated backstop)
+        description: full (manual) or nightly (with Windows checks)
         type: choice
         options: [full, nightly]
         default: full
 
 concurrency:
-  # Cancel superseded PR work and superseded `main` pushes. A `main` run
-  # diffs against the last green `main` commit, so a cancelled run's changes
-  # are tested by the run that replaced it. Tags, the merge queue, schedule
-  # and manual runs each keep their own slot and are never cancelled.
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main') || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   PYTHON_VERSION: "3.11"
@@ -71,6 +52,27 @@ permissions:
   contents: read
 
 jobs:
+  main-settle:
+    name: Settle main CI
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/ci_main_gate.py
+          sparse-checkout-cone-mode: false
+      - name: Wait for quiet main and idle CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_MAIN_SETTLE_MINUTES: ${{ vars.CI_MAIN_SETTLE_MINUTES }}
+        run: python3 -I scripts/ci_main_gate.py
+
   # ==========================================================================
   # Changed paths (PRs only; push/tag forces every output true)
   # ==========================================================================
@@ -78,6 +80,11 @@ jobs:
   changes:
     # Bootstrap on hosted capacity before the picker can observe the queue.
     name: Detect changed paths
+    needs: main-settle
+    if: >-
+      !cancelled() &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.main-settle.result == 'success') ||
+      (needs.main-settle.result == 'skipped' && (github.event_name != 'push' || github.ref != 'refs/heads/main')))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -110,6 +117,7 @@ jobs:
       release_validation: ${{ steps.out.outputs.release_validation }}
       upgrade: ${{ steps.out.outputs.upgrade }}
       claude: ${{ steps.out.outputs.claude }}
+      claude_org_plugin: ${{ steps.out.outputs.claude_org_plugin }}
       backend_full: ${{ steps.out.outputs.backend_full }}
       frontend_count: ${{ steps.frontend.outputs.count }}
       frontend_groups: ${{ steps.frontend.outputs.groups }}
@@ -181,7 +189,7 @@ jobs:
         id: reuse
         if: >-
           (github.event_name == 'pull_request' && steps.out.outputs.full != 'true') ||
-          (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1)
+          (github.event_name == 'push' && github.ref == 'refs/heads/main')
         env:
           GH_TOKEN: ${{ github.token }}
           # The planner always comes from trusted code: the PR's base, or the
@@ -203,6 +211,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.routing-token.outputs.token || github.token }}
           CI_HOSTED_MAX: ${{ vars.CI_HOSTED_MAX }}
+          CI_RUNNER_READ_TOKEN: ${{ secrets.CI_RUNNER_READ_TOKEN }}
           TRUSTED_SOURCE: ${{ github.event_name == 'push' || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]') }}
           CI_BATCH: >-
             {
@@ -263,6 +272,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.routing-token.outputs.token || github.token }}
           CI_HOSTED_MAX: ${{ vars.CI_HOSTED_MAX }}
+          CI_RUNNER_READ_TOKEN: ${{ secrets.CI_RUNNER_READ_TOKEN }}
           TRUSTED_SOURCE: ${{ github.event_name == 'push' || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]') }}
           CI_BATCH: >-
             {
@@ -270,6 +280,9 @@ jobs:
               "frontend": ${{ needs.changes.outputs.evidence_frontend == '' && needs.backend-plan.outputs.tests_only != 'true' && needs.changes.outputs.frontend_count || '0' }}
             }
         run: bash .github/scripts/pick-runners.sh
+      - name: Record main matrix sizes (${{ needs.changes.outputs.evidence_backend == '' && needs.backend-plan.outputs.count || '0' }}/${{ needs.changes.outputs.evidence_frontend == '' && needs.changes.outputs.frontend_count || '0' }})
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: 'true'
 
   requirements-resolve:
     permissions:
@@ -626,6 +639,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.routing-token.outputs.token || github.token }}
           CI_HOSTED_MAX: ${{ vars.CI_HOSTED_MAX }}
+          CI_RUNNER_READ_TOKEN: ${{ secrets.CI_RUNNER_READ_TOKEN }}
           TRUSTED_SOURCE: ${{ github.event_name == 'push' || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]') }}
           CI_BATCH: >-
             {
@@ -646,9 +660,9 @@ jobs:
               "leaf_upgrade": ${{ (needs.changes.outputs.upgrade == 'true') && '1' || '0' }},
               "leaf_claude": ${{ (needs.changes.outputs.claude == 'true') && '1' || '0' }},
               "review": ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' && vars.PRELOOP_PROD_REVIEW == 'enabled') && '1' || '0' }},
-              "full_codeql": ${{ (github.event_name != 'pull_request' && github.event_name != 'push') && '5' || '0' }},
+              "full_codeql": ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name != 'pull_request' && github.event_name != 'push')) && '5' || '0' }},
               "full_secret_scan": ${{ (github.event_name != 'pull_request' && github.event_name != 'push') && '1' || '0' }},
-              "full_zizmor": ${{ (github.event_name != 'pull_request' && github.event_name != 'push') && '1' || '0' }}
+              "full_zizmor": ${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name != 'pull_request' && github.event_name != 'push')) && '1' || '0' }}
             }
         run: bash .github/scripts/pick-runners.sh
 
@@ -1769,9 +1783,16 @@ jobs:
       full: ${{ needs.changes.outputs.full == 'true' }}
       checkout_ref: ${{ github.sha }}
 
+  leaf-claude-org-plugin:
+    needs: changes
+    if: needs.changes.outputs.claude_org_plugin == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/claude-org-plugin.yml
+
   full-codeql:
     needs: fast
-    if: ${{ !cancelled() && needs.fast.result == 'success' && (github.event_name != 'pull_request' && github.event_name != 'push') }}
+    if: ${{ !cancelled() && needs.fast.result == 'success' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name != 'pull_request' && github.event_name != 'push')) }}
     permissions:
       contents: read
       actions: read
@@ -1798,7 +1819,7 @@ jobs:
 
   full-zizmor:
     needs: fast
-    if: ${{ !cancelled() && needs.fast.result == 'success' && (github.event_name != 'pull_request' && github.event_name != 'push') }}
+    if: ${{ !cancelled() && needs.fast.result == 'success' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name != 'pull_request' && github.event_name != 'push')) }}
     permissions:
       contents: read
     uses: ./.github/workflows/zizmor.yml
@@ -1849,6 +1870,7 @@ jobs:
       - leaf-release-validation
       - leaf-upgrade
       - leaf-claude
+      - leaf-claude-org-plugin
       - full-codeql
       - full-secret-scan
       - full-zizmor
@@ -2012,6 +2034,7 @@ jobs:
           LEAF_RELEASE_VALIDATION: ${{ needs.leaf-release-validation.result }}
           LEAF_UPGRADE: ${{ needs.leaf-upgrade.result }}
           LEAF_CLAUDE: ${{ needs.leaf-claude.result }}
+          LEAF_CLAUDE_ORG_PLUGIN: ${{ needs.leaf-claude-org-plugin.result }}
           SCAN_CODEQL: ${{ needs.full-codeql.result }}
           SCAN_SECRET_SCAN: ${{ needs.full-secret-scan.result }}
           SCAN_ZIZMOR: ${{ needs.full-zizmor.result }}
@@ -2052,6 +2075,7 @@ jobs:
           check leaf-release-validation "$LEAF_RELEASE_VALIDATION"
           check leaf-upgrade "$LEAF_UPGRADE"
           check leaf-claude "$LEAF_CLAUDE"
+          check leaf-claude-org-plugin "$LEAF_CLAUDE_ORG_PLUGIN"
           check full-codeql "$SCAN_CODEQL"
           check full-secret-scan "$SCAN_SECRET_SCAN"
           check full-zizmor "$SCAN_ZIZMOR"

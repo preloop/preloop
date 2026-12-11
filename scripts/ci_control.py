@@ -302,7 +302,7 @@ def nightly_issue(
 def follow_up_nightly(api: GitHub, run_id: int) -> str:
     """Open/update exactly one issue per failed job from a nightly main run.
 
-    The nightly run is dispatched by ``nightly-idle.yml`` (``tier=nightly``);
+    The scheduler dispatches CI with ``tier=nightly``;
     a scheduled run from before that move counts too.
     """
     run = api.request(f"actions/runs/{run_id}")

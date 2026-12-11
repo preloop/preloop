@@ -1,5 +1,14 @@
 {
   "version": 1,
+  "main_claude_org_plugin": [
+    "runtime-plugins/claude-org-governance/**",
+    "cli/internal/cmd/agents_inventory_extension_hash*",
+    "cli/internal/cmd/agents_plugin_hook*",
+    "examples/claude-org-plugin-image/**",
+    "examples/sandboxed-agent-rig/mock/mock_anthropic.py",
+    "examples/sandboxed-agent-rig/agent/package*.json",
+    ".github/workflows/claude-org-plugin.yml"
+  ],
   "legacy": {
     "backend": [
       "backend/**",

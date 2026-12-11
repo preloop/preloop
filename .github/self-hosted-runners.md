@@ -50,7 +50,7 @@ includes the Node runtime used by JavaScript actions.
 | `test-browser-profile` | Go 1.26.12, Node 22 + npm, locked Playwright MCP Chromium, Python 3.11 + venv and uv 0.13.5. |
 | `cli-vuln-scan` | Go 1.26.12 and `govulncheck` 1.7.0 installed by the job. |
 
-The idle-gated nightly runs both Windows CLI shards, the Windows discovery
+The nightly dispatch runs both Windows CLI shards, the Windows discovery
 parity leg, and the Windows Defender and Pester checks (with a fresh-runner
 retry for infrastructure failures). The Linux and macOS discovery legs
 still run when selected by the regular CI path filters. On version tags,
@@ -417,18 +417,16 @@ GitHub can reuse those outputs when a retry skips a successful picker.
    includes queued and running hosted Linux, Windows and macOS jobs from all
    workflows in this repository. If other repositories share the allowance,
    set the variable to the budget available to this repository.
-2. Queue all overflow on `[self-hosted, preloop-ci]`. The control jobs that
+2. Assign overflow to online, idle runners labeled `preloop-ci-pool-dip`
+   or `preloop-ci-pool-local`. Each local registration spends one slot, and
+   visible queued work for that pool spends a slot before new placements.
+3. Put remaining overflow on `[self-hosted, preloop-ci]` for the shared
+   autoscaler and any fixed capacity that becomes free. If the inventory
+   read fails, overflow goes to this shared queue. The control jobs that
    start or close the workflow use GitHub-hosted Ubuntu.
 
-Until 2026-12-08 small jobs (lint, plans, docs) overflowed to their own label,
-`preloop-ci-light`, which only the runners on the production execution host
-carried. Those runners were removed after CI filled that host's disk and
-production flow runs failed. No registration template adds the label, so the
-picker no longer uses it: a job queued on a label that no runner has waits
-until it times out. The label was added by hand on 2026-12-08 to `deb1`,
-`deb2`, `deb3`, `deb11`, `deb12` and `preloop-uniform-dnuc-1/2`, because a
-pull request based on an older `main` still runs the old picker. Remove it
-only when no open pull request predates this change.
+Some older PRs still request `preloop-ci-light`. Keep that legacy label
+until no open PR uses the old picker.
 
 The current GitHub Free plan allows 20 concurrent standard hosted jobs,
 including up to five macOS jobs. Grant a dedicated GitHub App repository
@@ -436,7 +434,11 @@ Actions read and install it on this repository only. Store the App PEM as
 `CI_ROUTER_APP_PRIVATE_KEY`, then set `CI_ROUTER_APP_CLIENT_ID` to the App's
 client ID. The picker requests a repository-scoped token on trusted events.
 If a mint attempt fails, CI emits a warning and takes the snapshot using
-the workflow's repository token.
+the workflow's repository token. For the repository runner inventory,
+configure `CI_RUNNER_READ_TOKEN` with repository Administration read
+permission. That credential also supports the hosted recovery workflow.
+The picker falls back to the routing token when the runner-read secret is
+unset.
 
 The shared AWS autoscaler monitors GitHub's `workflow_job: queued` events
 for the common label pair and pending GitLab jobs that match the shared
@@ -452,11 +454,45 @@ uses the observed demand to allocate hosted slots and logs that the estimate
 is partial. A failed API read leaves dynamically routed jobs on hosted runners. Use the organization Actions usage view during sustained queue
 pressure to verify the default allowance.
 
-Trusted pushes, main's scheduled CI and same-repository pull requests
+Trusted pushes, dispatches on main and same-repository pull requests
 excluding Dependabot can route privately. Forks, Dependabot, merge queue
-and manual runs use hosted capacity. The initial selector and fixed control
+and dispatches on other refs use hosted capacity. The initial selector and fixed control
 jobs always run on GitHub-hosted Ubuntu. Windows installers, Defender and Pester tests,
 and Windows and macOS parity legs need their corresponding operating systems.
+
+### Main and nightly CI
+
+A main push starts a hosted settle job in `ci.yml`. It waits at least
+`CI_MAIN_SETTLE_MINUTES` minutes after the latest push (default 15, range
+1–60) and checks that no other main CI workload is active. A newer push
+supersedes the previous waiter. The new waiter cancels an older executing
+main push unless at least 70% of its workload jobs have finished with no
+failures. The progress calculation excludes skipped jobs and waits for
+matrix sizes to be visible. An older run that is allowed to finish, or an
+active manual or nightly run on main, keeps the new workload waiting.
+Secret Scan checks every push so a committed credential can be reported
+immediately. Scorecard publishes supply-chain findings on each push.
+CodeQL, workflow audit and matching Claude organization plugin tests wait
+for settled main CI.
+
+The selector diffs the entire batch against the last successful main push
+in its ancestry. It selects the full inventory when no green ancestor can be
+verified. Approval still requests a full backend run on the PR merge
+candidate. Main can reuse its backend results when the GitHub job history
+proves every shard passed on the same merged tree. When the input
+tree differs, main uses transitive backend impact, including all direct PR
+matches. Changes to migrations keep whole-inventory selection because the test
+database runs every migration and schema changes can affect implicit ORM use.
+
+Schedule the nightly externally once per UTC day. With Actions write access
+on this repository, dispatch the single nightly entry point:
+
+```bash
+gh workflow run ci.yml --repo preloop/preloop --ref main -f tier=nightly
+```
+
+The GitHub cron workflow is retired. A deliberate manual dispatch can use
+the same command. A normal full manual dispatch uses `tier=full`.
 
 ### Test and runner retries
 
