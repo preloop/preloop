@@ -631,3 +631,96 @@ async def test_draft_enabling_a_disabled_rule_keeps_its_place() -> None:
         )
     assert result.decision == "require_approval"
     assert result.matched_rule == "draft-1"
+
+
+@pytest.mark.asyncio
+async def test_approval_draft_precedes_the_rule_that_held_the_call() -> None:
+    """The preview and save share the approval's insertion point."""
+    origin = uuid4()
+    config = models.ToolConfiguration(
+        id=uuid4(), tool_name="refund", tool_source="builtin"
+    )
+    request = PolicyEvaluationRequest(
+        name="refund",
+        tool_configuration_id=config.id,
+        draft_rule={"action": "allow", "condition_expression": "args.amount == 60"},
+        args={"amount": 60},
+        draft_before_rule_id=origin,
+        draft_with_stored_rules=True,
+    )
+    stored = [_stored_rule(str(origin), 0, "require_approval", "args.amount > 50")]
+    with (
+        patch(
+            "preloop.services.policy_simulation.crud_tool_configuration.get",
+            return_value=config,
+        ),
+        patch(
+            "preloop.services.policy_simulation.crud_tool_access_rule.get_multi_by_config",
+            return_value=stored,
+        ),
+        patch("preloop.services.policy_evaluator._log_policy_decision_async") as audit,
+    ):
+        result = await simulate_policy(
+            request, db=MagicMock(), account_id=uuid4(), user_id=uuid4()
+        )
+        assert (result.decision, result.matched_rule) == ("allow", "draft-1")
+        assert result.also_matched_rule_ids == [str(origin)]
+        stored[0].is_enabled = False
+        with pytest.raises(ValueError, match="original approval rule"):
+            await simulate_policy(
+                request, db=MagicMock(), account_id=uuid4(), user_id=uuid4()
+            )
+        audit.assert_not_called()
+
+
+def test_simulation_rejects_edit_with_separate_insertion_point() -> None:
+    """A rule cannot replace a stored rung and precede another in one request."""
+    with pytest.raises(ValidationError, match="insertion point"):
+        PolicyEvaluationRequest(
+            name="refund",
+            draft_rule={"action": "allow"},
+            draft_rule_id=str(uuid4()),
+            draft_before_rule_id=uuid4(),
+            draft_with_stored_rules=True,
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "source,fallback", [("builtin", "policy"), ("agent", "native")]
+)
+async def test_unmatched_draft_identifies_the_effective_fallback(
+    source: str, fallback: str
+) -> None:
+    """Native hooks apply their account setting after the server rule check."""
+    config = models.ToolConfiguration(
+        id=uuid4(), tool_name="refund", tool_source=source, approval_workflow_id=None
+    )
+    request = PolicyEvaluationRequest(
+        name="refund",
+        args={"amount": 100},
+        context={"tool_source": source},
+        tool_configuration_id=config.id,
+        draft_with_stored_rules=True,
+        draft_rule={
+            "action": "deny",
+            "condition_expression": "args.amount > 5000",
+            "condition_type": "auto",
+        },
+    )
+    with (
+        patch(
+            "preloop.services.policy_simulation.crud_tool_configuration.get",
+            return_value=config,
+        ),
+        patch(
+            "preloop.services.policy_simulation.crud_tool_access_rule.get_multi_by_config",
+            return_value=[],
+        ),
+    ):
+        result = await simulate_policy(
+            request, db=MagicMock(), account_id=uuid4(), user_id=uuid4()
+        )
+    assert result.decision == "allow"
+    assert result.matched_rule is None
+    assert result.fallback_source == fallback

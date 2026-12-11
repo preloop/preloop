@@ -12465,6 +12465,45 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/tool-configurations/{config_id}/access-rules/order:
+    put:
+      tags:
+      - Tools
+      summary: Reorder Access Rules
+      description: Reorder a tool's access rules together or report a stale ladder.
+      operationId: reorder_access_rules_api_v1_tool_configurations__config_id__access_rules_order_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: config_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Config Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccessRuleOrder'
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/access-rules/{rule_id}:
     put:
       tags:
@@ -37053,9 +37092,12 @@ components:
           description: 'Type: ''simple'' or ''cel'''
           default: cel
         priority:
-          type: integer
+          anyOf:
+          - type: integer
+          - type: 'null'
           title: Priority
-          description: Evaluation order (lower = first)
+          description: Evaluation order (lower = first). Null appends under the configuration
+            lock.
           default: 0
         before_rule_action:
           type: string
@@ -37095,6 +37137,26 @@ components:
       - action
       title: AccessRuleCreate
       description: Schema for creating an access rule.
+    AccessRuleOrder:
+      properties:
+        previous:
+          items:
+            type: string
+            format: uuid
+          type: array
+          title: Previous
+        ordered:
+          items:
+            type: string
+            format: uuid
+          type: array
+          title: Ordered
+      type: object
+      required:
+      - previous
+      - ordered
+      title: AccessRuleOrder
+      description: The order the viewer saw, and the proposed permutation.
     AccessRuleResponse:
       properties:
         id:
@@ -51688,6 +51750,7 @@ components:
           enum:
           - simple
           - cel
+          - auto
           title: Condition Type
           default: simple
         description:
@@ -67619,6 +67682,18 @@ components:
             maxLength: 64
           - type: 'null'
           title: Draft Rule Id
+        tool_configuration_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Configuration Id
+        draft_before_rule_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Draft Before Rule Id
         draft_yaml:
           anyOf:
           - type: string
@@ -67686,6 +67761,14 @@ components:
           - type: string
           - type: 'null'
           title: Model Decision
+        fallback_source:
+          anyOf:
+          - type: string
+            enum:
+            - policy
+            - native
+          - type: 'null'
+          title: Fallback Source
       type: object
       required:
       - decision

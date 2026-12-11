@@ -45,11 +45,10 @@ describe('ToolsEditorComponent – MCP server actions', () => {
       .exist;
     expect(el.shadowRoot!.querySelector('.section-actions')).not.to.exist;
     expect(el.shadowRoot!.textContent).to.include('Shared server');
-    const editor = row.shadowRoot.querySelector('governance-rule-set-editor');
-    await editor.updateComplete;
-    expect(editor.shadowRoot.querySelector('sl-button').disabled).to.equal(
-      true
-    );
+    const ladder = row.shadowRoot.querySelector('tool-rule-ladder');
+    await ladder.updateComplete;
+    expect(ladder.readOnly).to.equal(true);
+    expect(ladder.shadowRoot.querySelector('.add')).not.to.exist;
     const toggle = sinon.spy();
     el.addEventListener('toggle-enabled', toggle);
     row.shadowRoot

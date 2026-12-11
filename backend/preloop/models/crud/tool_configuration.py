@@ -139,10 +139,11 @@ class CRUDToolConfiguration(CRUDBase[models.ToolConfiguration]):
         account_id: str,
         tool_name: str,
         mcp_server_id: Optional[str] = None,
+        tool_source: str = "builtin",
     ) -> List[models.ToolConfiguration]:
         """Fetch at most two exact matches, retaining ambiguity detection.
 
-        A missing server id selects only builtin configurations. All predicates
+        Without a server id, match the requested local tool source. All predicates
         run in SQL; this never materializes the account's tool inventory.
         """
         query = db.query(self.model).filter(
@@ -150,7 +151,7 @@ class CRUDToolConfiguration(CRUDBase[models.ToolConfiguration]):
             self.model.tool_name == tool_name,
         )
         if mcp_server_id is None:
-            query = query.filter(self.model.tool_source == "builtin")
+            query = query.filter(self.model.tool_source == tool_source)
         else:
             query = query.filter(self.model.mcp_server_id == mcp_server_id)
         return query.limit(2).all()
