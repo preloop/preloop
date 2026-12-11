@@ -2,7 +2,7 @@
 
 from contextlib import asynccontextmanager, nullcontext
 from collections.abc import AsyncIterator, Callable
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -813,6 +813,29 @@ def test_read_only_agent_identity_and_policy_roundtrip(
         db_session, test_user.account_id, actor_id=test_user.id
     ).apply(policy)
     assert applied.success, applied.errors
+
+    # Policy editors can restore a snapshot containing an unchanged gateway.
+    # An editor without gateway authority cannot change its settings.
+    with (
+        patch.object(tool_sets, "can_manage", return_value=False),
+        patch.object(
+            tool_sets, "apply_policy_sets", wraps=tool_sets.apply_policy_sets
+        ) as write_sets,
+    ):
+        assert (
+            PolicyApplier(db_session, test_user.account_id, actor_id=test_user.id)
+            .apply(policy)
+            .success
+        )
+        modified = policy.model_copy(deep=True)
+        modified.tool_sets[0].read_only = False
+        rejected = PolicyApplier(
+            db_session, test_user.account_id, actor_id=test_user.id
+        ).apply(modified)
+        assert not rejected.success and any(
+            "administrator" in error for error in rejected.errors
+        )
+        write_sets.assert_not_called()
 
     def surface() -> tool_sets.ToolSurface:
         resolved = tool_sets.resolve(

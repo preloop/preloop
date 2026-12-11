@@ -205,7 +205,7 @@ class TestRequireApprovalWorkflowErrors:
 class TestRequireApprovalSuccess:
     """Test cases for successful approval flow."""
 
-    @pytest.mark.parametrize("sensitive_hold", [False, True])
+    @pytest.mark.parametrize("hold", ["none", "sensitive", "gateway", "read_only"])
     async def test_approval_granted_returns_true(
         self,
         tool_config,
@@ -213,10 +213,23 @@ class TestRequireApprovalSuccess:
         approval_request,
         approval_condition,
         mock_context,
-        sensitive_hold: bool,
+        hold: str,
     ) -> None:
         """Test that granted approval allows execution."""
-        approval_workflow.async_approval_enabled = sensitive_hold
+        from preloop.models.crud.tool_sets import ToolSurface
+        from preloop.services.dynamic_mcp_server import UserContext
+
+        inline = hold != "none"
+        caller = UserContext("member", "account_123", "Member")
+        if hold in {"gateway", "read_only"}:
+            caller.tool_surface = ToolSurface(
+                True,
+                hold == "read_only",
+                frozenset(),
+                "Investigate",
+                read_only_tools=frozenset() if hold == "read_only" else None,
+            )
+        approval_workflow.async_approval_enabled = inline
         mock_db = create_mock_db_session()
         # Set up mock responses
         mock_config_result = AsyncMock()
@@ -258,6 +271,10 @@ class TestRequireApprovalSuccess:
 
         with (
             patch(
+                "preloop.services.dynamic_fastmcp_http.get_current_user_context",
+                return_value=caller,
+            ),
+            patch(
                 "preloop.models.db.session.get_async_db_session",
                 return_value=mock_db,
             ),
@@ -267,7 +284,7 @@ class TestRequireApprovalSuccess:
             ),
             patch(
                 "preloop.services.approval_window.should_park",
-                return_value=sensitive_hold,
+                return_value=inline,
             ),
             patch("preloop.services.approval_helper._park_and_build_payload") as park,
             patch(
@@ -283,7 +300,7 @@ class TestRequireApprovalSuccess:
                 ctx=mock_context,
                 rule_context=(
                     {"source": "sensitive_data_rule", "target": "tool.args"}
-                    if sensitive_hold
+                    if hold == "sensitive"
                     else None
                 ),
             )
@@ -292,7 +309,7 @@ class TestRequireApprovalSuccess:
         context = mock_approval_service.create_and_notify.call_args.kwargs[
             "rule_context"
         ]
-        assert context.get("original_call_only", False) is sensitive_hold
+        assert context.get("original_call_only", False) is inline
         assert context["mcp_execution"] == "inline"
         assert approved is True
         assert error == ""

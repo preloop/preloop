@@ -1572,6 +1572,11 @@ class PolicyToolSet(BaseModel):
         """Reject ambiguous decisions before import."""
         if len({(r.server, r.tool_name) for r in self.rules}) != len(self.rules):
             raise ValueError("Duplicate tool set rule")
+        # Selection and decision precedence are independent of YAML list order.
+        self.members.sort(
+            key=lambda member: (member.server or "", member.tool_name or "")
+        )
+        self.rules.sort(key=lambda rule: (rule.server or "", rule.tool_name))
         return self
 
 

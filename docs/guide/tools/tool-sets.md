@@ -17,7 +17,9 @@ the read-only selection. Choose **Deny** or **Require approval** beside a tool
 to tighten access for the gateway. **Allow within gateway** keeps account-wide approval
 and denial rules in force. A gateway approval uses the account’s default workflow
 when the account has no stricter rule. Calls requiring approval are blocked
-when no workflow is available.
+when no workflow is available. If the gateway excludes or gates
+`get_approval_status`, keep the original MCP call open. It waits for the
+decision and rechecks access before running the approved operation.
 
 Policy YAML includes the `tool_sets` section. Members and rules refer to
 servers by name and tools by upstream name. Import updates matching slugs
