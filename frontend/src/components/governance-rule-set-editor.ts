@@ -1,3 +1,5 @@
+import { ifDefined } from 'lit/directives/if-defined.js';
+import { rulePageHref } from '../utils/rule-page-draft';
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -23,6 +25,7 @@ export interface AccessRuleSummary {
 
 @customElement('governance-rule-set-editor')
 export class GovernanceRuleSetEditor extends LitElement {
+  @property({ type: String }) pageSource = '';
   @property({ type: String }) toolName = '';
   /** MCP server name and id for an MCP tool; empty for built-in tools. */
   @property({ type: String }) serverName = '';
@@ -454,7 +457,10 @@ export class GovernanceRuleSetEditor extends LitElement {
               name="pencil"
               ?disabled=${this.readOnly}
               label=${`Edit rule ${index + 1}`}
-              @click=${() => this._openRuleEditor(rule)}
+              href=${ifDefined(this.pageSource && !this.readOnly ? rulePageHref(this.pageSource, this.toolName, rule.id) : undefined)}
+              @click=${() => {
+                if (!this.pageSource) this._openRuleEditor(rule);
+              }}
             ></sl-icon-button>
           </sl-tooltip>
           <sl-tooltip content="Delete rule">
@@ -500,7 +506,10 @@ export class GovernanceRuleSetEditor extends LitElement {
           size="small"
           variant="default"
           ?disabled=${this.readOnly}
-          @click=${() => this._openRuleEditor(null)}
+          href=${ifDefined(this.pageSource && !this.readOnly ? rulePageHref(this.pageSource, this.toolName) : undefined)}
+          @click=${() => {
+            if (!this.pageSource) this._openRuleEditor(null);
+          }}
         >
           <sl-icon slot="prefix" name="plus-lg"></sl-icon>
           ${this.addButtonLabel}
@@ -511,7 +520,9 @@ export class GovernanceRuleSetEditor extends LitElement {
                 size="small"
                 variant="text"
                 data-testid="describe-tool-rule"
+                href=${ifDefined(this.pageSource ? rulePageHref(this.pageSource, this.toolName, 'new', { input: 'words' }) : undefined)}
                 @click=${() =>
+                  !this.pageSource &&
                   this.dispatchEvent(
                     new CustomEvent('describe-rule', {
                       detail: {
@@ -531,21 +542,25 @@ export class GovernanceRuleSetEditor extends LitElement {
         }
       </div>
 
-      <tool-rule-editor
-        ?open=${this._showRuleEditor}
-        .globalPresets=${this.globalPresets}
-        .rule=${this._editingRule}
-        .toolName=${this.toolName}
-        .serverName=${this.serverName}
-        .serverId=${this.serverId}
-        .workflows=${this.workflows}
-        .features=${this.features}
-        .toolSchema=${this.toolSchema}
-        .freeFormCode=${this.freeFormCode}
-        @save-rule=${this._handleSaveRule}
-        @workflow-created=${this._handleWorkflowCreated}
-        @close=${this._closeRuleEditor}
-      ></tool-rule-editor>
+      ${
+        this.pageSource
+          ? null
+          : html`<tool-rule-editor
+              ?open=${this._showRuleEditor}
+              .globalPresets=${this.globalPresets}
+              .rule=${this._editingRule}
+              .toolName=${this.toolName}
+              .serverName=${this.serverName}
+              .serverId=${this.serverId}
+              .workflows=${this.workflows}
+              .features=${this.features}
+              .toolSchema=${this.toolSchema}
+              .freeFormCode=${this.freeFormCode}
+              @save-rule=${this._handleSaveRule}
+              @workflow-created=${this._handleWorkflowCreated}
+              @close=${this._closeRuleEditor}
+            ></tool-rule-editor>`
+      }
     `;
   }
 }

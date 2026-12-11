@@ -11428,13 +11428,12 @@ paths:
       tags:
       - Tools
       summary: List Recent Tool Calls
-      description: "Return recent distinct argument sets an agent sent to a tool.\n\
-        \nThe rule editor offers these as examples for \"Test this rule\", so a rule\n\
-        can be checked against real calls before it is saved.\n\nArgs:\n    tool_name:\
-        \ The tool name agents see.\n    limit: How many distinct calls to return.\n\
-        \    account: Current user's account.\n    current_user: The signed-in user.\n\
-        \    db: Database session.\n\nReturns:\n    Newest first, one entry per distinct\
-        \ argument set."
+      description: "Return recent calls with retained arguments, newest first.\n\n\
+        Args:\n    tool_name: Tool name agents see.\n    limit: Maximum number of\
+        \ returned calls.\n    distinct: Collapse calls with identical arguments in\
+        \ the example picker.\n    account: Current user's account.\n    current_user:\
+        \ The signed-in user.\n    db: Database session.\n\nReturns:\n    Audit events\
+        \ usable as sample inputs for the policy evaluator."
       operationId: list_recent_tool_calls_api_v1_tools_recent_calls_get
       security:
       - bearerAuth: []
@@ -11456,6 +11455,15 @@ paths:
           minimum: 1
           default: 5
           title: Limit
+      - name: distinct
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Collapse identical argument sets
+          default: true
+          title: Distinct
+        description: Collapse identical argument sets
       responses:
         '200':
           description: Successful Response
@@ -37057,6 +37065,15 @@ components:
           title: Priority
           description: Evaluation order (lower = first)
           default: 0
+        expected_rule_ids:
+          anyOf:
+          - items:
+              type: string
+              format: uuid
+            type: array
+          - type: 'null'
+          title: Expected Rule Ids
+          description: Ordered snapshot when inserting at a specific position.
         before_rule_action:
           type: string
           enum:
@@ -37168,6 +37185,14 @@ components:
           - type: integer
           - type: 'null'
           title: Priority
+        expected_rule_ids:
+          anyOf:
+          - items:
+              type: string
+              format: uuid
+            type: array
+          - type: 'null'
+          title: Expected Rule Ids
         description:
           anyOf:
           - type: string
@@ -67619,6 +67644,18 @@ components:
             maxLength: 64
           - type: 'null'
           title: Draft Rule Id
+        draft_index:
+          anyOf:
+          - type: integer
+            minimum: 0.0
+          - type: 'null'
+          title: Draft Index
+        draft_configuration_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Draft Configuration Id
         draft_yaml:
           anyOf:
           - type: string
@@ -70167,6 +70204,11 @@ components:
           additionalProperties: true
           type: object
           title: Arguments
+        event_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Event Id
         called_at:
           anyOf:
           - type: string

@@ -38,6 +38,50 @@ class TestToolAccessRuleCRUD:
         db_session.flush()
         return tool_config
 
+    def test_reserve_position_validates_order_and_anchor(
+        self, db_session: Session, create_account: Callable[..., models.Account]
+    ) -> None:
+        """A draft moves atomically, and stale snapshots leave priorities intact."""
+        account = create_account()
+        config = self._create_tool_config(db_session, account.id)
+        first, second = [
+            crud_tool_access_rule.create(
+                db_session,
+                obj_in={
+                    "account_id": account.id,
+                    "tool_configuration_id": config.id,
+                    "action": action,
+                    "priority": index,
+                },
+            )
+            for index, action in enumerate(("deny", "require_approval"))
+        ]
+        scope = {"config_id": str(config.id), "account_id": str(account.id)}
+        with pytest.raises(ValueError, match="order changed"):
+            crud_tool_access_rule.reserve_position(
+                db_session, **scope, expected_ids=[second.id, first.id], index=0
+            )
+        with pytest.raises(ValueError, match="approval rule has changed"):
+            crud_tool_access_rule.reserve_position(
+                db_session,
+                **scope,
+                expected_ids=[first.id, second.id],
+                index=0,
+                before_id=second.id,
+                before_action="require_approval",
+            )
+        assert (first.priority, second.priority) == (0, 1)
+        result = crud_tool_access_rule.reserve_position(
+            db_session,
+            **scope,
+            expected_ids=[first.id, second.id],
+            index=1,
+            before_id=second.id,
+            before_action="require_approval",
+        )
+        assert result == 1
+        assert (first.priority, second.priority) == (0, 2)
+
     def test_create_and_get(self, db_session: Session, create_account):
         """Test creating an access rule and retrieving by ID."""
         account = create_account()

@@ -17,6 +17,7 @@ const outcomes = {
 export class CodeRulePresets extends LitElement {
   @property() serverId = '';
   @property() toolName = '';
+  @property({ attribute: 'save-label' }) saveLabel = 'Add';
   @property({ attribute: false }) presets: CodePreset[] = [];
   @state() private saving = '';
   @state() private error = '';
@@ -114,10 +115,10 @@ export class CodeRulePresets extends LitElement {
               <h4>${preset.name}</h4>
               <sl-button
                 size="small"
-                aria-label=${`Add ${preset.name} for ${preset.tool}`}
+                aria-label=${`${this.saveLabel} ${preset.name} for ${preset.tool}`}
                 ?disabled=${!!this.saving}
                 @click=${() => this.add(preset)}
-                >Add</sl-button
+                >${this.saveLabel}</sl-button
               >
             </header>
             <ul>
