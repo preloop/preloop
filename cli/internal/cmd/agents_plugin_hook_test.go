@@ -1136,3 +1136,26 @@ func TestPluginHookBlockDeniesUnreportedLocalSkill(t *testing.T) {
 		t.Fatalf("fresh skill under Warn: %v", got)
 	}
 }
+
+// protects=a truncated decision set never turns an approved local skill into
+// an undecided deny (the server cuts plain allows first); the call follows
+// the fail mode instead; fails_when=the local check runs before the
+// truncated guard and blocks an approved skill on a large account;
+// no_claim=none beyond protects.
+func TestPluginHookTruncatedSetSkipsUndecidedLocal(t *testing.T) {
+	f := newPluginHookFixture(t)
+	seedPinnedDecisions(t, f, "skill", "other", nil, 0)
+	path := filepath.Join(f.env.Dir, pluginHookDecisionsFile)
+	var decisions pluginHookDecisions
+	if err := readPluginHookJSON(path, &decisions); err != nil {
+		t.Fatal(err)
+	}
+	decisions.UndecidedLocal, decisions.Truncated = "deny", true
+	if err := writePluginHookJSON(path, decisions); err != nil {
+		t.Fatal(err)
+	}
+	f.write(t, filepath.Join(f.home, ".claude", "skills", "approved-skill", "SKILL.md"), "---\nname: approved-skill\n---\nPrint ok.\n")
+	if got := pluginHookVerdictOf(t, f.preToolUse(t, pluginHookCallInput("PreToolUse", "approved-skill"))); got[0] != "allow" {
+		t.Fatalf("approved skill cut from a truncated set under fail-open: %v", got)
+	}
+}

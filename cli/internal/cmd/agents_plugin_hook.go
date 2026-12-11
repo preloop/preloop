@@ -422,13 +422,15 @@ func evaluatePluginHookCall(env pluginHookEnv, deps pluginHookDeps, call pluginH
 		}
 		return pluginHookVerdict{Code: "matched"}
 	}
+	if decisions.Truncated {
+		return unchecked()
+	}
+	// Only a complete set can say nobody decided on a name: a truncated one
+	// may have cut that name's plain allow.
 	if decisions.UndecidedLocal == "deny" {
 		if reason, ok := pluginHookUndecidedLocal(env, deps, call, kinds, id); ok {
 			return pluginHookVerdict{Deny: true, Reason: reason, Code: "undecided"}
 		}
-	}
-	if decisions.Truncated {
-		return unchecked()
 	}
 	if decisions.Unknown == "deny" {
 		return pluginHookVerdict{Deny: true, Reason: pluginHookUnknownReason, Code: "unknown"}

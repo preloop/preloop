@@ -359,6 +359,8 @@ export class ComplianceView extends LitElement {
   @state() private shown = ROWS_SHOWN;
   private searchTimer: ReturnType<typeof setTimeout> | undefined;
   private listToken = 0;
+  /** Latest enforcement read; an older one never overwrites a newer one. */
+  private enforcementToken = 0;
   private settingsReady = false;
   private dataReady = false;
 
@@ -675,10 +677,11 @@ export class ComplianceView extends LitElement {
    */
   private refreshOnReturn = (): void => {
     if (document.visibilityState !== 'visible' || !this.canView) return;
+    const token = ++this.enforcementToken;
     void this.deps
       .enforcement()
       .then((enforcement) => {
-        this.enforcement = enforcement;
+        if (token === this.enforcementToken) this.enforcement = enforcement;
       })
       .catch(() => undefined);
   };
@@ -695,6 +698,7 @@ export class ComplianceView extends LitElement {
       this.canManage = access.manage;
       if (access.view) {
         const failed: Array<'agents' | 'decisions' | 'directory'> = [];
+        const enforcementToken = ++this.enforcementToken;
         const [counts, agents, decisions, enforcement, fleet, directory] =
           await Promise.all([
             this.deps.counts(),
@@ -720,7 +724,9 @@ export class ComplianceView extends LitElement {
         this.counts = counts;
         this.agents = agents;
         this.decisions = decisions;
-        this.enforcement = enforcement;
+        if (enforcementToken === this.enforcementToken) {
+          this.enforcement = enforcement;
+        }
         this.fleet = fleet;
         this.failed = failed;
         await this.loadList();
