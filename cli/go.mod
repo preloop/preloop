@@ -1,8 +1,6 @@
 module github.com/preloop/preloop/cli
 
-go 1.26.0
-
-toolchain go1.26.11
+go 1.26.12
 
 require (
 	github.com/ebitengine/purego v0.11.3
@@ -32,6 +30,6 @@ require (
 	github.com/spf13/cast v1.10.0 // indirect
 	github.com/subosito/gotenv v1.6.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.4 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 )

@@ -11,7 +11,7 @@ env -i PATH="$PATH" HOME="$HOME" PRELOOP_DISABLE_TELEMETRY=true \
     "$workdir/venv/bin/python" -c 'import bz2, ctypes, lzma, readline, sqlite3, ssl, venv'
 "$workdir/venv/bin/python" -m pip --version
 go version
-"$RUNNER_TOOL_CACHE/go/1.26.11/x64/bin/go" env -json > /dev/null
+"$RUNNER_TOOL_CACHE/go/1.26.12/x64/bin/go" env -json > /dev/null
 node --version
 npm --version
 gh --version

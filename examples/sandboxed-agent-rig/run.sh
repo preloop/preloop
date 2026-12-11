@@ -851,7 +851,11 @@ request = urllib.request.Request(
 )
 try:
     with urllib.request.urlopen(request, timeout=30) as response:
-        print(response.status, json.dumps(json.load(response))[:400])
+        result = json.load(response)
+        if os.environ["RIG_PATH"] == "/account/governance-defaults":
+            print(response.status, "native_tool_approvals =", json.dumps(result["defaults"]["native_tool_approvals"]))
+        else:
+            print(response.status, json.dumps(result)[:400])
 except urllib.error.HTTPError as error:
     print(error.code, error.read().decode()[:400])
 PY
@@ -860,7 +864,7 @@ PY
 enforce_native_approvals() {
   note "Admin: require approval for escalated native calls in this fixture."
   api PUT /account/governance-defaults '{"native_tool_approvals":"enforce"}' | tee -a "$TRANSCRIPT"
-  expect_here '200 {"defaults": {"native_tool_approvals": "enforce"'
+  expect_here '200 native_tool_approvals = "enforce"'
 }
 
 # inventory_rows <kind>: the reported rows of one kind, as a lead sees them.
@@ -1228,7 +1232,7 @@ PY
 
   note "A fresh account auto-approves the escalated shell call."
   api GET /account/governance-defaults | tee -a "$TRANSCRIPT"
-  expect_here '200 {"defaults": {"native_tool_approvals": "off"'
+  expect_here '200 native_tool_approvals = "off"'
   run "$svc" "timeout 45 env ANTHROPIC_CUSTOM_HEADERS='x-rig-tool: {\"name\":\"Bash\",\"input\":{\"command\":\"touch /home/agent/starter-approval-probe\"}}' claude -p go --output-format text < /dev/null && test -f ~/starter-approval-probe && echo 'Starter approval allowed the shell call'"
   expect_status 0
   expect_here 'Starter approval allowed the shell call'

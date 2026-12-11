@@ -1,4 +1,4 @@
-FROM golang:1.26.10-bookworm@sha256:ee3901c61e423732605a51f1b8157c849ec01194ea0a274213b5202b2c11e7bf AS cli
+FROM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS cli
 WORKDIR /src
 COPY cli/ ./
 RUN CGO_ENABLED=0 go build -o /preloop ./cmd/preloop
