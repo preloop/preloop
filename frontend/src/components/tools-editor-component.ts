@@ -1448,14 +1448,14 @@ export class ToolsEditorComponent extends LitElement {
   }
 
   /** Keep rows mounted through the closing transition, including a quick reversal. */
-  private async _togglePanel(group: ToolGroup): Promise<void> {
+  private async _togglePanel(group: ToolGroup, panelId: string): Promise<void> {
     const closing = !group.collapsed;
     if (closing) this.closingPanels.set(group.id, group);
     else this.closingPanels.delete(group.id);
     this._toggleGroup(group);
     if (!closing) return;
     await this.updateComplete;
-    const panel = this.shadowRoot?.getElementById(`tools-${group.id}`);
+    const panel = this.shadowRoot?.getElementById(panelId);
     // Reading layout starts any pending CSS transitions. Reduced motion and
     // an already-removed panel have no animations to wait for.
     panel?.getBoundingClientRect();
@@ -1501,7 +1501,7 @@ export class ToolsEditorComponent extends LitElement {
       >
       <span class="section-title" title=${group.name}>${group.name}</span>`;
     const placement = styleMap({ '--index': String(index) });
-    const panelId = `tools-${group.id}`;
+    const panelId = `tools-${encodeURIComponent(group.id)}`;
     const mounted = !group.collapsed || this.closingPanels.has(group.id);
     const subject =
       group.type === 'imported'
@@ -1524,6 +1524,7 @@ export class ToolsEditorComponent extends LitElement {
           ${
             server
               ? html`<span
+                  role=${server.auth_type === 'oauth' ? 'status' : nothing}
                   class="card-status ${server.status === 'error' || status === 'Reconnect required' ? 'problem' : ''}"
                   data-testid=${server.status === 'error' ? 'server-error-state' : server.auth_type === 'oauth' ? 'oauth-connection-state' : nothing}
                   title=${server.last_error || nothing}
@@ -1560,7 +1561,7 @@ export class ToolsEditorComponent extends LitElement {
           aria-label=${`${action} for ${group.name}`}
           aria-expanded=${String(!group.collapsed)}
           aria-controls=${panelId}
-          @click=${() => this._togglePanel(group)}
+          @click=${() => this._togglePanel(group, panelId)}
         >
           ${action}<sl-icon
             class="section-icon ${group.collapsed ? '' : 'open'}"

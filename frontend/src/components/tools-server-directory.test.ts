@@ -78,6 +78,45 @@ describe('Tools server directory', () => {
     expect(menu.contains(root.elementFromPoint(x, y))).to.equal(true);
   });
 
+  it('keeps the OAuth live region when the connection state changes', async () => {
+    const root = await directory();
+    const editor = root.host as ToolsEditorComponent;
+    const status = root.querySelector(
+      '[data-testid="oauth-connection-state"]'
+    )!;
+    expect(status.getAttribute('role')).to.equal('status');
+    editor.mcpServers = editor.mcpServers.map((server) =>
+      server.auth_type === 'oauth'
+        ? { ...server, connection_state: 'reconnect_required' }
+        : server
+    );
+    await editor.updateComplete;
+    expect(
+      root.querySelector('[data-testid="oauth-connection-state"]')
+    ).to.equal(status);
+    expect(status.textContent?.trim()).to.equal('Reconnect required');
+  });
+
+  it('associates the imported group disclosure with one panel for a multiword agent name', async () => {
+    const editor = await fixture<ToolsEditorComponent>(html`
+      <tools-editor-component
+        .serverDirectory=${true}
+        .mcpServers=${[{ id: 'local', name: 'Documents', url: 'http://localhost:7000/mcp' }]}
+        .agents=${[{ display_name: 'Example workstation', managed_mcp_servers: ['Documents'] }]}
+        instanceHost="app.example.com"
+      ></tools-editor-component>
+    `);
+    const root = editor.shadowRoot!;
+    const toggle = root.querySelector<HTMLButtonElement>('.section-toggle')!;
+    const ids = toggle.getAttribute('aria-controls')!.split(/\s+/);
+    expect(ids).to.have.length(1);
+    const panel = root.getElementById(ids[0])!;
+    toggle.click();
+    await waitUntil(() => panel.querySelector('.imported-servers'));
+    toggle.click();
+    await waitUntil(() => panel.hidden);
+  });
+
   it('aligns the name, status, rules and footer across each row, including Built-in', async () => {
     const root = await directory();
     const cards = [...root.querySelectorAll('.server-card')];
