@@ -2628,6 +2628,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                         exec_error: Optional[str] = None
                         result_preview: Optional[str] = None
                         replay_grant = None
+                        replay_identity = None
                         try:
                             replay_server = mcp_reference()
                             if replay_server is None:
@@ -2638,6 +2639,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                                 _approved_id_var,
                                 _bypass_approval_var,
                                 _grant_binding_var,
+                                _grant_dispatch_var,
                                 post_approval_exec_outcome,
                             )
 
@@ -2697,6 +2699,11 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                             finally:
                                 scope_replay.reset(scope_token)
                                 _correlation_id_var.reset(replay_correlation)
+                                dispatched = _grant_dispatch_var.get(None)
+                                replay_identity = (
+                                    dispatched.identity if dispatched else None
+                                )
+                                _grant_dispatch_var.set(None)
                                 replay_grant = _grant_binding_var.get(None)
                                 _grant_binding_var.set(None)
                                 _bypass_approval_var.set(False)
@@ -2787,9 +2794,19 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                                     duration_ms=elapsed_ms,
                                     result_preview=result_preview,
                                     error=exec_error,
-                                    extra_details={"grant": replay_grant}
-                                    if replay_grant is not None
-                                    else None,
+                                    extra_details={
+                                        **(
+                                            {"grant": replay_grant}
+                                            if replay_grant is not None
+                                            else {}
+                                        ),
+                                        **(
+                                            {"upstream_identity": replay_identity}
+                                            if replay_identity
+                                            else {}
+                                        ),
+                                    }
+                                    or None,
                                     execution_id=str(approval_request.execution_id)
                                     if approval_request.execution_id
                                     else None,

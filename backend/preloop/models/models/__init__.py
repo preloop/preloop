@@ -253,6 +253,8 @@ __all__ = [
     "UserMfaRecoveryCode",
     "RateLimitBucket",
     "SsoBreakGlassNotice",
+    "UpstreamAssignment",
+    "UpstreamConnection",
     "UpstreamMCPOAuthConnection",
     "UpstreamMCPOAuthTransaction",
     "AgentUsageTotal",
@@ -567,6 +569,7 @@ from .support import (
 from .observation_verification import ObservationVerification
 
 from .agent_usage_total import AgentUsageTotal, AgentUsageCounted, AgentUsageBackfill
+from .upstream_connection import UpstreamAssignment, UpstreamConnection
 from .upstream_mcp_oauth import UpstreamMCPOAuthConnection, UpstreamMCPOAuthTransaction
 
 from .exception_digest import (

@@ -1079,6 +1079,7 @@ def _register_control_plane_routes(
         issues,
         kill_switch,
         mcp_servers,
+        upstream_connections,
         notification_preferences,
         operator_notes,
         organizations,
@@ -1310,6 +1311,7 @@ def _register_control_plane_routes(
     )
     # Public MCP OAuth callback (no auth — user is redirected by external server)
     app.include_router(mcp_servers.oauth_callback_router)
+    app.include_router(upstream_connections.router, prefix="/api/v1")
     app.include_router(
         tools.router,
         prefix="/api/v1",

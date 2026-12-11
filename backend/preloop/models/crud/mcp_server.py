@@ -52,6 +52,12 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
     ) -> models.MCPServer:
         """Create with OAuth material protected by the existing secret backend."""
         values = dict(obj_in)
+        if values.get("connection_mode") == "per_member" and values.get(
+            "auth_type"
+        ) not in {"bearer", "api_key", "oauth"}:
+            raise MCPServerAuthConfigError(
+                "Choose OAuth, bearer token or API key for member sign-in."
+            )
         oauth_config = (
             values.get("auth_config") if values.get("auth_type") == "oauth" else None
         )
@@ -101,6 +107,25 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
             else server.auth_config
         )
         changes = dict(obj_in)
+        old_mode = server.connection_mode
+        mode = changes.get("connection_mode", old_mode)
+        auth_type = changes.get("auth_type", old_type)
+        if mode == "per_member" and auth_type not in {"bearer", "api_key", "oauth"}:
+            raise MCPServerAuthConfigError(
+                "Choose OAuth, bearer token or API key for member sign-in."
+            )
+        if old_mode == "per_member" and mode == "shared":
+            field = {
+                "oauth": "access_token",
+                "bearer": "token",
+                "api_key": "api_key",
+            }.get(auth_type)
+            explicit = merge_auth_config(changes.get("auth_config"), None) or {}
+            if not field or not explicit.get(field):
+                raise MCPServerAuthConfigError(
+                    "Supply a new shared credential to switch to Shared connection."
+                )
+            config = None
         incoming = changes.pop("auth_config", config)
         next_config = merge_auth_config(incoming, config)
         if (
@@ -136,8 +161,39 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
             # Header preferences are not part of the credential binding.
             or without_identity_flags(next_config) != without_identity_flags(config)
         )
-        if changed:
+        # A new discovery token does not change a member's provider account.
+        binding_fields = (
+            "issuer",
+            "authorization_endpoint",
+            "token_endpoint",
+            "client_id",
+            "client_secret",
+            "scope",
+            "scopes",
+            "resource",
+            "key_name",
+            "authorization_params",
+            "token_endpoint_auth_method",
+            "introspection",
+        )
+        member_binding_changed = any(
+            (next_config or {}).get(key) != (config or {}).get(key)
+            for key in binding_fields
+        )
+        if (
+            old_mode != mode
+            or old_url != server.url
+            or old_type != server.auth_type
+            or old_transport != server.transport
+            or server.status == "disabled"
+            or member_binding_changed
+        ):
+            db.query(models.UpstreamConnection).filter_by(server_id=server.id).delete(
+                synchronize_session=False
+            )
+        if changed or old_mode != mode:
             server.grant_revision = uuid4()
+        if changed:
             crud_upstream_mcp_oauth.invalidate(db, server.id)
         if server.auth_type == "oauth":
             next_config = next_config or {}
@@ -176,7 +232,12 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
         return server
 
     def get(
-        self, db: Session, id: UUID, account_id: Optional[str] = None
+        self,
+        db: Session,
+        id: UUID,
+        account_id: Optional[str] = None,
+        *,
+        for_update: bool = False,
     ) -> Optional[models.MCPServer]:
         """Retrieve an MCP server by its ID.
 
@@ -193,6 +254,8 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
         if account_id:
             query = query.filter(self.model.account_id == account_id)
 
+        if for_update:
+            query = query.populate_existing().with_for_update()
         return query.first()
 
     def get_by_name(

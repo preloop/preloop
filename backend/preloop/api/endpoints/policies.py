@@ -1729,6 +1729,7 @@ async def rollback_to_version(
     diff, success, error = service.rollback_to_snapshot(
         version_id,
         preview_only=request.preview_only,
+        actor_id=current_user.id,
     )
 
     if error and not diff:

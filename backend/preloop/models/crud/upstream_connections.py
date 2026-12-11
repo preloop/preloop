@@ -1,0 +1,410 @@
+"""Resolve upstream grants from authenticated principals under a server lock."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from typing import Any
+from uuid import UUID, uuid4
+
+from sqlalchemy import case, select
+from sqlalchemy.orm import Session
+
+from preloop.models import models
+from preloop.utils.encryption import decrypt_value, encrypt_value
+
+
+class ConnectionUnavailableError(ValueError):
+    """The requested server, principal or connection is unavailable."""
+
+
+def record_use(db: Session, row: models.UpstreamConnection) -> None:
+    """Record the last dispatch through this credential."""
+    row.last_used_at = datetime.now(timezone.utc)
+    db.commit()
+
+
+def mark_rejected(
+    db: Session, server_id: UUID, connection_id: UUID, version: int
+) -> None:
+    """A stale 401 cannot invalidate a credential the member already replaced."""
+    db.query(models.UpstreamConnection).filter_by(
+        server_id=server_id, id=connection_id, version=version
+    ).update({"state": "reconnect_required"})
+    db.commit()
+
+
+def locked_server(db: Session, server_id: UUID, account_id: UUID) -> models.MCPServer:
+    """Serialize connection edits with mode and destination changes."""
+    server = (
+        db.query(models.MCPServer)
+        .filter_by(id=server_id, account_id=account_id)
+        .populate_existing()
+        .with_for_update()
+        .one_or_none()
+    )
+    if (
+        server is None
+        or server.connection_mode != "per_member"
+        or server.status == "disabled"
+    ):
+        raise ConnectionUnavailableError(
+            "Member connections are unavailable for this server."
+        )
+    return server
+
+
+def member(db: Session, server: models.MCPServer, user_id: UUID) -> models.User:
+    """Require a current active member of the server's own account."""
+    user = (
+        db.query(models.User)
+        .filter_by(id=user_id, account_id=server.account_id, is_active=True)
+        .one_or_none()
+    )
+    if user is None:
+        raise ConnectionUnavailableError("Member unavailable.")
+    return user
+
+
+def principal(
+    db: Session, server: models.MCPServer, agent_id: UUID | None, key_id: UUID | None
+) -> tuple[dict[str, UUID], UUID | None]:
+    """Resolve a machine and its current owner within the server's account."""
+    if agent_id is not None:
+        agent = (
+            db.query(models.ManagedAgent)
+            .filter_by(id=agent_id, account_id=server.account_id)
+            .one_or_none()
+        )
+        if agent:
+            return {"agent_id": agent.id}, agent.owner_user_id
+    elif key_id is not None:
+        key = (
+            db.query(models.ApiKey)
+            .filter_by(id=key_id, account_id=server.account_id, is_active=True)
+            .one_or_none()
+        )
+        if key:
+            return {"api_key_id": key.id}, key.user_id
+    raise ConnectionUnavailableError("Machine principal unavailable.")
+
+
+def owned(
+    db: Session,
+    server: models.MCPServer,
+    owner: dict[str, UUID],
+    *,
+    create: bool = False,
+) -> models.UpstreamConnection | None:
+    """Read or initialize one connection while holding the server lock."""
+    row = (
+        db.query(models.UpstreamConnection)
+        .filter_by(server_id=server.id, **owner)
+        .populate_existing()
+        .one_or_none()
+    )
+    if row is None and create:
+        row = models.UpstreamConnection(server_id=server.id, **owner)
+        db.add(row)
+        db.flush()
+    return row
+
+
+def credentials(row: models.UpstreamConnection) -> dict[str, Any]:
+    """Decrypt only the explicitly selected credential."""
+    return (
+        json.loads(decrypt_value(row.encrypted_config)) if row.encrypted_config else {}
+    )
+
+
+def write_token(
+    server: models.MCPServer, row: models.UpstreamConnection, value: str
+) -> None:
+    """Replace a bearer or API key. The caller commits the transaction."""
+    field = {"bearer": "token", "api_key": "api_key"}.get(server.auth_type)
+    if not field or not value.strip() or "\r" in value or "\n" in value:
+        raise ConnectionUnavailableError(
+            "Supply a valid token for this authentication type."
+        )
+    row.encrypted_config = encrypt_value(json.dumps({field: value}))
+    row.state = "connected"
+    row.version += 1
+    row.authorization_id = uuid4()
+
+
+def resolve(
+    db: Session, server: models.MCPServer, caller: Any
+) -> models.UpstreamConnection:
+    """Choose one grant, never inheriting a machine creator's identity."""
+    if caller is None or str(server.account_id) != str(caller.account_id):
+        raise ConnectionUnavailableError("No upstream connection.")
+    agent = caller.managed_agent_id
+    if caller.runtime_principal_type == "managed_agent":
+        agent = caller.runtime_principal_id
+    if agent or caller.api_key_id:
+        selector, owner = principal(db, server, agent, caller.api_key_id)
+        if (
+            not agent
+            and owner
+            and not caller.flow_execution_id
+            and not caller.runtime_session_id
+            and caller.credential_type == "legacy"
+        ):
+            key = (
+                db.query(models.ApiKey)
+                .filter_by(id=caller.api_key_id, account_id=server.account_id)
+                .one()
+            )
+            if (
+                (key.context_data or {}).get("interactive_member_id")
+                == str(owner)
+                == str(caller.user_id)
+            ):
+                member(db, server, owner)
+                personal = owned(db, server, {"user_id": owner})
+                if personal and personal.state == "connected":
+                    return personal
+                raise ConnectionUnavailableError("Sign-in required.")
+        assignment = (
+            db.query(models.UpstreamAssignment)
+            .filter_by(server_id=server.id, **selector)
+            .one_or_none()
+        )
+        if assignment is None:
+            raise ConnectionUnavailableError("No upstream connection assigned.")
+        row = (
+            db.query(models.UpstreamConnection)
+            .filter_by(id=assignment.connection_id, server_id=server.id)
+            .one_or_none()
+        )
+        if row is None or not (
+            (
+                assignment.mode == "service"
+                and (
+                    (agent and str(row.agent_id) == str(agent))
+                    or (not agent and str(row.api_key_id) == str(caller.api_key_id))
+                )
+            )
+            or (assignment.mode == "owner" and owner and owner == row.user_id)
+            or (assignment.mode == "member" and row.user_id and assignment.consented_at)
+        ):
+            raise ConnectionUnavailableError("Connection assignment requires consent.")
+    else:
+        if (
+            not caller.user_id
+            or caller.flow_execution_id
+            or caller.runtime_session_id
+            or caller.credential_type != "legacy"
+        ):
+            raise ConnectionUnavailableError(
+                "An assigned machine connection is required."
+            )
+        row = owned(db, server, {"user_id": caller.user_id})
+    if row is None or row.state != "connected":
+        raise ConnectionUnavailableError("Sign-in required.")
+    if row.user_id:
+        member(db, server, row.user_id)
+    return row
+
+
+def assign(
+    db: Session,
+    server: models.MCPServer,
+    *,
+    agent_id: UUID | None,
+    key_id: UUID | None,
+    mode: str,
+    user_id: UUID | None,
+    token: str | None,
+) -> None:
+    """Replace a machine assignment and reset consent on every reassignment."""
+    selector, owner = principal(db, server, agent_id, key_id)
+    previous = (
+        db.query(models.UpstreamAssignment)
+        .filter_by(server_id=server.id, **selector)
+        .one_or_none()
+    )
+    if previous:
+        db.delete(previous)
+        db.flush()
+    if mode == "unassigned":
+        return
+    if mode in {"owner", "member"}:
+        target = owner if mode == "owner" else user_id
+        if not target:
+            raise ConnectionUnavailableError("Choose a member with an active account.")
+        member(db, server, target)
+        connection_owner = {"user_id": target}
+    elif mode == "service":
+        connection_owner = selector
+    else:
+        raise ConnectionUnavailableError("Unknown assignment mode.")
+    row = owned(db, server, connection_owner, create=True)
+    assert row is not None
+    if token and mode == "service":
+        write_token(server, row, token)
+    db.add(
+        models.UpstreamAssignment(
+            server_id=server.id, connection_id=row.id, mode=mode, **selector
+        )
+    )
+
+
+def consent(
+    db: Session, server: models.MCPServer, assignment_id: UUID, user_id: UUID
+) -> None:
+    """Only the grant owner may consent to this specific assignment."""
+    row = (
+        db.query(models.UpstreamAssignment)
+        .join(
+            models.UpstreamConnection,
+            models.UpstreamAssignment.connection_id == models.UpstreamConnection.id,
+        )
+        .filter(
+            models.UpstreamAssignment.id == assignment_id,
+            models.UpstreamAssignment.server_id == server.id,
+            models.UpstreamAssignment.mode == "member",
+            models.UpstreamConnection.user_id == user_id,
+            models.UpstreamConnection.server_id == server.id,
+        )
+        .one_or_none()
+    )
+    if row is None:
+        raise ConnectionUnavailableError("Assignment unavailable.")
+    row.consented_at = datetime.now(timezone.utc)
+
+
+def _display_state() -> Any:
+    """An abandoned OAuth handshake becomes actionable at expiry."""
+    connection = models.UpstreamConnection
+    transaction = models.UpstreamMCPOAuthTransaction
+    pending = (
+        select(transaction.id)
+        .where(
+            transaction.connection_id == connection.id,
+            transaction.version == connection.version,
+            transaction.expires_at > datetime.now(timezone.utc),
+        )
+        .correlate(connection)
+        .exists()
+    )
+    return case(
+        ((connection.state == "connecting") & ~pending, "reconnect_required"),
+        else_=connection.state,
+    )
+
+
+def member_metadata(
+    db: Session, server: models.MCPServer, user_id: UUID
+) -> dict[str, Any]:
+    """Read display fields without loading the upstream secret."""
+    connection = models.UpstreamConnection
+    row = (
+        db.query(
+            _display_state().label("state"),
+            connection.provider_identity,
+            connection.last_used_at,
+        )
+        .filter(connection.server_id == server.id, connection.user_id == user_id)
+        .one_or_none()
+    )
+    return dict(row._mapping) if row else {"state": "disconnected"}
+
+
+def roster(db: Session, server: models.MCPServer) -> list[dict[str, Any]]:
+    """Include members who have never created a credential."""
+    rows = (
+        db.query(
+            models.User.id,
+            models.User.username,
+            _display_state().label("state"),
+            models.UpstreamConnection.last_used_at,
+        )
+        .outerjoin(
+            models.UpstreamConnection,
+            (models.UpstreamConnection.user_id == models.User.id)
+            & (models.UpstreamConnection.server_id == server.id),
+        )
+        .filter(
+            models.User.account_id == server.account_id, models.User.is_active.is_(True)
+        )
+        .order_by(models.User.username)
+    )
+    return [
+        {
+            "user_id": row.id,
+            "username": row.username,
+            "state": row.state or "disconnected",
+            "last_used_at": row.last_used_at,
+        }
+        for row in rows
+    ]
+
+
+def revoke(db: Session, server: models.MCPServer, user_id: UUID) -> None:
+    """Removing the credential also removes pending sign-ins and assignments."""
+    row = owned(db, server, {"user_id": user_id})
+    if row:
+        db.delete(row)
+
+
+def revoke_member(db: Session, server: models.MCPServer, user_id: UUID) -> None:
+    """Retain the sign-in notice and last use, discard all authority and secrets."""
+    row = owned(db, server, {"user_id": user_id})
+    if row is None:
+        return
+    db.query(models.UpstreamMCPOAuthTransaction).filter_by(connection_id=row.id).delete(
+        synchronize_session=False
+    )
+    db.query(models.UpstreamAssignment).filter_by(connection_id=row.id).delete(
+        synchronize_session=False
+    )
+    row.encrypted_config = row.provider_identity = None
+    row.lease_id = row.lease_until = row.retry_at = None
+    row.version += 1
+    row.authorization_id = uuid4()
+    row.state = "reconnect_required"
+
+
+def assignments(
+    db: Session, server: models.MCPServer, **filters: Any
+) -> list[dict[str, Any]]:
+    """Return only assignment metadata for the selected machine or member."""
+    query = (
+        db.query(
+            models.UpstreamAssignment,
+            models.UpstreamConnection.user_id,
+            models.ManagedAgent.display_name,
+            models.ApiKey.name,
+        )
+        .outerjoin(
+            models.ManagedAgent,
+            models.ManagedAgent.id == models.UpstreamAssignment.agent_id,
+        )
+        .outerjoin(
+            models.ApiKey, models.ApiKey.id == models.UpstreamAssignment.api_key_id
+        )
+        .join(
+            models.UpstreamConnection,
+            models.UpstreamConnection.id == models.UpstreamAssignment.connection_id,
+        )
+        .filter(models.UpstreamAssignment.server_id == server.id)
+    )
+    if "user_id" in filters:
+        query = query.filter(
+            models.UpstreamConnection.user_id == filters.pop("user_id")
+        )
+    for key, value in filters.items():
+        query = query.filter(getattr(models.UpstreamAssignment, key) == value)
+    return [
+        {
+            "id": a.id,
+            "mode": a.mode,
+            "agent_id": a.agent_id,
+            "api_key_id": a.api_key_id,
+            "user_id": user_id,
+            "consented_at": a.consented_at,
+            "principal_name": agent_name or key_name,
+        }
+        for a, user_id, agent_name, key_name in query
+    ]

@@ -133,6 +133,14 @@ async def create_mcp_server(
         f"(auth_type={server_data.auth_type!r})"
     )
 
+    if server_data.connection_mode == "per_member":
+        from .upstream_connections import require_admin
+
+        await run_db_off_loop(lambda: require_admin(db, current_user))
+        if server_data.auth_type not in {"oauth", "api_key", "bearer"}:
+            raise HTTPException(
+                422, "Each member signs in requires an authentication method."
+            )
     # Check if server with same name already exists for this account
     existing_server = crud_mcp_server.get_by_name(
         db, account_id=str(current_user.account_id), name=server_data.name
@@ -200,6 +208,7 @@ async def create_mcp_server(
                 "name": new_server.name,
                 "url": new_server.url,
                 "transport": new_server.transport,
+                "connection_mode": server_data.connection_mode,
                 "auth_type": new_server.auth_type,
                 "auth_config": new_server.auth_config,
                 "tool_prefix": new_server.tool_prefix,
@@ -904,7 +913,7 @@ async def update_mcp_server(
         lambda: ensure_permission_in_oss(db, current_user, "edit_mcp_servers")
     )
     server = crud_mcp_server.get(
-        db, id=server_id, account_id=str(current_user.account_id)
+        db, id=server_id, account_id=str(current_user.account_id), for_update=True
     )
 
     if not server:
@@ -913,6 +922,13 @@ async def update_mcp_server(
             detail="MCP server not found or access denied",
         )
 
+    if (
+        getattr(server, "connection_mode", None) == "per_member"
+        or server_update.connection_mode == "per_member"
+    ):
+        from .upstream_connections import require_admin
+
+        await run_db_off_loop(lambda: require_admin(db, current_user))
     # Update fields
     update_data = server_update.model_dump(exclude_unset=True)
     try:
@@ -1102,6 +1118,11 @@ async def scan_mcp_server(
             detail="MCP server not found or access denied",
         )
 
+    if getattr(server, "connection_mode", None) == "per_member":
+        from .upstream_connections import require_admin
+
+        await run_db_off_loop(lambda: require_admin(db, current_user))
+
     try:
         logger.info(
             f"Account {current_user.account_id} triggering scan for MCP server {server_id}"
@@ -1244,6 +1265,21 @@ async def create_mcp_oauth_authorize_token(
             detail="MCP server not found or access denied",
         )
 
+    if getattr(server, "connection_mode", None) == "per_member":
+        from .upstream_connections import require_admin
+
+        await run_db_off_loop(lambda: require_admin(db, current_user))
+    return mint_authorize_token(request, current_user, server_id, "edit_mcp_servers")
+
+
+def mint_authorize_token(
+    request: Request,
+    current_user: User,
+    server_id: str,
+    permission: str,
+    connection_id: UUID | None = None,
+) -> dict[str, str]:
+    """Bind the browser exchange to the authorized credential scope."""
     from datetime import timedelta
 
     from preloop.api.auth.jwt import create_access_token, user_auth_generation
@@ -1256,7 +1292,8 @@ async def create_mcp_oauth_authorize_token(
             "sub": str(current_user.id),
             "purpose": MCP_OAUTH_AUTHORIZE_PURPOSE,
             "server_id": server_id,
-            "permission": "edit_mcp_servers",
+            "permission": permission,
+            **({"connection_id": str(connection_id)} if connection_id else {}),
         },
         expires_delta=timedelta(seconds=MCP_OAUTH_AUTHORIZE_TTL_SECONDS),
         auth_generation=user_auth_generation(current_user),
@@ -1329,7 +1366,8 @@ async def mcp_server_oauth_authorize(
     if (
         payload.get("purpose") != MCP_OAUTH_AUTHORIZE_PURPOSE
         or payload.get("server_id") != server_id
-        or payload.get("permission") != "edit_mcp_servers"
+        or payload.get("permission")
+        not in {"member", "edit_mcp_servers", "service", "switch_shared"}
     ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -1366,16 +1404,46 @@ async def mcp_server_oauth_authorize(
 
     require_active_identity(db, current_user)
     authorize_authentication(db, current_user, claims=payload, purpose="exchange")
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "edit_mcp_servers")
-    )
+    purpose = payload.get("permission")
+    member_sign_in = purpose in {"member", "service"}
+    if purpose in {"service", "switch_shared"}:
+        from .upstream_connections import require_admin
+
+        await run_db_off_loop(lambda: require_admin(db, current_user))
+        if server.connection_mode != "per_member":
+            raise HTTPException(404, "Member connection unavailable")
+    service_id = UUID(payload["connection_id"]) if purpose == "service" else None
+    if member_sign_in:
+        if server.connection_mode != "per_member" or not filter_viewable(
+            db, current_user, VISIBLE_MCP_SERVER, [server]
+        ):
+            raise HTTPException(404, "Member connection unavailable")
+    else:
+        await run_db_off_loop(
+            lambda: ensure_permission_in_oss(db, current_user, "edit_mcp_servers")
+        )
+        if getattr(server, "connection_mode", None) == "per_member":
+            from .upstream_connections import require_admin
+
+            await run_db_off_loop(lambda: require_admin(db, current_user))
     stage = "setup"
     try:
-        snapshot = await run_db_off_loop(
-            lambda: crud_upstream_mcp_oauth.setup(
-                db, UUID(server_id), current_user.account_id
+        if member_sign_in:
+            snapshot = await run_db_off_loop(
+                lambda: crud_upstream_mcp_oauth.member_setup(
+                    db,
+                    UUID(server_id),
+                    current_user.account_id,
+                    current_user.id,
+                    service_id,
+                )
             )
-        )
+        else:
+            snapshot = await run_db_off_loop(
+                lambda: crud_upstream_mcp_oauth.setup(
+                    db, UUID(server_id), current_user.account_id
+                )
+            )
         http = OAuthHTTP()
         stage = "discovery"
         metadata = await discover(snapshot.url, snapshot.config, http)
@@ -1395,6 +1463,7 @@ async def mcp_server_oauth_authorize(
                 browser_nonce=nonce,
                 verifier=verifier,
                 config=config,
+                switch_shared=purpose == "switch_shared",
             )
         )
         response = RedirectResponse(
@@ -1502,7 +1571,7 @@ return to Tools and start sign-in again.</p>
         except OAuthContextError:
             pass  # Deletion/replacement already invalidated this transaction.
     await _evict_mcp_client(snapshot.server_id)
-    if success:
+    if success and snapshot.connection_id is None:
         try:
             await scan_mcp_server_tools(snapshot.server_id, db)
         except Exception:
@@ -1515,6 +1584,8 @@ return to Tools and start sign-in again.</p>
         if success
         else _oauth_failure_location(str(snapshot.server_id), snapshot.url, stage)
     )
+    if snapshot.connection_id is not None:
+        location = f"/console/tools?connect={snapshot.server_id}&result={'connected' if success else 'failed'}"
     response = RedirectResponse(
         frontend + location,
         status_code=302,
@@ -1537,6 +1608,13 @@ def disconnect_mcp_oauth(
     """Remove local grants and pending transactions. No upstream revocation."""
     # A sync handler, so the session is only used on the worker thread.
     ensure_permission_in_oss(db, current_user, "edit_mcp_servers")
+    existing = crud_mcp_server.get(
+        db, id=server_id, account_id=str(current_user.account_id)
+    )
+    if getattr(existing, "connection_mode", None) == "per_member":
+        from .upstream_connections import require_admin
+
+        require_admin(db, current_user)
     try:
         crud_upstream_mcp_oauth.disconnect(db, server_id, current_user.account_id)
     except OAuthContextError:
