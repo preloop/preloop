@@ -30,7 +30,7 @@ if (!['localhost', '127.0.0.1'].includes(new URL(base).hostname))
 const after = revision === 'after';
 const blocks = JSON.parse(await readFile(blockFile, 'utf8'));
 const output = path.resolve(
-  process.env.CAPTURE_OUTPUT || '../docs/pr-screenshots/team-route-blockers'
+  process.env.CAPTURE_OUTPUT || '../docs/pr-screenshots/3056'
 );
 await mkdir(output, { recursive: true });
 
