@@ -21,7 +21,7 @@ pull before cutting over hosts.
 
 The [Dockerfile](runner-image/Dockerfile) uses GitHub's Actions runner 2.338.2
 on Ubuntu 24.04. It includes Python 3.11.18 with venv and Ubuntu's Python
-3.12.3, Node 22.23.5, npm 10.9.9, Go 1.26.11, Helm 3.19.0, GitHub CLI
+3.12.3, Node 22.23.5, npm 10.9.9, Go 1.26.12, Helm 3.19.0, GitHub CLI
 2.106.1, Docker 29.9.2, Compose 5.5.1, Buildx 0.38.1, Git 2.56.1, Git LFS
 3.4.1, jq 1.7.1, patchelf 0.18.0, GNU tar 1.35, zstd 1.5.5, xz, unzip, gcc 13
 and PostgreSQL 16 client tools. Both
@@ -39,16 +39,16 @@ includes the Node runtime used by JavaScript actions.
 | `requirements-resolve` | Python 3.11 + venv and pip 25.2, hash-pinned locks, `jq`, Docker CLI for changed image recipes on PRs. |
 | `lint` | Python 3.11 + venv, uv 0.13.5, hash-pinned lint/test tools, Node 22 + npm, Git and pre-commit hook toolchains. |
 | `backend-fast` | Python 3.11 + venv, uv 0.13.5, locked dependencies and Postgres 16 with pgvector. |
-| `cli-fast` | Go 1.26.11 from `cli/go.mod`, Git, C toolchain for cgo. |
-| `test-cli-linux` | Go 1.26.11, Git, C toolchain, curl and Bash for installer fixtures. |
+| `cli-fast` | Go 1.26.12 from `cli/go.mod`, Git, C toolchain for cgo. |
+| `test-cli-linux` | Go 1.26.12, Git, C toolchain, curl and Bash for installer fixtures. |
 | `helm-lint` | Helm 3.19.0, POSIX shell, Python 3.11 + venv, uv 0.13.5, Docker for the nginx smoke test. |
 | `backend-plan` | Python, Git, Actions cache and artifacts. |
-| `test-backend` | Python 3.11 + venv, uv 0.13.5, Postgres 16 + pgvector, Go 1.26.11 for CLI integration fixtures, local Docker and artifact tools. The serial group stays serial. |
+| `test-backend` | Python 3.11 + venv, uv 0.13.5, Postgres 16 + pgvector, Go 1.26.12 for CLI integration fixtures, local Docker and artifact tools. The serial group stays serial. |
 | `test-frontend` | Node 22 + npm, Playwright 1.65.1 Chromium and system libraries. |
 | `test-runtime-plugins` | Python 3.11 + venv, uv 0.13.5, Node 22 + npm, Git and Bash. |
-| `test-egress-proxy` | Go 1.26.10 from `environments/egress-proxy/go.mod`, Git, gcc for `go test -race`. |
-| `test-browser-profile` | Go 1.26.10, Node 22 + npm, locked Playwright MCP Chromium, Python 3.11 + venv and uv 0.13.5. |
-| `cli-vuln-scan` | Go 1.26.11 and `govulncheck` 1.7.0 installed by the job. |
+| `test-egress-proxy` | Go 1.26.12 from `environments/egress-proxy/go.mod`, Git, gcc for `go test -race`. |
+| `test-browser-profile` | Go 1.26.12, Node 22 + npm, locked Playwright MCP Chromium, Python 3.11 + venv and uv 0.13.5. |
+| `cli-vuln-scan` | Go 1.26.12 and `govulncheck` 1.7.0 installed by the job. |
 
 The idle-gated nightly runs both Windows CLI shards, the Windows discovery
 parity leg, and the Windows Defender and Pester checks (with a fresh-runner
@@ -63,16 +63,16 @@ The called workflows use the following tools and services.
 | Called workflow | Additional requirements |
 | --- | --- |
 | Review | `gh`, Bash and a scoped Preloop machine credential on eligible PRs. |
-| Discovery parity | Go 1.26.11, `sudo`, `unshare`, `ip` and `setpriv`. The image's root-owned `preloop-ci-offline` helper creates the network namespace, enables loopback and drops back to the runner UID before invoking the fixtures. |
+| Discovery parity | Go 1.26.12, `sudo`, `unshare`, `ip` and `setpriv`. The image's root-owned `preloop-ci-offline` helper creates the network namespace, enables loopback and drops back to the runner UID before invoking the fixtures. |
 | Windows security (Linux control jobs) | Bash and `paths-filter`. The Defender and Pester jobs require Windows. |
-| Docs | Python 3.11 and the docs lock, Go 1.26.11, ShellCheck 0.11.0 and PowerShell 7.5.3 (both downloaded by the workflow). |
+| Docs | Python 3.11 and the docs lock, Go 1.26.12, ShellCheck 0.11.0 and PowerShell 7.5.3 (both downloaded by the workflow). |
 | Fuzz | Go 1.27.4, installed by `setup-go`, plus the Actions cache and artifact clients. |
-| Browser fixture | Go 1.26.10, Node 22, Playwright Chromium, Bash and curl. |
-| TOTP and flow review | Python 3.11, uv 0.13.5, Node 22, Playwright Chromium, Postgres 16 job service, private Docker for NATS. TOTP also uses Go 1.26.11. |
+| Browser fixture | Go 1.26.12, Node 22, Playwright Chromium, Bash and curl. |
+| TOTP and flow review | Python 3.11, uv 0.13.5, Node 22, Playwright Chromium, Postgres 16 job service, private Docker for NATS. TOTP also uses Go 1.26.12. |
 | Release validation | Docker and Buildx, pinned SBOM generator, Python and `gh` for the dispatch-only remote audit. |
-| Upgrade acceptance | Python 3.12 and the hashed test lock. The dispatch-only rehearsal also installs Helm 3.19.0, Go 1.26.11 and kind 0.30.0 and uses Docker. |
+| Upgrade acceptance | Python 3.12 and the hashed test lock. The dispatch-only rehearsal also installs Helm 3.19.0, Go 1.26.12 and kind 0.30.0 and uses Docker. |
 | Claude SDK | Node 22 and the npm lock. The live test needs the separately configured provider secret. |
-| CodeQL | Node 22, Go 1.26.11, Python and the CodeQL bundle downloaded by the pinned action. |
+| CodeQL | Node 22, Go 1.26.12, Python and the CodeQL bundle downloaded by the pinned action. |
 | Secret scan | Bash, curl, tar and the job's digest-checked gitleaks 8.30.1. |
 | Workflow audit | Python 3.12 and zizmor from its hashed lock. |
 

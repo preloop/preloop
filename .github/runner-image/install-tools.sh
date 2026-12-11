@@ -22,7 +22,7 @@ ln -s "$node_dir/bin/"{node,npm,npx,corepack} /usr/local/bin/
 go_dir="$seed/go/$GO_VERSION/x64"
 mkdir -p "$go_dir"
 fetch "https://go.dev/dl/go$GO_VERSION.linux-amd64.tar.gz" go.tar.gz \
-    9849f4e04ee35303714e34fbc3ac8ab44ea3e448a95aa182f91e3b9b79c710ec
+    625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f
 tar -xf go.tar.gz --strip-components=1 -C "$go_dir"
 touch "$go_dir.complete"
 ln -s "$go_dir/bin/"{go,gofmt} /usr/local/bin/

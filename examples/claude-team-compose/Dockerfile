@@ -20,8 +20,7 @@
 #                        verify it against the release's SHA256SUMS
 ARG PRELOOP_CLI=source
 
-# Index digest of golang:1.26-bookworm, which is 1.26.11 (cli/go.mod toolchain).
-FROM golang:1.26-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 AS cli-source
+FROM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS cli-source
 WORKDIR /src/cli
 COPY cli/go.mod cli/go.sum ./
 RUN go mod download

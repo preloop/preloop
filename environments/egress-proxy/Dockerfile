@@ -1,6 +1,6 @@
 # Stateless allowlist forward proxy. Build from this directory:
 #   docker build -t egress-proxy environments/egress-proxy
-FROM golang:1.26.10@sha256:5c3f3f28a273c9b61698b2d34f18375929790ab1f1d3835d032d21e2b31eae0c AS build
+FROM golang:1.26.12@sha256:805f66418d40714e1e2d270cf9f67d6e5e058bb059f0a39d3e51e924b27e33a8 AS build
 WORKDIR /src
 COPY go.mod ./
 COPY main.go ./
