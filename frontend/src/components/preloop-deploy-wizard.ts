@@ -145,6 +145,7 @@ export class PreloopDeployWizard extends LitElement {
   @state()
   private customSelectedModelIds: string[] = [];
 
+  @state() private canAssignGateway = false;
   @state() private customOwners: Caller[] = [];
   @state() private customSets: ToolSet[] = [];
   @state() private customOwner = '';
@@ -226,6 +227,11 @@ export class PreloopDeployWizard extends LitElement {
     // not offered to anyone the settings page would refuse.
     void getUserProfile()
       .then((user) => {
+        this.canAssignGateway = !!(
+          user.is_account_owner ||
+          user.is_superuser ||
+          user.permissions?.includes('manage_account')
+        );
         this.canConnectClaudeOrg = hasPermission(
           user.permissions,
           'manage_account'
@@ -282,10 +288,10 @@ export class PreloopDeployWizard extends LitElement {
     }
     if (
       (changedProperties.has('onboardingPath') ||
-        changedProperties.has('canConnectClaudeOrg') ||
+        changedProperties.has('canAssignGateway') ||
         changedProperties.has('isAdmin')) &&
       this.onboardingPath === 'custom' &&
-      (this.canConnectClaudeOrg || this.isAdmin)
+      (this.canAssignGateway || this.isAdmin)
     ) {
       void this.loadCustomChoices();
     }
@@ -1076,7 +1082,7 @@ agent.invoke(
           ${this.renderOptionCard(
             'plug',
             'Connect a custom agent',
-            'Give a framework agent an MCP credential and choose its tool set.',
+            'Give a framework agent an MCP credential and choose its gateway.',
             () => this.enterCustomPath()
           )}
           ${
@@ -1223,9 +1229,9 @@ agent.invoke(
           }}
         ></sl-input>
 
-        ${this.customChoicesError ? html`<p role="alert">Could not load owners and tool sets. <sl-button size="small" @click=${this.loadCustomChoices}>Retry</sl-button></p>` : nothing}
+        ${this.customChoicesError ? html`<p role="alert">Could not load owners and gateways. <sl-button size="small" @click=${this.loadCustomChoices}>Retry</sl-button></p>` : nothing}
         ${
-          this.canConnectClaudeOrg || this.isAdmin
+          this.canAssignGateway || this.isAdmin
             ? html` <sl-select
                   label="Owner"
                   .value=${this.customOwner}
@@ -1236,7 +1242,7 @@ agent.invoke(
                   ${this.customOwners.map((owner) => html`<sl-option value=${owner.id}>${owner.name}</sl-option>`)}
                 </sl-select>
                 <sl-select
-                  label="Tool set"
+                  label="Gateway"
                   .value=${this.customSet}
                   placeholder="No direct assignment"
                   clearable
@@ -1396,7 +1402,7 @@ agent.invoke(
             ? selected.map((model) => model.name).join(', ')
             : 'None selected'
         )}
-        ${this.customSet ? row('Tool set', this.customSets.find((set) => set.id === this.customSet)?.name || '') : nothing}
+        ${this.customSet ? row('Gateway', this.customSets.find((set) => set.id === this.customSet)?.name || '') : nothing}
         ${row('Credential', 'One managed agent credential, shown once')}
       </div>
     `;
@@ -1405,6 +1411,13 @@ agent.invoke(
   private renderCustomResultState() {
     const baseUrl = this.buildGatewayBaseUrl();
     const token = this.customCredentialToken || '';
+    const assigned = this.customSets.find(
+      (gateway) => gateway.id === this.customSet
+    );
+    const mcpUrl =
+      window.location.origin +
+      '/mcp/v1' +
+      (assigned ? '/gateways/' + encodeURIComponent(assigned.slug) : '');
     const snippet = this.buildCustomSnippet(baseUrl, token);
 
     return html`
@@ -1422,7 +1435,7 @@ agent.invoke(
       </div>
 
       <div class="command-steps">
-        ${this.renderCommandStep('MCP URL', window.location.origin + '/mcp/v1')}
+        ${this.renderCommandStep('MCP URL', mcpUrl)}
         <div class="command-step">
           <div class="command-label">Authorization header</div>
           <div class="command-row">
@@ -1582,7 +1595,7 @@ agent.invoke(
           ${this.renderOptionCard(
             'plug',
             'Connect a custom agent',
-            'Give a framework agent an MCP credential and choose its tool set.',
+            'Give a framework agent an MCP credential and choose its gateway.',
             () => this.enterCustomPath()
           )}
           ${this.renderOptionCard(

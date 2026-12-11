@@ -855,4 +855,6 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert tool_identity.down_revision == client_usage.revision
     tool_sets = script.get_revision("20270216_tool_sets")
     assert tool_sets.down_revision == tool_identity.revision
-    assert script.get_heads() == [tool_sets.revision]
+    set_rules = script.get_revision("20270217_tool_set_rules")
+    assert set_rules.down_revision == tool_sets.revision
+    assert script.get_heads() == [set_rules.revision]

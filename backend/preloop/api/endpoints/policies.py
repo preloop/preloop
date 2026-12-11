@@ -513,7 +513,7 @@ async def validate_policy(
                             result.errors.append(
                                 PolicyValidationError(
                                     path=f"$.tool_sets[{idx}].{section}[{i}].server",
-                                    message=f"Unknown server '{ref.server}' in tool set '{tool_set.slug}'",
+                                    message=f"Unknown server '{ref.server}' in gateway '{tool_set.slug}'",
                                     value=ref.server,
                                 )
                             )

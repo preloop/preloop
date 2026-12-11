@@ -90,7 +90,7 @@ class User(Base):
     __tablename__ = "user"
 
     tool_set_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("tool_set.id", deferrable=True, initially="DEFERRED"), index=True
+        ForeignKey("tool_set.id", deferrable=True, initially="IMMEDIATE"), index=True
     )
     account_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),

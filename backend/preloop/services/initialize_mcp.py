@@ -2537,7 +2537,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                         != user_context.set_approval_caller()
                     ):
                         response["tool_execution_error"] = (
-                            "Only the original tool set caller can execute this approval."
+                            "Only the original gateway caller can execute this approval."
                         )
 
                     # Another request is already executing this tool

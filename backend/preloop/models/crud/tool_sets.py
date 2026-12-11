@@ -60,7 +60,7 @@ class ToolSurface:
             return (
                 "deny",
                 self.name,
-                "Set disabled" if not self.enabled else "Outside selection",
+                "Gateway disabled" if not self.enabled else "Outside selection",
             )
         if self.read_only_tools is not None and identity not in self.read_only_tools:
             return "deny", self.name, "Read-only"
@@ -147,7 +147,7 @@ def resolve(
     if slug is not None:
         selected = db.scalar(query.where(models.ToolSet.slug == slug))
         if selected is None or (bound_id and bound_id != selected.id):
-            raise LookupError("Tool set unavailable")
+            raise LookupError("Gateway unavailable")
         ids.add(selected.id)
     if not ids:
         return None
@@ -155,7 +155,7 @@ def resolve(
         db.scalars(query.where(models.ToolSet.id.in_(ids)).order_by(models.ToolSet.id))
     )
     if len(rows) != len(ids):
-        raise LookupError("Tool set unavailable")
+        raise LookupError("Gateway unavailable")
     first, *others = [_snapshot(db, row) for row in rows]
     return replace(first, inherited=tuple(others))
 
@@ -261,7 +261,7 @@ def locked_set(db: Session, account_id: UUID, set_id: UUID) -> models.ToolSet:
         .with_for_update()
     )
     if row is None:
-        raise LookupError("Tool set unavailable")
+        raise LookupError("Gateway unavailable")
     return row
 
 

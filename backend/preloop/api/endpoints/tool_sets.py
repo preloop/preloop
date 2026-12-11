@@ -16,7 +16,7 @@ from preloop.models import models
 from preloop.models.crud import tool_sets
 from preloop.models.db.session import get_db_session
 
-router = APIRouter(prefix="/tool-sets", tags=["Tool sets"])
+router = APIRouter(prefix="/tool-sets", tags=["Gateways"])
 
 
 class Member(BaseModel):
@@ -61,7 +61,7 @@ class SetInput(BaseModel):
     def unique_rules(self) -> "SetInput":
         """Reject conflicting decisions for the same dispatch identity."""
         if len({(r.mcp_server_id, r.tool_name) for r in self.rules}) != len(self.rules):
-            raise ValueError("Duplicate tool set rule")
+            raise ValueError("Duplicate gateway rule")
         return self
 
 

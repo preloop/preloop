@@ -2669,7 +2669,7 @@ async def create_account_managed_agent(
             try:
                 tool_sets.locked_set(db, account.id, payload.tool_set_id)
             except LookupError as exc:
-                raise HTTPException(404, "Tool set unavailable") from exc
+                raise HTTPException(404, "Gateway unavailable") from exc
     agent = crud_managed_agent.create_custom_agent(
         db,
         account_id=account.id,

@@ -41,6 +41,15 @@ export interface ToolSet extends SetInput {
   bound_callers: string[];
 }
 
+export class GatewayRequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number
+  ) {
+    super(message);
+  }
+}
+
 export function toolSetRequest<T>(): Promise<T>;
 export function toolSetRequest<T = void>(
   path: string,
@@ -60,8 +69,9 @@ export async function toolSetRequest(
   });
   if (!response.ok) {
     const { detail } = await response.json().catch(() => ({}));
-    throw new Error(
-      typeof detail === 'string' ? detail : 'Could not update tool sets.'
+    throw new GatewayRequestError(
+      typeof detail === 'string' ? detail : 'Could not update gateways.',
+      response.status
     );
   }
   return response.status === 204 ? undefined : response.json();

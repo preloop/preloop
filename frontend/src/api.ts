@@ -7701,6 +7701,7 @@ export async function getCurrentSubscription() {
 
 // Tools API
 export interface ToolSummary {
+  read_only_hint?: boolean;
   free_form_code?: boolean;
   name: string;
   description: string;
