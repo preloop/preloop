@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -195,6 +196,7 @@ def test_helm_checks_install_pinned_helm_before_rendering() -> None:
 @pytest.mark.parametrize(
     "job",
     (
+        "main-settle",
         "changes",
         "fast",
         "recover-capacity",
@@ -281,7 +283,7 @@ def test_test_jobs_are_bounded_and_start_clean() -> None:
         (0, False, ["ubuntu-24.04", "ubuntu-24.04"]),
     ],
 )
-def test_routing_uses_only_hosted_and_shared_private_labels(
+def test_routing_without_fixed_capacity_uses_hosted_and_shared_labels(
     hosted_free: int,
     trusted: bool,
     expected: list,
@@ -298,8 +300,8 @@ def test_changed_paths_bootstraps_on_hosted_capacity() -> None:
     assert load_ci_jobs()["changes"]["runs-on"] == picker.HOSTED
 
 
-def test_every_overflow_job_uses_the_common_private_label() -> None:
-    """Spend hosted capacity first; no job is queued on a label of its own."""
+def test_overflow_without_fixed_capacity_uses_the_common_private_label() -> None:
+    """The common queue takes overflow when no fixed slots are available."""
     picked = picker.routes(
         {
             "cli_fast": 2,
@@ -358,7 +360,7 @@ def test_queue_estimate_counts_all_hosted_platforms(
         return {"total_count": len(jobs), "jobs": jobs}
 
     monkeypatch.setattr(picker, "get", get)
-    assert picker.queue_estimate("workflow-token") == (3, False)
+    assert picker.queue_estimate("workflow-token") == (3, Counter(), False)
     assert len(calls) == 3
 
 
@@ -383,23 +385,29 @@ def test_picker_credentials_and_fallback(
 ) -> None:
     """Only trusted sources check queue pressure, using the workflow read token."""
 
-    def estimate(token: str) -> tuple[int, bool]:
+    def estimate(token: str) -> tuple[int, Counter[str], bool]:
         assert trusted and token == "workflow-token"
         if api_failure:
             raise OSError("queue unavailable")
-        return 2, partial
+        return 2, Counter(), partial
+
+    def idle(token: str, queued: Counter[str]) -> dict[str, int]:
+        assert private and token == "runner-read-token" and queued == Counter()
+        raise OSError("runner inventory unavailable")
 
     output = tmp_path / "output"
     for key, value in {
         "TRUSTED_SOURCE": str(trusted).lower(),
         "GITHUB_RUN_ATTEMPT": attempt,
         "GH_TOKEN": "workflow-token",
+        "CI_RUNNER_READ_TOKEN": "runner-read-token",
         "CI_BATCH": '{"backend":2}',
         "CI_HOSTED_MAX": "3",
         "GITHUB_OUTPUT": str(output),
     }.items():
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(picker, "queue_estimate", estimate)
+    monkeypatch.setattr(picker, "idle_local", idle)
     picker.main()
     outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
     assert json.loads(outputs["routes"]) == {
@@ -410,7 +418,7 @@ def test_picker_credentials_and_fallback(
 
 
 def test_no_workflow_selects_private_pools() -> None:
-    """Private pool labels identify registrations and never constrain jobs."""
+    """Only the picker constrains jobs to a private pool label."""
     for workflow in (REPO_ROOT / ".github/workflows").glob("*.yml"):
         assert not any(
             label in workflow.read_text()
@@ -427,7 +435,7 @@ def test_ci_uses_fresh_batches_and_keeps_platform_specific_jobs_hosted() -> None
     """Fast-gated Linux jobs use the post-gate snapshot and matrix legs get individual routes."""
     jobs = load_ci_jobs()
     for source in ("changes", "fast", "pick-runner"):
-        step = jobs[source]["steps"][-1]
+        step = next(s for s in jobs[source]["steps"] if s.get("id") == "pick")
         assert step["run"] == "bash .github/scripts/pick-runners.sh"
         assert "github.run_attempt" not in str(step)
         assert (
@@ -440,11 +448,16 @@ def test_ci_uses_fresh_batches_and_keeps_platform_specific_jobs_hosted() -> None
         assert "strategy.job-index" in jobs[job]["runs-on"]
     for job in ("test-egress-proxy", "test-browser-profile", "helm-lint"):
         assert "needs.fast.outputs.routes" in jobs[job]["runs-on"]
-    for job in jobs.values():
+    for name, job in jobs.items():
         workflow = job.get("uses", "")
         if workflow.startswith("./.github/workflows/"):
-            assert "needs.fast.outputs.routes" in job["with"]["runner"]
             callee = yaml.safe_load((REPO_ROOT / workflow).read_text())
+            if name == "leaf-claude-org-plugin":
+                assert all(
+                    j["runs-on"] == picker.HOSTED for j in callee["jobs"].values()
+                )
+                continue
+            assert "needs.fast.outputs.routes" in job["with"]["runner"]
             events = callee.get("on", callee.get(True))
             assert "runner" in events["workflow_call"]["inputs"]
 
@@ -457,9 +470,10 @@ def test_maintainer_updates_do_not_make_dependabot_pull_requests_trusted() -> No
         "github.actor != 'dependabot[bot]'"
     )
     for name in ("changes", "fast", "pick-runner"):
-        batch = jobs[name]["steps"][-1]["env"]
+        batch = next(s["env"] for s in jobs[name]["steps"] if s.get("id") == "pick")
         assert dependabot_guard in batch["TRUSTED_SOURCE"], name
-    assert dependabot_guard in jobs["fast"]["steps"][-1]["env"]["CI_BATCH"]
+        if name == "fast":
+            assert dependabot_guard in batch["CI_BATCH"]
     for name in (
         "fast",
         "recover-capacity",

@@ -1,5 +1,6 @@
 """Test local-first placement against synthetic runner and queue snapshots."""
 
+import json
 import sys
 from collections import Counter
 from pathlib import Path
@@ -74,3 +75,47 @@ def test_queue_reserves_local_slots_for_unassigned_jobs(
 
     monkeypatch.setattr(picker, "get", get)
     assert picker.queue_estimate("actions-token") == (1, Counter({DIP: 1}), False)
+
+
+def test_queue_estimate_keeps_other_runs_when_one_job_page_times_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def get(path: str, token: str) -> dict[str, Any]:
+        if path.startswith("runs?"):
+            return {"total_count": 2, "workflow_runs": [{"id": 1}, {"id": 2}]}
+        if path.startswith("runs/2/"):
+            raise TimeoutError("job page unavailable")
+        jobs = [
+            {"status": "queued", "labels": [picker.HOSTED]},
+            {"status": "queued", "labels": [*picker.PRIVATE, DIP]},
+        ]
+        return {"total_count": len(jobs), "jobs": jobs}
+
+    monkeypatch.setattr(picker, "get", get)
+    assert picker.queue_estimate("actions-token") == (1, Counter({DIP: 1}), True)
+
+
+def test_overflow_uses_fixed_capacity_when_hosted_load_lookup_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def unavailable(token: str) -> tuple[int, Counter[str], bool]:
+        raise TimeoutError("hosted demand unavailable")
+
+    def inventory(token: str, queued: Counter[str]) -> dict[str, int]:
+        assert token == "runner-token" and queued == Counter()
+        return {LOCAL: 1}
+
+    output = tmp_path / "outputs"
+    monkeypatch.setenv("TRUSTED_SOURCE", "true")
+    monkeypatch.setenv("GH_TOKEN", "actions-token")
+    monkeypatch.setenv("CI_RUNNER_READ_TOKEN", "runner-token")
+    monkeypatch.setenv("CI_HOSTED_MAX", "1")
+    monkeypatch.setenv("CI_BATCH", '{"backend": 3}')
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setattr(picker, "queue_estimate", unavailable)
+    monkeypatch.setattr(picker, "idle_local", inventory)
+    picker.main()
+    values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert json.loads(values["routes"]) == {
+        "backend": [picker.HOSTED, [*picker.PRIVATE, LOCAL], picker.PRIVATE]
+    }

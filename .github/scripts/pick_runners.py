@@ -21,9 +21,10 @@ def routes(
     hosted_free: int,
     *,
     private: bool,
-    local_free: dict[str, int],
+    local_free: dict[str, int] | None = None,
 ) -> dict[str, list[str | list[str]]]:
     """Spend hosted and fixed slots once per batch, then use the shared queue."""
+    local_free = local_free or {}
     local_slots = iter(
         [*PRIVATE, label]
         for label in LOCAL_POOLS
@@ -61,8 +62,11 @@ def get(path: str, token: str) -> dict:
 def queue_estimate(token: str) -> tuple[int, Counter[str], bool]:
     """Estimate active hosted load from bounded REST reads."""
 
-    def scan_run(run_id: int) -> dict:
-        return get(f"runs/{run_id}/jobs?per_page=100&filter=latest", token)
+    def scan_run(run_id: int) -> dict | None:
+        try:
+            return get(f"runs/{run_id}/jobs?per_page=100&filter=latest", token)
+        except (OSError, ValueError):
+            return None
 
     ids: set[int] = set()
     truncated = False
@@ -74,6 +78,9 @@ def queue_estimate(token: str) -> tuple[int, Counter[str], bool]:
     local_queued: Counter[str] = Counter()
     with ThreadPoolExecutor(max_workers=8) as executor:
         for page in executor.map(scan_run, sorted(ids, reverse=True)[:MAX_RUNS]):
+            if page is None:
+                truncated = True
+                continue
             jobs = page["jobs"]
             truncated |= page["total_count"] > len(jobs)
             for job in jobs:
@@ -129,26 +136,30 @@ def main() -> None:
     limit = os.environ.get("CI_HOSTED_MAX", "")
     cap = int(limit) if limit.isascii() and limit.isdecimal() and len(limit) <= 4 else 0
     cap = cap or HOSTED_MAX
+    trusted = os.environ.get("TRUSTED_SOURCE") == "true"
     private = False
     free = cap
+    queued: Counter[str] = Counter()
     local_free: dict[str, int] = {}
-    if any(batch.values()) and os.environ.get("TRUSTED_SOURCE") == "true":
+    if trusted and any(batch.values()):
         try:
             hosted, queued, truncated = queue_estimate(os.environ["GH_TOKEN"])
             private = True
             free = max(0, cap - hosted)
             print(f"Hosted demand: {hosted}/{cap}. Partial sample: {truncated}.")
         except (OSError, ValueError, KeyError, TypeError):
-            print("::warning::Hosted capacity snapshot unavailable; using hosted.")
-    if private and free < sum(batch.values()):
+            print(
+                "::warning::Hosted demand unavailable; using the configured allowance."
+            )
+    if trusted and free < sum(batch.values()):
         try:
             token = os.environ.get("CI_RUNNER_READ_TOKEN") or os.environ["GH_TOKEN"]
             local_free = idle_local(token, queued)
+            private = True
             print(f"Available fixed runner slots: {local_free}")
         except (OSError, ValueError, KeyError, TypeError):
-            print(
-                "::warning::Runner inventory unavailable; overflow uses the shared queue."
-            )
+            fallback = "the shared queue" if private else "hosted runners"
+            print(f"::warning::Runner inventory unavailable; overflow uses {fallback}.")
     selected = routes(batch, free, private=private, local_free=local_free)
     overflow = any(route == PRIVATE for group in selected.values() for route in group)
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:

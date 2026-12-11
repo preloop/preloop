@@ -421,8 +421,7 @@ GitHub can reuse those outputs when a retry skips a successful picker.
    or `preloop-ci-pool-local`. Each local registration spends one slot, and
    visible queued work for that pool spends a slot before new placements.
 3. Put remaining overflow on `[self-hosted, preloop-ci]` for the shared
-   autoscaler and any fixed capacity that becomes free. If the inventory
-   read fails, overflow goes to this shared queue. The control jobs that
+   autoscaler and any fixed capacity that becomes free. The control jobs that
    start or close the workflow use GitHub-hosted Ubuntu.
 
 Some older PRs still request `preloop-ci-light`. Keep that legacy label
@@ -449,10 +448,14 @@ pending before provisioning and deduplicates events by forge and job ID.
 
 The picker uses the App installation token when available and the workflow
 token otherwise. GitHub's REST API exposes job labels per run, so the estimate
-reads up to 16 runs' job pages once per batch. A truncated sample still
-uses the observed demand to allocate hosted slots and logs that the estimate
-is partial. A failed API read leaves dynamically routed jobs on hosted runners. Use the organization Actions usage view during sustained queue
-pressure to verify the default allowance.
+reads up to 16 runs' job pages once per batch. An unavailable job page
+leaves a partial sample, and the picker allocates hosted slots from the
+demand it could observe. If the hosted demand lookup fails, it uses the
+configured allowance and can still route overflow through the fixed runner
+inventory. If that inventory also fails to load, the picker uses the shared
+queue when it has a hosted snapshot, or hosted capacity when neither
+snapshot is available. Use the organization Actions usage view during
+sustained queue pressure to verify the default allowance.
 
 Trusted pushes, dispatches on main and same-repository pull requests
 excluding Dependabot can route privately. Forks, Dependabot, merge queue
