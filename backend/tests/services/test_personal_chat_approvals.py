@@ -18,6 +18,7 @@ from preloop.models.crud import (
     crud_chat,
     crud_person,
     crud_user,
+    crud_user_role,
     mfa,
     notification_preferences,
 )
@@ -51,6 +52,93 @@ def default_request(f: SimpleNamespace) -> models.ApprovalRequest:
             "tool_args": {},
             "expires_at": datetime.utcnow() + timedelta(minutes=5),
         },
+    )
+
+
+def test_private_recipients_snapshot(
+    fixture_db: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Snapshot eligible DM recipients and keep their identities out of channel posts."""
+    f = fixture_db
+    request = default_request(f)
+    crud_chat.identities.update(
+        f.db, db_obj=f.identity, obj_in={"approval_notifications": True}
+    )
+    second_connection = crud_chat.connections.create(
+        f.db,
+        obj_in={
+            "account_id": f.account.id,
+            "workspace_id": "second-workspace",
+            "provider": "discord",
+            "name": "Second connection",
+            "credentials_encrypted": f.connection.credentials_encrypted,
+        },
+    )
+    crud_chat.identities.create(
+        f.db,
+        obj_in={
+            "account_id": f.account.id,
+            "connection_id": second_connection.id,
+            "user_id": f.user.id,
+            "external_user_id": "second-member",
+            "approval_notifications": True,
+        },
+    )
+    long_name = "Reviewer " + "x" * 100
+    for label, opted_in in [(long_name, True), ("Opted out", False)]:
+        uid = uuid4()
+        user = crud_user.create(
+            f.db,
+            obj_in={
+                "account_id": f.account.id,
+                "username": str(uid),
+                "email": f"{uid}@example.com",
+                "full_name": label,
+                "hashed_password": "unused",
+            },
+        )
+        crud_user_role.assign_role(f.db, user_id=user.id, role_id=f.role.id)
+        crud_chat.identities.create(
+            f.db,
+            obj_in={
+                "account_id": f.account.id,
+                "connection_id": f.connection.id,
+                "user_id": user.id,
+                "external_user_id": str(uid),
+                "approval_notifications": opted_in,
+            },
+        )
+    monkeypatch.setattr(
+        chat_worker, "get_session_factory", lambda: sessionmaker(f.engine)
+    )
+    assert (
+        chat_worker.enqueue_approval_notifications(
+            f.account.id,
+            request.id,
+            [],
+            include_workspace_approvers=True,
+            destination={
+                "connection_id": str(f.connection.id),
+                "channel_id": "CEXAMPLE",
+            },
+        )
+        == 4
+    )
+    rows = crud_chat.work.get_multi(f.db, account_id=str(f.account.id))
+    assert {row.payload.get("chat_recipient_context") for row in rows} == {
+        None,
+        f"Also asked: {long_name[:80]}",
+        f"Also asked: {f.user.username}",
+    }
+    assert (
+        next(row for row in rows if row.user_id == f.user.id).payload[
+            "chat_recipient_context"
+        ]
+        == f"Also asked: {long_name[:80]}"
+    )
+    assert (
+        "chat_recipient_context"
+        not in next(row for row in rows if not row.user_id).payload
     )
 
 
@@ -230,7 +318,12 @@ async def test_personal_approval_lifecycle(
         if provider == "teams":
             before = send.await_args.kwargs["card"]["content"]
             after = edit.await_args.kwargs["card"]["content"]
-            assert before["actions"] and "actions" not in after
+            assert [action["title"] for action in before["actions"]] == [
+                "Approve",
+                "Decline",
+                "Open in Preloop",
+            ]
+            assert after["actions"] == [before["actions"][-1]]
             assert before["body"][0] == after["body"][0]
             if outcome == "approved":
                 assert (

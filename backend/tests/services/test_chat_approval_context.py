@@ -10,7 +10,7 @@ import pytest
 
 from preloop.models import models
 from preloop.services.approval_service import ApprovalService
-from preloop.services.chat_worker import _approval_prompt
+from preloop.services.chat_worker import _approval_prompt, _other_recipients
 from preloop.services.event_webhooks import approval_shim, outbox
 from preloop.services.runner_flow_consent_context import runner_flow_summary
 from preloop.services.slack_approvals import approval_message, settings
@@ -379,3 +379,38 @@ def test_teams_bot_card_uses_safe_argument_facts(
         REVIEW_URL,
     ]
     assert "private text" not in str(presentation)
+
+
+def test_other_recipients_bound_and_exclude_viewer() -> None:
+    """A sole recipient gets no line and a large audience keeps five names."""
+    labels = {UUID(int=i): f"Reviewer {i}" for i in range(7)}
+    assert _other_recipients({REQUEST_ID: "Reviewer"}, REQUEST_ID) == ""
+    assert _other_recipients(labels, UUID(int=1)) == (
+        "Also asked: Reviewer 0, Reviewer 2, Reviewer 3, Reviewer 4, Reviewer 5 and others"
+    )
+
+
+@pytest.mark.parametrize("provider", ["mattermost", "discord", "teams"])
+def test_private_approval_recipient_and_expiry_notice(provider: str) -> None:
+    """Show the private recipients and deadline in the actual provider format."""
+    connection = models.ChatConnection(
+        provider=provider,
+        credentials_encrypted=encrypt_value(
+            json.dumps({"bot_token": "fixture", "verification_secret": ""})
+        ),
+    )
+    presentation: dict[str, Any] = {}
+    text = _approval_prompt(
+        connection,
+        REQUEST_ID,
+        {
+            "tool_name": "read_record",
+            "chat_recipient_context": "Also asked: Review team",
+            "expires_at": "2026-01-01T12:00:00Z",
+        },
+        presentation=presentation,
+    )
+    notice = "Also asked: Review team\nExpires 2026-01-01T12:00:00Z"
+    assert notice in text
+    if provider == "teams":
+        assert presentation["card"]["content"]["body"][-1]["text"] == notice

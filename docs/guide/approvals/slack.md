@@ -176,9 +176,13 @@ request is ready for human review, alongside any email or mobile push delivery.
 | Platform | What the bot sends and how to respond |
 | --- | --- |
 | Slack | A private message with **Approve**, **Decline**, or **Answer** buttons. The question dialog accepts an option number or typed answer. |
-| Mattermost | A private approval post with **Approve**, **Decline**, and **Review details** links. Open **Decline** to focus the optional comment field in Preloop, then confirm the decision. For questions, reply `answer REQUEST_ID ANSWER` or use the displayed `/preloop /answer` command on a legacy slash-command connection. |
+| Mattermost | A private approval post with **Approve**, **Decline**, and **Open in Preloop** links. Open **Decline** to focus the optional comment field in Preloop, then confirm the decision. For questions, reply `answer REQUEST_ID ANSWER` or use the displayed `/preloop /answer` command on a legacy slash-command connection. |
 | Discord | A private message with commands. Run the server's `/preloop` command with `/approve REQUEST_ID`, `/deny REQUEST_ID`, or `/answer REQUEST_ID ANSWER` in the `message` field. The bot acknowledges privately. |
-| Microsoft Teams | A personal bot message with commands. Reply `approve REQUEST_ID`, `deny REQUEST_ID`, or `answer REQUEST_ID ANSWER`. |
+| Microsoft Teams | A personal Adaptive Card with **Approve**, **Decline**, and **Open in Preloop**. You can also reply `approve REQUEST_ID`, `deny REQUEST_ID`, or `answer REQUEST_ID ANSWER`. |
+
+Private tool approval messages show the deadline and up to five other members
+selected for a private chat notification. Slack displays the deadline in your
+local time.
 
 For a question with choices, enter the option number displayed in the message.
 Free-text questions accept a typed answer. Open the request in Preloop to fill

@@ -400,6 +400,9 @@ Personal chats support `link`, plain questions, `note`, `message`, `approve`,
 as Slack. For example, `ask docs Where is the policy?` returns its acknowledgement,
 approval-wait notice and result in personal chat. Proactive approval notices use
 the latest authenticated conversation address saved for the linked identity.
+For a tool approval, the bot sends an Adaptive Card with the requester, tool,
+argument fields, and links to approve or decline in Preloop. When the request
+closes, the card keeps its fields and **Open in Preloop** link alongside the outcome.
 Only personal conversations can consume link codes. Unlinking or disabling the
 connection is rechecked before any queued answer is sent.
 

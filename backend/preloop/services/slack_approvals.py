@@ -22,10 +22,7 @@ from preloop.models.crud import (
     crud_approval_request,
     crud_chat,
 )
-from preloop.services.approval_outcome import (
-    approval_user_label,
-    chat_recipient_context,
-)
+from preloop.services.approval_outcome import approval_user_label
 from preloop.services.approval_review import (
     Excerpt,
     can_receive_original,
@@ -429,9 +426,7 @@ async def deliver_approval(
         request,
         row.id,
         names,
-        asked=chat_recipient_context(
-            db, connection.account_id, request.id, row.user_id
-        ),
+        asked=payload.get("chat_recipient_context", "") if actor is not None else "",
         frozen=frozen,
         recipient_voted=recipient_voted,
         api_key_name=api_key.name if api_key else None,

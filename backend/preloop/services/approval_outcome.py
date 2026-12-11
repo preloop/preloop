@@ -65,22 +65,6 @@ def approval_user_label(
     return fallback
 
 
-def chat_recipient_context(
-    db: Session, account_id: UUID, request_id: UUID, exclude: UUID | None
-) -> str:
-    """Summarize private chat recipients other than the viewer."""
-    from preloop.models.crud import crud_chat
-
-    recipients = crud_chat.approval_chat_recipients(db, account_id, request_id, exclude)
-    asked = ", ".join(
-        approval_user_label(db, str(account_id), member)[:80]
-        for member in recipients[:5]
-    )
-    if len(recipients) > 5:
-        asked += " and others"
-    return f"Also asked: {asked}" if asked else ""
-
-
 def read_approval_outcome(
     db: Session,
     request: models.ApprovalRequest,

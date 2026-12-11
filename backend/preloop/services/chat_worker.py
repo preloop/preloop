@@ -8,6 +8,7 @@ import os
 import ssl
 import time
 from datetime import datetime, timedelta
+from itertools import islice
 from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -205,7 +206,11 @@ async def _personal_approval_due(
 
             card = deepcopy(card)
             content = card["content"]
-            content.pop("actions", None)
+            content["actions"] = [
+                action
+                for action in content["actions"]
+                if action["title"] == "Open in Preloop"
+            ]
             content["body"] = content["body"][:2]
             content["body"][1]["facts"][-1]["value"] = (
                 final[:1].upper() + final[1:]
@@ -564,14 +569,8 @@ async def process_one(db: Session, app: Any) -> bool:
                             f"/api/v1/approval-requests/{request_id}",
                             "view_approvals",
                         )
-                        from preloop.services.approval_outcome import (
-                            chat_recipient_context,
-                        )
-
-                        approval_data["chat_recipient_context"] = (
-                            chat_recipient_context(
-                                db, connection.account_id, request_id, row.user_id
-                            )
+                        approval_data["chat_recipient_context"] = row.payload.get(
+                            "chat_recipient_context", ""
                         )
                         reply = _approval_prompt(
                             connection,
@@ -884,6 +883,19 @@ async def process_one(db: Session, app: Any) -> bool:
     return True
 
 
+def _other_recipients(labels: dict[UUID, str], viewer: UUID) -> str:
+    """List up to five other distinct members selected for private delivery."""
+    others = (label for member, label in labels.items() if member != viewer)
+    names = list(islice(others, 6))
+    if not names:
+        return ""
+    return (
+        "Also asked: "
+        + ", ".join(names[:5])
+        + (" and others" if len(names) > 5 else "")
+    )
+
+
 def enqueue_approval_notifications(
     account_id: UUID,
     request_id: UUID,
@@ -919,6 +931,8 @@ def enqueue_approval_notifications(
                     workflow_dm_connection = connection.id
         recipients = None if include_workspace_approvers else set(user_ids)
         identities = crud_chat.approval_identities(db, account_id, recipients)
+        deliveries: list[tuple[models.ChatConnection, str, UUID, bool]] = []
+        labels: dict[UUID, str] = {}
         for identity, connection in identities:
             workflow_dm = connection.id == workflow_dm_connection
             if not workflow_dm and not identity.approval_notifications:
@@ -932,25 +946,33 @@ def enqueue_approval_notifications(
                 or not crud_chat.eligible_approver(db, user, request_id)
             ):
                 continue
+            labels[user.id] = (user.full_name or user.username or "Unknown approver")[
+                :80
+            ]
+            deliveries.append(
+                (connection, identity.external_user_id, user.id, workflow_dm)
+            )
+        for connection, external_user_id, user_id, workflow_dm in deliveries:
             crud_chat.receive(
                 db,
                 connection=connection,
-                event_id=f"approval:{request_id}:{user.id}",
-                external_user_id=identity.external_user_id,
-                user_id=user.id,
+                event_id=f"approval:{request_id}:{user_id}",
+                external_user_id=external_user_id,
+                user_id=user_id,
                 payload={
                     (
                         "slack_approval"
                         if connection.provider == "slack"
                         else "approval_request_id"
                     ): str(request_id),
-                    "actor_id": str(user.id),
+                    "actor_id": str(user_id),
                     "personal_approval": True,
                     "workflow_dm": workflow_dm,
+                    "chat_recipient_context": _other_recipients(labels, user_id),
                 },
             )
             if queued_recipients is not None:
-                queued_recipients.add(user.id)
+                queued_recipients.add(user_id)
             count += 1
     return count
 

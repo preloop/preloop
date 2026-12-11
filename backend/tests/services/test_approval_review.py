@@ -112,6 +112,7 @@ async def test_slack_only_edits_private_dms_with_held_content(
         external_user_id="UEXAMPLE",
         payload={
             "slack_approval": str(request_row.id),
+            "chat_recipient_context": "Also asked: Review team",
             **(
                 {"actor_id": str(actor.id), "personal_approval": True}
                 if direct
@@ -124,7 +125,6 @@ async def test_slack_only_edits_private_dms_with_held_content(
         crud_account, "get", Mock(return_value=models.Account(is_active=True))
     )
     monkeypatch.setattr(crud_approval_request, "get", Mock(return_value=request_row))
-    monkeypatch.setattr(crud_chat, "approval_chat_recipients", Mock(return_value=[]))
     monkeypatch.setattr(crud_chat, "principal", Mock(return_value=actor))
     monkeypatch.setattr(crud_chat, "eligible_approver", Mock(return_value=True))
     monkeypatch.setattr(crud_chat, "transition", Mock())
@@ -157,6 +157,7 @@ async def test_slack_only_edits_private_dms_with_held_content(
         == [slack_approvals.plain("Reason"), slack_approvals.plain(REASON)]
         for block in blocks
     )
+    assert ("Also asked: Review team" in str(message)) is direct
     assert HELD not in message["text"]
     assert (HELD in json.dumps(blocks)) is direct
     if direct:
