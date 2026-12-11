@@ -1,0 +1,172 @@
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { emulateMedia, sendKeys, setViewport } from '@web/test-runner-commands';
+import shoelaceLight from '@shoelace-style/shoelace/dist/themes/light.css?inline';
+import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
+import './tools-editor-component';
+import type { ToolsEditorComponent } from './tools-editor-component';
+
+describe('Tools server directory', () => {
+  const theme = document.createElement('style');
+
+  before(() => {
+    theme.textContent = shoelaceLight;
+    document.head.append(theme);
+  });
+  after(() => theme.remove());
+  afterEach(async () => {
+    await emulateMedia({ reducedMotion: 'no-preference' });
+    await setViewport({ width: 1280, height: 800 });
+  });
+
+  async function directory(): Promise<ShadowRoot> {
+    await setViewport({ width: 1000, height: 900 });
+    const servers = [
+      'Documents',
+      'Calendar',
+      'Projects',
+      'Storage',
+      'Reports',
+    ].map((name, i) => ({
+      id: `server-${i}`,
+      name,
+      status: 'active',
+      auth_type: i ? 'none' : 'oauth',
+      created_at: `2026-01-0${5 - i}`,
+      connection_state: 'connected',
+      added_by: i ? 'Editor' : 'Workspace administrator',
+    }));
+    const tools = [...servers, { id: null }].map(({ id }, i) => ({
+      name: `read_${i}`,
+      source: id ? 'mcp' : 'builtin',
+      source_id: id,
+      is_enabled: true,
+      is_supported: true,
+      access_rules: i
+        ? []
+        : ['allow', 'require_approval', 'deny'].map((action) => ({ action })),
+    }));
+    const editor = await fixture<ToolsEditorComponent>(html`
+      <tools-editor-component
+        .serverDirectory=${true}
+        .mcpServers=${servers}
+        .tools=${tools}
+        .mcpDefault=${'deny'}
+      ></tools-editor-component>
+    `);
+    const root = editor.shadowRoot!;
+    await waitUntil(
+      () =>
+        getComputedStyle(
+          root.querySelector('.directory')!
+        ).gridTemplateColumns.split(' ').length === 3
+    );
+    return root;
+  }
+
+  it('hit-tests the open menu above the following row’s action button', async () => {
+    const root = await directory();
+    const [first, , , secondRow] = root.querySelectorAll('sl-dropdown');
+    await first.show();
+    const menu = first.querySelector('sl-menu')!;
+    const trigger = secondRow.querySelector('[slot=trigger]')!;
+    const a = menu.getBoundingClientRect();
+    const b = trigger.getBoundingClientRect();
+    const x = (Math.max(a.left, b.left) + Math.min(a.right, b.right)) / 2;
+    const y = (Math.max(a.top, b.top) + Math.min(a.bottom, b.bottom)) / 2;
+    expect(x).to.be.within(b.left, b.right);
+    expect(y).to.be.within(b.top, b.bottom);
+    expect(menu.contains(root.elementFromPoint(x, y))).to.equal(true);
+  });
+
+  it('aligns the name, status, rules and footer across each row, including Built-in', async () => {
+    const root = await directory();
+    const cards = [...root.querySelectorAll('.server-card')];
+    expect(cards.at(-1)?.getAttribute('aria-label')).to.equal('Built-in');
+    expect(cards[1].textContent).to.contain('No rules: deny by default');
+    for (const row of [cards.slice(0, 3), cards.slice(3)]) {
+      for (const card of row.slice(1)) {
+        expect(card.getBoundingClientRect().height).to.equal(
+          row[0].getBoundingClientRect().height
+        );
+        for (const selector of [
+          '.card-heading',
+          '.card-meta',
+          '.card-rules',
+          '.section-toggle',
+        ]) {
+          expect(
+            card.querySelector(selector)!.getBoundingClientRect().y
+          ).to.equal(row[0].querySelector(selector)!.getBoundingClientRect().y);
+        }
+      }
+    }
+  });
+
+  it('opens a full-width panel below its row from the keyboard, then releases the tool rows', async () => {
+    const root = await directory();
+    const cards = [...root.querySelectorAll('.server-card')];
+    const before = cards.map((card) => card.getBoundingClientRect());
+    const toggle = cards[1].querySelector('button')!;
+    const panel = root.getElementById(toggle.getAttribute('aria-controls')!)!;
+    expect(root.querySelector('tool-list-item')).not.to.exist;
+    toggle.focus();
+    await sendKeys({ press: 'Enter' });
+    await waitUntil(() => panel.querySelector('tool-list-item'));
+    expect(toggle.getAttribute('aria-expanded')).to.equal('true');
+    const bounds = panel.getBoundingClientRect();
+    expect(bounds.width).to.equal(
+      root.querySelector('.directory')!.getBoundingClientRect().width
+    );
+    expect(bounds.top).to.be.at.least(before[1].bottom);
+    expect(bounds.bottom).to.be.at.most(cards[3].getBoundingClientRect().top);
+    cards.forEach((card, i) => {
+      const after = card.getBoundingClientRect();
+      expect(after.x).to.equal(before[i].x);
+      expect(after.width).to.equal(before[i].width);
+      if (i < 3) expect(after.y).to.equal(before[i].y);
+    });
+    expect(root.activeElement).to.equal(toggle);
+    await sendKeys({ press: 'Space' });
+    await waitUntil(() => panel.hidden);
+    expect(panel.querySelector('tool-list-item')).not.to.exist;
+    expect(cards[3].getBoundingClientRect().y).to.equal(before[3].y);
+    expect(toggle.getAttribute('aria-expanded')).to.equal('false');
+  });
+
+  it('keeps the active panel through a rapid reversal and a change of column count', async () => {
+    const root = await directory();
+    const card = root.querySelectorAll('.server-card')[1];
+    const toggle = card.querySelector('button')!;
+    const panel = root.getElementById(toggle.getAttribute('aria-controls')!)!;
+    toggle.click();
+    await waitUntil(() => panel.querySelector('tool-list-item'));
+    toggle.click();
+    await waitUntil(() => panel.inert);
+    toggle.click();
+    await setViewport({ width: 390, height: 844 });
+    await waitUntil(
+      () =>
+        getComputedStyle(
+          root.querySelector('.directory')!
+        ).gridTemplateColumns.split(' ').length === 1
+    );
+    expect(toggle.getAttribute('aria-expanded')).to.equal('true');
+    expect(panel.querySelector('tool-list-item')).to.exist;
+    expect(panel.getBoundingClientRect().top).to.equal(
+      card.getBoundingClientRect().bottom
+    );
+  });
+
+  it('skips panel motion when reduced motion is requested', async () => {
+    await emulateMedia({ reducedMotion: 'reduce' });
+    const root = await directory();
+    const toggle = root.querySelector('button.section-toggle')!;
+    const panel = root.getElementById(toggle.getAttribute('aria-controls')!)!;
+    toggle.click();
+    await waitUntil(() => !panel.hidden);
+    expect(getComputedStyle(panel).transitionDuration).to.equal('0s');
+    toggle.click();
+    await waitUntil(() => panel.hidden);
+    expect(panel.querySelector('tool-list-item')).not.to.exist;
+  });
+});
