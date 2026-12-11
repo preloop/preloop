@@ -93,6 +93,16 @@ def test_catalog_lists_stripe_with_starter_rules(client: TestClient) -> None:
     assert stripe["hints"] is None
 
 
+def test_catalog_offers_split_endpoint(client: TestClient) -> None:
+    """The catalog publishes the documented read/write variant."""
+    response = client.get("/api/v1/mcp-servers/catalog")
+    assert response.status_code == 200
+    entry = next(item for item in response.json() if item["id"] == "posthog")
+    assert entry["endpoint_options"] == {
+        "Separate read and write tools": entry["url"] + "?split_writes=true"
+    }
+
+
 def test_catalog_entry_for_an_account_server(
     client: TestClient, db_session: Session, test_user: Any
 ) -> None:

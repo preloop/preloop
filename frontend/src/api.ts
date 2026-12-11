@@ -11248,6 +11248,7 @@ export interface CatalogServer {
   prefix_note?: string | null;
   auth_note?: string | null;
   bearer_auth_note?: string | null;
+  endpoint_options?: Record<string, string>;
   docs_url: string;
   starter_rules: CatalogStarterRule[];
   /** Only on an account server's entry, with the server's tool names. */
