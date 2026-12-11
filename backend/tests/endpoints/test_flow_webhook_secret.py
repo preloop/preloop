@@ -285,6 +285,30 @@ def test_native_ci_webhook_returns_note_receipt(
     )
 
 
+def test_native_ci_filter_does_not_expose_exception_text(
+    hook: SimpleNamespace, mocker: MockerFixture
+) -> None:
+    """Keep the public skip code independent of diagnostic exception text."""
+    from preloop.services.ci_flow_webhook import CIWebhookFilterError
+
+    hook.row.webhook_config["ci"] = {}
+    hook.row.config_revision = 7
+    error = CIWebhookFilterError("gitlab_schedule_unverified")
+    error.args = ("Internal verification detail",)
+    mocker.patch("preloop.services.ci_flow_webhook.admit_delivery", side_effect=error)
+    response = hook.client.post(
+        f"/api/v1/webhooks/flows/{hook.row.id}/{SECRET}",
+        json={
+            "object_kind": "pipeline",
+            "project": {"id": 11},
+            "object_attributes": {"id": 22, "status": "failed", "source": "schedule"},
+        },
+        headers={"X-Gitlab-Event": "Pipeline Hook", "X-Gitlab-Token": SECRET},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["reason"] == "gitlab_schedule_unverified"
+
+
 def test_signed_github_workflow_run_is_filtered_by_live_event(
     hook: SimpleNamespace, mocker: MockerFixture
 ) -> None:

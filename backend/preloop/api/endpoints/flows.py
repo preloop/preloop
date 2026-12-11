@@ -5915,7 +5915,7 @@ async def trigger_flow_via_webhook(
         except CIWebhookAuthenticationError as exc:
             raise HTTPException(403, str(exc)) from exc
         except CIWebhookFilterError as exc:
-            return {"status": "ignored", "flow_id": str(flow_id), "reason": str(exc)}
+            return {"status": "ignored", "flow_id": str(flow_id), "reason": exc.reason}
         except HTTPException:
             raise
         except Exception as exc:

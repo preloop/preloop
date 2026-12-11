@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from threading import Lock
+from typing import Any, Literal
 from urllib.parse import urlencode
 
 from sqlalchemy.orm import Session
@@ -19,13 +20,36 @@ from preloop.models.schemas.flow import CIWebhookConfig
 from preloop.services.flow_feedback_provider import feedback_tracker_client
 from preloop.sync.exceptions import TrackerResponseError
 
+_GITLAB_SCHEDULE_CACHE_SIZE = 1024
+_gitlab_schedule_cache: OrderedDict[tuple[str, str, str, int], int] = OrderedDict()
+_gitlab_schedule_cache_lock = Lock()
+
 
 class CIWebhookAuthenticationError(ValueError):
     """The forge signature or project binding did not match."""
 
 
+CIWebhookFilterReason = Literal[
+    "github_branch",
+    "github_event",
+    "github_head_repository",
+    "github_min_attempt",
+    "github_workflow_path",
+    "gitlab_ref",
+    "gitlab_schedule",
+    "gitlab_schedule_excluded",
+    "gitlab_schedule_unverified",
+    "gitlab_source",
+]
+
+
 class CIWebhookFilterError(ValueError):
     """Verified forge metadata did not match a native CI filter."""
+
+    def __init__(self, reason: CIWebhookFilterReason) -> None:
+        """Store the public filter code separately from the exception text."""
+        self.reason = reason
+        super().__init__(reason)
 
 
 @dataclass(frozen=True)
@@ -177,7 +201,9 @@ async def _github_failure(
     }
 
 
-def _require_allowed(value: Any, allowed: list[str], reason: str) -> None:
+def _require_allowed(
+    value: Any, allowed: list[str], reason: CIWebhookFilterReason
+) -> None:
     if allowed and value not in allowed:
         raise CIWebhookFilterError(reason)
 
@@ -241,6 +267,22 @@ async def _gitlab_schedule(
     client: Any, project_path: str, pipeline: dict[str, Any]
 ) -> dict[str, Any] | None:
     """Find a pipeline in the schedule's history, even after newer runs start."""
+    pipeline_id = pipeline["id"]
+    server, tracker_id = (
+        getattr(client, "url", None),
+        getattr(client, "tracker_id", None),
+    )
+    cache_key = (
+        (server, tracker_id, project_path, pipeline_id)
+        if isinstance(server, str) and isinstance(tracker_id, str)
+        else None
+    )
+    cached_schedule = None
+    if cache_key is not None:
+        with _gitlab_schedule_cache_lock:
+            cached_schedule = _gitlab_schedule_cache.get(cache_key)
+            if cached_schedule is not None:
+                _gitlab_schedule_cache.move_to_end(cache_key)
     created = pipeline.get("created_at")
     # Pipeline records have no schedule id. Narrow each schedule history to
     # the creation time while retaining an exact id membership check.
@@ -255,17 +297,34 @@ async def _gitlab_schedule(
     schedules_path = f"{project_path}/pipeline_schedules"
     try:
         async for schedule in _gitlab_items(client, schedules_path):
-            if schedule_id := _positive_id(schedule.get("id")):
-                async for item in _gitlab_items(
-                    client,
-                    f"{schedules_path}/{schedule_id}/pipelines",
-                    sort="desc",
-                    **window,
-                ):
-                    if item.get("id") == pipeline["id"]:
-                        return schedule
-                    if (_positive_id(item.get("id")) or 0) < pipeline["id"]:
-                        break
+            schedule_id = _positive_id(schedule.get("id"))
+            if schedule_id is None:
+                continue
+            if cached_schedule is not None:
+                # Cache only the verified membership. Read the current
+                # description and permissions from GitLab on every delivery.
+                if schedule_id == cached_schedule:
+                    return schedule
+                continue
+            async for item in _gitlab_items(
+                client,
+                f"{schedules_path}/{schedule_id}/pipelines",
+                sort="desc",
+                **window,
+            ):
+                if item.get("id") == pipeline_id:
+                    if cache_key is not None:
+                        with _gitlab_schedule_cache_lock:
+                            _gitlab_schedule_cache[cache_key] = schedule_id
+                            _gitlab_schedule_cache.move_to_end(cache_key)
+                            if (
+                                len(_gitlab_schedule_cache)
+                                > _GITLAB_SCHEDULE_CACHE_SIZE
+                            ):
+                                _gitlab_schedule_cache.popitem(last=False)
+                    return schedule
+                if (_positive_id(item.get("id")) or 0) < pipeline_id:
+                    break
     except TrackerResponseError as exc:
         if exc.status_code not in {403, 404}:
             raise
@@ -337,7 +396,6 @@ async def _gitlab_failure(
                 "ref": branch,
                 "source": source,
                 "order_by": "id",
-                "scope": "tags" if run.get("tag") else "branches",
             }
         )
         async for item in _gitlab_items(
@@ -355,7 +413,19 @@ async def _gitlab_failure(
                     client, f"{repo}/pipelines/{candidate_id}", "success"
                 )
                 if _covers_failures(failed, passed):
-                    return None
+                    # The history response omits the tag flag. Read the
+                    # candidate before comparing a branch and same-named tag.
+                    candidate = (
+                        await client.conditional_get(
+                            f"{repo}/pipelines/{candidate_id}", None
+                        )
+                    ).body
+                    if (
+                        candidate.get("id") == candidate_id
+                        and candidate.get("status") == "success"
+                        and bool(candidate.get("tag")) == bool(run.get("tag"))
+                    ):
+                        return None
     return {
         "commit": commit,
         "branch": branch,

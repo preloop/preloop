@@ -169,6 +169,7 @@ async def test_gitlab_checks_pipeline_and_newer_success(
         ],
         [{"id": 23, "ref": "main", "source": source, "status": "success"}],
         [{"id": 47, "status": job_status, "name": "build"}],
+        {"id": 23, "status": "success", "tag": False},
     ]
     client = SimpleNamespace(
         conditional_get=AsyncMock(
@@ -217,6 +218,77 @@ async def test_github_filters_verified_run_metadata(field: str, reason: str) -> 
             client, Delivery("github", 11, 22, 2), CIWebhookConfig(**{field: ["other"]})
         )
     client._request.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("earlier_is_tag", [False, True])
+async def test_gitlab_checks_more_than_latest_success_on_a_ref(
+    earlier_is_tag: bool,
+) -> None:
+    """GitLab ref scopes keep one pipeline while admission needs the history."""
+    run = {
+        "id": 22,
+        "project_id": 11,
+        "ref": "main",
+        "tag": False,
+        "sha": "abc",
+        "status": "failed",
+        "source": "push",
+    }
+    earlier = {**run, "id": 23, "status": "success", "tag": earlier_is_tag}
+    latest = {**earlier, "id": 24}
+    job = {"id": 40, "name": "build", "stage": "test", "status": "failed"}
+
+    async def get(path: str, _etag: None) -> SimpleNamespace:
+        resource, _, query = path.partition("?")
+        if resource.endswith("/pipelines"):
+            body = [latest] if "scope=" in query else [latest, earlier]
+        elif resource.endswith("/22/jobs"):
+            body = [job]
+        elif resource.endswith("/24/jobs"):
+            body = [{**job, "status": "skipped"}]
+        elif resource.endswith("/23/jobs"):
+            body = [{**job, "status": "success"}]
+        elif resource.endswith("/pipelines/23"):
+            body = earlier
+        else:
+            assert resource.endswith("/pipelines/22"), path
+            body = run
+        return SimpleNamespace(body=body)
+
+    client = SimpleNamespace(conditional_get=AsyncMock(side_effect=get))
+    failure = await _gitlab_failure(
+        client, Delivery("gitlab", 11, 22, 1), CIWebhookConfig()
+    )
+    assert (failure is not None) is earlier_is_tag
+
+
+@pytest.mark.asyncio
+async def test_gitlab_reuses_pipeline_schedule_membership_but_reads_description() -> (
+    None
+):
+    """Redeliveries avoid schedule histories and still see schedule renames."""
+    from preloop.services.ci_flow_webhook import _gitlab_schedule
+
+    run = {"id": 22, "created_at": "2026-12-11T00:01:00Z"}
+    schedules = [{"id": 5, "description": "Original nightly name"}]
+
+    async def get(path: str, _etag: None) -> SimpleNamespace:
+        resource = path.partition("?")[0]
+        return SimpleNamespace(
+            body=schedules if resource.endswith("/pipeline_schedules") else [run]
+        )
+
+    client = SimpleNamespace(
+        tracker_id="schedule-cache-test",
+        url="https://gitlab.example.com",
+        conditional_get=AsyncMock(side_effect=get),
+    )
+    assert await _gitlab_schedule(client, "/projects/11", run) == schedules[0]
+    client.conditional_get.reset_mock()
+    schedules[0]["description"] = "Renamed nightly"
+    assert await _gitlab_schedule(client, "/projects/11", run) == schedules[0]
+    client.conditional_get.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -352,8 +424,11 @@ async def test_gitlab_pipeline_schedule_uses_verified_membership(
                 }
             ]
         else:
-            assert resource.endswith("/pipelines/22")
-            body = run
+            if resource.endswith("/pipelines/23"):
+                body = {**run, "id": 23, "status": "success"}
+            else:
+                assert resource.endswith("/pipelines/22")
+                body = run
         return SimpleNamespace(body=body, headers={})
 
     options = CIWebhookConfig(

@@ -292,7 +292,7 @@ async def _verify_forwarded_ci(
     except CIWebhookAuthenticationError:
         return "project_not_bound"
     except CIWebhookFilterError as exc:
-        return str(exc)
+        return exc.reason
     if failure is None:
         return "not_current_failure"
     if failure["project_id"] != project_id:
