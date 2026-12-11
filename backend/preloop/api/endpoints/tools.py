@@ -2587,7 +2587,10 @@ class AccessRuleCreate(BaseModel):
         None, description="CEL or simple expression"
     )
     condition_type: str = Field("cel", description="Type: 'simple' or 'cel'")
-    priority: int = Field(0, description="Evaluation order (lower = first)")
+    priority: Optional[int] = Field(
+        0,
+        description="Evaluation order (lower = first). Null appends after all existing rules.",
+    )
     before_rule_action: Literal["allow", "deny", "require_approval"] = Field(
         "require_approval", description="Expected action of the rule to insert before."
     )
@@ -2785,6 +2788,11 @@ async def create_access_rule(
         )
 
     priority = rule_in.priority
+    if priority is None and rule_in.before_approval_rule_id is None:
+        existing = crud_tool_access_rule.get_multi_by_config(
+            db, config_id=str(config_id), account_id=str(account.id)
+        )
+        priority = max((row.priority for row in existing), default=-1) + 1
     if rule_in.before_approval_rule_id is not None:
         try:
             priority = crud_tool_access_rule.reserve_before_approval_rule(

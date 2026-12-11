@@ -25,6 +25,21 @@ describe('GovernanceRuleSetEditor', () => {
     expect(label).to.deep.equal(['Add rule']);
   });
 
+  it('can still open its own editor when no parent handles the panel request', async () => {
+    const el = await fixture<GovernanceRuleSetEditor>(html`
+      <governance-rule-set-editor
+        .globalPresets=${true}
+      ></governance-rule-set-editor>
+    `);
+    el.shadowRoot!.querySelector<HTMLElement>(
+      '.rules-footer sl-button'
+    )!.click();
+    await el.updateComplete;
+    expect(
+      el.shadowRoot!.querySelector('tool-rule-editor')!.hasAttribute('open')
+    ).to.be.true;
+  });
+
   function rule(id: string, action: string, priority: number) {
     return {
       id,

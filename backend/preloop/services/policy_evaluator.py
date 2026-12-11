@@ -1104,6 +1104,69 @@ def _defaults_workflow(
     )
 
 
+def resolve_unmatched_tool_call(
+    db: Session,
+    *,
+    decision: PolicyDecision,
+    account_id: uuid.UUID,
+    account_meta: dict[str, Any],
+    effective_source: Optional[str],
+    tool_config: Any,
+    tool_name: str,
+    tool_args: Dict[str, Any],
+    server_name: Optional[str],
+    user_id: Optional[uuid.UUID],
+    subject_context: Optional[Dict[str, Any]],
+    record: bool,
+    mcp_server_id: Optional[uuid.UUID] = None,
+    server_label: Optional[str] = None,
+    execution_id: Optional[uuid.UUID] = None,
+) -> PolicyDecision:
+    """Apply registry and account fallback policy after the ordered rules miss."""
+    workflow = (
+        _defaults_workflow(db, account_id, account_meta)
+        if effective_source in UNKNOWN_TOOLS_DEFAULT_SOURCES
+        else None
+    )
+    from preloop.services.policy.defaults import (
+        POLICY_DEFAULTS_META_KEY,
+        parse_defaults,
+    )
+
+    defaults = (
+        parse_defaults(account_meta.get(POLICY_DEFAULTS_META_KEY))
+        if effective_source == "mcp"
+        else None
+    )
+    if defaults is not None and defaults.require_approval_for_new_tools:
+        from preloop.services.tool_registry import observe_sync
+
+        decision = observe_sync(
+            db=db,
+            account_id=account_id,
+            tool_name=tool_name,
+            tool_args=tool_args,
+            server_id=mcp_server_id or getattr(tool_config, "mcp_server_id", None),
+            server_label=server_label,
+            server_name=server_name,
+            workflow=workflow,
+            user_id=user_id,
+            subject_context=subject_context,
+            execution_id=execution_id,
+            record=record,
+        )
+    else:
+        decision = _unmatched_policy_decision(
+            account_meta=account_meta,
+            tool_source=effective_source,
+            tool_config=tool_config,
+            decision=decision,
+            workflow=workflow,
+        )
+
+    return decision
+
+
 def _account_authorizer_denial(
     db: Any,
     *,
@@ -1397,46 +1460,23 @@ def evaluate_policy(
         effective_source = tool_source or (subject_context or {}).get("tool_source")
         if effective_source is None and tool_config is not None:
             effective_source = getattr(tool_config, "tool_source", None)
-        workflow = (
-            _defaults_workflow(db, account_id, account_meta)
-            if effective_source in UNKNOWN_TOOLS_DEFAULT_SOURCES
-            else None
+        decision = resolve_unmatched_tool_call(
+            db,
+            decision=decision,
+            account_id=account_id,
+            account_meta=account_meta,
+            effective_source=effective_source,
+            tool_config=tool_config,
+            tool_name=tool_name,
+            tool_args=tool_args,
+            server_name=server_name,
+            user_id=user_id,
+            subject_context=subject_context,
+            record=record,
+            mcp_server_id=mcp_server_id,
+            server_label=server_label,
+            execution_id=execution_id,
         )
-        from preloop.services.policy.defaults import (
-            POLICY_DEFAULTS_META_KEY,
-            parse_defaults,
-        )
-
-        defaults = (
-            parse_defaults(account_meta.get(POLICY_DEFAULTS_META_KEY))
-            if effective_source == "mcp"
-            else None
-        )
-        if defaults is not None and defaults.require_approval_for_new_tools:
-            from preloop.services.tool_registry import observe_sync
-
-            decision = observe_sync(
-                db=db,
-                account_id=account_id,
-                tool_name=tool_name,
-                tool_args=tool_args,
-                server_id=mcp_server_id or getattr(tool_config, "mcp_server_id", None),
-                server_label=server_label,
-                server_name=server_name,
-                workflow=workflow,
-                user_id=user_id,
-                subject_context=subject_context,
-                execution_id=execution_id,
-                record=record,
-            )
-        else:
-            decision = _unmatched_policy_decision(
-                account_meta=account_meta,
-                tool_source=effective_source,
-                tool_config=tool_config,
-                decision=decision,
-                workflow=workflow,
-            )
 
         if record:
             _log_policy_decision_async(
