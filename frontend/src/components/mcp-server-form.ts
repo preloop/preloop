@@ -265,6 +265,31 @@ export class MCPServerForm extends LitElement {
                             </p>`
                           : ''
                       }
+                      ${
+                        entry &&
+                        !this.server &&
+                        Object.keys(entry.endpoint_options || {}).length
+                          ? html`<sl-select
+                              label="Tool layout"
+                              .value=${this.serverUrl}
+                              @sl-change=${(event: Event) => {
+                                this.serverUrl = (
+                                  event.target as HTMLSelectElement
+                                ).value;
+                              }}
+                            >
+                              <sl-option value=${entry.url}>Default</sl-option>
+                              ${Object.entries(
+                                entry.endpoint_options || {}
+                              ).map(
+                                ([label, url]) =>
+                                  html`<sl-option value=${url}
+                                    >${label}</sl-option
+                                  >`
+                              )}
+                            </sl-select>`
+                          : ''
+                      }
                       ${this._renderCredential()}
                       <sl-details class="advanced" summary="Advanced"
                         >${this._renderFields()}</sl-details
@@ -622,7 +647,12 @@ export class MCPServerForm extends LitElement {
       );
       if (
         usedNames.has(entry.name.toLowerCase()) ||
-        this.existingServers.some((server) => server.url === entry.url)
+        this.existingServers.some(
+          (server) =>
+            server.url === entry.url ||
+            Object.values(entry.endpoint_options || {}).includes(server.url)
+        ) ||
+        (this.toolPrefix && usedPrefixes.has(this.toolPrefix))
       ) {
         let suffix = 2;
         do {

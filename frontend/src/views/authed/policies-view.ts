@@ -249,6 +249,18 @@ export function conditionTypeFor(expr: string): 'cel' | 'simple' {
   return 'simple';
 }
 
+const ARGUMENT_PREVIEW_LENGTH = 96;
+
+interface ArgumentCondition {
+  name: string;
+  literal: string;
+  long: boolean;
+  text: string | null;
+  operator: 'equals' | 'startsWith' | 'contains';
+  match: string;
+  selected: boolean;
+}
+
 /** What each detector adds to the attributes a condition can read. */
 const DETECTOR_FACTS: Array<{
   key: 'pii' | 'injection' | 'moderation' | 'classifier';
@@ -742,9 +754,37 @@ export class PoliciesView extends LitElement {
 
       /* Add rule dialog */
       .rule-dialog::part(panel) {
-        max-width: 620px;
+        max-width: min(620px, calc(100% - 2rem));
+        max-height: calc(100dvh - 2rem);
       }
 
+      .rule-dialog::part(body) {
+        min-height: 0;
+        overflow: auto;
+        overscroll-behavior: contain;
+        overflow-wrap: anywhere;
+      }
+      .call-argument {
+        display: grid;
+        gap: var(--sl-spacing-x-small);
+        margin-bottom: var(--sl-spacing-small);
+        min-width: 0;
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .call-argument pre,
+      .call-argument code {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .call-argument pre {
+        margin: var(--sl-spacing-x-small) 0;
+      }
+      .call-argument summary {
+        cursor: pointer;
+      }
+      .call-argument summary span {
+        color: var(--console-link-color);
+      }
       .rule-dialog sl-radio-group::part(form-control-input) {
         display: flex;
         flex-direction: column;
@@ -1235,10 +1275,22 @@ export class PoliciesView extends LitElement {
         }
         this._argumentConditions = Object.entries(
           withoutApprovalMetadata(request.tool_args)
-        ).map(([name, value]) => ({
-          expression: `args[${JSON.stringify(name)}] == ${JSON.stringify(value)}`,
-          selected: true,
-        }));
+        ).map(([name, value]) => {
+          const literal = JSON.stringify(value);
+          const text = typeof value === 'string' ? value : null;
+          const long =
+            literal.length > ARGUMENT_PREVIEW_LENGTH ||
+            Boolean(text?.includes('\n'));
+          return {
+            name,
+            literal,
+            long,
+            text,
+            selected: !long,
+            operator: 'equals',
+            match: text?.slice(0, 32) || '',
+          };
+        });
         this._patchModelIOForm({
           ruleType: 'tool',
           toolName: toolOptionValue(matches[0]),
@@ -1292,15 +1344,17 @@ export class PoliciesView extends LitElement {
     before_rule_action: AccessRule['action'];
   };
   private _approvalTool: ToolRuleIndexRow | null = null;
-  @state() private _argumentConditions: {
-    expression: string;
-    selected: boolean;
-  }[] = [];
+  @state() private _argumentConditions: ArgumentCondition[] = [];
 
   private _selectedArgumentExpression(): string {
     return this._argumentConditions
       .filter((item) => item.selected)
-      .map((item) => item.expression)
+      .map((item) => {
+        const field = `args[${JSON.stringify(item.name)}]`;
+        return item.operator === 'equals'
+          ? `${field} == ${item.literal}`
+          : `${field}.${item.operator}(${JSON.stringify(item.match)})`;
+      })
       .join(' && ');
   }
 
@@ -1799,6 +1853,15 @@ export class PoliciesView extends LitElement {
   private async saveToolRuleFromForm() {
     const form = this._modelIOForm;
     const action = form.action;
+    if (
+      this._argumentConditions.some(
+        (item) =>
+          item.selected && item.operator !== 'equals' && !item.match.length
+      )
+    ) {
+      this._ruleDialogError = 'Enter text for each selected string match.';
+      return;
+    }
     if (action === 'notify') {
       this._ruleDialogError = 'Notify is only available for model text rules.';
       return;
@@ -3621,6 +3684,69 @@ export class PoliciesView extends LitElement {
     `;
   }
 
+  private _renderArgument(condition: ArgumentCondition) {
+    const refresh = () =>
+      this._patchModelIOForm({
+        toolExpression: this._selectedArgumentExpression(),
+      });
+    return html`<div class="call-argument">
+      <sl-checkbox
+        .checked=${condition.selected}
+        @sl-change=${(event: Event) => {
+          condition.selected = (event.target as HTMLInputElement).checked;
+          refresh();
+        }}
+        ><code>${condition.name}</code></sl-checkbox
+      >
+      ${
+        condition.long
+          ? html`<details>
+              <summary>
+                <code
+                  >${condition.literal.slice(0, ARGUMENT_PREVIEW_LENGTH)}…</code
+                >
+                <span>Full value</span>
+              </summary>
+              <pre>${condition.text ?? condition.literal}</pre>
+            </details>`
+          : html`<code>${condition.literal}</code>`
+      }
+      ${
+        condition.long && condition.text !== null && condition.selected
+          ? html`<sl-select
+                size="small"
+                label="Match"
+                .value=${condition.operator}
+                @sl-change=${(event: Event) => {
+                  condition.operator = (event.target as HTMLSelectElement)
+                    .value as ArgumentCondition['operator'];
+                  refresh();
+                }}
+              >
+                <sl-option value="equals">Equals</sl-option>
+                <sl-option value="startsWith">Starts with</sl-option>
+                <sl-option value="contains">Contains</sl-option>
+              </sl-select>
+              ${
+                condition.operator !== 'equals'
+                  ? html`<sl-textarea
+                      label="Text to match"
+                      rows="2"
+                      .value=${condition.match}
+                      @sl-input=${(event: Event) => {
+                        condition.match = (
+                          event.target as HTMLTextAreaElement
+                        ).value;
+                        refresh();
+                      }}
+                    ></sl-textarea>`
+                  : nothing
+              }`
+          : nothing
+      }
+    </div>`;
+  }
+
   private _renderToolCondition() {
     const form = this._modelIOForm;
     const tool = this._tools.find(
@@ -3646,19 +3772,15 @@ export class PoliciesView extends LitElement {
               ></code-rule-presets>`
             : nothing
         }
-        ${this._argumentConditions.map(
-          (condition) =>
-            html` <sl-checkbox
-              .checked=${condition.selected}
-              @sl-change=${(event: Event) => {
-                condition.selected = (event.target as HTMLInputElement).checked;
-                this._patchModelIOForm({
-                  toolExpression: this._selectedArgumentExpression(),
-                });
-              }}
-              ><code>${condition.expression}</code></sl-checkbox
-            >`
-        )}
+        ${this._argumentConditions.map((condition) => this._renderArgument(condition))}
+        ${
+          this._argumentConditions.length && !form.toolExpression
+            ? html`<p class="model-io-hint">
+                No arguments selected. This rule will match every call to this
+                tool.
+              </p>`
+            : nothing
+        }
         <sl-textarea
           aria-label="Policy expression"
           ?readonly=${Boolean(this._argumentConditions.length)}

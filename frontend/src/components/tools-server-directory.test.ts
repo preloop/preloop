@@ -172,6 +172,34 @@ describe('Tools server directory', () => {
     expect(toggle.getAttribute('aria-expanded')).to.equal('false');
   });
 
+  for (const width of [1000, 1440]) {
+    it(`stacks three open panels in card order at ${width}px`, async () => {
+      const root = await directory();
+      await setViewport({ width, height: 900 });
+      const cards = [...root.querySelectorAll('.server-card')].slice(0, 3);
+      let bottom = cards[0].getBoundingClientRect().bottom;
+      for (const card of cards) {
+        const toggle = card.querySelector(
+          'button.section-toggle'
+        ) as HTMLButtonElement;
+        toggle.click();
+        await waitUntil(() => card.hasAttribute('data-expanded'));
+        const panel = root.getElementById(
+          toggle.getAttribute('aria-controls')!
+        )!;
+        await Promise.allSettled(panel.getAnimations().map((a) => a.finished));
+        expect(panel.getBoundingClientRect().top).to.be.at.least(bottom);
+        expect(panel.querySelector('h3')!.textContent).to.include(
+          card.getAttribute('aria-label')
+        );
+        bottom = panel.getBoundingClientRect().bottom;
+      }
+      expect(
+        root.querySelectorAll('.server-card[data-expanded]').length
+      ).to.equal(3);
+    });
+  }
+
   it('keeps the active panel through a rapid reversal and a change of column count', async () => {
     const root = await directory();
     const card = root.querySelectorAll('.server-card')[1];

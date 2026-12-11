@@ -307,6 +307,7 @@ class CatalogServerRead(BaseModel):
     auth_note: Optional[str] = None
     bearer_auth_note: Optional[str] = None
     docs_url: str
+    endpoint_options: dict[str, str] = Field(default_factory=dict)
     starter_rules: List[CatalogStarterRuleRead]
     hints: Optional[List[CatalogHintRead]] = Field(
         None, description="Only on an account server's catalog entry"
@@ -347,6 +348,7 @@ def _catalog_read(entry: CatalogServer) -> CatalogServerRead:
                 "auth_note",
                 "bearer_auth_note",
                 "docs_url",
+                "endpoint_options",
             }
         ),
         starter_rules=[

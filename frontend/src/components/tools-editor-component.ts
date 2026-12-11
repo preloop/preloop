@@ -319,6 +319,11 @@ export class ToolsEditorComponent extends LitElement {
       border-radius: var(--console-card-radius);
       box-shadow: var(--console-card-shadow);
     }
+    .server-card[data-expanded] .section-toggle {
+      color: var(--console-link-color);
+      background: var(--console-selected-tint);
+      font-weight: 600;
+    }
     .card-heading,
     .card-meta,
     .card-rules {
@@ -441,7 +446,10 @@ export class ToolsEditorComponent extends LitElement {
     }
     .panel-title {
       margin: 0;
-      padding: 1rem 0 0.6rem;
+      margin-top: var(--sl-spacing-small);
+      padding: 0.65rem var(--sl-spacing-medium);
+      border-inline-start: 3px solid var(--sl-color-primary-600);
+      background: var(--console-surface);
       font-size: var(--sl-font-size-small);
       color: var(--console-body-color);
     }
@@ -1509,7 +1517,12 @@ export class ToolsEditorComponent extends LitElement {
         : `${counts.total} ${counts.total === 1 ? 'tool' : 'tools'}`;
     const action = `${group.collapsed ? 'Show' : 'Hide'} ${subject}`;
     return html`
-      <article class="server-card" style=${placement} aria-label=${group.name}>
+      <article
+        class="server-card"
+        ?data-expanded=${!group.collapsed}
+        style=${placement}
+        aria-label=${group.name}
+      >
         <div class="card-heading">
           ${
             server

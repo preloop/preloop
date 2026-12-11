@@ -42,6 +42,9 @@ const TOKEN_SERVER = {
   url: 'https://mcp.example.com/mcp',
   auth_type: 'bearer',
   auth_note: 'Paste a token.',
+  endpoint_options: {
+    'Separate tools': 'https://mcp.example.com/mcp?split_writes=true',
+  },
 };
 
 describe('MCPServerForm catalog', () => {
@@ -115,6 +118,29 @@ describe('MCPServerForm catalog', () => {
     pick(el, 'custom');
     await el.updateComplete;
     expect(root.querySelector('sl-input[name="url"]')).to.exist;
+  });
+
+  it('submits the selected variant alongside an existing default endpoint', async () => {
+    const el = await form();
+    (el as any).existingServers = [
+      { name: TOKEN_SERVER.name, url: TOKEN_SERVER.url },
+    ];
+    pick(el, 'example');
+    await el.updateComplete;
+    const select = el.shadowRoot!.querySelector(
+      'sl-select[label="Tool layout"]'
+    )!;
+    select.value = TOKEN_SERVER.endpoint_options['Separate tools'];
+    select.dispatchEvent(new Event('sl-change'));
+    (el as any).bearerToken = 'fixture';
+    await el.handleSave();
+    const saved = requests.find(
+      (req) => req.method === 'POST' && req.url.endsWith('/mcp-servers')
+    );
+    expect(saved?.body.url).to.equal(
+      TOKEN_SERVER.endpoint_options['Separate tools']
+    );
+    expect(saved?.body.name).to.equal('Example 2');
   });
 
   it('discards credentials when changing providers and renders one key input', async () => {

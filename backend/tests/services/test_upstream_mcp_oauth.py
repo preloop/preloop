@@ -64,6 +64,46 @@ async def test_challenge_separate_issuer(provider):
 
 
 @pytest.mark.asyncio
+async def test_query_variant_uses_challenged_resource(
+    provider: tuple[OAuthHTTP, dict, list],
+) -> None:
+    """Probe the exact transport URL and send the advertised token audience."""
+    from urllib.parse import parse_qs, urlsplit
+
+    from preloop.services.upstream_mcp_oauth import (
+        authorization_url,
+        configure_client,
+        request_tokens,
+    )
+
+    http, routes, requests = provider
+    variant = RESOURCE + "?split_writes=true"
+    routes[variant] = routes.pop(RESOURCE)
+    metadata = await discover(variant, {}, http)
+    config = await configure_client({"client_id": "sample"}, metadata, CALLBACK, http)
+    query = parse_qs(urlsplit(authorization_url(config, "state", "verifier")).query)
+    assert requests[0].url.query == b"split_writes=true"
+    assert query["resource"] == [RESOURCE]
+    routes[ISSUER + "/token"] = (200, {"access_token": "fixture"}, {})
+    await request_tokens(config, http, code="example", verifier="verifier")
+    assert parse_qs(requests[-1].content.decode())["resource"] == [RESOURCE]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("advertised", [RESOURCE + "?mode=other", RESOURCE + "/other"])
+async def test_query_variant_rejects_other_resources(
+    provider: tuple[OAuthHTTP, dict, list], advertised: str
+) -> None:
+    """Variants cannot change the path or substitute a different query."""
+    http, routes, _ = provider
+    variant = RESOURCE + "?mode=split"
+    routes[variant] = routes.pop(RESOURCE)
+    routes["https://resource.example.com/metadata"][1]["resource"] = advertised
+    with pytest.raises(OAuthError, match="does not match"):
+        await discover(variant, {}, http)
+
+
+@pytest.mark.asyncio
 async def test_explicit_resource_mismatch_never_uses_legacy(provider):
     http, routes, requests = provider
     routes["https://resource.example.com/metadata"] = (
@@ -659,11 +699,11 @@ CIMD_METADATA = {
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("with_dcr", [True, False])
-async def test_anonymous_client_document_fallback(
+async def test_advertised_client_document_before_registration(
     provider: tuple[OAuthHTTP, dict, list],
     with_dcr: bool,
 ) -> None:
-    """Verify the canonical document before using it when registration cannot work."""
+    """Use a verified document even when the provider also advertises registration."""
     from preloop.services.upstream_mcp_oauth import configure_client
 
     http, routes, requests = provider
@@ -676,17 +716,17 @@ async def test_anonymous_client_document_fallback(
     assert config["client_id"] == CLIENT_URL
     assert config["redirect_uri"] == CALLBACK
     assert config["token_endpoint_auth_method"] == "none"
-    assert [r.method for r in requests] == (["POST", "GET"] if with_dcr else ["GET"])
+    assert [r.method for r in requests] == ["GET"]
     doc = requests[-1]
     assert doc.headers["host"] == "console.example.com"
     assert "authorization" not in doc.headers and "cookie" not in doc.headers
 
 
 @pytest.mark.asyncio
-async def test_registration_and_explicit_client_take_precedence(
+async def test_unavailable_document_falls_back_and_explicit_client_takes_precedence(
     provider: tuple[OAuthHTTP, dict, list],
 ) -> None:
-    """A working registration or an explicit credential never probes the console."""
+    """Fall back to registration when the document is missing. Reuse explicit IDs."""
     from preloop.services.upstream_mcp_oauth import configure_client
 
     http, routes, requests = provider
@@ -715,7 +755,7 @@ async def test_registration_and_explicit_client_take_precedence(
     )
     assert explicit["client_id"] == "registered"
     assert explicit["token_endpoint_auth_method"] == "client_secret_basic"
-    assert [r.method for r in requests] == ["POST"]
+    assert [r.method for r in requests] == ["GET", "POST"]
 
 
 @pytest.mark.asyncio
@@ -730,7 +770,7 @@ async def test_providers_other_registration_failures_are_reported(
     routes[ISSUER + "/register"] = (500, {}, {})
     with pytest.raises(OAuthError, match="OAuth registration failed"):
         await configure_client({}, metadata, CALLBACK, http)
-    assert [r.method for r in requests] == ["POST"]
+    assert [r.method for r in requests] == ["GET", "POST"]
 
 
 @pytest.mark.asyncio
@@ -773,7 +813,7 @@ async def test_unavailable_document_keeps_registration_diagnostic(
         else "Configure a client_id",
     ):
         await configure_client({}, metadata, CALLBACK, http)
-    assert [r.method for r in requests] == (["POST", "GET"] if with_dcr else ["GET"])
+    assert [r.method for r in requests] == (["GET", "POST"] if with_dcr else ["GET"])
 
 
 @pytest.mark.asyncio
