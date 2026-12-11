@@ -47,6 +47,10 @@ def _user_ctx():
     ctx = MagicMock()
     ctx.account_id = str(uuid.uuid4())
     ctx.username = "tester"
+    ctx.api_key_id = None
+    ctx.oauth_client_id = None
+    ctx.tool_set_slug = None
+    ctx.requester_session_digest = None
     return ctx
 
 

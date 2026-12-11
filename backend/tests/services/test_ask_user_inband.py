@@ -284,6 +284,10 @@ def _user_ctx(**overrides):
         "username": "u",
         "runtime_session_id": None,
         "managed_agent_id": None,
+        "api_key_id": None,
+        "oauth_client_id": None,
+        "tool_set_slug": None,
+        "requester_session_digest": None,
     }
     base.update(overrides)
     return SimpleNamespace(**base)
