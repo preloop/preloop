@@ -44,7 +44,7 @@ def upgrade() -> None:
             sa.Column(
                 "tool_set_id",
                 sa.Uuid(),
-                sa.ForeignKey("tool_set.id", deferrable=True, initially="DEFERRED"),
+                sa.ForeignKey("tool_set.id", deferrable=True, initially="IMMEDIATE"),
             ),
         )
         op.create_index(f"ix_{table}_tool_set_id", table, ["tool_set_id"])

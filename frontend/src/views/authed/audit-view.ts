@@ -1017,6 +1017,7 @@ export class AuditView extends AuthedElement {
 
   private _prettyDetailLabel(key: string): string {
     return key
+      .replace(/^tool_set(?=_|$)/, 'gateway')
       .replace(/_/g, ' ')
       .replace(/\b\w/g, (char) => char.toUpperCase());
   }

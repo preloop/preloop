@@ -437,7 +437,7 @@ export class ApiKeysView extends LitElement {
       },
       {
         id: 'tool_set',
-        header: 'Tool set',
+        header: 'Gateway',
         cell: (key) =>
           html`<tool-set-binding
             .sets=${this.sets}

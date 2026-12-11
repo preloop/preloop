@@ -1865,7 +1865,7 @@ class DynamicFastMCP(FastMCP):
         if getattr(user_context, "tool_set_unavailable", False) is True:
             from mcp import MCPError
 
-            raise MCPError(code=-32004, message="Tool set unavailable")
+            raise MCPError(code=-32004, message="Gateway unavailable")
         surface = getattr(user_context, "tool_surface", None)
         if run_middleware and (self._restricted_protocol() or surface):
             # FastMCP re-enters this override with run_middleware=False. Start
@@ -2970,7 +2970,7 @@ async def proxied_tool_wrapper({params_str}):
             if user_context.tool_set_unavailable is True:
                 from mcp import MCPError
 
-                raise MCPError(code=-32004, message="Tool set unavailable")
+                raise MCPError(code=-32004, message="Gateway unavailable")
             return _tool_error_result(denial)
 
         if (
@@ -3640,7 +3640,7 @@ async def proxied_tool_wrapper({params_str}):
                     original_call_only=True,
                 )
                 if not approved:
-                    return await _refuse(message or "Tool set approval declined")
+                    return await _refuse(message or "Gateway approval declined")
                 _rule_workflow_id_var.set(None)
                 _rule_context_var.set(None)
 
@@ -4895,7 +4895,7 @@ async def proxied_tool_wrapper({params_str}):
 
         if await asyncio.to_thread(check):
             return None
-        return "Access denied: tool outside the selected tool set (tool_set_denied)"
+        return "Access denied: tool outside the selected gateway (tool_set_denied)"
 
     async def _restricted_runtime_denial(
         self,

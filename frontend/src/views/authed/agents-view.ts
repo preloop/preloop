@@ -3480,7 +3480,7 @@ export class AgentsView extends LitElement {
     `;
     return html`
       <div class="identity-badges">
-        ${agent.tool_set_name ? html`<span>Tool set · ${agent.tool_set_name}</span>` : nothing}
+        ${agent.tool_set_name ? html`<span>Gateway · ${agent.tool_set_name}</span>` : nothing}
         ${
           status.tooltip
             ? html`<sl-tooltip content=${status.tooltip}
@@ -3840,7 +3840,7 @@ export class AgentsView extends LitElement {
         hostname: this.defaultNameHostname(agent),
         kindLabel: [
           this.getSourceLabel(agent.agent_kind || agent.session_source_type),
-          agent.tool_set_name && `Tool set · ${agent.tool_set_name}`,
+          agent.tool_set_name && `Gateway · ${agent.tool_set_name}`,
         ]
           .filter(Boolean)
           .join(' · '),

@@ -246,7 +246,7 @@ async def test_dispatch_refuses_before_policy_and_replay(
     )
     assert await mcp._tool_set_refusal(caller, "desk_read", snapshot)
     caller.tool_set_unavailable = True
-    with pytest.raises(MCPError, match="Tool set unavailable"):
+    with pytest.raises(MCPError, match="Gateway unavailable"):
         await mcp.list_tools()
 
 
@@ -361,6 +361,7 @@ def test_key_and_client_wire_boundaries(
         original = names("/mcp/v1", token)
         assert "desk_read" in original and "export_policy" not in original
         assert names("/mcp/sets/support", token) == {"desk_read"}
+        assert names("/mcp/v1/gateways/support", token) == {"desk_read"}
         assert rpc("/mcp/sets/absent", "tools/list", token)["error"]["code"] == -32004
         assert (
             admin_client.put(

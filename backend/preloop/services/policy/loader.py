@@ -1128,7 +1128,7 @@ class PolicyApplier:
                 else None
             )
             if actor is None or not tool_sets.can_manage(self.db, actor):
-                errors.append("Account administrator required to import tool sets")
+                errors.append("Account administrator required to import gateways")
             servers = crud_mcp_server.get_all_by_account(
                 self.db, account_id=self.account_id
             )
@@ -1142,7 +1142,7 @@ class PolicyApplier:
                         and reference.server not in server_names
                     ):
                         errors.append(
-                            f"Unknown server '{reference.server}' in tool set '{item.slug}'"
+                            f"Unknown server '{reference.server}' in gateway '{item.slug}'"
                         )
 
         # Get existing policies from the database

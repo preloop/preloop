@@ -10384,7 +10384,7 @@ paths:
   /api/v1/tool-sets:
     get:
       tags:
-      - Tool sets
+      - Gateways
       summary: List Sets
       description: List the account's sets.
       operationId: list_sets_api_v1_tool_sets_get
@@ -10409,7 +10409,7 @@ paths:
       x-restricted-ci: deny
     post:
       tags:
-      - Tool sets
+      - Gateways
       summary: Create Set
       description: Create a named tool set.
       operationId: create_set_api_v1_tool_sets_post
@@ -10444,7 +10444,7 @@ paths:
   /api/v1/tool-sets/{set_id}:
     put:
       tags:
-      - Tool sets
+      - Gateways
       summary: Replace Set
       description: Replace a set's selection and endpoint settings.
       operationId: replace_set_api_v1_tool_sets__set_id__put
@@ -10486,7 +10486,7 @@ paths:
       x-restricted-ci: deny
     delete:
       tags:
-      - Tool sets
+      - Gateways
       summary: Delete Set
       description: Delete an unbound set.
       operationId: delete_set_api_v1_tool_sets__set_id__delete
@@ -10519,7 +10519,7 @@ paths:
   /api/v1/tool-sets/keys/{key_id}:
     put:
       tags:
-      - Tool sets
+      - Gateways
       summary: Bind Key
       description: Bind or unbind one account key.
       operationId: bind_key_api_v1_tool_sets_keys__key_id__put
@@ -10558,7 +10558,7 @@ paths:
   /api/v1/tool-sets/clients/{user_id}/{client_id}:
     put:
       tags:
-      - Tool sets
+      - Gateways
       summary: Bind Client
       description: Bind or unbind one account sign-in connection.
       operationId: bind_client_api_v1_tool_sets_clients__user_id___client_id__put
@@ -10603,7 +10603,7 @@ paths:
   /api/v1/tool-sets/callers:
     get:
       tags:
-      - Tool sets
+      - Gateways
       summary: List Callers
       description: List assignment choices within one account.
       operationId: list_callers_api_v1_tool_sets_callers_get
@@ -10629,7 +10629,7 @@ paths:
   /api/v1/tool-sets/principals/{kind}/{subject_id}:
     put:
       tags:
-      - Tool sets
+      - Gateways
       summary: Bind Principal
       description: Assign a member, team or managed agent to a tool set.
       operationId: bind_principal_api_v1_tool_sets_principals__kind___subject_id__put
