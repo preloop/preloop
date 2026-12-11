@@ -27,8 +27,8 @@ Open the agent's **Credentials** tab, or the API key's detail page, and select
 | Named member | The chosen member's grant after they allow this assignment in **Your connections**. |
 | Dedicated service connection | A separate credential supplied for this machine and server. |
 
-An MCP client key issued during an interactive sign-in uses that member's
-connection. Older keys without recorded interactive provenance need an
+These assignment choices apply to machine credentials. An interactive MCP client
+key is bound to the signed-in member. Its detail page shows that read-only binding. Older keys without recorded interactive provenance need an
 assignment. Flow execution keys also need an assignment unless they carry an
 authenticated managed-agent binding with its own assignment.
 

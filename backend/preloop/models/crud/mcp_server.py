@@ -174,7 +174,6 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
             "key_name",
             "authorization_params",
             "token_endpoint_auth_method",
-            "introspection",
         )
         member_binding_changed = any(
             (next_config or {}).get(key) != (config or {}).get(key)
