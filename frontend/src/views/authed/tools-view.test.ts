@@ -2832,7 +2832,7 @@ describe('ToolsView – suggested rules', () => {
       await el.updateComplete;
       const editor = el.shadowRoot!.querySelector('tools-editor-component')!;
       const choose = editor.shadowRoot!.querySelector<HTMLElement>(
-        '.server-access sl-button'
+        '.server-access-action'
       )!;
       expect(choose).to.exist;
       choose.click();
@@ -2846,7 +2846,7 @@ describe('ToolsView – suggested rules', () => {
       await waitUntil(
         () =>
           !accessDialog(el) &&
-          !editor.shadowRoot!.querySelector('.server-access')
+          !editor.shadowRoot!.querySelector('.server-access-action')
       );
       const call = suggestionCalls().at(-1)!;
       expect(JSON.parse(String(call.args[1].body)).rules).to.deep.equal([

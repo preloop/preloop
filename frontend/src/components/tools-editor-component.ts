@@ -1,4 +1,5 @@
 import { LitElement, html, css, nothing } from 'lit';
+import { ruleActionMeta } from '../utils/rule-actions';
 import { formatAbsoluteTime } from '../utils/date';
 import { customElement, property, state } from 'lit/decorators.js';
 import { provideResizeObserver } from '@lit-labs/virtualizer/polyfillLoaders/ResizeObserver.js';
@@ -7,6 +8,7 @@ import {
   virtualizerRef,
   type VirtualizerHostElement,
 } from '@lit-labs/virtualizer/virtualize.js';
+import { styleMap } from 'lit/directives/style-map.js';
 import { repeat } from 'lit/directives/repeat.js';
 import type { MCPServer } from './mcp-server-card';
 import type { Tool, ApprovalWorkflow } from './tool-card';
@@ -32,27 +34,26 @@ import {
 
 // The variable-height layout measures rows and writes their positions.
 // Deliver those measurements after the browser finishes its resize pass.
-provideResizeObserver(
-  class extends ResizeObserver {
-    private frames = new Set<number>();
+class FrameResizeObserver extends ResizeObserver {
+  private frames = new Set<number>();
 
-    constructor(callback: ResizeObserverCallback) {
-      super((entries, observer) => {
-        const frame = requestAnimationFrame(() => {
-          this.frames.delete(frame);
-          callback(entries, observer);
-        });
-        this.frames.add(frame);
+  constructor(callback: ResizeObserverCallback) {
+    super((entries, observer) => {
+      const frame = requestAnimationFrame(() => {
+        this.frames.delete(frame);
+        callback(entries, observer);
       });
-    }
-
-    disconnect(): void {
-      super.disconnect();
-      this.frames.forEach(cancelAnimationFrame);
-      this.frames.clear();
-    }
+      this.frames.add(frame);
+    });
   }
-);
+
+  disconnect(): void {
+    super.disconnect();
+    this.frames.forEach(cancelAnimationFrame);
+    this.frames.clear();
+  }
+}
+provideResizeObserver(FrameResizeObserver);
 
 export type ToolWithRules = Omit<Tool, 'access_rules'> & {
   access_rules?: AccessRuleSummary[];
@@ -182,12 +183,37 @@ export class ToolsEditorComponent extends LitElement {
   @state() private showAllGroups: Set<string> = new Set();
   /** Sections whose unavailable tools the user unfolded. */
   @state() private showUnavailable: Set<string> = new Set();
+  private closingPanels = new Map<string, ToolGroup>();
   @state() private pageIndex = 0;
   private pageCatalogKey = '';
 
   @state() private expandedTools: Set<string> = new Set();
   @state() private collapsedGroups: Set<string> = new Set();
   private _hasAutoCollapsed = false;
+
+  // Inline-size containment would give the fixed, hoisted menu a different
+  // coordinate system from its anchor. Observe the available width instead.
+  private directorySize = new FrameResizeObserver(([entry]) => {
+    if (!this.serverDirectory) return;
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    const columns = Math.max(
+      1,
+      Math.min(3, Math.floor(entry.contentRect.width / (19 * rem)))
+    );
+    if (this.style.getPropertyValue('--server-columns') !== String(columns)) {
+      this.style.setProperty('--server-columns', String(columns));
+    }
+  });
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.directorySize.observe(this);
+  }
+
+  disconnectedCallback(): void {
+    this.directorySize.disconnect();
+    super.disconnectedCallback();
+  }
 
   constructor() {
     super();
@@ -272,56 +298,158 @@ export class ToolsEditorComponent extends LitElement {
     }
     .directory {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
-      gap: var(--sl-spacing-small);
-      align-items: start;
+      grid-template-columns: repeat(var(--server-columns, 1), minmax(0, 1fr));
+      gap: 0 var(--sl-spacing-medium, 16px);
     }
-    .directory > :not(.server-card),
-    .directory > .server-card:has(.tool-list) {
-      grid-column: 1 / -1;
+
+    /* Order each row's cards before its panels, including after a resize. */
+    .directory > * {
+      --row: round(down, calc(var(--index) / var(--server-columns, 1)), 1);
+      order: calc(var(--row) * 2);
     }
-    .directory .server-card .section-header {
-      cursor: default;
+    .server-card {
+      grid-row: span 4;
       display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-rows: subgrid;
+      min-width: 0;
+      margin-top: var(--sl-spacing-medium, 16px);
+      padding: 0 var(--sl-spacing-medium, 16px);
+      background: var(--console-surface);
+      border: var(--console-card-border);
+      border-radius: var(--console-card-radius);
+      box-shadow: var(--console-card-shadow);
     }
-    .server-card .section-line {
-      display: none;
+    .card-heading,
+    .card-meta,
+    .card-rules {
+      display: flex;
+      align-items: center;
+      gap: 0.4rem 0.65rem;
     }
-    .server-card .section-actions {
-      grid-column: 2;
-      grid-row: 1;
+    .card-heading {
+      padding-top: 0.75rem;
+      justify-content: space-between;
+      min-height: 2rem;
     }
-    .server-card .section-toggle {
-      grid-column: 1 / -1;
-      flex-wrap: wrap;
-      gap: 0.45rem;
-    }
-    .server-card .section-meta {
-      margin: 0;
-    }
-    .server-link {
-      color: var(--sl-color-neutral-900);
-      font-weight: 600;
-      display: inline-flex;
+    .server-link,
+    .card-name {
+      min-width: 0;
+      display: flex;
       align-items: center;
       gap: 0.6rem;
-      width: fit-content;
-      max-width: 100%;
-      overflow-wrap: anywhere;
+      color: var(--console-body-color);
       text-decoration: none;
     }
-    .server-link:hover {
+    .server-link:hover .section-title {
       text-decoration: underline;
     }
-    .server-link .initial {
+    .card-heading .section-title {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+    .initial {
+      flex: none;
       display: grid;
       place-items: center;
       width: 1.8rem;
       height: 1.8rem;
-      flex-shrink: 0;
       border-radius: 4px;
-      background: var(--sl-color-neutral-200);
+      background: var(--console-hover-tint);
+      color: var(--console-meta-color);
+    }
+    .server-card .section-actions {
+      flex: none;
+      background: transparent;
+      padding: 0;
+    }
+    .server-card .section-actions sl-button::part(base) {
+      background: transparent;
+      border-color: transparent;
+    }
+    .server-card .section-actions sl-button:hover::part(base) {
+      background: var(--console-hover-tint);
+    }
+    .card-meta,
+    .card-rules {
+      flex-wrap: wrap;
+      align-content: start;
+      font-size: var(--sl-font-size-small);
+      line-height: 1.4;
+      color: var(--console-meta-color);
+    }
+    .card-meta {
+      padding: 0.65rem 0 0.4rem;
+    }
+    .card-meta .origin {
+      overflow-wrap: anywhere;
+    }
+    .card-status,
+    .decision {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+    }
+    .card-status::before {
+      content: '';
+      width: 0.4rem;
+      height: 0.4rem;
+      border-radius: 50%;
+      background: currentColor;
+    }
+    .card-status.problem {
+      color: var(--sl-color-danger-700);
+    }
+    .card-rules {
+      padding-bottom: 0.75rem;
+      font-size: var(--sl-font-size-x-small);
+    }
+    .server-card .section-toggle {
+      border-top: 1px solid var(--console-hairline);
+      justify-content: space-between;
+      min-height: 44px;
+      width: 100%;
+      color: var(--console-body-color);
+      font-size: var(--sl-font-size-small);
+    }
+    .server-panel {
+      order: calc(var(--row) * 2 + 1);
+      grid-column: 1 / -1;
+      display: grid;
+      grid-template-rows: 1fr;
+      opacity: 1;
+      transition:
+        grid-template-rows 200ms ease,
+        opacity 200ms ease;
+    }
+    .server-panel[hidden] {
+      display: none;
+    }
+    .server-panel[inert] {
+      grid-template-rows: 0fr;
+      opacity: 0;
+    }
+    @starting-style {
+      .server-panel {
+        grid-template-rows: 0fr;
+        opacity: 0;
+      }
+    }
+    .panel-clip {
+      overflow: hidden;
+      min-height: 0;
+    }
+    .panel-title {
+      margin: 0;
+      padding: 1rem 0 0.6rem;
+      font-size: var(--sl-font-size-small);
+      color: var(--console-body-color);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .server-panel,
+      .section-icon {
+        transition: none !important;
+      }
     }
     .connection {
       padding: 0.8rem 1rem;
@@ -358,14 +486,6 @@ export class ToolsEditorComponent extends LitElement {
     }
     .detail .section-actions {
       margin-left: auto;
-    }
-    .server-active {
-      color: var(--sl-color-success-700);
-    }
-    .server-active::before {
-      content: '●';
-      margin-right: 0.25em;
-      font-size: 0.75em;
     }
     .detail .section-header {
       align-items: start;
@@ -439,7 +559,6 @@ export class ToolsEditorComponent extends LitElement {
       margin-left: auto;
       background: var(--sl-color-neutral-50);
       padding-left: var(--sl-spacing-small);
-      z-index: 2;
     }
     .virtual-tool-list {
       height: min(60vh, 640px);
@@ -558,6 +677,7 @@ export class ToolsEditorComponent extends LitElement {
       );
     }
     return (
+      this.serverDirectory ||
       group.type === 'imported' ||
       (group.type === 'mcp' && this.mode === 'global')
     );
@@ -741,7 +861,6 @@ export class ToolsEditorComponent extends LitElement {
       }
       this.openSections = [...open];
       this.closedSections = [...closed];
-      this.pageIndex = 0;
       this.dispatchEvent(
         new CustomEvent<ToolSectionsState>('sections-change', {
           detail: { open: this.openSections, closed: this.closedSections },
@@ -869,7 +988,7 @@ export class ToolsEditorComponent extends LitElement {
         sums.set(rule.action, (sums.get(rule.action) || 0) + 1);
       }
     }
-    return ['deny', 'require_approval', 'allow']
+    return [...new Set(['deny', 'require_approval', 'allow', ...sums.keys()])]
       .filter((action) => sums.has(action))
       .map((action) => [action, sums.get(action)!]);
   }
@@ -987,27 +1106,30 @@ export class ToolsEditorComponent extends LitElement {
     </ul>`;
   }
 
-  private _renderConnection(group: ToolGroup, readOnly: boolean) {
-    const server = group.server;
-    if (!server) return nothing;
-    const oauth = server.auth_type === 'oauth';
+  private _connectionStatus(server: MCPServer): string {
     const signInStates: Record<string, string> = {
       connected: 'Connected',
       reconnect_required: 'Reconnect required',
       connecting: 'Connecting',
       disconnected: 'Disconnected',
     };
-    const state =
-      server.status === 'disabled'
-        ? 'Disabled'
-        : server.status === 'error'
-          ? 'Cannot connect'
-          : oauth
-            ? signInStates[server.connection_state || 'disconnected'] ||
-              'Disconnected'
-            : server.status === 'active'
-              ? 'Active'
-              : 'Status unavailable';
+    return server.status === 'disabled'
+      ? 'Disabled'
+      : server.status === 'error'
+        ? 'Cannot connect'
+        : server.auth_type === 'oauth'
+          ? signInStates[server.connection_state || 'disconnected'] ||
+            'Disconnected'
+          : server.status === 'active'
+            ? 'Active'
+            : 'Status unavailable';
+  }
+
+  private _renderConnection(group: ToolGroup, readOnly: boolean) {
+    const server = group.server;
+    if (!server) return nothing;
+    const oauth = server.auth_type === 'oauth';
+    const state = this._connectionStatus(server);
     let host = '';
     try {
       host = new URL(server.url).host;
@@ -1067,29 +1189,114 @@ export class ToolsEditorComponent extends LitElement {
     </section>`;
   }
 
-  private _renderToolGroup(group: ToolGroup) {
+  private _renderGroupActions(group: ToolGroup, readOnly: boolean) {
     const server = group.server;
-    const {
-      rows: visibleTools,
-      listed,
-      folded,
-    } = group.collapsed
-      ? { rows: [], listed: 0, folded: 0 }
-      : this._rowsFor(group);
-    const readOnly =
-      this.mode === 'global' && Boolean(server?.is_shared || server?.read_only);
-    const isEnabled = (t: ToolWithRules) =>
-      this.mode === 'scoped' && t.name in this.toolEnabledOverrides
-        ? this.toolEnabledOverrides[t.name]
-        : t.is_enabled;
+    return html` ${
+      group.type === 'imported' && this.mode === 'global'
+        ? html`<div
+            class="section-actions"
+            @click=${(e: Event) => e.stopPropagation()}
+          >
+            <sl-button
+              size="small"
+              variant="text"
+              data-testid="remove-unreachable"
+              @click=${() => void this._confirmRemoveImported(group)}
+            >
+              <sl-icon slot="prefix" name="trash"></sl-icon>
+              Remove all ${group.servers?.length ?? 0}
+            </sl-button>
+          </div>`
+        : ''
+    }
+    ${
+      group.type === 'mcp' && server && this.mode === 'global' && !readOnly
+        ? html`
+            <div
+              class="section-actions"
+              @click=${(e: Event) => e.stopPropagation()}
+            >
+              <sl-dropdown hoist>
+                <sl-button
+                  slot="trigger"
+                  size="small"
+                  aria-label=${`Actions for ${group.name}`}
+                  title=${`Actions for ${group.name}`}
+                  ><sl-icon
+                    name="three-dots"
+                    label=${`Actions for ${group.name}`}
+                  ></sl-icon
+                ></sl-button>
+                <sl-menu>
+                  ${
+                    this.serverDirectory && this.serverAccess[group.id]
+                      ? html`<sl-menu-item
+                          class="server-access-action"
+                          @click=${() => this.dispatchEvent(new CustomEvent('choose-access', { detail: group.id }))}
+                          >Choose access</sl-menu-item
+                        >`
+                      : nothing
+                  }
+                  ${
+                    server.auth_type === 'oauth'
+                      ? html`
+                          <sl-menu-item
+                            data-testid="oauth-connect"
+                            ?disabled=${server.connection_state === 'connecting'}
+                            @click=${() => this.dispatchEvent(new CustomEvent('connect-oauth', { detail: server.id }))}
+                          >
+                            ${server.connection_state === 'connecting' ? 'Connecting…' : ['reconnect_required', 'connected'].includes(server.connection_state || '') ? 'Reconnect' : 'Connect'}
+                          </sl-menu-item>
+                          ${
+                            server.connection_state &&
+                            server.connection_state !== 'disconnected'
+                              ? html` <sl-menu-item
+                                  data-testid="oauth-disconnect"
+                                  @click=${() => this.dispatchEvent(new CustomEvent('disconnect-oauth', { detail: server.id }))}
+                                >
+                                  ${server.connection_state === 'connecting' ? 'Cancel connection' : 'Disconnect'}
+                                </sl-menu-item>`
+                              : ''
+                          }
+                        `
+                      : ''
+                  }
+                  <sl-menu-item
+                    data-action="refresh"
+                    aria-label="Refresh tools"
+                    @click=${() => this.dispatchEvent(new CustomEvent('scan-server', { detail: group.id }))}
+                    >Refresh tools</sl-menu-item
+                  >
+                  <sl-menu-item
+                    data-action="suggest"
+                    data-testid="suggest-server-rules"
+                    @click=${() => this.dispatchEvent(new CustomEvent('suggest-rules', { detail: group.id }))}
+                    >Write rules for multiple tools</sl-menu-item
+                  >
+                  <sl-menu-item
+                    data-action="edit"
+                    aria-label=${`Edit server ${group.name}`}
+                    @click=${() => this.dispatchEvent(new CustomEvent('edit-server', { detail: server }))}
+                    >Edit server</sl-menu-item
+                  >
+                  <sl-divider></sl-divider>
+                  <sl-menu-item
+                    data-action="delete"
+                    aria-label=${`Delete server ${group.name}`}
+                    @click=${() => void this._confirmDeleteServer(group)}
+                    >Delete server</sl-menu-item
+                  >
+                </sl-menu>
+              </sl-dropdown>
+            </div>
+          `
+        : ''
+    }`;
+  }
 
-    const counts = countTools(
-      group.tools.map((t) => ({ ...t, is_enabled: isEnabled(t) }))
-    );
-    const linked = group.type === 'mcp' && this.serverDirectory;
-    const origin = this._originLabel(group);
-    const ruleSums = this._ruleSums(group);
-
+  private _renderToolList(group: ToolGroup, readOnly: boolean) {
+    const server = group.server;
+    const { rows: visibleTools, listed, folded } = this._rowsFor(group);
     const renderTool = (tool: ToolWithRules, index: number) => {
       // determine rules
       const hasScopedRules = tool.name in this.scopedToolRules;
@@ -1129,32 +1336,292 @@ export class ToolsEditorComponent extends LitElement {
       `;
     };
 
-    return html`
-      <div
-        class="tool-group ${linked ? 'server-card' : ''} ${this.detailView ? 'detail' : ''}"
+    return html` ${
+        this.detailView
+          ? html`<div class="detail-heading">
+                <h2>Tools (${group.tools.length})</h2>
+                <sl-input
+                  size="small"
+                  clearable
+                  aria-label="Search this server’s tools"
+                  placeholder="Search this server’s tools"
+                  .value=${this.query}
+                  @sl-input=${(e: Event) =>
+                    this.dispatchEvent(
+                      new CustomEvent('detail-search', {
+                        detail: (e.target as HTMLInputElement).value,
+                      })
+                    )}
+                ></sl-input>
+              </div>
+              ${this.query && !listed ? html`<p role="status">No tools match this search.</p>` : nothing}`
+          : nothing
+      }
+      <div class="tool-list">
+        ${
+          group.type === 'mcp' && server?.warnings?.length
+            ? html`<div
+                class="server-warnings"
+                role="note"
+                data-testid="server-warnings"
+                style="padding: var(--sl-spacing-small); color: var(--sl-color-warning-700); font-size: var(--sl-font-size-small);"
+              >
+                ${server.warnings.map(
+                  (warning: string) => html`<div>${warning}</div>`
+                )}
+              </div>`
+            : ''
+        }
+        ${group.type === 'imported' ? this._renderImportedServers(group) : ''}
+        ${
+          group.tools.length === 0 && group.type === 'imported'
+            ? ''
+            : group.tools.length === 0
+              ? html`<div
+                  style="padding: var(--sl-spacing-small); color: var(--console-meta-color); font-size: var(--sl-font-size-small);"
+                >
+                  No tools${this.filterText ? ' matching filter' : ''}.
+                  ${
+                    group.type === 'mcp' && this.mode === 'global' && !readOnly
+                      ? html`<sl-button
+                          size="small"
+                          variant="text"
+                          @click=${() =>
+                            this.dispatchEvent(
+                              new CustomEvent('scan-server', {
+                                detail: group.id,
+                              })
+                            )}
+                          >Scan for tools</sl-button
+                        >`
+                      : ''
+                  }
+                </div>`
+              : visibleTools.length > GROUP_TOOL_LIMIT
+                ? html`<div class="virtual-tool-list">
+                    ${virtualize({
+                      scroller: true,
+                      items: visibleTools,
+                      keyFunction: (tool) => toolRowKey(tool),
+                      renderItem: renderTool,
+                    })}
+                  </div>`
+                : repeat(visibleTools, (tool) => toolRowKey(tool), renderTool)
+        }
+        ${
+          folded > 0
+            ? html`<div class="show-all" data-testid="unavailable-fold">
+                ${folded} not available on this instance.
+                <sl-button
+                  size="small"
+                  variant="text"
+                  @click=${() => {
+                    this.showUnavailable = new Set([
+                      ...this.showUnavailable,
+                      group.id,
+                    ]);
+                  }}
+                  >Show</sl-button
+                >
+              </div>`
+            : ''
+        }
+        ${
+          visibleTools.length < listed
+            ? html`<div class="show-all" data-testid="show-all-tools">
+                Showing ${visibleTools.length} of ${listed} tools.
+                <sl-button
+                  size="small"
+                  variant="text"
+                  @click=${() => {
+                    this.showAllGroups = new Set([
+                      ...this.showAllGroups,
+                      group.id,
+                    ]);
+                  }}
+                  >Show all ${listed}</sl-button
+                >
+              </div>`
+            : ''
+        }
+      </div>`;
+  }
+
+  /** Keep rows mounted through the closing transition, including a quick reversal. */
+  private async _togglePanel(group: ToolGroup, panelId: string): Promise<void> {
+    const closing = !group.collapsed;
+    if (closing) this.closingPanels.set(group.id, group);
+    else this.closingPanels.delete(group.id);
+    this._toggleGroup(group);
+    if (!closing) return;
+    await this.updateComplete;
+    const panel = this.shadowRoot?.getElementById(panelId);
+    // Reading layout starts any pending CSS transitions. Reduced motion and
+    // an already-removed panel have no animations to wait for.
+    panel?.getBoundingClientRect();
+    await Promise.allSettled(
+      (panel?.getAnimations() || []).map((animation) => animation.finished)
+    );
+    if (this.closingPanels.get(group.id) === group) {
+      this.closingPanels.delete(group.id);
+      this.requestUpdate();
+    }
+  }
+
+  private _noRulesSummary(group: ToolGroup, readOnly: boolean): string {
+    if (readOnly) return 'No rules: shared server policy';
+    if (
+      group.tools.some(
+        (tool) => tool.approval_workflow_id || tool.has_approval_condition
+      )
+    ) {
+      return 'No rules: tool approvals apply';
+    }
+    const defaults: Record<McpDefault, string> = {
+      allow: 'allow by default',
+      deny: 'deny by default',
+      require_approval: 'require approval by default',
+      approve_first_use: 'approve first use by default',
+    };
+    return `No rules: ${this.mcpDefault ? defaults[this.mcpDefault] : 'account default unavailable'}`;
+  }
+
+  private _renderServerCard(
+    group: ToolGroup,
+    index: number,
+    readOnly: boolean,
+    counts: ReturnType<typeof countTools>,
+    ruleSums: Array<[string, number]>
+  ) {
+    const server = group.server;
+    const origin = this._originLabel(group);
+    const status = server ? this._connectionStatus(server) : '';
+    const name = html`<span class="initial" aria-hidden="true"
+        >${group.name.charAt(0).toUpperCase()}</span
       >
-        <div
-          class="section-header"
-          @click=${() => {
-            if (!linked && !this.detailView) this._toggleGroup(group);
-          }}
-        >
+      <span class="section-title" title=${group.name}>${group.name}</span>`;
+    const placement = styleMap({ '--index': String(index) });
+    const panelId = `tools-${encodeURIComponent(group.id)}`;
+    const mounted = !group.collapsed || this.closingPanels.has(group.id);
+    const subject =
+      group.type === 'imported'
+        ? `${group.servers?.length ?? 0} unreachable servers`
+        : `${counts.total} ${counts.total === 1 ? 'tool' : 'tools'}`;
+    const action = `${group.collapsed ? 'Show' : 'Hide'} ${subject}`;
+    return html`
+      <article class="server-card" style=${placement} aria-label=${group.name}>
+        <div class="card-heading">
           ${
-            linked
-              ? html`<a class="server-link" href=${serverLocation(group.id)}>
-                  <span class="initial" aria-hidden="true"
-                    >${group.name.charAt(0).toUpperCase()}</span
-                  >
-                  <span class="section-title">${group.name}</span></a
+            server
+              ? html`<a class="server-link" href=${serverLocation(group.id)}
+                  >${name}</a
+                >`
+              : html`<span class="card-name">${name}</span>`
+          }
+          ${this._renderGroupActions(group, readOnly)}
+        </div>
+        <div class="card-meta">
+          ${
+            server
+              ? html`<span
+                  role=${server.auth_type === 'oauth' ? 'status' : nothing}
+                  class="card-status ${server.status === 'error' || status === 'Reconnect required' ? 'problem' : ''}"
+                  data-testid=${server.status === 'error' ? 'server-error-state' : server.auth_type === 'oauth' ? 'oauth-connection-state' : nothing}
+                  title=${server.last_error || nothing}
+                  >${status}</span
                 >`
               : nothing
           }
+          ${readOnly ? html`<span>Shared server · read-only</span>` : nothing}
+          ${origin && group.type !== 'builtin' ? html`<span class="origin">${origin}</span>` : nothing}
+          <span data-testid="group-count"
+            >${counts.enabled} of ${counts.total}
+            enabled${counts.unavailable ? ` · ${counts.unavailable} unavailable` : ''}</span
+          >
+          ${server?.tool_prefix ? html`<span>Prefix <code>${server.tool_prefix}_</code></span>` : nothing}
+          ${server?.warnings?.length ? html`<span data-testid="server-warning-badge">${this._warningLabel(server.warnings.length)}</span>` : nothing}
+        </div>
+        <div class="card-rules">
+          ${
+            ruleSums.length
+              ? ruleSums.map(([action, count]) => {
+                  const meta = ruleActionMeta(action);
+                  return html`<span class="decision"
+                    ><sl-icon name=${meta.icon} aria-hidden="true"></sl-icon
+                    >${count} ${count === 1 ? 'rule' : 'rules'}:
+                    ${meta.label.toLowerCase()}</span
+                  >`;
+                })
+              : this._noRulesSummary(group, readOnly)
+          }
+        </div>
+        <button
+          type="button"
+          class="section-toggle"
+          aria-label=${`${action} for ${group.name}`}
+          aria-expanded=${String(!group.collapsed)}
+          aria-controls=${panelId}
+          @click=${() => this._togglePanel(group, panelId)}
+        >
+          ${action}<sl-icon
+            class="section-icon ${group.collapsed ? '' : 'open'}"
+            name="chevron-right"
+            aria-hidden="true"
+          ></sl-icon>
+        </button>
+      </article>
+      <section
+        id=${panelId}
+        class="server-panel"
+        style=${placement}
+        aria-label=${`${group.name} tools`}
+        ?hidden=${!mounted}
+        ?inert=${group.collapsed}
+      >
+        ${
+          mounted
+            ? html`<div class="panel-clip">
+                <h3 class="panel-title">${group.name} · ${subject}</h3>
+                ${this._renderToolList(group, readOnly)}
+              </div>`
+            : nothing
+        }
+      </section>
+    `;
+  }
+
+  private _renderToolGroup(group: ToolGroup, index: number) {
+    const server = group.server;
+    const readOnly =
+      this.mode === 'global' && Boolean(server?.is_shared || server?.read_only);
+    const isEnabled = (t: ToolWithRules) =>
+      this.mode === 'scoped' && t.name in this.toolEnabledOverrides
+        ? this.toolEnabledOverrides[t.name]
+        : t.is_enabled;
+
+    const counts = countTools(
+      group.tools.map((t) => ({ ...t, is_enabled: isEnabled(t) }))
+    );
+    const ruleSums = this._ruleSums(group);
+
+    if (this.serverDirectory) {
+      return this._renderServerCard(group, index, readOnly, counts, ruleSums);
+    }
+
+    const origin = this._originLabel(group);
+    return html`
+      <div class="tool-group ${this.detailView ? 'detail' : ''}">
+        <div
+          class="section-header"
+          @click=${() => {
+            if (!this.detailView) this._toggleGroup(group);
+          }}
+        >
           ${this.detailView ? this._renderConnection(group, readOnly) : nothing}
           <button
             ?hidden=${this.detailView}
             type="button"
             class="section-toggle"
-            aria-label=${linked ? `Show tools for ${group.name}` : nothing}
             aria-expanded=${group.collapsed ? 'false' : 'true'}
             @click=${(e: Event) => {
               e.stopPropagation();
@@ -1166,14 +1633,7 @@ export class ToolsEditorComponent extends LitElement {
               name="chevron-right"
               aria-hidden="true"
             ></sl-icon>
-            ${linked ? nothing : html`<span class="section-title">${group.name}</span>`}
-            ${
-              linked &&
-              server?.status === 'active' &&
-              server.auth_type !== 'oauth'
-                ? html`<span class="server-active">Active</span>`
-                : nothing
-            }
+            <span class="section-title">${group.name}</span>
             ${origin ? html`<span class="section-origin">${origin}</span>` : ''}
             ${
               group.type === 'imported'
@@ -1253,101 +1713,7 @@ export class ToolsEditorComponent extends LitElement {
             )}
           </button>
           <div class="section-line"></div>
-          ${
-            group.type === 'imported' && this.mode === 'global'
-              ? html`<div
-                  class="section-actions"
-                  @click=${(e: Event) => e.stopPropagation()}
-                >
-                  <sl-button
-                    size="small"
-                    variant="text"
-                    data-testid="remove-unreachable"
-                    @click=${() => void this._confirmRemoveImported(group)}
-                  >
-                    <sl-icon slot="prefix" name="trash"></sl-icon>
-                    Remove all ${group.servers?.length ?? 0}
-                  </sl-button>
-                </div>`
-              : ''
-          }
-          ${
-            group.type === 'mcp' &&
-            server &&
-            this.mode === 'global' &&
-            !readOnly
-              ? html`
-                  <div
-                    class="section-actions"
-                    @click=${(e: Event) => e.stopPropagation()}
-                  >
-                    <sl-dropdown hoist>
-                      <sl-button
-                        slot="trigger"
-                        size="small"
-                        aria-label=${`Actions for ${group.name}`}
-                        title=${`Actions for ${group.name}`}
-                        ><sl-icon
-                          name="three-dots"
-                          label=${`Actions for ${group.name}`}
-                        ></sl-icon
-                      ></sl-button>
-                      <sl-menu>
-                        ${
-                          server.auth_type === 'oauth'
-                            ? html`
-                                <sl-menu-item
-                                  data-testid="oauth-connect"
-                                  ?disabled=${server.connection_state === 'connecting'}
-                                  @click=${() => this.dispatchEvent(new CustomEvent('connect-oauth', { detail: server.id }))}
-                                >
-                                  ${server.connection_state === 'connecting' ? 'Connecting…' : ['reconnect_required', 'connected'].includes(server.connection_state || '') ? 'Reconnect' : 'Connect'}
-                                </sl-menu-item>
-                                ${
-                                  server.connection_state &&
-                                  server.connection_state !== 'disconnected'
-                                    ? html` <sl-menu-item
-                                        data-testid="oauth-disconnect"
-                                        @click=${() => this.dispatchEvent(new CustomEvent('disconnect-oauth', { detail: server.id }))}
-                                      >
-                                        ${server.connection_state === 'connecting' ? 'Cancel connection' : 'Disconnect'}
-                                      </sl-menu-item>`
-                                    : ''
-                                }
-                              `
-                            : ''
-                        }
-                        <sl-menu-item
-                          data-action="refresh"
-                          aria-label="Refresh tools"
-                          @click=${() => this.dispatchEvent(new CustomEvent('scan-server', { detail: group.id }))}
-                          >Refresh tools</sl-menu-item
-                        >
-                        <sl-menu-item
-                          data-action="suggest"
-                          data-testid="suggest-server-rules"
-                          @click=${() => this.dispatchEvent(new CustomEvent('suggest-rules', { detail: group.id }))}
-                          >Write rules for multiple tools</sl-menu-item
-                        >
-                        <sl-menu-item
-                          data-action="edit"
-                          aria-label=${`Edit server ${group.name}`}
-                          @click=${() => this.dispatchEvent(new CustomEvent('edit-server', { detail: server }))}
-                          >Edit server</sl-menu-item
-                        >
-                        <sl-divider></sl-divider>
-                        <sl-menu-item
-                          data-action="delete"
-                          aria-label=${`Delete server ${group.name}`}
-                          @click=${() => void this._confirmDeleteServer(group)}
-                          >Delete server</sl-menu-item
-                        >
-                      </sl-menu>
-                    </sl-dropdown>
-                  </div>
-                `
-              : ''
-          }
+          ${this._renderGroupActions(group, readOnly)}
         </div>
 
         ${
@@ -1363,135 +1729,7 @@ export class ToolsEditorComponent extends LitElement {
               </div>`
             : ''
         }
-        ${
-          !group.collapsed
-            ? html`
-                ${
-                  this.detailView
-                    ? html`<div class="detail-heading">
-                          <h2>Tools (${group.tools.length})</h2>
-                          <sl-input
-                            size="small"
-                            clearable
-                            aria-label="Search this server’s tools"
-                            placeholder="Search this server’s tools"
-                            .value=${this.query}
-                            @sl-input=${(e: Event) =>
-                              this.dispatchEvent(
-                                new CustomEvent('detail-search', {
-                                  detail: (e.target as HTMLInputElement).value,
-                                })
-                              )}
-                          ></sl-input>
-                        </div>
-                        ${this.query && !listed ? html`<p role="status">No tools match this search.</p>` : nothing}`
-                    : nothing
-                }
-                <div class="tool-list">
-                  ${
-                    group.type === 'mcp' && server?.warnings?.length
-                      ? html`<div
-                          class="server-warnings"
-                          role="note"
-                          data-testid="server-warnings"
-                          style="padding: var(--sl-spacing-small); color: var(--sl-color-warning-700); font-size: var(--sl-font-size-small);"
-                        >
-                          ${server.warnings.map(
-                            (warning: string) => html`<div>${warning}</div>`
-                          )}
-                        </div>`
-                      : ''
-                  }
-                  ${
-                    group.type === 'imported'
-                      ? this._renderImportedServers(group)
-                      : ''
-                  }
-                  ${
-                    group.tools.length === 0 && group.type === 'imported'
-                      ? ''
-                      : group.tools.length === 0
-                        ? html`<div
-                            style="padding: var(--sl-spacing-small); color: var(--console-meta-color); font-size: var(--sl-font-size-small);"
-                          >
-                            No
-                            tools${this.filterText ? ' matching filter' : ''}.
-                            ${
-                              group.type === 'mcp' &&
-                              this.mode === 'global' &&
-                              !readOnly
-                                ? html`<sl-button
-                                    size="small"
-                                    variant="text"
-                                    @click=${() =>
-                                      this.dispatchEvent(
-                                        new CustomEvent('scan-server', {
-                                          detail: group.id,
-                                        })
-                                      )}
-                                    >Scan for tools</sl-button
-                                  >`
-                                : ''
-                            }
-                          </div>`
-                        : visibleTools.length > GROUP_TOOL_LIMIT
-                          ? html`<div class="virtual-tool-list">
-                              ${virtualize({
-                                scroller: true,
-                                items: visibleTools,
-                                keyFunction: (tool) => toolRowKey(tool),
-                                renderItem: renderTool,
-                              })}
-                            </div>`
-                          : repeat(
-                              visibleTools,
-                              (tool) => toolRowKey(tool),
-                              renderTool
-                            )
-                  }
-                  ${
-                    folded > 0
-                      ? html`<div
-                          class="show-all"
-                          data-testid="unavailable-fold"
-                        >
-                          ${folded} not available on this instance.
-                          <sl-button
-                            size="small"
-                            variant="text"
-                            @click=${() => {
-                              this.showUnavailable = new Set([
-                                ...this.showUnavailable,
-                                group.id,
-                              ]);
-                            }}
-                            >Show</sl-button
-                          >
-                        </div>`
-                      : ''
-                  }
-                  ${
-                    visibleTools.length < listed
-                      ? html`<div class="show-all" data-testid="show-all-tools">
-                          Showing ${visibleTools.length} of ${listed} tools.
-                          <sl-button
-                            size="small"
-                            variant="text"
-                            @click=${() => {
-                              this.showAllGroups = new Set([
-                                ...this.showAllGroups,
-                                group.id,
-                              ]);
-                            }}
-                            >Show all ${listed}</sl-button
-                          >
-                        </div>`
-                      : ''
-                  }
-                </div>
-              `
-            : ''
-        }
+        ${group.collapsed ? nothing : this._renderToolList(group, readOnly)}
       </div>
     `;
   }
@@ -1553,7 +1791,7 @@ export class ToolsEditorComponent extends LitElement {
           : nothing
       }
       <div
-        class="tool-groups ${this.serverDirectory && !this.filtered ? 'directory' : ''}"
+        class="tool-groups ${this.serverDirectory ? 'directory' : ''}"
         @keydown=${this._onRowKeydown}
       >
         ${
@@ -1562,7 +1800,7 @@ export class ToolsEditorComponent extends LitElement {
             : repeat(
                 groups,
                 (group) => group.id,
-                (group) => this._renderToolGroup(group)
+                (group, index) => this._renderToolGroup(group, index)
               )
         }
       </div>
