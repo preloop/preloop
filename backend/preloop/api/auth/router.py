@@ -432,6 +432,7 @@ def _build_api_key_summary(
     last_activity_at = max(candidate_times) if candidate_times else None
     managed_agent_id = context_data.get("managed_agent_id")
     return ApiKeySummary(
+        tool_set_id=key.tool_set_id,
         id=key.id,
         name=key.name,
         created_at=key.created_at,

@@ -169,24 +169,26 @@ func runToolsExec(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to list tools: %w", err)
 	}
 
-	tool, err := findToolByName(tools, args[0])
-	if err != nil {
-		return err
+	// Preserve case-insensitive lookup for advertised tools. An explicitly
+	// requested name outside discovery still needs a server decision and audit.
+	name := args[0]
+	if tool, err := findToolByName(tools, name); err == nil {
+		name = tool.Name
 	}
 
 	callCtx, callCancel := contextWithOptionalTimeout(timeout)
 	defer callCancel()
 
-	result, err := client.CallTool(callCtx, tool.Name, arguments)
+	result, err := client.CallTool(callCtx, name, arguments)
 	if err != nil {
-		return fmt.Errorf("failed to execute tool %q: %w", tool.Name, err)
+		return fmt.Errorf("failed to execute tool %q: %w", name, err)
 	}
 
 	if err := writeToolResult(format, result); err != nil {
 		return err
 	}
 	if result.IsError {
-		return fmt.Errorf("tool %q reported an error", tool.Name)
+		return fmt.Errorf("tool %q reported an error", name)
 	}
 
 	return nil

@@ -1,6 +1,9 @@
 package cmd
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -85,5 +88,58 @@ func TestSchemaFields(t *testing.T) {
 	}
 	if strings.Join(optional, ",") != "limit,sort" {
 		t.Fatalf("unexpected optional fields: %v", optional)
+	}
+}
+
+func TestToolsExecRequestsServerDecisionForUnlistedName(t *testing.T) {
+	t.Setenv("PRELOOP_DISABLE_TELEMETRY", "true")
+	t.Setenv("PRELOOP_CONFIG_DIR", t.TempDir())
+	called := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Method string
+			ID     any
+			Params struct{ Name string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+			return
+		}
+		var result any
+		switch req.Method {
+		case "initialize":
+			result = map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{}, "serverInfo": map[string]string{"name": "fixture", "version": "1"}}
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+			return
+		case "tools/list":
+			result = map[string]any{"tools": []any{}}
+		case "tools/call":
+			called <- req.Params.Name
+			result = map[string]any{"isError": true, "content": []map[string]string{{"type": "text", "text": "tool_set_denied"}}}
+		default:
+			t.Errorf("unexpected method %s", req.Method)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result}); err != nil {
+			t.Errorf("encode reply: %v", err)
+		}
+	}))
+	defer server.Close()
+	previousURL, previousToken := FlagURL, FlagToken
+	FlagURL, FlagToken = server.URL, "fixture"
+	t.Cleanup(func() { FlagURL, FlagToken = previousURL, previousToken })
+	err := runToolsExec(toolsExecCmd, []string{"engineering_read"})
+	if err == nil || !strings.Contains(err.Error(), "reported an error") {
+		t.Fatalf("expected a server refusal, got %v", err)
+	}
+	select {
+	case name := <-called:
+		if name != "engineering_read" {
+			t.Fatalf("unexpected tool name %q", name)
+		}
+	default:
+		t.Fatal("the server never received the explicit invocation")
 	}
 }

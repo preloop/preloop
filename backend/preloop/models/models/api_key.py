@@ -49,6 +49,13 @@ class ApiKey(Base):
         ),
     )
 
+    tool_set_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        ForeignKey(
+            "tool_set.id", ondelete="NO ACTION", deferrable=True, initially="DEFERRED"
+        ),
+        index=True,
+    )
+
     # Key details
     name: Mapped[str] = mapped_column(String(100), nullable=False)
 

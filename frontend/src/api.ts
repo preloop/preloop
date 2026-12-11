@@ -8722,6 +8722,7 @@ export async function scanMCPServer(serverId: string): Promise<any> {
 }
 
 export interface ConnectedMcpClient {
+  tool_set_id?: string | null;
   client_id: string;
   client_name: string | null;
   user_id: string;

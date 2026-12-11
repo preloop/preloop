@@ -25,6 +25,7 @@ class ConnectedClient(BaseModel):
     user_name: str
     first_use: datetime | None
     last_use: datetime | None
+    tool_set_id: UUID | None = None
     tool_calls: int
 
     @field_validator("first_use", "last_use")

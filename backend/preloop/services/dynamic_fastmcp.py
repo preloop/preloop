@@ -38,6 +38,7 @@ from mcp.types import (
 )
 
 from preloop.api.auth.key_scopes import mcp_scope_allowed
+from preloop.schemas.management_tools import MANAGEMENT_NAMES
 from preloop.services.approval_outcome import ApprovalOutcome
 from preloop.services.audit.async_writer import outbox_enabled
 
@@ -1860,13 +1861,18 @@ class DynamicFastMCP(FastMCP):
             "mcp:read"
         ):
             return []
-        if run_middleware and self._restricted_protocol():
+        user_context = self._get_current_user_context()
+        if getattr(user_context, "tool_set_unavailable", False) is True:
+            from mcp import MCPError
+
+            raise MCPError(code=-32004, message="Tool set unavailable")
+        surface = getattr(user_context, "tool_surface", None)
+        if run_middleware and (self._restricted_protocol() or surface):
             # FastMCP re-enters this override with run_middleware=False. Start
             # the batch there so one request checks one authority snapshot.
             return list(await super().list_tools(run_middleware=True))
         logger.info("!!! list_tools called - ENTRY POINT !!!")
-        # Get current user context
-        user_context = self._get_current_user_context()
+
         logger.debug("User context available: %s", user_context is not None)
 
         if not user_context:
@@ -1889,6 +1895,7 @@ class DynamicFastMCP(FastMCP):
             with_builtin_annotations(t)
             for t in default_tools
             if not t.name.startswith("account_")
+            and (not surface or surface.allows(None, t.name))
         ]
         if getattr(user_context, "credential_type", "legacy") == "restricted_runtime":
             builtin_tools = []
@@ -1929,7 +1936,8 @@ class DynamicFastMCP(FastMCP):
         )
 
         if (
-            user_context.mcp_tools_cache is not None
+            surface is None
+            and user_context.mcp_tools_cache is not None
             and getattr(user_context, "credential_type", "legacy")
             != "restricted_runtime"
         ):
@@ -2071,6 +2079,23 @@ class DynamicFastMCP(FastMCP):
             )
             logger.info(f"Fetched {len(proxied_tools_data)} proxied tools")
 
+            if surface is not None:
+                # A proxied owner of an exposed name takes precedence over a
+                # builtin with that spelling. Filtering the owner must not
+                # make the builtin visible in its place.
+                routed_names = {
+                    exposed_tool_name(owner.tool_prefix, tool.name)
+                    for owner, tool in proxied_tools_data
+                }
+                available_tools = [
+                    t for t in available_tools if t.name not in routed_names
+                ]
+                proxied_tools_data = [
+                    (owner, tool)
+                    for owner, tool in proxied_tools_data
+                    if surface.allows(owner.id, tool.name)
+                ]
+
             # Dynamically register wrapper functions for proxied tools
             proxied_tool_map = {}  # Track original_name -> internal_name mapping
 
@@ -2184,6 +2209,8 @@ class DynamicFastMCP(FastMCP):
 
         except Exception as e:
             logger.error(f"Error loading proxied tools: {type(e).__name__}")
+            if surface is not None:
+                return []
             # Continue with just default tools
 
         # ── Enforce builtin tool enable/disable configuration ────────────
@@ -2193,7 +2220,16 @@ class DynamicFastMCP(FastMCP):
         # Flow executions are exempt: they carry an explicit allow-list
         # (allowed_flow_tools) that opts into exactly the tools the flow
         # needs, so account-level disables must not break preset flows.
-        if user_context.allowed_flow_tools is None:
+        # A proxied tool can have the same spelling as an opt-in builtin.
+        builtin_ids = {id(tool) for tool in filtered_tools}
+        available_tools = [
+            t
+            for t in available_tools
+            if id(t) not in builtin_ids
+            or t.name not in MANAGEMENT_NAMES
+            or builtin_enabled_map.get(t.name) is True
+        ]
+        if user_context.allowed_flow_tools is None or surface is not None:
             subject_context = {
                 "api_key_id": user_context.api_key_id,
                 "managed_agent_id": getattr(user_context, "managed_agent_id", None),
@@ -2201,7 +2237,7 @@ class DynamicFastMCP(FastMCP):
             before_count = len(available_tools)
             enabled_filtered = []
             for tool in available_tools:
-                meta = builtin_meta.get(tool.name)
+                meta = builtin_meta.get(tool.name) if id(tool) in builtin_ids else None
                 if meta is None:
                     # Not a builtin tool (proxied); handled elsewhere
                     enabled_filtered.append(tool)
@@ -2327,6 +2363,8 @@ class DynamicFastMCP(FastMCP):
             logger.error(
                 f"Error filtering tools through subject governance: {type(e).__name__}"
             )
+            if surface is not None:
+                return []
 
         for tool in available_tools:
             logger.info(f"  - {tool.name}")
@@ -2567,6 +2605,8 @@ async def proxied_tool_wrapper({params_str}):
     if snapshot is None:
         return _wrapper_tool_error("Access denied: no active MCP server provides this tool", status="refused")
 
+    if denial := await self._tool_set_refusal(user_context, tool_name, snapshot):
+        return _wrapper_tool_error(denial, status="refused")
     from preloop.services.dynamic_fastmcp import _approved_mcp_route
     approved_route = _approved_mcp_route.get()
     if approved_route is not None and (
@@ -2926,6 +2966,13 @@ async def proxied_tool_wrapper({params_str}):
             logger.warning("No user context available for tool call")
             return _tool_error_result("Error: No user context available")
 
+        if denial := await self._tool_set_refusal(user_context, name):
+            if user_context.tool_set_unavailable is True:
+                from mcp import MCPError
+
+                raise MCPError(code=-32004, message="Tool set unavailable")
+            return _tool_error_result(denial)
+
         if (
             isinstance(getattr(user_context, "oauth_client_id", None), str)
             and user_context.user_id
@@ -3071,13 +3118,21 @@ async def proxied_tool_wrapper({params_str}):
                             if builtin_enabled is False:
                                 continue
                             builtin_enabled = bool(tc.is_enabled)
-                        return requires_just, builtin_enabled
+                        proxied_owner = (
+                            name in MANAGEMENT_NAMES
+                            and _resolve_proxied_tool_server(
+                                db, user_context.account_id, name
+                            )
+                            is not None
+                        )
+                        return requires_just, builtin_enabled, proxied_owner
                     finally:
                         db.close()
 
                 (
                     requires_justification,
                     builtin_explicit_enabled,
+                    proxied_management_name,
                 ) = await asyncio.wait_for(
                     asyncio.get_event_loop().run_in_executor(None, _check_tool_config),
                     timeout=30,
@@ -3093,6 +3148,7 @@ async def proxied_tool_wrapper({params_str}):
                 )
                 if (
                     builtin_call_meta is not None
+                    and not proxied_management_name
                     and user_context.allowed_flow_tools is None
                 ):
                     alias_enabled_by_policy = False
@@ -3228,6 +3284,8 @@ async def proxied_tool_wrapper({params_str}):
                 return await _refuse(
                     "Access denied: no active MCP server provides this tool"
                 )
+            if denial := await self._tool_set_refusal(user_context, name, snapshot):
+                return _tool_error_result(denial)
             _grant_dispatch_var.set(snapshot)
             if grant is not None:
                 grant_binding = grant.binding
@@ -3583,6 +3641,7 @@ async def proxied_tool_wrapper({params_str}):
                     user_context,
                     config=sensitive_config,
                     detector_config=sensitive_detectors,
+                    snapshot=snapshot,
                     client_tool_name=client_tool_name,
                     server_name=scope_server_name,
                     managed_agent_id=scope_agent_id,
@@ -3798,6 +3857,7 @@ async def proxied_tool_wrapper({params_str}):
         managed_agent_id: Optional[str],
         result: Any,
         correlation_id: Optional[str],
+        snapshot: GrantDispatchSnapshot | None = None,
     ) -> Any:
         """Apply ``tool.result`` sensitive-data rules to an executed result.
 
@@ -3874,6 +3934,8 @@ async def proxied_tool_wrapper({params_str}):
             if client_tool_name in self._proxied_tool_servers
             else "builtin",
             account_id=user_context.account_id,
+            mcp_server_id=snapshot.client_config["server_id"] if snapshot else None,
+            upstream_name=snapshot.upstream_name if snapshot else None,
             arguments={
                 "target": "tool.result",
                 "rule_id": outcome.rule_id,
@@ -4717,6 +4779,49 @@ async def proxied_tool_wrapper({params_str}):
         except Exception as exc:  # pragma: no cover - best effort only
             logger.debug("Failed to persist refused tool call '%s': %s", name, exc)
 
+    async def _tool_set_refusal(
+        self,
+        caller: UserContext,
+        name: str,
+        snapshot: GrantDispatchSnapshot | None = None,
+    ) -> str | None:
+        """Check the current owner before policy and the concrete upstream before dispatch."""
+        surface = getattr(caller, "tool_surface", None)
+        if surface is None:
+            return None
+        if snapshot is not None and surface.allows(
+            uuid.UUID(snapshot.client_config["server_id"]), snapshot.upstream_name
+        ):
+            return None
+
+        def check() -> bool:
+            from preloop.services.tool_set_access import record_denial
+            from preloop.models.db.session import get_session_factory
+
+            with get_session_factory()() as db:
+                if snapshot is None:
+                    server = (
+                        _resolve_proxied_tool_server(db, caller.account_id, name)
+                        if surface.enabled
+                        else None
+                    )
+                    if server:
+                        allowed = surface.allows(
+                            server.id, _upstream_tool_name(server.tool_prefix, name)
+                        )
+                    else:
+                        allowed = any(
+                            tool["name"] == name for tool in BUILTIN_TOOLS
+                        ) and surface.allows(None, name)
+                    if allowed:
+                        return True
+                record_denial(db, caller, name)
+                return False
+
+        if await asyncio.to_thread(check):
+            return None
+        return "Access denied: tool outside the selected tool set (tool_set_denied)"
+
     async def _restricted_runtime_denial(
         self,
         user_context: UserContext,
@@ -4866,8 +4971,6 @@ async def proxied_tool_wrapper({params_str}):
         """Recheck MCP policy and bind an async grant to its original route."""
         prefix = f"account_{account_id.replace('-', '_')}_"
         client_name = name[len(prefix) :] if name.startswith(prefix) else name
-        if client_name not in self._proxied_tool_servers:
-            return None
         try:
             from preloop.models.db.session import get_async_db_session
             from preloop.models.crud.approval_request import get_approval_request_async
@@ -4877,6 +4980,26 @@ async def proxied_tool_wrapper({params_str}):
             from preloop.services.policy_evaluator import evaluate_policy_async
 
             async with get_async_db_session() as db:
+                if client_name not in self._proxied_tool_servers:
+                    from preloop.services.tool_set_access import (
+                        builtin_enabled_for_replay,
+                    )
+
+                    caller = self._get_current_user_context()
+                    enabled = await db.run_sync(
+                        lambda sync_db: builtin_enabled_for_replay(
+                            sync_db,
+                            account_id,
+                            client_name,
+                            caller,
+                            scoped=getattr(caller, "tool_surface", None) is not None,
+                        )
+                    )
+                    return (
+                        None
+                        if enabled
+                        else "Access denied: approved builtin is disabled"
+                    )
                 request_id = _approved_id_var.get(None)
                 if request_id is None:
                     return "Access denied: approval replay has no grant"
@@ -4991,6 +5114,22 @@ async def proxied_tool_wrapper({params_str}):
         is recorded as refused when the polling request still has a session.
         """
         user_context = self._get_current_user_context()
+        if user_context:
+            client_name = self._client_visible_registered_name(name, account_id)
+            if denial := await self._tool_set_refusal(user_context, client_name):
+                return _tool_error_result(denial)
+        if getattr(user_context, "tool_surface", None) is not None:
+            token = _invocation_catalogue.set(True)
+            try:
+                visible = await self.list_tools(run_middleware=False)
+            finally:
+                _invocation_catalogue.reset(token)
+            if not any(t.name == client_name for t in visible):
+                denial = "Access denied: approved tool is no longer available"
+                await asyncio.to_thread(
+                    self._record_attributed_refusal, name, arguments, denial
+                )
+                return _tool_error_result(denial)
         if getattr(user_context, "credential_type", "legacy") == "restricted_runtime":
             return _tool_error_result(
                 "Access denied: restricted runtime approval replay unsupported"
@@ -5277,6 +5416,25 @@ def create_user_context_from_scope(scope: dict) -> Optional[UserContext]:
             if api_key
             else "legacy",
         )
+
+        from preloop.models.crud import tool_sets
+
+        user_context.oauth_token_id = getattr(
+            auth_user.access_token, "oauth_token_id", None
+        )
+        user_context.tool_set_slug = scope.get("preloop.tool_set_slug")
+        bound_id = getattr(api_key, "tool_set_id", None)
+        if api_key is None and isinstance(user_context.oauth_client_id, str):
+            bound_id = tool_sets.client_binding(
+                db, user.account_id, user.id, user_context.oauth_client_id
+            )
+        try:
+            user_context.tool_surface = tool_sets.resolve(
+                db, user.account_id, bound_id, scope.get("preloop.tool_set_slug")
+            )
+        except LookupError:
+            user_context.tool_surface = tool_sets.ToolSurface(False, False, frozenset())
+            user_context.tool_set_unavailable = True
 
         logger.info(
             f"Created user context for {user.username} "

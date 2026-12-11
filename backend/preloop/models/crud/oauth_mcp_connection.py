@@ -65,12 +65,19 @@ def list_connections(
         )
         return query.where(token.user_id == user_id) if user_id else query
 
+    usage = models.OAuthMCPUsage
+    # Keep a disconnected binding visible until an administrator clears it;
+    # re-consent to the same registration must retain the ceiling.
+    bound = select(usage.user_id, usage.client_id).where(
+        usage.account_id == account_id, usage.tool_set_id.is_not(None)
+    )
+    if user_id:
+        bound = bound.where(usage.user_id == user_id)
     grants = (
         active(models.OAuthMCPAccessToken)
-        .union(active(models.OAuthMCPRefreshToken))
+        .union(active(models.OAuthMCPRefreshToken), bound)
         .subquery()
     )
-    usage = models.OAuthMCPUsage
     client = models.OAuthMCPClient
     user = models.User
     query = (
@@ -78,6 +85,7 @@ def list_connections(
             grants.c.client_id,
             grants.c.user_id,
             client.client_name,
+            usage.tool_set_id,
             func.coalesce(func.nullif(user.full_name, ""), user.username).label(
                 "user_name"
             ),

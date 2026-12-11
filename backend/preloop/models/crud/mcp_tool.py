@@ -2,7 +2,7 @@
 
 from typing import Any, List, Optional, Sequence
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -65,6 +65,13 @@ class CRUDMCPTool(CRUDBase[models.MCPTool]):
             else:
                 for key, value in values.items():
                     setattr(row, key, value)
+        if cached:
+            db.execute(
+                delete(models.ToolSetMember).where(
+                    models.ToolSetMember.mcp_server_id == server_id,
+                    models.ToolSetMember.tool_name.in_(cached),
+                )
+            )
         for retired in cached.values():
             db.delete(retired)
 
@@ -170,6 +177,12 @@ class CRUDMCPTool(CRUDBase[models.MCPTool]):
         """
         db_tool = db.query(self.model).filter(self.model.id == id).first()
         if db_tool:
+            db.execute(
+                delete(models.ToolSetMember).where(
+                    models.ToolSetMember.mcp_server_id == db_tool.mcp_server_id,
+                    models.ToolSetMember.tool_name == db_tool.name,
+                )
+            )
             db.delete(db_tool)
             db.commit()
         return db_tool
@@ -184,6 +197,12 @@ class CRUDMCPTool(CRUDBase[models.MCPTool]):
         Returns:
             The number of tools deleted.
         """
+        db.execute(
+            delete(models.ToolSetMember).where(
+                models.ToolSetMember.mcp_server_id == server_id,
+                models.ToolSetMember.tool_name.is_not(None),
+            )
+        )
         count = (
             db.query(self.model).filter(self.model.mcp_server_id == server_id).delete()
         )

@@ -388,6 +388,7 @@ class ApiKeySummary(BaseModel):
     expires_at: Optional[datetime] = None
     scopes: List[Any] = []  # Can be strings or dicts (e.g., {"device_token": "..."})
     last_used_at: Optional[datetime] = None
+    tool_set_id: UUID | None = None
     managed_agent_id: Optional[UUID] = None
     runtime_principal_type: Optional[str] = None
     runtime_principal_id: Optional[str] = None

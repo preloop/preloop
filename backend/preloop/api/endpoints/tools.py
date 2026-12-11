@@ -31,7 +31,9 @@ from preloop.models.crud import (
     crud_tool_configuration,
     crud_tool_access_rule,
     crud_tracker,
+    tool_sets,
 )
+from preloop.schemas.management_tools import MANAGEMENT_NAMES, MANAGEMENT_TOOLS
 from preloop.models.db.session import get_db_session
 from preloop.models.models.account import Account
 from preloop.models.schemas.tool_configuration import (
@@ -103,6 +105,7 @@ router = APIRouter()
 # Define builtin tools metadata
 # NOTE: Implementations live in initialize_mcp.py; shared defs in builtin_defs.py
 BUILTIN_TOOLS = [
+    *MANAGEMENT_TOOLS,
     *FLOW_DEFINITION_TOOLS,
     *FLOW_STATE_TOOLS,
     CI_HEALTH_REPORT_TOOL,
@@ -1153,6 +1156,12 @@ async def create_tool_configuration(
     await run_db_off_loop(
         lambda: ensure_permission_in_oss(db, current_user, "manage_tools")
     )
+    if (
+        config_data.tool_source == "builtin"
+        and config_data.tool_name in MANAGEMENT_NAMES
+        and not await run_db_off_loop(lambda: tool_sets.can_manage(db, current_user))
+    ):
+        raise HTTPException(403, "Account administrator required for management tools")
     _validate_tool_references(
         db,
         account_id=current_user.account_id,
@@ -1314,6 +1323,12 @@ async def update_tool_configuration(
             detail="Tool configuration not found or access denied",
         )
 
+    if (
+        config.tool_source == "builtin"
+        and config.tool_name in MANAGEMENT_NAMES
+        and not await run_db_off_loop(lambda: tool_sets.can_manage(db, current_user))
+    ):
+        raise HTTPException(403, "Account administrator required for management tools")
     _validate_tool_references(
         db,
         account_id=current_user.account_id,

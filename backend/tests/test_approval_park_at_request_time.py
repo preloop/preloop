@@ -93,7 +93,11 @@ def _patches(workflow, pending, *, execution_id: str, on_poll=None):
             on_poll(state)
         return state["current"]
 
-    caller = SimpleNamespace(flow_execution_id=execution_id)
+    from preloop.services.dynamic_mcp_server import UserContext
+
+    caller = UserContext(
+        str(uuid4()), str(uuid4()), "member", flow_execution_id=execution_id
+    )
     return (
         patch("preloop.models.db.session.get_async_db_session", new=_session),
         patch(

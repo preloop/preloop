@@ -515,6 +515,8 @@ class PreloopOAuthProvider(OAuthProvider):
                 )
                 # Attach user info for downstream middleware
                 object.__setattr__(access_token, "user", user)
+                object.__setattr__(access_token, "oauth_client_id", db_token.client_id)
+                object.__setattr__(access_token, "oauth_token_id", db_token.id)
                 return access_token
 
             # 2. Fall back to legacy Bearer token (API key / JWT)

@@ -1,0 +1,612 @@
+"""Tenant isolation, inventory lifetime, bindings and served tool surfaces."""
+
+from contextlib import asynccontextmanager, nullcontext
+from collections.abc import AsyncIterator, Callable
+from unittest.mock import AsyncMock, MagicMock
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+from httpx import Response
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from mcp import MCPError
+from sqlalchemy.orm import Session
+
+from preloop.models import models, schemas
+from preloop.models.crud import (
+    crud_account,
+    crud_api_key,
+    crud_audit_log,
+    crud_mcp_server,
+    crud_mcp_tool,
+    crud_tool_configuration,
+    crud_user,
+    oauth_mcp_connection,
+    tool_sets,
+)
+from preloop.models.crud.oauth_mcp_token import crud_oauth_mcp_access_token
+from preloop.services.dynamic_fastmcp import DynamicFastMCP, GrantDispatchSnapshot
+from preloop.services.dynamic_mcp_server import UserContext
+
+ROOT = "/api/v1/tool-sets"
+
+
+@pytest.fixture
+def admin_client(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> TestClient:
+    """Give the test membership explicit account ownership."""
+    account = crud_account.get(db_session, id=test_user.account_id)
+    crud_account.update(
+        db_session, db_obj=account, obj_in={"primary_user_id": test_user.id}
+    )
+    return client
+
+
+def server(db: Session, owner: models.User) -> models.MCPServer:
+    """Seed a discovered route whose exposed and upstream names differ."""
+    row = crud_mcp_server.create(
+        db,
+        obj_in={
+            "account_id": owner.account_id,
+            "name": "Support",
+            "tool_prefix": "desk",
+            "url": "https://example.com/mcp",
+        },
+    )
+    crud_mcp_tool.replace_inventory(
+        db,
+        server_id=row.id,
+        tools=[
+            dict(
+                name="read",
+                description="Read",
+                input_schema={"type": "object", "properties": {}},
+                discovered_at="2026-12-10",
+            )
+        ],
+    )
+    db.commit()
+    return row
+
+
+def test_inventory_lifetime(
+    admin_client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+) -> None:
+    """Foreign, vanished, and prefixed names cannot expand a selection."""
+    local, foreign = (server(db_session, u) for u in (test_user, test_viewer_user))
+    form: dict[str, Any] = {
+        "name": "Support",
+        "slug": "support",
+        "include_builtins": False,
+    }
+    for member in (
+        {"mcp_server_id": str(foreign.id)},
+        {"mcp_server_id": str(local.id), "tool_name": "desk_read"},
+    ):
+        assert (
+            admin_client.post(ROOT, json={**form, "members": [member]}).status_code
+            == 404
+        )
+    assert admin_client.post(ROOT, json={**form, "slug": "bad/path"}).status_code == 422
+    assert admin_client.post(ROOT, json={**form, "members": [{}]}).status_code == 422
+    form["members"] = [{"mcp_server_id": str(local.id), "tool_name": "read"}]
+    created = admin_client.post(ROOT, json=form)
+    assert created.status_code == 201
+    set_id = UUID(created.json()["id"])
+    assert admin_client.post(ROOT, json=form).status_code == 409
+    assert tool_sets.resolve(
+        db_session, test_user.account_id, set_id, "support"
+    ).allows(local.id, "read")
+    with pytest.raises(LookupError):
+        tool_sets.resolve(db_session, test_viewer_user.account_id, set_id, "support")
+    with pytest.raises(LookupError):
+        tool_sets.remove(db_session, test_viewer_user.account_id, set_id)
+    crud_mcp_tool.replace_inventory(db_session, server_id=local.id, tools=[])
+    db_session.commit()
+    assert admin_client.get(ROOT).json()[0]["members"] == []
+    form["members"] = [{"mcp_server_id": str(local.id)}]
+    assert admin_client.put(f"{ROOT}/{set_id}", json=form).status_code == 200
+    crud_mcp_server.remove(
+        db_session, id=local.id, account_id=str(test_user.account_id)
+    )
+    assert admin_client.get(ROOT).json()[0]["members"] == []
+
+
+def test_binding_lifecycle(
+    admin_client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+) -> None:
+    """Rotation and reconnection preserve bindings within the selected membership."""
+    set_id = admin_client.post(
+        ROOT, json={"name": "Support", "slug": "support"}
+    ).json()["id"]
+    binding = {"tool_set_id": set_id}
+    owned, other = (
+        crud_api_key.issue(
+            db_session,
+            obj_in={"account_id": u.account_id, "user_id": u.id, "name": "Support key"},
+        )[0]
+        for u in (test_user, test_viewer_user)
+    )
+    assert admin_client.put(f"{ROOT}/keys/{other.id}", json=binding).status_code == 404
+    assert (
+        admin_client.put(
+            f"{ROOT}/keys/{owned.id}", json={"tool_set_id": str(uuid4())}
+        ).status_code
+        == 404
+    )
+    assert admin_client.put(f"{ROOT}/keys/{owned.id}", json=binding).status_code == 204
+    from preloop.api.auth.jwt import _authenticate_with_api_key
+
+    db_session.refresh(owned)
+    with pytest.raises(HTTPException) as refused:
+        _authenticate_with_api_key(db_session, owned)
+    assert refused.value.status_code == 403
+    assert refused.value.detail["code"] == "tool_set_denied"
+    for user in (test_user, test_viewer_user):
+        crud_oauth_mcp_access_token.create(
+            db_session,
+            token=str(uuid4()),
+            client_id="desk",
+            user_id=user.id,
+            account_id=user.account_id,
+            scopes=[],
+        )
+    url = f"{ROOT}/clients/{test_user.id}/desk"
+    assert (
+        admin_client.put(
+            f"{ROOT}/clients/{test_viewer_user.id}/desk", json=binding
+        ).status_code
+        == 404
+    )
+    assert admin_client.put(url, json=binding).status_code == 204
+    oauth_mcp_connection.observe(
+        db_session,
+        account_id=test_user.account_id,
+        user_id=test_user.id,
+        client_id="desk",
+        tool_calls=1,
+    )
+    assert (
+        tool_sets.client_binding(
+            db_session, test_viewer_user.account_id, test_viewer_user.id, "desk"
+        )
+        is None
+    )
+    blocked = admin_client.delete(f"{ROOT}/{set_id}")
+    assert (
+        blocked.status_code == 409
+        and "Support key" in blocked.json()["detail"]
+        and "desk" in blocked.json()["detail"]
+    )
+    assert (
+        admin_client.delete(
+            f"/api/v1/connected-mcp-clients/{test_user.id}/desk"
+        ).status_code
+        == 204
+    )
+    assert (
+        admin_client.get("/api/v1/connected-mcp-clients").json()[0]["tool_set_id"]
+        == set_id
+    )
+    for path in (url, f"{ROOT}/keys/{owned.id}"):
+        assert admin_client.put(path, json={"tool_set_id": None}).status_code == 204
+    assert admin_client.delete(f"{ROOT}/{set_id}").status_code == 204
+
+
+@pytest.mark.asyncio
+async def test_dispatch_refuses_before_policy_and_replay(
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A flow key cannot dispatch a second upstream or replay a disallowed call."""
+    from preloop.models.db import session
+
+    monkeypatch.setattr(
+        session, "get_session_factory", lambda: lambda: nullcontext(db_session)
+    )
+    caller = UserContext(
+        str(test_user.id),
+        str(test_user.account_id),
+        "member",
+        allowed_flow_tools=["desk_read"],
+        api_key_id=str(uuid4()),
+    )
+    caller.tool_surface = tool_sets.ToolSurface(True, False, frozenset())
+    mcp = DynamicFastMCP("fixture")
+    mcp.set_user_context_provider(lambda: caller)
+    server(db_session, test_user)
+    result = await mcp.call_tool("desk_read", {})
+    assert result.is_error and "tool_set_denied" in result.content[0].text
+    result = await mcp.call_registered_tool_without_policy(
+        "desk_read", {}, account_id=caller.account_id
+    )
+    assert result.is_error
+    logs = crud_audit_log.get_by_account(
+        db_session, account_id=caller.account_id, reason_code="tool_set_denied"
+    )
+    assert len(logs) == 2 and all(
+        row.details["api_key_id"] == caller.api_key_id for row in logs
+    )
+    # Even if the prefix now resolves to another server, the final copied
+    # upstream identity must still pass the original selection.
+    caller.tool_surface = tool_sets.ToolSurface(
+        True, False, frozenset({(uuid4(), None)})
+    )
+    snapshot = GrantDispatchSnapshot(
+        caller.account_id, "desk_read", "Support", "read", {"server_id": str(uuid4())}
+    )
+    assert await mcp._tool_set_refusal(caller, "desk_read", snapshot)
+    caller.tool_set_unavailable = True
+    with pytest.raises(MCPError, match="Tool set unavailable"):
+        await mcp.list_tools()
+
+
+def test_key_and_client_wire_boundaries(
+    admin_client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercise the mounted transport and REST adapter with real scoped bearers."""
+    import json
+    from collections.abc import Iterator
+    from preloop.models.db import session
+    from preloop.services import dynamic_fastmcp, mcp_http, mcp_client_usage
+
+    connection = db_session.connection()
+
+    def factory() -> Session:
+        """Share the test transaction while the transport owns each checkout."""
+        return Session(bind=connection, join_transaction_mode="create_savepoint")
+
+    def get_db() -> Iterator[Session]:
+        with factory() as db:
+            yield db
+
+    monkeypatch.setattr(mcp_http, "get_db", get_db)
+    monkeypatch.setattr(dynamic_fastmcp, "get_db", get_db)
+    monkeypatch.setattr(session, "get_session_factory", lambda: factory)
+    monkeypatch.setattr(mcp_client_usage, "record_client_use", lambda *a, **kw: None)
+    monkeypatch.setattr(mcp_http, "record_client_use", lambda *a, **kw: None)
+    from mcp.types import TextContent
+    from preloop.services.mcp_client_pool import UpstreamToolContent
+
+    upstream = AsyncMock()
+    upstream.call_tool.return_value = UpstreamToolContent(
+        [TextContent(type="text", text="support result")], is_error=False
+    )
+    pool = AsyncMock()
+    pool.get_client.return_value = upstream
+    monkeypatch.setattr(dynamic_fastmcp, "get_mcp_client_pool", lambda: pool)
+    local = server(db_session, test_user)
+    form = {
+        "name": "Support",
+        "slug": "support",
+        "include_builtins": False,
+        "members": [{"mcp_server_id": str(local.id), "tool_name": "read"}],
+    }
+    set_id = admin_client.post(ROOT, json=form).json()["id"]
+    key, token = crud_api_key.issue(
+        db_session,
+        obj_in={
+            "name": "Support key",
+            "account_id": test_user.account_id,
+            "user_id": test_user.id,
+            "scopes": ["mcp:read", "mcp:write"],
+        },
+    )
+
+    def rpc(
+        path: str, method: str, bearer: str, name: str | None = None
+    ) -> dict[str, Any]:
+        version = "2026-07-28"
+        headers = {
+            "Host": "localhost",
+            "Authorization": "Bearer " + bearer,
+            "MCP-Protocol-Version": version,
+            "Mcp-Method": method,
+            "Accept": "application/json, text/event-stream",
+        }
+        params: dict[str, Any] = {
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": version,
+                "io.modelcontextprotocol/clientInfo": {
+                    "name": "fixture",
+                    "version": "1",
+                },
+                "io.modelcontextprotocol/clientCapabilities": {},
+            }
+        }
+        if name:
+            headers["Mcp-Name"] = name
+            params.update(name=name, arguments={})
+        response = admin_client.post(
+            path,
+            headers=headers,
+            json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+        )
+        assert response.status_code == 200
+        return envelope(response)
+
+    def envelope(response: Response) -> dict[str, Any]:
+        if response.headers["content-type"].startswith("text/event-stream"):
+            return next(
+                json.loads(line[5:])
+                for line in response.text.splitlines()
+                if line.startswith("data:")
+                and ('"result"' in line or '"error"' in line)
+            )
+        return response.json()
+
+    def names(path: str, bearer: str) -> set[str]:
+        return {
+            tool["name"] for tool in rpc(path, "tools/list", bearer)["result"]["tools"]
+        }
+
+    # The normal test app skips MCP lifespan so unrelated API tests do not
+    # start the transport. Run it on the app's own event loop for this test.
+    assert admin_client.portal is not None
+    with admin_client.portal.wrap_async_context_manager(
+        mcp_http.get_mcp_lifespan_manager()
+    ):
+        original = names("/mcp/v1", token)
+        assert "desk_read" in original and "export_policy" not in original
+        assert names("/mcp/sets/support", token) == {"desk_read"}
+        assert rpc("/mcp/sets/absent", "tools/list", token)["error"]["code"] == -32004
+        assert (
+            admin_client.put(
+                f"{ROOT}/keys/{key.id}", json={"tool_set_id": set_id}
+            ).status_code
+            == 204
+        )
+        assert names("/mcp", token) == {"desk_read"}
+        success = admin_client.post(
+            "/api/v1/tools/desk_read/exec",
+            headers={"Host": "localhost", "Authorization": "Bearer " + token},
+            json={},
+        )
+        assert success.status_code == 200
+        assert success.headers["content-type"].startswith(
+            ("application/json", "text/event-stream")
+        )
+        result = envelope(success)
+        assert result["id"] == 1 and not result["result"].get("isError")
+        assert "support result" in result["result"]["content"][0]["text"]
+        upstream.call_tool.assert_awaited_once()
+
+        assert (
+            admin_client.post(ROOT, json={"name": "Eng", "slug": "eng"}).status_code
+            == 201
+        )
+        assert rpc("/mcp/v1/sets/eng", "tools/list", token)["error"]["code"] == -32004
+        assert rpc("/mcp", "tools/call", token, "ask_user")["result"]["isError"]
+        reply = admin_client.post(
+            "/api/v1/tools/ask_user/exec",
+            headers={"Host": "localhost", "Authorization": "Bearer " + token},
+            json={},
+        )
+        assert reply.status_code == 200 and "tool_set_denied" in reply.text
+        rows = crud_audit_log.get_by_account(
+            db_session, account_id=test_user.account_id, reason_code="tool_set_denied"
+        )
+        assert len(rows) == 2
+        assert (
+            rpc("/mcp/v1/sets/eng", "tools/call", token, "desk_read")["error"]["code"]
+            == -32004
+        )
+        # An OAuth client is bound by the membership and registration, independent
+        # of access token rotation and the endpoint URL it configured.
+        oauth_token = uuid4().hex
+        crud_oauth_mcp_access_token.create(
+            db_session,
+            token=oauth_token,
+            account_id=test_user.account_id,
+            user_id=test_user.id,
+            client_id="tool-test",
+            scopes=[],
+        )
+        assert (
+            admin_client.put(
+                f"{ROOT}/clients/{test_user.id}/tool-test", json={"tool_set_id": set_id}
+            ).status_code
+            == 204
+        )
+        assert names("/mcp/v1", oauth_token) == {"desk_read"}
+        disabled = crud_tool_configuration.create(
+            db_session,
+            config_in=schemas.ToolConfigurationCreate(
+                account_id=str(test_user.account_id),
+                tool_name="desk_read",
+                tool_source="mcp",
+                mcp_server_id=str(local.id),
+                upstream_name="read",
+                is_enabled=False,
+            ),
+        )
+        assert names("/mcp/v1", oauth_token) == set()
+        assert rpc("/mcp", "tools/call", token, "desk_read")["result"]["isError"]
+        crud_tool_configuration.remove(
+            db_session, id=str(disabled.id), account_id=str(test_user.account_id)
+        )
+
+        assert (
+            admin_client.put(
+                f"{ROOT}/{set_id}", json={**form, "enabled": False}
+            ).status_code
+            == 200
+        )
+        assert names("/mcp/v1", token) == set()
+        assert names("/mcp/v1", oauth_token) == set()
+        assert rpc("/mcp/v1", "tools/call", oauth_token, "desk_read")["result"][
+            "isError"
+        ]
+        assert (
+            admin_client.put(
+                f"{ROOT}/keys/{key.id}", json={"tool_set_id": None}
+            ).status_code
+            == 204
+        )
+        assert names("/mcp/v1", token) == original
+
+
+def test_held_approval_rechecks_binding_and_route(
+    admin_client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A prior grant cannot outlive revocation, disablement, or a narrower binding."""
+    from preloop.services import tool_set_access
+
+    monkeypatch.setattr(
+        tool_set_access, "get_session_factory", lambda: lambda: nullcontext(db_session)
+    )
+    local = server(db_session, test_user)
+    form = {
+        "name": "Support",
+        "slug": "support",
+        "include_builtins": True,
+        "members": [{"mcp_server_id": str(local.id)}],
+    }
+    set_id = admin_client.post(ROOT, json=form).json()["id"]
+    key, _ = crud_api_key.issue(
+        db_session,
+        obj_in={
+            "name": "Support",
+            "account_id": test_user.account_id,
+            "user_id": test_user.id,
+        },
+    )
+    binding = {"tool_set_id": set_id}
+    assert admin_client.put(f"{ROOT}/keys/{key.id}", json=binding).status_code == 204
+    caller = UserContext(
+        str(test_user.id), str(test_user.account_id), "member", api_key_id=str(key.id)
+    )
+
+    def allowed() -> bool:
+        return tool_set_access.recheck_after_approval(
+            caller, "desk_read", "mcp", str(local.id), "read"
+        )
+
+    assert allowed()
+    assert not tool_set_access.recheck_after_approval(
+        caller, "ask_user", "mcp", None, None
+    )
+    assert (
+        admin_client.put(
+            f"{ROOT}/{set_id}", json={**form, "enabled": False}
+        ).status_code
+        == 200
+    )
+    assert not allowed()
+    assert admin_client.put(f"{ROOT}/{set_id}", json=form).status_code == 200
+    other = admin_client.post(ROOT, json={"name": "Empty", "slug": "empty"}).json()[
+        "id"
+    ]
+    assert (
+        admin_client.put(
+            f"{ROOT}/keys/{key.id}", json={"tool_set_id": other}
+        ).status_code
+        == 204
+    )
+    assert not allowed()
+    caller.api_key_id = str(uuid4())
+    assert not allowed()
+    caller.api_key_id = None
+    caller.oauth_client_id = "support-app"
+    token = crud_oauth_mcp_access_token.create(
+        db_session,
+        token=uuid4().hex,
+        client_id=caller.oauth_client_id,
+        account_id=test_user.account_id,
+        user_id=test_user.id,
+        scopes=[],
+    )
+    caller.oauth_token_id = token.id
+    assert (
+        admin_client.put(
+            f"{ROOT}/clients/{test_user.id}/support-app", json=binding
+        ).status_code
+        == 204
+    )
+    assert allowed()
+    crud_oauth_mcp_access_token.revoke(db_session, obj=token)
+    assert not allowed()
+    assert (
+        len(
+            crud_audit_log.get_by_account(
+                db_session, account_id=caller.account_id, reason_code="tool_set_denied"
+            )
+        )
+        == 5
+    )
+    caller.oauth_client_id = None
+    caller.api_key_id = str(key.id)
+    assert (
+        admin_client.put(
+            f"{ROOT}/keys/{key.id}", json={"tool_set_id": None}
+        ).status_code
+        == 204
+    )
+    assert allowed()
+    crud_user.update(db_session, db_obj=test_user, obj_in={"is_active": False})
+    assert not allowed()
+
+
+@pytest.mark.asyncio
+async def test_unbound_builtin_enablement_rechecked_after_approval(
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Replaying an unbound approval observes a later disable and builtin defaults."""
+    from preloop.models.db import session
+    from preloop.services import tool_set_access
+
+    caller = UserContext(str(test_user.id), str(test_user.account_id), "member")
+    mcp = DynamicFastMCP("fixture")
+    mcp.set_user_context_provider(lambda: caller)
+    monkeypatch.setattr(
+        tool_set_access, "get_session_factory", lambda: lambda: nullcontext(db_session)
+    )
+
+    async def read(query: Callable[[Session], bool]) -> bool:
+        return query(db_session)
+
+    @asynccontextmanager
+    async def db() -> AsyncIterator[MagicMock]:
+        yield MagicMock(run_sync=read)
+
+    monkeypatch.setattr(session, "get_async_db_session", db)
+    name = "ask_user"
+    assert await mcp._approval_replay_denial(caller.account_id, name, {}) is None
+    assert tool_set_access.recheck_after_approval(caller, name, "builtin", None, None)
+    caller.allowed_flow_tools = ["send_note", "export_policy"]
+    assert tool_set_access.recheck_after_approval(
+        caller, "send_note", "builtin", None, None
+    )
+    crud_tool_configuration.create(
+        db_session,
+        config_in=schemas.ToolConfigurationCreate(
+            account_id=caller.account_id,
+            tool_source="builtin",
+            tool_name=name,
+            is_enabled=False,
+        ),
+    )
+    for disabled in (name, "export_policy"):
+        assert not tool_set_access.recheck_after_approval(
+            caller, disabled, "builtin", None, None
+        )
+        assert "disabled" in await mcp._approval_replay_denial(
+            caller.account_id, disabled, {}
+        )

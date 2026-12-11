@@ -10340,6 +10340,266 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/tools/{tool_name}/exec:
+    post:
+      tags:
+      - Tools
+      summary: Execute Tool
+      description: Execute with the presented bearer and return the MCP response envelope.
+      operationId: execute_tool_api_v1_tools__tool_name__exec_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: tool_name
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-zA-Z0-9_.-]{1,128}$
+          title: Tool Name
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+              title: Arguments
+      responses:
+        '200':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/tool-sets:
+    get:
+      tags:
+      - Tool sets
+      summary: List Sets
+      description: List the account's sets.
+      operationId: list_sets_api_v1_tool_sets_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/SetView'
+                type: array
+                title: Response List Sets Api V1 Tool Sets Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+    post:
+      tags:
+      - Tool sets
+      summary: Create Set
+      description: Create a named tool set.
+      operationId: create_set_api_v1_tool_sets_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetInput'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SetView'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/tool-sets/{set_id}:
+    put:
+      tags:
+      - Tool sets
+      summary: Replace Set
+      description: Replace a set's selection and endpoint settings.
+      operationId: replace_set_api_v1_tool_sets__set_id__put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: set_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Set Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetInput'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SetView'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    delete:
+      tags:
+      - Tool sets
+      summary: Delete Set
+      description: Delete an unbound set.
+      operationId: delete_set_api_v1_tool_sets__set_id__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: set_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Set Id
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/tool-sets/keys/{key_id}:
+    put:
+      tags:
+      - Tool sets
+      summary: Bind Key
+      description: Bind or unbind one account key.
+      operationId: bind_key_api_v1_tool_sets_keys__key_id__put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: key_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Key Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Binding'
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/tool-sets/clients/{user_id}/{client_id}:
+    put:
+      tags:
+      - Tool sets
+      summary: Bind Client
+      description: Bind or unbind one account sign-in connection.
+      operationId: bind_client_api_v1_tool_sets_clients__user_id___client_id__put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: User Id
+      - name: client_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Client Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Binding'
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/connected-mcp-clients:
     get:
       tags:
@@ -39726,6 +39986,12 @@ components:
             format: date-time
           - type: 'null'
           title: Last Used At
+        tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Set Id
         managed_agent_id:
           anyOf:
           - type: string
@@ -43224,6 +43490,19 @@ components:
       - by_status
       title: BatchRollup
       description: Aggregate metrics over the executions of one batch.
+    Binding:
+      properties:
+        tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Set Id
+      type: object
+      required:
+      - tool_set_id
+      title: Binding
+      description: A null identifier explicitly clears the credential ceiling.
     BitbucketDCWebhookRegisterRequest:
       properties:
         repository:
@@ -47653,6 +47932,12 @@ components:
             format: date-time
           - type: 'null'
           title: Last Use
+        tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Set Id
         tool_calls:
           type: integer
           title: Tool Calls
@@ -64322,6 +64607,25 @@ components:
       - clock
       title: MediaTiming
       description: Wall clock at media t=0, optionally supplemented by exact offsets.
+    Member:
+      properties:
+        mcp_server_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Mcp Server Id
+        tool_name:
+          anyOf:
+          - type: string
+            maxLength: 255
+            minLength: 1
+          - type: 'null'
+          title: Tool Name
+      type: object
+      title: Member
+      description: Use a null tool name for a whole server and a null server for a
+        built-in.
     MemberMachineCredential:
       properties:
         api_key_id:
@@ -76393,6 +76697,91 @@ components:
         ``chunk_index`` names the piece of it, so a console or a CLI can open the
 
         session at that turn rather than at the top.'
+    SetInput:
+      properties:
+        name:
+          type: string
+          maxLength: 100
+          minLength: 1
+          title: Name
+        slug:
+          type: string
+          maxLength: 80
+          minLength: 1
+          pattern: ^[a-z0-9]+(?:-[a-z0-9]+)*$
+          title: Slug
+        description:
+          type: string
+          maxLength: 4000
+          title: Description
+          default: ''
+        enabled:
+          type: boolean
+          title: Enabled
+          default: true
+        include_builtins:
+          type: boolean
+          title: Include Builtins
+          default: true
+        members:
+          items:
+            $ref: '#/components/schemas/Member'
+          type: array
+          title: Members
+      type: object
+      required:
+      - name
+      - slug
+      title: SetInput
+      description: Full replacement form, committed in one transaction.
+    SetView:
+      properties:
+        name:
+          type: string
+          maxLength: 100
+          minLength: 1
+          title: Name
+        slug:
+          type: string
+          maxLength: 80
+          minLength: 1
+          pattern: ^[a-z0-9]+(?:-[a-z0-9]+)*$
+          title: Slug
+        description:
+          type: string
+          maxLength: 4000
+          title: Description
+          default: ''
+        enabled:
+          type: boolean
+          title: Enabled
+          default: true
+        include_builtins:
+          type: boolean
+          title: Include Builtins
+          default: true
+        members:
+          items:
+            $ref: '#/components/schemas/Member'
+          type: array
+          title: Members
+        id:
+          type: string
+          format: uuid
+          title: Id
+        bound_callers:
+          items:
+            type: string
+          type: array
+          title: Bound Callers
+      type: object
+      required:
+      - name
+      - slug
+      - id
+      - bound_callers
+      title: SetView
+      description: Saved set and display names of callers that would prevent deletion.
     SettingChange:
       properties:
         field:
