@@ -54,6 +54,7 @@ export class ToolSetsPanel extends LitElement {
   @state() private error = '';
   @state() private selected: ToolSet | null = null;
   @state() private creating = false;
+  @state() private showIntroduction = false;
   @state() private dirty = false;
   @state() private assigning: ToolSet | null = null;
   @state() private callers: Caller[] = [];
@@ -174,7 +175,17 @@ export class ToolSetsPanel extends LitElement {
       [role='alert'] {
         color: var(--sl-color-danger-600);
       }
+      .about-gateways {
+        display: none;
+      }
       @media (max-width: 640px) {
+        .about-gateways {
+          display: inline-block;
+        }
+        .introduction:not(.expanded) {
+          display: none;
+        }
+
         .list {
           overflow-x: auto;
         }
@@ -732,6 +743,14 @@ export class ToolSetsPanel extends LitElement {
             <option value="+">+ New gateway</option>
           </select></label
         >
+        <sl-button
+          class="about-gateways"
+          size="small"
+          aria-controls="gateway-introduction"
+          aria-expanded=${this.showIntroduction}
+          @click=${() => (this.showIntroduction = !this.showIntroduction)}
+          >About gateways</sl-button
+        >
         ${
           selected
             ? html`<div class="actions">
@@ -747,13 +766,18 @@ export class ToolSetsPanel extends LitElement {
             : nothing
         }
       </header>
-      <p>
-        A gateway groups tools from selected servers and can add its own rules.
-        A support gateway can read issues and reply. An investigation gateway
-        can read issues and search other servers while blocking writes. Only an
-        assignment is a hard limit.
-      </p>
-      ${!this.sets?.length && this.sets ? html`<p>Default is your account endpoint. Choose <strong>+ New gateway</strong> to give a group its own tools and rules.</p>` : nothing}
+      <div
+        id="gateway-introduction"
+        class="introduction ${this.showIntroduction ? 'expanded' : ''}"
+      >
+        <p>
+          A gateway groups tools from selected servers and can add its own
+          rules. A support gateway can read issues and reply. An investigation
+          gateway can read issues and search other servers while blocking
+          writes. Only an assignment is a hard limit.
+        </p>
+        ${!this.sets?.length && this.sets ? html`<p>Default is your account endpoint. Choose <strong>+ New gateway</strong> to give a group its own tools and rules.</p>` : nothing}
+      </div>
       ${this.error && !this.draft && !this.assigning ? html`<p role="alert">${this.error}</p>` : nothing}
       ${
         selected && !this.creating
