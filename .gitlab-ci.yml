@@ -425,7 +425,7 @@ test:unit:preloop-endpoints-extra:
 test:unit:cli:
   stage: test
   needs: []
-  image: golang:1.26-alpine
+  image: golang:1.26.12-alpine
   before_script:
     # python3 runs the private-runner result export the CLI tests execute.
     - apk add --no-cache gcc musl-dev bash python3
@@ -872,7 +872,7 @@ test:integration:cli-onboard:
   when: manual
   needs:
     - deploy:test
-  image: golang:1.26-alpine
+  image: golang:1.26.12-alpine
   variables:
     # Telemetry opt-out is mandatory for every test run.
     PRELOOP_DISABLE_TELEMETRY: "true"
