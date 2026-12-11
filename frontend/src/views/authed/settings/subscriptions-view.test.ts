@@ -375,6 +375,44 @@ describe('SubscriptionsView', () => {
     expect(text(el)).not.to.contain('No subscription logins yet');
   });
 
+  // protects: org-route seats / fails_when: an enrolled seat without traffic is hidden / no_claim: its quota.
+  it('marks a Claude organization seat with no usage routed', async () => {
+    stub({
+      subscriptions: [],
+      provider_subscriptions: [
+        {
+          id: 'claude-org:conn',
+          provider_label: 'Claude',
+          plan_label: 'Example Team',
+          seats: [
+            {
+              id: 'claude-org-device:dev',
+              email: 'jane.doe@example.com',
+              login_ids: [],
+              identity_source: 'claimed',
+              assigned_user: { id: 'u1', name: 'Jane Doe' },
+              source: 'claude_org',
+              usage_status: 'no_usage_routed',
+              device_count: 2,
+            },
+          ],
+        },
+      ],
+      providers: PROVIDERS,
+    });
+    const el = await fixture<SubscriptionsView>(
+      html`<subscriptions-view></subscriptions-view>`
+    );
+    await waitUntil(() => text(el).includes('Cursor publishes'));
+    const row = el.shadowRoot!.querySelector(
+      '[data-seat="claude-org-device:dev"]'
+    );
+    expect(row?.querySelector('[data-no-usage-routed]')).to.exist;
+    expect(row?.textContent).to.contain('2 enrolled devices');
+    expect(row?.textContent).to.contain('Jane Doe');
+    expect(row?.textContent).not.to.contain('No quota reported yet');
+  });
+
   async function renderQuotaFixture(
     windows: Record<string, unknown>[],
     idleDays: number | null = null,

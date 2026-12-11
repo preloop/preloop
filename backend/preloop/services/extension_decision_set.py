@@ -23,6 +23,12 @@ the account's extension approvals, their pins and the account's
   most often one built into Claude Code (``general-purpose``, ``/help``),
   which no approval list names. A new definition is denied from the first
   report that lists it (a config change triggers one within a minute).
+  Before that report, the JSON form's ``undecided_local: deny`` tells the
+  CLI layer to deny a call that resolves to a skill, command or subagent
+  definition on disk that the set does not name, so a teammate's freshly
+  installed skill is blocked on its first use too.
+* Once the device enrolled, its CLI layer reports with the device's runner
+  under a profile reference of its own; those rows count as this device's.
 
 Reasons name the organization and never carry an admin's note.
 
@@ -102,6 +108,8 @@ class DecisionSet:
         unknown: Policy for extensions with no entry.
         truncated: Whether entries were cut.
         revision: ``sha256:<hex>``.
+        block: Whether Block is on, so the CLI layer denies a local
+            definition the set does not name yet (JSON form).
         generated: Build time.
     """
 
@@ -109,6 +117,7 @@ class DecisionSet:
     unknown: str
     truncated: bool
     revision: str
+    block: bool = False
     generated: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
 
@@ -132,7 +141,9 @@ def _lines(entries: list[Entry]) -> list[str]:
     return [f"{e.kind}\t{e.extension_id}\t{e.decision}\t{e.reason}" for e in entries]
 
 
-def _revision(entries: list[Entry], unknown: str, truncated: bool) -> str:
+def _revision(
+    entries: list[Entry], unknown: str, truncated: bool, block: bool = False
+) -> str:
     header = f"{HEADER}\tunknown={unknown}" + ("\ttruncated=1" if truncated else "")
     body = "\n".join([header, *_lines(entries)]) + "\n"
     # Include the JSON verdict so older caches cannot retain an allow that
@@ -144,7 +155,11 @@ def _revision(entries: list[Entry], unknown: str, truncated: bool) -> str:
         ],
         separators=(",", ":"),
     )
-    digest = hashlib.sha256((body + "#pins " + json_fields).encode("utf-8")).hexdigest()
+    # Block changes the JSON form even when no entry does (a device that
+    # reported nothing yet), so a cached set must not survive the switch.
+    tail = "\n#undecided_local deny" if block else ""
+    material = body + "#pins " + json_fields + tail
+    digest = hashlib.sha256(material.encode("utf-8")).hexdigest()
     return f"sha256:{digest}"
 
 
@@ -203,13 +218,7 @@ def build(
         approval_ids=[row.id for row in approvals if row.approval_state == "approved"],
     )
     reported: dict[tuple[str, str], list[Any]] = {}
-    for row in crud_discovered_extension.present_for_profile(
-        db,
-        account_id=device.account_id,
-        fingerprint=device_fingerprint(device),
-        profile_ref=device.user_ref,
-        agent_kind=AGENT_KIND,
-    ):
+    for row in _reported_rows(db, device):
         reported.setdefault((row.extension_kind, row.extension_id), []).append(row)
 
     entries: list[Entry] = []
@@ -241,8 +250,47 @@ def build(
         entries=entries,
         unknown=UNKNOWN_POLICY,
         truncated=truncated,
-        revision=_revision(entries, UNKNOWN_POLICY, truncated),
+        revision=_revision(entries, UNKNOWN_POLICY, truncated, block=True),
+        block=True,
     )
+
+
+def _reported_rows(db: Session, device: models.ClaudeOrgDevice) -> list[Any]:
+    """Present rows this device reported, from either layer.
+
+    Before enrollment the plugin layer reports under the device's
+    ``user_ref``. Once enrolled, those rows are retired and the CLI layer
+    reports with the device's runner under its own profile reference, so
+    rows last reported by that runner count as well.
+
+    Args:
+        db: Database session.
+        device: The device asking.
+
+    Returns:
+        Present rows, each once.
+    """
+    fingerprint = device_fingerprint(device)
+    rows = {
+        row.id: row
+        for row in crud_discovered_extension.present_for_profile(
+            db,
+            account_id=device.account_id,
+            fingerprint=fingerprint,
+            profile_ref=device.user_ref,
+            agent_kind=AGENT_KIND,
+        )
+    }
+    if device.workstation_fingerprint and device.runner_id:
+        for row in crud_discovered_extension.present_from_source(
+            db,
+            account_id=device.account_id,
+            fingerprint=device.workstation_fingerprint,
+            source_ref=device.runner_id,
+            agent_kind=AGENT_KIND,
+        ):
+            rows.setdefault(row.id, row)
+    return list(rows.values())
 
 
 def _undecided(
@@ -336,6 +384,7 @@ def render_json(decisions: DecisionSet) -> dict[str, Any]:
         "unknown": decisions.unknown,
         "generated": decisions.generated.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "truncated": decisions.truncated,
+        "undecided_local": "deny" if decisions.block else "allow",
         "entries": [
             {
                 "kind": e.kind,

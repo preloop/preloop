@@ -51,9 +51,14 @@ async def test_removal_records_actor_and_revocation_before_commit(
     remove = MagicMock()
     monkeypatch.setattr(endpoints.crud_audit_log, "log_action", audit)
     monkeypatch.setattr(endpoints.crud_managed_agent, "remove_registry_entry", remove)
+    purge = MagicMock(return_value=0)
+    monkeypatch.setattr(
+        endpoints.crud_api_key, "delete_retired_keys_for_managed_agent", purge
+    )
     monkeypatch.setattr(endpoints, "emit_account_event", lambda *a: None)
     db.attach_mock(audit, "audit")
     db.attach_mock(remove, "remove")
+    db.attach_mock(purge, "purge")
 
     await inspect.unwrap(endpoints.delete_account_managed_agent)(
         agent_id=str(agent.id),
@@ -85,9 +90,13 @@ async def test_removal_records_actor_and_revocation_before_commit(
         "release",
         "audit",
         "remove",
+        "purge",
         "commit",
     ]
     remove.assert_called_once_with(db, agent=agent, commit=False)
+    purge.assert_called_once_with(
+        db, account_id=account.id, managed_agent_id=str(agent.id)
+    )
 
 
 @pytest.mark.asyncio

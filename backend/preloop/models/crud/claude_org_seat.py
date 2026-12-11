@@ -71,6 +71,63 @@ def observed_seats(
     return [dict(row) for row in rows]
 
 
+def enrolled_seats(db: Session, account_id: UUID) -> list[dict[str, Any]]:
+    """Seats the account's Claude organization connections know from enrolled devices.
+
+    Devices report a seat email through the plugin whether or not model
+    routing sends their traffic through the gateway, so these seats exist
+    even when the gateway never saw them. Rejected and offboarded devices
+    and devices without an email are left out; devices of one connection
+    that claim the same email form one seat.
+
+    Args:
+        db: Database session.
+        account_id: Owning account.
+
+    Returns:
+        One dict per (connection, lowercased email) with ``connection_id``,
+        ``connection_name``, ``email``, ``device_id`` (the most recently seen
+        device), ``member_user_id``, ``verified``, ``device_count`` and
+        ``last_seen_at``, most recently seen first.
+    """
+    device, connection = models.ClaudeOrgDevice, models.ClaudeOrgConnection
+    rows = db.execute(
+        select(device, connection.name)
+        .join(connection, connection.id == device.connection_id)
+        .where(
+            device.account_id == account_id,
+            connection.account_id == account_id,
+            device.seat_email.is_not(None),
+            device.identity_state != "rejected",
+            device.bootstrap_state.not_in(("offboarded", "offboarding")),
+        )
+        .order_by(device.last_seen_at.desc(), device.id)
+    ).all()
+    seats: dict[tuple[UUID, str], dict[str, Any]] = {}
+    for row, name in rows:
+        email = normalize_email(row.seat_email)
+        if not email:
+            continue
+        seat = seats.setdefault(
+            (row.connection_id, email),
+            {
+                "connection_id": row.connection_id,
+                "connection_name": name,
+                "email": email,
+                "device_id": row.id,
+                "member_user_id": None,
+                "verified": False,
+                "device_count": 0,
+                "last_seen_at": row.last_seen_at,
+            },
+        )
+        seat["device_count"] += 1
+        seat["verified"] = seat["verified"] or row.identity_state == "verified"
+        if seat["member_user_id"] is None:
+            seat["member_user_id"] = row.member_user_id
+    return list(seats.values())
+
+
 def pending_invitations(
     db: Session, connection: models.ClaudeOrgConnection
 ) -> list[models.UserInvitation]:

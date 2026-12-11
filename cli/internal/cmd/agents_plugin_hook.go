@@ -99,13 +99,17 @@ type pluginHookEntry struct {
 // pluginHookDecisions is ~/.preloop/org-bootstrap/decisions.json: the JSON
 // decision set as served, with its ETag and when it was last confirmed.
 type pluginHookDecisions struct {
-	Schema    string            `json:"schema"`
-	Revision  string            `json:"revision"`
-	Unknown   string            `json:"unknown"`
-	Truncated bool              `json:"truncated"`
-	Entries   []pluginHookEntry `json:"entries"`
-	ETag      string            `json:"etag,omitempty"`
-	FetchedAt time.Time         `json:"fetched_at"`
+	Schema    string `json:"schema"`
+	Revision  string `json:"revision"`
+	Unknown   string `json:"unknown"`
+	Truncated bool   `json:"truncated"`
+	// UndecidedLocal is "deny" under Block: a call that resolves to a local
+	// skill, command or subagent definition no entry names is denied, so a
+	// definition installed since the last report is blocked on first use.
+	UndecidedLocal string            `json:"undecided_local,omitempty"`
+	Entries        []pluginHookEntry `json:"entries"`
+	ETag           string            `json:"etag,omitempty"`
+	FetchedAt      time.Time         `json:"fetched_at"`
 
 	index map[string][]int
 }
@@ -337,7 +341,8 @@ func pluginHookTarget(call pluginHookCall) ([]string, string) {
 type pluginHookVerdict struct {
 	Deny   bool
 	Reason string
-	// Code is the fixed log reason: matched, unknown, unchecked, pin.
+	// Code is the fixed log reason: matched, unknown, unchecked, pin,
+	// undecided.
 	Code string
 }
 
@@ -420,10 +425,44 @@ func evaluatePluginHookCall(env pluginHookEnv, deps pluginHookDeps, call pluginH
 	if decisions.Truncated {
 		return unchecked()
 	}
+	// Only a complete set can say nobody decided on a name: a truncated one
+	// may have cut that name's plain allow.
+	if decisions.UndecidedLocal == "deny" {
+		if reason, ok := pluginHookUndecidedLocal(env, deps, call, kinds, id); ok {
+			return pluginHookVerdict{Deny: true, Reason: reason, Code: "undecided"}
+		}
+	}
 	if decisions.Unknown == "deny" {
 		return pluginHookVerdict{Deny: true, Reason: pluginHookUnknownReason, Code: "unknown"}
 	}
 	return pluginHookVerdict{Code: "unknown"}
+}
+
+// pluginHookUndecidedLabels name each kind as
+// preloop.services.extension_runtime_deny.KIND_LABELS does.
+var pluginHookUndecidedLabels = map[string]string{"skill": "skill", "command": "command", "subagent": "custom subagent"}
+
+// pluginHookUndecidedLocal reports whether a call no entry names resolves to a
+// skill, command or subagent definition on disk, which under Block is an
+// undecided extension the device has not reported yet. Names with no local
+// definition (built-ins such as general-purpose or /help) and definitions a
+// plugin provides ("plugin:name", governed through the plugin) are left to the
+// unknown policy. The reason matches the server's undecided wording.
+func pluginHookUndecidedLocal(env pluginHookEnv, deps pluginHookDeps, call pluginHookCall, kinds []string, id string) (string, bool) {
+	if strings.Contains(id, ":") || deps.resolve == nil {
+		return "", false
+	}
+	project := claudeProjectDir(call.Cwd)
+	for _, kind := range kinds {
+		label, ok := pluginHookUndecidedLabels[kind]
+		if !ok {
+			continue
+		}
+		if _, found := pluginHookDefinitionHash(env, deps, project, kind, id); found {
+			return "Blocked by Preloop: the " + label + " '" + id + "' has not been reviewed for this account yet, and this account blocks extensions nobody has approved.", true
+		}
+	}
+	return "", false
 }
 
 // pluginHookPinCheck hashes the definition an allowed, pinned entry names and

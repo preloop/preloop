@@ -10,6 +10,8 @@ from preloop.models import models
 
 IDLE_AFTER_DAYS = 14
 WindowState = Literal["current", "recent", "stale", "reset"]
+SeatUsageStatus = Literal["routed", "no_usage_routed"]
+SeatSource = Literal["gateway", "claude_org"]
 
 
 class SubscriptionQuotaWindow(BaseModel):
@@ -88,6 +90,25 @@ class ProviderSeatRead(BaseModel):
     windows: list[SubscriptionQuotaWindow] = Field(default_factory=list)
     login_ids: list[str] = Field(
         default_factory=list, description="Credential secret reference ids."
+    )
+    source: SeatSource = Field(
+        default="gateway",
+        description=(
+            "'gateway' when learned from a stored login or proxied traffic; "
+            "'claude_org' when known only from devices enrolled through a "
+            "Claude organization connection."
+        ),
+    )
+    usage_status: SeatUsageStatus = Field(
+        default="routed",
+        description=(
+            "'no_usage_routed' when the seat is known but none of its usage "
+            "passes through the gateway, so no quota can be read."
+        ),
+    )
+    device_count: int = Field(
+        default=0,
+        description="Enrolled Claude organization devices claiming this seat.",
     )
 
 

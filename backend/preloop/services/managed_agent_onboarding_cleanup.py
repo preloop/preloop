@@ -333,7 +333,11 @@ def remove_agent_registry_entry(
         Number of API keys deactivated.
     """
     revoked = deactivate_agent_keys(db, account_id=account_id, agent=agent)
+    agent_id = str(agent.id)
     crud_managed_agent.remove_registry_entry(db, agent=agent, commit=False)
+    crud_api_key.delete_retired_keys_for_managed_agent(
+        db, account_id=account_id, managed_agent_id=agent_id
+    )
     return revoked
 
 

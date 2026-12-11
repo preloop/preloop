@@ -3030,6 +3030,11 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 		}
 	}
 	if local.Clean {
+		if err := removeOffboardLeftovers(agent); err != nil {
+			fmt.Printf("  Warning: some local Preloop files could not be removed: %v\n", err)
+		}
+	}
+	if local.Clean {
 		fmt.Printf("✓ Offboarded %s\n", resolveAgentDisplayName(agent))
 	} else {
 		fmt.Printf("✗ %s is NOT offboarded on this machine; the Preloop side was removed.\n", resolveAgentDisplayName(agent))

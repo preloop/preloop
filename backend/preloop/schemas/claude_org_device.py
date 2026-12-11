@@ -385,6 +385,13 @@ class DecisionSetJson(BaseModel):
     unknown: str
     generated: datetime
     truncated: bool
+    undecided_local: Literal["allow", "deny"] = Field(
+        default="allow",
+        description=(
+            "Under Block, deny a call that resolves to a local skill, command "
+            "or subagent definition this set does not name yet."
+        ),
+    )
     entries: list[DecisionEntry]
 
 

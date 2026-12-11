@@ -425,12 +425,38 @@ export class SubscriptionsView extends LitElement {
           : last,
       undefined
     );
+    const unrouted = seat.usage_status === 'no_usage_routed';
+    const devices = seat.device_count ?? 0;
     return html`<tr data-seat=${seat.id}>
-      <td>Provider seat</td>
+      <td>
+        ${
+          seat.source === 'claude_org'
+            ? html`<div class="stack">
+                <span>Claude organization seat</span>
+                <span class="muted"
+                  >${`${devices} enrolled ${devices === 1 ? 'device' : 'devices'}`}</span
+                >
+              </div>`
+            : 'Provider seat'
+        }
+      </td>
       <td><span class="muted">—</span></td>
       <td class="owner">${this.renderSeatOwner(seat)}</td>
       <td>
-        ${windows.length ? this.renderWindows(windows, latest?.source) : html`<span class="muted">No quota reported yet.</span>`}
+        ${
+          unrouted
+            ? html`<sl-badge
+                class="chip"
+                variant="neutral"
+                pill
+                data-no-usage-routed
+                title="Model routing is off for this seat, so the gateway sees none of its usage."
+                >No usage routed</sl-badge
+              >`
+            : windows.length
+              ? this.renderWindows(windows, latest?.source)
+              : html`<span class="muted">No quota reported yet.</span>`
+        }
       </td>
       <td>${this.renderReading(latest)}</td>
     </tr>`;

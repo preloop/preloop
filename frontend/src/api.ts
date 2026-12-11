@@ -11106,6 +11106,10 @@ export interface ProviderSubscriptionSeat {
   identity_source: string;
   windows?: SubscriptionQuotaWindow[];
   login_ids: string[];
+  /** 'claude_org' when known only from enrolled Claude organization devices. */
+  source?: 'gateway' | 'claude_org';
+  usage_status?: 'routed' | 'no_usage_routed';
+  device_count?: number;
 }
 
 export interface ProviderSubscription {

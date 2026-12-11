@@ -1461,6 +1461,62 @@ describe('Compliance view', () => {
     expect(text).not.to.contain('recorded, not blocked');
   });
 
+  it('re-reads the enforcement state when the tab becomes visible', async () => {
+    // protects=a Block turned on elsewhere (another tab, the API) shows on
+    // return to this tab; fails_when=the card keeps "Runtime denial Off"
+    // from the first load; no_claim=server policy storage.
+    let deny = false;
+    const el = await render(
+      deps({
+        enforcement: async () => ({ runtimeDenial: deny, delivery: null }),
+      })
+    );
+    const text = () =>
+      el
+        .shadowRoot!.querySelector('[data-testid="stat-enforcement"]')!
+        .textContent!.replace(/\s+/g, ' ');
+    expect(text()).to.contain('Runtime denial Off');
+    deny = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitUntil(() => text().includes('Runtime denial On'));
+  });
+
+  it('keeps a return refresh over a slower first load', async () => {
+    // protects=the enforcement read on return wins over the first load that
+    // was still in flight; fails_when=the first load resolves last and puts
+    // "Runtime denial Off" back after the refresh showed On; no_claim=none.
+    let release: (value: unknown) => void = () => undefined;
+    const slow = new Promise((resolve) => (release = resolve));
+    let calls = 0;
+    const el = await fixture<ComplianceView>(
+      html`<compliance-view
+        .deps=${deps({
+          enforcement: async () => {
+            calls += 1;
+            if (calls === 1) {
+              await slow;
+              return { runtimeDenial: false, delivery: null };
+            }
+            return { runtimeDenial: true, delivery: null };
+          },
+        })}
+      ></compliance-view>`
+    );
+    await waitUntil(() => calls === 1, 'first load asks');
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitUntil(() => calls === 2, 'return refresh asks');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    release(undefined);
+    await waitUntil(
+      () => el.shadowRoot?.querySelector('[data-testid="stat-enforcement"]'),
+      'summary renders'
+    );
+    const text = el
+      .shadowRoot!.querySelector('[data-testid="stat-enforcement"]')!
+      .textContent!.replace(/\s+/g, ' ');
+    expect(text).to.contain('Runtime denial On');
+  });
+
   it('states runtime denial and overlay delivery separately', async () => {
     // protects=the summary card agrees with a Block policy that refuses
     // calls; fails_when=the card says "Off" because the overlay is not

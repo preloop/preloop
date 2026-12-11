@@ -69,7 +69,8 @@ def _compose(sections: list[str], **overrides: Any) -> composer.ComposedBlock:
 def test_tools_and_discovery_have_exactly_their_keys() -> None:
     """protects=criterion 1: tools plus discovery yields managedMcpServers,
     extraKnownMarketplaces, enabledPlugins, pluginConfigs and the sync-install
-    variable, with the plugin options url, org, enroll and rev;
+    variable, with the plugin options url, org and rev and the enrollment
+    key once, in env;
     fails_when=a key is missing, an extra key (routing env, overlay) leaks in,
     or the output is not JSON-serialisable;
     no_claim=that claude.ai accepts the block (criterion 10 live run)."""
@@ -86,7 +87,9 @@ def test_tools_and_discovery_have_exactly_their_keys() -> None:
     assert settings["env"] == {
         "CLAUDE_CODE_SYNC_PLUGIN_INSTALL": "1",
         "PRELOOP_ORG_HOOKS": "1",
+        "PRELOOP_ORG_ENROLL": KEY,
     }
+    assert json.dumps(settings).count(KEY) == 1
     assert set(settings["hooks"]) == {
         "SessionStart",
         "PreToolUse",
@@ -105,7 +108,6 @@ def test_tools_and_discovery_have_exactly_their_keys() -> None:
     assert settings["pluginConfigs"]["preloop@preloop"]["options"] == {
         "url": BASE,
         "org": CONNECTION,
-        "enroll": KEY,
         "rev": block.revision,
     }
     discovery = next(s for s in block.sections if s.id == "discovery")
@@ -116,11 +118,12 @@ def test_tools_and_discovery_have_exactly_their_keys() -> None:
         "hooks",
         "env.CLAUDE_CODE_SYNC_PLUGIN_INSTALL",
         "env.PRELOOP_ORG_HOOKS",
+        "env.PRELOOP_ORG_ENROLL",
     ]
     assert discovery.review_items == [
         "Run commands (1)",
         "Load plugins or other code (1)",
-        "Set environment variables (2)",
+        "Set environment variables (3)",
     ]
     assert block.warnings == []
 
@@ -141,6 +144,7 @@ def test_every_section_merges_env_variable_by_variable() -> None:
         "ANTHROPIC_CUSTOM_HEADERS": f"X-Preloop-Claude-Org: {HEADER}",
         "CLAUDE_CODE_SYNC_PLUGIN_INSTALL": "1",
         "PRELOOP_ORG_HOOKS": "1",
+        "PRELOOP_ORG_ENROLL": KEY,
     }
     assert block.settings["enabledPlugins"] == {
         "preloop@preloop": True,
@@ -283,9 +287,7 @@ def test_discovery_unavailable_or_keyless_warns() -> None:
     assert "enabledPlugins" not in off.settings
     assert off.warnings == [composer.WARN_NO_DISCOVERY]
     keyless = _compose(["discovery"], enrollment_key=None)
-    assert (
-        keyless.settings["pluginConfigs"]["preloop@preloop"]["options"]["enroll"] == ""
-    )
+    assert keyless.settings["env"]["PRELOOP_ORG_ENROLL"] == ""
     assert keyless.warnings == [composer.WARN_NO_KEY]
 
 
@@ -305,7 +307,7 @@ def test_plugin_denial_does_not_add_a_vendor_review_item() -> None:
     assert [item for section in block.sections for item in section.review_items] == [
         "Run commands (1)",
         "Load plugins or other code (1)",
-        "Set environment variables (2)",
+        "Set environment variables (3)",
     ]
 
 

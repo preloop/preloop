@@ -1644,8 +1644,9 @@ variant_org_hooks() {
   run "$svc" "$ORG_SKILL_CALL"
   expect_here "ACK seen=none"
   expect_here "Blocked by Preloop: the skill 'deploy-check' has not been reviewed for this account yet, and this account blocks extensions nobody has approved. The tool did not run. Ask an administrator to review it in Console > Extensions (http://preloop:8000/console/settings/compliance/extensions/claude_code/skill/deploy-check)"
+  note "The first run reported the plugin as not installed; the device it then claimed clears that count."
   org_server | tee -a "$TRANSCRIPT"
-  expect_here "org server: devices=1 read_only_seats=0 not_installed_seats=1"
+  expect_here "org server: devices=1 read_only_seats=0 not_installed_seats=0"
 
   note "Image owner: bake the installed plugin into a seed directory (the image build step)."
   compose exec -T -u 0 "$svc" bash -c 'rm -rf /opt/claude-seed && cp -a /home/agent/.claude/plugins /opt/claude-seed && rm -rf /opt/claude-seed/data && chown -R root:root /opt/claude-seed && chmod -R a+rX,go-w /opt/claude-seed'
@@ -1755,6 +1756,8 @@ settings = {
 }
 for config in settings["pluginConfigs"].values():
     config["options"]["url"] = "http://127.0.0.1:8000"
+    # The block carries the key once, in env; plugin-native hooks read options.
+    config["options"]["enroll"] = composed["env"]["PRELOOP_ORG_ENROLL"]
 json.dump(settings, sys.stdout, indent=1)
 print(created["id"], file=sys.stderr)
 PY
