@@ -272,6 +272,21 @@ def test_key_and_client_wire_boundaries(
         with factory() as db:
             yield db
 
+    def write_audit_inline(
+        db_factory: Callable[[], Session],
+        operation: Callable[..., None],
+        *,
+        priority: bool = False,
+        allow_without_loop: bool = False,
+        **fields: Any,
+    ) -> None:
+        """Finish each audit write before another request uses the test connection."""
+        with db_factory() as audit_db:
+            operation(audit_db, **fields)
+
+    monkeypatch.setattr(
+        "preloop.services.audit.service.schedule_audit_write", write_audit_inline
+    )
     monkeypatch.setattr(mcp_http, "get_db", get_db)
     monkeypatch.setattr(dynamic_fastmcp, "get_db", get_db)
     monkeypatch.setattr(session, "get_session_factory", lambda: factory)
