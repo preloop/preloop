@@ -361,7 +361,10 @@ async def test_slack_button_to_console_audit(
             summary += "\nReason: Review the count"
         assert update["blocks"][-2]["elements"][0]["text"] == summary
         timing = next(
-            b["elements"][0]["text"] for b in update["blocks"] if "<!date^" in str(b)
+            element["text"]
+            for block in update["blocks"]
+            for element in block.get("elements", [])
+            if element.get("type") == "mrkdwn" and "<!date^" in element["text"]
         )
         assert "Expires" not in timing and "{ago}" not in timing
         assert "<!date^" in timing

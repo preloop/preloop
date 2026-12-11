@@ -208,7 +208,7 @@ async def _personal_approval_due(
             content.pop("actions", None)
             content["body"] = content["body"][:2]
             content["body"][1]["facts"][-1]["value"] = (
-                final.capitalize()
+                final[:1].upper() + final[1:]
                 if status != "pending"
                 else "Your response was recorded"
             )

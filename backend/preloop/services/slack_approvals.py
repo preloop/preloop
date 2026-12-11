@@ -154,7 +154,7 @@ def approval_message(
             final[0] += " by " + ", ".join(deciders)[:500]
         else:
             final.append(", ".join(deciders)[:500])
-    timing = []
+    timing = [plain(asked)] if asked else []
     deadline_text = ""
     notice = None
     timestamp = request.expires_at if status == "pending" else request.resolved_at
@@ -182,13 +182,8 @@ def approval_message(
         # Only server-generated timestamps use Slack markup.
         timing.append(
             {
-                "type": "context",
-                "elements": [
-                    {
-                        "type": "mrkdwn",
-                        "text": f"{label}<!date^{epoch}^{{date_short_pretty}} at {{time}}{when}|{fallback}>",
-                    }
-                ],
+                "type": "mrkdwn",
+                "text": f"{label}<!date^{epoch}^{{date_short_pretty}} at {{time}}{when}|{fallback}>",
             }
         )
     summary = " · ".join(final)
@@ -228,15 +223,18 @@ def approval_message(
         blocks = [{"type": "header", "text": plain(shorten(headline, 150))}]
         if shorten(headline, 150) != headline:
             blocks.append({"type": "section", "text": plain(headline)})
+        metadata = [
+            f"{label}: {value}" for label, value in rows if label in {"Server", "Rule"}
+        ]
+        if metadata:
+            blocks.append(
+                {"type": "context", "elements": [plain(" · ".join(metadata))]}
+            )
         fields = []
         for label, value in rows:
-            if label in {"Agent", "API key", "Tool"}:
+            if label in {"Agent", "API key", "Tool", "Server", "Rule"}:
                 continue
-            if label in {"Server", "Rule"}:
-                blocks.append(
-                    {"type": "context", "elements": [plain(f"{label}: {value}")]}
-                )
-            elif label == "Requests":
+            if label == "Requests":
                 blocks.append({"type": "section", "text": plain(shorten(value, 3000))})
             else:
                 fields.extend((plain(label), plain(shorten(value, 2000))))
@@ -248,9 +246,8 @@ def approval_message(
             )
     else:
         blocks = [{"type": "section", "text": plain(shorten("\n".join(lines), 3000))}]
-    if asked:
-        blocks.append({"type": "context", "elements": [plain(asked)]})
-    blocks.extend(timing)
+    if timing:
+        blocks.append({"type": "context", "elements": timing})
     blocks.append({"type": "context", "elements": [plain(shorten(summary, 2000))]})
     if status == "pending":
         blocks.append({"type": "actions", "elements": buttons})

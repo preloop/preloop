@@ -133,6 +133,7 @@ async def test_personal_approval_lifecycle(
 ) -> None:
     """Pair from preferences, receive a default request, vote and edit the DM."""
     f = fixture_db
+    crud_user.update(f.db, db_obj=f.user, obj_in={"full_name": "Review Team"})
     connection = crud_chat.connections.update(
         f.db, db_obj=f.connection, obj_in={"provider": provider}
     )
@@ -225,12 +226,16 @@ async def test_personal_approval_lifecycle(
         assert text.startswith(f"Preloop approval {request.id}: {outcome}")
         assert "wants to run sample_tool" in text
         if outcome == "approved":
-            assert f"by {f.user.username}" in text
+            assert "by Review Team" in text
         if provider == "teams":
             before = send.await_args.kwargs["card"]["content"]
             after = edit.await_args.kwargs["card"]["content"]
             assert before["actions"] and "actions" not in after
             assert before["body"][0] == after["body"][0]
+            if outcome == "approved":
+                assert (
+                    after["body"][1]["facts"][-1]["value"] == "Approved by Review Team"
+                )
 
 
 @pytest.mark.asyncio

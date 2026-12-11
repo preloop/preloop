@@ -344,7 +344,11 @@ def test_slack_bounds_and_literal_fields() -> None:
     )
     assert "More arguments" in str(blocks)
     assert "<!date^" in str(blocks)
-    assert "Also asked: Review team" in str(blocks)
+    deadline = next(b for b in blocks if "<!date^" in str(b))
+    assert deadline["elements"][0] == {
+        "type": "plain_text",
+        "text": "Also asked: Review team",
+    }
     assert [b.get("style") for b in blocks[-1]["elements"]] == [
         "primary",
         "danger",
