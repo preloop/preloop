@@ -1142,16 +1142,18 @@ class TestPostWebhookNotification:
         """Protects card routing; fails when generic; no_claim: real delivery."""
         sample_approval_workflow.approval_type = "teams"
         sample_approval_request.summary = "Review sample tool"
+        sample_approval_request.server_name = "Records"
         captured = self._queue(monkeypatch)
         assert await approval_service.post_webhook_notification(
             sample_approval_request, sample_approval_workflow
         )
         card = captured["payload"]["attachments"][0]["content"]
-        assert card["body"][0]["text"] == "Allow test_tool?"
+        assert card["body"][0]["text"] == "Review agent wants to run test_tool"
         assert card["body"][1]["facts"] == [
             {"title": "Agent", "value": "Review agent"},
             {"title": "Tool", "value": "test_tool"},
-            {"title": "Arguments", "value": 'arg1: "value1"'},
+            {"title": "Server", "value": "Records"},
+            {"title": "arg1", "value": "value1"},
             {"title": "Status", "value": "PENDING"},
         ]
         request = sample_approval_request
