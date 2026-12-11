@@ -101,7 +101,8 @@ With permission to view audit logs, search a consent reference using `GET /api/v
 
 Grant-gate `policy_deny` rows for `grant_inactive`, `scope_not_granted` and
 `introspection_unavailable` include the same API key, runtime session and runtime
-principal fields as policy allow rows for that caller.
+principal fields as policy allow rows for that caller. A refused invocation also
+records a declined `tool_call` row when the audit outbox is disabled.
 
 An inactive answer may contain only `{"active": false}`. When it omits the consent
 claim, Preloop leaves `details.grant.consent_ref` null and looks up the most recent

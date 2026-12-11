@@ -283,6 +283,16 @@ async def _run_handoff(
     mod = "preloop.services.dynamic_fastmcp"
     # _setup stubs the server row; this test reads the real one the API wrote.
     monkeypatch.setattr(crud_mcp_server, "get", real_get)
+    # Setup, revalidation after approval and the last check inside the SDK
+    # must all see the API writes held in this test's outer transaction.
+    real_visible = crud_mcp_server.get_visible
+    monkeypatch.setattr(
+        crud_mcp_server,
+        "get_visible",
+        lambda db, *, id, account_id: real_visible(
+            db_session, id=id, account_id=account_id
+        ),
+    )
 
     def resolve(db: Any, account: str, tool_name: str) -> Any:
         return crud_mcp_server.get(db_session, id=server_id, account_id=account)

@@ -1762,7 +1762,7 @@ class AuditService:
         schedule_audit_write(
             db_factory,
             self.log_tool_call,
-            allow_without_loop=upstream_identity is not None,
+            **({"allow_without_loop": True} if upstream_identity is not None else {}),
             account_id=account_id,
             tool_name=tool_name,
             tool_args=tool_args,
