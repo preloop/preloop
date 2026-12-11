@@ -1645,7 +1645,8 @@ variant_org_hooks() {
   expect_here "ACK seen=none"
   expect_here "Blocked by Preloop: the skill 'deploy-check' has not been reviewed for this account yet, and this account blocks extensions nobody has approved. The tool did not run. Ask an administrator to review it in Console > Extensions (http://preloop:8000/console/settings/compliance/extensions/claude_code/skill/deploy-check)"
   org_server | tee -a "$TRANSCRIPT"
-  expect_here "org server: devices=1 read_only_seats=0 not_installed_seats=1"
+  note "The first run reported the plugin as not installed; the device it then claimed clears that count."
+  expect_here "org server: devices=1 read_only_seats=0 not_installed_seats=0"
 
   note "Image owner: bake the installed plugin into a seed directory (the image build step)."
   compose exec -T -u 0 "$svc" bash -c 'rm -rf /opt/claude-seed && cp -a /home/agent/.claude/plugins /opt/claude-seed && rm -rf /opt/claude-seed/data && chown -R root:root /opt/claude-seed && chmod -R a+rX,go-w /opt/claude-seed'
