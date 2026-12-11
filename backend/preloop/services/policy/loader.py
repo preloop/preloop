@@ -614,6 +614,14 @@ def compute_policy_diff(
         "$.mcp_servers", current.mcp_servers, incoming.mcp_servers, replace=False
     )
 
+    diff_named_lists(
+        "$.tool_sets",
+        current.tool_sets,
+        incoming.tool_sets,
+        name_field="slug",
+        replace=False,
+    )
+
     # Compare approval workflows
     diff_named_lists(
         "$.approval_workflows",
@@ -951,6 +959,16 @@ class PolicyApplier:
             if policy.mcp_servers:
                 self._apply_mcp_servers(policy.mcp_servers, dry_run)
 
+            if policy.tool_sets and not dry_run:
+                from preloop.models.crud import tool_sets
+
+                tool_sets.apply_policy_sets(
+                    self.db,
+                    UUID(self.account_id),
+                    UUID(self.actor_id) if self.actor_id else None,
+                    policy.tool_sets,
+                )
+
             if policy.approval_workflows:
                 self._apply_approval_workflows(policy.approval_workflows, dry_run)
 
@@ -1100,6 +1118,32 @@ class PolicyApplier:
         )
         existing_server_names = {s.name.lower() for s in existing_servers}
         all_available_servers = policy_servers | existing_server_names
+
+        if policy.tool_sets:
+            from preloop.models.crud import crud_user, tool_sets
+
+            actor = (
+                crud_user.get(self.db, id=self.actor_id, account_id=self.account_id)
+                if self.actor_id
+                else None
+            )
+            if actor is None or not tool_sets.can_manage(self.db, actor):
+                errors.append("Account administrator required to import tool sets")
+            servers = crud_mcp_server.get_all_by_account(
+                self.db, account_id=self.account_id
+            )
+            server_names = {s.name for s in servers} | {
+                s.name for s in policy.mcp_servers or []
+            }
+            for item in policy.tool_sets:
+                for reference in [*item.members, *item.rules]:
+                    if (
+                        reference.server is not None
+                        and reference.server not in server_names
+                    ):
+                        errors.append(
+                            f"Unknown server '{reference.server}' in tool set '{item.slug}'"
+                        )
 
         # Get existing policies from the database
         existing_workflow_names = crud_approval_workflow.get_names_by_account(
@@ -2273,6 +2317,11 @@ def export_current_policy(
     from preloop.models.crud.resource_share import policy_section as share_section
 
     if account:
+        from preloop.models.crud import tool_sets
+
+        sets = tool_sets.export_policy_sets(db, UUID(account_id_str))
+        if sets:
+            document_fields["tool_sets"] = sets
         resource_shares = share_section(db, UUID(account_id_str))
         if resource_shares:
             document_fields["resource_shares"] = resource_shares

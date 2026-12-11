@@ -2,7 +2,15 @@
 
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, ForeignKey, String, Text, UniqueConstraint, true
+from sqlalchemy import (
+    CheckConstraint,
+    ForeignKey,
+    String,
+    Text,
+    UniqueConstraint,
+    false,
+    true,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import Base
@@ -25,6 +33,10 @@ class ToolSet(Base):
     description: Mapped[str] = mapped_column(Text, default="")
     enabled: Mapped[bool] = mapped_column(server_default=true())
     include_builtins: Mapped[bool] = mapped_column(server_default=true())
+    read_only: Mapped[bool] = mapped_column(server_default=false())
+    rules: Mapped[list["ToolSetRule"]] = relationship(
+        cascade="all, delete-orphan", passive_deletes=True, lazy="selectin"
+    )
     members: Mapped[list["ToolSetMember"]] = relationship(
         cascade="all, delete-orphan", passive_deletes=True, lazy="selectin"
     )
@@ -45,3 +57,21 @@ class ToolSetMember(Base):
         ForeignKey("mcp_server.id", ondelete="CASCADE"), index=True
     )
     tool_name: Mapped[str | None] = mapped_column(String(255))
+
+
+class ToolSetRule(Base):
+    """A decision for one upstream identity, independent of discovery lifetime."""
+
+    __tablename__ = "tool_set_rule"
+    __table_args__ = (
+        CheckConstraint("decision IN ('deny', 'require_approval', 'allow')"),
+    )
+
+    tool_set_id: Mapped[UUID] = mapped_column(
+        ForeignKey("tool_set.id", ondelete="CASCADE"), index=True
+    )
+    mcp_server_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("mcp_server.id", ondelete="CASCADE")
+    )
+    tool_name: Mapped[str] = mapped_column(String(255))
+    decision: Mapped[str] = mapped_column(String(20))

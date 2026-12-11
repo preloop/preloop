@@ -10600,6 +10600,81 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/tool-sets/callers:
+    get:
+      tags:
+      - Tool sets
+      summary: List Callers
+      description: List assignment choices within one account.
+      operationId: list_callers_api_v1_tool_sets_callers_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/AssignmentChoice'
+                type: array
+                title: Response List Callers Api V1 Tool Sets Callers Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/tool-sets/principals/{kind}/{subject_id}:
+    put:
+      tags:
+      - Tool sets
+      summary: Bind Principal
+      description: Assign a member, team or managed agent to a tool set.
+      operationId: bind_principal_api_v1_tool_sets_principals__kind___subject_id__put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: kind
+        in: path
+        required: true
+        schema:
+          enum:
+          - users
+          - teams
+          - agents
+          type: string
+          title: Kind
+      - name: subject_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Subject Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Binding'
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/connected-mcp-clients:
     get:
       tags:
@@ -37880,6 +37955,11 @@ components:
       description: Schema for creating a new user.
     AdminUserResponse:
       properties:
+        tool_set_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Set Name
         id:
           type: string
           title: Id
@@ -42116,6 +42196,42 @@ components:
       - facets
       title: ArtifactSearchOut
       description: One page of account-wide artifact search, newest first.
+    AssignmentChoice:
+      properties:
+        kind:
+          type: string
+          enum:
+          - users
+          - teams
+          - agents
+          - keys
+          - clients
+          title: Kind
+        id:
+          type: string
+          title: Id
+        name:
+          type: string
+          title: Name
+        user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: User Id
+        tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Set Id
+      type: object
+      required:
+      - kind
+      - id
+      - name
+      title: AssignmentChoice
+      description: Safe display name and direct set assignment of a caller.
     AttentionDismissalListResponse:
       properties:
         items:
@@ -63239,6 +63355,17 @@ components:
         api_key_id:
           type: string
           title: Api Key Id
+        tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Set Id
+        tool_set_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Set Name
         created_by_user_id:
           anyOf:
           - type: string
@@ -63950,6 +64077,18 @@ components:
           - type: string
           - type: 'null'
           title: Description
+        owner_user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Owner User Id
+        tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Set Id
         agent_kind:
           anyOf:
           - type: string
@@ -64032,6 +64171,11 @@ components:
         agent.
     ManagedAgentSummary:
       properties:
+        tool_set_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Set Name
         id:
           type: string
           title: Id
@@ -76827,12 +76971,47 @@ components:
             $ref: '#/components/schemas/Member'
           type: array
           title: Members
+        read_only:
+          type: boolean
+          title: Read Only
+          default: false
+        rules:
+          items:
+            $ref: '#/components/schemas/SetRule'
+          type: array
+          title: Rules
       type: object
       required:
       - name
       - slug
       title: SetInput
       description: Full replacement form, committed in one transaction.
+    SetRule:
+      properties:
+        mcp_server_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Mcp Server Id
+        tool_name:
+          type: string
+          maxLength: 255
+          minLength: 1
+          title: Tool Name
+        decision:
+          type: string
+          enum:
+          - allow
+          - deny
+          - require_approval
+          title: Decision
+      type: object
+      required:
+      - tool_name
+      - decision
+      title: SetRule
+      description: Match one exact upstream tool before account-wide rules.
     SetView:
       properties:
         name:
@@ -76864,6 +77043,15 @@ components:
             $ref: '#/components/schemas/Member'
           type: array
           title: Members
+        read_only:
+          type: boolean
+          title: Read Only
+          default: false
+        rules:
+          items:
+            $ref: '#/components/schemas/SetRule'
+          type: array
+          title: Rules
         id:
           type: string
           format: uuid
@@ -79221,6 +79409,11 @@ components:
       description: Schema for creating a new team.
     TeamDetailResponse:
       properties:
+        tool_set_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Set Name
         id:
           type: string
           title: Id
@@ -79384,6 +79577,11 @@ components:
       description: Schema for updating a team member's role.
     TeamResponse:
       properties:
+        tool_set_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Set Name
         id:
           type: string
           title: Id
@@ -80400,6 +80598,10 @@ components:
         only, and the full catalogue is several times larger.'
     ToolSummaryResponse:
       properties:
+        read_only_hint:
+          type: boolean
+          title: Read Only Hint
+          default: false
         missing_tool:
           type: boolean
           title: Missing Tool

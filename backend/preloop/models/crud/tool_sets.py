@@ -1,7 +1,8 @@
 """Tenant-scoped tool-set persistence and request-scoped membership snapshots."""
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 from sqlalchemy import or_, select
@@ -10,6 +11,9 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import crud_account, crud_role, oauth_mcp_connection
+
+if TYPE_CHECKING:
+    from preloop.services.policy.schema import PolicyToolSet
 
 Member = tuple[UUID | None, str | None]
 
@@ -39,37 +43,121 @@ class ToolSurface:
     include_builtins: bool
     members: frozenset[Member]
 
+    name: str = ""
+    read_only_tools: frozenset[Member] | None = None
+    rules: dict[Member, str] = field(default_factory=dict)
+    inherited: tuple["ToolSurface", ...] = ()
+
+    def decision(self, server_id: UUID | None, name: str) -> tuple[str, str, str]:
+        """Return the strictest decision, its set, and the matching rule."""
+        identity = (server_id, name)
+        selected = identity in self.members or (
+            self.include_builtins
+            if server_id is None
+            else (server_id, None) in self.members
+        )
+        if not self.enabled or not selected:
+            return (
+                "deny",
+                self.name,
+                "Set disabled" if not self.enabled else "Outside selection",
+            )
+        if self.read_only_tools is not None and identity not in self.read_only_tools:
+            return "deny", self.name, "Read-only"
+        action = self.rules.get(identity, "allow")
+        result = (action, self.name, name if identity in self.rules else "Selection")
+        for other in self.inherited:
+            match = other.decision(server_id, name)
+            if match[0] == "deny":
+                return match
+            if match[0] == "require_approval" and result[0] == "allow":
+                result = match
+        return result
+
     def allows(self, server_id: UUID | None, name: str) -> bool:
         """Check a concrete dispatch identity."""
-        return self.enabled and (
-            (server_id, name) in self.members
-            or (
-                self.include_builtins
-                if server_id is None
-                else (server_id, None) in self.members
+        return self.decision(server_id, name)[0] != "deny"
+
+
+def _snapshot(db: Session, row: models.ToolSet) -> ToolSurface:
+    """Resolve positive read-only hints for the selected inventory."""
+    from preloop.tools.builtin_defs import BUILTIN_TOOL_ANNOTATIONS
+
+    members = frozenset((m.mcp_server_id, m.tool_name) for m in row.members)
+    reads: set[Member] | None = None
+    if row.read_only:
+        reads = {
+            (None, name)
+            for name, hints in BUILTIN_TOOL_ANNOTATIONS.items()
+            if hints.get("readOnlyHint") is True
+        }
+        tool = models.MCPTool
+        for server, name, hints in db.execute(
+            select(tool.mcp_server_id, tool.name, tool.annotations).where(
+                tool.mcp_server_id.in_({server for server, _ in members if server})
             )
-        )
-
-
-def resolve(
-    db: Session, account_id: UUID, bound_id: UUID | None, slug: str | None
-) -> ToolSurface | None:
-    """Intersect the credential and endpoint, refusing unavailable references."""
-    if bound_id is None and slug is None:
-        return None
-    query = select(models.ToolSet).where(models.ToolSet.account_id == account_id)
-    if bound_id is not None:
-        query = query.where(models.ToolSet.id == bound_id)
-    if slug is not None:
-        query = query.where(models.ToolSet.slug == slug)
-    row = db.scalar(query)
-    if row is None:
-        raise LookupError("Tool set unavailable")
+        ):
+            if isinstance(hints, dict) and hints.get("readOnlyHint") is True:
+                reads.add((server, name))
     return ToolSurface(
         row.enabled,
         row.include_builtins,
-        frozenset((member.mcp_server_id, member.tool_name) for member in row.members),
+        members,
+        row.name,
+        frozenset(reads) if reads is not None else None,
+        {(r.mcp_server_id, r.tool_name): r.decision for r in row.rules},
     )
+
+
+def resolve(
+    db: Session,
+    account_id: UUID,
+    bound_id: UUID | None,
+    slug: str | None,
+    *,
+    user_id: UUID | None = None,
+    agent_id: UUID | str | None = None,
+) -> ToolSurface | None:
+    """Intersect the credential, endpoint, member, teams and agent assignments."""
+    ids = {bound_id} if bound_id else set()
+    if user_id:
+        member = models.User
+        team = models.Team
+        membership = models.TeamMembership
+        assignments = (
+            select(member.tool_set_id)
+            .where(member.account_id == account_id, member.id == user_id)
+            .union(
+                select(team.tool_set_id)
+                .join(membership, membership.team_id == team.id)
+                .where(team.account_id == account_id, membership.user_id == user_id)
+            )
+        )
+        ids.update(value for value in db.scalars(assignments) if value)
+    if agent_id:
+        value = db.scalar(
+            select(models.ManagedAgent.tool_set_id).where(
+                models.ManagedAgent.account_id == account_id,
+                models.ManagedAgent.id == agent_id,
+            )
+        )
+        if value:
+            ids.add(value)
+    query = select(models.ToolSet).where(models.ToolSet.account_id == account_id)
+    if slug is not None:
+        selected = db.scalar(query.where(models.ToolSet.slug == slug))
+        if selected is None or (bound_id and bound_id != selected.id):
+            raise LookupError("Tool set unavailable")
+        ids.add(selected.id)
+    if not ids:
+        return None
+    rows = list(
+        db.scalars(query.where(models.ToolSet.id.in_(ids)).order_by(models.ToolSet.id))
+    )
+    if len(rows) != len(ids):
+        raise LookupError("Tool set unavailable")
+    first, *others = [_snapshot(db, row) for row in rows]
+    return replace(first, inherited=tuple(others))
 
 
 def client_binding(
@@ -151,6 +239,17 @@ def bound_callers(db: Session, account_id: UUID) -> dict[UUID, list[str]]:
     )
     for set_id, name, client_id, username in clients:
         callers.setdefault(set_id, []).append(f"{name or client_id} ({username})")
+    for model, label in (
+        (models.User, models.User.username),
+        (models.Team, models.Team.name),
+        (models.ManagedAgent, models.ManagedAgent.display_name),
+    ):
+        for set_id, name in db.execute(
+            select(model.tool_set_id, label).where(
+                model.account_id == account_id, model.tool_set_id.is_not(None)
+            )
+        ):
+            callers.setdefault(set_id, []).append(name)
     return callers
 
 
@@ -169,7 +268,7 @@ def locked_set(db: Session, account_id: UUID, set_id: UUID) -> models.ToolSet:
 def save(
     db: Session,
     account_id: UUID,
-    user_id: UUID,
+    user_id: UUID | None,
     set_id: UUID | None,
     *,
     name: str,
@@ -178,6 +277,10 @@ def save(
     enabled: bool,
     include_builtins: bool,
     members: set[Member],
+    read_only: bool = False,
+    rules: dict[Member, str] | None = None,
+    commit: bool = True,
+    validate_inventory: bool = True,
 ) -> models.ToolSet:
     """Validate owned inventory, then atomically replace metadata and members."""
     row = (
@@ -185,7 +288,8 @@ def save(
         if set_id
         else models.ToolSet(account_id=account_id, created_by=user_id)
     )
-    servers = {server for server, _ in members if server is not None}
+    rules = rules or {}
+    servers = {server for server, _ in members.union(rules) if server is not None}
     owned = set(
         db.scalars(
             select(models.MCPServer.id)
@@ -206,18 +310,26 @@ def save(
             )
         ).tuples()
     )
-    if any(
+    if validate_inventory and any(
         server and tool and (server, tool) not in inventory for server, tool in members
     ):
         raise LookupError("Upstream tool unavailable")
     row.name, row.slug, row.description = name, slug, description
     row.enabled, row.include_builtins = enabled, include_builtins
+    row.read_only = read_only
+    row.rules = [
+        models.ToolSetRule(mcp_server_id=s, tool_name=t, decision=d)
+        for (s, t), d in rules.items()
+    ]
     row.members = [
         models.ToolSetMember(mcp_server_id=server, tool_name=tool)
         for server, tool in members
     ]
     db.add(row)
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     return row
 
 
@@ -280,3 +392,161 @@ def bind_client(
         )
     )
     db.commit()
+
+
+PrincipalKind = Literal["users", "teams", "agents"]
+PRINCIPALS = {
+    "users": (models.User, models.User.username),
+    "teams": (models.Team, models.Team.name),
+    "agents": (models.ManagedAgent, models.ManagedAgent.display_name),
+}
+
+
+def bind_principal(
+    db: Session,
+    account_id: UUID,
+    kind: PrincipalKind,
+    subject_id: UUID,
+    set_id: UUID | None,
+) -> None:
+    """Assign one owned principal, including future credentials and memberships."""
+    if set_id:
+        locked_set(db, account_id, set_id)
+    model, _ = PRINCIPALS[kind]
+    subject = db.scalar(
+        select(model)
+        .where(model.account_id == account_id, model.id == subject_id)
+        .with_for_update()
+    )
+    if subject is None:
+        raise LookupError("Caller unavailable")
+    subject.tool_set_id = set_id
+    db.commit()
+
+
+def assignment_choices(db: Session, account_id: UUID) -> list[dict[str, Any]]:
+    """List non-secret account caller labels and their direct assignment."""
+    choices = []
+    for kind, (model, label) in {
+        **PRINCIPALS,
+        "keys": (models.ApiKey, models.ApiKey.name),
+    }.items():
+        query = select(model.id, label, model.tool_set_id).where(
+            model.account_id == account_id
+        )
+        if kind == "keys":
+            key = models.ApiKey
+            query = query.where(
+                or_(
+                    key.tool_set_id.is_not(None),
+                    key.is_active.is_(True)
+                    & (
+                        (key.credential_type == "restricted_runtime")
+                        | (
+                            (key.credential_type == "legacy")
+                            & key.credential_version.is_(None)
+                            & key.ci_principal_id.is_(None)
+                            & key.ci_actions.is_(None)
+                        )
+                    ),
+                )
+            )
+        for subject_id, name, set_id in db.execute(query.order_by(label, model.id)):
+            choices.append(
+                dict(kind=kind, id=str(subject_id), name=name, tool_set_id=set_id)
+            )
+    for client in oauth_mcp_connection.list_connections(
+        db, account_id=account_id, user_id=None
+    ):
+        choices.append(
+            dict(
+                kind="clients",
+                id=client["client_id"],
+                user_id=client["user_id"],
+                name=f"{client['client_name'] or client['client_id']} ({client['user_name']})",
+                tool_set_id=client["tool_set_id"],
+            )
+        )
+    return choices
+
+
+def export_policy_sets(db: Session, account_id: UUID) -> list[dict[str, Any]]:
+    """Serialize portable names and exclude all assignments."""
+    rows = list_sets(db, account_id)
+    if not rows:
+        return []
+    names = dict(
+        db.execute(
+            select(models.MCPServer.id, models.MCPServer.name).where(
+                models.MCPServer.account_id == account_id
+            )
+        ).all()
+    )
+    return [
+        dict(
+            name=row.name,
+            slug=row.slug,
+            description=row.description,
+            enabled=row.enabled,
+            include_builtins=row.include_builtins,
+            read_only=row.read_only,
+            members=[
+                dict(server=names.get(m.mcp_server_id), tool_name=m.tool_name)
+                for m in row.members
+            ],
+            rules=[
+                dict(
+                    server=names.get(r.mcp_server_id),
+                    tool_name=r.tool_name,
+                    decision=r.decision,
+                )
+                for r in row.rules
+            ],
+        )
+        for row in rows
+    ]
+
+
+def apply_policy_sets(
+    db: Session, account_id: UUID, actor: UUID | None, sets: list["PolicyToolSet"]
+) -> None:
+    """Upsert sets in the containing policy transaction, including pre-scan names."""
+    ids = {row.slug: row.id for row in list_sets(db, account_id)}
+    servers = dict(
+        db.execute(
+            select(models.MCPServer.name, models.MCPServer.id).where(
+                models.MCPServer.account_id == account_id
+            )
+        ).all()
+    )
+    for item in sets:
+        save(
+            db,
+            account_id,
+            actor,
+            ids.get(item.slug),
+            **item.model_dump(exclude={"rules", "members"}),
+            members={
+                (servers[m.server] if m.server else None, m.tool_name)
+                for m in item.members
+            },
+            rules={
+                (servers[r.server] if r.server else None, r.tool_name): r.decision
+                for r in item.rules
+            },
+            validate_inventory=False,
+            commit=False,
+        )
+
+
+def set_names(db: Session, account_id: UUID, ids: set[UUID]) -> dict[UUID, str]:
+    """Fetch only the labels referenced by this page of account callers."""
+    if not ids:
+        return {}
+    return dict(
+        db.execute(
+            select(models.ToolSet.id, models.ToolSet.name).where(
+                models.ToolSet.account_id == account_id, models.ToolSet.id.in_(ids)
+            )
+        ).all()
+    )

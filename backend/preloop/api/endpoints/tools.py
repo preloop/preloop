@@ -870,6 +870,8 @@ def _list_tools(account: Account, db: Session) -> List[Dict]:
 
     tools = []
 
+    from preloop.tools.builtin_defs import BUILTIN_TOOL_ANNOTATIONS
+
     # Add builtin tools
     for builtin_tool in BUILTIN_TOOLS:
         builtin_key = (builtin_tool["name"], "builtin", None)
@@ -897,6 +899,10 @@ def _list_tools(account: Account, db: Session) -> List[Dict]:
         tools.append(
             {
                 "name": builtin_tool["name"],
+                "read_only_hint": BUILTIN_TOOL_ANNOTATIONS.get(
+                    builtin_tool["name"], {}
+                ).get("readOnlyHint")
+                is True,
                 "description": builtin_tool["description"],
                 "source": "builtin",
                 "source_id": None,
@@ -975,6 +981,8 @@ def _list_tools(account: Account, db: Session) -> List[Dict]:
                 {
                     "name": exposed_name,
                     "upstream_name": mcp_tool.name,
+                    "read_only_hint": isinstance(mcp_tool.annotations, dict)
+                    and mcp_tool.annotations.get("readOnlyHint") is True,
                     "description": description,
                     "source": "mcp",
                     "source_id": str(server.id),
