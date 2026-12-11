@@ -313,6 +313,7 @@ function stubbedBody(url: string): unknown {
     };
   }
   if (path.endsWith('/api/v1/features')) return { features: {}, plugins: [] };
+  if (path.endsWith('/api/v1/tool-sets')) return [];
   if (path.endsWith('/api/v1/auth/users/me')) {
     return {
       username: 'operator',
