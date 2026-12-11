@@ -37,6 +37,7 @@ def test_mcp_server_response_serializes_uuids():
     assert response.name == "Test Server"
     assert response.url == "http://localhost:8080/mcp"
     assert response.status == "active"
+    assert response.connection_mode == "shared"
 
     # Verify UUID fields are serialized to strings when dumped
     response_dict = response.model_dump()
