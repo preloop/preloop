@@ -37,6 +37,7 @@ async def test_runtime_transport_opt_in_is_http_only(
         "synthetic-runtime-key",
         db,
         allow_managed_agent=True,
+        allow_tool_set_key=True,
         allow_restricted_runtime=transport == "http",
     )
     db.close.assert_called_once()
