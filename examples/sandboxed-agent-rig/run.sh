@@ -1644,8 +1644,8 @@ variant_org_hooks() {
   run "$svc" "$ORG_SKILL_CALL"
   expect_here "ACK seen=none"
   expect_here "Blocked by Preloop: the skill 'deploy-check' has not been reviewed for this account yet, and this account blocks extensions nobody has approved. The tool did not run. Ask an administrator to review it in Console > Extensions (http://preloop:8000/console/settings/compliance/extensions/claude_code/skill/deploy-check)"
-  org_server | tee -a "$TRANSCRIPT"
   note "The first run reported the plugin as not installed; the device it then claimed clears that count."
+  org_server | tee -a "$TRANSCRIPT"
   expect_here "org server: devices=1 read_only_seats=0 not_installed_seats=0"
 
   note "Image owner: bake the installed plugin into a seed directory (the image build step)."
