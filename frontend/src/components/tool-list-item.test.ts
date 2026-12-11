@@ -281,7 +281,7 @@ describe('ToolListItem – justification settings', () => {
     expect(ruleSummaryText(el)).to.contain('unavailable');
   });
 
-  it('links ruleless MCP tools to the server policy that governs unmatched calls', async () => {
+  it('links the fallback rung to the account defaults that govern unmatched MCP calls', async () => {
     stubApi();
     const el = await createItem();
     el.tool = {
@@ -300,7 +300,7 @@ describe('ToolListItem – justification settings', () => {
     ).to.contain('Unavailable');
     expect(
       editor.shadowRoot!.querySelector('.fallback a')?.getAttribute('href')
-    ).to.equal('/console/policies?server=server-1');
+    ).to.equal('/console/policies?defaults=1');
     el.tool = { ...el.tool, approval_workflow_id: 'workflow-1' };
     await el.updateComplete;
     expect(ruleSummaryText(el)).to.contain('tool workflow requires approval');

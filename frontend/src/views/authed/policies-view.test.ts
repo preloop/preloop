@@ -1040,6 +1040,24 @@ describe('PoliciesView', () => {
     }
   });
 
+  it('opens the account defaults linked from a tool fallback', async () => {
+    const old = location.href;
+    history.replaceState(null, '', '?defaults=1');
+    try {
+      fetchStub = createFetchStub();
+      const page = await fixture<PoliciesView>(
+        html`<policies-view></policies-view>`
+      );
+      await waitUntil(
+        () =>
+          page.shadowRoot?.querySelector<HTMLDetailsElement>('#policy-defaults')
+            ?.open === true
+      );
+    } finally {
+      history.replaceState(null, '', old);
+    }
+  });
+
   it('opens the editor for an existing rule by id across same-name tools', async () => {
     const old = location.href;
     history.replaceState(null, '', '?rule=second');
