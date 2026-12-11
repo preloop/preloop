@@ -307,6 +307,12 @@ def introspection_auth_error(auth_type: Any, auth_config: Any) -> Optional[str]:
 class MCPServerResponse(MCPServerBase):
     """Schema for MCP server response."""
 
+    @field_validator("connection_mode", mode="before")
+    @classmethod
+    def default_unflushed_mode(cls, value: str | None) -> str:
+        """SQLAlchemy applies its shared default when the server is flushed."""
+        return "shared" if value is None else value
+
     id: UUID
     account_id: UUID
     last_scan_at: Optional[str] = None
