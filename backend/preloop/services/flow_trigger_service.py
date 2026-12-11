@@ -14,7 +14,13 @@ from sqlalchemy.orm import Session, sessionmaker
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.plugins.account_hooks import AuthorizationContext
 
-from preloop.models.crud import crud_flow, crud_flow_execution, crud_issue, crud_tracker
+from preloop.models.crud import (
+    crud_agent_control_command,
+    crud_flow,
+    crud_flow_execution,
+    crud_issue,
+    crud_tracker,
+)
 from preloop.models.schemas.flow_revision import (
     FlowRevisionMismatchError,
     RevisionCondition,
@@ -1924,6 +1930,7 @@ class FlowTriggerService:
             ):
                 _, admitted = self._admit_configured_webhook(flow, event_data)
                 if admitted is not None:
+                    self.db.commit()
                     return None
             try:
                 execution = crud_flow_execution.create(self.db, obj_in=execution_data)
@@ -3559,7 +3566,7 @@ class FlowTriggerService:
         return "triggered"
 
     def _admit_configured_webhook(
-        self, flow: Flow, event: Dict[str, Any]
+        self, flow: Flow, event: Dict[str, Any], *, readmit: bool = False
     ) -> tuple[str | None, Dict[str, Any] | None]:
         """Run concurrency admission in the transaction that creates the run."""
         from preloop.models.schemas.flow import (
@@ -3589,9 +3596,9 @@ class FlowTriggerService:
                 )
         if concurrency is None and ci is None:
             return delivery_key, None
-        result = admit(self, flow, event, concurrency, ci, delivery_key)
-        if result is not None:
-            self.db.commit()
+        result = admit(
+            self, flow, event, concurrency, ci, delivery_key, readmit=readmit
+        )
         return delivery_key, result
 
     def _require_revision(
@@ -3640,6 +3647,7 @@ class FlowTriggerService:
         expected_revision: Optional[RevisionCondition] = None,
         evaluate_precheck: bool = False,
         webhook_revision: int | None = None,
+        readmit_note_id: uuid.UUID | None = None,
     ) -> Dict[str, Any]:
         """
         Manually trigger a flow execution for testing purposes or as a retry.
@@ -3648,6 +3656,8 @@ class FlowTriggerService:
             flow_id: The ID of the flow to trigger
             webhook_revision: Revision verified by the direct webhook entry
                 point. Enables configured webhook admission.
+            readmit_note_id: Controller-owned receipt for a verified CI failure
+                whose previous target ended before delivering it.
             test_mode: Whether this is a test execution
             trigger_event_data: Optional custom trigger event data for testing
             retry_of_execution_id: If this is a retry, the ID of the original execution
@@ -3866,6 +3876,7 @@ class FlowTriggerService:
         coalesced = False
         triage_flow = is_triage_flow(self.db, flow)
         delivery_key = None
+        readmit_note = None
         if webhook_revision is not None:
             current_revision = crud_flow.lock_revision(self.db, flow_id=flow_id)
             if current_revision is None:
@@ -3878,10 +3889,27 @@ class FlowTriggerService:
                 raise ValueError(
                     "Webhook concurrency cannot replace issue triage admission"
                 )
+            if readmit_note_id is not None:
+                readmit_note = crud_agent_control_command.lock_readmittable_ci_note(
+                    self.db, note_id=readmit_note_id, flow_id=flow_id
+                )
+                if readmit_note is None:
+                    self.db.rollback()
+                    return {"status": "already_settled"}
             delivery_key, admitted = self._admit_configured_webhook(
-                flow, trigger_details
+                flow, trigger_details, readmit=readmit_note is not None
             )
             if admitted is not None:
+                if (
+                    readmit_note is not None
+                    and admitted["status"] != "waiting_for_project"
+                ):
+                    crud_agent_control_command.finish_ci_followup(
+                        readmit_note,
+                        execution_id=admitted.get("id"),
+                        reason=admitted["status"],
+                    )
+                self.db.commit()
                 return admitted
         if triage_flow:
             if (
@@ -3908,6 +3936,10 @@ class FlowTriggerService:
             execution = crud_flow_execution.create(self.db, obj_in=execution_data)
             if delivery_key:
                 execution.webhook_delivery_key = delivery_key
+            if readmit_note is not None:
+                crud_agent_control_command.finish_ci_followup(
+                    readmit_note, execution_id=execution.id
+                )
             if conversation is not None:
                 conversations.bind_execution(self.db, conversation, execution.id)
             self.db.commit()

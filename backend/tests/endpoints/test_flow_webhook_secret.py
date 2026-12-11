@@ -285,6 +285,105 @@ def test_native_ci_webhook_returns_note_receipt(
     )
 
 
+def test_native_ci_filter_does_not_expose_exception_text(
+    hook: SimpleNamespace, mocker: MockerFixture
+) -> None:
+    """Keep the public skip code independent of diagnostic exception text."""
+    from preloop.services.ci_flow_webhook import CIWebhookFilterError
+
+    hook.row.webhook_config["ci"] = {}
+    hook.row.config_revision = 7
+    error = CIWebhookFilterError("gitlab_schedule_unverified")
+    error.args = ("Internal verification detail",)
+    mocker.patch("preloop.services.ci_flow_webhook.admit_delivery", side_effect=error)
+    response = hook.client.post(
+        f"/api/v1/webhooks/flows/{hook.row.id}/{SECRET}",
+        json={
+            "object_kind": "pipeline",
+            "project": {"id": 11},
+            "object_attributes": {"id": 22, "status": "failed", "source": "schedule"},
+        },
+        headers={"X-Gitlab-Event": "Pipeline Hook", "X-Gitlab-Token": SECRET},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["reason"] == "gitlab_schedule_unverified"
+
+
+def test_signed_github_workflow_run_is_filtered_by_live_event(
+    hook: SimpleNamespace, mocker: MockerFixture
+) -> None:
+    """The signed payload cannot override the verified event or use the quota."""
+    import hashlib
+    import hmac
+    import json
+
+    project_id = str(uuid4())
+    hook.row.trigger_project_ids = [project_id]
+    hook.row.config_revision = 7
+    hook.row.webhook_config["ci"] = {
+        "github_events": ["push"],
+        "daily_execution_limit": 1,
+    }
+    repository = {"id": 11, "full_name": "example/project"}
+    run = {
+        "id": 22,
+        "status": "completed",
+        "conclusion": "failure",
+        "run_attempt": 1,
+        "workflow_id": 5,
+        "run_number": 10,
+        "event": "pull_request",
+        "repository": repository,
+        "head_repository": repository,
+        "head_branch": "main",
+        "head_sha": "abc",
+        "path": ".github/workflows/ci.yml",
+    }
+    forge = SimpleNamespace(_request=AsyncMock(return_value=run))
+    project = SimpleNamespace(
+        id=project_id,
+        identifier="11",
+        slug="example/project",
+        is_active=True,
+        organization=SimpleNamespace(
+            tracker=SimpleNamespace(
+                account_id=hook.row.account_id, tracker_type="github"
+            )
+        ),
+    )
+    mocker.patch(
+        "preloop.services.ci_flow_webhook.crud_project.get", return_value=project
+    )
+    mocker.patch(
+        "preloop.services.ci_flow_webhook.feedback_tracker_client", return_value=forge
+    )
+    body = json.dumps(
+        {
+            "action": "completed",
+            "repository": repository,
+            "workflow_run": {**run, "event": "push"},
+        }
+    ).encode()
+    signature = hmac.new(SECRET.encode(), body, hashlib.sha256).hexdigest()
+    response = hook.client.post(
+        f"/api/v1/webhooks/flows/{hook.row.id}/{SECRET}",
+        content=body,
+        headers={
+            "Content-Type": "application/json",
+            "X-GitHub-Event": "workflow_run",
+            "X-Hub-Signature-256": f"sha256={signature}",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "status": "ignored",
+        "flow_id": str(hook.row.id),
+        "reason": "github_event",
+    }
+    forge._request.assert_awaited_once()
+    hook.service.trigger_flow.assert_not_awaited()
+
+
 def test_webhook_without_concurrency_identity_returns_422(
     hook: SimpleNamespace,
 ) -> None:

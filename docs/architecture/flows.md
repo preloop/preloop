@@ -193,6 +193,16 @@ Private native-host execution also accepts explicit Codex, OpenCode and DeepSeek
 
 Failing GitHub `check_run`, `check_suite`, and `workflow_run` events on a PR this flow opened resume the same way as a review comment, with `{{execution.ci_failure}}` filled in. The skip/resume filter is GitHub-only: existing GitLab `pipeline` / `job` flows keep firing on every event. GitLab payload extractors stay in `flow_ci_feedback` so an opt-in can reuse them later.
 
+## Native CI webhook admission
+
+The direct flow webhook authenticates the forge and reads current run, job,
+and schedule metadata before reserving an execution. Project concurrency
+serializes the reservation or creates a durable execution-targeted note.
+The model gateway and verified native permission hooks claim these notes
+through operator-note delivery. The execution monitor re-admits undelivered
+CI failures from terminal runs. The follow-up receipt and execution
+reservation commit together. [Native CI webhook configuration](../guide/flows/flow-triggers.md#native-ci-webhooks)
+
 ## Flow pre-check
 
 A flow's `precheck` (#2541) is evaluated by `FlowTriggerService` before an

@@ -1362,46 +1362,73 @@ A webhook-triggered flow can receive GitHub `workflow_run` and `workflow_job`
 deliveries and GitLab Pipeline Hook deliveries at its flow webhook URL.
 Set `trigger_project_ids` to the connected Preloop projects that may launch
 the flow. The tracker credentials must be able to read runs and jobs for
-those projects. Configure the forge to send the flow webhook secret in
+those projects, plus pipeline schedules and their histories on GitLab.
+Configure the forge to send the flow webhook secret in
 GitHub's signing secret field or GitLab's secret token field.
 
-Use `webhook_config.ci` to enable native CI filtering. An empty object
-accepts any workflow on the configured projects, starting from attempt 1.
-For example:
+Set `webhook_config.ci` through the flow API to enable native CI filtering. An empty object
+accepts all workflows and pipeline sources on the configured projects,
+starting from attempt 1. This example accepts failures on the default branch
+from a single GitHub workflow and from pushes or the nightly GitLab schedule.
 
 ```json
 {
   "ci": {
-    "github_min_attempt": 2,
     "github_workflow_paths": [".github/workflows/ci.yml"],
+    "github_branches": ["main"],
+    "github_head_repositories": ["example/project"],
+    "github_events": ["push", "schedule", "workflow_dispatch"],
+    "gitlab_refs": ["main"],
+    "gitlab_sources": ["push", "schedule"],
+    "gitlab_schedule_names": ["Nightly"],
+    "gitlab_excluded_schedule_names": ["15-minute smoke"],
     "daily_execution_limit": 4
   },
   "concurrency": {"mode": "forward_as_note", "key": "project"}
 }
 ```
 
+Empty or omitted lists leave the corresponding filter open. GitHub head
+repositories use case-insensitive `owner/repo` names. The other filters
+match exactly. Use branch names such as `main` or full tag refs such as
+`refs/tags/v1.0` for GitLab. The two GitLab schedule lists apply to
+`schedule` pipelines and match the schedule's **Description** in GitLab.
+The exclusion list takes precedence. When a schedule filter is set, Preloop
+skips a scheduled pipeline if it cannot verify its schedule.
+
 A launch requires a failed, completed GitHub run at its current attempt, or
 a pipeline still marked failed by GitLab. A GitHub job notification received
 while its parent run is active waits for the workflow completion delivery.
-A later green run on the same workflow and branch, including the same head
-repository for GitHub, supersedes the failure. Preloop verifies this state with
-forge API reads before starting a model. GitHub allows future retries after
-a run completes, so the minimum attempt is a flow policy. Redeliveries of
+The optional `github_min_attempt` sets the earliest GitHub attempt that
+can launch the flow. A newer passing attempt of the same run supersedes its
+older failures.
+
+Preloop compares GitHub runs within the same workflow, event, head branch,
+and head repository. It compares GitLab pipelines within the same ref and
+source, and within the same schedule ID for scheduled pipelines. The newer
+run must have passed every job that failed in the older run. Redeliveries of
 the same verified run attempt reuse the existing receipt. The optional daily
-execution limit counts new CI runs since midnight UTC. Combine it with
-per-execution token limits when setting a spend budget.
+execution limit counts new native CI executions since midnight UTC.
 
 The normalized trigger payload includes `provider`, `project_id`,
 `repository_slug`, `run_id`, `attempt`, `branch`, `commit`, `run_url`,
-`jobs`, and `status`. Use the job links to obtain additional diagnostic
-evidence. The webhook returns `ignored` for filtered events and
-`forwarded` with a `note_id` and the existing execution ID for updates.
+`jobs`, and `status`. GitHub adds `workflow_path`, `head_repository`,
+and `event`. GitLab adds `ref`, `source`, `schedule_id`, and
+`schedule_name`. The webhook returns `ignored` with a machine-readable
+`reason` for filtered events before reserving an execution or using the
+daily quota. Overlap in forwarding mode returns `forwarded` with a
+`note_id` and the existing execution ID.
 
 For webhook or tracker triggers, set `webhook_config.concurrency.key` to
 `project` for one active run per repository, or `tracker_object` for one per
 issue or PR. Mode `skip` coalesces the delivery into an active execution.
-Mode `forward_as_note` also stores the event for that execution and delivers
-it through the operator-note gateway on a governed model turn. Native CI
-defaults to project scope and forwarding. PR-review flows can continue to
+Mode `forward_as_note` stores the event and delivers it at the next carrying
+turn through the model gateway or a private runner's native note hook.
+If the target ends without delivery, Preloop rechecks the CI failure, the
+current filters, and the daily limit. The event can then start its own
+execution. Read `forwarded_ci_events` on
+`GET /api/v1/flows/executions/{execution_id}` for the recent delivery
+states, follow-up execution IDs, and skip reasons. Native CI defaults to
+project scope and forwarding. PR-review flows can continue to
 use `supersede_on_update` or tracker-scoped mode `supersede` to replace
 an older PR head execution.

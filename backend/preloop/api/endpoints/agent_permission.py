@@ -564,6 +564,7 @@ def _claim_operator_note(
     *,
     defer_delivery: bool = False,
     hosted_origin: bool = False,
+    host_execution_id: Optional[UUID] = None,
 ) -> Optional[str]:
     """Claim this session's pending operator notes for the hook channel.
 
@@ -576,7 +577,18 @@ def _claim_operator_note(
     Never raises: a note is a bonus on this route, and a store problem must
     not turn a permission check into a denied tool call.
     """
-    if identity.managed_agent_id is None and not (hosted_origin and origin_session_id):
+    execution_id = host_execution_id
+    if (
+        identity.flow_execution_id is not None
+        and identity.runtime_principal_type == "flow_execution"
+        and identity.runtime_principal_id == str(identity.flow_execution_id)
+    ):
+        execution_id = identity.flow_execution_id
+    if (
+        identity.managed_agent_id is None
+        and execution_id is None
+        and not (hosted_origin and origin_session_id)
+    ):
         # A runner-hosted session has no managed agent; its notes are
         # addressed to the session and still reach the hook (#1482).
         return None
@@ -604,6 +616,11 @@ def _claim_operator_note(
                     channel=operator_notes.CHANNEL_HOOK,
                     defer_delivery=defer_delivery,
                     event=operator_notes.EVENT_PRE_TOOL_USE,
+                    **(
+                        {"flow_execution_id": str(execution_id)}
+                        if execution_id is not None and not defer_delivery
+                        else {}
+                    ),
                 )
                 if claimed:
                     # Rendered while the session is open; the rows expire
@@ -1228,6 +1245,7 @@ async def _agent_permission_check(
             exclude_unset=True, exclude_none=True
         )
 
+    host_execution_id = None
     if (
         payload.flow_execution_id
         and identity.managed_agent_id is not None
@@ -1247,6 +1265,7 @@ async def _agent_permission_check(
             )
         )
         if linked is not None:
+            host_execution_id = linked["execution_id"]
             identity = replace(
                 identity,
                 flow_id=linked["flow_id"],
@@ -1377,6 +1396,7 @@ async def _agent_permission_check(
                 origin_session_id=origin_id,
                 defer_delivery=defer_note_delivery,
                 hosted_origin=hosted_origin,
+                host_execution_id=host_execution_id,
             )
         )
     activity_session_id = origin_id or identity.runtime_session_id

@@ -477,6 +477,31 @@ class ExecutionEffectiveRequest(BaseModel):
     upstream_provider: Optional[str] = None
 
 
+class ForwardedCIEventReceipt(BaseModel):
+    """Delivery or re-admission of a CI event forwarded to this execution."""
+
+    note_id: str
+    state: Literal[
+        "pending",
+        "claimed",
+        "delivered",
+        "acknowledged",
+        "cancelled",
+        "expired",
+        "failed",
+        "undeliverable",
+        "re_admitted",
+        "skipped",
+    ]
+    delivery_channel: Optional[str] = None
+    delivered_at: Optional[datetime] = None
+    execution_id: Optional[uuid.UUID] = Field(
+        None,
+        description="Execution created when the original target ended without delivery.",
+    )
+    reason: Optional[str] = Field(None, description="Why re-admission was skipped.")
+
+
 class FlowExecutionResponse(FlowExecutionBase, ExecutionModelProjection):
     native_review_recoverable: bool = False
     refinalization: Optional[Dict[str, Any]] = Field(
@@ -486,6 +511,10 @@ class FlowExecutionResponse(FlowExecutionBase, ExecutionModelProjection):
     pull_request: Optional[ExecutionPullRequest] = None
     runtime_session_id: Optional[str] = Field(
         None, description="Runtime tracking session for persistent Agent Control runs."
+    )
+    forwarded_ci_events: list[ForwardedCIEventReceipt] = Field(
+        default_factory=list,
+        description="Recent CI failures forwarded to this execution, newest first.",
     )
     id: uuid.UUID
     created_at: datetime

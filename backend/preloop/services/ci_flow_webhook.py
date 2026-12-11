@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+from collections import Counter, OrderedDict
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Any
+from datetime import datetime, timedelta
+from threading import Lock
+from typing import Any, Literal
 from urllib.parse import urlencode
 
 from sqlalchemy.orm import Session
@@ -14,10 +18,38 @@ from preloop.models import models
 from preloop.models.crud import crud_project
 from preloop.models.schemas.flow import CIWebhookConfig
 from preloop.services.flow_feedback_provider import feedback_tracker_client
+from preloop.sync.exceptions import TrackerResponseError
+
+_GITLAB_SCHEDULE_CACHE_SIZE = 1024
+_gitlab_schedule_cache: OrderedDict[tuple[str, str, str, int], int] = OrderedDict()
+_gitlab_schedule_cache_lock = Lock()
 
 
 class CIWebhookAuthenticationError(ValueError):
     """The forge signature or project binding did not match."""
+
+
+CIWebhookFilterReason = Literal[
+    "github_branch",
+    "github_event",
+    "github_head_repository",
+    "github_min_attempt",
+    "github_workflow_path",
+    "gitlab_ref",
+    "gitlab_schedule",
+    "gitlab_schedule_excluded",
+    "gitlab_schedule_unverified",
+    "gitlab_source",
+]
+
+
+class CIWebhookFilterError(ValueError):
+    """Verified forge metadata did not match a native CI filter."""
+
+    def __init__(self, reason: CIWebhookFilterReason) -> None:
+        """Store the public filter code separately from the exception text."""
+        self.reason = reason
+        super().__init__(reason)
 
 
 @dataclass(frozen=True)
@@ -101,53 +133,220 @@ async def _github_failure(
         or run.get("run_attempt") != delivery.attempt
         or run.get("status") != "completed"
         or run.get("conclusion") != "failure"
-        or (
-            config.github_workflow_paths
-            and run.get("path") not in config.github_workflow_paths
-        )
     ):
         return None
     workflow = _positive_id(run.get("workflow_id"))
-    head_repo = _positive_id(_object(run.get("head_repository")).get("id"))
+    head_repository = _object(run.get("head_repository"))
+    head_repo = _positive_id(head_repository.get("id"))
+    head_repo_name = head_repository.get("full_name")
     branch = run.get("head_branch")
+    event = run.get("event")
+    path = run.get("path")
     number = _positive_id(run.get("run_number"))
     commit = run.get("head_sha")
+    _require_allowed(path, config.github_workflow_paths, "github_workflow_path")
+    _require_allowed(branch, config.github_branches, "github_branch")
+    _require_allowed(
+        head_repo_name.casefold() if isinstance(head_repo_name, str) else None,
+        [name.casefold() for name in config.github_head_repositories],
+        "github_head_repository",
+    )
+    _require_allowed(event, config.github_events, "github_event")
     if not (workflow and head_repo and branch and number and commit):
         return None
 
-    query = urlencode({"branch": branch, "status": "success", "per_page": 100})
-    successes = await client._request(
-        "GET", f"{repo}/workflows/{workflow}/runs?{query}"
+    failures = await _github_jobs(
+        client, repo, delivery.run_id, delivery.attempt, "failure"
     )
-    if any(
-        item.get("head_branch") == branch
-        and _object(item.get("head_repository")).get("id") == head_repo
-        and (_positive_id(item.get("run_number")) or 0) > number
-        for item in successes["workflow_runs"]
-    ):
-        return None
-    jobs_path = f"{repo}/runs/{delivery.run_id}/attempts/{delivery.attempt}/jobs"
-    jobs = await client._request("GET", f"{jobs_path}?per_page=100")
-    failures = [
-        {"id": job["id"], "name": job.get("name"), "url": job.get("html_url")}
-        for job in jobs["jobs"]
-        if job.get("run_id") == delivery.run_id
-        and job.get("run_attempt") == delivery.attempt
-        and job.get("conclusion") == "failure"
-        and _positive_id(job.get("id"))
-    ]
     if delivery.job_id and not any(job["id"] == delivery.job_id for job in failures):
         return None
+    if event and failures:
+        async for item in _github_items(
+            client,
+            f"{repo}/workflows/{workflow}/runs",
+            "workflow_runs",
+            branch=branch,
+            event=event,
+            status="success",
+        ):
+            if (_positive_id(item.get("run_number")) or 0) <= number:
+                break
+            candidate_id = _positive_id(item.get("id"))
+            attempt = _positive_id(item.get("run_attempt"))
+            if (
+                candidate_id
+                and attempt
+                and item.get("workflow_id") == workflow
+                and item.get("head_branch") == branch
+                and _object(item.get("head_repository")).get("id") == head_repo
+                and item.get("event") == event
+                and item.get("conclusion") == "success"
+            ):
+                passed = await _github_jobs(
+                    client, repo, candidate_id, attempt, "success"
+                )
+                if _covers_failures(failures, passed):
+                    return None
     return {
         "commit": commit,
         "branch": branch,
+        "workflow_path": path,
+        "head_repository": head_repo_name,
+        "event": event,
         "run_url": run.get("html_url"),
-        "jobs": failures,
+        "jobs": [
+            {"id": job["id"], "name": job.get("name"), "url": job.get("html_url")}
+            for job in failures
+        ],
     }
 
 
-async def _gitlab_failure(client: Any, delivery: Delivery) -> dict[str, Any] | None:
-    """Verify that the pipeline is still failed and has no newer green run."""
+def _require_allowed(
+    value: Any, allowed: list[str], reason: CIWebhookFilterReason
+) -> None:
+    if allowed and value not in allowed:
+        raise CIWebhookFilterError(reason)
+
+
+def _covers_failures(
+    failed: list[dict[str, Any]], passed: list[dict[str, Any]]
+) -> bool:
+    """Require evidence that every failed job actually ran and passed."""
+    if not failed or any(not job.get("name") for job in failed):
+        return False
+
+    def identities(jobs: list[dict[str, Any]]) -> Counter[tuple[Any, Any]]:
+        return Counter((job.get("stage"), job.get("name")) for job in jobs)
+
+    return identities(failed) <= identities(passed)
+
+
+async def _github_items(
+    client: Any, path: str, key: str, **filters: Any
+) -> AsyncIterator[dict[str, Any]]:
+    page = 1
+    while True:
+        params = urlencode({**filters, "per_page": 100, "page": page})
+        items = (await client._request("GET", f"{path}?{params}"))[key]
+        for item in items:
+            yield item
+        if len(items) < 100:
+            return
+        page += 1
+
+
+async def _github_jobs(
+    client: Any, repo: str, run_id: int, attempt: int, conclusion: str
+) -> list[dict[str, Any]]:
+    path = f"{repo}/runs/{run_id}/attempts/{attempt}/jobs"
+    return [
+        job
+        async for job in _github_items(client, path, "jobs")
+        if job.get("run_id") == run_id
+        and job.get("run_attempt") == attempt
+        and job.get("conclusion") == conclusion
+        and _positive_id(job.get("id"))
+    ]
+
+
+async def _gitlab_items(
+    client: Any, path: str, **filters: Any
+) -> AsyncIterator[dict[str, Any]]:
+    page = 1
+    while True:
+        params = urlencode({**filters, "per_page": 100, "page": page})
+        result = await client.conditional_get(f"{path}?{params}", None)
+        for item in result.body:
+            yield item
+        if len(result.body) < 100:
+            return
+        page += 1
+
+
+async def _gitlab_schedule(
+    client: Any, project_path: str, pipeline: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Find a pipeline in the schedule's history, even after newer runs start."""
+    pipeline_id = pipeline["id"]
+    server, tracker_id = (
+        getattr(client, "url", None),
+        getattr(client, "tracker_id", None),
+    )
+    cache_key = (
+        (server, tracker_id, project_path, pipeline_id)
+        if isinstance(server, str) and isinstance(tracker_id, str)
+        else None
+    )
+    cached_schedule = None
+    if cache_key is not None:
+        with _gitlab_schedule_cache_lock:
+            cached_schedule = _gitlab_schedule_cache.get(cache_key)
+            if cached_schedule is not None:
+                _gitlab_schedule_cache.move_to_end(cache_key)
+    created = pipeline.get("created_at")
+    # Pipeline records have no schedule id. Narrow each schedule history to
+    # the creation time while retaining an exact id membership check.
+    window: dict[str, str] = {}
+    if isinstance(created, str):
+        timestamp = datetime.fromisoformat(created)
+        delta = timedelta(seconds=1)
+        window = {
+            "created_after": (timestamp - delta).isoformat(),
+            "created_before": (timestamp + delta).isoformat(),
+        }
+    schedules_path = f"{project_path}/pipeline_schedules"
+    try:
+        async for schedule in _gitlab_items(client, schedules_path):
+            schedule_id = _positive_id(schedule.get("id"))
+            if schedule_id is None:
+                continue
+            if cached_schedule is not None:
+                # Cache only the verified membership. Read the current
+                # description and permissions from GitLab on every delivery.
+                if schedule_id == cached_schedule:
+                    return schedule
+                continue
+            async for item in _gitlab_items(
+                client,
+                f"{schedules_path}/{schedule_id}/pipelines",
+                sort="desc",
+                **window,
+            ):
+                if item.get("id") == pipeline_id:
+                    if cache_key is not None:
+                        with _gitlab_schedule_cache_lock:
+                            _gitlab_schedule_cache[cache_key] = schedule_id
+                            _gitlab_schedule_cache.move_to_end(cache_key)
+                            if (
+                                len(_gitlab_schedule_cache)
+                                > _GITLAB_SCHEDULE_CACHE_SIZE
+                            ):
+                                _gitlab_schedule_cache.popitem(last=False)
+                    return schedule
+                if (_positive_id(item.get("id")) or 0) < pipeline_id:
+                    break
+    except TrackerResponseError as exc:
+        if exc.status_code not in {403, 404}:
+            raise
+    return None
+
+
+async def _gitlab_jobs(client: Any, path: str, status: str) -> list[dict[str, Any]]:
+    return [
+        job
+        async for job in _gitlab_items(
+            client, f"{path}/jobs", **{"scope[]": status, "include_retried": "false"}
+        )
+        if job.get("status") == status
+        and (status != "failed" or not job.get("allow_failure"))
+        and _positive_id(job.get("id"))
+    ]
+
+
+async def _gitlab_failure(
+    client: Any, delivery: Delivery, config: CIWebhookConfig
+) -> dict[str, Any] | None:
+    """Compare passes within the same source and, when scheduled, schedule."""
     repo = f"/projects/{delivery.project_id}"
     url = f"{repo}/pipelines/{delivery.run_id}"
     run = (await client.conditional_get(url, None)).body
@@ -161,33 +360,83 @@ async def _gitlab_failure(client: Any, delivery: Delivery) -> dict[str, Any] | N
         or not commit
     ):
         return None
-    query = urlencode(
-        {
-            "ref": branch,
-            "status": "success",
-            "order_by": "id",
-            "sort": "desc",
-            "per_page": 1,
-        }
+
+    ref = f"refs/tags/{branch}" if run.get("tag") else branch
+    source = run.get("source")
+    _require_allowed(ref, config.gitlab_refs, "gitlab_ref")
+    _require_allowed(source, config.gitlab_sources, "gitlab_source")
+    schedule_id = None
+    schedule_name = None
+    has_schedule_filter = (
+        config.gitlab_schedule_names or config.gitlab_excluded_schedule_names
     )
-    newer = (await client.conditional_get(f"{repo}/pipelines?{query}", None)).body
-    if any((_positive_id(item.get("id")) or 0) > delivery.run_id for item in newer):
-        return None
-    jobs = (
-        await client.conditional_get(
-            f"{url}/jobs?scope[]=failed&include_retried=false&per_page=100", None
+    if not source and has_schedule_filter:
+        raise CIWebhookFilterError("gitlab_source")
+    if source == "schedule":
+        schedule = await _gitlab_schedule(client, repo, run)
+        if schedule is not None:
+            schedule_id, schedule_name = schedule["id"], schedule.get("description")
+        if has_schedule_filter and not isinstance(schedule_name, str):
+            raise CIWebhookFilterError("gitlab_schedule_unverified")
+        if schedule_name in config.gitlab_excluded_schedule_names:
+            raise CIWebhookFilterError("gitlab_schedule_excluded")
+        _require_allowed(schedule_name, config.gitlab_schedule_names, "gitlab_schedule")
+
+    failed = await _gitlab_jobs(client, url, "failed")
+    if failed and source and (source != "schedule" or schedule_id is not None):
+        search_path = (
+            f"{repo}/pipeline_schedules/{schedule_id}/pipelines"
+            if schedule_id is not None
+            else f"{repo}/pipelines"
         )
-    ).body
+        filters = (
+            {}
+            if schedule_id is not None
+            else {
+                "ref": branch,
+                "source": source,
+                "order_by": "id",
+            }
+        )
+        async for item in _gitlab_items(
+            client, search_path, status="success", sort="desc", **filters
+        ):
+            candidate_id = _positive_id(item.get("id"))
+            if candidate_id is None or candidate_id <= delivery.run_id:
+                break
+            if (
+                item.get("ref") == branch
+                and item.get("source") == source
+                and item.get("status") == "success"
+            ):
+                passed = await _gitlab_jobs(
+                    client, f"{repo}/pipelines/{candidate_id}", "success"
+                )
+                if _covers_failures(failed, passed):
+                    # The history response omits the tag flag. Read the
+                    # candidate before comparing a branch and same-named tag.
+                    candidate = (
+                        await client.conditional_get(
+                            f"{repo}/pipelines/{candidate_id}", None
+                        )
+                    ).body
+                    if (
+                        candidate.get("id") == candidate_id
+                        and candidate.get("status") == "success"
+                        and bool(candidate.get("tag")) == bool(run.get("tag"))
+                    ):
+                        return None
     return {
         "commit": commit,
         "branch": branch,
+        "ref": ref,
+        "source": source,
+        "schedule_id": schedule_id,
+        "schedule_name": schedule_name,
         "run_url": run.get("web_url"),
         "jobs": [
             {"id": job["id"], "name": job.get("name"), "url": job.get("web_url")}
-            for job in jobs
-            if job.get("status") == "failed"
-            and not job.get("allow_failure")
-            and _positive_id(job.get("id"))
+            for job in failed
         ],
     }
 
@@ -197,7 +446,7 @@ async def admit_delivery(
 ) -> dict[str, Any] | None:
     """Bind the delivery to one configured project and verify current CI state."""
     if delivery.provider == "github" and delivery.attempt < config.github_min_attempt:
-        return None
+        raise CIWebhookFilterError("github_min_attempt")
     matches = []
     for project_id in flow.trigger_project_ids or ():
         project = crud_project.get(db, id=project_id)
@@ -224,15 +473,28 @@ async def admit_delivery(
     if delivery.provider == "github":
         failure = await _github_failure(client, delivery, config)
     else:
-        failure = await _gitlab_failure(client, delivery)
+        failure = await _gitlab_failure(client, delivery, config)
     if failure is None:
         return None
     return {
         **failure,
         "provider": delivery.provider,
+        "forge_project_id": delivery.project_id,
         "project_id": str(project_id),
         "repository_slug": slug,
         "run_id": delivery.run_id,
         "attempt": delivery.attempt,
         "status": "failure",
+    }
+
+
+def ci_trigger_event(account_id: Any, failure: dict[str, Any]) -> dict[str, Any]:
+    """Build the same trigger event for a delivery and a deferred start."""
+    return {
+        "account_id": str(account_id),
+        "source": "webhook",
+        "type": "ci_failure",
+        "_native_ci": True,
+        "project_id": failure["project_id"],
+        "payload": failure,
     }

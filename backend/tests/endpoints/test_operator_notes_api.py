@@ -1911,3 +1911,205 @@ def test_note_to_a_quiet_worker_of_an_old_conductor_is_queued(
     delivery = client.post(PENDING_URL, json={"session_id": "worker"}, headers=headers)
     assert delivery.status_code == 200, delivery.text
     assert [n["note_id"] for n in delivery.json()["notes"]] == [note["note_id"]]
+
+
+@pytest.mark.parametrize("acknowledge", [True, False])
+def test_private_codex_forwarded_ci_event_has_a_durable_receipt(
+    client: TestClient,
+    db_session: Session,
+    test_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+    acknowledge: bool,
+) -> None:
+    """Deliver to the verified private run, or re-admit if no receipt arrives."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from preloop.models import models
+    from preloop.models.crud import crud_flow_execution, crud_flow_runner
+    from preloop.services import native_flow_park
+    from preloop.services.flow_trigger_service import FlowTriggerService
+    from preloop.services.flow_webhook_admission import readmit_forwarded_ci_events
+
+    factory = sessionmaker(
+        bind=db_session.connection(), join_transaction_mode="create_savepoint"
+    )
+    monkeypatch.setattr(native_flow_park, "_session_factory", lambda: factory)
+    monkeypatch.setattr(
+        "preloop.api.endpoints.agent_permission.request_agent_permission",
+        AsyncMock(return_value=("allow", "Allowed", None, False)),
+    )
+    dispatch = AsyncMock()
+    monkeypatch.setattr(FlowTriggerService, "_start_flow_execution", dispatch)
+    monkeypatch.setattr(
+        "preloop.services.flow_trigger_service.get_nats_client", AsyncMock()
+    )
+    monkeypatch.setattr(
+        "preloop.services.flow_trigger_service.prepare_execution_routing",
+        lambda db, flow, details, **kwargs: details,
+    )
+    monkeypatch.setattr(
+        "preloop.services.runner_service.validate_runner_capabilities",
+        lambda *args: None,
+    )
+    token = _issue_runtime_token(client)
+    agent = _runtime_agent(db_session, test_user)
+    agent.owner_user_id = test_user.id
+
+    tracker = models.Tracker(
+        name="Example GitLab",
+        tracker_type="gitlab",
+        account_id=test_user.account_id,
+    )
+    organization = models.Organization(
+        name="Example", identifier="example", tracker=tracker
+    )
+    project = models.Project(
+        name="Project",
+        identifier="115",
+        slug="example/project",
+        organization=organization,
+    )
+    db_session.add(project)
+    db_session.flush()
+    secret = "example-test-webhook-secret"
+    flow = models.Flow(
+        name="CI triage",
+        prompt_template="Triage this failure",
+        agent_type="codex",
+        agent_config={},
+        account_id=test_user.account_id,
+        trigger_event_source="webhook",
+        trigger_project_ids=[str(project.id)],
+        trigger_event_types=["webhook"],
+        webhook_config={
+            "webhook_secret": secret,
+            "ci": {"gitlab_refs": ["main"], "gitlab_sources": ["push"]},
+            "concurrency": {"mode": "forward_as_note", "key": "project"},
+        },
+        is_enabled=True,
+    )
+    runner = models.FlowRunner(
+        account_id=test_user.account_id,
+        registered_by_user_id=test_user.id,
+        name="Example runner",
+        hostname="runner.example.com",
+        token_hash=uuid4().hex,
+        status="online",
+        last_heartbeat=datetime.now(UTC),
+    )
+    db_session.add_all([flow, runner])
+    db_session.flush()
+    flow_id, runner_id = flow.id, runner.id
+    db_session.commit()
+
+    def pipeline(run_id: int) -> dict:
+        return {
+            "id": run_id,
+            "project_id": 115,
+            "status": "failed",
+            "ref": "main",
+            "source": "push",
+            "sha": f"{run_id:040x}",
+            "web_url": f"https://gitlab.example.com/example/project/-/pipelines/{run_id}",
+        }
+
+    async def get(path: str, _etag: None) -> SimpleNamespace:
+        resource = path.split("?")[0]
+        if resource.endswith("/jobs"):
+            return SimpleNamespace(
+                body=[{"id": 33, "name": "build", "stage": "test", "status": "failed"}]
+            )
+        if resource.endswith("/pipelines"):
+            return SimpleNamespace(body=[])
+        return SimpleNamespace(body=pipeline(int(resource.split("/")[-1])))
+
+    monkeypatch.setattr(
+        "preloop.services.ci_flow_webhook.feedback_tracker_client",
+        AsyncMock(return_value=SimpleNamespace(conditional_get=get)),
+    )
+
+    def webhook(run_id: int) -> dict:
+        response = client.post(
+            f"/api/v1/webhooks/flows/{flow_id}/{secret}",
+            json={
+                "object_kind": "pipeline",
+                "project": {"id": 115, "path_with_namespace": "example/project"},
+                "object_attributes": pipeline(run_id),
+            },
+            headers={"X-Gitlab-Event": "Pipeline Hook", "X-Gitlab-Token": secret},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    first = webhook(21)
+    assert first["status"] == "triggered"
+    execution = crud_flow_execution.get(db_session, id=first["execution_id"])
+    assert execution is not None
+    execution.status = "RUNNING"
+    db_session.flush()
+    crud_flow_runner.create_assignment(
+        db_session,
+        runner_id=runner_id,
+        execution_id=execution.id,
+        pending_job={"completion_protocol": "host_exec"},
+    )
+    overlap = webhook(22)
+    assert overlap["status"] == "forwarded"
+    assert overlap["execution_id"] == first["execution_id"]
+    assert dispatch.await_count == 1
+    note_id = overlap["note_id"]
+    assert webhook(22)["note_id"] == note_id
+
+    headers = {"Authorization": f"Bearer {token}"}
+    session_id = "codex-example-session"
+    started = client.post(
+        "/api/v1/agents/session-start",
+        json={"session_id": session_id, "source": "codex_cli"},
+        headers=headers,
+    )
+    assert started.status_code == 200, started.text
+    request = {
+        "source": "codex_cli",
+        "tool_name": "Bash",
+        "session_id": session_id,
+        "evaluation_phase": "pre_tool_use",
+        "flow_execution_id": str(uuid4()),
+    }
+    wrong = client.post(PERMISSION_CHECK_URL, json=request, headers=headers)
+    assert wrong.status_code == 200, wrong.text
+    assert not wrong.json().get("operator_note")
+    request["flow_execution_id"] = str(execution.id)
+    response = client.post(PERMISSION_CHECK_URL, json=request, headers=headers)
+    assert response.status_code == 200, response.text
+    assert note_id in response.json()["operator_note"]
+    assert client.get(f"{NOTES_URL}/{note_id}").json()["state"] == "claimed"
+    assert (
+        not client.post(PERMISSION_CHECK_URL, json=request, headers=headers)
+        .json()
+        .get("operator_note")
+    )
+    if acknowledge:
+        assert (
+            client.post(
+                "/api/v1/agents/notes/ack",
+                json={"note_ids": [note_id], "session_id": session_id},
+                headers=headers,
+            ).status_code
+            == 200
+        )
+    execution.status = "SUCCEEDED"
+    db_session.commit()
+    asyncio.run(readmit_forwarded_ci_events(db_session))
+    execution_response = client.get(f"/api/v1/flows/executions/{execution.id}")
+    assert execution_response.status_code == 200, execution_response.text
+    receipt = execution_response.json()["forwarded_ci_events"][0]
+    assert receipt["delivery_channel"] == "hook"
+    if acknowledge:
+        assert receipt["state"] == "delivered"
+        assert dispatch.await_count == 1
+    else:
+        assert receipt["state"] == "re_admitted"
+        assert webhook(22)["execution_id"] == receipt["execution_id"]
+        assert dispatch.await_count == 2
