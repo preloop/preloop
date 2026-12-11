@@ -179,6 +179,7 @@ class MCPServerDefinition(BaseModel):
     transport: MCPServerTransport = Field(
         MCPServerTransport.STREAMABLE_HTTP, description="Transport protocol"
     )
+    connection_mode: Literal["shared", "per_member"] = "shared"
     auth_type: MCPServerAuthType = Field(
         MCPServerAuthType.NONE, description="Authentication type"
     )

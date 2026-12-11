@@ -1906,6 +1906,7 @@ export class ApprovalView extends AuthedElement {
             ? html`<p role="status">${request.execution_notice}</p>`
             : ''
         }
+        ${request.rule_context?.upstream_identity ? html`<p>Upstream identity · ${request.rule_context.upstream_identity.mode} ${request.rule_context.upstream_identity.user_id || (request.rule_context.upstream_identity.mode === 'service' ? request.rule_context.upstream_identity.connection_id : '')}</p>` : ''}
         ${
           request.rule_context?.previous_expired_request_id
             ? html`<p>

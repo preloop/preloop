@@ -743,3 +743,164 @@ def test_identity_header_flag_edit_survives_an_in_flight_refresh(storage):
         snapshot = store.prepare(db, server_id)
         assert snapshot.config["send_identity_headers"] is False
         assert snapshot.config["access_token"] == "synthetic-refreshed"
+
+
+def test_member_handshakes_and_refresh_remain_bound_to_one_grant(
+    storage: tuple,
+) -> None:
+    """Competing sign-ins, refresh failure and discovery have independent lifecycles."""
+    from preloop.models import crud
+
+    factory, (account_id, user_id, server_id) = storage
+    store = grant(storage, access_token="discovery", expires_at=time.time() + 3600)
+    with factory() as db:
+        server = crud_mcp_server.get(db, id=server_id, account_id=str(account_id))
+        crud_mcp_server.update(
+            db, db_obj=server, obj_in={"connection_mode": "per_member"}
+        )
+        b = crud.crud_user.create(
+            db,
+            obj_in={
+                "account_id": account_id,
+                "username": str(uuid4()),
+                "email": f"{uuid4()}@example.com",
+                "hashed_password": "unused",
+            },
+        )
+        ids = {}
+        for label, owner in [("A", user_id), ("B", b.id)]:
+            snapshot = store.member_setup(db, server_id, account_id, owner)
+            assert "access_token" not in snapshot.config
+            assert "refresh_token" not in snapshot.config
+            assert snapshot.config["client_id"] == CONFIG["client_id"]
+            store.begin(
+                db,
+                snapshot,
+                user_id=owner,
+                state=label,
+                browser_nonce=label,
+                verifier=label,
+                config=CONFIG,
+            )
+            ids[label] = snapshot.connection_id
+        for label in ("B", "A"):
+            with pytest.raises(OAuthContextError):
+                store.consume(
+                    db, state=label, browser_nonce="other", redirect_uri=CALLBACK
+                )
+            snapshot = store.consume(
+                db, state=label, browser_nonce=label, redirect_uri=CALLBACK
+            )
+            assert snapshot.connection_id == ids[label]
+            assert store.complete(
+                db,
+                snapshot,
+                {
+                    **CONFIG,
+                    "access_token": label,
+                    "refresh_token": "refresh-" + label,
+                    "expires_at": time.time() + 3600,
+                },
+            )
+        current_b = store.prepare(db, server_id, connection_id=ids["B"])
+        lease = store.prepare(
+            db, server_id, connection_id=ids["B"], force_version=current_b.version
+        )
+        assert lease.lease_id and lease.config["refresh_token"] == "refresh-B"
+        store.fail(db, lease, retry_after=1)
+        with pytest.raises(OAuthContextError):
+            store.prepare(db, server_id, connection_id=ids["B"])
+        assert (
+            store.prepare(db, server_id, connection_id=ids["A"]).config["access_token"]
+            == "A"
+        )
+        assert store.prepare(db, server_id).config["access_token"] == "discovery"
+        crud.crud_user.hard_delete(db, user_id=b.id)
+
+
+def test_service_authorization_and_abandoned_member_sign_in(storage: tuple) -> None:
+    """The dedicated grant has its own browser binding and refresh state."""
+    from preloop.models import crud
+    from preloop.models.crud import upstream_connections as connections
+
+    factory, (account_id, user_id, server_id) = storage
+    store = grant(storage, access_token="discovery", expires_at=time.time() + 3600)
+    with factory() as db:
+        account = crud.crud_account.get(db, id=account_id)
+        crud.crud_account.update(
+            db, db_obj=account, obj_in={"primary_user_id": user_id}
+        )
+        server = crud_mcp_server.get(db, id=server_id, account_id=str(account_id))
+        crud_mcp_server.update(
+            db, db_obj=server, obj_in={"connection_mode": "per_member"}
+        )
+        key, _ = crud.crud_api_key.issue(
+            db,
+            obj_in={
+                "name": "Example service",
+                "account_id": account_id,
+                "user_id": user_id,
+                "scopes": ["mcp:read"],
+            },
+        )
+        connections.assign(
+            db,
+            server,
+            agent_id=None,
+            key_id=key.id,
+            mode="service",
+            user_id=None,
+            token=None,
+        )
+        db.commit()
+        service = connections.owned(db, server, {"api_key_id": key.id})
+        snapshot = store.member_setup(
+            db, server_id, account_id, user_id, service_id=service.id
+        )
+        assert not snapshot.config.get("access_token")
+        store.begin(
+            db,
+            snapshot,
+            user_id=user_id,
+            state="service",
+            browser_nonce="browser",
+            verifier="verifier",
+            config=CONFIG,
+        )
+        callback = store.consume(
+            db, state="service", browser_nonce="browser", redirect_uri=CALLBACK
+        )
+        assert store.complete(
+            db,
+            callback,
+            {**CONFIG, "access_token": "service", "expires_at": time.time() + 3600},
+        )
+        assert (
+            store.prepare(db, server_id, connection_id=service.id).config[
+                "access_token"
+            ]
+            == "service"
+        )
+        member = store.member_setup(db, server_id, account_id, user_id)
+        store.begin(
+            db,
+            member,
+            user_id=user_id,
+            state="member",
+            browser_nonce="browser",
+            verifier="verifier",
+            config=CONFIG,
+        )
+        assert connections.member_metadata(db, server, user_id)["state"] == "connecting"
+        transaction = (
+            db.query(models.UpstreamMCPOAuthTransaction)
+            .filter_by(connection_id=member.connection_id)
+            .one()
+        )
+        transaction.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        db.commit()
+        assert (
+            connections.member_metadata(db, server, user_id)["state"]
+            == "reconnect_required"
+        )
+        assert store.prepare(db, server_id).config["access_token"] == "discovery"

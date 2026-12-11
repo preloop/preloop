@@ -744,6 +744,9 @@ async def request_tokens(
             "OAuth provider returned an invalid access token. Reconnect the account."
         )
     result = {**config, "access_token": token["access_token"], "token_type": "Bearer"}
+    identity = token.get("preferred_username") or token.get("username")
+    if isinstance(identity, str) and identity.strip():
+        result["provider_identity"] = identity[:255]
     if "refresh_token" in token:
         if not isinstance(token["refresh_token"], str) or not token["refresh_token"]:
             raise OAuthTokenError(
@@ -792,14 +795,27 @@ class UpstreamMCPOAuthService:
         return await asyncio.to_thread(run)
 
     async def credentials(
-        self, server_id: Any, *, force_version: int | None = None
+        self,
+        server_id: Any,
+        *,
+        force_version: int | None = None,
+        connection_id: Any = None,
     ) -> Any:
         """Read before every session; serialize refresh without caching grants."""
         from preloop.models.crud.upstream_mcp_oauth import OAuthContextError
 
         deadline = time.monotonic() + 17
         while time.monotonic() < deadline:
-            snapshot = await self._db("prepare", server_id, force_version=force_version)
+            snapshot = await self._db(
+                "prepare",
+                server_id,
+                force_version=force_version,
+                **(
+                    {"connection_id": connection_id}
+                    if connection_id is not None
+                    else {}
+                ),
+            )
             if snapshot is None:
                 await asyncio.sleep(0.05)
                 continue

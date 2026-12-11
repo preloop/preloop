@@ -44,6 +44,7 @@ import '../../components/view-header.ts';
 import '../../components/resource-actions.ts';
 import '../../components/agent-notes-tab';
 import '../../components/agent-credentials-card';
+import '../../components/upstream-connections';
 import type { AgentCredentialsCard } from '../../components/agent-credentials-card';
 import type { ManagedAgentCredentialCreateResult } from '../../api';
 import type { AgentNotesTab } from '../../components/agent-notes-tab';
@@ -4876,9 +4877,12 @@ export class AgentDetailView extends LitElement {
                       this.agent?.is_shared
                         ? nothing
                         : html`<agent-credentials-card
-                            .agentId=${this.agent!.id}
-                            .lifecycleState=${this.agent!.lifecycle_state}
-                          ></agent-credentials-card>`
+                              .agentId=${this.agent!.id}
+                              .lifecycleState=${this.agent!.lifecycle_state}
+                            ></agent-credentials-card
+                            ><upstream-connections
+                              .principalId=${this.agent!.id}
+                            ></upstream-connections>`
                     }
                     ${this.renderManualSetup()}
                   </section>`

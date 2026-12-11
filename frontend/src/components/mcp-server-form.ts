@@ -57,6 +57,8 @@ export class MCPServerForm extends LitElement {
   @state()
   private authType = 'none';
 
+  @state() private connectionMode = 'shared';
+
   @state()
   private bearerToken = '';
 
@@ -193,13 +195,17 @@ export class MCPServerForm extends LitElement {
           })
           .catch(() => undefined);
       }
+      this.connectionMode = this.server.connection_mode || 'shared';
       this.serverName = this.server.name;
       this.serverUrl = this.server.url;
       this.transport = this.server.transport || 'http-streaming';
       this.authType = this.useApiKey
         ? 'bearer'
         : this.server.auth_type || 'none';
-      this.bearerToken = this.server.auth_config?.token || '';
+      this.bearerToken =
+        this.server.auth_config?.token ||
+        this.server.auth_config?.api_key ||
+        '';
       this.toolPrefix = this.server.tool_prefix || '';
       this.oauthClientId = this.server.auth_config?.client_id || '';
       this.oauthIssuer = this.server.auth_config?.issuer || '';
@@ -237,41 +243,58 @@ export class MCPServerForm extends LitElement {
           choosing
             ? this._renderCatalog()
             : html` ${
-                !this.server
-                  ? html`<sl-button
-                      size="small"
-                      variant="text"
-                      data-testid="change-server"
-                      @click=${() => this._showCatalog()}
-                    >
-                      <sl-icon name="arrow-left" slot="prefix"></sl-icon>Choose
-                      another server
-                    </sl-button>`
-                  : ''
-              }
-              ${
-                this.guidedConnection
-                  ? html`
-                      ${
-                        entry
-                          ? html`<p class="catalog-note">
-                              ${entry.description}
-                              <a
-                                href=${entry.docs_url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                >Setup guide</a
-                              >
-                            </p>`
-                          : ''
-                      }
-                      ${this._renderCredential()}
-                      <sl-details class="advanced" summary="Advanced"
-                        >${this._renderFields()}</sl-details
+                  !this.server
+                    ? html`<sl-button
+                        size="small"
+                        variant="text"
+                        data-testid="change-server"
+                        @click=${() => this._showCatalog()}
                       >
-                    `
-                  : this._renderFields()
-              }`
+                        <sl-icon name="arrow-left" slot="prefix"></sl-icon
+                        >Choose another server
+                      </sl-button>`
+                    : ''
+                }
+                <sl-select
+                  label="Connection mode"
+                  name="connection_mode"
+                  .value=${this.connectionMode}
+                  @sl-change=${(e: Event) => {
+                    this.connectionMode = (e.target as HTMLSelectElement).value;
+                    if (
+                      this.server?.connection_mode === 'per_member' &&
+                      this.connectionMode === 'shared'
+                    )
+                      this.bearerToken = '';
+                  }}
+                >
+                  <sl-option value="shared">Shared connection</sl-option>
+                  <sl-option value="per_member">Each member signs in</sl-option>
+                </sl-select>
+                ${this.connectionMode === 'per_member' ? html`<p>The discovery connection lists tools for the account. Each member connects separately to call them.</p>` : ''}
+                ${
+                  this.guidedConnection
+                    ? html`
+                        ${
+                          entry
+                            ? html`<p class="catalog-note">
+                                ${entry.description}
+                                <a
+                                  href=${entry.docs_url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  >Setup guide</a
+                                >
+                              </p>`
+                            : ''
+                        }
+                        ${this._renderCredential()}
+                        <sl-details class="advanced" summary="Advanced"
+                          >${this._renderFields()}</sl-details
+                        >
+                      `
+                    : this._renderFields()
+                }`
         }
         ${
           this.errorMessage
@@ -372,6 +395,7 @@ export class MCPServerForm extends LitElement {
       >
         <sl-option value="none">None</sl-option>
         <sl-option value="bearer">API key or token</sl-option>
+        <sl-option value="api_key">API key header</sl-option>
         <sl-option value="oauth">Sign in with the provider (OAuth)</sl-option>
       </sl-select>
       ${this.guidedConnection ? '' : this._renderCredential()}
@@ -451,7 +475,7 @@ export class MCPServerForm extends LitElement {
 
   private _renderCredential() {
     const entry = this._catalogEntry;
-    if (this.authType === 'bearer') {
+    if (['bearer', 'api_key'].includes(this.authType)) {
       return html`<sl-input
           label="API key or token"
           name="bearer_token"
@@ -692,7 +716,10 @@ export class MCPServerForm extends LitElement {
       return;
     }
 
-    if (this.authType === 'bearer' && !this.bearerToken.trim()) {
+    if (
+      ['bearer', 'api_key'].includes(this.authType) &&
+      !this.bearerToken.trim()
+    ) {
       this.errorMessage =
         'Paste an API key or token from the provider to connect.';
       this.isLoading = false;
@@ -709,15 +736,21 @@ export class MCPServerForm extends LitElement {
 
     // Build auth config
     let authConfigObj = null;
-    if (this.authType === 'bearer' && this.bearerToken.trim()) {
+    if (
+      ['bearer', 'api_key'].includes(this.authType) &&
+      this.bearerToken.trim()
+    ) {
       // auth_config replaces the stored object: keep the settings this form
       // does not edit (grant introspection, scope approval, identity headers).
       // Redacted secrets are sent back as the marker, which keeps them stored.
       const saved =
-        this.server?.auth_type === 'bearer'
+        this.server?.auth_type === this.authType
           ? this.server.auth_config || {}
           : {};
-      authConfigObj = { ...saved, token: this.bearerToken };
+      authConfigObj = {
+        ...saved,
+        [this.authType === 'api_key' ? 'api_key' : 'token']: this.bearerToken,
+      };
     } else if (this.authType === 'oauth') {
       const saved = this.server?.auth_config || {};
       authConfigObj = { ...saved };
@@ -749,6 +782,7 @@ export class MCPServerForm extends LitElement {
       name: this.serverName,
       url: this.serverUrl,
       transport: this.transport,
+      connection_mode: this.connectionMode,
       auth_type: this.authType,
       auth_config: authConfigObj,
       ...(this.server?.status === 'error' ? { status: 'active' } : {}),
@@ -757,6 +791,11 @@ export class MCPServerForm extends LitElement {
 
     try {
       if (this.server) {
+        const switchWithOAuth =
+          this.server.connection_mode === 'per_member' &&
+          this.connectionMode === 'shared' &&
+          this.authType === 'oauth';
+        if (switchWithOAuth) serverData.connection_mode = 'per_member';
         const updatedServer = await this._api.updateMCPServer(
           this.server.id,
           serverData
@@ -765,9 +804,13 @@ export class MCPServerForm extends LitElement {
         if (
           this.authType === 'oauth' &&
           updatedServer.status !== 'disabled' &&
-          (connectRequested || updatedServer.connection_state !== 'connected')
+          (switchWithOAuth ||
+            connectRequested ||
+            updatedServer.connection_state !== 'connected')
         ) {
-          await this._startOAuthFlow(updatedServer.id);
+          if (switchWithOAuth)
+            await this._startOAuthFlow(updatedServer.id, true);
+          else await this._startOAuthFlow(updatedServer.id);
           return;
         }
         this.dispatchEvent(
@@ -797,7 +840,7 @@ export class MCPServerForm extends LitElement {
     }
   }
 
-  private async _startOAuthFlow(serverId?: string) {
+  private async _startOAuthFlow(serverId?: string, switchShared = false) {
     const id = serverId || this.server?.id;
     if (!id) return;
     // Exchange the session for a short-lived, server-scoped authorize token so
@@ -807,7 +850,9 @@ export class MCPServerForm extends LitElement {
     this.oauthConnecting = true;
     try {
       const response = await this._api.fetchWithAuth(
-        `${REST_API_PREFIX}/mcp-servers/${id}/oauth/authorize-token`,
+        switchShared
+          ? `${REST_API_PREFIX}/upstream-connections/${id}/shared-authorize-token`
+          : `${REST_API_PREFIX}/mcp-servers/${id}/oauth/authorize-token`,
         { method: 'POST' }
       );
       if (!response.ok) {

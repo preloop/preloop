@@ -160,6 +160,7 @@ def merge_auth_config(incoming: Any, stored: Any) -> Any:
 class MCPServerBase(BaseModel):
     """Base schema for MCP server configuration."""
 
+    connection_mode: Literal["shared", "per_member"] = "shared"
     name: Optional[str] = Field(
         None, description="User-defined name for this MCP server"
     )

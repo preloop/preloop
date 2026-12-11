@@ -1,0 +1,50 @@
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import { UpstreamConnections } from './upstream-connections';
+import './upstream-connections';
+
+describe('Your connections', () => {
+  afterEach(() => {
+    sinon.restore();
+    localStorage.clear();
+  });
+
+  it('shows disconnected servers and submits the member token only to its own route', async () => {
+    localStorage.setItem('accessToken', 'example-session');
+    let connected = false;
+    const fetch = sinon.stub(window, 'fetch').callsFake(async (url, init) => {
+      if (init?.method === 'PUT') {
+        expect(String(url)).to.include('/upstream-connections/example/token');
+        expect(JSON.parse(String(init.body))).to.deep.equal({
+          token: 'example-token',
+        });
+        connected = true;
+        return new Response(null, { status: 204 });
+      }
+      return Response.json([
+        {
+          server_id: 'example',
+          name: 'Example provider',
+          auth_type: 'bearer',
+          state: connected ? 'connected' : 'disconnected',
+          can_administer: false,
+          assignments: [],
+        },
+      ]);
+    });
+    const panel = await fixture<UpstreamConnections>(
+      html`<upstream-connections></upstream-connections>`
+    );
+    const root = panel.shadowRoot!;
+    await waitUntil(() => root.textContent?.includes('Not connected') === true);
+    (root.querySelector('sl-button') as HTMLElement).click();
+    await panel.updateComplete;
+    const input = root.querySelector('input')!;
+    expect(input.type).to.equal('password');
+    input.value = 'example-token';
+    root.querySelector('form')!.requestSubmit();
+    await waitUntil(() => root.textContent?.includes('Disconnect') === true);
+    expect(fetch.calledThrice).to.equal(true);
+    expect(root.querySelector('table')).to.equal(null);
+  });
+});

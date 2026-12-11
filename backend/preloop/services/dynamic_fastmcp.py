@@ -9,7 +9,7 @@ Phase 1B: Added support for proxied tools from external MCP servers.
 import asyncio
 from copy import deepcopy
 from datetime import datetime
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import copy
 import hashlib
 import inspect
@@ -46,6 +46,11 @@ from preloop.services.dynamic_mcp_server import (
     UserContext,
     has_tracker,
     get_tracker_types,
+)
+from preloop.services.member_connections import (
+    SignInRequiredError,
+    check_dispatch,
+    select_connection,
 )
 from preloop.services.mcp_client_pool import get_mcp_client_pool
 from preloop.models.schemas.grant_introspection import IntrospectionConfig
@@ -620,12 +625,18 @@ class GrantDispatchSnapshot:
     client_config: dict[str, Any]
     registry_revision: Optional[str] = None
     grant_revision: Optional[str] = None
+    identity: dict[str, str] = field(default_factory=lambda: {"mode": "shared"})
+    connection_version: int | None = None
 
 
 _grant_dispatch_var: ContextVar[Optional[GrantDispatchSnapshot]] = ContextVar(
     "_grant_dispatch_var", default=None
 )
 
+
+_approved_identity: ContextVar[dict[str, str] | None] = ContextVar(
+    "_approved_identity", default=None
+)
 
 _approved_mcp_route: ContextVar[tuple[str, str | None] | None] = ContextVar(
     "_approved_mcp_route", default=None
@@ -644,13 +655,20 @@ async def _evaluate_snapshot_grant(
     """Check grant state for the token on the copied dispatch configuration."""
     auth = snapshot.client_config["auth_config"]
     revision = snapshot.grant_revision
+    if revision and snapshot.identity.get("authorization_id"):
+        revision = f"{revision}:{snapshot.identity['authorization_id']}"
     if not isinstance(auth, dict) or auth.get("introspection") is None:
         return None
     if snapshot.client_config["auth_type"] == "oauth":
         from preloop.services.upstream_mcp_oauth import UpstreamMCPOAuthService
 
         current = await UpstreamMCPOAuthService().credentials(
-            uuid.UUID(snapshot.client_config["server_id"])
+            uuid.UUID(snapshot.client_config["server_id"]),
+            **(
+                {"connection_id": uuid.UUID(snapshot.identity["connection_id"])}
+                if "connection_id" in snapshot.identity
+                else {}
+            ),
         )
         auth = current.config
         if revision and type(getattr(current, "version", None)) is int:
@@ -681,7 +699,11 @@ async def _evaluate_snapshot_grant(
 
 
 async def _prepare_grant_dispatch(
-    account_id: str, tool_name: str, *, introspect: bool = True
+    account_id: str,
+    tool_name: str,
+    *,
+    introspect: bool = True,
+    caller: UserContext | None = None,
 ) -> tuple[Optional[GrantDispatchSnapshot], Optional[GrantResult]]:
     """Resolve through CRUD, release the DB, then introspect the forwarded token."""
 
@@ -691,7 +713,15 @@ async def _prepare_grant_dispatch(
             server = _resolve_proxied_tool_server(db, account_id, tool_name)
             if server is None:
                 return None
+            identity = {"mode": "shared"}
+            version = None
+            if getattr(server, "connection_mode", "shared") == "per_member":
+                auth, identity, version = select_connection(db, server, caller)
+            else:
+                auth = deepcopy(server.auth_config)
             return GrantDispatchSnapshot(
+                identity=identity,
+                connection_version=version,
                 account_id=account_id,
                 tool_name=tool_name,
                 server_name=server.name,
@@ -712,7 +742,15 @@ async def _prepare_grant_dispatch(
                     "server_id": str(server.id),
                     "url": server.url,
                     "auth_type": server.auth_type,
-                    "auth_config": deepcopy(server.auth_config),
+                    "auth_config": auth,
+                    **(
+                        {
+                            "connection_id": identity["connection_id"],
+                            "connection_version": version,
+                        }
+                        if "connection_id" in identity
+                        else {}
+                    ),
                     "transport": server.transport,
                 },
             )
@@ -722,6 +760,22 @@ async def _prepare_grant_dispatch(
     snapshot = await asyncio.wait_for(asyncio.to_thread(load), timeout=30)
     if snapshot is None:
         return None, None
+    if (
+        snapshot.client_config["auth_type"] == "oauth"
+        and "connection_id" in snapshot.identity
+    ):
+        from preloop.services.upstream_mcp_oauth import UpstreamMCPOAuthService
+
+        try:
+            current = await UpstreamMCPOAuthService().credentials(
+                uuid.UUID(snapshot.client_config["server_id"]),
+                connection_id=uuid.UUID(snapshot.identity["connection_id"]),
+            )
+        except ValueError:
+            raise SignInRequiredError(
+                snapshot.client_config["server_id"], snapshot.server_name
+            ) from None
+        snapshot.client_config["auth_config"] = current.config
     return snapshot, await _evaluate_snapshot_grant(snapshot) if introspect else None
 
 
@@ -971,21 +1025,32 @@ def _warn_dropped_audit_field(field: str) -> None:
 
 
 def _audit_error_kwargs(
-    audit_service: Any, error_code: Optional[str], error_reason: Optional[str]
+    audit_service: Any,
+    error_code: Optional[str],
+    error_reason: Optional[str],
+    upstream_identity: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Pass error_code/error_reason only to audit services that accept them."""
-    if error_code is None and error_reason is None:
+    if error_code is None and error_reason is None and upstream_identity is None:
         return {}
     try:
         params = inspect.signature(audit_service.log_tool_call_async).parameters
     except (TypeError, ValueError):
-        for key, value in (("error_code", error_code), ("error_reason", error_reason)):
+        for key, value in (
+            ("error_code", error_code),
+            ("error_reason", error_reason),
+            ("upstream_identity", upstream_identity),
+        ):
             if value is not None:
                 _warn_dropped_audit_field(key)
         return {}
     accepts_any = any(p.kind is p.VAR_KEYWORD for p in params.values())
     out: dict[str, Any] = {}
-    for key, value in (("error_code", error_code), ("error_reason", error_reason)):
+    for key, value in (
+        ("error_code", error_code),
+        ("error_reason", error_reason),
+        ("upstream_identity", upstream_identity),
+    ):
         if value is not None and (accepts_any or key in params):
             out[key] = value
         elif value is not None:
@@ -1500,6 +1565,7 @@ _WRAPPER_NAMESPACE_KEYS = (
     "_prepare_grant_dispatch",
     "_record_grant_denial",
     "GrantResult",
+    "SignInRequiredError",
     "grant_introspector",
     "param_names",
     "logger",
@@ -1537,6 +1603,8 @@ _RESERVED_WRAPPER_BODY_LOCALS = frozenset(
         "server_id",
         "approved_route",
         "_approved_mcp_route",
+        "_approved_identity",
+        "asyncio",
         "upstream_name",
     }
 )
@@ -2554,6 +2622,7 @@ class DynamicFastMCP(FastMCP):
         # The exposed tool name is passed through the execution namespace.
         wrapper_code = f"""
 async def proxied_tool_wrapper({params_str}):
+    import asyncio
     # DEBUG: Log Context availability
     logger.info(f"[WRAPPER] {{tool_name}} called with Context: {{ctx is not None}}")
     if ctx:
@@ -2587,9 +2656,14 @@ async def proxied_tool_wrapper({params_str}):
     if snapshot is None or snapshot.account_id != account_id or snapshot.tool_name != tool_name:
         try:
             if scope_replay.get() or getattr(user_context, "credential_type", "legacy") == "restricted_runtime":
-                snapshot, grant = await _prepare_grant_dispatch(account_id, tool_name, introspect=False)
+                snapshot, grant = await _prepare_grant_dispatch(account_id, tool_name, introspect=False, caller=user_context)
             else:
-                snapshot, grant = await _prepare_grant_dispatch(account_id, tool_name)
+                snapshot, grant = await _prepare_grant_dispatch(account_id, tool_name, caller=user_context)
+        except SignInRequiredError as error:
+            await asyncio.to_thread(self._record_attributed_refusal, tool_name, arguments, str(error), upstream_identity={{"mode":"per_member","state":"sign_in_required"}})
+            result = _wrapper_tool_error(str(error), status="refused")
+            result.structured_content = error.details
+            return result
         except Exception:
             await _record_grant_denial(account_id, tool_name,
                 GrantResult(grant_introspector._unavailable(), "introspection_unavailable"),
@@ -2607,8 +2681,10 @@ async def proxied_tool_wrapper({params_str}):
 
     if denial := await self._tool_set_refusal(user_context, tool_name, snapshot):
         return _wrapper_tool_error(denial, status="refused")
-    from preloop.services.dynamic_fastmcp import _approved_mcp_route
+    from preloop.services.dynamic_fastmcp import _approved_mcp_route, _approved_identity
     approved_route = _approved_mcp_route.get()
+    if approved_route is not None and snapshot.identity != (_approved_identity.get() or {{"mode": "shared"}}):
+        return _wrapper_tool_error("Access denied: approved upstream identity changed", status="refused")
     if approved_route is not None and (
         snapshot.client_config["server_id"] != approved_route[0]
         or approved_route[1] is not None and snapshot.upstream_name != approved_route[1]
@@ -2621,6 +2697,7 @@ async def proxied_tool_wrapper({params_str}):
     if denial:
         return _wrapper_tool_error(denial, status="refused")
 
+    _grant_dispatch_var.set(snapshot)
     # Check approval with streaming (we have Context!)
     # The workflow_id may have been set by _call_tool() after evaluating access rules.
     from preloop.services.approval_helper import require_approval
@@ -2731,7 +2808,7 @@ async def proxied_tool_wrapper({params_str}):
         )
         unavailable = is_mcp_unavailable_error(cause)
         outcome = _proxied_exception_outcome(
-            cause, server_id=locals().get("server_id"), unavailable=unavailable
+            cause, server_id=None if snapshot.identity.get("connection_id") else locals().get("server_id"), unavailable=unavailable
         )
         if isinstance(cause, MCPToolOutcomeUnknownError):
             return _wrapper_tool_error(str(cause), status=outcome)
@@ -2767,6 +2844,7 @@ async def proxied_tool_wrapper({params_str}):
             "_prepare_grant_dispatch": _prepare_grant_dispatch,
             "_record_grant_denial": _record_grant_denial,
             "GrantResult": GrantResult,
+            "SignInRequiredError": SignInRequiredError,
             "grant_introspector": grant_introspector,
             "param_names": param_names,
             "logger": logger,
@@ -2995,7 +3073,9 @@ async def proxied_tool_wrapper({params_str}):
         _correlation_id_var.set(correlation_id)
         _tool_outcome_var.set(None)
 
-        async def _refuse(text: str) -> ToolResult:
+        async def _refuse(
+            text: str, identity: dict[str, str] | None = None
+        ) -> ToolResult:
             """Record a refused call (usage and audit rows), return its error."""
             audit_fields = await asyncio.to_thread(
                 self._audit_refused_tool_call,
@@ -3005,6 +3085,12 @@ async def proxied_tool_wrapper({params_str}):
                 reason=text,
                 correlation_id=correlation_id,
                 grant=grant_binding,
+                upstream_identity=identity
+                or (
+                    _grant_dispatch_var.get().identity
+                    if _grant_dispatch_var.get()
+                    else None
+                ),
             )
             _grant_dispatch_var.set(None)
             _grant_binding_var.set(None)
@@ -3125,6 +3211,24 @@ async def proxied_tool_wrapper({params_str}):
                             )
                             is not None
                         )
+                        if (
+                            requires_just
+                            and not justification
+                            and (
+                                proxied_owner
+                                or not any(
+                                    tool["name"] == name for tool in BUILTIN_TOOLS
+                                )
+                            )
+                        ):
+                            owner = _resolve_proxied_tool_server(
+                                db, user_context.account_id, name
+                            )
+                            if (
+                                owner is not None
+                                and owner.connection_mode == "per_member"
+                            ):
+                                select_connection(db, owner, user_context)
                         return requires_just, builtin_enabled, proxied_owner
                     finally:
                         db.close()
@@ -3218,6 +3322,12 @@ async def proxied_tool_wrapper({params_str}):
                         f"'justification' parameter explaining why this tool "
                         f"is being called."
                     )
+            except SignInRequiredError as error:
+                result = await _refuse(
+                    str(error), {"mode": "per_member", "state": "sign_in_required"}
+                )
+                result.structured_content = error.details
+                return result
             except Exception as e:
                 # SECURITY: Fail closed — if we cannot verify whether
                 # justification is required, block the call rather than
@@ -3263,12 +3373,21 @@ async def proxied_tool_wrapper({params_str}):
                     == "restricted_runtime"
                 ):
                     snapshot, grant = await _prepare_grant_dispatch(
-                        user_context.account_id, name, introspect=False
+                        user_context.account_id,
+                        name,
+                        introspect=False,
+                        caller=user_context,
                     )
                 else:
                     snapshot, grant = await _prepare_grant_dispatch(
-                        user_context.account_id, name
+                        user_context.account_id, name, caller=user_context
                     )
+            except SignInRequiredError as error:
+                result = await _refuse(
+                    str(error), {"mode": "per_member", "state": "sign_in_required"}
+                )
+                result.structured_content = error.details
+                return result
             except Exception:
                 grant_binding = grant_introspector._unavailable()
                 await _record_grant_denial(
@@ -3453,6 +3572,9 @@ async def proxied_tool_wrapper({params_str}):
                         else sensitive_bindings
                     ),
                     subject_context={
+                        **(
+                            {"upstream_identity": snapshot.identity} if snapshot else {}
+                        ),
                         "api_key_id": user_context.api_key_id,
                         "flow_id": getattr(user_context, "flow_id", None),
                         "managed_agent_id": getattr(
@@ -3747,7 +3869,10 @@ async def proxied_tool_wrapper({params_str}):
                         api_key_name=user_context.api_key_name,
                         **_audit_grant_kwargs(audit_service, grant_binding),
                         **_audit_error_kwargs(
-                            audit_service, audit_error_code, audit_error_reason
+                            audit_service,
+                            audit_error_code,
+                            audit_error_reason,
+                            snapshot.identity if snapshot else None,
                         ),
                     )
                     if not outbox_enabled():
@@ -4038,10 +4163,27 @@ async def proxied_tool_wrapper({params_str}):
                         status="refused",
                     )
             client = await get_mcp_client_pool().get_client(**snapshot.client_config)
+        from preloop.services.db_executor import run_db_async
+        from preloop.services.mcp_client_pool import MCPConnectionChangedError
+
+        async def verify_dispatch(current: GrantDispatchSnapshot) -> bool:
+            return await run_db_async(
+                lambda db: check_dispatch(db, current, user_context, touch=True)
+            )
+
         try:
             result = await client.call_tool(
-                snapshot.upstream_name, arguments, correlation_id=correlation_id
+                snapshot.upstream_name,
+                arguments,
+                correlation_id=correlation_id,
+                **(
+                    {"before_dispatch": lambda: verify_dispatch(snapshot)}
+                    if snapshot.grant_revision
+                    else {}
+                ),
             )
+        except MCPConnectionChangedError as exc:
+            return _wrapper_tool_error(str(exc), status="refused")
         except Exception as exc:
             if replay:
                 return _wrapper_tool_error(
@@ -4092,6 +4234,7 @@ async def proxied_tool_wrapper({params_str}):
             correlation_id=correlation_id,
             audit_result="upstream_error",
             error_code="insufficient_scope",
+            upstream_identity=snapshot.identity,
         )
         await asyncio.to_thread(
             self._persist_tool_call_activity,
@@ -4136,12 +4279,16 @@ async def proxied_tool_wrapper({params_str}):
             # Resolve current credentials but never retarget an approved call
             # to a different server or upstream tool after a catalogue edit.
             fresh, _ = await _prepare_grant_dispatch(
-                snapshot.account_id, snapshot.tool_name, introspect=False
+                snapshot.account_id,
+                snapshot.tool_name,
+                introspect=False,
+                caller=user_context,
             )
             if (
                 fresh is None
                 or fresh.client_config["server_id"]
                 != snapshot.client_config["server_id"]
+                or fresh.identity != snapshot.identity
                 or fresh.upstream_name != snapshot.upstream_name
             ):
                 return _wrapper_tool_error(
@@ -4184,7 +4331,14 @@ async def proxied_tool_wrapper({params_str}):
                 )
             try:
                 retried = await retry_client.call_tool(
-                    fresh.upstream_name, arguments, correlation_id=correlation_id
+                    fresh.upstream_name,
+                    arguments,
+                    correlation_id=correlation_id,
+                    **(
+                        {"before_dispatch": lambda: verify_dispatch(fresh)}
+                        if fresh.grant_revision
+                        else {}
+                    ),
                 )
             except Exception as retry_error:
                 return _wrapper_tool_error(
@@ -4648,6 +4802,7 @@ async def proxied_tool_wrapper({params_str}):
         reason: str,
         correlation_id: Optional[str],
         grant: Optional[dict[str, Any]] = None,
+        upstream_identity: dict[str, str] | None = None,
         audit_result: str = AUDIT_TOOL_CALL_DECLINED,
         error_code: str = "refused",
     ) -> Optional[dict[str, Any]]:
@@ -4728,7 +4883,9 @@ async def proxied_tool_wrapper({params_str}):
                 api_key_id=user_context.api_key_id,
                 api_key_name=user_context.api_key_name,
                 **_audit_grant_kwargs(audit_service, grant),
-                **_audit_error_kwargs(audit_service, error_code, _short_reason(reason)),
+                **_audit_error_kwargs(
+                    audit_service, error_code, _short_reason(reason), upstream_identity
+                ),
             )
             if not outbox_enabled():
                 audit_service.log_tool_call_async(
@@ -4745,6 +4902,7 @@ async def proxied_tool_wrapper({params_str}):
         text: str,
         *,
         account_id: Optional[str] = None,
+        upstream_identity: dict[str, str] | None = None,
     ) -> None:
         """Persist a refused row when this request already has a session.
 
@@ -4763,6 +4921,7 @@ async def proxied_tool_wrapper({params_str}):
             client_tool_name=client_tool_name,
             arguments=arguments,
             reason=text,
+            upstream_identity=upstream_identity,
             correlation_id=correlation_id,
         )
         try:
@@ -4875,6 +5034,19 @@ async def proxied_tool_wrapper({params_str}):
         force: bool = False,
     ) -> Optional[str]:
         """Recheck after human/connection waits, without resolving another owner."""
+        if snapshot.grant_revision:
+
+            def check_identity() -> bool:
+                db = next(get_db())
+                try:
+                    return check_dispatch(db, snapshot, user_context)
+                finally:
+                    db.close()
+
+            if not await asyncio.to_thread(check_identity):
+                return (
+                    "Access denied: upstream connection changed. Reconnect and retry."
+                )
         denial = await self._restricted_runtime_denial(user_context, snapshot)
         if denial:
             return denial
@@ -5063,6 +5235,14 @@ async def proxied_tool_wrapper({params_str}):
                     else None,
                     "tool_source": "mcp",
                 }
+                approved_identity = (getattr(request, "rule_context", None) or {}).get(
+                    "upstream_identity"
+                )
+                snapshot = _grant_dispatch_var.get()
+                if snapshot and snapshot.identity != (
+                    approved_identity or {"mode": "shared"}
+                ):
+                    return "Access denied: approved upstream identity changed"
                 decision = await evaluate_policy_async(
                     db,
                     tool_name=client_name,
@@ -5094,6 +5274,7 @@ async def proxied_tool_wrapper({params_str}):
                     decision.approval_workflow_id
                 ) != str(request.approval_workflow_id):
                     return "Access denied: approval workflow changed"
+                _approved_identity.set(approved_identity)
                 _approved_mcp_route.set((server_id, config.upstream_name))
         except Exception:
             logger.error("Unable to recheck policy for approval replay")
@@ -5148,6 +5329,47 @@ async def proxied_tool_wrapper({params_str}):
             )
             return _tool_error_result(denial)
         _approved_mcp_route.set(None)
+        _approved_identity.set(None)
+        client_name = self._client_visible_registered_name(name, account_id)
+        if client_name in self._proxied_tool_servers:
+            try:
+                replay_snapshot, replay_grant = await _prepare_grant_dispatch(
+                    account_id, client_name, caller=user_context
+                )
+            except SignInRequiredError as error:
+                await asyncio.to_thread(
+                    self._record_attributed_refusal,
+                    name,
+                    arguments,
+                    str(error),
+                    upstream_identity={
+                        "mode": "per_member",
+                        "state": "sign_in_required",
+                    },
+                )
+                result = _tool_error_result(str(error))
+                result.structured_content = error.details
+                return result
+            except Exception:
+                return _tool_error_result(
+                    "Access denied: unable to verify approved upstream connection"
+                )
+            if replay_grant is not None:
+                _grant_binding_var.set(deepcopy(replay_grant.binding))
+                if replay_grant.deny_reason:
+                    await _record_grant_denial(
+                        account_id,
+                        client_name,
+                        replay_grant,
+                        user_context=user_context,
+                        user_id=getattr(user_context, "user_id", None),
+                        snapshot=replay_snapshot,
+                        correlation_id=_correlation_id_var.get(None),
+                    )
+                    return _tool_error_result(
+                        f"Access denied: {replay_grant.deny_reason}"
+                    )
+            _grant_dispatch_var.set(replay_snapshot)
         denial = await self._approval_replay_denial(account_id, name, arguments or {})
         if denial:
             return _tool_error_result(denial)
