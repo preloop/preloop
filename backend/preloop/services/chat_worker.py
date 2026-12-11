@@ -173,14 +173,50 @@ async def _personal_approval_due(
             if getattr(request, "auto_approved_reason", None) == "timeout"
             else status
         )
+        from preloop.services.approval_outcome import read_approval_outcome
+        from preloop.services.chat_approval_context import escape_chat_markdown
+
+        outcome = (
+            read_approval_outcome(db, request)
+            if status in {"approved", "declined"}
+            else None
+        )
+        if outcome and outcome.decided_by and final in {"approved", "declined"}:
+            final += (
+                " by "
+                + escape_chat_markdown(outcome.decided_by).replace("@", "@\u200b")[:160]
+            )
         text = (
             f"Preloop approval {request_id}: {final}."
             if status != "pending"
             else f"Your response to {request_id} was recorded. Waiting for other approvers."
         )
+        presentation = row.payload.get("approval_presentation", {})
+        if presentation.get("details"):
+            from preloop.services.chat_approval_context import shorten
+
+            text = shorten(text + "\n" + presentation["details"], DISCORD_MESSAGE_CHARS)
         address = row.payload.get("delivery_address", {})
+        end_read_transaction(db)
+        card = presentation.get("card")
+        update = {}
+        if card and connection.provider == "teams":
+            from copy import deepcopy
+
+            card = deepcopy(card)
+            content = card["content"]
+            content.pop("actions", None)
+            content["body"] = content["body"][:2]
+            content["body"][1]["facts"][-1]["value"] = (
+                final.capitalize()
+                if status != "pending"
+                else "Your response was recorded"
+            )
+            update["card"] = card
         try:
-            await edit_private_reply(config, address, row.provider_message_id, text)
+            await edit_private_reply(
+                config, address, row.provider_message_id, text, **update
+            )
         except ChatProviderRetryError:
             raise
         except ChatProviderError:
@@ -198,6 +234,7 @@ async def _personal_approval_due(
                     delivery_id=str(uuid5(NAMESPACE_URL, f"{row.id}:{status}")),
                     client=client,
                     **(address if connection.provider == "teams" else {}),
+                    **update,
                 )
     if status == "pending":
         _watch_approval(
@@ -209,7 +246,11 @@ async def _personal_approval_due(
 
 
 def _approval_prompt(
-    connection: models.ChatConnection, request_id: UUID, data: dict[str, Any]
+    connection: models.ChatConnection,
+    request_id: UUID,
+    data: dict[str, Any],
+    *,
+    presentation: dict[str, Any] | None = None,
 ) -> str:
     """Format the authorized approval or question for private chat."""
     from preloop.services.chat_approval_context import (
@@ -248,6 +289,7 @@ def _approval_prompt(
         )
     headline, rows = approval_context(
         tool_name=data.get("tool_name"),
+        server_name=data.get("server_name"),
         summary=data.get("summary"),
         rule_context=data.get("rule_context"),
         tool_args=data.get("tool_args"),
@@ -255,27 +297,73 @@ def _approval_prompt(
         or (data.get("agent") or {}).get("name"),
         api_key_name=(data.get("api_key") or {}).get("name"),
     )
+    rows = [
+        (label, value)
+        for label, value in rows
+        if label not in {"Agent", "Tool", "API key"}
+    ]
     lines = [headline, *(f"{label}: {value}" for label, value in rows)]
     if connection.provider in {"mattermost", "discord"}:
-        lines = [escape_chat_markdown(line) for line in lines]
-    notice = data.get("timeout_approval_notice")
+        lines = [
+            f"**{escape_chat_markdown(headline)}**",
+            *(
+                f"**{escape_chat_markdown(label)}:** {escape_chat_markdown(value)}"
+                for label, value in rows
+            ),
+        ]
+    notice = "\n".join(
+        filter(
+            None,
+            (data.get("chat_recipient_context"), data.get("timeout_approval_notice")),
+        )
+    )
+    if data.get("expires_at"):
+        notice = "\n".join(filter(None, (notice, f"Expires {data['expires_at']}")))
+    if connection.provider in {"mattermost", "discord"}:
+        notice = escape_chat_markdown(notice).replace("@", "@\u200b")
     deadline = f"{notice}\n" if notice else ""
     if connection.provider == "mattermost":
         lines = [line.replace("@", "@\u200b") for line in lines]
         # Private links use the signed-in approver's credentials.
         actions = (
             f"[Approve]({link}?action=approve) · [Decline]({link}?action=decline) · "
-            f"[Review details]({link})"
+            f"[Open in Preloop]({link})"
         )
     else:
         actions = (
             f"Approve: {command('approve')}\nDecline: {command('deny')}\n"
-            f"Review details: {link}"
+            f"Open in Preloop: {link}"
         )
     details = "\n".join(lines)
     if connection.provider == "discord":
         # Reserve space for the notice and actions before Discord's DM cap.
         details = shorten(details, DISCORD_MESSAGE_CHARS - len(deadline + actions) - 1)
+    if presentation is not None:
+        presentation["details"] = details
+        if connection.provider == "teams":
+            from preloop.services.teams_webhook import approval_card
+
+            card = approval_card(
+                escape_chat_markdown(headline),
+                data.get("tool_name") or "",
+                "pending",
+                link,
+                rows=[
+                    (escape_chat_markdown(label), escape_chat_markdown(value))
+                    for label, value in rows
+                ],
+                timeout_notice=notice,
+            )["attachments"][0]
+            card["content"]["body"][0].update(weight="Bolder", size="Medium")
+            card["content"]["actions"] = [
+                {"type": "Action.OpenUrl", "title": title, "url": url}
+                for title, url in [
+                    ("Approve", link + "?action=approve"),
+                    ("Decline", link + "?action=decline"),
+                    ("Open in Preloop", link),
+                ]
+            ]
+            presentation["card"] = card
     return f"{details}\n{deadline}{actions}"
 
 
@@ -320,6 +408,7 @@ async def process_one(db: Session, app: Any) -> bool:
                 await decide(db, connection, config, row, app)
                 return True
         if row.reply is None:
+            presentation: dict[str, Any] = {}
             if row.payload.get("link_digest") or text.startswith("/link "):
                 # Linking proof itself must stay private. Slack supports DM;
                 # Discord/Mattermost slash acknowledgments are ephemeral.
@@ -475,7 +564,21 @@ async def process_one(db: Session, app: Any) -> bool:
                             f"/api/v1/approval-requests/{request_id}",
                             "view_approvals",
                         )
-                        reply = _approval_prompt(connection, request_id, approval_data)
+                        from preloop.services.approval_outcome import (
+                            chat_recipient_context,
+                        )
+
+                        approval_data["chat_recipient_context"] = (
+                            chat_recipient_context(
+                                db, connection.account_id, request_id, row.user_id
+                            )
+                        )
+                        reply = _approval_prompt(
+                            connection,
+                            request_id,
+                            approval_data,
+                            presentation=presentation,
+                        )
                     elif text.startswith("/"):
                         # Commit intent before the POST. A crash is observable.
                         permission = (
@@ -550,7 +653,16 @@ async def process_one(db: Session, app: Any) -> bool:
                                 "required_permission": "view_ai_models",
                             },
                         )
-            crud_chat.transition(db, row, "reply_ready", reply=reply)
+            crud_chat.transition(
+                db,
+                row,
+                "reply_ready",
+                reply=reply,
+                payload={
+                    **row.payload,
+                    **({"approval_presentation": presentation} if presentation else {}),
+                },
+            )
         # Recheck revocation immediately before disclosing any stored response.
         if not row.payload.get("public_help"):
             actor_id = row.payload.get("actor_id")
@@ -628,6 +740,8 @@ async def process_one(db: Session, app: Any) -> bool:
                 "conversation_id": row.payload.get("provider_conversation_id")
                 or stored.get("conversation_id", ""),
             }
+        if card := row.payload.get("approval_presentation", {}).get("card"):
+            delivery_state["card"] = card
         address: dict[str, str] = {}
         if row.payload.get("personal_approval"):
             if not await _personal_approval_due(db, connection, row, app):

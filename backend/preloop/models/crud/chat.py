@@ -736,6 +736,27 @@ class CRUDChat:
             for row in requests
         }
 
+    def approval_chat_recipients(
+        self,
+        db: Session,
+        account_id: uuid.UUID,
+        request_id: uuid.UUID,
+        exclude: uuid.UUID | None,
+    ) -> list[uuid.UUID]:
+        """Get distinct members addressed by private chat deliveries for this request."""
+        work = models.ChatWork
+        query = db.query(work.user_id).filter(
+            work.account_id == account_id,
+            work.event_id.like(f"approval:{request_id}:%"),
+            work.user_id.isnot(None),
+            work.status.notin_(["failed", "cancelled"]),
+        )
+        if exclude:
+            query = query.filter(work.user_id != exclude)
+        return [
+            user_id for (user_id,) in query.distinct().order_by(work.user_id).limit(6)
+        ]
+
     def approval_delivery_statuses(
         self,
         db: Session,

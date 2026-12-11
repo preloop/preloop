@@ -220,10 +220,17 @@ async def test_personal_approval_lifecycle(
             and slack.await_args.kwargs["ts"] == "1.1"
         )
     else:
-        assert edit.await_args.args[2:] == (
-            "sent-1",
-            f"Preloop approval {request.id}: {outcome}.",
-        )
+        message_id, text = edit.await_args.args[2:]
+        assert message_id == "sent-1"
+        assert text.startswith(f"Preloop approval {request.id}: {outcome}")
+        assert "wants to run sample_tool" in text
+        if outcome == "approved":
+            assert f"by {f.user.username}" in text
+        if provider == "teams":
+            before = send.await_args.kwargs["card"]["content"]
+            after = edit.await_args.kwargs["card"]["content"]
+            assert before["actions"] and "actions" not in after
+            assert before["body"][0] == after["body"][0]
 
 
 @pytest.mark.asyncio
@@ -514,10 +521,10 @@ async def test_mattermost_edit_refusal_uses_trusted_private_followup(
     assert row.status == "delivered"
     assert row.provider_message_id == "original-post"
     assert seen_cas == [ca]
-    assert send.await_args.args[1:] == (
-        f.identity.external_user_id,
-        f"Preloop approval {request.id}: declined.",
-    )
+    target, text = send.await_args.args[1:]
+    assert target == f.identity.external_user_id
+    assert text.startswith(f"Preloop approval {request.id}: declined")
+    assert "wants to run sample_tool" in text
 
 
 @pytest.mark.asyncio

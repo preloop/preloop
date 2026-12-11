@@ -22,7 +22,10 @@ from preloop.models.crud import (
     crud_approval_request,
     crud_chat,
 )
-from preloop.services.approval_outcome import approval_user_label
+from preloop.services.approval_outcome import (
+    approval_user_label,
+    chat_recipient_context,
+)
 from preloop.services.approval_review import (
     Excerpt,
     can_receive_original,
@@ -30,7 +33,7 @@ from preloop.services.approval_review import (
     pending_original,
     policy_review,
 )
-from preloop.services.chat_approval_context import approval_context_for_request
+from preloop.services.chat_approval_context import approval_context_for_request, shorten
 from preloop.services.chat_assistant import ChatBroker
 from preloop.services.chat_providers import (
     ChatProviderConfig,
@@ -76,6 +79,7 @@ def approval_message(
     receipt: UUID,
     deciders: list[str],
     *,
+    asked: str = "",
     frozen: bool = False,
     recipient_voted: bool = False,
     api_key_name: str | None = None,
@@ -116,7 +120,16 @@ def approval_message(
         or uses_external_link(workflow)
     )
     if interactive_question:
-        rows = [(label, value) for label, value in rows if label != "Arguments"]
+        rows = (
+            [
+                (label, value)
+                for label, value in rows
+                if label
+                in {"Agent", "API key", "Tool", "Server", "Rule", "Explanation"}
+            ]
+            if not context.get("runner_flow")
+            else rows
+        )
     lines = [f"{label}: {value}" for label, value in rows]
     if interactive_question:
         prompt, can_answer = question_lines(question)
@@ -137,8 +150,13 @@ def approval_message(
     if status == "pending" and required > 1:
         final.append(f"{progress} of {required} approved")
     if deciders and not timed_out:
-        final.append(", ".join(deciders)[:500])
+        if status in {"approved", "declined"}:
+            final[0] += " by " + ", ".join(deciders)[:500]
+        else:
+            final.append(", ".join(deciders)[:500])
     timing = []
+    deadline_text = ""
+    notice = None
     timestamp = request.expires_at if status == "pending" else request.resolved_at
     if status == "expired" and timestamp is None:
         timestamp = request.expires_at
@@ -160,6 +178,7 @@ def approval_message(
         else:
             label = ""
             when = ""
+        deadline_text = f"{label}{fallback}"
         # Only server-generated timestamps use Slack markup.
         timing.append(
             {
@@ -193,6 +212,7 @@ def approval_message(
             "action_id": action,
             "text": plain(label),
             "value": str(receipt),
+            "style": "danger" if action == "decline" else "primary",
         }
         for action, label in actions
     ]
@@ -204,19 +224,63 @@ def approval_message(
             "url": console_url(f"/console/approval/{request.id}"),
         }
     )
+    if contextual:
+        blocks = [{"type": "header", "text": plain(shorten(headline, 150))}]
+        if shorten(headline, 150) != headline:
+            blocks.append({"type": "section", "text": plain(headline)})
+        fields = []
+        for label, value in rows:
+            if label in {"Agent", "API key", "Tool"}:
+                continue
+            if label in {"Server", "Rule"}:
+                blocks.append(
+                    {"type": "context", "elements": [plain(f"{label}: {value}")]}
+                )
+            elif label == "Requests":
+                blocks.append({"type": "section", "text": plain(shorten(value, 3000))})
+            else:
+                fields.extend((plain(label), plain(shorten(value, 2000))))
+        for start in range(0, len(fields), 10):
+            blocks.append({"type": "section", "fields": fields[start : start + 10]})
+        if status == "pending" and not frozen and isinstance(notice, str):
+            blocks.append(
+                {"type": "context", "elements": [plain(shorten(notice, 2000))]}
+            )
+    else:
+        blocks = [{"type": "section", "text": plain(shorten("\n".join(lines), 3000))}]
+    if asked:
+        blocks.append({"type": "context", "elements": [plain(asked)]})
+    blocks.extend(timing)
+    blocks.append({"type": "context", "elements": [plain(shorten(summary, 2000))]})
+    if status == "pending":
+        blocks.append({"type": "actions", "elements": buttons})
+    else:
+        from html import escape
+
+        url = escape(buttons[-1]["url"], quote=False)
+        blocks.append(
+            {
+                "type": "context",
+                "elements": [{"type": "mrkdwn", "text": f"<{url}|Open in Preloop>"}],
+            }
+        )
+    fallback = "\n".join(
+        filter(
+            None,
+            (
+                shorten("\n".join([summary, *lines]), 2850),
+                asked,
+                deadline_text,
+                buttons[-1]["url"],
+            ),
+        )
+    )
     return {
-        "text": f"{headline} {summary}"
-        if contextual
-        else f"{request.tool_name}: {summary}",
+        "text": shorten(fallback, 4000),
         "mrkdwn": False,
         "unfurl_links": False,
         "unfurl_media": False,
-        "blocks": [
-            {"type": "section", "text": plain("\n".join(lines)[:2900])},
-            {"type": "section", "text": plain(summary)},
-            *timing,
-            {"type": "actions", "elements": buttons},
-        ],
+        "blocks": blocks,
     }, status == "pending"
 
 
@@ -368,6 +432,9 @@ async def deliver_approval(
         request,
         row.id,
         names,
+        asked=chat_recipient_context(
+            db, connection.account_id, request.id, row.user_id
+        ),
         frozen=frozen,
         recipient_voted=recipient_voted,
         api_key_name=api_key.name if api_key else None,

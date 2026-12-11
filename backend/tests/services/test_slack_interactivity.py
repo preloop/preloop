@@ -188,7 +188,10 @@ async def test_slack_button_to_console_audit(
     await process_one(f.db, real_app)
     method, message = calls.pop()
     assert method == "chat.postMessage" and "count: 2" in str(message)
-    assert "API key: Automation" in message["blocks"][0]["text"]["text"]
+    assert (
+        "API key Automation wants to run sample_tool"
+        in message["blocks"][0]["text"]["text"]
+    )
     assert "keep-private" not in str(message)
     assert "<!date^" in str(message) and "{ago}" in str(message)
     if with_dm:
@@ -353,11 +356,13 @@ async def test_slack_button_to_console_audit(
         [event for event in request.events if event.event_type == "notification_sent"]
     ) == len(deliveries)
     if required == 1:
-        summary = f"{expected.capitalize()} · {f.user.username}"
+        summary = f"{expected.capitalize()} by {f.user.username}"
         if decision == "decline":
             summary += "\nReason: Review the count"
-        assert update["blocks"][1]["text"]["text"] == summary
-        timing = update["blocks"][2]["elements"][0]["text"]
+        assert update["blocks"][-2]["elements"][0]["text"] == summary
+        timing = next(
+            b["elements"][0]["text"] for b in update["blocks"] if "<!date^" in str(b)
+        )
         assert "Expires" not in timing and "{ago}" not in timing
         assert "<!date^" in timing
     if required == 2:
@@ -370,7 +375,7 @@ async def test_slack_button_to_console_audit(
         await process_one(f.db, real_app)
         method, update = calls.pop()
         assert method == "chat.update" and "Expired" in str(update["blocks"])
-    assert [b["action_id"] for b in update["blocks"][-1]["elements"]] == ["open"]
+    assert all(block["type"] != "actions" for block in update["blocks"])
     assert f.user.username in str(update["blocks"])
 
 
@@ -433,8 +438,8 @@ def test_display_arguments_independently_of_condition() -> None:
         },
     )
     message, _ = approval_message(request, uuid4(), [])
-    text = message["blocks"][0]["text"]["text"]
-    assert 'title: "example phrase"' in text
+    text = message["text"]
+    assert "title: example phrase" in text
     assert "3" in text
     assert "unpublished note" in text and "internal memo" not in text
     assert 'items: [{"count":3,' in text
@@ -456,7 +461,7 @@ def test_slack_display_names_oauth_caller_and_catalog_amount() -> None:
         approval_workflow=models.ApprovalWorkflow(approval_type="standard"),
     )
     message, _ = approval_message(approval, uuid4(), [])
-    body = message["blocks"][0]["text"]["text"]
+    body = message["text"]
     assert "Agent: Claude Code, signed in as Example member" in body
     assert body.count("amount 80.00 (sent as 8000 cents)") == 1
     assert "omit me" not in body
@@ -480,8 +485,11 @@ def test_slack_decline_reason_and_api_key_attribution(visible: bool) -> None:
         approval, uuid4(), ["Example approver"], api_key_name="Automation"
     )
     assert not pending
-    assert "API key: Automation" in message["blocks"][0]["text"]["text"]
-    summary = message["blocks"][1]["text"]
+    assert (
+        "API key Automation wants to run review_sample"
+        in message["blocks"][0]["text"]["text"]
+    )
+    summary = message["blocks"][-2]["elements"][0]
     assert summary["type"] == "plain_text"
     assert ("Reason: Above the allowed amount <!channel>" in summary["text"]) is visible
 
@@ -730,8 +738,8 @@ async def test_first_post_after_deadline_records_only_an_expiry_notice(
     f.db.refresh(receipt)
     assert receipt.payload["posted_after_expiry"] and receipt.payload["delivered_at"]
     blocks = post.await_args.kwargs["blocks"]
-    assert blocks[1]["text"]["text"] == "Expired"
-    assert [button["action_id"] for button in blocks[-1]["elements"]] == ["open"]
+    assert blocks[-2]["elements"][0]["text"] == "Expired"
+    assert all(block["type"] != "actions" for block in blocks)
 
 
 def test_shared_workflow_receipts_follow_management_and_view_permission(
