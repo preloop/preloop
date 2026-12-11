@@ -124,6 +124,7 @@ async def test_slack_only_edits_private_dms_with_held_content(
         crud_account, "get", Mock(return_value=models.Account(is_active=True))
     )
     monkeypatch.setattr(crud_approval_request, "get", Mock(return_value=request_row))
+    monkeypatch.setattr(crud_chat, "approval_chat_recipients", Mock(return_value=[]))
     monkeypatch.setattr(crud_chat, "principal", Mock(return_value=actor))
     monkeypatch.setattr(crud_chat, "eligible_approver", Mock(return_value=True))
     monkeypatch.setattr(crud_chat, "transition", Mock())
@@ -145,8 +146,18 @@ async def test_slack_only_edits_private_dms_with_held_content(
     message = send.await_args.kwargs
     blocks = message["blocks"]
     assert "Allow it?" in blocks[0]["text"]["text"]
-    assert "Review sensitive text" in blocks[0]["text"]["text"]
-    assert REASON in blocks[0]["text"]["text"]
+    assert any(
+        block.get("type") == "context"
+        and {"type": "plain_text", "text": "Rule: Review sensitive text"}
+        in block["elements"]
+        for block in blocks
+    )
+    assert any(
+        block.get("fields")
+        == [slack_approvals.plain("Reason"), slack_approvals.plain(REASON)]
+        for block in blocks
+    )
+    assert HELD not in message["text"]
     assert (HELD in json.dumps(blocks)) is direct
     if direct:
         assert blocks[1]["elements"][0]["elements"][1] == {
