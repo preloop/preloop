@@ -2247,7 +2247,7 @@ class OpenAIGatewayService:
         of every governance scope, so a model picker never offers a model the
         gateway would refuse. Same rule as :meth:`list_anthropic_models`.
         """
-        gateway_models = self._authorized_gateway_inventory()
+        gateway_models = self._authorized_gateway_inventory(self._get_account_models())
         codex_models = None
         if (
             codex_client_version
@@ -2268,7 +2268,8 @@ class OpenAIGatewayService:
                 )
                 # Re-read bindings and account authorization after provider I/O.
                 self._authorized_model_ids_cache = None
-                gateway_models = self._authorized_gateway_inventory()
+                account_models = self._get_account_models()
+                gateway_models = self._authorized_gateway_inventory(account_models)
                 current_template = self._codex_subscription_template(gateway_models)
                 if (
                     current_template is None
@@ -2281,7 +2282,7 @@ class OpenAIGatewayService:
                         code="codex_catalog_binding_changed",
                     )
                 codex_models = self._filter_codex_catalog(
-                    upstream_models, current_template, gateway_models
+                    upstream_models, current_template, gateway_models, account_models
                 )
         allowlists = self._subject_model_allowlists()
         data = [
@@ -2315,8 +2316,9 @@ class OpenAIGatewayService:
             logger.debug("OTLP list_models export failed", exc_info=True)
         return payload
 
-    def _authorized_gateway_inventory(self) -> List[tuple[models.AIModel, str]]:
-        account_models = self._get_account_models()
+    def _authorized_gateway_inventory(
+        self, account_models: List[models.AIModel]
+    ) -> List[tuple[models.AIModel, str]]:
         authorized_ids = self._authorized_model_ids(account_models)
         inventory = []
         for model in account_models:
@@ -2331,6 +2333,7 @@ class OpenAIGatewayService:
         upstream_models: List[Dict[str, Any]],
         template: models.AIModel,
         gateway_models: List[tuple[models.AIModel, str]],
+        account_models: List[models.AIModel],
     ) -> List[Dict[str, Any]]:
         """Return Codex metadata for the agent's bound subscription and policy."""
         from preloop.plugins.account_hooks import (
@@ -2340,8 +2343,30 @@ class OpenAIGatewayService:
         )
 
         allowlists = self._subject_model_allowlists()
-        result = []
+        # A registered row excluded by binding or account authorization
+        # cannot reappear through the prospective-model policy check.
+        registered: Dict[str, List[tuple[models.AIModel, str]]] = {
+            model.model_identifier: []
+            for model in account_models
+            if model.credentials_secret_id == template.credentials_secret_id
+        }
+        for model, alias in gateway_models:
+            if model.credentials_secret_id == template.credentials_secret_id:
+                registered[model.model_identifier].append((model, alias))
         bound_model_id = self._flow_bound_model_id()
+
+        def resolve_selector(selector: str) -> Optional[models.AIModel]:
+            spellings, suffix = self._gateway_request_spellings(selector)
+            candidates = self._matching_gateway_aliases(
+                spellings, suffix, gateway_models
+            )
+            return (
+                self._preferred_alias_candidate(candidates, bound_model_id)
+                if candidates
+                else None
+            )
+
+        result = []
         for entry in upstream_models:
             slug = entry.get("slug")
             if (
@@ -2350,19 +2375,26 @@ class OpenAIGatewayService:
                 or self._codex_autoregister_identifier(slug) is None
             ):
                 continue
-            spellings, suffix_tail = self._gateway_request_spellings(slug)
-            candidates = self._matching_gateway_aliases(
-                spellings, suffix_tail, gateway_models
-            )
-            if candidates:
-                matched = self._preferred_alias_candidate(candidates, bound_model_id)
-                if (
-                    matched.credentials_secret_id == template.credentials_secret_id
-                    and self._allowlists_permit(matched, allowlists)
-                ):
-                    result.append(entry)
+            routed = resolve_selector(slug)
+            if slug in registered:
+                for model, alias in registered[slug]:
+                    if not self._allowlists_permit(model, allowlists):
+                        continue
+                    if routed is model:
+                        result.append(entry)
+                    else:
+                        # Keep upstream metadata but make the selector resolve
+                        # to this credential even when an alias is shadowed.
+                        selector = (
+                            alias if resolve_selector(alias) is model else str(model.id)
+                        )
+                        result.append({**entry, "slug": selector})
+                    break
                 continue
-            if not settings.model_gateway_codex_family_autoregister_enabled:
+            if (
+                routed is not None
+                or not settings.model_gateway_codex_family_autoregister_enabled
+            ):
                 continue
             # A first-use model has no registry id yet. Use the same name and
             # wire identity as its prospective gateway row for policy matching.

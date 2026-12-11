@@ -235,12 +235,13 @@ Subscription OAuth models (Claude Code, Codex) are additionally bound to one man
 Codex CLI versions that support custom-provider model discovery request a
 versioned catalog through the same gateway URL used for inference. For an
 onboarded agent with a bound ChatGPT subscription, Preloop fetches that
-subscription's Codex catalog and applies the agent's model policy. A newly
-released model can appear in `/model` on Codex's next catalog fetch. The first
-inference request registers the model against the existing subscription
-binding when automatic registration is enabled. No CLI refresh, re-onboarding,
-or Remote Control setup is required. Codex controls when it refreshes a
-previously cached catalog.
+subscription's Codex catalog and applies the agent's model policy. With
+`model_gateway_codex_family_autoregister_enabled` enabled, a newly released
+model can appear in `/model` on Codex's next catalog fetch. The first inference
+request registers it against the existing subscription binding. With automatic
+registration disabled, the catalog lists only eligible registered models.
+Codex controls when it refreshes a previously cached catalog. Discovery works
+through the existing gateway enrollment, including agents without Remote Control.
 
 ## Budget and Allowed Models
 

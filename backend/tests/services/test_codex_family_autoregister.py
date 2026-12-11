@@ -575,3 +575,142 @@ def test_codex_catalog_endpoint_keeps_openai_inventory_compatible(
     assert standard.status_code == codex.status_code == 200
     assert standard.json()["data"] == standard.json()["models"] == codex.json()["data"]
     assert codex.json()["models"] == [model_info]
+
+
+def test_codex_catalog_lists_allowed_registered_custom_alias(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _agent, pinned, service = _enrolled_service(db_session, test_user)
+    alias = "my-gpt"
+    crud_ai_model.update(
+        db_session,
+        db_obj=pinned,
+        obj_in={"meta_data": {"gateway": {"enabled": True, "model_alias": alias}}},
+    )
+    monkeypatch.setattr(service, "_subject_model_allowlists", lambda: [[alias]])
+    monkeypatch.setattr(
+        settings, "model_gateway_codex_family_autoregister_enabled", False
+    )
+    monkeypatch.setattr(
+        "preloop.services.codex_discovery.fetch_codex_catalog",
+        lambda *_args: [{"slug": "gpt-5.4", "display_name": "GPT"}],
+    )
+
+    assert service.list_models(codex_client_version="0.177.1")["models"] == [
+        {"slug": alias, "display_name": "GPT"}
+    ]
+    assert service._resolve_requested_model(alias, provider="openai").id == pinned.id
+
+
+def test_codex_catalog_selector_preserves_subscription_when_alias_is_shadowed(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    byok = crud_ai_model.create_with_account(
+        db_session,
+        obj_in={
+            "name": "BYOK",
+            "provider_name": "openai",
+            "model_identifier": "gpt-5.4",
+            "api_key": "test-provider-key",
+            "meta_data": {"gateway": {"enabled": True, "model_alias": "gpt-5.4"}},
+        },
+        account_id=test_user.account_id,
+    )
+    agent, pinned, service = _enrolled_service(db_session, test_user)
+    crud_ai_model.update(
+        db_session,
+        db_obj=pinned,
+        obj_in={"meta_data": {**pinned.meta_data, "managed_by": "agent onboarding"}},
+    )
+    crud_managed_agent_ai_model_binding.replace_for_agent(
+        db_session,
+        account_id=str(test_user.account_id),
+        agent_id=str(agent.id),
+        bindings=[
+            {
+                "config_key": "primary",
+                "gateway_alias": PINNED_ALIAS,
+                "ai_model_id": str(pinned.id),
+            },
+            {
+                "config_key": "byok",
+                "gateway_alias": "gpt-5.4",
+                "ai_model_id": str(byok.id),
+            },
+        ],
+    )
+    monkeypatch.setattr(
+        "preloop.services.codex_discovery.fetch_codex_catalog",
+        lambda *_args: [{"slug": "gpt-5.4", "display_name": "GPT"}],
+    )
+
+    assert service._resolve_requested_model("gpt-5.4", provider="openai").id == byok.id
+    catalog = service.list_models(codex_client_version="0.177.1")["models"]
+    assert catalog == [{"slug": str(pinned.id), "display_name": "GPT"}]
+    assert (
+        service._resolve_requested_model(catalog[0]["slug"], provider="openai").id
+        == pinned.id
+    )
+
+
+def test_codex_catalog_rejects_binding_removed_during_upstream_lookup(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent, _pinned, service = _enrolled_service(db_session, test_user)
+
+    def fetch(*_args: str) -> list[dict]:
+        crud_managed_agent_ai_model_binding.replace_for_agent(
+            db_session,
+            account_id=str(test_user.account_id),
+            agent_id=str(agent.id),
+            bindings=[],
+        )
+        return [{"slug": "gpt-6.3-astra"}]
+
+    monkeypatch.setattr("preloop.services.codex_discovery.fetch_codex_catalog", fetch)
+
+    with pytest.raises(ModelGatewayAPIError) as error:
+        service.list_models(codex_client_version="0.177.1")
+    assert error.value.status_code == 403
+    assert error.value.code == "codex_catalog_binding_changed"
+
+
+@pytest.mark.parametrize("registered", [False, True])
+def test_codex_catalog_honors_authorizer_for_new_and_registered_models(
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    registered: bool,
+) -> None:
+    from preloop.plugins import account_hooks
+
+    _agent, _pinned, service = _enrolled_service(db_session, test_user)
+    denied = (
+        service._resolve_requested_model("gpt-6.3-astra", provider="openai").id
+        if registered
+        else None
+    )
+    monkeypatch.setattr(
+        "preloop.services.codex_discovery.fetch_codex_catalog",
+        lambda *_args: [{"slug": "gpt-5.4"}, {"slug": "gpt-6.3-astra"}],
+    )
+
+    def authorize(
+        _ctx: account_hooks.AuthorizationContext, action: str, resource: models.AIModel
+    ) -> account_hooks.Decision:
+        if (
+            action == account_hooks.ACTION_MODEL_INVOKE
+            and resource.model_identifier == "gpt-6.3-astra"
+            and resource.id == denied
+        ):
+            return account_hooks.Decision("deny")
+        return account_hooks.ALLOW
+
+    old_authorizer = account_hooks.get_authorizer()
+    account_hooks.register_authorizer(authorize)
+    try:
+        assert service.list_models(codex_client_version="0.177.1")["models"] == [
+            {"slug": "gpt-5.4"}
+        ]
+    finally:
+        account_hooks.register_authorizer(old_authorizer)
