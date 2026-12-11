@@ -4,7 +4,15 @@ On the **Tools** page, open the **Workflows** menu, choose **Edit** on a workflo
 time**. **Decline** is the default. An unanswered request expires and the tool
 call stops. **Approve** gives approvers until the deadline to respond. If the
 request is still unanswered, Preloop records an automatic approval and releases
-the waiting call. A decline settles a pending request immediately.
+the waiting call. When a request is set to approve at timeout, any decline
+closes it immediately.
+
+For workflows that decline at timeout, **One decline closes the request**
+controls what happens before the deadline. New workflows enable it. Existing
+workflows keep their voting behavior until edited. For example, with the
+setting off and one approval required from two named approvers, the first
+decline leaves the request pending. The other approver can still approve. A
+second decline closes the request.
 
 The workflow menu marks workflows that approve on timeout. When a request is
 pending, its notifications tell approvers when it will run automatically unless
@@ -65,7 +73,9 @@ The cancelled call cannot deliver a result or execute the tool.
 
 ## Policy as code
 
-Set `timeout_decision` beside `timeout_seconds`. Export carries the value, and
+Set `timeout_decision` and `close_on_decline` beside `timeout_seconds`.
+Omitting `close_on_decline` on import preserves an existing workflow’s value
+and defaults to `true` for a new workflow. Export carries both settings, and
 apply uses the same workflow permission and validation as the editor.
 
 ```yaml
