@@ -85,6 +85,20 @@ describe('Mobile tools and execution lists', () => {
         expect(editor.getBoundingClientRect().top).to.be.lessThan(650);
       expect(toggle.getAttribute('aria-expanded')).to.equal('false');
       expect(toggle.getBoundingClientRect().height).to.be.at.least(44);
+      if (width <= 640) {
+        const panel = root.querySelector('tool-sets-panel')!;
+        const intro =
+          panel.shadowRoot!.querySelector<HTMLElement>('.introduction')!;
+        const about =
+          panel.shadowRoot!.querySelector<HTMLElement>('.about-gateways')!;
+        expect(getComputedStyle(intro).display).to.equal('none');
+        about.click();
+        await panel.updateComplete;
+        expect(getComputedStyle(intro).display).not.to.equal('none');
+        expect(intro.textContent).to.contain('Only an');
+        about.click();
+        await panel.updateComplete;
+      }
       toggle.focus();
       await sendKeys({ press: 'Enter' });
       await el.updateComplete;
