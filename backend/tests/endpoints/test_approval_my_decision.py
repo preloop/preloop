@@ -97,6 +97,8 @@ def test_voter_sees_own_decline_and_colleague_does_not(
     row = _pending_with_vote(db_session, test_user.account_id, test_user.id, "declined")
     colleague = _colleague(db_session, test_user.account_id)
 
+    row.approval_workflow.approver_user_ids = [test_user.id, colleague.id]
+    db_session.flush()
     listed = client.get("/api/v1/approval-requests", params={"status": "pending"})
     assert listed.status_code == 200, listed.text
     mine = next(r for r in listed.json() if r["id"] == str(row.id))
@@ -104,6 +106,8 @@ def test_voter_sees_own_decline_and_colleague_does_not(
     assert mine["my_decision"] == "declined"
     detail = client.get(f"/api/v1/approval-requests/{row.id}")
     assert detail.json()["my_decision"] == "declined"
+    assert detail.json()["remaining_approver"] == "Jane Doe"
+    assert detail.json()["decline_count"] == 1
 
     app.dependency_overrides[get_current_active_user] = lambda: crud_user.get(
         db_session, id=colleague.id
@@ -144,11 +148,15 @@ def test_decline_response_reports_the_recorded_vote(
 
 
 @pytest.mark.asyncio
-async def test_one_of_two_approvers_declining_records_a_vote() -> None:
+@pytest.mark.parametrize("close", [False, True])
+async def test_one_of_two_approvers_declining_records_a_vote(close: bool) -> None:
     """Quorum 1 of 2 named approvers: a decline persists and stays pending."""
     voter, other = uuid4(), uuid4()
     workflow = MagicMock(
-        approvals_required=1, approver_user_ids=[voter, other], approver_team_ids=None
+        close_on_decline=close,
+        approvals_required=1,
+        approver_user_ids=[voter, other],
+        approver_team_ids=None,
     )
     request = MagicMock(
         id=uuid4(),
@@ -182,6 +190,11 @@ async def test_one_of_two_approvers_declining_records_a_vote() -> None:
     ):
         result = await service.decline_request(request.id, None, user_id=voter)
 
+    if close:
+        update.assert_awaited_once()
+        assert update.await_args.args[1].status == "declined"
+        assert request.responses[0]["decision"] == "declined"
+        return
     assert record_event.await_args.kwargs["detail"] == (
         "Declined by approver@example.com (1 decline(s))"
     )
@@ -271,3 +284,26 @@ def test_human_attribution_requires_recorded_decision_evidence(
     assert not crud_approval_event.request_ids_with_votes(
         db_session, account_id=uuid4(), request_ids=[row.id]
     )
+
+
+def test_new_and_existing_workflow_decline_settings(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Omitted settings on creation and on a legacy update have different defaults."""
+    workflow = crud_approval_workflow.create(
+        db_session,
+        account_id=str(test_user.account_id),
+        obj_in={"name": "Example review", "workflow_config": {"stages": []}},
+    )
+    assert workflow.close_on_decline
+    assert workflow.workflow_config["stages"] == []
+    workflow.workflow_config = {"stages": []}
+    db_session.flush()
+    crud_approval_workflow.update(
+        db_session, db_obj=workflow, obj_in={"name": "Updated"}
+    )
+    assert not workflow.close_on_decline
+    crud_approval_workflow.update(
+        db_session, db_obj=workflow, obj_in={"close_on_decline": True}
+    )
+    assert workflow.close_on_decline and workflow.workflow_config["stages"] == []

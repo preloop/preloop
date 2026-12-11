@@ -17,6 +17,11 @@ MAX_PATH = 1024
 MAX_REQUESTS = 64
 MAX_SECONDS = 0.25
 UNKNOWN = "{…}"
+# A field or element of a JSON response has unknown content, but no client.
+DATA = object()
+UNINITIALIZED = object()
+CALLBACK_METHODS = {"map", "filter", "reduce", "find", "some", "every", "sort"}
+DATA_METHODS = {"slice", "join", "includes", "trim", "toLowerCase", "toUpperCase"}
 READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 VERB_MEMBERS = frozenset(
     {"get", "head", "options", "post", "put", "delete", "patch", "trace", "connect"}
@@ -88,12 +93,27 @@ class Inspection:
         self.reason = ""
         self.active: set[int] = set()
         self.pending: set[int] = set()
+        self.in_callback = False
 
     def uncertain(self, reason: str) -> None:
         if not self.reason:
             self.reason = reason
 
     def bind(self, name: Any, scope: ChainMap[str, Any], value: Any) -> None:
+        self.budget.step()
+        if name.type in {"ObjectPattern", "ArrayPattern"}:
+            if value is not UNINITIALIZED and value is not DATA:
+                raise UnreadableError("Destructuring requires response data")
+            if name.type == "ObjectPattern":
+                for prop in name.properties:
+                    if prop.type != "Property" or prop.computed:
+                        raise UnreadableError("Dynamic destructuring")
+                    self.bind(prop.value, scope, value)
+            else:
+                for element in name.elements:
+                    if element is not None:
+                        self.bind(element, scope, value)
+            return
         if name.type != "Identifier" or name.name in {self.profile.client, "fetch"}:
             raise UnreadableError("Unsupported binding")
         scope[name.name] = value
@@ -115,7 +135,7 @@ class Inspection:
                 # constant cannot be substituted for a shadowed name.
                 if item.type == "VariableDeclaration":
                     for decl in item.declarations:
-                        self.bind(decl.id, local, None)
+                        self.bind(decl.id, local, UNINITIALIZED)
                 elif item.type == "FunctionDeclaration":
                     self.bind(item.id, local, self.helper(item, local))
             for item in n.body:
@@ -135,9 +155,11 @@ class Inspection:
                 self.bind(decl.id, scope, value)
         elif kind == "ReturnStatement":
             return self.visit(n.argument, scope)
+        elif kind == "ChainExpression":
+            return self.visit(n.expression, scope)
         elif kind == "AwaitExpression":
             value = self.visit(n.argument, scope)
-            return value if isinstance(value, (str, int)) else None
+            return value if value is DATA or isinstance(value, (str, int)) else None
         elif kind == "Literal":
             if type(n.value) is int and abs(n.value) < 2**53:
                 return n.value
@@ -152,6 +174,8 @@ class Inspection:
                 "this",
             }:
                 self.uncertain("Indirect client or dynamic code")
+            if self.in_callback and n.name not in scope:
+                self.uncertain("Unknown callback capture")
             value = scope.get(n.name)
             if isinstance(value, Helper):
                 self.uncertain("Indirect helper")
@@ -184,8 +208,9 @@ class Inspection:
         elif kind == "ObjectExpression":
             return self.object_fields(n, scope)
         elif kind == "ArrayExpression":
-            for item in n.elements:
-                self.visit(item, scope)
+            elements = [self.visit(item, scope) for item in n.elements]
+            if all(item is DATA or isinstance(item, (str, int)) for item in elements):
+                return DATA
         elif kind == "IfStatement":
             for child in (n.test, n.consequent, n.alternate):
                 self.visit(child, scope)
@@ -238,15 +263,36 @@ class Inspection:
                 and n.update.argument.name in local.maps[0]
             ):
                 self.visit(n.update, local)
+        elif kind == "TryStatement":
+            self.visit(n.block, scope)
+            if n.handler:
+                local = scope.new_child()
+                if n.handler.param:
+                    self.bind(n.handler.param, local, None)
+                self.visit(n.handler.body, local)
+            self.visit(n.finalizer, scope)
         elif kind == "ForOfStatement":
             if n.left.type != "VariableDeclaration" or n.left.kind != "const":
                 raise UnreadableError("Unsupported loop binding")
-            self.visit(n.right, scope)
+            items = self.visit(n.right, scope)
             local = scope.new_child()
-            self.bind(n.left.declarations[0].id, local, None)
+            self.bind(n.left.declarations[0].id, local, DATA if items is DATA else None)
             self.visit(n.body, local)
-        elif kind == "MemberExpression" and not n.computed:
-            self.visit(n.object, scope)
+        elif kind == "MemberExpression":
+            receiver = self.visit(n.object, scope)
+            if n.computed:
+                key = self.visit(n.property, scope)
+                if receiver is not DATA or type(key) is not int:
+                    self.uncertain("Unknown computed member")
+                    return None
+            if receiver is DATA:
+                if not n.computed and n.property.name in {
+                    "__proto__",
+                    "prototype",
+                    "constructor",
+                }:
+                    raise UnreadableError("Prototype access")
+                return DATA
         elif kind not in {"EmptyStatement", "BreakStatement", "ContinueStatement"}:
             self.uncertain("Unsupported JavaScript expression")
         return None
@@ -271,31 +317,96 @@ class Inspection:
             values[key] = self.visit(prop.value, scope)
         return values
 
-    def call(self, n: Any, scope: ChainMap[str, Any]) -> None:
+    def invoke(self, helper: Helper, args: list[Any]) -> Any:
+        """Inspect the body with lexical capture and bounded specialization."""
+        fn = helper.node
+        if id(fn) in self.active or len(args) != len(fn.params):
+            raise UnreadableError("Helper arguments or recursion")
+        self.pending.discard(id(fn))
+        self.active.add(id(fn))
+        local = helper.scope.new_child()
+        for param, arg in zip(fn.params, args, strict=True):
+            self.bind(param, local, arg)
+        value = self.visit(fn.body, local)
+        self.active.remove(id(fn))
+        return value
+
+    def data_method(
+        self, prop: str, arguments: list[Any], scope: ChainMap[str, Any]
+    ) -> Any:
+        """Check each argument, including the body of callbacks on response data."""
+        for index, arg in enumerate(arguments):
+            if index == 0 and prop in CALLBACK_METHODS:
+                callback = (
+                    scope.get(arg.name)
+                    if arg.type == "Identifier"
+                    else self.visit(arg, scope)
+                )
+                if not isinstance(callback, Helper):
+                    raise UnreadableError("Unknown response callback")
+                outer_callback = self.in_callback
+                self.in_callback = True
+                self.invoke(callback, [DATA] * len(callback.node.params))
+                self.in_callback = outer_callback
+            else:
+                value = self.visit(arg, scope)
+                if value is not DATA and not isinstance(value, (str, int)):
+                    raise UnreadableError("Unknown method argument")
+        return DATA
+
+    def call(self, n: Any, scope: ChainMap[str, Any]) -> Any:
         callee = n.callee
+        member = callee.type == "MemberExpression" and not callee.computed
+        prop = callee.property.name if member else ""
+        receiver = callee.object if member else None
+        name = receiver.name if receiver and receiver.type == "Identifier" else None
+        if member and name != self.profile.client:
+            if name in {"JSON", "Promise", "Object"} and name not in scope:
+                args = [self.visit(arg, scope) for arg in n.arguments]
+                if (
+                    len(args) == 1
+                    and args[0] is DATA
+                    and (
+                        (name, prop)
+                        in {
+                            ("JSON", "stringify"),
+                            ("Object", "keys"),
+                            ("Object", "values"),
+                            ("Object", "entries"),
+                        }
+                        or (
+                            name == "Promise"
+                            and prop == "all"
+                            and n.arguments[0].type == "ArrayExpression"
+                        )
+                    )
+                ):
+                    return DATA
+            elif (
+                self.visit(receiver, scope) is DATA
+                and prop in CALLBACK_METHODS | DATA_METHODS
+            ):
+                return self.data_method(prop, n.arguments, scope)
+            self.uncertain("Unknown member call")
+            return None
+
         args = [self.visit(arg, scope) for arg in n.arguments]
         if callee.type == "Identifier" and isinstance(
             helper := scope.get(callee.name), Helper
         ):
-            fn = helper.node
-            if (
-                id(fn) in self.active
-                or len(args) != len(fn.params)
-                or any(
+            if any(
+                arg is not DATA
+                and (
                     not isinstance(arg, (str, int))
                     or (isinstance(arg, str) and UNKNOWN in arg)
-                    for arg in args
                 )
+                for arg in args
             ):
-                raise UnreadableError("Helper arguments or recursion")
-            self.pending.discard(id(fn))
-            self.active.add(id(fn))
-            local = helper.scope.new_child()
-            for param, arg in zip(fn.params, args, strict=True):
-                self.bind(param, local, arg)
-            self.visit(fn.body, local)
-            self.active.remove(id(fn))
-            return
+                raise UnreadableError("Unknown helper argument")
+            value = self.invoke(helper, args)
+            return DATA if value is DATA else None
+        if self.in_callback:
+            self.uncertain("Response callback uses the client")
         path: Any = None
         method: Any = None
         if (
@@ -381,6 +492,7 @@ class Inspection:
             self.requests.append(request)
         if not resolved:
             self.uncertain("Unknown request target")
+        return DATA
 
 
 def inspect_code(code: str, profile: Profile) -> dict[str, Any]:

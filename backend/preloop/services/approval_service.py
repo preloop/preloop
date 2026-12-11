@@ -2188,7 +2188,8 @@ class ApprovalService:
                 should_decline = decline_count >= approvals_required
 
         timeout_veto = getattr(approval_request, "timeout_decision", None) == "approve"
-        if should_decline or timeout_veto:
+        single_decline = getattr(approval_workflow, "close_on_decline", False) is True
+        if should_decline or timeout_veto or single_decline:
             update = ApprovalRequestUpdate(
                 **self._item_decision_fields(approval_request, channel),
                 status="declined",
@@ -2206,6 +2207,8 @@ class ApprovalService:
                 detail=(
                     "Approval request declined before automatic approval"
                     if timeout_veto
+                    else "One decline closes this workflow"
+                    if single_decline
                     else f"Approval request declined (quorum cannot be reached: {decline_count} decline(s))"
                 ),
                 comment=comment,

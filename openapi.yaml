@@ -10735,6 +10735,45 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/mcp-servers/probe-auth:
+    post:
+      tags:
+      - MCP Servers
+      summary: Probe Auth
+      description: Check compatible OAuth metadata using the same pinned client as
+        sign-in.
+      operationId: probe_auth_api_v1_mcp_servers_probe_auth_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuthProbe'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  type: boolean
+                type: object
+                title: Response Probe Auth Api V1 Mcp Servers Probe Auth Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/mcp-servers/catalog:
     get:
       tags:
@@ -40991,6 +41030,15 @@ components:
           anyOf:
           - $ref: '#/components/schemas/ApprovalFlowExecutionSummary'
           - type: 'null'
+        decline_count:
+          type: integer
+          title: Decline Count
+          default: 0
+        remaining_approver:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Remaining Approver
         my_decision:
           anyOf:
           - type: string
@@ -41368,6 +41416,11 @@ components:
           - type: 'null'
           title: Approval Config
           description: Generic configuration for approval mechanism
+        close_on_decline:
+          type: boolean
+          title: Close On Decline
+          description: One decline closes the request
+          default: true
         timeout_decision:
           type: string
           enum:
@@ -41563,6 +41616,11 @@ components:
           - type: 'null'
           title: Approval Config
           description: Generic configuration for approval mechanism
+        close_on_decline:
+          type: boolean
+          title: Close On Decline
+          description: One decline closes the request
+          default: true
         timeout_decision:
           type: string
           enum:
@@ -41775,6 +41833,11 @@ components:
           - type: 'null'
           title: Approval Config
           description: Generic configuration for approval mechanism
+        close_on_decline:
+          type: boolean
+          title: Close On Decline
+          description: One decline closes the request
+          default: true
         timeout_decision:
           type: string
           enum:
@@ -42488,6 +42551,17 @@ components:
       - timestamp
       title: AuditSubEventResponse
       description: Response model for a sub-event in a grouped timeline.
+    AuthProbe:
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+          title: Url
+      type: object
+      required:
+      - url
+      title: AuthProbe
+      description: Custom MCP resource to check before saving a connection.
     AuthUserCreate:
       properties:
         username:
@@ -44640,6 +44714,10 @@ components:
         auth_type:
           type: string
           title: Auth Type
+        code_mode:
+          type: boolean
+          title: Code Mode
+          default: false
         suggested_prefix:
           anyOf:
           - type: string

@@ -11238,6 +11238,7 @@ export interface CatalogStarterRule {
 
 /** A well-known remote MCP server that can be added in one click. */
 export interface CatalogServer {
+  code_mode?: boolean;
   id: string;
   name: string;
   description: string;
@@ -11253,6 +11254,18 @@ export interface CatalogServer {
   /** Only on an account server's entry, with the server's tool names. */
   hints?: import('./utils/rule-words').RuleHint[] | null;
   amounts?: import('./utils/rule-words').RuleAmount[] | null;
+}
+
+export async function probeMcpOAuth(url: string): Promise<boolean> {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX + '/mcp-servers/probe-auth',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    }
+  );
+  return response.ok && (await response.json()).oauth === true;
 }
 
 export async function getMcpServerCatalog(): Promise<CatalogServer[]> {

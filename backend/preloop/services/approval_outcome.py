@@ -39,6 +39,37 @@ class ApprovalOutcome(BaseModel):
     )
 
 
+def decline_count(request: models.ApprovalRequest) -> int:
+    """Count recorded declines without exposing voters or private comments."""
+    return sum(
+        1
+        for vote in (request.responses or [])
+        if isinstance(vote, dict) and vote.get("decision") == "declined"
+    )
+
+
+def remaining_approver_label(
+    db: Session, request: models.ApprovalRequest
+) -> str | None:
+    """Name the last direct voter only when the workflow has a known electorate."""
+    from preloop.models.crud import crud_approval_workflow
+
+    workflow = crud_approval_workflow.get(
+        db, id=request.approval_workflow_id, account_id=str(request.account_id)
+    )
+    if not workflow or workflow.approver_team_ids:
+        return None
+    voted = {
+        vote.get("user_id")
+        for vote in request.responses or []
+        if isinstance(vote, dict)
+    }
+    remaining = {str(uid) for uid in workflow.approver_user_ids or []} - voted
+    if len(remaining) != 1:
+        return None
+    return approval_user_label(db, str(request.account_id), remaining.pop())
+
+
 def approval_user_label(
     db: Session,
     account_id: str,

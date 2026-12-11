@@ -302,6 +302,7 @@ class CatalogServerRead(BaseModel):
     url: str
     transport: str
     auth_type: str
+    code_mode: bool = False
     suggested_prefix: Optional[str] = None
     prefix_note: Optional[str] = None
     auth_note: Optional[str] = None
@@ -342,6 +343,7 @@ def _catalog_read(entry: CatalogServer) -> CatalogServerRead:
                 "url",
                 "transport",
                 "auth_type",
+                "code_mode",
                 "suggested_prefix",
                 "prefix_note",
                 "auth_note",
@@ -356,6 +358,30 @@ def _catalog_read(entry: CatalogServer) -> CatalogServerRead:
             for rule in entry.starter_rules
         ],
     )
+
+
+class AuthProbe(BaseModel):
+    """Custom MCP resource to check before saving a connection."""
+
+    url: str = Field(max_length=2048)
+
+
+@router.post("/mcp-servers/probe-auth")
+@require_permission("create_mcp_servers")
+async def probe_auth(
+    probe: AuthProbe,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, bool]:
+    """Check compatible OAuth metadata using the same pinned client as sign-in."""
+    await run_db_off_loop(
+        lambda: ensure_permission_in_oss(db, current_user, "create_mcp_servers")
+    )
+    try:
+        await discover(probe.url, {}, OAuthHTTP())
+    except OAuthError:
+        return {"oauth": False}
+    return {"oauth": True}
 
 
 @router.get("/mcp-servers/catalog", response_model=List[CatalogServerRead])

@@ -3046,6 +3046,25 @@ describe('ToolsView – suggested rules', () => {
     expect(body.wait_seconds).to.equal(45);
   });
 
+  it('opens inspection presets after connecting a catalog code-mode server', async () => {
+    servers = [
+      {
+        ...makeServer('srv-1', '2026-02-01T00:00:00Z'),
+        connection_state: 'connected',
+      },
+    ];
+    tools = [{ ...makeTool('srv-1', 'execute'), free_form_code: true }];
+    fetchStub
+      .withArgs('/api/v1/mcp-servers/srv-1/catalog-entry')
+      .resolves(new Response(JSON.stringify({ code_mode: true })));
+    rememberRuleSuggestions('srv-1');
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => accessDialog(el)?.querySelector('code-rule-presets'));
+    const presets = accessDialog(el)!.querySelector('code-rule-presets') as any;
+    expect(presets.toolName).to.equal('execute');
+    expect(presets.serverId).to.equal('srv-1');
+  });
+
   it('keeps the OAuth choice open, including when there are no suggestions', async () => {
     servers = [
       {

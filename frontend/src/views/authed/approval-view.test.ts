@@ -68,6 +68,24 @@ describe('ApprovalView', () => {
     };
   }
 
+  it('shows a saved decline and the remaining approver on reload', async () => {
+    fetchStub = createFetchStub({
+      request: pendingRequest({
+        my_decision: 'declined',
+        remaining_approver: 'Reviewer B',
+      }),
+    });
+    const el = await fixture<ApprovalView>(
+      html`<approval-view requestId="req-1"></approval-view>`
+    );
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes(
+        'Your decline is recorded. Reviewer B can still approve.'
+      )
+    );
+    expect(el.shadowRoot!.querySelector('.decision-buttons')).not.to.exist;
+  });
+
   it('explains why a redacted native call cannot be turned into a rule', async () => {
     fetchStub = createFetchStub({
       request: pendingRequest({

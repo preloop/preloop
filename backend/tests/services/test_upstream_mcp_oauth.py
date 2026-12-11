@@ -1,5 +1,6 @@
 """Synthetic MCP OAuth providers; no external provider traffic."""
 
+from fastapi.testclient import TestClient
 import httpx
 import pytest
 
@@ -798,3 +799,22 @@ async def test_client_metadata_requires_public_https(
     with pytest.raises(OAuthError, match="Configure a client_id"):
         await configure_client({}, CIMD_METADATA, CALLBACK, http)
     assert not requests
+
+
+@pytest.mark.parametrize("advertised", [True, False])
+def test_custom_url_probe(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: tuple[OAuthHTTP, dict, list],
+    advertised: bool,
+) -> None:
+    """The form and sign-in use the same validated upstream metadata."""
+    from preloop.api.endpoints import mcp_servers
+
+    http, routes, requests = provider
+    if not advertised:
+        routes.clear()
+    monkeypatch.setattr(mcp_servers, "OAuthHTTP", lambda: http)
+    response = client.post("/api/v1/mcp-servers/probe-auth", json={"url": RESOURCE})
+    assert response.status_code == 200 and response.json() == {"oauth": advertised}
+    assert requests and all("authorization" not in req.headers for req in requests)
