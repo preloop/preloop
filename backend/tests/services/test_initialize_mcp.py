@@ -320,6 +320,77 @@ class TestRegisteredToolBehaviour:
             internal, {"env": "dev"}, account_id=str(account_id)
         )
 
+    @pytest.mark.parametrize(
+        "channel,match",
+        [("api_key_id", True), ("api_key_id", False), ("oauth_client_id", False)],
+    )
+    async def test_gateway_approval_replay_requires_original_caller(
+        self, mcp_server: DynamicFastMCP, channel: str, match: bool
+    ) -> None:
+        """Both endpoint aliases preserve the original caller's replay authority."""
+        from preloop.services.dynamic_mcp_server import UserContext
+        from preloop.services.mcp_http import MCPPathRewriteMiddleware
+
+        account_id = str(uuid4())
+        caller = UserContext(str(uuid4()), account_id, "Member")
+        setattr(caller, channel, "original")
+        transport = AsyncMock()
+        middleware = MCPPathRewriteMiddleware(transport)
+        for path in ("/mcp/v1/sets/support", "/mcp/v1/gateways/support"):
+            await middleware({"type": "http", "path": path}, AsyncMock(), AsyncMock())
+            caller.tool_set_slug = transport.await_args.args[0]["preloop.tool_set_slug"]
+            if path.endswith("/sets/support"):
+                original = caller.set_approval_caller()
+        if not match:
+            setattr(caller, channel, "other")
+        approval = models.ApprovalRequest(
+            tool_configuration_id=uuid4(),
+            id=uuid4(),
+            account_id=account_id,
+            status="approved",
+            tool_name="desk_read",
+            tool_args={},
+            responses=[],
+            rule_context={"tool_set_caller": original, "mcp_execution": "poll"},
+        )
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = approval
+        events = MagicMock()
+        events.scalars.return_value = []
+        db = AsyncMock()
+        db.execute.side_effect = [result, events, result]
+        db.run_sync.side_effect = lambda operation: operation(MagicMock())
+
+        @asynccontextmanager
+        async def session() -> AsyncIterator[AsyncMock]:
+            yield db
+
+        tool = await mcp_server.get_tool("get_approval_status")
+        with (
+            patch(
+                "preloop.services.dynamic_fastmcp_http.get_current_user_context",
+                return_value=caller,
+            ),
+            patch("preloop.models.db.session.get_async_db_session", new=session),
+            patch.object(
+                mcp_server,
+                "call_registered_tool_without_policy",
+                new=AsyncMock(return_value="Read"),
+            ) as replay,
+            patch(
+                "preloop.services.approval_service._log_approval_tool_executed_async"
+            ),
+        ):
+            response = json.loads(await tool.fn(request_id=str(approval.id)))
+        if match:
+            replay.assert_awaited_once()
+        else:
+            replay.assert_not_awaited()
+            assert (
+                response["tool_execution_error"]
+                == "Only the original gateway caller can execute this approval."
+            )
+
     async def test_approval_replay_refuses_tool_outside_flow_allow_list(
         self, mcp_server: DynamicFastMCP
     ) -> None:

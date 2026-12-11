@@ -34,6 +34,7 @@ from preloop.services.policy.schema import (
     PolicyDocument,
     PolicyImportResult,
     PolicyMetadata,
+    PolicyToolSet,
     PolicyValidationError,
     PolicyValidationResult,
     PolicyVersion,
@@ -918,6 +919,20 @@ class PolicyApplier:
 
         try:
             policy = self._resolve_server_labels(policy)
+            if policy.tool_sets:
+                from preloop.models.crud import tool_sets
+
+                stored = {
+                    row["slug"]: PolicyToolSet.model_validate(row)
+                    for row in tool_sets.export_policy_sets(
+                        self.db, UUID(self.account_id)
+                    )
+                }
+                # No-op gateways in an export or snapshot require no write authority.
+                changed = [
+                    item for item in policy.tool_sets if stored.get(item.slug) != item
+                ]
+                policy = policy.model_copy(update={"tool_sets": changed})
             # Pre-validation phase: check all references before making changes
             validation_errors = self._validate_references(policy, skip_missing_servers)
             if validation_errors:
