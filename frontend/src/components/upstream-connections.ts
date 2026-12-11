@@ -272,6 +272,14 @@ export class UpstreamConnections extends LitElement {
 
   private row(row: Connection) {
     const assignment = this.assigned[row.server_id];
+    if (this.principalId && assignment?.mode === 'personal') {
+      return html`<div class="row">
+        <div class="title">
+          <strong>${row.name}</strong
+          ><small>Signed-in member’s own connection</small>
+        </div>
+      </div>`;
+    }
     const label = this.principalId
       ? 'Assign connection'
       : row.state === 'disconnected'

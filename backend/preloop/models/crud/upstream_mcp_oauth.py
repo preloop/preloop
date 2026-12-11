@@ -27,6 +27,14 @@ from preloop.services.upstream_identity import (
 from preloop.utils.encryption import decrypt_value, encrypt_value
 
 
+ACCOUNT_CALL_OPTIONS = (
+    *IDENTITY_FLAG_KEYS,
+    "approval_workflow",
+    "on_insufficient_scope",
+    "introspection",
+)
+
+
 class OAuthContextError(ValueError):
     """Expired, stale or mismatched upstream authorization context."""
 
@@ -161,14 +169,17 @@ class CRUDUpstreamMCPOAuth:
 
             config = credentials(row)
             public = server.auth_config or {}
-            for key in (
-                *IDENTITY_FLAG_KEYS,
-                "approval_workflow",
-                "on_insufficient_scope",
-            ):
+            # The introspection client secret lives in the encrypted server
+            # registration. Read only enforcement options into the member grant.
+            options = (
+                self.config_for_edit(db, server)
+                if public.get("introspection") is not None
+                else public
+            )
+            for key in ACCOUNT_CALL_OPTIONS:
                 config.pop(key, None)
-                if key in public:
-                    config[key] = public[key]
+                if key in options:
+                    config[key] = options[key]
             return config
         config: dict[str, Any] = {}
         if row.secret_id:
@@ -211,7 +222,12 @@ class CRUDUpstreamMCPOAuth:
         config: dict[str, Any],
     ) -> None:
         if isinstance(row, models.UpstreamConnection):
-            row.encrypted_config = encrypt_value(json.dumps(config))
+            credential = {
+                key: value
+                for key, value in config.items()
+                if key not in ACCOUNT_CALL_OPTIONS
+            }
+            row.encrypted_config = encrypt_value(json.dumps(credential))
             row.provider_identity = config.get("provider_identity")
             return
         secret = None
@@ -298,10 +314,6 @@ class CRUDUpstreamMCPOAuth:
                 "authorization_params",
                 "resource",
                 "token_endpoint_auth_method",
-                "introspection",
-                "on_insufficient_scope",
-                "approval_workflow",
-                *IDENTITY_FLAG_KEYS,
             }
         }
         if service_id is not None:

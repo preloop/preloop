@@ -176,6 +176,14 @@ def get_assignment(
     """Show the assignment for one machine."""
     require_admin(db, current_user)
     selector = {"agent_id" if kind == "agent" else "api_key_id": principal_id}
+    try:
+        _, owner_id, personal_key = connections.principal(
+            db, server, selector.get("agent_id"), selector.get("api_key_id")
+        )
+    except connections.ConnectionUnavailableError as error:
+        raise HTTPException(404, str(error)) from None
+    if personal_key:
+        return {"mode": "personal", "user_id": owner_id}
     rows = connections.assignments(db, server, **selector)
     return rows[0] if rows else {"mode": "unassigned"}
 

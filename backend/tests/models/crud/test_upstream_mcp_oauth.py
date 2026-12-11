@@ -904,3 +904,73 @@ def test_service_authorization_and_abandoned_member_sign_in(storage: tuple) -> N
             == "reconnect_required"
         )
         assert store.prepare(db, server_id).config["access_token"] == "discovery"
+
+
+@pytest.mark.asyncio
+async def test_connected_member_uses_current_introspection_on_every_call(
+    storage: tuple, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Changing the verifier applies to existing grants and never selects discovery."""
+    from unittest.mock import AsyncMock
+    from preloop.services import dynamic_fastmcp as gateway
+    from preloop.services.dynamic_mcp_server import UserContext
+    from preloop.services.grant_introspection import GrantResult
+
+    factory, (account_id, user_id, server_id) = storage
+    store = grant(storage, access_token="discovery", expires_at=time.time() + 3600)
+    with factory() as db:
+        server = crud_mcp_server.get(db, id=server_id, account_id=str(account_id))
+        crud_mcp_server.update(
+            db, db_obj=server, obj_in={"connection_mode": "per_member"}
+        )
+        member = store.member_setup(db, server_id, account_id, user_id)
+        store.begin(
+            db,
+            member,
+            user_id=user_id,
+            state="member",
+            browser_nonce="browser",
+            verifier="verifier",
+            config=CONFIG,
+        )
+        callback = store.consume(
+            db, state="member", browser_nonce="browser", redirect_uri=CALLBACK
+        )
+        assert store.complete(
+            db,
+            callback,
+            {**CONFIG, "access_token": "member", "expires_at": time.time() + 3600},
+        )
+    monkeypatch.setattr(
+        gateway,
+        "_resolve_proxied_tool_server",
+        lambda db, account, name: crud_mcp_server.get(
+            db, id=server_id, account_id=account
+        ),
+    )
+    check = AsyncMock(return_value=GrantResult({"active": False}, "grant_inactive"))
+    monkeypatch.setattr(gateway.grant_introspector, "evaluate", check)
+    caller = UserContext(str(user_id), str(account_id), "Member")
+    for revision in ("first", "second"):
+        with factory() as db:
+            server = crud_mcp_server.get(db, id=server_id, account_id=str(account_id))
+            current = store.config_for_edit(db, server)
+            verifier = {
+                "endpoint": "https://verifier.example.com/" + revision,
+                "client_id": "verifier",
+                "client_secret": "example-" + revision,
+            }
+            crud_mcp_server.update(
+                db,
+                db_obj=server,
+                obj_in={"auth_config": {**current, "introspection": verifier}},
+            )
+        snapshot, result = await gateway._prepare_grant_dispatch(
+            str(account_id), "read", caller=caller
+        )
+        assert snapshot.identity["connection_id"] == str(member.connection_id)
+        assert result.deny_reason == "grant_inactive"
+        bearer, applied = check.await_args.args
+        assert bearer == "member"
+        assert str(applied.endpoint) == verifier["endpoint"]
+        assert applied.client_secret.get_secret_value() == verifier["client_secret"]

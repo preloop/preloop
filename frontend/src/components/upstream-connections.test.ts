@@ -47,4 +47,35 @@ describe('Your connections', () => {
     expect(fetch.calledThrice).to.equal(true);
     expect(root.querySelector('table')).to.equal(null);
   });
+  it('shows a personal key binding without assignment controls', async () => {
+    localStorage.setItem('accessToken', 'example-session');
+    sinon.stub(window, 'fetch').callsFake(async (url) => {
+      if (String(url).includes('/assignments/'))
+        return Response.json({ mode: 'personal' });
+      if (String(url).endsWith('/members')) return Response.json([]);
+      return Response.json([
+        {
+          server_id: 'example',
+          name: 'Example provider',
+          auth_type: 'bearer',
+          state: 'connected',
+          can_administer: true,
+          assignments: [],
+        },
+      ]);
+    });
+    const panel = await fixture<UpstreamConnections>(
+      html`<upstream-connections
+        principalId="example-key"
+        kind="key"
+      ></upstream-connections>`
+    );
+    await waitUntil(
+      () =>
+        panel.shadowRoot!.textContent?.includes(
+          'Signed-in member’s own connection'
+        ) === true
+    );
+    expect(panel.shadowRoot!.querySelector('sl-button')).to.equal(null);
+  });
 });

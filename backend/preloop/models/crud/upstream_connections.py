@@ -68,7 +68,7 @@ def member(db: Session, server: models.MCPServer, user_id: UUID) -> models.User:
 
 def principal(
     db: Session, server: models.MCPServer, agent_id: UUID | None, key_id: UUID | None
-) -> tuple[dict[str, UUID], UUID | None]:
+) -> tuple[dict[str, UUID], UUID | None, bool]:
     """Resolve a machine and its current owner within the server's account."""
     if agent_id is not None:
         agent = (
@@ -77,7 +77,7 @@ def principal(
             .one_or_none()
         )
         if agent:
-            return {"agent_id": agent.id}, agent.owner_user_id
+            return {"agent_id": agent.id}, agent.owner_user_id, False
     elif key_id is not None:
         key = (
             db.query(models.ApiKey)
@@ -85,7 +85,12 @@ def principal(
             .one_or_none()
         )
         if key:
-            return {"api_key_id": key.id}, key.user_id
+            personal = bool(
+                key.user_id
+                and (key.context_data or {}).get("interactive_member_id")
+                == str(key.user_id)
+            )
+            return {"api_key_id": key.id}, key.user_id, personal
     raise ConnectionUnavailableError("Machine principal unavailable.")
 
 
@@ -142,29 +147,23 @@ def resolve(
     if caller.runtime_principal_type == "managed_agent":
         agent = caller.runtime_principal_id
     if agent or caller.api_key_id:
-        selector, owner = principal(db, server, agent, caller.api_key_id)
-        if (
-            not agent
-            and owner
-            and not caller.flow_execution_id
-            and not caller.runtime_session_id
-            and caller.credential_type == "legacy"
-        ):
-            key = (
-                db.query(models.ApiKey)
-                .filter_by(id=caller.api_key_id, account_id=server.account_id)
-                .one()
-            )
+        selector, owner, personal_key = principal(db, server, agent, caller.api_key_id)
+        if personal_key:
             if (
-                (key.context_data or {}).get("interactive_member_id")
-                == str(owner)
-                == str(caller.user_id)
+                not owner
+                or str(owner) != str(caller.user_id)
+                or caller.flow_execution_id
+                or caller.runtime_session_id
+                or caller.credential_type != "legacy"
             ):
-                member(db, server, owner)
-                personal = owned(db, server, {"user_id": owner})
-                if personal and personal.state == "connected":
-                    return personal
-                raise ConnectionUnavailableError("Sign-in required.")
+                raise ConnectionUnavailableError(
+                    "Member key is unavailable for this caller."
+                )
+            member(db, server, owner)
+            personal = owned(db, server, {"user_id": owner})
+            if personal and personal.state == "connected":
+                return personal
+            raise ConnectionUnavailableError("Sign-in required.")
         assignment = (
             db.query(models.UpstreamAssignment)
             .filter_by(server_id=server.id, **selector)
@@ -218,7 +217,11 @@ def assign(
     token: str | None,
 ) -> None:
     """Replace a machine assignment and reset consent on every reassignment."""
-    selector, owner = principal(db, server, agent_id, key_id)
+    selector, owner, personal_key = principal(db, server, agent_id, key_id)
+    if personal_key:
+        raise ConnectionUnavailableError(
+            "This interactive MCP client key uses its member's own connection."
+        )
     previous = (
         db.query(models.UpstreamAssignment)
         .filter_by(server_id=server.id, **selector)

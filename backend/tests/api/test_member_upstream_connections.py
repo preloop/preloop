@@ -148,12 +148,13 @@ def test_authenticated_routes_never_use_discovery(
                 },
             )
 
-        _, personal = issue("Personal", {"interactive_member_id": str(b.id)})
+        personal_row, personal = issue("Personal", {"interactive_member_id": str(b.id)})
         machine, key = issue("Worker", {})
         _, flow = issue(
             "Flow", {"flow_execution_id": str(uuid4()), "allowed_mcp_tools": ["echo"]}
         )
         machine_id, member_id, admin_id = machine.id, b.id, a.id
+        personal_id = personal_row.id
     app = create_app()
     original = app.router.lifespan_context
 
@@ -250,6 +251,19 @@ def test_authenticated_routes_never_use_discovery(
                 client.put(path + "/token", headers=bh, json={"token": "B"}).status_code
                 == 204
             )
+            personal_path = path + "/assignments/key/" + str(personal_id)
+            assert client.get(personal_path, headers=ah).json()["mode"] == "personal"
+            for mode in ("service", "unassigned"):
+                assert (
+                    client.put(
+                        personal_path, headers=ah, json={"mode": mode}
+                    ).status_code
+                    == 422
+                )
+            assert not rpc(client, "/mcp", personal, "B")["isError"]
+            assert [h["authorization"] for m, _, h in peer.calls if m == "tools/call"][
+                -1
+            ] == "Bearer B"
             machine_path = path + "/assignments/key/" + str(machine_id)
             assert (
                 client.put(

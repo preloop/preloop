@@ -9,6 +9,11 @@ connection records and their references; grants created by this lifecycle then
 need reconnecting. Existing bearer/API-key connections are unchanged; existing OAuth grants remain
 usable and are moved into encrypted storage on their next refresh or reconnect.
 
+A server in member sign-in mode uses the administrator's grant for discovery.
+Each member or assigned service connection has its own authorization transaction,
+refresh lease and upstream client. The account-wide catalogue and approval rules
+still govern calls. [Upstream connection modes](../guide/tools/upstream-connection-modes.md)
+
 ## Discovery and authorization
 
 An unauthenticated GET reads the MCP endpoint's `WWW-Authenticate`
