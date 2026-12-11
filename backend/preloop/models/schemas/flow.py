@@ -1561,6 +1561,31 @@ class CIWebhookConfig(BaseModel):
 
     github_min_attempt: int = Field(default=1, ge=1)
     github_workflow_paths: list[str] = Field(default_factory=list)
+    github_branches: list[str] = Field(
+        default_factory=list, description="Allowed GitHub head branches."
+    )
+    github_head_repositories: list[str] = Field(
+        default_factory=list,
+        description="Allowed GitHub head repositories (owner/repo).",
+    )
+    github_events: list[str] = Field(
+        default_factory=list, description="Allowed GitHub workflow events."
+    )
+    gitlab_refs: list[str] = Field(
+        default_factory=list,
+        description="Allowed GitLab branch names or refs/tags/<name> for tags.",
+    )
+    gitlab_sources: list[str] = Field(
+        default_factory=list, description="Allowed GitLab pipeline sources."
+    )
+    gitlab_schedule_names: list[str] = Field(
+        default_factory=list,
+        description="Allowed GitLab pipeline schedule descriptions, for scheduled runs.",
+    )
+    gitlab_excluded_schedule_names: list[str] = Field(
+        default_factory=list,
+        description="Excluded GitLab schedule descriptions. Takes precedence over the allowlist.",
+    )
     daily_execution_limit: int | None = Field(default=None, ge=1)
 
 

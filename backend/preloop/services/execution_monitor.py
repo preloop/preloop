@@ -117,6 +117,18 @@ class ExecutionMonitor:
             except Exception as e:
                 logger.error("Error settling commit statuses: %s", type(e).__name__)
 
+            try:
+                from preloop.services.flow_webhook_admission import (
+                    readmit_forwarded_ci_events,
+                )
+
+                with next(get_db()) as db:
+                    await readmit_forwarded_ci_events(db)
+            except Exception as e:
+                logger.error(
+                    "Error re-admitting forwarded CI events: %s", type(e).__name__
+                )
+
             from preloop.services.flow_execution_dispatcher import (
                 flow_execution_worker_enabled,
             )

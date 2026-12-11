@@ -45,6 +45,8 @@ AgentControlCommand = models.AgentControlCommand
 # command_result / command_error. Pending redelivery never includes this key
 # because results arrive only after the command has left pending.
 COMMAND_RESULT_ENVELOPE_KEY = "_result"
+NATIVE_CI_DELIVERY_KEY = "_native_ci_delivery"
+NATIVE_CI_FOLLOWUP_KEY = "_native_ci_followup"
 
 
 @dataclass(frozen=True)
@@ -902,6 +904,94 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
             .all()
         )
 
+    def _native_ci_notes(self, db: Session) -> Any:
+        note = AgentControlCommand
+        return db.query(note).filter(
+            note.kind == "note",
+            note.source == "flow_event",
+            note.flow_execution_id.is_not(None),
+            or_(
+                note.envelope[NATIVE_CI_DELIVERY_KEY].is_not(None),
+                note.body.startswith('{"source":"webhook","type":"ci_failure",'),
+            ),
+        )
+
+    def _readmittable_ci_notes(self, db: Session) -> Any:
+        from .flow_execution import CRUDFlowExecution
+
+        note = AgentControlCommand
+        execution = models.FlowExecution
+        return (
+            self._native_ci_notes(db)
+            .join(execution, note.flow_execution_id == execution.id)
+            .filter(
+                execution.status.in_(CRUDFlowExecution.TERMINAL_EXECUTION_STATUSES),
+                note.status.in_(("pending", "claimed", "expired", "undeliverable")),
+                note.envelope[NATIVE_CI_FOLLOWUP_KEY].is_(None),
+            )
+        )
+
+    def list_readmittable_ci_notes(
+        self, db: Session, *, after: uuid.UUID | None, limit: int
+    ) -> list[tuple[uuid.UUID, uuid.UUID]]:
+        """Find undelivered CI events whose target runs have finished."""
+        note = AgentControlCommand
+        query = self._readmittable_ci_notes(db).with_entities(
+            note.id, models.FlowExecution.flow_id
+        )
+        if after is not None:
+            query = query.filter(note.id > after)
+        return [(row.id, row.flow_id) for row in query.order_by(note.id).limit(limit)]
+
+    def lock_readmittable_ci_note(
+        self, db: Session, *, note_id: uuid.UUID, flow_id: uuid.UUID
+    ) -> AgentControlCommand | None:
+        """Serialize re-admission against a competing delivery or recovery."""
+        return (
+            self._readmittable_ci_notes(db)
+            .filter(
+                AgentControlCommand.id == note_id,
+                models.FlowExecution.flow_id == flow_id,
+            )
+            .populate_existing()
+            .with_for_update(of=AgentControlCommand)
+            .one_or_none()
+        )
+
+    def finish_ci_followup(
+        self,
+        note: AgentControlCommand,
+        *,
+        execution_id: uuid.UUID | str | None = None,
+        reason: str | None = None,
+    ) -> None:
+        """Stage a terminal receipt in the same transaction as admission."""
+        note.status = "undeliverable"
+        note.undeliverable_at = note.undeliverable_at or datetime.now(timezone.utc)
+        note.envelope = {
+            **note.envelope,
+            NATIVE_CI_FOLLOWUP_KEY: (
+                {"state": "re_admitted", "execution_id": str(execution_id)}
+                if execution_id is not None
+                else {"state": "skipped", "reason": reason}
+            ),
+        }
+
+    def list_execution_ci_notes(
+        self, db: Session, *, account_id: uuid.UUID, execution_id: uuid.UUID
+    ) -> list[AgentControlCommand]:
+        """Read the execution's recent forwarded CI receipts, including unbound notes."""
+        note = AgentControlCommand
+        return (
+            self._native_ci_notes(db)
+            .filter(
+                note.account_id == account_id, note.flow_execution_id == execution_id
+            )
+            .order_by(note.created_at.desc(), note.id.desc())
+            .limit(50)
+            .all()
+        )
+
     def claim_note(
         self,
         db: Session,
@@ -1042,7 +1132,12 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
             db.query(AgentControlCommand)
             .filter(
                 AgentControlCommand.account_id == account_id,
-                AgentControlCommand.managed_agent_id == managed_agent_id,
+                or_(
+                    AgentControlCommand.managed_agent_id == managed_agent_id,
+                    AgentControlCommand.managed_agent_id.is_(None)
+                    & AgentControlCommand.flow_execution_id.is_not(None)
+                    & (AgentControlCommand.source == "flow_event"),
+                ),
                 AgentControlCommand.runtime_session_id == runtime_session_id,
                 AgentControlCommand.command_id == note_id,
                 AgentControlCommand.kind == "note",

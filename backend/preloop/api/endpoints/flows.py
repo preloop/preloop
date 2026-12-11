@@ -1888,6 +1888,11 @@ def read_flow_execution(
     execution.effective_requests = _execution_effective_requests(
         db, execution, account_id=current_user.account_id, requests=request_facts
     )
+    from preloop.services.flow_webhook_admission import forwarded_ci_events
+
+    execution.forwarded_ci_events = forwarded_ci_events(
+        db, execution_id=execution.id, account_id=current_user.account_id
+    )
 
     return execution
 
@@ -5886,7 +5891,9 @@ async def trigger_flow_via_webhook(
         from preloop.models.schemas.flow import CIWebhookConfig
         from preloop.services.ci_flow_webhook import (
             CIWebhookAuthenticationError,
+            CIWebhookFilterError,
             admit_delivery,
+            ci_trigger_event,
             parse_delivery,
         )
 
@@ -5897,12 +5904,18 @@ async def trigger_flow_via_webhook(
                 payload, request.headers, await request.body(), webhook_secret
             )
             if delivery is None:
-                return {"status": "ignored", "flow_id": str(flow_id)}
+                return {
+                    "status": "ignored",
+                    "flow_id": str(flow_id),
+                    "reason": "not_completed_failure",
+                }
             failure = await admit_delivery(
                 db, flow, delivery, CIWebhookConfig.model_validate(webhook_config["ci"])
             )
         except CIWebhookAuthenticationError as exc:
             raise HTTPException(403, str(exc)) from exc
+        except CIWebhookFilterError as exc:
+            return {"status": "ignored", "flow_id": str(flow_id), "reason": str(exc)}
         except HTTPException:
             raise
         except Exception as exc:
@@ -5911,13 +5924,12 @@ async def trigger_flow_via_webhook(
             )
             raise HTTPException(503, "CI webhook verification unavailable") from exc
         if failure is None:
-            return {"status": "ignored", "flow_id": str(flow_id)}
-        event_data.update(
-            _native_ci=True,
-            type="ci_failure",
-            payload=failure,
-            project_id=failure["project_id"],
-        )
+            return {
+                "status": "ignored",
+                "flow_id": str(flow_id),
+                "reason": "not_current_failure",
+            }
+        event_data = ci_trigger_event(flow.account_id, failure)
 
     _reject_oversized_workspace_seeds(event_data)
     _reject_invalid_product_provenance(event_data)

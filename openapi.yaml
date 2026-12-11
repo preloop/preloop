@@ -44461,6 +44461,50 @@ components:
             type: string
           type: array
           title: Github Workflow Paths
+        github_branches:
+          items:
+            type: string
+          type: array
+          title: Github Branches
+          description: Allowed GitHub head branches.
+        github_head_repositories:
+          items:
+            type: string
+          type: array
+          title: Github Head Repositories
+          description: Allowed GitHub head repositories (owner/repo).
+        github_events:
+          items:
+            type: string
+          type: array
+          title: Github Events
+          description: Allowed GitHub workflow events.
+        gitlab_refs:
+          items:
+            type: string
+          type: array
+          title: Gitlab Refs
+          description: Allowed GitLab branch names or refs/tags/<name> for tags.
+        gitlab_sources:
+          items:
+            type: string
+          type: array
+          title: Gitlab Sources
+          description: Allowed GitLab pipeline sources.
+        gitlab_schedule_names:
+          items:
+            type: string
+          type: array
+          title: Gitlab Schedule Names
+          description: Allowed GitLab pipeline schedule descriptions, for scheduled
+            runs.
+        gitlab_excluded_schedule_names:
+          items:
+            type: string
+          type: array
+          title: Gitlab Excluded Schedule Names
+          description: Excluded GitLab schedule descriptions. Takes precedence over
+            the allowlist.
         daily_execution_limit:
           anyOf:
           - type: integer
@@ -56600,6 +56644,12 @@ components:
           - type: 'null'
           title: Runtime Session Id
           description: Runtime tracking session for persistent Agent Control runs.
+        forwarded_ci_events:
+          items:
+            $ref: '#/components/schemas/ForwardedCIEventReceipt'
+          type: array
+          title: Forwarded Ci Events
+          description: Recent CI failures forwarded to this execution, newest first.
         id:
           type: string
           format: uuid
@@ -57977,6 +58027,55 @@ components:
         ``extra=''forbid''``: a misspelled key here is an issue filed somewhere
 
         else, or not at all.'
+    ForwardedCIEventReceipt:
+      properties:
+        note_id:
+          type: string
+          title: Note Id
+        state:
+          type: string
+          enum:
+          - pending
+          - claimed
+          - delivered
+          - acknowledged
+          - cancelled
+          - expired
+          - failed
+          - undeliverable
+          - re_admitted
+          - skipped
+          title: State
+        delivery_channel:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Delivery Channel
+        delivered_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Delivered At
+        execution_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Execution Id
+          description: Execution created when the original target ended without delivery.
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+          description: Why re-admission was skipped.
+      type: object
+      required:
+      - note_id
+      - state
+      title: ForwardedCIEventReceipt
+      description: Delivery or re-admission of a CI event forwarded to this execution.
     GateEvidence:
       properties:
         name:

@@ -542,7 +542,17 @@ def claim_pending_notes(
         ):
             return []
     claimed: List[Any] = []
+    delivered: List[Any] = []
     for note in candidates:
+        # A private runner's managed hook acknowledges the note after writing
+        # carrying output. A lost hook response remains recoverable.
+        hook_receipt = (
+            channel == CHANNEL_HOOK
+            and managed_agent_id is not None
+            and flow_execution_id is not None
+            and str(getattr(note, "flow_execution_id", None)) == flow_execution_id
+        )
+        deferred = defer_delivery or hook_receipt
         if not crud_agent_control_command.claim_note(
             db,
             note_id=note.id,
@@ -551,13 +561,13 @@ def claim_pending_notes(
             runtime_session_id=runtime_session_id,
             turn_index=turn_index,
             delivery_event=event,
-            defer_delivery=defer_delivery,
+            defer_delivery=deferred,
         ):
             # Another request took it first. Deliver nothing for this row:
             # two copies of one instruction is the failure worth avoiding.
             continue
-        if defer_delivery:
-            claimed.append(note)
+        claimed.append(note)
+        if deferred:
             continue
         _record_delivery(
             db,
@@ -575,14 +585,14 @@ def claim_pending_notes(
             runtime_session_id=runtime_session_id,
             delivery_event=event,
         )
-        claimed.append(note)
+        delivered.append(note)
     if claimed:
         db.commit()
-    if claimed and not defer_delivery:
+    if delivered:
         _emit_delivered_notes(
             account_id=account_id,
             runtime_session_id=runtime_session_id,
-            notes=claimed,
+            notes=delivered,
             delivered_at=moment,
             channel=channel,
             delivery_event=event,
@@ -591,7 +601,7 @@ def claim_pending_notes(
             db,
             account_id=account_id,
             runtime_session_id=runtime_session_id,
-            notes=claimed,
+            notes=delivered,
             delivered_at=moment,
             channel=channel,
         )

@@ -266,3 +266,108 @@ def test_daily_admission_boundary_is_utc_in_a_non_utc_db_session(
         )
         == 1
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcome", ["re_admitted", "github_event", "daily_execution_limit"]
+)
+async def test_terminal_ci_target_readmits_unacknowledged_failure(
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+) -> None:
+    """A terminal private run leaves a durable receipt and at most one new run."""
+    from preloop.services import ci_flow_webhook, flow_webhook_admission
+
+    project = uuid4()
+    flow = models.Flow(
+        name="CI triage",
+        prompt_template="Triage the CI event",
+        account_id=test_user.account_id,
+        agent_type="codex",
+        agent_config={},
+        trigger_event_source="webhook",
+        trigger_event_types=["webhook"],
+        trigger_project_ids=[str(project)],
+        webhook_config={
+            "ci": {
+                "daily_execution_limit": 1 if outcome == "daily_execution_limit" else 3
+            }
+        },
+        is_enabled=True,
+    )
+    db_session.add(flow)
+    db_session.flush()
+    dispatch = AsyncMock()
+    monkeypatch.setattr(FlowTriggerService, "_start_flow_execution", dispatch)
+    monkeypatch.setattr(
+        "preloop.services.flow_trigger_service.get_nats_client", AsyncMock()
+    )
+    monkeypatch.setattr(
+        "preloop.services.flow_trigger_service.prepare_execution_routing",
+        lambda db, flow, details, **kwargs: details,
+    )
+    monkeypatch.setattr(
+        "preloop.services.runner_service.validate_runner_capabilities",
+        lambda *args: None,
+    )
+
+    def failure(run_id: int) -> dict[str, Any]:
+        return {
+            "provider": "github",
+            "project_id": str(project),
+            "run_id": run_id,
+            "forge_project_id": 11,
+            "attempt": 2,
+            "branch": "main",
+            "event": "push",
+        }
+
+    async def verify(*args: Any) -> dict[str, Any]:
+        if outcome == "github_event":
+            raise ci_flow_webhook.CIWebhookFilterError(outcome)
+        return failure(22)
+
+    monkeypatch.setattr(ci_flow_webhook, "admit_delivery", verify)
+
+    async def trigger(run_id: int) -> dict[str, Any]:
+        return await FlowTriggerService(db_session).trigger_flow(
+            flow.id,
+            trigger_event_data={
+                **_event(str(project), run_id),
+                "payload": failure(run_id),
+            },
+            webhook_revision=flow.config_revision,
+        )
+
+    initial = await trigger(21)
+    first = crud_flow_execution.get(db_session, id=initial["id"])
+    assert first is not None
+    first.status = "RUNNING"
+    db_session.commit()
+    forwarded = await trigger(22)
+    assert forwarded["id"] == initial["id"]
+    await flow_webhook_admission.readmit_forwarded_ci_events(db_session)
+    assert dispatch.await_count == 1
+
+    first.status = "SUCCEEDED"
+    db_session.commit()
+    await flow_webhook_admission.readmit_forwarded_ci_events(db_session)
+    await flow_webhook_admission.readmit_forwarded_ci_events(db_session)
+    receipts = flow_webhook_admission.forwarded_ci_events(
+        db_session, execution_id=first.id, account_id=flow.account_id
+    )
+    assert len(receipts) == 1 and receipts[0]["note_id"] == forwarded["note_id"]
+    assert receipts[0]["state"] == (
+        "re_admitted" if outcome == "re_admitted" else "skipped"
+    )
+    if outcome == "re_admitted":
+        followup = receipts[0]["execution_id"]
+        assert str(followup) != initial["id"]
+        assert (await trigger(22))["id"] == str(followup)
+        assert dispatch.await_count == 2
+    else:
+        assert receipts[0]["reason"] == outcome
+        assert dispatch.await_count == 1
