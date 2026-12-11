@@ -16,6 +16,7 @@ from preloop.api.auth import get_current_active_user
 from preloop.api.common import get_account_for_user
 from preloop.models import models
 from preloop.models.crud import (
+    claude_org_seat,
     crud_copilot_import_connection,
     crud_user,
     provider_seat_quota,
@@ -124,6 +125,58 @@ def _read_window(
     )
 
 
+def _add_org_seats(
+    groups: dict[str, ProviderSubscriptionRead],
+    seats: dict[str, ProviderSeatRead],
+    org_seats: list[dict],
+    users: dict[str, Optional[SubscriptionPerson]],
+) -> None:
+    """Add seats known only from Claude organization devices.
+
+    A seat whose email already appears on a gateway-learned Claude seat is
+    left out, so each seat is listed once. The rest go in one group per
+    connection, marked as having no usage routed through the gateway.
+
+    Args:
+        groups: Provider subscriptions built so far, updated in place.
+        seats: Seats built so far, keyed by id.
+        org_seats: Rows from ``claude_org_seat.enrolled_seats``.
+        users: Account members referenced by the response, keyed by id.
+    """
+    known = {
+        seat.email.strip().lower()
+        for group in groups.values()
+        if group.provider == "anthropic"
+        for seat in group.seats
+        if seat.email
+    }
+    for org_seat in org_seats:
+        if org_seat["email"] in known:
+            continue
+        group_id = f"claude-org:{org_seat['connection_id']}"
+        if group_id not in groups:
+            groups[group_id] = ProviderSubscriptionRead(
+                id=group_id,
+                provider="anthropic",
+                provider_label=_PROVIDER_LABELS["anthropic"],
+                plan_label=org_seat["connection_name"],
+                plan_source="claude_org",
+                origin="claude_org",
+                owner=None,
+            )
+        seat_id = f"claude-org-device:{org_seat['device_id']}"
+        seats[seat_id] = ProviderSeatRead(
+            id=seat_id,
+            email=org_seat["email"],
+            assigned_user=users.get(str(org_seat["member_user_id"])),
+            identity_source="verified" if org_seat["verified"] else "claimed",
+            source="claude_org",
+            usage_status="no_usage_routed",
+            device_count=org_seat["device_count"],
+        )
+        groups[group_id].seats.append(seats[seat_id])
+
+
 @router.get("", response_model=SubscriptionListResponse)
 @require_permission("view_cost")
 def list_subscriptions(
@@ -153,6 +206,8 @@ def list_subscriptions(
     )
     user_ids.update(entry["subscription"].owner_user_id for entry in entries)
     user_ids.update(entry["seat"].assigned_user_id for entry in entries)
+    org_seats = claude_org_seat.enrolled_seats(db, account.id)
+    user_ids.update(seat["member_user_id"] for seat in org_seats)
     user_ids.discard(None)
     users = {
         str(u.id): _person(u)
@@ -264,6 +319,7 @@ def list_subscriptions(
             )
         )
 
+    _add_org_seats(groups, seats, org_seats, users)
     rows.sort(key=lambda row: row.is_idle)
     copilot = crud_copilot_import_connection.get_for_account(db, account_id=account.id)
     providers = [

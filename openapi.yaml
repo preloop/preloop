@@ -49718,6 +49718,15 @@ components:
         truncated:
           type: boolean
           title: Truncated
+        undecided_local:
+          type: string
+          enum:
+          - allow
+          - deny
+          title: Undecided Local
+          description: Under Block, deny a call that resolves to a local skill, command
+            or subagent definition this set does not name yet.
+          default: allow
         entries:
           items:
             $ref: '#/components/schemas/DecisionEntry'
@@ -69115,6 +69124,30 @@ components:
           type: array
           title: Login Ids
           description: Credential secret reference ids.
+        source:
+          type: string
+          enum:
+          - gateway
+          - claude_org
+          title: Source
+          description: '''gateway'' when learned from a stored login or proxied traffic;
+            ''claude_org'' when known only from devices enrolled through a Claude
+            organization connection.'
+          default: gateway
+        usage_status:
+          type: string
+          enum:
+          - routed
+          - no_usage_routed
+          title: Usage Status
+          description: '''no_usage_routed'' when the seat is known but none of its
+            usage passes through the gateway, so no quota can be read.'
+          default: routed
+        device_count:
+          type: integer
+          title: Device Count
+          description: Enrolled Claude organization devices claiming this seat.
+          default: 0
       type: object
       required:
       - id

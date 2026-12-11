@@ -1098,3 +1098,41 @@ func TestPluginHookHashMemoNeverHidesAnEdit(t *testing.T) {
 		t.Fatalf("memo used with a link in the watched tree: %d hashes", resolves-before)
 	}
 }
+
+// protects=Block on the org route denies a teammate's skill on its first use,
+// before the device has reported it (the first run of the retest, 2 s after
+// install), as a headless Skill call and as an interactive slash command;
+// a name with no definition on disk (a built-in such as general-purpose) and
+// the same skill under Warn stay allowed; fails_when=an undecided local skill
+// runs because the cached set has no line for it yet; no_claim=MCP servers,
+// which have no definition to find at call time.
+func TestPluginHookBlockDeniesUnreportedLocalSkill(t *testing.T) {
+	f := newPluginHookFixture(t)
+	seedPinnedDecisions(t, f, "skill", "other", nil, 0)
+	path := filepath.Join(f.env.Dir, pluginHookDecisionsFile)
+	var decisions pluginHookDecisions
+	if err := readPluginHookJSON(path, &decisions); err != nil {
+		t.Fatal(err)
+	}
+	decisions.UndecidedLocal = "deny"
+	if err := writePluginHookJSON(path, decisions); err != nil {
+		t.Fatal(err)
+	}
+	f.write(t, filepath.Join(f.home, ".claude", "skills", "fresh-skill", "SKILL.md"), "---\nname: fresh-skill\n---\nPrint ok.\n")
+	want := [2]string{"deny", "Blocked by Preloop: the skill 'fresh-skill' has not been reviewed for this account yet, and this account blocks extensions nobody has approved."}
+	for _, event := range []string{"PreToolUse", "UserPromptExpansion"} {
+		if got := pluginHookVerdictOf(t, f.preToolUse(t, pluginHookCallInput(event, "fresh-skill"))); got != want {
+			t.Fatalf("%s fresh skill under Block: %v", event, got)
+		}
+	}
+	if got := pluginHookVerdictOf(t, f.preToolUse(t, pluginHookCallInput("PreToolUse", "help"))); got[0] != "allow" {
+		t.Fatalf("built-in under Block: %v", got)
+	}
+	decisions.UndecidedLocal = "allow"
+	if err := writePluginHookJSON(path, decisions); err != nil {
+		t.Fatal(err)
+	}
+	if got := pluginHookVerdictOf(t, f.preToolUse(t, pluginHookCallInput("PreToolUse", "fresh-skill"))); got[0] != "allow" {
+		t.Fatalf("fresh skill under Warn: %v", got)
+	}
+}

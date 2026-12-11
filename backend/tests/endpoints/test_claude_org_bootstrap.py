@@ -451,6 +451,21 @@ def test_offboarded_status_revokes_runner_credential(
     assert probe.status_code == 401
 
 
+def test_offboarded_device_leaves_no_runner_row(
+    real_client: TestClient, db_session: Session, device_token: str
+) -> None:
+    """protects=a device that confirms offboarded leaves no offline runner
+    registration behind; fails_when=the inventory runner row survives the
+    offboard; no_claim=the device-side cleanup (Go suite)."""
+    from preloop.models.crud import crud_flow_runner
+
+    result = _enrolled(real_client, device_token)
+    response = _status(real_client, device_token, "offboarded")
+    assert response.status_code == 200, response.text
+    db_session.expire_all()
+    assert crud_flow_runner.get(db_session, id=result["runner_id"]) is None
+
+
 def test_inventory_routes_refuse_inactive_registrant(
     real_client: TestClient,
     db_session: Session,

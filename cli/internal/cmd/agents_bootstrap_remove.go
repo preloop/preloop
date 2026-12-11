@@ -133,6 +133,7 @@ func removeOrgBootstrapWithBinary(kind string, fromService, keepBinary bool, out
 		// A state an older CLI wrote has no list: derive it the same way.
 		removeOrgBootstrapHomeArtifacts(orgBootstrapHomeArtifacts(state))
 	}
+	removeOrgClaudeLeftovers(owned)
 	if kind == orgStateOffboarded {
 		_ = postOrgBootstrapStatus(client, orgStateOffboarded, "")
 	}
@@ -331,6 +332,9 @@ func removeOrgBootstrapService(fromService bool) error {
 			return err
 		}
 		_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
+		// A unit that failed earlier stays listed as failed after its file
+		// is gone; clear that record too.
+		_ = exec.Command("systemctl", "--user", "reset-failed", "preloop-runner.service").Run()
 		if fromService {
 			return exec.Command("systemctl", "--user", "stop", "preloop-runner.service").Run()
 		}
@@ -339,4 +343,38 @@ func removeOrgBootstrapService(fromService bool) error {
 		return removeWindowsScheduledTask()
 	}
 	return fmt.Errorf("service removal is not implemented on %s", runtime.GOOS)
+}
+
+// orgClaudePlugin and orgClaudeMarketplace name the plugin the organization
+// block enables ("preloop@preloop").
+const (
+	orgClaudePlugin      = "preloop"
+	orgClaudeMarketplace = "preloop"
+)
+
+// removeOrgClaudeLeftovers deletes what the organization's Claude plugin and
+// the bootstrap service left outside the bootstrap directory: the plugin's
+// cache, data and marketplace checkout under the Claude config directory,
+// ~/.preloop/claude-org (host id and the plugin's fallback data directory),
+// and, when the bootstrap owned the service, the service log it wrote.
+// Claude Code installs the plugin again if the organization still enables it.
+// Best effort: a file that cannot be removed does not stop the removal.
+func removeOrgClaudeLeftovers(ownedService bool) {
+	if dir, err := claudeConfigDir(); err == nil {
+		plugins := filepath.Join(dir, "plugins")
+		cache := filepath.Join(plugins, "cache", orgClaudeMarketplace)
+		_ = os.RemoveAll(filepath.Join(cache, orgClaudePlugin))
+		_ = os.Remove(cache) // only when no other plugin of it is cached
+		_ = os.RemoveAll(filepath.Join(plugins, "data", orgClaudePlugin+"-"+orgClaudeMarketplace))
+		_ = os.RemoveAll(filepath.Join(plugins, "marketplaces", orgClaudeMarketplace))
+	}
+	base, err := orgBootstrapConfigDir()
+	if err != nil {
+		return
+	}
+	_ = os.RemoveAll(filepath.Join(base, "claude-org"))
+	if ownedService && runtime.GOOS != "linux" {
+		// runnerServiceLogPath creates the directory; name the file directly.
+		_ = os.Remove(filepath.Join(base, "runner.log"))
+	}
 }

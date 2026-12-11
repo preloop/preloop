@@ -658,13 +658,30 @@ export class ComplianceView extends LitElement {
     const tab = new URLSearchParams(window.location.search).get('tab');
     const match = VERDICTS.find((v) => TAB_IDS[v.key] === tab);
     if (match) this.tab = match.key;
+    document.addEventListener('visibilitychange', this.refreshOnReturn);
     void this.load();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     clearTimeout(this.searchTimer);
+    document.removeEventListener('visibilitychange', this.refreshOnReturn);
   }
+
+  /**
+   * Re-read the enforcement state when the tab becomes visible again: the
+   * blocking options can change in another tab or through the API, and the
+   * summary must not keep showing the old mode.
+   */
+  private refreshOnReturn = (): void => {
+    if (document.visibilityState !== 'visible' || !this.canView) return;
+    void this.deps
+      .enforcement()
+      .then((enforcement) => {
+        this.enforcement = enforcement;
+      })
+      .catch(() => undefined);
+  };
 
   private async load(): Promise<void> {
     this.loading = true;

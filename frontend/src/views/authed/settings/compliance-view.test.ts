@@ -1461,6 +1461,26 @@ describe('Compliance view', () => {
     expect(text).not.to.contain('recorded, not blocked');
   });
 
+  it('re-reads the enforcement state when the tab becomes visible', async () => {
+    // protects=a Block turned on elsewhere (another tab, the API) shows on
+    // return to this tab; fails_when=the card keeps "Runtime denial Off"
+    // from the first load; no_claim=server policy storage.
+    let deny = false;
+    const el = await render(
+      deps({
+        enforcement: async () => ({ runtimeDenial: deny, delivery: null }),
+      })
+    );
+    const text = () =>
+      el
+        .shadowRoot!.querySelector('[data-testid="stat-enforcement"]')!
+        .textContent!.replace(/\s+/g, ' ');
+    expect(text()).to.contain('Runtime denial Off');
+    deny = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitUntil(() => text().includes('Runtime denial On'));
+  });
+
   it('states runtime denial and overlay delivery separately', async () => {
     // protects=the summary card agrees with a Block policy that refuses
     // calls; fails_when=the card says "Off" because the overlay is not

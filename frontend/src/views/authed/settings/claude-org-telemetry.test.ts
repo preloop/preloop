@@ -139,3 +139,28 @@ describe('Claude organization telemetry section', () => {
     expect(code()).to.contain(ingestKey);
   });
 });
+
+describe('Claude organization tools section', () => {
+  // protects=a seat's "1 MCP server needs authentication" prompt is explained
+  // next to the Tools option: which server, that /mcp sign-in is only needed
+  // for Preloop tools, and that governance works without it;
+  // fails_when=the note is missing or claims governance needs the sign-in;
+  // no_claim=what Claude Code prints (live run).
+  it('explains the preloop MCP server sign-in when Tools is on', async () => {
+    const host = await mountOptions(connection, []);
+    const text = host
+      .querySelector('[data-testid="mcp-auth-note"]')!
+      .textContent!.replace(/\s+/g, ' ');
+    expect(text).to.contain('MCP server named preloop');
+    expect(text).to.contain('1 MCP server needs authentication · run /mcp');
+    expect(text).to.contain('do not depend on this sign-in');
+  });
+
+  it('omits the note when Tools is off', async () => {
+    const host = await mountOptions(
+      { ...connection, block_sections: ['telemetry'] },
+      []
+    );
+    expect(host.querySelector('[data-testid="mcp-auth-note"]')).to.equal(null);
+  });
+});

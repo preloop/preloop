@@ -55,8 +55,21 @@ describe('Claude organization settings', () => {
     ...managed,
     composed_settings: {
       pluginConfigs: {
-        'preloop@preloop': { options: { enroll: syntheticKey } },
+        'preloop@preloop': { options: { org: 'example-org' } },
       },
+      hooks: {
+        SessionStart: [
+          {
+            hooks: [
+              {
+                type: 'command',
+                command: 'export X="${PRELOOP_ORG_ENROLL:-}"; exit 0',
+              },
+            ],
+          },
+        ],
+      },
+      env: { PRELOOP_ORG_HOOKS: '1', PRELOOP_ORG_ENROLL: syntheticKey },
     },
     revision: 'r1',
     sections: [

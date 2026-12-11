@@ -908,6 +908,30 @@ def test_plugin_missing_is_recorded_and_shown_on_the_connection(
     assert row["plugin_missing_last_at"] is not None
 
 
+def test_enrollment_clears_not_installed_seats(
+    real_client: TestClient, client: TestClient, org: dict
+) -> None:
+    """protects=a seat that started a session before the plugin was installed
+    stops being counted once a device enrolls, while read-only seats stay;
+    fails_when=the connection keeps showing pending seats after enrollment;
+    no_claim=matching the report to the enrolling seat."""
+    headers = {"Authorization": f"Bearer {org['key']}"}
+    for body in (
+        _missing(org["id"]),
+        _missing(org["id"], reason="not_installed", host_ref=_ref("other")),
+    ):
+        response = real_client.post(MISSING, headers=headers, json=body)
+        assert response.status_code == 204, response.text
+
+    def row() -> dict[str, Any]:
+        return next(r for r in client.get(API).json() if r["id"] == org["id"])
+
+    assert row()["plugin_not_installed_seats"] == 1
+    assert _claim(client, org["key"], _claim_body(org["id"])).status_code == 200
+    assert row()["plugin_not_installed_seats"] == 0
+    assert row()["plugin_read_only_seats"] == 1
+
+
 def test_plugin_missing_refuses_another_connection_and_device_tokens(
     real_client: TestClient, client: TestClient, org: dict
 ) -> None:

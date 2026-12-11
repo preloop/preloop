@@ -44,6 +44,7 @@ from preloop.models.crud import (
     crud_audit_log,
     crud_claude_org_connection,
     crud_claude_org_device,
+    crud_claude_org_plugin_install,
     crud_discovered_extension,
     crud_gateway_subject,
     crud_user,
@@ -512,6 +513,11 @@ def claim_device(
         now=now,
     )
     _deactivate_token(db, previous_token)
+    # The seat now runs the plugin: stop counting "session started before
+    # the plugin was installed" for the connection.
+    crud_claude_org_plugin_install.clear_not_installed(
+        db, connection_id=connection.id, before=now
+    )
     _key, token = crud_api_key.create_runtime_key(
         db,
         name=f"Claude organization device {str(device.id)[:8]}",

@@ -61,6 +61,19 @@ export function deliveryOptions(
     <legend class="sr-only">Managed settings sections</legend>
     ${checkbox('tools', 'Tools')}
     <p class="meta">Delivers the Preloop MCP server to every seat.</p>
+    ${
+      sections.includes('tools')
+        ? html`<p class="meta" data-testid="mcp-auth-note">
+            The block registers an MCP server named <code>preloop</code>. Its
+            tools act as a Preloop user, so on first start Claude Code shows “1
+            MCP server needs authentication · run /mcp”. Each member who wants
+            Preloop tools runs <code>/mcp</code>, picks <code>preloop</code> and
+            signs in with their Preloop login. Tool governance, discovery and
+            enforcement do not depend on this sign-in and work without it. Clear
+            Tools to drop the server and the prompt.
+          </p>`
+        : nothing
+    }
     ${checkbox('routing', 'Model routing')}
     <p class="meta">
       Routes model traffic through Preloop for usage and budgets per person.
@@ -198,7 +211,8 @@ export function deliveryPreview(
     settings.composed_settings,
     (key, value) => {
       if (showKey || !value) return value;
-      if (key === 'enroll') return '••••••••';
+      // The block's one enrollment key copy (older blocks: the plugin option).
+      if (key === 'PRELOOP_ORG_ENROLL' || key === 'enroll') return '••••••••';
       if (key === 'OTEL_EXPORTER_OTLP_HEADERS')
         return 'Authorization=Bearer ••••••••';
       return value;

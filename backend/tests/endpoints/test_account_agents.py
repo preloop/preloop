@@ -2280,6 +2280,49 @@ def test_account_agent_delete_revokes_own_credentials(client, db_session, test_u
     assert durable_key.is_active is False
 
 
+def test_account_agent_delete_removes_its_retired_keys(client, db_session, test_user):
+    """protects=deleting an agent deletes every revoked key bound to it, from
+    an earlier enrollment or another device, and keeps only the key that tells
+    a still-configured local hook the agent was removed; fails_when=keys of
+    earlier eras survive as orphans, or the hook-release key is deleted;
+    no_claim=keys of other agents (scoping test above)."""
+    from preloop.models.crud import crud_api_key
+
+    token_response = client.post(
+        "/api/v1/auth/runtime-sessions/token",
+        json={
+            "session_source_type": "claude_code",
+            "session_source_id": "retired-keys-host",
+            "runtime_principal_name": "Claude Code",
+        },
+    )
+    assert token_response.status_code == 201
+    agent_id = client.get("/api/v1/agents").json()["items"][0]["id"]
+
+    def credential(name: str) -> str:
+        response = client.post(
+            f"/api/v1/agents/{agent_id}/credentials",
+            json={"name": name, "expires_in_days": 365, "scopes": ["mcp:read"]},
+        )
+        assert response.status_code == 201
+        return response.json()["token"]
+
+    earlier = credential("earlier-device")
+    current = credential("current-device")
+    earlier_key = crud_api_key.get_by_key(db_session, key=earlier)
+    earlier_id = earlier_key.id
+    earlier_key.is_active = False
+    db_session.add(earlier_key)
+    db_session.commit()
+
+    assert client.delete(f"/api/v1/agents/{agent_id}").status_code == 200
+    db_session.expire_all()
+    assert crud_api_key.get(db_session, id=earlier_id) is None
+    kept = crud_api_key.get_by_key(db_session, key=current)
+    assert kept is not None and kept.is_active is False
+    assert kept.context_data.get("native_hook_lifecycle") == "removed"
+
+
 def test_account_agent_governance_round_trip(client, db_session, test_user):
     token_response = client.post(
         "/api/v1/auth/runtime-sessions/token",

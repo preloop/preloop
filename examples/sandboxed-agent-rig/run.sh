@@ -1755,6 +1755,8 @@ settings = {
 }
 for config in settings["pluginConfigs"].values():
     config["options"]["url"] = "http://127.0.0.1:8000"
+    # The block carries the key once, in env; plugin-native hooks read options.
+    config["options"]["enroll"] = composed["env"]["PRELOOP_ORG_ENROLL"]
 json.dump(settings, sys.stdout, indent=1)
 print(created["id"], file=sys.stderr)
 PY

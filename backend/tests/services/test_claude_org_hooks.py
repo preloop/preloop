@@ -67,6 +67,8 @@ def _run(
         "HOME": str(home),
         "TMPDIR": str(home.parent),
         "PRELOOP_DISABLE_TELEMETRY": "true",
+        # Claude Code sets the block's env for every hook.
+        claude_org_hooks.ENROLL_ENV: KEY,
     }
     return subprocess.run(
         [shell, "-c", command],
@@ -374,7 +376,7 @@ def test_unsafe_values_are_refused(value: str) -> None:
     with pytest.raises(claude_org_hooks.UnsafeHookValueError):
         claude_org_hooks.block_hooks(
             plugin="preloop",
-            options={"url": value, "org": CONNECTION, "enroll": KEY, "rev": "r"},
+            options={"url": value, "org": CONNECTION, "rev": "r"},
             closed=False,
         )
 
@@ -395,7 +397,12 @@ def test_powershell_arm_runs_the_cached_script(home: Path) -> None:
         ["pwsh", "-NoProfile", "-Command", _command(block, "PreToolUse")],
         capture_output=True,
         text=True,
-        env={**os.environ, "USERPROFILE": str(home), "HOME": str(home)},
+        env={
+            **os.environ,
+            "USERPROFILE": str(home),
+            "HOME": str(home),
+            claude_org_hooks.ENROLL_ENV: KEY,
+        },
         timeout=60,
         check=False,
     )
@@ -521,3 +528,48 @@ def test_prompt_hook_runs_cached_script_and_is_silent_without_it(
     _plugin(home / ".claude" / "plugins")
     found = _run(shell, command, home)
     assert found.stdout.splitlines()[0] == "args=user-prompt-submit"
+
+
+def test_enrollment_key_appears_once_in_the_block() -> None:
+    """protects=the enrollment key's exposure: the rendered block carries the
+    key exactly once (``env.PRELOOP_ORG_ENROLL``, the value the console
+    masks) and no hook command embeds it; fails_when=a hook command or the
+    plugin options repeat the key in clear text; no_claim=claude.ai storage."""
+    for mode in ("open", "closed"):
+        block = _block(mode)
+        text = json.dumps(block.settings)
+        assert text.count(KEY) == 1
+        assert block.settings["env"][claude_org_hooks.ENROLL_ENV] == KEY
+        for groups in block.settings["hooks"].values():
+            for group in groups:
+                for hook in group["hooks"]:
+                    assert KEY not in hook["command"]
+                    assert claude_org_hooks.ENROLL_ENV in hook["command"]
+
+
+def test_hook_refuses_an_embedded_enrollment_key() -> None:
+    """protects=the single key copy: building a hook with the key as an
+    option is refused; fails_when=a caller embeds it again; no_claim=none."""
+    with pytest.raises(claude_org_hooks.UnsafeHookValueError):
+        claude_org_hooks.block_hooks(
+            plugin="preloop",
+            options={"url": BASE, "org": CONNECTION, "enroll": KEY, "rev": "r"},
+            closed=False,
+        )
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_hook_without_the_env_key_runs_with_an_empty_key(
+    home: Path, shell: str
+) -> None:
+    """protects=the key comes from the block env, nowhere else: without
+    PRELOOP_ORG_ENROLL the scripts get an empty key; fails_when=the command
+    carries its own copy; no_claim=none beyond protects."""
+    _plugin(home / ".claude" / "plugins")
+    result = _run(
+        shell,
+        _command(_block(), "PreToolUse"),
+        home,
+        **{claude_org_hooks.ENROLL_ENV: ""},
+    )
+    assert " enroll= rev=" in result.stdout

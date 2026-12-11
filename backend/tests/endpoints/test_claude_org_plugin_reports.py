@@ -28,6 +28,7 @@ from preloop.models.crud import (
 )
 from preloop.models.crud import extension_enforcement_policy as policies
 from preloop.models.models.audit_log import AuditLog
+from preloop.models.models.flow_runner import INVENTORY_ONLY_SOURCE
 from preloop.schemas.discovered_extension import (
     ExtensionApprovalUpdate,
     ExtensionPinCreate,
@@ -1068,3 +1069,71 @@ def test_plugin_claim_supplies_default_agent_name(
         "Claude Code on shared (alex)",
     }
     assert all(agent.name_is_default for agent in agents)
+
+
+def test_block_denies_undecided_skill_reported_by_the_enrolled_cli(
+    client: TestClient, db_session: Session, test_user: models.User, device: dict
+) -> None:
+    """protects=Block on an enrolled org device: once the CLI layer reports with
+    the device's runner under its own profile reference, an undecided skill it
+    reported is a deny line and the JSON form asks the CLI to deny undecided
+    local definitions; fails_when=the set only looks under the plugin's
+    ``user_ref`` and an unapproved teammate skill runs after its report (the
+    second and third runs of the retest); no_claim=the first run before any
+    report (CLI hook tests)."""
+    _runtime_deny(db_session, test_user)
+    _post(client, device, _report([_ext("skill", "teammate-skill")]))
+    row = crud_claude_org_device.get(db_session, id=device["device_id"])
+    runner = crud_flow_runner.create(
+        db_session,
+        obj_in={
+            "account_id": row.account_id,
+            "registered_by_user_id": test_user.id,
+            "flow_execution_consent": "never",
+            "enrollment_source": INVENTORY_ONLY_SOURCE,
+            "claude_org_device_id": row.id,
+            "name": "Organization device",
+            "workstation_fingerprint": "c" * 64,
+            "labels": [],
+            "ephemeral": False,
+            "status": "offline",
+            "token_hash": "x" * 64,
+            "capabilities": {"inventory_only": True},
+        },
+        commit=False,
+    )
+    row.workstation_fingerprint, row.runner_id = "c" * 64, runner.id
+    # Simulate the CLI's runner report: same rows, the CLI's fingerprint and
+    # profile reference, last observed from the runner.
+    extensions = db_session.scalars(
+        select(models.DiscoveredExtension).where(
+            models.DiscoveredExtension.account_id == row.account_id
+        )
+    ).all()
+    assert extensions
+    for ext in extensions:
+        obs = db_session.get(models.DiscoveryObservation, ext.last_observation_id)
+        obs.source_ref = runner.id
+        obs.workstation_fingerprint = "c" * 64
+        ext.workstation_fingerprint = "c" * 64
+        ext.profile_ref = "d" * 64
+    db_session.commit()
+
+    as_json = client.get(DECISIONS, headers=device["auth"]).json()
+    denied = {e["id"] for e in as_json["entries"] if e["decision"] == "deny"}
+    assert "teammate-skill" in denied
+    assert as_json["undecided_local"] == "deny"
+
+
+def test_undecided_local_follows_block_and_changes_revision(
+    client: TestClient, db_session: Session, test_user: models.User, device: dict
+) -> None:
+    """protects=the CLI learns Block is on even when the device has reported
+    nothing yet, because the revision changes with it; fails_when=a cached
+    empty set (304) keeps allowing a fresh skill under Block; no_claim=none."""
+    off = client.get(DECISIONS, headers=device["auth"])
+    assert off.json()["undecided_local"] == "allow"
+    _runtime_deny(db_session, test_user)
+    on = client.get(DECISIONS, headers=device["auth"])
+    assert on.json()["undecided_local"] == "deny"
+    assert on.headers["ETag"] != off.headers["ETag"]

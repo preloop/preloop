@@ -255,11 +255,12 @@ def exchange(
 
 
 def retire_runner(db: Session, device: models.ClaudeOrgDevice) -> None:
-    """Retire the device's inventory-only runner when it is offboarded.
+    """Delete the device's inventory-only runner when it is offboarded.
 
-    Rotating the token hash to an unusable value makes every runner route
-    and the WebSocket answer 401, which is also what makes a device that
-    missed the offboard frame remove itself (three spaced 401s).
+    The offboarded device no longer runs it, so the row would only linger
+    as an offline runner. Its token stops working with the row: every
+    runner route and the WebSocket answer 401, which is also what makes a
+    device that missed the offboard frame remove itself (three spaced 401s).
 
     Args:
         db: Database session (not committed).
@@ -270,9 +271,11 @@ def retire_runner(db: Session, device: models.ClaudeOrgDevice) -> None:
     runner = crud_flow_runner.get(db, id=device.runner_id)
     if runner is None or runner.enrollment_source != INVENTORY_ONLY_SOURCE:
         return
-    crud_flow_runner.update(
+    crud_flow_runner.delete_runner(
         db,
-        db_obj=runner,
-        obj_in={"token_hash": hash_runner_token(mint_runner_token())},
+        runner_id=runner.id,
+        account_id=runner.account_id,
+        force=True,
+        reason="The organization device was offboarded",
         commit=False,
     )
