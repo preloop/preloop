@@ -290,7 +290,7 @@ jobs:
     name: Requirements Resolve
     runs-on: ${{ (fromJSON(needs.changes.outputs.routes || '{}').requirements[0] || 'ubuntu-24.04') }}
     needs: changes
-    if: needs.changes.outputs.requirements == 'true'
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.requirements == 'true' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -428,7 +428,7 @@ jobs:
       contents: read
     runs-on: ${{ (fromJSON(needs.changes.outputs.routes || '{}').backend_fast[0] || 'ubuntu-24.04') }}
     needs: changes
-    if: needs.changes.outputs.backend == 'true'
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.backend == 'true' }}
     timeout-minutes: 10
     services:
       postgres:
@@ -785,7 +785,7 @@ jobs:
     name: Plan backend shards
     runs-on: ${{ (fromJSON(needs.changes.outputs.routes || '{}').backend_plan[0] || 'ubuntu-24.04') }}
     needs: changes
-    if: needs.changes.outputs.backend == 'true'
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.backend == 'true' }}
     timeout-minutes: 5
     outputs:
       count: ${{ steps.plan.outputs.count }}
@@ -1785,7 +1785,7 @@ jobs:
 
   leaf-claude-org-plugin:
     needs: changes
-    if: needs.changes.outputs.claude_org_plugin == 'true'
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.claude_org_plugin == 'true' }}
     permissions:
       contents: read
     uses: ./.github/workflows/claude-org-plugin.yml

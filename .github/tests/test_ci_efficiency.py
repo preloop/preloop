@@ -144,6 +144,16 @@ def test_ci_leaves_main_cancellation_to_the_hosted_gate() -> None:
     assert workflow("secret-scan.yml")[True]["push"]["branches"] == ["main"]
 
 
+def test_direct_selection_jobs_accept_a_skipped_transitive_main_gate() -> None:
+    """A deliberate skip of the main-only ancestor cannot skip selected work."""
+    jobs = workflow("ci.yml")["jobs"]
+    direct = [job for job in jobs.values() if job.get("needs") == "changes"]
+    assert direct
+    for job in direct:
+        assert "!cancelled()" in job["if"]
+        assert "needs.changes.result == 'success'" in job["if"]
+
+
 def test_parallel_pr_work_keeps_fast_cancellation() -> None:
     """Speculative suites start from selection and keep the fast merge gate."""
     jobs = workflow("ci.yml")["jobs"]
