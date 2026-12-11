@@ -1,4 +1,4 @@
-# Reusing successful CI tests after a changelog update
+# Reusing successful CI tests
 
 After a suite passes on a PR, a follow-up commit changing only the regular root
 `CHANGELOG.md` content can reuse that result. This avoids another set of database
@@ -21,14 +21,17 @@ changing it to an executable/symlink also invalidates reuse.
 | Earlier run failed outside the CI aggregate | Backend can reuse if the aggregate and every backend shard passed |
 | One shard/test step failed, skipped, canceled, missing, or duplicated | Rerun that suite |
 | Fork PR, missing/invalid API evidence, or result older than 24 hours | Rerun applicable suites |
-| Push to main, a version tag or a merge group | Fresh tests |
+| First attempt of settled main CI | Reuse proven suites from a green PR run on the identical tree |
+| Version tag or merge group | Fresh tests |
 | Manual CI dispatch or “Re-run all jobs” | Fresh tests; manual dispatch does not publish images |
 
 Lint, dependency resolution, advisory scanning and secret scanning retain their
-existing fresh-run behavior. The idle-gated nightly runs Windows suites with
-fresh results.
+existing fresh-run behavior. The scheduled nightly dispatch runs Windows
+suites with fresh results.
 
 ## Evidence and trust
+
+### Pull request follow-ups
 
 The planner checks at most the twenty most recent CI runs on the same PR head
 branch, within 24 hours and a bounded lookup budget. It only accepts the same
@@ -50,8 +53,8 @@ step. Every reusable suite explicitly checks out that immutable merge SHA.
 CI extracts `scripts/ci/reuse_tests.py` from the exact immutable PR base
 commit into a temporary file and runs it with isolated Python. A missing
 planner, a fork, Dependabot, a stacked PR or full CI selection leaves the
-tests fresh. The current checked-out merge commit and the historic one must
-also share the same first parent, so their PR path selection uses the same base.
+tests fresh. Reuse within a PR requires both checkouts to share the same first parent,
+which keeps their PR path selection on the same base.
 
 The planner independently fetches and fingerprints the actual historical merge
 tree and compares it with the current checkout. PR head/base fields from old REST
@@ -70,6 +73,21 @@ The required `CI` gate verifies that a selected job skipped due to reuse has
 explicit evidence for that suite. Failed or canceled jobs still fail the gate.
 The change-selection summary and CI receipt record the prior-run links.
 
+### Settled main CI
+
+Main looks up successful CI attempts for the merged PR's source commit.
+GitHub's recorded PR merge candidate must have the same complete tree as the
+settled main commit, including changelog contents. The evidence comes from
+the job roster and the immutably identified workflow that ran it. For backend
+reuse, every shard must pass and the plan must record full-inventory scope.
+That full pass covers the merged tree across the batch. Main uses transitive
+impact from the last green main commit when full PR evidence is unavailable.
+
+Main only uses this evidence on the first attempt. **Re-run all jobs** starts
+fresh suites for the applicable diff, so a failed main test can be retried
+on main. The scheduled nightly uses the same `ci.yml` workflow with
+`tier=nightly`.
+
 ## Force fresh and limitations
 
 Use **Re-run all jobs**, manually dispatch the CI workflow, or apply the
@@ -84,6 +102,6 @@ reuse event in advance.
 
 The fingerprint describes repository-controlled inputs, not a hermetic machine
 image. Hosted runner images, external services, and minor toolchain releases can
-change within the 24-hour window. Main/tag/manual/full-rerun freshness and ongoing
+change within the 24-hour window. Tag, manual and full reruns together with ongoing
 security scans provide refresh paths. A reused result is a link to the original
 successful run, not a claim that tests executed again on the latest commit.

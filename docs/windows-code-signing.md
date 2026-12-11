@@ -169,7 +169,7 @@ The script:
 - waits up to 60 seconds for Defender to apply the change, because Defender
   applies it in the background.
 
-The idle-gated nightly runs the Windows security workflow, which exercises this
+The scheduled nightly runs the Windows security workflow, which exercises this
 setup and the real scanner.
 
 The setup adds exactly one exclusion,

@@ -226,7 +226,8 @@ def test_main_push_selects_by_diff_and_keeps_regular_jobs() -> None:
     assert result["full"]
     # The CLI vulnerability scan follows go.mod/go.sum on main pushes.
     assert all(
-        v == (k not in {"fuzz", "vuln", "windows"}) for k, v in result["live"].items()
+        v == (k not in {"fuzz", "vuln", "windows", "claude_org_plugin"})
+        for k, v in result["live"].items()
     )
     assert not result["backend_full"]
     assert result["candidate_tests"] == sorted(INVENTORY)
@@ -258,28 +259,19 @@ def test_heavy_file_follows_impact_selection() -> None:
         assert (heavy in result["candidate_tests"]) == serial
 
 
-@pytest.mark.parametrize(
-    ("paths", "attempt", "reason"),
-    [
-        (["backend/preloop/core.py"], 2, "full main rerun"),
-        ([], 1, "empty or unavailable main diff"),
-    ],
-)
-def test_main_rerun_or_missing_diff_runs_everything(
-    paths: list[str], attempt: int, reason: str
-) -> None:
-    """A full rerun of main, or a diff we could not compute, is full."""
+def test_main_without_a_verified_diff_runs_everything() -> None:
+    """A missing green baseline cannot drop commits of unknown impact."""
     result = select(
-        paths,
+        [],
         POLICY,
         INVENTORY,
         event="push",
         ref="refs/heads/main",
-        attempt=attempt,
         read=read,
         graph=GRAPH,
     )
-    assert result["backend_full"] and result["impact_reason"] == reason
+    assert result["backend_full"]
+    assert result["impact_reason"] == "empty or unavailable main diff"
 
 
 def test_security_path_runs_every_job_but_selects_tests_by_graph() -> None:
@@ -287,7 +279,10 @@ def test_security_path_runs_every_job_but_selects_tests_by_graph() -> None:
     path = "backend/preloop/services/rate_limit.py"
     result = select([path], POLICY, INVENTORY, read=read, graph=GRAPH)
     assert result["full"]
-    assert all(v == (k not in {"fuzz", "windows"}) for k, v in result["live"].items())
+    assert all(
+        v == (k not in {"fuzz", "windows", "claude_org_plugin"})
+        for k, v in result["live"].items()
+    )
     assert not result["backend_full"]
     assert result["candidate_tests"] == sorted(SMOKE)
 
@@ -308,7 +303,7 @@ def test_ci_full_label_selects_every_test() -> None:
 def test_last_green_main_without_token_falls_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """No token (forks, local runs) means the caller uses ``before``."""
+    """Without API credentials the caller cannot establish a green base."""
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     assert ci_select.last_green_main("HEAD") == ""
 
@@ -467,3 +462,59 @@ def test_api_change_selects_tests_that_reach_it_over_http() -> None:
         graph,
     )
     assert "backend/tests/test_http.py" not in service
+
+
+@pytest.mark.parametrize("area", ["crud", "models"])
+def test_main_model_changes_use_transitive_imports(area: str) -> None:
+    """A model or CRUD leaf selects its users and direct PR matches."""
+    leaf = f"backend/preloop/models/{area}/record.py"
+    users = "backend/tests/services/test_record_users.py"
+    named = "backend/tests/models/test_record.py"
+    unrelated = "backend/tests/test_unrelated.py"
+    graph = {
+        leaf: {"top": [], "lazy": []},
+        "backend/preloop/services/reader.py": {
+            "top": [f"preloop.models.{area}.record"],
+            "lazy": [],
+        },
+        "backend/preloop/services/report.py": {
+            "top": ["preloop.services.reader"],
+            "lazy": [],
+        },
+        users: {"top": ["preloop.services.report"], "lazy": []},
+        named: {"top": [], "lazy": []},
+        unrelated: {"top": [], "lazy": []},
+    }
+    inv = [unrelated, named, users]
+    tests, reason = impacted_tests([leaf], inv, read=lambda _: "", graph=graph)
+    assert tests == [named, users]
+    assert reason.startswith("import graph:")
+
+
+def test_main_keeps_direct_pr_matches_through_two_deferred_imports() -> None:
+    """PR coverage survives the more conservative lazy-hop graph walk."""
+    path = "backend/preloop/service.py"
+    test = "backend/tests/test_dependency.py"
+    graph = {
+        path: {"top": [], "lazy": []},
+        "backend/preloop/adapter.py": {"top": [], "lazy": ["preloop.service"]},
+        test: {"top": [], "lazy": ["preloop.adapter"]},
+    }
+    tests, _ = impacted_tests([path], [test], read=lambda _: "", graph=graph)
+    assert tests == [test]
+
+
+def test_main_rerun_preserves_selective_impact() -> None:
+    """A failed shard's rerun does not request another whole inventory."""
+    result = select(
+        ["backend/preloop/core.py"],
+        POLICY,
+        INVENTORY,
+        event="push",
+        ref="refs/heads/main",
+        attempt=2,
+        read=read,
+        graph=GRAPH,
+    )
+    assert result["backend_tier"] == "main"
+    assert result["backend_full"] is False

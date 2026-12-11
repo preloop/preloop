@@ -13,14 +13,13 @@ for ``preloop/api`` changes. ``run_backend_shard.py plan`` caps them at
 deferred, not dropped: the approval-time full run
 (``ci_control.py approve``) and the nightly run execute the whole inventory.
 
-Pushes to ``main`` follow the transitive static import graph in
-``ci_import_graph`` (``impacted_tests``); a change to a shared root (models,
-CRUD, migrations, config, any ``conftest.py``, packaging and lock files, CI
-files) selects the whole inventory there, as do version tags, ``ci:full``,
-full reruns, stacked PRs, merge-queue, nightly and manual runs. Pull requests
-diff against their base; pushes to ``main`` diff against the last ``main``
-commit whose CI run passed (falling back to the push's ``before``), so commits
-whose runs were cancelled by a newer push are still covered.
+Settled pushes to ``main`` follow the transitive static import graph
+(``impacted_tests``) and include the PR tier's direct matches. Changes to
+test setup, CI, packaging or the migrated schema select the whole inventory.
+Version tags, ``ci:full``, full PR reruns, stacked PRs, merge queue, nightly and
+manual runs also select the whole inventory. Pull requests diff against their
+base, and main uses the last green main commit. Without a verified green base,
+main runs the full inventory so a cancelled push's changes cannot escape.
 
 Backend Fast files are left out of the shard plan (``shard_tests``) when the
 fast lane runs in the same attempt, so no file runs twice.
@@ -56,7 +55,11 @@ SMOKE = (
 # Paths whose impact the import graph cannot bound: everything loads them, or
 # they change how every test runs. Any match selects the whole inventory.
 SHARED_ROOTS = (
-    "backend/preloop/models/**",
+    # Every database fixture runs migrations. DDL and data changes are not
+    # Python import edges and can affect any test that uses the database.
+    "backend/preloop/models/alembic/**",
+    "backend/preloop/models/alembic.ini",
+    "backend/preloop/models/models/base.py",
     "backend/preloop/config.py",
     "**/conftest.py",
     "pyproject.toml",
@@ -65,7 +68,14 @@ SHARED_ROOTS = (
     "**/requirements*.txt",
     "**/requirements*.in",
     "**/*.lock",
-    ".github/**",
+    ".github/actions/**",
+    ".github/workflows/**",
+    ".github/scripts/**",
+    ".github/requirements/**",
+    ".github/ci-policy.json",
+    ".github/*durations.json",
+    ".pre-commit-config.yaml",
+    "scripts/ci/**",
     "scripts/ci_*.py",
     "scripts/run_backend_shard.py",
     "scripts/init_db.py",
@@ -254,29 +264,14 @@ def impacted_tests(
         if any(matches(path, pattern) for pattern in SHARED_ROOTS):
             return inventory, f"shared root: {path}"
     graph = _graph() if graph is None else graph
-    modules: set[str] = set()
-    files: list[str] = []
-    for path in paths:
-        top = path.split("/")[:2]
-        if path.endswith(".py") and top[:1] == ["backend"] and len(top) == 2:
-            if top[1] in ci_import_graph.PACKAGES:
-                modules.add(ci_import_graph.module_name(path))
-                continue
-        files.append(path)
-    # A data file, template or doc reaches tests through whichever module
-    # (or test) spells its name.
-    for path in files:
-        needles = _mentions(path)
-        for source in graph:
-            if any(needle in read(source) for needle in needles):
-                modules.add(ci_import_graph.module_name(source))
+    modules = changed_modules(paths, graph, read)
     loaders = ci_import_graph.importers(graph, sorted(modules), LAZY_HOPS)
-    # Endpoint tests often reach a router only over HTTP, through a conftest
-    # app or client fixture, so an API change also selects those tests.
-    if any(m == "preloop.api" or m.startswith("preloop.api.") for m in modules):
-        loaders |= _app_fixture_tests(graph, read)
-    known = set(inventory)
-    selected = sorted((loaders | set(paths)) & known)
+    # Include the PR tier's name matches, bounded deferred imports and
+    # tests that reach the application through a fixture.
+    direct = direct_tiers(paths, inventory, modules, graph, read)
+    selected = sorted(
+        (loaders & set(inventory)) | {test for tier in direct for test in tier}
+    )
     return selected, (
         f"import graph: {len(modules)} changed or mentioning modules select "
         f"{len(selected)} test files"
@@ -338,15 +333,18 @@ def direct_tests(
         and the reason recorded in the receipt.
     """
     graph = _graph() if graph is None else graph
-    known = set(inventory)
-    changed = set(paths) & known
-    guard = "backend/tests/models/test_alembic_single_head.py"
-    if guard in known and any(
-        p.startswith("backend/preloop/models/alembic/versions/") and p.endswith(".py")
-        for p in paths
-    ):
-        changed.add(guard)
-    named = set(narrow_tests(paths, inventory, read, importers=False)) - changed
+    modules = changed_modules(paths, graph, read)
+    tiers = direct_tiers(paths, inventory, modules, graph, read)
+    return tiers, (
+        f"direct impact: {len(modules)} changed or mentioning modules select "
+        f"{sum(map(len, tiers))} test files (importers up to {DIRECT_DEPTH} hops)"
+    )
+
+
+def changed_modules(
+    paths: list[str], graph: ci_import_graph.Graph, read: Callable[[str], str]
+) -> set[str]:
+    """Find changed modules and Python files that refer to changed data."""
     modules: set[str] = set()
     files: list[str] = []
     for path in paths:
@@ -363,6 +361,26 @@ def direct_tests(
         for source in graph:
             if any(needle in read(source) for needle in needles):
                 modules.add(ci_import_graph.module_name(source))
+    return modules
+
+
+def direct_tiers(
+    paths: list[str],
+    inventory: list[str],
+    modules: set[str],
+    graph: ci_import_graph.Graph,
+    read: Callable[[str], str],
+) -> list[list[str]]:
+    """Build the priority tiers shared by PRs and main's impact floor."""
+    known = set(inventory)
+    changed = set(paths) & known
+    guard = "backend/tests/models/test_alembic_single_head.py"
+    if guard in known and any(
+        p.startswith("backend/preloop/models/alembic/versions/") and p.endswith(".py")
+        for p in paths
+    ):
+        changed.add(guard)
+    named = set(narrow_tests(paths, inventory, read, importers=False)) - changed
     hops = _direct_importers(graph, modules, DIRECT_DEPTH)
     extra: set[str] = set()
     if any(m == "preloop.api" or m.startswith("preloop.api.") for m in modules):
@@ -377,10 +395,7 @@ def direct_tests(
         current = (set(tier) & known) - taken
         tiers.append(sorted(current))
         taken |= current
-    return tiers, (
-        f"direct impact: {len(modules)} changed or mentioning modules select "
-        f"{len(taken)} test files (importers up to {DIRECT_DEPTH} hops)"
-    )
+    return tiers
 
 
 def file_seconds(durations: dict[str, float]) -> Callable[[str], float]:
@@ -544,8 +559,7 @@ def select(
         graph: Backend import graph; built from the checkout when omitted.
         file_durations: Recorded per-file shard durations in seconds, used
             with ``durations`` to price the fast lane conservatively.
-        tier: ``workflow_dispatch`` input; ``nightly`` marks the idle-gated
-            nightly run (``nightly-idle.yml``).
+        tier: ``workflow_dispatch`` input; ``nightly`` enables Windows jobs.
 
     Returns:
         The receipt: job outputs (``live``), the backend test files, their
@@ -576,20 +590,24 @@ def select(
     candidate = {k: full or relevant(paths, v) for k, v in policy["leaves"].items()}
     live.update(candidate)
     live["windows"] = nightly
+    live["claude_org_plugin"] = main_push and (
+        not paths or relevant(paths, policy.get("main_claude_org_plugin", []))
+    )
     # Fuzzing and the CLI vulnerability scan are not per-change gates: fuzz
     # runs only in full-event runs (nightly, tags, manual, merge queue), and
     # the scan runs when Go modules change and in those runs (new advisories
     # land without a diff). A main push path-gates the scan like a PR.
     live["fuzz"] = event != "pull_request" and not main_push
-    live["vuln"] = relevant(paths, policy["leaves"]["vuln"]) or (full and not main_push)
+    live["vuln"] = relevant(paths, policy["leaves"]["vuln"]) or (
+        full and (not main_push or not paths)
+    )
 
     # Backend tests: only the jobs' full reasons that mean "validate
     # everything" select the whole inventory. A security path still runs
     # every job, but its tests come from the import graph like any module.
     tests_full = ""
     if main_push:
-        tests_full = "full main rerun" if attempt > 1 else ""
-        if not tests_full and not paths:
+        if not paths:
             tests_full = "empty or unavailable main diff"
     elif event != "pull_request" or reason in {
         "full PR rerun",
@@ -712,10 +730,9 @@ def _is_commit(sha: str) -> bool:
 def last_green_main(head: str) -> str:
     """Return the newest ``main`` commit before ``head`` whose CI run passed.
 
-    Superseded ``main`` runs are cancelled, so diffing only against the
-    push's ``before`` would never test the cancelled commits' changes on
-    ``main``. Any API or ancestry problem returns ``""`` and the caller falls
-    back to ``before``.
+    Superseded runs can leave several untested commits on main. Any
+    API or ancestry problem returns an empty string so the caller
+    selects the full inventory.
 
     Args:
         head: The commit under test.
@@ -804,14 +821,16 @@ def main() -> int:
         or os.environ["GITHUB_SHA"]
     )
     main_push = name == "push" and ref == "refs/heads/main"
-    base = (
-        pr.get("base", {}).get("sha")
-        or group.get("base_sha")
-        or os.environ.get("CI_BASE_SHA")
-        or (last_green_main(head) if main_push else "")
-        or event.get("before")
-        or subprocess.check_output(["git", "rev-parse", "HEAD^"], text=True).strip()
-    )
+    if main_push:
+        base = last_green_main(head)
+    else:
+        base = (
+            pr.get("base", {}).get("sha")
+            or group.get("base_sha")
+            or os.environ.get("CI_BASE_SHA")
+            or event.get("before")
+            or subprocess.check_output(["git", "rev-parse", "HEAD^"], text=True).strip()
+        )
     paths: list[str] = []
     if name == "pull_request":
         paths = changed_paths(base, head)
@@ -835,7 +854,7 @@ def main() -> int:
     )
     receipt.update(
         head_sha=head,
-        base_sha=base or os.environ.get("CI_BASE_SHA", ""),
+        base_sha=base,
         tested_sha=subprocess.check_output(
             ["git", "rev-parse", "HEAD"], text=True
         ).strip(),

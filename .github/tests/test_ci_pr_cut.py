@@ -1,9 +1,9 @@
-"""Per-PR CI cut: direct impact, tests-only approval, main reuse, idle nightly."""
+"""Per-PR CI cut: direct impact, tests-only approval, main reuse, nightly dispatch."""
 
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import importlib.util
 import json
 from pathlib import Path
@@ -16,7 +16,6 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import ci_control  # noqa: E402
-import ci_idle_gate  # noqa: E402
 import ci_import_graph  # noqa: E402
 import ci_postgres  # noqa: E402
 from ci_receipt import ALWAYS, JOB_PATHS, SCANNERS, validate  # noqa: E402
@@ -150,7 +149,12 @@ def test_fuzz_is_nightly_only_and_vuln_follows_go_modules() -> None:
     assert not main["live"]["fuzz"] and not main["live"]["vuln"]
     nightly = select([], POLICY, INVENTORY, event="workflow_dispatch", tier="nightly")
     assert nightly["tier"] == "nightly" and nightly["reason"] == "nightly"
-    assert all(nightly["live"].values()) and nightly["backend_full"]
+    assert all(
+        selected
+        for name, selected in nightly["live"].items()
+        if name != "claude_org_plugin"
+    )
+    assert nightly["backend_full"]
 
 
 # --- planner -------------------------------------------------------------
@@ -366,6 +370,8 @@ def test_aggregate_accepts_main_push_reuse_only_on_main() -> None:
     )
     result["test-backend"]["result"] = "skipped"
     result["test-backend-coverage"]["result"] = "skipped"
+    for scan in ("full-codeql", "full-zizmor"):
+        result[scan]["result"] = "success"
     validate(result, "push", main_push=True)
     with pytest.raises(ValueError, match="fresh validation"):
         validate(result, "push", main_push=False)
@@ -422,6 +428,7 @@ class MainAPI:
 
     def get(self, path: str) -> dict[str, Any]:
         if "workflows/" in path:
+            self.query = path
             return {
                 "workflow_runs": [
                     {
@@ -434,6 +441,7 @@ class MainAPI:
                         "conclusion": "success",
                         "repository": {"full_name": "o/r"},
                         "head_repository": {"full_name": "o/r"},
+                        "head_sha": "1" * 40,
                         "updated_at": "2026-12-07T11:00:00Z",
                     }
                 ]
@@ -442,105 +450,110 @@ class MainAPI:
         jobs = self.attempts[attempt]
         return {"jobs": jobs, "total_count": len(jobs)}
 
-    def same_inputs(self, run: dict, commit: str, tree: str, parent: str) -> bool:
-        assert (commit, tree, parent) == (MERGE, TREE, PARENT)
+    def same_inputs(self, run: dict, commit: str, tree: str) -> bool:
+        assert (commit, tree) == (MERGE, TREE)
         return self.same
 
 
 def test_main_push_reuses_the_approved_full_backend_run() -> None:
-    found = reuse.find_main_reuse(MainAPI(full=True), 9, TREE, PARENT, NOW)
+    found = reuse.find_main_reuse(MainAPI(full=True), 9, TREE, NOW)
     assert found["backend"].endswith("/runs/5/attempts/2")
     assert found["frontend"].endswith("/runs/5/attempts/1")
 
 
+def test_main_looks_up_the_merged_pr_head_beyond_the_recent_run_window() -> None:
+    """Recent unrelated runs and the age of an exact passing run do not hide it."""
+    api = MainAPI(full=True)
+    found = reuse.find_main_reuse(
+        api, 9, TREE, NOW + timedelta(days=4), source_head="1" * 40
+    )
+    assert f"head_sha={'1' * 40}" in api.query
+    assert found["backend"].endswith("/runs/5/attempts/2")
+    assert reuse.find_main_reuse(api, 9, TREE, NOW, source_head="2" * 40) == {}
+
+
+def test_full_main_rerun_does_not_replace_failed_tests_with_pr_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An explicit full rerun must reach the suite that failed on main."""
+
+    def unexpected_git(*args: str) -> bytes:
+        pytest.fail("A full main rerun must skip the reuse lookup")
+
+    monkeypatch.setattr(reuse, "git", unexpected_git)
+    assert (
+        reuse.plan(
+            {},
+            {
+                "GITHUB_REPOSITORY": "o/r",
+                "GITHUB_EVENT_NAME": "push",
+                "GITHUB_REF": "refs/heads/main",
+                "GITHUB_RUN_ATTEMPT": "2",
+            },
+            TREE,
+        )
+        == {}
+    )
+
+
+def test_main_reuse_reads_past_the_first_job_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A complete large rerun is evidence even when its gate is on page two."""
+    api = MainAPI(full=True)
+    first_page = [_job(f"Other check {i}") for i in range(100)]
+    real_get = api.get
+
+    def get(path: str) -> dict[str, Any]:
+        if "/attempts/2/" in path:
+            return {
+                "total_count": 103,
+                "jobs": api.attempts[2] if "page=2" in path else first_page,
+            }
+        return real_get(path)
+
+    monkeypatch.setattr(api, "get", get)
+    found = reuse.find_main_reuse(api, 9, TREE, NOW)
+    assert found["backend"].endswith("/runs/5/attempts/2")
+
+
+def test_main_keeps_a_proven_suite_if_older_attempts_are_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api = MainAPI(full=True)
+    real_get = api.get
+
+    def get(path: str) -> dict[str, Any]:
+        if "/attempts/1/" in path:
+            raise TimeoutError
+        return real_get(path)
+
+    monkeypatch.setattr(api, "get", get)
+    found = reuse.find_main_reuse(api, 9, TREE, NOW)
+    assert found["backend"].endswith("/runs/5/attempts/2")
+    assert "frontend" not in found
+
+
 def test_main_push_never_reuses_a_selective_backend_or_other_tree() -> None:
-    found = reuse.find_main_reuse(MainAPI(full=False), 9, TREE, PARENT, NOW)
+    found = reuse.find_main_reuse(MainAPI(full=False), 9, TREE, NOW)
     assert "backend" not in found and "frontend" in found
-    assert reuse.find_main_reuse(MainAPI(True, same=False), 9, TREE, PARENT, NOW) == {}
+    assert reuse.find_main_reuse(MainAPI(True, same=False), 9, TREE, NOW) == {}
 
 
 # --- nightly -------------------------------------------------------------
 
 
-class Fleet:
-    def __init__(self) -> None:
-        self.active: list[dict] = []
-        self.nightly: list[dict] = []
-        self.busy = 0
-
-    def fetch(self, path: str) -> dict[str, Any]:
-        if "workflows/ci.yml/runs" in path:
-            return {"workflow_runs": self.nightly}
-        if path.startswith("repos/o/r/actions/runs?"):
-            return {"workflow_runs": self.active if "in_progress" in path else []}
-        if path.startswith("orgs/o/actions/runners"):
-            return {
-                "runners": [
-                    {"busy": i < self.busy, "labels": [{"name": "preloop-ci"}]}
-                    for i in range(3)
-                ]
-            }
-        raise AssertionError(path)
-
-
-def test_idle_gate_waits_for_an_idle_fleet() -> None:
-    fleet = Fleet()
-    night = datetime(2026, 12, 7, 1, 0, tzinfo=timezone.utc)
-    assert ci_idle_gate.decide(
-        fleet.fetch, "o/r", "s", night, runner_fetch=fleet.fetch
-    )[0]
-    fleet.active = [{"name": "CI", "path": ".github/workflows/ci.yml"}]
-    assert not ci_idle_gate.decide(fleet.fetch, "o/r", "s", night)[0]
-    fleet.active = [{"name": "gate", "path": ".github/workflows/nightly-idle.yml"}]
-    fleet.busy = 1
-    run, reason = ci_idle_gate.decide(
-        fleet.fetch, "o/r", "s", night, runner_fetch=fleet.fetch
-    )
-    assert not run and "busy" in reason
-    # The last slot runs regardless of load.
-    late = datetime(2026, 12, 7, 6, 30, tzinfo=timezone.utc)
-    assert ci_idle_gate.decide(fleet.fetch, "o/r", "s", late, runner_fetch=fleet.fetch)[
-        0
-    ]
-
-
-def test_idle_gate_runs_once_per_night_and_once_per_commit() -> None:
-    fleet = Fleet()
-    bot = {"login": "github-actions[bot]"}
-    night = datetime(2026, 12, 7, 2, 0, tzinfo=timezone.utc)
-    fleet.nightly = [{"created_at": "2026-12-07T00:30:00Z", "triggering_actor": bot}]
-    assert not ci_idle_gate.decide(fleet.fetch, "o/r", "s", night, force=True)[0]
-    fleet.nightly = [
-        {
-            "created_at": "2026-12-06T00:30:00Z",
-            "head_sha": "s",
-            "conclusion": "success",
-            "triggering_actor": bot,
-        }
-    ]
-    assert not ci_idle_gate.decide(fleet.fetch, "o/r", "s", night)[0]
-    # A human's manual full run does not count as the nightly.
-    fleet.nightly[0]["triggering_actor"] = {"login": "someone"}
-    assert ci_idle_gate.decide(fleet.fetch, "o/r", "s", night)[0]
-
-
-def test_nightly_workflows_are_idle_gated() -> None:
+def test_nightly_has_one_dispatch_entry() -> None:
+    """The external scheduler is the only automatic nightly caller."""
     ci = workflow("ci.yml")
     assert "schedule" not in ci[True]
     assert ci[True]["workflow_dispatch"]["inputs"]["tier"]["options"] == [
         "full",
         "nightly",
     ]
+    assert not (ROOT / ".github/workflows/nightly-idle.yml").exists()
     for name in ("fuzz.yml", "claude-code-e2e.yml"):
         assert "schedule" not in workflow(name)[True], name
-    gate = workflow("nightly-idle.yml")
-    assert gate[True]["schedule"] == [{"cron": "*/30 0-6 * * *"}]
-    assert gate["concurrency"] == {"group": "nightly-idle", "cancel-in-progress": False}
-    job = gate["jobs"]["gate"]
-    assert job["runs-on"] == "ubuntu-24.04"
-    dispatch = job["steps"][-1]
-    assert dispatch["if"] == "steps.gate.outputs.run == 'true'"
-    assert '"nightly"' in dispatch["run"] and "ci.yml/dispatches" in dispatch["run"]
 
 
 def test_nightly_follow_up_accepts_only_nightly_dispatches(
@@ -640,4 +653,4 @@ def test_same_inputs_accepts_the_pr_head_workflow_file(
     run = {"id": 5, "node_id": "N", "head_sha": head}
     for executed, ok in ((head, True), (MERGE, True), ("5" * 40, False)):
         monkeypatch.setattr(api, "executed_commit", lambda r, e=executed: e)
-        assert api.same_inputs(run, MERGE, TREE, PARENT) is ok
+        assert api.same_inputs(run, MERGE, TREE) is ok

@@ -19,8 +19,7 @@ on:
       checkout_ref:
         type: string
         default: ''
-  # Nightly coverage comes from the idle-gated nightly CI run
-  # (nightly-idle.yml calls this through ci.yml's leaf-claude).
+  # The nightly tier of ci.yml calls this for end-to-end testing.
   workflow_dispatch:
 
 concurrency:

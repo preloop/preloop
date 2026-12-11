@@ -142,6 +142,7 @@ def test_gate_inventory_matches_the_workflow() -> None:
         "test-backend",
         "test-frontend",
         "requirements-resolve",
+        "leaf-claude-org-plugin",
     }
     for job in set(JOB_PATHS) - {coverage}:
         assert ("fast" in jobs[job]["needs"]) == (job not in early_jobs)
@@ -225,3 +226,15 @@ def test_timing_fetch_failure_does_not_gate_the_aggregate(failure: Exception) ->
     assert jobs == []
     assert error
     assert timings(jobs)["jobs"] == []
+
+
+def test_main_requires_settled_codeql_and_workflow_audit() -> None:
+    """The immediate Secret Scan is the only scanner skipped in settled CI."""
+    result = needs()
+    result["full-secret-scan"]["result"] = "skipped"
+    validate(result, "push", main_push=True)
+    for scan in ("full-codeql", "full-zizmor"):
+        result[scan]["result"] = "skipped"
+        with pytest.raises(ValueError, match=f"{scan}: expected success"):
+            validate(result, "push", main_push=True)
+        result[scan]["result"] = "success"

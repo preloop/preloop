@@ -39,6 +39,7 @@ JOB_PATHS = {
             "release_validation",
             "upgrade",
             "claude",
+            "claude_org_plugin",
         )
     },
 }
@@ -58,8 +59,8 @@ def reuse_evidence(
     """Report only explicit prior-run evidence on a trusted PR or main push.
 
     A normal PR reuses its own identical-tree passes. A push to ``main``
-    reuses the approved PR run whose merge candidate had the same tree and
-    base (``scripts/ci/reuse_tests.py``).
+    reuses the approved PR run whose merge candidate had the same tree
+    (``scripts/ci/reuse_tests.py``).
     """
     evidence = {
         suite: outputs[f"evidence_{suite}"]
@@ -113,7 +114,10 @@ def validate(
         ):
             expected = "skipped"
         if job in SCANNERS and event in {"pull_request", "push"}:
-            expected = "skipped"  # independent every-PR and main/tag scanner workflows
+            # Main uses the inline CodeQL and workflow audit. Gitleaks still
+            # runs independently on push to catch a leak before main settles.
+            if not main_push or job == "full-secret-scan":
+                expected = "skipped"
         if job == "leaf-claude" and fork and value["result"] in {"success", "skipped"}:
             continue  # the live-SDK job needs secrets, so it skips for forks
         if value["result"] != expected:

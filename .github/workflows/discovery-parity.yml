@@ -8,7 +8,7 @@ on:
         type: string
         default: '"ubuntu-24.04"'
       windows:
-        description: Include the Windows leg in idle-gated nightly CI
+        description: Include the Windows leg in scheduled nightly CI
         type: boolean
         default: false
       full:

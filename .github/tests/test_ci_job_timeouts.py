@@ -8,8 +8,17 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
 
-def test_ci_jobs_have_at_most_ten_minutes() -> None:
+def test_ci_jobs_keep_their_time_budgets() -> None:
     """Check runner jobs, following each local reusable workflow once."""
+    exceptions = {
+        # The hosted gate waits for quiet main and busy manual CI without tests.
+        ("ci.yml", "main-settle"): 360,
+        # Existing budgets of the product checks now called from settled CI.
+        **{
+            ("claude-org-plugin.yml", name): 20
+            for name in ("posix", "busybox", "image")
+        },
+    }
     pending = {
         WORKFLOWS / "ci.yml",
         WORKFLOWS / "ci-aws-backend-canary.yml",
@@ -24,7 +33,8 @@ def test_ci_jobs_have_at_most_ten_minutes() -> None:
         for name, job in jobs.items():
             if "runs-on" in job:
                 timeout = job.get("timeout-minutes")
-                if type(timeout) is not int or not 1 <= timeout <= 10:
+                limit = exceptions.get((path.name, name), 10)
+                if type(timeout) is not int or not 1 <= timeout <= limit:
                     errors.append(f"{path.name}:{name} has timeout {timeout!r}")
             else:
                 target = job["uses"]

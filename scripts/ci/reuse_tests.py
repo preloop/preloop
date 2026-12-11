@@ -3,7 +3,7 @@
 
 A pull request reuses its own earlier passes of an identical tree. A push to
 ``main`` reuses the approved PR run whose merge candidate had exactly the
-pushed tree and first parent (the merge did not move ``main``): that run's
+pushed tree: that run's
 backend suite counts only when it planned the whole inventory (the
 approval-time full run).
 """
@@ -230,30 +230,25 @@ class GitHub:
         )
         return git("show", f"{commit}:{WORKFLOW}") == git("show", f"HEAD:{WORKFLOW}")
 
-    def same_inputs(
-        self, run: dict[str, Any], commit: str, tree: str, parent: str
-    ) -> bool:
-        """Whether a PR run executed this workflow on exactly ``tree``/``parent``.
-
-        The run's merge commit may be gone from refs after the merge, so its
-        tree and first parent come from the API, not a fetch. The executed
-        workflow file must belong to that same commit, so its bytes equal
-        the pushed commit's.
-        """
+    def same_inputs(self, run: dict[str, Any], commit: str, tree: str) -> bool:
+        """Verify the tested PR merge candidate's tree and workflow source."""
         if not SHA.fullmatch(commit) or not SHA.fullmatch(tree):
             return False
+        # The candidate may have disappeared from refs/pull after merge.
         data = self.get(f"git/commits/{commit}")
         parents = data.get("parents")
-        if not isinstance(parents, list) or not parents:
+        if not isinstance(parents, list) or len(parents) != 2:
             return False
-        if data.get("tree", {}).get("sha") != tree or parents[0].get("sha") != parent:
+        head = parents[1].get("sha")
+        if (
+            not head
+            or head != run.get("head_sha")
+            or data.get("tree", {}).get("sha") != tree
+        ):
             return False
-        # A pull_request run's workflow file URL names the PR head, the merge
-        # candidate's second parent, or the candidate itself.
-        heads = {commit}
-        if len(parents) == 2 and parents[1].get("sha") == run.get("head_sha"):
-            heads.add(str(run["head_sha"]))
-        return self.executed_commit(run) in heads
+        # GitHub can name either the PR head or its merge candidate as
+        # the executed workflow source.
+        return self.executed_commit(run) in {commit, head}
 
     def executed_commit(self, run: dict[str, Any]) -> str | None:
         """Return the commit whose workflow file the run executed."""
@@ -391,8 +386,10 @@ def full_backend(jobs: list[dict[str, Any]]) -> bool:
     return len(matches) == 1 and successful(matches[0], (step,))
 
 
-def merged_run(run: dict[str, Any], repo: str, current_run: int, now: datetime) -> bool:
-    """Accept only green same-repo PR runs of this workflow from the last 3 days."""
+def merged_run(
+    run: dict[str, Any], repo: str, current_run: int, now: datetime, source_head: str
+) -> bool:
+    """Scope to green same-repo PR runs and bound an unfiltered search."""
     stamp = str(run.get("updated_at") or run.get("created_at") or "")
     updated = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
     return (
@@ -406,12 +403,37 @@ def merged_run(run: dict[str, Any], repo: str, current_run: int, now: datetime) 
         and run.get("conclusion") == "success"
         and run.get("repository", {}).get("full_name") == repo
         and run.get("head_repository", {}).get("full_name") == repo
-        and now - timedelta(hours=72) <= updated <= now
+        and (
+            run.get("head_sha") == source_head
+            if source_head
+            else now - timedelta(hours=72) <= updated <= now
+        )
     )
 
 
+def attempt_jobs(api: GitHub, run_id: int, attempt: int) -> list[dict[str, Any]]:
+    """Read the entire job roster used to prove an attempt's suite passes."""
+    prefix = f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
+    response = api.get(prefix)
+    jobs = records(response, "jobs")
+    count = response.get("total_count")
+    if type(count) is not int or count < len(jobs) or count > 400:
+        return []
+    for page in range(2, (count + 99) // 100 + 1):
+        more = api.get(f"{prefix}&page={page}")
+        if more.get("total_count") != count:
+            return []
+        jobs += records(more, "jobs")
+    return jobs if len(jobs) == count else []
+
+
 def find_main_reuse(
-    api: GitHub, current_run: int, tree: str, parent: str, now: datetime
+    api: GitHub,
+    current_run: int,
+    tree: str,
+    now: datetime,
+    *,
+    source_head: str = "",
 ) -> dict[str, str]:
     """Find the approved PR run that tested exactly this ``main`` commit's inputs.
 
@@ -419,43 +441,50 @@ def find_main_reuse(
         api: Read-only GitHub client.
         current_run: This run's id, never its own evidence.
         tree: Tree id of the pushed ``main`` commit.
-        parent: First parent of the pushed commit (``main`` before the merge).
         now: Current time.
+        source_head: Source commit of an ordinary merge, for a targeted lookup.
 
     Returns:
         Suite name to the URL of the attempt whose jobs proved it.
     """
     started = time.monotonic()
     evidence: dict[str, str] = {}
-    query = urlencode({"event": "pull_request", "status": "success", "per_page": 30})
-    runs = records(api.get(f"actions/workflows/ci.yml/runs?{query}"), "workflow_runs")
+    filters = {"event": "pull_request", "status": "success", "per_page": 30}
+    if source_head:
+        filters["head_sha"] = source_head
+    runs = records(
+        api.get(f"actions/workflows/ci.yml/runs?{urlencode(filters)}"), "workflow_runs"
+    )
     for run in runs[:30]:
-        if time.monotonic() - started >= 90 or evidence:
+        if time.monotonic() - started >= 90 or len(evidence) == len(SUITES):
             break
-        if not merged_run(run, api.repo, current_run, now):
+        if not merged_run(run, api.repo, current_run, now, source_head):
             continue
-        found: dict[str, str] = {}
+        verified: dict[str, bool] = {}
         for attempt in range(run["run_attempt"], 0, -1):
-            response = api.get(
-                f"actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page=100"
-            )
-            jobs = records(response, "jobs")
-            if response.get("total_count") != len(jobs) or len(jobs) > 100:
+            if time.monotonic() - started >= 90:
+                break
+            try:
+                jobs = attempt_jobs(api, run["id"], attempt)
+                if any(job.get("run_id") != run["id"] for job in jobs):
+                    continue
+                commit = tested_commit(jobs)
+                suites = proven_suites(jobs) - evidence.keys()
+                if not full_backend(jobs):
+                    suites.discard("backend")
+                if not commit or not suites:
+                    continue
+                if commit not in verified:
+                    verified[commit] = api.same_inputs(run, commit, tree)
+                if not verified[commit]:
+                    continue
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                # An unavailable attempt cannot invalidate already-proven suites.
                 continue
-            if any(job.get("run_id") != run["id"] for job in jobs):
-                continue
-            commit = tested_commit(jobs)
-            if not commit or not api.same_inputs(run, commit, tree, parent):
-                continue
-            suites = proven_suites(jobs) - found.keys()
-            if not full_backend(jobs):
-                suites.discard("backend")
-            url = (
-                f"https://github.com/{api.repo}/actions/runs/{run['id']}"
-                f"/attempts/{attempt}"
-            )
-            found.update(dict.fromkeys(suites, url))
-        evidence = found
+            url = f"https://github.com/{api.repo}/actions/runs/{run['id']}/attempts/{attempt}"
+            evidence.update(dict.fromkeys(suites, url))
+            if len(evidence) == len(SUITES):
+                break
     return evidence
 
 
@@ -470,13 +499,13 @@ def plan(event: dict[str, Any], env: dict[str, str], digest: str) -> dict[str, s
             return {}
         try:
             tree = git("rev-parse", "HEAD^{tree}").decode().strip()
-            parent = git("rev-parse", "HEAD^1").decode().strip()
+            _, *parents = git("rev-list", "--parents", "-1", "HEAD").decode().split()
             return find_main_reuse(
                 GitHub(repo, env["GH_TOKEN"]),
                 int(env["GITHUB_RUN_ID"]),
                 tree,
-                parent,
                 datetime.now(timezone.utc),
+                source_head=parents[1] if len(parents) == 2 else "",
             )
         except (
             URLError,

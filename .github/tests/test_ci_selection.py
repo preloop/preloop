@@ -20,7 +20,10 @@ REPLAY = json.loads((ROOT / ".github/tests/fixtures/merged-pr-paths.json").read_
 
 def every_pr_gate(live: dict[str, bool]) -> bool:
     """Expect the full PR selection to leave fuzzing and Windows disabled."""
-    return all(v == (k not in {"fuzz", "windows"}) for k, v in live.items())
+    return all(
+        v == (k not in {"fuzz", "windows", "claude_org_plugin"})
+        for k, v in live.items()
+    )
 
 
 @pytest.mark.parametrize("pr", REPLAY["prs"], ids=lambda pr: f"pr-{pr['pr']}")
@@ -95,13 +98,16 @@ def test_sensitive_paths_force_every_validation(path: str) -> None:
 def test_full_event_never_inherits_pr_filters(event: str, ref: str) -> None:
     """Full events select the entire backend inventory and reserve Windows for nightly."""
     result = select(["docs/index.md"], POLICY, INVENTORY, event=event, ref=ref)
-    assert all(v == (k != "windows") for k, v in result["live"].items())
+    assert all(
+        v == (k not in {"windows", "claude_org_plugin"})
+        for k, v in result["live"].items()
+    )
     assert result["candidate_tests"] == INVENTORY
     assert result["backend_full"]
 
 
 def test_nightly_enables_windows_tests() -> None:
-    """The idle-gated dispatch enables Windows even on a docs-only tree."""
+    """The nightly dispatch enables Windows even on a docs-only tree."""
     result = select(
         ["docs/index.md"],
         POLICY,
@@ -125,7 +131,6 @@ def test_label_and_stack_expand_docs_only_changes() -> None:
     [
         "backend/tests/conftest.py",
         "backend/tests/services/audit/conftest.py",
-        "backend/preloop/models/crud/user.py",
         "backend/preloop/models/alembic/versions/new.py",
         "backend/preloop/config.py",
         "pyproject.toml",
@@ -137,7 +142,7 @@ def test_label_and_stack_expand_docs_only_changes() -> None:
     ],
 )
 def test_shared_roots_select_every_test(path: str) -> None:
-    """Fixtures, models, config, packaging and CI files have unbounded reach."""
+    """Fixtures, migrations, config, packaging and CI files have unbounded reach."""
     tests, reason = impacted_tests([path, "docs/index.md"], INVENTORY)
     assert tests == INVENTORY
     assert reason == f"shared root: {path}"
@@ -250,16 +255,17 @@ def test_batch_module_matches_share_an_inventory_pass(
     assert index.call_count == int(importers)
 
 
-def test_module_change_maps_to_importers_only() -> None:
-    """A module maps to the tests that load it, not its area or integration."""
+def test_module_change_maps_to_importers_and_pr_name_matches() -> None:
+    """Select importers and the module-name tests from the PR tier."""
     tests, reason = impacted_tests([WIDGET], FAKE_INVENTORY, fake_read, FAKE_GRAPH)
     assert reason == (
-        "import graph: 1 changed or mentioning modules select 2 test files"
+        "import graph: 1 changed or mentioning modules select 4 test files"
     )
-    # Import graph, not file names: test_widget*.py import nothing here.
     assert tests == [
         "backend/tests/api/test_patches_widget.py",
         "backend/tests/api/test_uses_widget.py",
+        "backend/tests/services/test_widget.py",
+        "backend/tests/services/test_widget_edge.py",
     ]
 
 
@@ -420,3 +426,15 @@ def test_fast_budget_stays_well_under_job_timeout() -> None:
         + ci_select.FAST_BUDGET_SECONDS * ci_select.FAST_OVERRUN
     )
     assert worst <= ci_select.FAST_TIMEOUT_MINUTES * 60 / 2
+
+
+def test_claude_org_plugin_main_paths_and_manual_events() -> None:
+    """Debounce the existing plugin test paths without duplicating their PR runs."""
+    path = "runtime-plugins/claude-org-governance/tests/test_hooks.py"
+    args = {"graph": {}, "read": lambda _: ""}
+    main = {"event": "push", "ref": "refs/heads/main", **args}
+    assert select([path], POLICY, INVENTORY, **main)["live"]["claude_org_plugin"]
+    assert not select(["docs/index.md"], POLICY, INVENTORY, **main)["live"][
+        "claude_org_plugin"
+    ]
+    assert not select([path], POLICY, INVENTORY, **args)["live"]["claude_org_plugin"]

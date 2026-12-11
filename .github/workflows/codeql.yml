@@ -1,9 +1,9 @@
 # In-repo CodeQL so Scorecard sees github/codeql-action on every
-# pull_request and every push to main. Default setup only covers some
+# pull_request and settled main CI runs. Default setup only covers some
 # merged PRs (Scorecard SAST: "not run on all commits").
 #
 # Language jobs are path-filtered on PRs. `actions` always runs so a docs-only
-# PR still produces a CodeQL check. Push to main and the weekly schedule scan
+# PR still produces a CodeQL check. Settled main CI and the weekly schedule scan
 # every language. The matrix is built as JSON so we do not rely on a job-level
 # `if: matrix.language == ...` (that is evaluated before matrix expansion).
 name: CodeQL
@@ -26,7 +26,6 @@ on:
         type: string
         default: ''
   push:
-    branches: [main]
     tags: ['v*']
   # No base-branch filter: stacked PRs must still be scanned.
   pull_request:
@@ -180,8 +179,13 @@ jobs:
           matrix = json.dumps({"include": include})
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write(f"matrix={matrix}\n")
+              fh.write(f"count={len(include)}\n")
           print(matrix)
           PY
+
+      - name: Record main CodeQL matrix size (${{ steps.out.outputs.count }})
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: 'true'
 
   analyze:
     name: Analyze (${{ matrix.language }})
