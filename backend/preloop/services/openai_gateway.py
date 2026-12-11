@@ -2236,7 +2236,9 @@ class OpenAIGatewayService:
         )
 
     @gateway_database_scope
-    def list_models(self) -> Dict[str, Any]:
+    def list_models(
+        self, *, codex_client_version: Optional[str] = None
+    ) -> Dict[str, Any]:
         """List gateway-enabled models available to this gateway principal.
 
         The inventory is the principal's authorized set
@@ -2245,34 +2247,60 @@ class OpenAIGatewayService:
         of every governance scope, so a model picker never offers a model the
         gateway would refuse. Same rule as :meth:`list_anthropic_models`.
         """
-        data = []
-        account_models = self._get_account_models()
-        authorized_ids = self._authorized_model_ids(account_models)
-        allowlists = self._subject_model_allowlists()
-        for ai_model in account_models:
-            if str(ai_model.id) not in authorized_ids:
-                continue
-            runtime = resolve_ai_model_runtime(ai_model)
-            if not runtime.model_gateway_enabled:
-                continue
-            if not self._allowlists_permit(ai_model, allowlists):
-                continue
-            data.append(
-                {
-                    "id": runtime.model_gateway_model_alias,
-                    "object": "model",
-                    "created": int(ai_model.created_at.timestamp())
-                    if ai_model.created_at
-                    else 0,
-                    "owned_by": "preloop",
-                }
-            )
+        gateway_models = self._authorized_gateway_inventory()
+        codex_models = None
+        if (
+            codex_client_version
+            and re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,6}){2}", codex_client_version)
+            and resolve_managed_agent_id_for_context(self.db, self.auth_context)
+        ):
+            template = self._codex_subscription_template(gateway_models)
+            if template is not None:
+                from preloop.services.codex_discovery import fetch_codex_catalog
 
-        # `data` is the OpenAI-standard field. Codex CLI's model-manager
-        # deserializes this endpoint into a struct with a top-level `models`
-        # array and errors ("missing field `models`") without it, so we mirror
-        # the list under `models` too. Additive — standard clients read `data`.
-        payload = {"object": "list", "data": data, "models": data}
+                secret_id = template.credentials_secret_id
+                credentials = self._resolve_openai_codex_credentials(template)
+                self.release_db_for_wait()
+                upstream_models = fetch_codex_catalog(
+                    codex_client_version,
+                    str(credentials.value),
+                    str((credentials.payload or {})["account_id"]),
+                )
+                # Re-read bindings and account authorization after provider I/O.
+                self._authorized_model_ids_cache = None
+                gateway_models = self._authorized_gateway_inventory()
+                current_template = self._codex_subscription_template(gateway_models)
+                if (
+                    current_template is None
+                    or current_template.credentials_secret_id != secret_id
+                ):
+                    raise ModelGatewayAPIError(
+                        provider="openai",
+                        status_code=403,
+                        message="The Codex subscription binding changed",
+                        code="codex_catalog_binding_changed",
+                    )
+                codex_models = self._filter_codex_catalog(
+                    upstream_models, current_template, gateway_models
+                )
+        allowlists = self._subject_model_allowlists()
+        data = [
+            {
+                "id": alias,
+                "object": "model",
+                "created": int(ai_model.created_at.timestamp())
+                if ai_model.created_at
+                else 0,
+                "owned_by": "preloop",
+            }
+            for ai_model, alias in gateway_models
+            if self._allowlists_permit(ai_model, allowlists)
+        ]
+        payload = {
+            "object": "list",
+            "data": data,
+            "models": data if codex_models is None else codex_models,
+        }
         try:
             from preloop.services.otel_export import emit_list_models
 
@@ -2286,6 +2314,82 @@ class OpenAIGatewayService:
         except Exception:
             logger.debug("OTLP list_models export failed", exc_info=True)
         return payload
+
+    def _authorized_gateway_inventory(self) -> List[tuple[models.AIModel, str]]:
+        account_models = self._get_account_models()
+        authorized_ids = self._authorized_model_ids(account_models)
+        inventory = []
+        for model in account_models:
+            if str(model.id) in authorized_ids:
+                runtime = resolve_ai_model_runtime(model)
+                if runtime.model_gateway_enabled and runtime.model_gateway_model_alias:
+                    inventory.append((model, runtime.model_gateway_model_alias))
+        return inventory
+
+    def _filter_codex_catalog(
+        self,
+        upstream_models: List[Dict[str, Any]],
+        template: models.AIModel,
+        gateway_models: List[tuple[models.AIModel, str]],
+    ) -> List[Dict[str, Any]]:
+        """Return Codex metadata for the agent's bound subscription and policy."""
+        from preloop.plugins.account_hooks import (
+            ACTION_MODEL_INVOKE,
+            AuthorizationContext,
+            authorize,
+        )
+
+        allowlists = self._subject_model_allowlists()
+        result = []
+        bound_model_id = self._flow_bound_model_id()
+        for entry in upstream_models:
+            slug = entry.get("slug")
+            if (
+                not isinstance(slug, str)
+                or not re.fullmatch(r"[a-zA-Z0-9][-a-zA-Z0-9._]{0,127}", slug)
+                or self._codex_autoregister_identifier(slug) is None
+            ):
+                continue
+            spellings, suffix_tail = self._gateway_request_spellings(slug)
+            candidates = self._matching_gateway_aliases(
+                spellings, suffix_tail, gateway_models
+            )
+            if candidates:
+                matched = self._preferred_alias_candidate(candidates, bound_model_id)
+                if (
+                    matched.credentials_secret_id == template.credentials_secret_id
+                    and self._allowlists_permit(matched, allowlists)
+                ):
+                    result.append(entry)
+                continue
+            if not settings.model_gateway_codex_family_autoregister_enabled:
+                continue
+            # A first-use model has no registry id yet. Use the same name and
+            # wire identity as its prospective gateway row for policy matching.
+            alias = f"openai/{slug}"
+            prospective = models.AIModel(
+                account_id=self.auth_context.account_id,
+                name=f"Codex CLI {alias}",
+                provider_name="openai-codex",
+                model_identifier=slug,
+                credentials_secret_id=template.credentials_secret_id,
+                meta_data={"gateway": {"enabled": True, "model_alias": alias}},
+            )
+            if (
+                self._allowlists_permit(prospective, allowlists)
+                and authorize(
+                    AuthorizationContext(
+                        account_id=self.auth_context.account_id,
+                        db=self.db,
+                        user=self.auth_context.user,
+                        principal=self.auth_context,
+                    ),
+                    ACTION_MODEL_INVOKE,
+                    prospective,
+                ).allowed
+            ):
+                result.append(entry)
+        return result
 
     @gateway_database_scope
     def list_anthropic_models(self) -> Dict[str, Any]:
@@ -4812,18 +4916,12 @@ class OpenAIGatewayService:
             spellings, suffix_tail = self._gateway_request_spellings(
                 str(requested_model)
             )
-            exact_matches: List[models.AIModel] = []
-            suffix_matches: List[models.AIModel] = []
-            for ai_model, alias in gateway_enabled_models:
-                if alias in spellings:
-                    exact_matches.append(ai_model)
-                elif suffix_tail and alias.endswith(f"/{suffix_tail}"):
-                    suffix_matches.append(ai_model)
-            for candidates in (exact_matches, suffix_matches):
-                if not candidates:
-                    continue
-                if len(candidates) == 1:
-                    return candidates[0]
+            candidates = self._matching_gateway_aliases(
+                spellings, suffix_tail, gateway_enabled_models
+            )
+            if len(candidates) == 1:
+                return candidates[0]
+            if candidates:
                 chosen = self._preferred_alias_candidate(candidates, bound_model_id)
                 shadowed = [
                     f"{model.id} ({model.name!r})"
@@ -4944,6 +5042,21 @@ class OpenAIGatewayService:
             status_code=404,
             message="No gateway-enabled default model configured",
         )
+
+    @staticmethod
+    def _matching_gateway_aliases(
+        spellings: set[str],
+        suffix_tail: str,
+        gateway_models: List[tuple[models.AIModel, str]],
+    ) -> List[models.AIModel]:
+        exact_matches = []
+        suffix_matches = []
+        for model, alias in gateway_models:
+            if alias in spellings:
+                exact_matches.append(model)
+            elif suffix_tail and alias.endswith(f"/{suffix_tail}"):
+                suffix_matches.append(model)
+        return exact_matches or suffix_matches
 
     def _preferred_alias_candidate(
         self, candidates: List[models.AIModel], bound_model_id: Optional[str]
@@ -5435,6 +5548,19 @@ class OpenAIGatewayService:
             suffix_tail = codex_id
         return spellings, suffix_tail
 
+    @staticmethod
+    def _codex_subscription_template(
+        gateway_models: List[tuple[models.AIModel, str]],
+    ) -> Optional[models.AIModel]:
+        for model, _alias in gateway_models:
+            if (
+                (model.provider_name or "").strip().lower() == "openai-codex"
+                and model.credential_type == OPENAI_CODEX_OAUTH_CREDENTIAL_TYPE
+                and model.credentials_secret_id is not None
+            ):
+                return model
+        return None
+
     def _maybe_autoregister_codex_family_model(
         self,
         requested_model: Optional[str],
@@ -5477,15 +5603,7 @@ class OpenAIGatewayService:
         if base_requested is None:
             return None
 
-        template: Optional[models.AIModel] = None
-        for ai_model, _alias in gateway_enabled_models:
-            if (
-                (ai_model.provider_name or "").strip().lower() == "openai-codex"
-                and ai_model.credential_type == OPENAI_CODEX_OAUTH_CREDENTIAL_TYPE
-                and ai_model.credentials_secret_id is not None
-            ):
-                template = ai_model
-                break
+        template = self._codex_subscription_template(gateway_enabled_models)
         if template is None:
             return None
 

@@ -121,11 +121,14 @@ def _streaming_with_gateway_warnings(
 
 @router.get("/models")
 def list_models(
+    client_version: Optional[str] = None,
     db: Session = Depends(get_db_session),
     auth_context: ModelGatewayAuthContext = Depends(get_model_gateway_auth_context),
 ) -> Dict[str, Any]:
     """List models available via the Preloop gateway."""
-    return OpenAIGatewayService(db, auth_context, owns_db_session=True).list_models()
+    return OpenAIGatewayService(db, auth_context, owns_db_session=True).list_models(
+        codex_client_version=client_version
+    )
 
 
 @router.post("/chat/completions")
