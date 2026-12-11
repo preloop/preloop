@@ -366,17 +366,20 @@ class AuthProbe(BaseModel):
     url: str = Field(max_length=2048)
 
 
-@router.post("/mcp-servers/probe-auth")
 @require_permission("create_mcp_servers")
-async def probe_auth(
-    probe: AuthProbe,
+def require_probe_permission(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
-) -> dict[str, bool]:
+) -> None:
+    """Authorize discovery on the worker pool before opening a network connection."""
+    ensure_permission_in_oss(db, current_user, "create_mcp_servers")
+
+
+@router.post(
+    "/mcp-servers/probe-auth", dependencies=[Depends(require_probe_permission)]
+)
+async def probe_auth(probe: AuthProbe) -> dict[str, bool]:
     """Check compatible OAuth metadata using the same pinned client as sign-in."""
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "create_mcp_servers")
-    )
     try:
         await discover(probe.url, {}, OAuthHTTP())
     except OAuthError:

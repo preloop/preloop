@@ -818,3 +818,20 @@ def test_custom_url_probe(
     response = client.post("/api/v1/mcp-servers/probe-auth", json={"url": RESOURCE})
     assert response.status_code == 200 and response.json() == {"oauth": advertised}
     assert requests and all("authorization" not in req.headers for req in requests)
+
+
+def test_auth_probe_requires_create_permission(client: TestClient) -> None:
+    """Deny a caller without create permission before contacting an upstream."""
+    from unittest.mock import patch
+    from fastapi import HTTPException
+    from preloop.api.endpoints import mcp_servers
+
+    with (
+        patch.object(
+            mcp_servers, "ensure_permission_in_oss", side_effect=HTTPException(403)
+        ),
+        patch.object(mcp_servers, "discover") as discover_metadata,
+    ):
+        response = client.post("/api/v1/mcp-servers/probe-auth", json={"url": RESOURCE})
+    assert response.status_code == 403
+    discover_metadata.assert_not_called()
