@@ -586,6 +586,7 @@ class SubscriptionUsageSummary(BaseModel):
 class ManagedAgentSummary(BaseModel):
     """Read-only summary for one enrolled external agent."""
 
+    tool_set_name: str | None = None
     id: str
     runtime_session_id: Optional[str] = None
     owner_user_id: Optional[str] = None
@@ -769,6 +770,8 @@ class ManagedAgentCredentialSummary(BaseModel):
 
     id: str
     api_key_id: str
+    tool_set_id: UUID | None = None
+    tool_set_name: str | None = None
     created_by_user_id: Optional[str] = None
     name: str
     description: Optional[str] = None
@@ -795,6 +798,8 @@ class ManagedAgentRegisterRequest(BaseModel):
 
     display_name: str = Field(..., min_length=1, max_length=255)
     description: Optional[str] = None
+    owner_user_id: UUID | None = None
+    tool_set_id: UUID | None = None
     agent_kind: Optional[str] = Field(
         default=None,
         min_length=1,

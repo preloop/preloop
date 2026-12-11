@@ -29,7 +29,7 @@ describe('Tool set membership', () => {
     );
     const root = el.shadowRoot!;
     await waitUntil(
-      () => root.textContent?.includes('Bind its API key') ?? false
+      () => root.textContent?.includes('No tool sets yet') ?? false
     );
     root.querySelector<HTMLElement>('header sl-button')!.click();
     await el.updateComplete;
@@ -48,11 +48,28 @@ describe('Tool set membership', () => {
     const check = root.querySelector<HTMLInputElement>('.choices input')!;
     check.click();
     await el.updateComplete;
+    const rule = root.querySelector<HTMLSelectElement>('.choice select')!;
+    rule.value = 'deny';
+    rule.dispatchEvent(new Event('change'));
+    const readonly = Array.from(
+      root.querySelectorAll<HTMLElement & { checked: boolean }>('sl-checkbox')
+    ).find((c) => c.textContent?.includes('Read-only'))!;
+    readonly.checked = true;
+    readonly.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
     root
       .querySelector('form')!
       .dispatchEvent(new Event('submit', { cancelable: true }));
     await waitUntil(() => Boolean(body));
     expect(body!.slug).to.equal('support');
+    expect(body!.read_only).to.be.true;
+    expect(body!.rules).to.deep.equal([
+      {
+        mcp_server_id: 'example-server',
+        tool_name: 'lookup_449',
+        decision: 'deny',
+      },
+    ]);
     expect(body!.members).to.deep.equal([
       { mcp_server_id: 'example-server', tool_name: 'lookup_449' },
     ]);

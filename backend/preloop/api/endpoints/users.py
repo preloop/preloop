@@ -52,6 +52,7 @@ def _build_admin_user_response(
     db: Session,
     user: User,
     *,
+    tool_set_name: str | None = None,
     profile: IdentityPresentation | None = None,
     role_context: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
 ) -> AdminUserResponse:
@@ -72,6 +73,7 @@ def _build_admin_user_response(
     return AdminUserResponse(
         id=user.id,
         account_id=user.account_id,
+        tool_set_name=tool_set_name,
         person_id=profile.person_id,
         username=profile.username,
         email=profile.email,
@@ -93,12 +95,25 @@ def _build_admin_user_response(
 
 def _build_member_page(db: Session, users: list[User]) -> list[AdminUserResponse]:
     """Keep account pages bounded regardless of their member count."""
+    from preloop.models.crud import tool_sets
+
+    names = (
+        tool_sets.set_names(
+            db, users[0].account_id, {u.tool_set_id for u in users if u.tool_set_id}
+        )
+        if users
+        else {}
+    )
     profiles, roles = identity_directory.projections_for_memberships(
         db, membership_ids=[user.id for user in users]
     )
     return [
         _build_admin_user_response(
-            db, user, profile=profiles[user.id], role_context=roles[user.id]
+            db,
+            user,
+            tool_set_name=names.get(user.tool_set_id),
+            profile=profiles[user.id],
+            role_context=roles[user.id],
         )
         for user in users
     ]

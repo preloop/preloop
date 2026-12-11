@@ -612,7 +612,12 @@ async def require_approval(
 
                 # If no config exists, this is a standalone approval request
                 # Create a tool config for tracking purposes and persist it
-                if not config:
+                set_only_builtin = (
+                    tool_source == "builtin"
+                    and rule_context
+                    and rule_context.get("source") == "tool_set"
+                )
+                if not config and not set_only_builtin:
                     logger.warning(
                         f"No tool configuration found for {tool_name} ({tool_source}), "
                         "creating config for approval tracking"
@@ -632,7 +637,8 @@ async def require_approval(
                         # Approval tracking must not turn a default into a tool rule.
                         approval_workflow_id=None
                         if rule_context
-                        and rule_context.get("source") == "unknown_tools_default"
+                        and rule_context.get("source")
+                        in {"tool_set", "unknown_tools_default"}
                         else workflow_id,
                         mcp_server_id=mcp_server_id,
                         upstream_name=upstream_name,
@@ -862,7 +868,7 @@ async def require_approval(
                     approval_request = await approval_service.create_and_notify(
                         request_id=waiting_request_id,
                         account_id=account_id,
-                        tool_configuration_id=config.id,
+                        tool_configuration_id=config.id if config else None,
                         approval_workflow=workflow,
                         tool_name=tool_name,
                         tool_args=arguments,

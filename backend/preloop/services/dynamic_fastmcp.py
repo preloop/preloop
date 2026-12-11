@@ -3419,6 +3419,22 @@ async def proxied_tool_wrapper({params_str}):
             from preloop.models.db.session import get_async_db_session
             from preloop.services.policy_evaluator import evaluate_policy_async
 
+            set_details = {}
+            set_action = "allow"
+            if user_context.tool_surface is not None:
+                set_action, set_name, set_rule = user_context.tool_surface.decision(
+                    uuid.UUID(snapshot.client_config["server_id"])
+                    if snapshot
+                    else None,
+                    snapshot.upstream_name if snapshot else name,
+                )
+                set_details = {
+                    "tool_set": set_name,
+                    "tool_set_rule": set_rule,
+                    "tool_set_decision": set_action,
+                }
+                if set_action == "deny":
+                    return await _refuse(f"Access denied by {set_name}: {set_rule}")
             async with get_async_db_session() as db:
                 _policy_decision = await evaluate_policy_async(
                     db=db,
@@ -3465,6 +3481,7 @@ async def proxied_tool_wrapper({params_str}):
                     },
                     correlation_id=correlation_id,
                     extra_details={
+                        **set_details,
                         "runtime_session_id": user_context.runtime_session_id,
                         "runtime_principal_type": user_context.runtime_principal_type,
                         "runtime_principal_id": user_context.runtime_principal_id,
@@ -3499,6 +3516,17 @@ async def proxied_tool_wrapper({params_str}):
                     lambda: _resolve_approval_workflow_id(user_context.account_id, None)
                 )
                 reason = "Resource owner requires consumer approval"
+            set_requires_approval = (
+                set_action == "require_approval" and action == "allow"
+            )
+            if set_requires_approval and not (
+                args_outcome and args_outcome.action == "require_approval"
+            ):
+                action = "require_approval"
+                approval_workflow_id = await run_db_off_loop(
+                    lambda: _resolve_approval_workflow_id(user_context.account_id, None)
+                )
+                reason = f"{set_name} requires approval for {set_rule}"
             matched_rule_description = reason
 
             logger.info(
@@ -3518,7 +3546,16 @@ async def proxied_tool_wrapper({params_str}):
                 # future caller) may patch the evaluator with a plain tuple;
                 # a missing snapshot must read as "not recorded", never raise
                 # on the enforcement path.
-                _rule_context_var.set(getattr(_policy_decision, "rule_context", None))
+                _rule_context_var.set(
+                    {
+                        "source": "tool_set",
+                        "decision": action,
+                        "rule_name": reason,
+                        **set_details,
+                    }
+                    if set_requires_approval
+                    else getattr(_policy_decision, "rule_context", None)
+                )
                 if approval_workflow_id:
                     # Store the workflow_id so require_approval() in the tool
                     # wrapper picks it up instead of relying on the legacy
@@ -3573,6 +3610,37 @@ async def proxied_tool_wrapper({params_str}):
                     {**(args_outcome.rule_context() or {}), "target": "tool.args"}
                 )
             else:
+                _rule_workflow_id_var.set(None)
+                _rule_context_var.set(None)
+
+            if set_details and _rule_workflow_id_var.get(None):
+                _rule_context_var.set(
+                    {
+                        **(_rule_context_var.get(None) or {}),
+                        **set_details,
+                        "tool_set_caller": user_context.set_approval_caller(),
+                    }
+                )
+
+            # Some built-ins (including approval polling) have no wrapper gate.
+            # Hold the original invocation so any subsequent tool-specific workflow
+            # still runs with its original arguments and caller.
+            if set_details and _rule_workflow_id_var.get(None) and snapshot is None:
+                from preloop.services.approval_helper import require_approval
+
+                approved, message = await require_approval(
+                    tool_name=name,
+                    tool_source="builtin",
+                    account_id=user_context.account_id,
+                    arguments=arguments,
+                    workflow_id=_rule_workflow_id_var.get(None),
+                    correlation_id=correlation_id,
+                    justification=justification,
+                    rule_context=_rule_context_var.get(None),
+                    original_call_only=True,
+                )
+                if not approved:
+                    return await _refuse(message or "Tool set approval declined")
                 _rule_workflow_id_var.set(None)
                 _rule_context_var.set(None)
 
@@ -3737,7 +3805,16 @@ async def proxied_tool_wrapper({params_str}):
                         policy_decision=None,
                         # The access rule the evaluator matched for this
                         # call, as on its policy_* row (same correlation_id).
-                        rule_matched=matched_rule_description,
+                        rule_matched=(
+                            f"{set_name}: {set_rule} ({set_action})"
+                            + (
+                                f" · {matched_rule_description}"
+                                if matched_rule_description
+                                else ""
+                            )
+                            if set_details
+                            else matched_rule_description
+                        ),
                         correlation_id=correlation_id,
                         runtime_session_id=user_context.runtime_session_id,
                         runtime_principal_type=user_context.runtime_principal_type,
@@ -4799,23 +4876,21 @@ async def proxied_tool_wrapper({params_str}):
             from preloop.models.db.session import get_session_factory
 
             with get_session_factory()() as db:
-                if snapshot is None:
-                    server = (
-                        _resolve_proxied_tool_server(db, caller.account_id, name)
-                        if surface.enabled
-                        else None
-                    )
+                server_id, upstream = None, name
+                if snapshot is not None:
+                    server_id = uuid.UUID(snapshot.client_config["server_id"])
+                    upstream = snapshot.upstream_name
+                elif surface.enabled:
+                    server = _resolve_proxied_tool_server(db, caller.account_id, name)
                     if server:
-                        allowed = surface.allows(
-                            server.id, _upstream_tool_name(server.tool_prefix, name)
-                        )
-                    else:
-                        allowed = any(
-                            tool["name"] == name for tool in BUILTIN_TOOLS
-                        ) and surface.allows(None, name)
-                    if allowed:
-                        return True
-                record_denial(db, caller, name)
+                        server_id = server.id
+                        upstream = _upstream_tool_name(server.tool_prefix, name)
+                decision, set_name, rule = surface.decision(server_id, upstream)
+                if decision != "deny" and (
+                    server_id or any(tool["name"] == name for tool in BUILTIN_TOOLS)
+                ):
+                    return True
+                record_denial(db, caller, name, set_name, rule)
                 return False
 
         if await asyncio.to_thread(check):
@@ -5430,7 +5505,12 @@ def create_user_context_from_scope(scope: dict) -> Optional[UserContext]:
             )
         try:
             user_context.tool_surface = tool_sets.resolve(
-                db, user.account_id, bound_id, scope.get("preloop.tool_set_slug")
+                db,
+                user.account_id,
+                bound_id,
+                scope.get("preloop.tool_set_slug"),
+                user_id=user.id,
+                agent_id=user_context.managed_agent_id,
             )
         except LookupError:
             user_context.tool_surface = tool_sets.ToolSurface(False, False, frozenset())

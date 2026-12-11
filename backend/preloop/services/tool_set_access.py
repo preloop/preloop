@@ -22,7 +22,13 @@ from preloop.services.dynamic_mcp_server import UserContext
 logger = logging.getLogger(__name__)
 
 
-def record_denial(db: Session, caller: UserContext, name: str) -> None:
+def record_denial(
+    db: Session,
+    caller: UserContext,
+    name: str,
+    set_name: str | None = None,
+    rule: str | None = None,
+) -> None:
     """Record the denied tool and authenticated credential without its arguments."""
     crud_audit_log.log_action(
         db,
@@ -34,6 +40,11 @@ def record_denial(db: Session, caller: UserContext, name: str) -> None:
         status="declined",
         details={
             "decision": "deny",
+            "tool_set": set_name,
+            "tool_set_rule": rule,
+            "runtime_principal_name": caller.runtime_principal_name,
+            "managed_agent_id": caller.managed_agent_id,
+            "tool_name": name[:255],
             "reason_code": "tool_set_denied",
             "api_key_id": caller.api_key_id,
             "client_id": caller.oauth_client_id,
@@ -109,6 +120,7 @@ def recheck_after_approval(
 ) -> bool:
     """Intersect the active binding and endpoint with the specific approved route."""
     with get_session_factory()() as db:
+        set_name = rule = None
         try:
             account_id = UUID(caller.account_id)
             bound_id = None
@@ -134,7 +146,18 @@ def recheck_after_approval(
                     caller.oauth_client_id,
                     caller.oauth_token_id,
                 )
-            surface = tool_sets.resolve(db, account_id, bound_id, caller.tool_set_slug)
+            surface = tool_sets.resolve(
+                db,
+                account_id,
+                bound_id,
+                caller.tool_set_slug,
+                user_id=UUID(caller.user_id) if caller.user_id else None,
+                agent_id=caller.managed_agent_id,
+            )
+            if surface:
+                _, set_name, rule = surface.decision(
+                    UUID(server_id) if server_id else None, upstream_name or name
+                )
             if source == "builtin" and server_id is None:
                 if (
                     surface is None or surface.allows(None, name)
@@ -162,7 +185,7 @@ def recheck_after_approval(
         except (HTTPException, ValueError, LookupError, SQLAlchemyError):
             db.rollback()
         try:
-            record_denial(db, caller, name)
+            record_denial(db, caller, name, set_name, rule)
         except SQLAlchemyError:
             logger.error("Could not record tool-set refusal after approval")
         return False

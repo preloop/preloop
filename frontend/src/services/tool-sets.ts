@@ -6,6 +6,25 @@ export interface SetMember {
   tool_name: string | null;
 }
 
+export interface SetRule extends SetMember {
+  decision: 'allow' | 'deny' | 'require_approval';
+}
+
+export interface Caller {
+  kind: 'users' | 'teams' | 'agents' | 'keys' | 'clients';
+  id: string;
+  user_id: string | null;
+  name: string;
+  tool_set_id: string | null;
+}
+
+export function bindingPath(caller: Caller): string {
+  const id = encodeURIComponent(caller.id);
+  if (caller.kind === 'keys') return '/keys/' + id;
+  if (caller.kind === 'clients') return '/clients/' + caller.user_id + '/' + id;
+  return '/principals/' + caller.kind + '/' + id;
+}
+
 export interface SetInput {
   name: string;
   slug: string;
@@ -13,6 +32,8 @@ export interface SetInput {
   enabled: boolean;
   include_builtins: boolean;
   members: SetMember[];
+  read_only?: boolean;
+  rules?: SetRule[];
 }
 
 export interface ToolSet extends SetInput {
@@ -21,11 +42,11 @@ export interface ToolSet extends SetInput {
 }
 
 export function toolSetRequest<T>(): Promise<T>;
-export function toolSetRequest(
+export function toolSetRequest<T = void>(
   path: string,
   method: string,
   body?: unknown
-): Promise<void>;
+): Promise<T>;
 export async function toolSetRequest(
   path = '',
   method = 'GET',

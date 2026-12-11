@@ -457,6 +457,67 @@ def test_key_and_client_wire_boundaries(
         )
         assert names("/mcp/v1", token) == original
 
+        investigate = admin_client.post(
+            ROOT,
+            json={
+                **form,
+                "name": "Investigate",
+                "slug": "investigate",
+                "read_only": True,
+            },
+        )
+        assert investigate.status_code == 201
+        agent = admin_client.post(
+            "/api/v1/agents",
+            json={
+                "display_name": "Investigation worker",
+                "owner_user_id": str(test_user.id),
+                "tool_set_id": investigate.json()["id"],
+            },
+        )
+        assert agent.status_code == 201
+        agent_id = agent.json()["id"]
+        credentials = f"/api/v1/agents/{agent_id}/credentials"
+        key_response = admin_client.post(
+            credentials, json={"name": "Investigation key"}
+        )
+        assert key_response.status_code == 201
+        issued = key_response.json()
+        key_id = issued["credential"]["api_key_id"]
+        refusal = rpc("/mcp/v1", "tools/call", issued["token"], "desk_read")["result"]
+        assert refusal["isError"] and "tool_set_denied" in refusal["content"][0]["text"]
+        upstream.call_tool.assert_awaited_once()
+        denials = crud_audit_log.get_by_account(
+            db_session, account_id=test_user.account_id, reason_code="tool_set_denied"
+        )
+        agent_rows = [
+            row for row in denials if row.details.get("managed_agent_id") == agent_id
+        ]
+        assert len(agent_rows) == 1
+        assert agent_rows[0].details["runtime_principal_name"] == "Investigation worker"
+        assert agent_rows[0].details["tool_set"] == "Investigate"
+        assert agent_rows[0].details["tool_set_rule"] == "Read-only"
+        # A credential-specific assignment also applies when the identity is unbound.
+        assert (
+            admin_client.put(
+                f"{ROOT}/principals/agents/{agent_id}", json={"tool_set_id": None}
+            ).status_code
+            == 204
+        )
+        assert "desk_read" in names("/mcp/v1", issued["token"])
+        bind = admin_client.put(f"{ROOT}/keys/{key_id}", json={"tool_set_id": set_id})
+        assert bind.status_code == 204
+        listed_key = admin_client.get(credentials).json()[0]
+        assert (listed_key["tool_set_id"], listed_key["tool_set_name"]) == (
+            set_id,
+            "Support",
+        )
+        assert names("/mcp/v1", issued["token"]) == set()
+        assert rpc("/mcp/v1", "tools/call", issued["token"], "desk_read")["result"][
+            "isError"
+        ]
+        upstream.call_tool.assert_awaited_once()
+
 
 def test_held_approval_rechecks_binding_and_route(
     admin_client: TestClient,
@@ -610,3 +671,247 @@ async def test_unbound_builtin_enablement_rechecked_after_approval(
         assert "disabled" in await mcp._approval_replay_denial(
             caller.account_id, disabled, {}
         )
+
+
+def test_set_rules_intersect_members_and_teams(
+    admin_client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+) -> None:
+    """Team membership restricts both human endpoints and explicitly assigned keys."""
+    from preloop.models.crud import crud_team
+
+    local = server(db_session, test_user)
+    route = {"mcp_server_id": str(local.id), "tool_name": "read"}
+    member_set = admin_client.post(
+        ROOT,
+        json={
+            "name": "Support",
+            "slug": "support",
+            "members": [route],
+            "rules": [{**route, "decision": "allow"}],
+        },
+    ).json()["id"]
+    team_set = admin_client.post(
+        ROOT,
+        json={
+            "name": "Investigation",
+            "slug": "investigation",
+            "members": [route],
+            "rules": [{**route, "decision": "require_approval"}],
+        },
+    ).json()["id"]
+    team = crud_team.create(
+        db_session, obj_in={"account_id": test_user.account_id, "name": "Analysts"}
+    )
+    crud_team.add_member(db_session, team_id=team.id, user_id=test_user.id)
+    for kind, subject, set_id in (
+        ("users", test_user.id, member_set),
+        ("teams", team.id, team_set),
+    ):
+        assert (
+            admin_client.put(
+                f"{ROOT}/principals/{kind}/{subject}", json={"tool_set_id": set_id}
+            ).status_code
+            == 204
+        )
+    assert (
+        admin_client.put(
+            f"{ROOT}/principals/users/{test_viewer_user.id}",
+            json={"tool_set_id": member_set},
+        ).status_code
+        == 404
+    )
+    for binding, slug in ((None, None), (UUID(member_set), "support")):
+        surface = tool_sets.resolve(
+            db_session, test_user.account_id, binding, slug, user_id=test_user.id
+        )
+        assert surface.decision(local.id, "read") == (
+            "require_approval",
+            "Investigation",
+            "read",
+        )
+    assert admin_client.delete(f"{ROOT}/{team_set}").status_code == 409
+    crud_team.remove_member(db_session, team_id=team.id, user_id=test_user.id)
+    assert (
+        tool_sets.resolve(
+            db_session, test_user.account_id, None, None, user_id=test_user.id
+        ).decision(local.id, "read")[0]
+        == "allow"
+    )
+
+
+def test_read_only_agent_identity_and_policy_roundtrip(
+    admin_client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+) -> None:
+    """Audit the assigned identity and keep its limit when importing portable YAML."""
+    import yaml
+    from preloop.api.auth.jwt import _authenticate_with_api_key
+    from preloop.services.policy.loader import (
+        PolicyApplier,
+        export_current_policy,
+        export_policy_to_yaml,
+    )
+    from preloop.services.policy.schema import PolicyDocument
+
+    local = server(db_session, test_user)
+    form = {
+        "name": "Investigate",
+        "slug": "investigate",
+        "read_only": True,
+        "members": [{"mcp_server_id": str(local.id)}],
+        "rules": [
+            {"mcp_server_id": str(local.id), "tool_name": "read", "decision": "allow"}
+        ],
+    }
+    set_id = admin_client.post(ROOT, json=form).json()["id"]
+    values = {
+        "display_name": "Investigation worker",
+        "owner_user_id": str(test_user.id),
+        "tool_set_id": set_id,
+    }
+    assert (
+        admin_client.post(
+            "/api/v1/agents", json={**values, "owner_user_id": str(test_viewer_user.id)}
+        ).status_code
+        == 404
+    )
+    result = admin_client.post("/api/v1/agents", json=values)
+    assert result.status_code == 201
+    agent_id = result.json()["id"]
+    result = admin_client.post(
+        f"/api/v1/agents/{agent_id}/credentials", json={"name": "Agent key"}
+    )
+    assert result.status_code == 201
+    issued = result.json()
+    key = crud_api_key.get_by_key(db_session, key=issued["token"])
+    actor = _authenticate_with_api_key(db_session, key, allow_managed_agent=True)
+    assert actor.id is None and actor.username == values["display_name"]
+    assert str(actor.principal_id) == agent_id
+    choices = admin_client.get(f"{ROOT}/callers").json()
+    assert any(c["id"] == agent_id and c["tool_set_id"] == set_id for c in choices)
+    assert issued["token"] not in str(choices)
+    exported = yaml.safe_load(
+        export_policy_to_yaml(export_current_policy(db_session, test_user.account_id))
+    )
+    portable = exported["tool_sets"][0]
+    assert portable["members"] == [{"server": "Support"}]
+    assert portable["rules"] == [
+        {"server": "Support", "tool_name": "read", "decision": "allow"}
+    ]
+    assert agent_id not in str(portable)
+    portable["name"] = "Read-only investigation"
+    policy = PolicyDocument.model_validate(
+        {"metadata": {"name": "Tools"}, "tool_sets": [portable]}
+    )
+    applied = PolicyApplier(
+        db_session, test_user.account_id, actor_id=test_user.id
+    ).apply(policy)
+    assert applied.success, applied.errors
+
+    def surface() -> tool_sets.ToolSurface:
+        resolved = tool_sets.resolve(
+            db_session, test_user.account_id, None, None, agent_id=actor.principal_id
+        )
+        assert resolved
+        return resolved
+
+    assert surface().decision(local.id, "read") == (
+        "deny",
+        portable["name"],
+        "Read-only",
+    )
+    for hint, expected in (
+        (True, True),
+        ("true", False),
+        (False, False),
+        (None, False),
+    ):
+        crud_mcp_tool.replace_inventory(
+            db_session,
+            server_id=local.id,
+            tools=[
+                dict(
+                    name="read",
+                    description="Read",
+                    input_schema={},
+                    annotations={"readOnlyHint": hint} if hint is not None else None,
+                    discovered_at="2026-12-11",
+                )
+            ],
+        )
+        db_session.commit()
+        assert surface().allows(local.id, "read") is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("set_action", "account_action", "gate"),
+    [
+        ("allow", "deny", False),
+        ("allow", "require_approval", True),
+        ("deny", "allow", False),
+        ("require_approval", "deny", False),
+        ("require_approval", "allow", True),
+        ("require_approval", "require_approval", True),
+    ],
+)
+async def test_set_decisions_before_builtin_dispatch(
+    set_action: str,
+    account_action: str,
+    gate: bool,
+    test_user: models.User,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Set denials short-circuit policy and an approved set cannot weaken an account."""
+    from fastmcp import FastMCP
+    from fastmcp.tools import Tool
+    from preloop.models.db import session
+    from preloop.services import approval_helper, dynamic_fastmcp, policy_evaluator
+
+    name = "get_approval_status"
+    caller = UserContext(str(test_user.id), str(test_user.account_id), "member")
+    caller.tool_surface = tool_sets.ToolSurface(
+        True, True, frozenset(), "Support", rules={(None, name): set_action}
+    )
+    server = DynamicFastMCP("fixture")
+    server.set_user_context_provider(lambda: caller)
+    factory = session.get_session_factory()
+    monkeypatch.setattr(dynamic_fastmcp, "get_db", lambda: iter([factory()]))
+    monkeypatch.setattr(
+        session, "get_session_factory", lambda: lambda: nullcontext(db_session)
+    )
+    monkeypatch.setattr(
+        server, "list_tools", AsyncMock(return_value=[Tool(name=name, parameters={})])
+    )
+    workflow_id = str(uuid4())
+    account_workflow = str(uuid4())
+    policy = AsyncMock(
+        return_value=(
+            account_action,
+            account_workflow if account_action == "require_approval" else None,
+            "Account rule",
+        )
+    )
+    monkeypatch.setattr(policy_evaluator, "evaluate_policy_async", policy)
+    monkeypatch.setattr(
+        dynamic_fastmcp, "_resolve_approval_workflow_id", lambda *_: workflow_id
+    )
+    hold = AsyncMock(return_value=(False, "Approval declined"))
+    monkeypatch.setattr(approval_helper, "require_approval", hold)
+    dispatch = AsyncMock()
+    monkeypatch.setattr(FastMCP, "call_tool", dispatch)
+    result = await server.call_tool(name, {})
+    assert result.is_error
+    assert policy.await_count == int(set_action != "deny")
+    assert hold.await_count == int(gate)
+    if gate:
+        assert hold.await_args.kwargs["workflow_id"] == (
+            account_workflow if account_action == "require_approval" else workflow_id
+        )
+    dispatch.assert_not_awaited()
