@@ -956,7 +956,7 @@ make lint
 
 The `Discovery platform parity` workflow runs discovery, profile and harness
 inventory, report builders, and unattended enrollment fixtures on Linux and
-macOS when selected by CI. The idle-gated nightly adds Windows discovery
+macOS when selected by CI. The scheduled nightly adds Windows discovery
 parity, both Windows CLI test shards, and Windows security tests. The parity
 workflow downloads dependencies before compiling offline, then runs the
 test binary with external networking blocked (Linux network namespace, macOS

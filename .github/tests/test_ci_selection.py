@@ -107,7 +107,7 @@ def test_full_event_never_inherits_pr_filters(event: str, ref: str) -> None:
 
 
 def test_nightly_enables_windows_tests() -> None:
-    """The idle-gated dispatch enables Windows even on a docs-only tree."""
+    """The nightly dispatch enables Windows even on a docs-only tree."""
     result = select(
         ["docs/index.md"],
         POLICY,

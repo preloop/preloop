@@ -154,6 +154,22 @@ def test_direct_selection_jobs_accept_a_skipped_transitive_main_gate() -> None:
         assert "needs.changes.result == 'success'" in job["if"]
 
 
+def test_main_matrix_publishes_actual_codeql_size_and_gate_failures_explain_skip() -> (
+    None
+):
+    """Measure the CodeQL fan-out and report selection failures before artifact access."""
+    codeql = workflow("codeql.yml")["jobs"]["changes"]["steps"]
+    matrix = next(step for step in codeql if step.get("id") == "out")
+    assert "count={len(include)}" in matrix["run"]
+    assert (
+        codeql[-1]["name"]
+        == "Record main CodeQL matrix size (${{ steps.out.outputs.count }})"
+    )
+    ci_steps = workflow("ci.yml")["jobs"]["ci"]["steps"]
+    assert ci_steps[0]["if"] == "needs.changes.result != 'success'"
+    assert "Settle main CI" in ci_steps[0]["run"]
+
+
 def test_parallel_pr_work_keeps_fast_cancellation() -> None:
     """Speculative suites start from selection and keep the fast merge gate."""
     jobs = workflow("ci.yml")["jobs"]

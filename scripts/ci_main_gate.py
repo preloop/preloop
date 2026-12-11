@@ -36,24 +36,11 @@ def keep_running(jobs: list[dict[str, Any]]) -> bool:
 
     # Jobs behind needs may be absent from the REST list until fan-out. Wait
     # until both routing phases and the CodeQL analysis jobs are visible.
-    names = {job["name"] for job in completed}
-    if "CI Fast" not in names:
+    by_name = {job["name"]: job for job in completed}
+    if "CI Fast" not in by_name or "Pick backend and frontend runners" not in by_name:
         return False
-    picker = next(
-        (
-            job
-            for job in completed
-            if job["name"] == "Pick backend and frontend runners"
-        ),
-        None,
-    )
-    if picker is None:
+    if len(work) != len(jobs) and not matrices_visible(by_name, work):
         return False
-    if len(work) != len(jobs):
-        if not matrices_visible(picker, work):
-            return False
-        if sum(job["name"].startswith("full-codeql / Analyze (") for job in work) != 4:
-            return False
 
     count = sum(job["conclusion"] != "skipped" for job in completed)
     total = sum(job["conclusion"] != "skipped" for job in work)
@@ -65,25 +52,37 @@ def keep_running(jobs: list[dict[str, Any]]) -> bool:
     return 100 * count >= KEEP_PERCENT * total
 
 
-def matrices_visible(picker: dict[str, Any], jobs: list[dict[str, Any]]) -> bool:
-    """Require the scheduled number of shards before trusting progress."""
+def recorded_sizes(job: dict[str, Any], pattern: str) -> tuple[int, ...]:
+    """Read counts from a unique, successful GitHub-evaluated step name."""
     sizes = [
-        match.groups()
-        for step in picker["steps"]
+        tuple(map(int, match.groups()))
+        for step in job.get("steps", [])
         if step["conclusion"] == "success"
-        and (
-            match := re.fullmatch(
-                r"Record main matrix sizes \((\d+)/(\d+)\)", step["name"]
-            )
-        )
+        and (match := re.fullmatch(pattern, step["name"]))
     ]
-    if len(sizes) != 1:
+    return sizes[0] if len(sizes) == 1 else ()
+
+
+def matrices_visible(
+    completed: dict[str, dict[str, Any]], jobs: list[dict[str, Any]]
+) -> bool:
+    """Require the scheduled number of shards before trusting progress."""
+    tests = recorded_sizes(
+        completed["Pick backend and frontend runners"],
+        r"Record main matrix sizes \((\d+)/(\d+)\)",
+    )
+    codeql = recorded_sizes(
+        completed.get("full-codeql / Detect changed paths", {}),
+        r"Record main CodeQL matrix size \((\d+)\)",
+    )
+    if not tests or not codeql:
         return False
-    backend, frontend = map(int, sizes[0])
+    backend, frontend = tests
     browser = max(0, frontend - 1)  # The frontend matrix includes its base build.
     names = {job["name"] for job in jobs}
     return (
-        all(
+        sum(name.startswith("full-codeql / Analyze (") for name in names) == codeql[0]
+        and all(
             f"Backend Tests ({index}/{backend})" in names
             for index in range(1, backend + 1)
         )
@@ -227,44 +226,66 @@ class GitHub:
                 raise
 
 
+def retryable(error: Exception) -> bool:
+    """Allow transient network, service and rate-limit failures to retry."""
+    if isinstance(error, HTTPError):
+        headers = error.headers or {}
+        rate_limited = error.code == 403 and (
+            "Retry-After" in headers or headers.get("X-RateLimit-Remaining") == "0"
+        )
+        return error.code in {408, 429} or 500 <= error.code < 600 or rate_limited
+    return isinstance(error, OSError)
+
+
 def main() -> None:
     """Hold only the hosted control job while main settles."""
     api = GitHub()
     current = int(os.environ["GITHUB_RUN_ID"])
     head = os.environ["GITHUB_SHA"]
-    created_at = api.request(f"actions/runs/{current}")["created_at"]
-    pushed = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
     settle = settle_window(os.environ.get("CI_MAIN_SETTLE_MINUTES", ""))
     print(
         f"Waiting for {settle.total_seconds() / 60:g} quiet minutes on main.",
         flush=True,
     )
     cancelled: set[tuple[int, int]] = set()
+    pushed = None
     while True:
         try:
+            if pushed is None:
+                created_at = api.request(f"actions/runs/{current}")["created_at"]
+                pushed = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
             latest = api.tip()
             busy = latest == head and api.busy(current, head, cancelled)
             if latest == head:
                 latest = api.tip()
+            decision = decide(
+                datetime.now(timezone.utc), pushed, settle, head, latest, busy
+            )
+            if decision == "superseded":
+                print("A newer main commit owns the settle window.", flush=True)
+                api.cancel(current)
         except (OSError, KeyError, ValueError, TypeError) as exc:
+            detail = (
+                f"HTTP {exc.code}" if isinstance(exc, HTTPError) else type(exc).__name__
+            )
+            if not retryable(exc):
+                raise SystemExit(
+                    f"Main CI gate could not verify or update state ({detail})."
+                ) from None
             print(
-                f"::warning::Main CI state unavailable ({type(exc).__name__}); retrying.",
+                f"::warning::Main CI state unavailable ({detail}); retrying.",
                 flush=True,
             )
-            time.sleep(POLL_SECONDS)
-            continue
-        decision = decide(
-            datetime.now(timezone.utc), pushed, settle, head, latest, busy
-        )
-        if decision == "release":
-            print("Main has settled and CI is idle.", flush=True)
-            return
-        if decision == "superseded":
-            print("A newer main commit owns the settle window.", flush=True)
-            api.cancel(current)
-            # Do not let a delayed cancellation turn a waiter into a green run.
-            time.sleep(POLL_SECONDS)
-            raise SystemExit("Superseded main waiter did not stop after cancellation")
+        else:
+            if decision == "release":
+                print("Main has settled and CI is idle.", flush=True)
+                return
+            if decision == "superseded":
+                # Do not let a delayed cancellation turn a waiter into a green run.
+                time.sleep(POLL_SECONDS)
+                raise SystemExit(
+                    "Superseded main waiter did not stop after cancellation"
+                )
         time.sleep(POLL_SECONDS)
 
 

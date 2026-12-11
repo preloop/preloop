@@ -472,6 +472,30 @@ def test_main_looks_up_the_merged_pr_head_beyond_the_recent_run_window() -> None
     assert reuse.find_main_reuse(api, 9, TREE, NOW, source_head="2" * 40) == {}
 
 
+def test_full_main_rerun_does_not_replace_failed_tests_with_pr_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An explicit full rerun must reach the suite that failed on main."""
+
+    def unexpected_git(*args: str) -> bytes:
+        pytest.fail("A full main rerun must skip the reuse lookup")
+
+    monkeypatch.setattr(reuse, "git", unexpected_git)
+    assert (
+        reuse.plan(
+            {},
+            {
+                "GITHUB_REPOSITORY": "o/r",
+                "GITHUB_EVENT_NAME": "push",
+                "GITHUB_REF": "refs/heads/main",
+                "GITHUB_RUN_ATTEMPT": "2",
+            },
+            TREE,
+        )
+        == {}
+    )
+
+
 def test_main_reuse_reads_past_the_first_job_page(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

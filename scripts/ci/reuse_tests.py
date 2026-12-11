@@ -495,6 +495,8 @@ def plan(event: dict[str, Any], env: dict[str, str], digest: str) -> dict[str, s
         env.get("GITHUB_EVENT_NAME") == "push"
         and env.get("GITHUB_REF") == "refs/heads/main"
     ):
+        if env.get("GITHUB_RUN_ATTEMPT", "1") != "1":
+            return {}
         try:
             tree = git("rev-parse", "HEAD^{tree}").decode().strip()
             _, *parents = git("rev-list", "--parents", "-1", "HEAD").decode().split()

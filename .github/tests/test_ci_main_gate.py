@@ -4,6 +4,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError, URLError
 
 import pytest
 
@@ -52,15 +53,17 @@ def workload() -> list[dict[str, Any]]:
     """Construct ten workload jobs, seven completed, after both fan-outs."""
     picker = job("Pick backend and frontend runners")
     picker["steps"] = [job("Record main matrix sizes (2/0)")]
+    codeql = job("full-codeql / Detect changed paths")
+    codeql["steps"] = [job("Record main CodeQL matrix size (3)")]
     return [
         job(gate.GATE),
         job("Detect changed paths"),
         job("CI Fast"),
         picker,
+        codeql,
         job("full-codeql / Analyze (actions)"),
         job("full-codeql / Analyze (go)"),
         job("full-codeql / Analyze (python)"),
-        job("full-codeql / Analyze (javascript-typescript)"),
         job("Backend Tests (1/2)", None),
         job("Backend Tests (2/2)", None),
         job("CI", None),
@@ -136,3 +139,69 @@ def test_push_retry_counts_reused_jobs_and_the_current_shard(
 
     monkeypatch.setattr(api, "pages", pages)
     assert gate.classify_push(api.push_jobs(10, 2)) == "healthy"
+
+
+def test_codeql_matrix_size_comes_from_the_workflow_run() -> None:
+    jobs = workload()
+    jobs[4]["steps"] = [job("Record main CodeQL matrix size (4)")]
+    assert not gate.keep_running(jobs)
+    jobs.append(job("full-codeql / Analyze (javascript-typescript)"))
+    assert gate.keep_running(jobs)
+
+
+class GateAPI:
+    """Stub startup, supersession, and cancellation for the control loop."""
+
+    def __init__(self, *, transient: bool = False, forbidden: bool = False) -> None:
+        self.transient = transient
+        self.forbidden = forbidden
+        self.lookups = 0
+        self.cancellations: list[int] = []
+
+    def request(self, path: str) -> dict[str, Any]:
+        assert path == "actions/runs/10"
+        self.lookups += 1
+        if self.transient and self.lookups == 1:
+            raise URLError("temporary network error")
+        return {"created_at": MERGED.isoformat()}
+
+    def tip(self) -> str:
+        return "newer-main"
+
+    def cancel(self, run_id: int) -> None:
+        self.cancellations.append(run_id)
+        if self.forbidden:
+            raise HTTPError("https://example.com", 403, "forbidden", {}, None)
+
+
+def patch_gate_main(monkeypatch: pytest.MonkeyPatch, api: GateAPI) -> list[int]:
+    """Supply a mock API and capture retries without sleeping."""
+    slept: list[int] = []
+    monkeypatch.setattr(gate, "GitHub", lambda: api)
+    monkeypatch.setattr(gate.time, "sleep", slept.append)
+    monkeypatch.setenv("GITHUB_RUN_ID", "10")
+    monkeypatch.setenv("GITHUB_SHA", "superseded-main")
+    return slept
+
+
+def test_main_retries_transient_startup_and_cancels_the_superseded_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api = GateAPI(transient=True)
+    slept = patch_gate_main(monkeypatch, api)
+    with pytest.raises(SystemExit, match="Superseded main waiter"):
+        gate.main()
+    assert api.lookups == 2
+    assert api.cancellations == [10]
+    assert slept == [gate.POLL_SECONDS, gate.POLL_SECONDS]
+
+
+def test_main_fails_promptly_when_cancellation_is_forbidden(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api = GateAPI(forbidden=True)
+    slept = patch_gate_main(monkeypatch, api)
+    with pytest.raises(SystemExit, match="HTTP 403"):
+        gate.main()
+    assert api.cancellations == [10]
+    assert slept == []

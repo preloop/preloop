@@ -184,12 +184,12 @@ jobs:
         run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
 
       # A PR reuses its own identical-tree passes. A `main` push reuses the
-      # approved PR run whose merge candidate had this exact tree and base.
+      # approved PR run whose merge candidate had this exact tree.
       - name: Find successful identical-input tests
         id: reuse
         if: >-
           (github.event_name == 'pull_request' && steps.out.outputs.full != 'true') ||
-          (github.event_name == 'push' && github.ref == 'refs/heads/main')
+          (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1)
         env:
           GH_TOKEN: ${{ github.token }}
           # The planner always comes from trusted code: the PR's base, or the
@@ -1889,6 +1889,11 @@ jobs:
       - test-browser-profile
       - cli-vuln-scan
     steps:
+      - name: Require CI selection
+        if: needs.changes.result != 'success'
+        run: |
+          echo "::error::CI selection did not complete. See Detect changed paths and Settle main CI."
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
