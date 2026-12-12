@@ -67,6 +67,10 @@ export class WebhooksView extends LitElement {
   @state()
   private deliveries: WebhookDelivery[] = [];
 
+  @state() private deliveryError = false;
+  @state() private refreshingDeliveries = false;
+  private deliveryRequest = 0;
+
   @state()
   private catalogue: WebhookCatalogue | null = null;
 
@@ -108,15 +112,14 @@ export class WebhooksView extends LitElement {
   private async load() {
     this.loading = true;
     this.error = null;
+    void this.refreshDeliveries();
     try {
-      const [catalogue, endpoints, deliveries] = await Promise.all([
+      const [catalogue, endpoints] = await Promise.all([
         getWebhookCatalogue(),
         getWebhookEndpoints(),
-        getWebhookDeliveries({ limit: 20 }),
       ]);
       this.catalogue = catalogue;
       this.endpoints = endpoints;
-      this.deliveries = deliveries;
     } catch (err) {
       this.error =
         err instanceof Error ? err.message : 'Failed to load webhooks';
@@ -125,12 +128,18 @@ export class WebhooksView extends LitElement {
     }
   }
 
-  private async refreshDeliveries() {
+  private async refreshDeliveries(): Promise<void> {
+    const request = ++this.deliveryRequest;
+    this.refreshingDeliveries = true;
     try {
-      this.deliveries = await getWebhookDeliveries({ limit: 20 });
+      const deliveries = await getWebhookDeliveries({ limit: 20 });
+      if (request !== this.deliveryRequest) return;
+      this.deliveries = deliveries;
+      this.deliveryError = false;
     } catch {
-      // The delivery log is secondary: a failed refresh must not blank the
-      // endpoint list the operator came here for.
+      if (request === this.deliveryRequest) this.deliveryError = true;
+    } finally {
+      if (request === this.deliveryRequest) this.refreshingDeliveries = false;
     }
   }
 
@@ -515,6 +524,20 @@ export class WebhooksView extends LitElement {
   }
 
   private renderDeliveries() {
+    if (this.deliveryError) {
+      return html`<sl-alert variant="warning" open role="alert">
+        Delivery history unavailable. Endpoint settings are still available.
+        <sl-button
+          size="small"
+          ?loading=${this.refreshingDeliveries}
+          @click=${this.refreshDeliveries}
+          >Retry deliveries</sl-button
+        >
+      </sl-alert>`;
+    }
+    if (this.refreshingDeliveries && !this.deliveries.length) {
+      return html`<p role="status">Loading deliveries…</p>`;
+    }
     if (this.deliveries.length === 0) {
       return html`<p class="empty-state">
         ${

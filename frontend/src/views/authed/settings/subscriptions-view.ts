@@ -77,6 +77,48 @@ export class SubscriptionsView extends LitElement {
     consoleDialogStyles,
     unsafeCSS(consoleStyles),
     css`
+      .table-card::part(body) {
+        overflow-x: auto;
+      }
+      @media (max-width: 760px) {
+        .styled-table,
+        .styled-table tbody,
+        .styled-table tr,
+        .styled-table td,
+        .styled-table th.group-heading {
+          display: block;
+          width: auto;
+          min-width: 0;
+          white-space: normal;
+          overflow-wrap: anywhere;
+        }
+        .styled-table thead {
+          position: absolute;
+          clip-path: inset(50%);
+          width: 1px;
+          overflow: hidden;
+        }
+        .styled-table td::before {
+          display: block;
+          color: var(--console-meta-color);
+          font-size: var(--console-text-meta);
+        }
+        td:nth-child(2)::before {
+          content: 'Used by';
+        }
+        td:nth-child(3)::before {
+          content: 'Owner';
+        }
+        td:nth-child(4)::before {
+          content: 'Quota windows';
+        }
+        td:nth-child(5)::before {
+          content: 'Last updated';
+        }
+        .styled-table .windows {
+          min-width: 0;
+        }
+      }
       .windows {
         display: grid;
         gap: var(--sl-spacing-x-small);
@@ -286,10 +328,7 @@ export class SubscriptionsView extends LitElement {
     const tone = windowTone(window);
     const used = window.used_percent;
     const width = Math.max(0, Math.min(100, used ?? 0));
-    const showReading =
-      window.state === 'recent' ||
-      window.state === 'stale' ||
-      (window.source && window.source !== latestSource);
+    const source = window.source || latestSource;
     return html`
       <div class="window" data-window=${window.key}>
         <div class="window-line">
@@ -307,16 +346,14 @@ export class SubscriptionsView extends LitElement {
           <span style="width: ${width}%"></span>
         </div>
         ${
-          showReading && window.observed_at
+          window.observed_at
             ? html`<div
                 class="muted"
                 title=${formatAbsoluteTime(window.observed_at)}
               >
                 ${window.state === 'stale' ? 'Stale · read' : 'Read'}
                 ${formatRelativeTime(window.observed_at)}${
-                  window.source
-                    ? ` · ${SOURCE_LABELS[window.source] ?? window.source}`
-                    : ''
+                  source ? ` · ${SOURCE_LABELS[source] ?? source}` : ''
                 }
               </div>`
             : nothing
@@ -602,13 +639,25 @@ export class SubscriptionsView extends LitElement {
 
   render() {
     return html`
-      <view-header headerText="Subscriptions"></view-header>
+      <view-header
+        headerText="Subscriptions"
+        description="Provider logins and usage limits. Manage your Preloop subscription under Plan."
+      ></view-header>
       ${this.renderMergeDialog()}
       <div class="column-layout">
         <div class="main-column">
           ${
             this.error
-              ? html`<sl-alert variant="danger" open>${this.error}</sl-alert>`
+              ? html`<sl-alert variant="danger" open role="alert">
+                  ${this.data ? 'Could not refresh provider subscriptions. Showing previous readings.' : 'Provider subscriptions unavailable.'}
+                  ${this.error}
+                  <sl-button
+                    size="small"
+                    ?loading=${this.loading}
+                    @click=${this.load}
+                    >Try again</sl-button
+                  >
+                </sl-alert>`
               : nothing
           }
           ${
