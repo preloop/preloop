@@ -329,15 +329,24 @@ describe('loadAttentionInputs', () => {
       requestedUrls().some(
         (url) =>
           url.startsWith('/api/v1/approval-requests') &&
-          url.includes('status=approved')
+          url.includes('status=approved') &&
+          url.includes('uncollected_human_items=true')
       )
     ).to.be.true;
+    expect(
+      requestedUrls().some(
+        (url) =>
+          url.includes('status=pending') &&
+          url.includes('uncollected_human_items')
+      )
+    ).to.be.false;
     // A skipped to-do is declined, and is an answer too.
     expect(
       requestedUrls().some(
         (url) =>
           url.startsWith('/api/v1/approval-requests') &&
-          url.includes('status=declined')
+          url.includes('status=declined') &&
+          url.includes('uncollected_human_items=true')
       )
     ).to.be.true;
   });
