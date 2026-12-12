@@ -355,6 +355,26 @@ describe('session-list-panel artifact cell (#1084)', () => {
 });
 
 describe('session-list-panel compact rows (#1585)', () => {
+  it('reserves room for the badge and time with a long title', async () => {
+    const el = await renderPanel([
+      makeSession({
+        title: 'Long title '.repeat(24),
+        subtitle: 'Model '.repeat(20),
+        lastActivityAt: '2026-01-01T12:00:00Z',
+      }),
+    ]);
+    el.style.width = '320px';
+    const title = el.shadowRoot!.querySelector<HTMLElement>('.title')!;
+    expect(title.offsetHeight).to.equal(40);
+    for (const node of el.shadowRoot!.querySelectorAll<HTMLElement>(
+      '.chip, .meta span:last-child'
+    )) {
+      expect(node.getBoundingClientRect().right).to.be.at.most(
+        el.getBoundingClientRect().right
+      );
+    }
+  });
+
   it('puts the subtitle and last activity on one truncating line', async () => {
     const el = await renderPanel([
       makeSession({
@@ -485,13 +505,14 @@ describe('session-list-panel design (#2431)', () => {
         makeSession({ id: 'second' }),
       ]);
       el.style.setProperty('--console-hairline', 'var(--sl-color-neutral-200)');
+      el.style.setProperty('--console-selected-tint', 'rgb(20, 45, 70)');
       el.activeSessionId = 'first';
       await el.updateComplete;
       const row = el.shadowRoot!.querySelector<HTMLElement>(
         '.session-card.active'
       )!;
       const style = getComputedStyle(row);
-      expect(style.backgroundColor).to.equal('rgba(0, 0, 0, 0)');
+      expect(style.backgroundColor).to.equal('rgb(20, 45, 70)');
       expect(style.borderLeftWidth).to.equal('3px');
       expect(style.borderBottomWidth).to.equal('1px');
       expect(style.borderTopWidth).to.equal('0px');

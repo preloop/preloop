@@ -57,7 +57,7 @@ export class AgentSessionsView extends LitElement {
       .list li + li {
         border-top: 1px solid var(--console-hairline);
       }
-      a.row {
+      .row {
         display: grid;
         grid-template-columns: minmax(0, 1fr) auto;
         gap: var(--sl-spacing-2x-small) var(--sl-spacing-medium);
@@ -173,7 +173,10 @@ export class AgentSessionsView extends LitElement {
   render() {
     return html`
       <div class="console-page">
-        <div class="header"><h1>Sessions</h1></div>
+        <div class="header">
+          <h1>Resume conversations</h1>
+          <a href="/console/runtime-sessions">All sessions</a>
+        </div>
         ${
           this.loading
             ? html`<div class="loading-container">

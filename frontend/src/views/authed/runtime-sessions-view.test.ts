@@ -1199,6 +1199,34 @@ describe('RuntimeSessionsView', () => {
     }
   });
 
+  it('shows only applied chips and loads conversations for the flow source', async () => {
+    const element = await fixture<RuntimeSessionsView>(
+      html`<runtime-sessions-view></runtime-sessions-view>`
+    );
+    const root = element.shadowRoot!;
+    expect(root.querySelector('flow-conversation-list')).not.to.exist;
+    const view = element as any;
+    await waitUntil(() => !view.loading);
+    const apply = sinon.spy(view, 'applyFilters');
+    view.status = 'ended';
+    view.sessionSourceType = 'flow_execution';
+    await element.updateComplete;
+    expect(root.querySelector('flow-conversation-list')).to.exist;
+    expect(root.querySelectorAll('.filter-chip')).to.have.length(2);
+    expect(
+      root.querySelector('[data-testid="toggle-filters"]')!.textContent
+    ).to.contain('(2)');
+    root
+      .querySelector<HTMLButtonElement>('[aria-label="Remove Flow execution"]')!
+      .click();
+    await apply.lastCall.returnValue;
+    await element.updateComplete;
+    expect(view.sessionSourceType).to.equal('all');
+    expect(view.status).to.equal('ended');
+    expect(root.querySelector('flow-conversation-list')).not.to.exist;
+    expect(root.querySelectorAll('.filter-chip')).to.have.length(1);
+  });
+
   it('keeps filter widths and positions stable when Clear filters appears', async () => {
     await loadShoelaceTokens();
     const wrapper = await fixture<HTMLElement>(
@@ -1229,6 +1257,15 @@ describe('RuntimeSessionsView', () => {
       'Has artifacts',
       'Sort',
     ]);
+    const toggle = toolbar.querySelector('[data-testid="toggle-filters"]');
+    expect(controls[1].hidden).to.be.true;
+    expect(controls[4].hidden).to.be.false;
+    toggle.click();
+    await element.updateComplete;
+    expect(controls[1].hidden).to.be.false;
+    expect(
+      element.shadowRoot!.querySelector('sl-button[href="/console/sessions"]')
+    ).to.exist;
     const before = controls.map((node) =>
       node.getBoundingClientRect().toJSON()
     );
@@ -2723,7 +2760,7 @@ describe('RuntimeSessionsView', () => {
       const description = header.getAttribute('description') || '';
       expect(description).to.not.contain('\u2014');
       expect(description).to.contain(
-        'Everything your agents did, as it happened'
+        'Search agent activity or replay a session.'
       );
     });
   });
