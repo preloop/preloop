@@ -84,6 +84,7 @@ export function fleetHistoryHref(
  */
 @customElement('fleet-activity-card')
 export class FleetActivityCard extends LitElement {
+  @property({ type: Boolean }) refreshing = false;
   @property({ attribute: false }) pulse: OverviewPulse | null = null;
   @property({ type: Boolean }) failed = false;
   /** "this month": the page range, set on the Usage card. */
@@ -247,6 +248,11 @@ export class FleetActivityCard extends LitElement {
       <sl-card class="content-card">
         <div slot="header" class="card-head">
           <div class="title">Fleet activity</div>
+          ${
+            this.refreshing
+              ? html`<small role="status">Refreshing…</small>`
+              : nothing
+          }
           <sl-radio-group
             size="small"
             label="Show"

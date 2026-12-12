@@ -384,6 +384,7 @@ export class CostView extends AuthedElement {
     }
     return getCostAnalyticsSummary({
       ...(this.currentPeriod ?? this.getDateParams()),
+      projection: 'sections',
       breakdowns: ['sessions'],
       sessionPage,
     });
@@ -1303,6 +1304,7 @@ export class CostView extends AuthedElement {
         : this.getPreviousDateParams(range, now);
       const headline = getCostAnalyticsSummary({
         ...period,
+        projection: 'headline',
         includeBreakdown: false,
       });
       const summary = await headline;
@@ -1335,13 +1337,14 @@ export class CostView extends AuthedElement {
         });
       });
       this.loading = false;
+      void this.loadTab(this.activeTab, generation);
+      void this.loadTab('imported', generation);
+      void this.loadTab('subscription', generation);
+      if (summary.unpriced_requests) void this.loadTab('pricing', generation);
       void this.loadContext(generation);
       void this.loadAccountingFindings(generation);
       if (previousPeriod)
         void this.loadPreviousRange(previousPeriod, generation);
-      void this.loadTab(this.activeTab, generation);
-      if (summary.imported_usage?.event_count)
-        void this.loadTab('imported', generation);
     } catch (error) {
       if (generation !== this.loadGeneration) return;
       if (costSnapshotUnavailable(error)) {
@@ -1371,6 +1374,7 @@ export class CostView extends AuthedElement {
     try {
       const result = await getCostAnalyticsSummary({
         ...previous,
+        projection: 'comparison',
         includeBreakdown: false,
       });
       if (generation === this.loadGeneration)
@@ -1473,6 +1477,7 @@ export class CostView extends AuthedElement {
     if (missing.length) {
       const request = getCostAnalyticsSummary({
         ...this.currentPeriod,
+        projection: 'sections',
         breakdowns: missing,
       })
         .then((result) => {
@@ -1512,6 +1517,41 @@ export class CostView extends AuthedElement {
     await Promise.all(names.map((name) => this.pendingBreakdowns.get(name)));
   }
 
+  private async loadCostDetail(
+    projection: 'attribution' | 'subscription' | 'pricing',
+    generation: number
+  ) {
+    if (!this.currentPeriod) return;
+    const detail = await getCostAnalyticsSummary({
+      ...this.currentPeriod,
+      projection,
+      // Older servers ignore projection. Keep their limited Agents fallback.
+      ...(projection === 'attribution'
+        ? { breakdowns: ['sessions', 'flows'] as CostUsageBreakdown[] }
+        : { includeBreakdown: false }),
+    });
+    if (generation !== this.loadGeneration || !this.summary) return;
+    if (projection === 'attribution') {
+      this.summary = detail.attribution
+        ? { ...this.summary, attribution: detail.attribution }
+        : {
+            ...this.summary,
+            usage_by_session: detail.usage_by_session,
+            usage_by_flow: detail.usage_by_flow,
+          };
+    } else if (projection === 'subscription') {
+      this.summary = {
+        ...this.summary,
+        subscription_usage: detail.subscription_usage,
+      };
+    } else {
+      this.summary = {
+        ...this.summary,
+        unpriced_models: detail.unpriced_models,
+      };
+    }
+  }
+
   private async loadTab(tab: string, generation = this.loadGeneration) {
     if (
       !this.currentPeriod ||
@@ -1521,10 +1561,11 @@ export class CostView extends AuthedElement {
     )
       return;
     const sections: Record<string, CostUsageBreakdown[]> = {
-      agents: ['sessions', 'flows'],
+      agents: [],
+      subscription: [],
+      pricing: [],
       models: ['models'],
-      // Paged on its own request (sessionPages); Agents and Users still
-      // group the recent-session window.
+      // Sessions pages independently. Only Users needs recent slices.
       sessions: [],
       users: ['sessions'],
       tools: ['tools'],
@@ -1540,6 +1581,12 @@ export class CostView extends AuthedElement {
     try {
       await Promise.all([
         this.loadBreakdowns(sections[tab], generation),
+        tab === 'agents'
+          ? this.loadCostDetail('attribution', generation)
+          : undefined,
+        tab === 'subscription' || tab === 'pricing'
+          ? this.loadCostDetail(tab, generation)
+          : undefined,
         tab === 'users' ? this.loadAgentOwners(generation) : undefined,
         tab === 'tools' ? this.loadToolFlagCount(generation) : undefined,
         tab === 'sessions' ? this.sessionPages.reset() : undefined,
@@ -2629,6 +2676,18 @@ export class CostView extends AuthedElement {
   // when their session also names an agent, so their cost is counted once.
   // Non-flow sessions retain their agent/Other grouping.
   private buildAgentGroups(): AgentGroupRow[] {
+    if (this.summary?.attribution) {
+      return this.summary.attribution.map((row) => ({
+        key: row.key,
+        name: row.name,
+        agentId: row.agent_id,
+        flowId: row.flow_id,
+        requests: row.request_count,
+        totalTokens: row.token_usage.total_tokens,
+        tokenUsage: row.token_usage,
+        cost: row.estimated_cost,
+      }));
+    }
     const sessions = this.summary?.usage_by_session || [];
     const groups = new Map<string, AgentGroupRow>();
     for (const flow of this.summary?.usage_by_flow || []) {
@@ -4764,6 +4823,13 @@ export class CostView extends AuthedElement {
                   ${
                     hasAnswer && !this.usingSnapshot
                       ? html`
+                          ${['subscription', 'pricing', 'imported'].map(
+                            (section) =>
+                              this.sectionStates[section] &&
+                              this.sectionStates[section] !== 'ready'
+                                ? this.renderSectionState(section)
+                                : nothing
+                          )}
                           ${this.renderSubscriptionUsage()}
                           ${this.renderCatalogInfo()}
                           <div class="column-layout dashboard extra-wide">

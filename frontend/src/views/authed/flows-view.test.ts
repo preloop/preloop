@@ -22,6 +22,10 @@ import {
   type FlowListRow,
 } from './flows-view';
 import { invalidateApiCaches } from '../../api';
+import {
+  getConsoleSnapshotScope,
+  readConsoleSnapshot,
+} from '../../utils/console-snapshot';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import { bulkActionButton, bulkCountText } from '../../utils/test-bulk-bar';
@@ -149,6 +153,81 @@ describe('FlowsView', () => {
     } finally {
       release();
     }
+  });
+
+  it('paints saved flow rows and drops them on permission refusal', async () => {
+    localStorage.setItem('preloop.flows.view_mode', 'list');
+    const flow = {
+      id: 'flow-1',
+      name: 'Saved flow',
+      is_enabled: true,
+      execution_stats: {
+        since: '2026-01-01',
+        runs: 1,
+        last_run: {
+          id: 'run-1',
+          start_time: '2026-01-01',
+          status: 'SUCCEEDED',
+          trigger_subject: 'do not persist this',
+        },
+      },
+    };
+    let release!: () => void;
+    const denied = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let revalidating = false;
+    fetchStub = sinon
+      .stub(window, 'fetch')
+      .callsFake(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), location.origin);
+        if (url.pathname === '/api/v1/auth/users/me') {
+          return new Response(
+            JSON.stringify({
+              id: 'flow-user',
+              account_id: 'flow-account',
+              permissions: ['view_flows'],
+            })
+          );
+        }
+        if (url.pathname === '/api/v1/flows/summary') {
+          if (revalidating) {
+            await denied;
+            return new Response('{}', { status: 403 });
+          }
+          return new Response(JSON.stringify([flow]));
+        }
+        return new Response('[]');
+      });
+
+    const first = await fixture<FlowsView>(html`<flows-view></flows-view>`);
+    await waitUntil(() =>
+      first.shadowRoot?.textContent?.includes('Saved flow')
+    );
+    const scope = await getConsoleSnapshotScope(['view_flows']);
+    await waitUntil(
+      () => !!readConsoleSnapshot(scope, 'flows-summary-v1:month')
+    );
+    expect(
+      JSON.stringify(readConsoleSnapshot(scope, 'flows-summary-v1:month'))
+    ).to.not.contain('do not persist this');
+    first.remove();
+
+    revalidating = true;
+    const second = await fixture<FlowsView>(html`<flows-view></flows-view>`);
+    try {
+      await waitUntil(() =>
+        second.shadowRoot?.textContent?.includes('Showing saved flows')
+      );
+      expect(second.shadowRoot?.textContent).to.contain('Saved flow');
+    } finally {
+      release();
+    }
+    await waitUntil(() =>
+      second.shadowRoot?.textContent?.includes('Could not load your flows')
+    );
+    expect(second.shadowRoot?.textContent).to.not.contain('Saved flow');
+    expect(readConsoleSnapshot(scope, 'flows-summary-v1:month')).to.equal(null);
   });
 
   it('asks for tracker names with the summary, not after it', async () => {

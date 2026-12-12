@@ -2074,6 +2074,17 @@ export interface CostHealthResponse {
 }
 
 export interface CostAnalyticsSummaryResponse extends AccountGatewayUsageSummaryResponse {
+  attribution?:
+    | {
+        key: string;
+        name: string;
+        agent_id: string | null;
+        flow_id: string | null;
+        request_count: number;
+        token_usage: GatewayTokenUsage;
+        estimated_cost: number;
+      }[]
+    | null;
   /** Client-side: when this answer was read from the server (cache-aware). */
   fetched_at?: string;
   // Absent (null) when the window contains no imported usage.

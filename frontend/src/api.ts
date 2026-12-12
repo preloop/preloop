@@ -1655,7 +1655,10 @@ export async function getAccountGatewayUsageSummary(
     // failure, and the caller has to be able to tell them apart.
     const refused = await historyUnavailableError(response);
     if (refused) throw refused;
-    throw new Error('Failed to fetch account gateway usage summary');
+    throw new ApiError(
+      'Failed to fetch account gateway usage summary',
+      response.status
+    );
   }
   return response.json();
 }
@@ -1783,6 +1786,13 @@ export type CostUsageBreakdown =
 
 export async function getCostAnalyticsSummary(
   params: GatewayUsageSummaryParams & {
+    projection?:
+      | 'headline'
+      | 'sections'
+      | 'attribution'
+      | 'comparison'
+      | 'subscription'
+      | 'pricing';
     breakdowns?: CostUsageBreakdown[];
     sessionPage?: SessionPage;
     /** A comparison window; its totals come back as `previous`. */
@@ -1791,6 +1801,7 @@ export async function getCostAnalyticsSummary(
   } = {}
 ): Promise<CostAnalyticsSummaryResponse> {
   const query = new URLSearchParams(buildGatewayUsageQuery(params));
+  if (params.projection) query.set('projection', params.projection);
   params.breakdowns?.forEach((name) => query.append('breakdown', name));
   appendSessionPage(query, params.sessionPage);
   if (params.compareStartDate && params.compareEndDate) {
@@ -2902,7 +2913,7 @@ export async function getAccountAgents(
     `${REST_API_PREFIX}/agents${buildManagedAgentListQuery(params)}`
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch managed agents');
+    throw new ApiError('Failed to fetch managed agents', response.status);
   }
   return response.json();
 }
@@ -5538,6 +5549,31 @@ export async function getAIModelsOverview(
   return response.json();
 }
 
+export async function getAIModelsFailureCounts(
+  params: GatewayUsageSummaryParams
+): Promise<Record<string, number>> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/ai-models/overview/failure-counts${buildGatewayUsageQuery(params)}`
+  );
+  if (response.status === 404) {
+    const overview = await getAIModelsOverview(params);
+    return Object.fromEntries(
+      overview.models.flatMap(({ ai_model_id, failed_requests_since }) =>
+        typeof failed_requests_since === 'number'
+          ? [[ai_model_id, failed_requests_since]]
+          : []
+      )
+    );
+  }
+  if (!response.ok) {
+    throw new ApiError(
+      'Failed to fetch AI model failure counts',
+      response.status
+    );
+  }
+  return response.json();
+}
+
 export async function getAIModelsUsageOverview(
   params: Pick<GatewayUsageSummaryParams, 'startDate' | 'endDate'> = {}
 ): Promise<AIModelsUsageOverviewResponse> {
@@ -5549,7 +5585,10 @@ export async function getAIModelsUsageOverview(
     return getAIModelsOverview(params);
   }
   if (!response.ok) {
-    throw new Error('Failed to fetch AI models usage overview');
+    throw new ApiError(
+      'Failed to fetch AI models usage overview',
+      response.status
+    );
   }
   return response.json();
 }
@@ -5753,7 +5792,8 @@ export async function getFlowSummaries(
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/flows/summary${query}`
   );
-  if (!response.ok) throw new Error('Failed to fetch flow summaries');
+  if (!response.ok)
+    throw new ApiError('Failed to fetch flow summaries', response.status);
   const rows = await response.json();
   return Array.isArray(rows) ? rows.map(withSafeIcon) : rows;
 }
@@ -6125,7 +6165,7 @@ export async function getFlowExecutionsPage(options?: {
   const url = `${REST_API_PREFIX}/flows/executions${queryString ? `?${queryString}` : ''}`;
   const response = await fetchWithAuth(url, { signal: options?.signal });
   if (!response.ok) {
-    throw new Error('Failed to fetch flow executions');
+    throw new ApiError('Failed to fetch flow executions', response.status);
   }
   const rows = await response.json();
   const header = response.headers?.get?.('X-Total-Count');
@@ -7741,7 +7781,7 @@ export interface ToolSummary {
 export async function getToolsSummary(): Promise<ToolSummary[]> {
   const response = await fetchWithAuth(REST_API_PREFIX + '/tools/summary');
   if (!response.ok) {
-    throw new Error('Failed to fetch tool summaries');
+    throw new ApiError('Failed to fetch tool summaries', response.status);
   }
   return response.json();
 }
@@ -8964,7 +9004,7 @@ export async function getUsers(
     `${REST_API_PREFIX}/users?skip=${skip}&limit=${limit}`
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch users');
+    throw new ApiError('Failed to fetch users', response.status);
   }
   return response.json();
 }

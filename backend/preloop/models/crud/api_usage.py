@@ -2032,6 +2032,43 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         )
         return float(total or 0)
 
+    def count_gateway_model_failures_since(
+        self,
+        db: Session,
+        *,
+        account_id: str,
+        start_date: datetime,
+        end_date: datetime,
+        failed_since: Mapping[str, datetime],
+    ) -> dict[str, int]:
+        """Count account gateway failures after each model's marker."""
+        if not failed_since:
+            return {}
+        rows = (
+            db.query(ApiUsage.ai_model_id, func.count(ApiUsage.id))
+            .filter(
+                ApiUsage.account_id == account_id,
+                gateway_action_condition(),
+                exclude_customer_overhead_condition(),
+                ApiUsage.status_code >= 400,
+                ApiUsage.timestamp >= start_date,
+                ApiUsage.timestamp < end_date,
+                or_(
+                    *(
+                        and_(
+                            ApiUsage.ai_model_id == model_id,
+                            ApiUsage.timestamp > moment,
+                        )
+                        for model_id, moment in failed_since.items()
+                    )
+                ),
+            )
+            .group_by(ApiUsage.ai_model_id)
+            .all()
+        )
+        counts = {str(model_id): count for model_id, count in rows}
+        return {model_id: counts.get(model_id, 0) for model_id in failed_since}
+
     def get_gateway_usage_by_model(
         self,
         db: Session,
@@ -2047,6 +2084,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         ai_model_ids: Optional[Sequence[str]] = None,
         failed_since: Optional[Mapping[str, datetime]] = None,
         digest_ranking: bool = False,
+        include_zero_priced_count: bool = True,
         limit: Optional[int] = 20,
         account_ids: Optional[Sequence[str]] = None,
     ) -> List[Dict[str, Any]]:
@@ -2077,6 +2115,9 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             digest_ranking: Return the full-window top three named model
                 identities plus a bucket row with unknown, remaining and total
                 request counts, rather than the normal cost breakdown shape.
+            include_zero_priced_count: Count zero-priced requests excluding
+                subscription usage. Pass False to skip this work and return
+                zero for that field when the caller does not read it.
             limit: Maximum number of grouped rows, ordered by request count
                 descending. Pass ``None`` to return every group — required by
                 callers that SUM the result (e.g. spend caps), since a
@@ -2105,6 +2146,11 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             ApiUsage.estimated_cost.isnot(None),
             ApiUsage.estimated_cost == 0,
             ApiUsage.total_tokens > 0,
+        )
+        zero_priced_count = (
+            func.coalesce(func.sum(case((zero_priced_condition, 1), else_=0)), 0)
+            if include_zero_priced_count
+            else literal_column("0")
         )
         failed_condition = ApiUsage.status_code >= 400
         # One OR branch per model the caller asked about, which is bounded by
@@ -2144,9 +2190,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             func.coalesce(func.sum(case((unpriced_condition, 1), else_=0)), 0).label(
                 "unpriced_request_count"
             ),
-            func.coalesce(func.sum(case((zero_priced_condition, 1), else_=0)), 0).label(
-                "zero_priced_request_count"
-            ),
+            zero_priced_count.label("zero_priced_request_count"),
             func.coalesce(func.sum(case((failed_condition, 1), else_=0)), 0).label(
                 "failed_request_count"
             ),
@@ -2236,43 +2280,49 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             return self._gateway_ranking(db, grouped)
 
         model_key = (ApiUsage.ai_model_id, ApiUsage.model_alias, ApiUsage.provider_name)
-        # Keep the main aggregate covered by the customer totals indexes.
-        # Read subscription provenance from the sparse subscription index.
-        subscription_zeros = (
-            query.with_entities(
-                *model_key,
-                func.count().label("subscription_zero_count"),
-            )
-            .filter(
-                zero_priced_condition,
-                ApiUsage.cost_source == literal_column("'subscription'"),
-            )
-            .group_by(*model_key)
-            .subquery()
-        )
+        base_query = query
         query = query.group_by(*model_key).order_by(func.count(ApiUsage.id).desc())
         if limit is not None:
             query = query.limit(limit)
-        totals = query.subquery()
-        rows = (
-            db.query(totals, subscription_zeros.c.subscription_zero_count)
-            .outerjoin(
-                subscription_zeros,
-                and_(
-                    totals.c.ai_model_id.is_not_distinct_from(
-                        subscription_zeros.c.ai_model_id
-                    ),
-                    totals.c.model_alias.is_not_distinct_from(
-                        subscription_zeros.c.model_alias
-                    ),
-                    totals.c.provider_name.is_not_distinct_from(
-                        subscription_zeros.c.provider_name
-                    ),
-                ),
+        if include_zero_priced_count:
+            # Keep the main aggregate covered by the customer totals indexes.
+            # Read subscription provenance from the sparse subscription index.
+            subscription_zeros = (
+                base_query.with_entities(
+                    *model_key,
+                    func.count().label("subscription_zero_count"),
+                )
+                .filter(
+                    zero_priced_condition,
+                    ApiUsage.cost_source == literal_column("'subscription'"),
+                )
+                .group_by(*model_key)
+                .subquery()
             )
-            .order_by(totals.c.request_count.desc())
-            .all()
-        )
+            totals = query.subquery()
+            rows = (
+                db.query(totals, subscription_zeros.c.subscription_zero_count)
+                .outerjoin(
+                    subscription_zeros,
+                    and_(
+                        totals.c.ai_model_id.is_not_distinct_from(
+                            subscription_zeros.c.ai_model_id
+                        ),
+                        totals.c.model_alias.is_not_distinct_from(
+                            subscription_zeros.c.model_alias
+                        ),
+                        totals.c.provider_name.is_not_distinct_from(
+                            subscription_zeros.c.provider_name
+                        ),
+                    ),
+                )
+                .order_by(totals.c.request_count.desc())
+                .all()
+            )
+        else:
+            rows = query.add_columns(
+                literal_column("0").label("subscription_zero_count")
+            ).all()
         return [
             {
                 "ai_model_id": str(row.ai_model_id) if row.ai_model_id else None,
@@ -2520,6 +2570,154 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             .subquery()
         )
         return self._gateway_ranking(db, grouped, limit=limit)
+
+    @staticmethod
+    def _cost_filters(
+        *,
+        account_id: str,
+        start_date: datetime,
+        end_date: datetime,
+        runtime_principal_id: Optional[str],
+        exclude_retries: bool,
+    ) -> list[Any]:
+        """Match gateway totals, including null retry markers."""
+        filters = [
+            gateway_action_condition(),
+            ApiUsage.account_id == account_id,
+            exclude_customer_overhead_condition(),
+            ApiUsage.timestamp >= start_date,
+            ApiUsage.timestamp < end_date,
+        ]
+        if runtime_principal_id:
+            filters.append(ApiUsage.runtime_principal_id == runtime_principal_id)
+        if exclude_retries:
+            filters.append(ApiUsage.is_retry.isnot(True))
+        return filters
+
+    def get_cost_comparison(self, db: Session, **filters: Any) -> float:
+        """Only spend is needed for the previous range delta."""
+        return float(
+            db.query(func.sum(ApiUsage.estimated_cost))
+            .filter(*self._cost_filters(**filters))
+            .scalar()
+            or 0
+        )
+
+    def get_cost_attribution(
+        self, db: Session, *, account_id: str, **filters: Any
+    ) -> list[dict[str, Any]]:
+        """Group the full window once, giving flows precedence over agents.
+
+        Aggregate before joining sessions. Resolve agent identities in memory
+        from a single narrow account lookup so duplicate bindings cannot
+        multiply spend and run suffixes need no per-session prefix query.
+        """
+        identity = [
+            ApiUsage.flow_id,
+            *[
+                case((ApiUsage.flow_id.is_(None), col)).label(col.key)
+                for col in (
+                    ApiUsage.runtime_session_id,
+                    ApiUsage.runtime_principal_type,
+                    ApiUsage.runtime_principal_id,
+                )
+            ],
+        ]
+        sums = ("prompt_tokens", "completion_tokens", "total_tokens", "estimated_cost")
+        usage = (
+            db.query(
+                *identity,
+                func.max(ApiUsage.runtime_principal_name).label("principal_name"),
+                func.count().label("request_count"),
+                *(func.sum(getattr(ApiUsage, key)).label(key) for key in sums),
+                *cache_split_columns(),
+            )
+            .filter(*self._cost_filters(account_id=account_id, **filters))
+            .group_by(*identity)
+            .subquery()
+        )
+        rows = (
+            db.query(
+                usage,
+                Flow.name.label("flow_name"),
+                RuntimeSession.session_source_id,
+                RuntimeSession.runtime_principal_type.label("session_type"),
+                RuntimeSession.runtime_principal_id.label("session_principal"),
+                RuntimeSession.runtime_principal_name.label("session_name"),
+            )
+            .outerjoin(
+                Flow, and_(Flow.id == usage.c.flow_id, Flow.account_id == account_id)
+            )
+            .outerjoin(
+                RuntimeSession,
+                and_(
+                    RuntimeSession.id == usage.c.runtime_session_id,
+                    RuntimeSession.account_id == account_id,
+                ),
+            )
+        )
+        agents = (
+            db.query(
+                ManagedAgent.id,
+                ManagedAgent.display_name,
+                ManagedAgent.runtime_session_id,
+                ManagedAgent.session_source_type,
+                ManagedAgent.session_source_id,
+            )
+            .filter(ManagedAgent.account_id == account_id)
+            .order_by(ManagedAgent.id)
+        )
+        bound: dict[Any, Any] = {}
+        bases: dict[str, Any] = {}
+        principals: dict[tuple[str, str], Any] = {}
+        for agent in agents:
+            if agent.runtime_session_id:
+                bound.setdefault(agent.runtime_session_id, agent)
+            if agent.session_source_id:
+                bases.setdefault(agent.session_source_id, agent)
+                principals[agent.session_source_type, agent.session_source_id] = agent
+            principals["managed_agent", str(agent.id)] = agent
+        groups: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            agent_id = None
+            flow_id = str(row.flow_id) if row.flow_id else None
+            if flow_id:
+                key, name = f"flow:{flow_id}", row.flow_name or flow_id
+            else:
+                agent = bound.get(row.runtime_session_id)
+                source = row.session_source_id or ""
+                if not agent and source:
+                    agent = bases.get(source)
+                    for i in range(len(source) - 1, 0, -1):
+                        if agent:
+                            break
+                        if source[i] in ":-":
+                            agent = bases.get(source[:i])
+                kind = row.session_type or row.runtime_principal_type
+                pid = row.session_principal or row.runtime_principal_id
+                label = row.session_name or row.principal_name
+                agent = agent or principals.get((kind, pid))
+                if agent:
+                    agent_id = str(agent.id)
+                    key, name = f"agent:{agent_id}", agent.display_name or agent_id
+                elif kind and pid and label:
+                    key, name = f"principal:{json.dumps([kind, pid])}", label
+                else:
+                    key, name = "other", "Other"
+            group = groups.setdefault(
+                key, dict(key=key, name=name, agent_id=agent_id, flow_id=flow_id)
+            )
+            for field in (
+                *sums,
+                "request_count",
+                "cache_read_tokens",
+                "cache_write_tokens",
+                "covered_prompt_tokens",
+            ):
+                group[field] = group.get(field, 0) + (getattr(row, field) or 0)
+        for group in groups.values():
+            group.update(cache_split_from_row(SimpleNamespace(**group)))
+        return list(groups.values())
 
     def get_gateway_usage_by_flow(
         self,

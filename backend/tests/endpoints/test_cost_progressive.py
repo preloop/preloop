@@ -480,3 +480,146 @@ def test_summary_finishing_after_reprice_is_not_cached(
     cost._cached_cost_summary(db_session, **kwargs)
     assert builder.call_count == 2
     assert not any(key[0] == str(test_user.account_id) for key in cost._SUMMARY_CACHE)
+
+
+def test_cost_projections_skip_unrelated_work(client: Any, monkeypatch: Any) -> None:
+    """Each projection must be independently cached and run only its queries."""
+    methods = [
+        "get_gateway_usage_summary",
+        "get_imported_usage_summary",
+        "get_subscription_usage_summary",
+        "get_unpriced_model_breakdown",
+        "get_cost_comparison",
+        "get_gateway_usage_by_model",
+    ]
+    spies = [Mock(wraps=getattr(crud_api_usage, method)) for method in methods]
+    for name, spy in zip(methods, spies, strict=True):
+        monkeypatch.setattr(crud_api_usage, name, spy)
+    end = datetime.now(UTC)
+    for projection, breakdown, expected in [
+        ("headline", None, 0),
+        ("sections", "imported", 1),
+        ("subscription", None, 2),
+        ("pricing", None, 3),
+        ("comparison", None, 4),
+        ("sections", "models", 5),
+    ]:
+        params = dict(
+            projection=projection,
+            start_date=(end - timedelta(days=1)).isoformat(),
+            end_date=end.isoformat(),
+        )
+        if breakdown:
+            params["breakdown"] = breakdown
+        response = client.get("/api/v1/cost/summary", params=params)
+        assert response.status_code == 200
+        assert ("total_requests" in response.json()) == (projection == "headline")
+        assert [i for i, spy in enumerate(spies) if spy.called] == [expected]
+        for spy in spies:
+            spy.reset_mock()
+
+
+def test_full_window_cost_attribution(
+    client: Any, db_session: Any, test_user: Any
+) -> None:
+    """All slices reconcile, including sessionless, flow and run-suffix usage."""
+    from preloop.models import models
+
+    now = datetime.now(UTC)
+    account_id = test_user.account_id
+    agents = [
+        models.ManagedAgent(
+            account_id=account_id,
+            agent_kind="cursor",
+            session_source_type="cursor",
+            session_source_id=source,
+            display_name="Builder",
+            lifecycle_updated_at=now,
+            last_seen_at=now,
+        )
+        for source in ("base", "base-long")
+    ]
+    session = models.RuntimeSession(
+        account_id=account_id,
+        session_source_type="cursor",
+        session_source_id="base-long:run",
+        started_at=now,
+        last_activity_at=now,
+    )
+    flow = models.Flow(
+        account_id=account_id, name="Flow", prompt_template="hello", agent_config={}
+    )
+    db_session.add_all([*agents, session, flow])
+    db_session.flush()
+
+    def usage(**kwargs: Any) -> Any:
+        return models.ApiUsage(
+            account_id=account_id,
+            endpoint="/v1/messages",
+            method="POST",
+            action_type="model_gateway",
+            status_code=200,
+            duration=0.1,
+            timestamp=kwargs.pop("timestamp", now),
+            prompt_tokens=8,
+            cache_read_tokens=2,
+            completion_tokens=1,
+            total_tokens=9,
+            estimated_cost=1,
+            **kwargs,
+        )
+
+    end = now + timedelta(hours=1)
+    db_session.add_all(
+        [
+            usage(runtime_session_id=session.id, model_alias=f"model-{i}")
+            for i in range(251)
+        ]
+    )
+    db_session.add_all(
+        [
+            usage(runtime_session_id=session.id, flow_id=flow.id),
+            usage(),
+            usage(runtime_principal_type="cursor", runtime_principal_id="base"),
+            usage(
+                runtime_principal_type="managed_agent",
+                runtime_principal_id="deleted",
+                runtime_principal_name="Builder",
+            ),
+            usage(timestamp=end),
+            usage(is_retry=True),
+        ]
+    )
+    db_session.flush()
+    params = dict(
+        start_date=(now - timedelta(hours=1)).isoformat(),
+        end_date=end.isoformat(),
+        exclude_retries="true",
+    )
+
+    def read(projection: str) -> Any:
+        response = client.get(
+            "/api/v1/cost/summary", params={**params, "projection": projection}
+        )
+        assert response.status_code == 200
+        return response.json()
+
+    headline = read("headline")
+    details = read("attribution")
+    assert details["usage_by_session"] == []
+    rows = details["attribution"]
+    assert len(rows) == 5
+    assert (
+        sum(row["request_count"] for row in rows) == headline["total_requests"] == 255
+    )
+    assert (
+        sum(row["estimated_cost"] for row in rows)
+        == headline["estimated_cost"]
+        == read("comparison")["estimated_cost"]
+        == 255
+    )
+    assert sum(row["token_usage"]["cache_read_tokens"] for row in rows) == 510
+    assert {
+        row["agent_id"]: row["request_count"] for row in rows if row["agent_id"]
+    } == {str(agents[0].id): 1, str(agents[1].id): 251}
+    assert [row["flow_id"] for row in rows if row["flow_id"]] == [str(flow.id)]

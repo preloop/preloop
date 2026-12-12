@@ -79,7 +79,7 @@ async def test_overview_keeps_tenant_role_and_partial_failures() -> None:
             assert response.status_code == 200
             lines = [json.loads(line) for line in response.text.splitlines()]
             results = lines[1:]
-            assert len(results) == len(lines[0]["paths"]) == 32
+            assert len(results) == len(lines[0]["paths"]) == 33
             for result in results:
                 if result["url"].startswith("/api/v1/users?"):
                     assert result["status"] == (
@@ -118,6 +118,30 @@ def test_overview_manifest_has_fixed_rolling_attention_windows() -> None:
     )
     assert all("sessions" not in query.get("breakdown", []) for query in queries)
     assert len(set(paths)) == len(paths)
+    assert sum(query.get("breakdown") == ["agents"] for query in queries) == 1
+    assert (
+        sum(
+            query.get("breakdown") == ["models", "flows", "tool_invocations", "days"]
+            for query in queries
+        )
+        == 1
+    )
+
+
+def test_overview_manifest_starts_headline_and_inventory_identities() -> None:
+    paths = overview_reads(
+        PARAMS["start_date"],
+        PARAMS["prior_start"],
+        PARAMS["prior_end"],
+        datetime(2026, 10, 28, 1, tzinfo=timezone.utc),
+    )
+    assert paths[0].startswith("/api/v1/account/gateway-usage/summary?")
+    assert "include_breakdown=false" in paths[0]
+    assert paths[1:4] == [
+        "/api/v1/agents?status=all&limit=100",
+        "/api/v1/flows/summary",
+        "/api/v1/ai-models",
+    ]
 
 
 def test_overview_manifest_requests_compact_model_usage() -> None:
@@ -231,6 +255,7 @@ async def test_shell_reads_update_status_only_for_instance_admins(
     ) as client:
         response = await client.get("/api/v1/overview/shell")
     manifest = json.loads(response.text.splitlines()[0])["paths"]
+    assert manifest[:2] == ["/api/v1/features", "/api/v1/auth/users/me"]
     assert ("/api/v1/version/status" in manifest) is listed
 
 
