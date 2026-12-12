@@ -1186,8 +1186,14 @@ async def test_no_followup_policy_leaves_gap_in_audit(rig: tuple) -> None:
 
 
 @pytest.mark.asyncio
-async def test_deployment_audit_is_separate_approved_and_pinned(rig: tuple) -> None:
+@pytest.mark.parametrize("private", [False, True])
+async def test_deployment_audit_is_separate_approved_and_pinned(
+    rig: tuple, private: bool
+) -> None:
     service, transport, _, flow = rig
+    if private:
+        service.policy["private_merge_audit_issue_numbers"] = [1]
+        transport.read_only = True
     contract = await contract_for(service)
     contract.criteria[0].deployment_required = True
     await service.refine(contract)
@@ -1198,7 +1204,10 @@ async def test_deployment_audit_is_separate_approved_and_pinned(rig: tuple) -> N
         db_obj=execution,
         obj_in=FlowExecutionUpdate(status="SUCCEEDED", result=audit_result(contract)),
     )
-    await service.finish_audit(execution)
+    merged = await service.finish_audit(execution)
+    if private:
+        assert merged["internal_only"] is True
+        transport.read_only = False
     deploy_flow = CRUDBase(models.Flow).create(
         service.db,
         obj_in={
@@ -1244,7 +1253,8 @@ async def test_deployment_audit_is_separate_approved_and_pinned(rig: tuple) -> N
     summary = await service.finish_audit(deployed)
     assert summary["verdict"] == "complete"
     assert summary["deployment_verification"] is None
-    assert len(transport.comments) == 2
+    assert "internal_only" not in summary
+    assert len(transport.comments) == (1 if private else 2)
     assert "Deployed revision" in transport.comments[-1]["body"]
 
 
@@ -2155,10 +2165,35 @@ async def test_never_terminal_checks_audit_at_policy_max_wait(rig: tuple) -> Non
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("blocked", [False, True])
 async def test_deferred_audit_sweep_dispatches_after_checks_finish(
-    rig: tuple, monkeypatch: pytest.MonkeyPatch
+    rig: tuple, monkeypatch: pytest.MonkeyPatch, blocked: bool
 ) -> None:
     service, transport, _, flow = rig
+    if blocked:
+        service.policy["private_merge_audit_issue_numbers"] = [1]
+        transport.read_only = True
+        excluded = crud_issue.create(
+            service.db,
+            obj_in={
+                "title": "Excluded issue",
+                "status": "closed",
+                "external_id": "1002",
+                "key": f"{REPO}#2",
+                "project_id": service.issue.project_id,
+                "tracker_id": service.issue.tracker_id,
+            },
+        )
+        for index in range(11):
+            crud_issue_lifecycle.put(
+                service.db,
+                account_id=service.account_id,
+                issue_id=excluded.id,
+                kind="merge_audit",
+                revision=f"{index:040x}",
+                state="waiting_for_checks",
+                data={"internal_only": True},
+            )
     transport.merge()
     transport.check_runs = [
         {"id": 11, "name": "build", "status": "in_progress", "conclusion": None}
@@ -2200,6 +2235,17 @@ async def test_deferred_audit_sweep_dispatches_after_checks_finish(
         "preloop.services.issue_lifecycle_runtime.dispatch_lifecycle_execution",
         dispatch,
     )
+    if blocked:
+        crud_issue_lifecycle.touch_waiting_merge_audit(
+            service.db,
+            account_id=service.account_id,
+            issue_id=service.issue.id,
+            revision=SHA,
+        )
+        transport.calls.clear()
+        await sweep_deferred_merge_audits()
+        assert not transport.calls
+        dispatch.assert_not_awaited()
     await sweep_deferred_merge_audits()
     row = service._get("merge_audit", SHA)
     assert row.execution_id is not None

@@ -469,6 +469,13 @@ class IssueLifecycleService:
                 or not all(type(number) is int and number > 0 for number in numbers)
                 or self.number not in numbers
             ):
+                if expected_merge_sha:
+                    crud_issue_lifecycle.touch_waiting_merge_audit(
+                        self.db,
+                        account_id=self.account_id,
+                        issue_id=self.issue.id,
+                        revision=expected_merge_sha,
+                    )
                 return None
         if (
             flow.account_id != self.account_id
