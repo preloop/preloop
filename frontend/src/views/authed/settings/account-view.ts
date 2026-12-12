@@ -19,7 +19,6 @@ import {
   fetchWithAuth,
   getAccountOrganization,
   updateAccountOrganization,
-  AccountOrganization,
   getFeatures,
   getUserProfile,
   FeaturesResponse,
@@ -38,143 +37,203 @@ import '@shoelace-style/shoelace/dist/components/switch/switch.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/card/card.js';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
-import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import '../../../components/view-header';
 import { hasCapability } from '../../../capabilities';
 import '../hierarchy/subaccounts-view';
 
-import type {
-  BillingSummary,
-  Subscription,
-} from '../../../types/billing-summary';
+import type { BillingSummary } from '../../../types/billing-summary';
 
 @customElement('account-view')
 export class AccountView extends LitElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
-  /**
-   * Current user's permissions. Undefined until the profile loads, which
-   * leaves the controls usable (the server still enforces), matching the
-   * runners page rather than showing a wrong "needs permission" note.
-   */
   @state() private accountTab =
     new URLSearchParams(window.location.search).get('tab') === 'sso'
       ? 'sso'
       : 'general';
   @state() private permissions: UserPermissions = undefined;
-  @state() private accountOrganization: AccountOrganization | null = null;
-  @state() private features: FeaturesResponse | null = null;
+  @state() private permissionsLoading = true;
+  @state() private features?: FeaturesResponse | null;
   @state() private organizationName: string = '';
   @state() private isSavingOrg = false;
   @state() private orgSuccessMessage = '';
   @state() private orgErrorMessage = '';
-  @state() private subscription: Subscription | null = null;
-  @state() private _billingSummary: BillingSummary | null = null;
+  @state() private _billingSummary?: BillingSummary | null;
   @state() private _loading = true;
   @state() private _error: string | null = null;
-  @state() private _sessionArtifactUsage: SessionArtifactUsage | null = null;
-  @state() private _artifactSettings: SessionArtifactSettings | null = null;
+  @state() private _sessionArtifactUsage?: SessionArtifactUsage | null;
+  @state() private _artifactSettings?: SessionArtifactSettings | null;
   @state() private _audioRetentionDraft = '';
   @state() private _artifactSettingsSaving = false;
   @state() private _artifactSettingsError = '';
 
-  private _handleSubscriptionChanged = (event: Event) => {
-    if (event.target !== window) return;
-    void this._refreshBillingSummary();
+  private generation = 0;
+  private billingRequest = 0;
+  private accessToken: string | null = null;
+
+  private get canManageAccount(): boolean {
+    return (
+      !this.permissionsLoading &&
+      hasPermission(this.permissions, 'manage_account')
+    );
+  }
+
+  private _handleSubscriptionChanged = (event: Event): void => {
+    if (event.target !== window || this.features?.features.billing !== true)
+      return;
+    void this._refreshBillingSummary(this.generation, true);
   };
 
-  async connectedCallback() {
+  private _handleAuthChange = (): void => {
+    if (localStorage.getItem('accessToken') !== this.accessToken) {
+      this._fetchData();
+    }
+  };
+
+  connectedCallback(): void {
     super.connectedCallback();
+    window.addEventListener('auth-change', this._handleAuthChange);
     window.addEventListener(
       BILLING_SUBSCRIPTION_CHANGED,
       this._handleSubscriptionChanged
     );
-    await this._fetchData();
+    this._fetchData();
   }
 
-  disconnectedCallback() {
+  disconnectedCallback(): void {
+    window.removeEventListener('auth-change', this._handleAuthChange);
     window.removeEventListener(
       BILLING_SUBSCRIPTION_CHANGED,
       this._handleSubscriptionChanged
     );
+    this.generation++;
     super.disconnectedCallback();
   }
 
-  private async _fetchData() {
+  private _fetchData(): void {
+    const generation = ++this.generation;
+    this.accessToken = localStorage.getItem('accessToken');
     this._loading = true;
+    this._error = null;
+    this.permissionsLoading = true;
+    this.permissions = undefined;
+    this.organizationName = '';
+    this.isSavingOrg = false;
+    this.orgSuccessMessage = '';
+    this.orgErrorMessage = '';
+    this.features = undefined;
+    this._billingSummary = undefined;
+    this._sessionArtifactUsage = undefined;
+    this._artifactSettings = undefined;
+    this._audioRetentionDraft = '';
+    this._artifactSettingsSaving = false;
+    this._artifactSettingsError = '';
+    if (!this.accessToken) return;
+
+    void this._loadOrganization(generation);
+    void this._loadPermissions(generation);
+    void this._loadFeatures(generation);
+    void this._loadArtifactUsage(generation);
+    void this._loadArtifactSettings(generation);
+  }
+
+  private async _loadOrganization(generation: number): Promise<void> {
     try {
-      // Fetch account details and features
-      const [accountOrganization, features] = await Promise.all([
-        getAccountOrganization(),
-        getFeatures(),
-      ]);
-
-      this.accountOrganization = accountOrganization;
-      this.features = features;
-      void getUserProfile()
-        .then((profile) => {
-          this.permissions = profile?.permissions;
-        })
-        .catch(() => undefined);
-      this.organizationName = accountOrganization.organization_name || '';
-
-      try {
-        const usageRes = await fetchWithAuth(
-          REST_API_PREFIX + '/account/session-artifacts/usage'
-        );
-        if (usageRes.ok) {
-          const body = await usageRes.json();
-          const byKind = body?.by_kind;
-          if (
-            typeof body?.used_bytes === 'number' &&
-            typeof body?.budget_bytes === 'number' &&
-            typeof byKind?.screenshot === 'number' &&
-            typeof byKind?.recording === 'number'
-          ) {
-            this._sessionArtifactUsage = body;
-            this._scrollToArtifactStorageWhenLinked();
-          }
-        }
-      } catch {
-        this._sessionArtifactUsage = null;
-      }
-      await this._loadArtifactSettings();
-
-      // Only fetch billing data for proprietary version
-      const isProprietary = features.features['billing'] === true;
-
-      if (isProprietary) {
-        const summaryRes = await fetchWithAuth(
-          REST_API_PREFIX + '/billing/summary'
-        );
-        if (!summaryRes.ok) throw new Error('Failed to load billing summary.');
-        this._billingSummary = await summaryRes.json();
-        this.subscription = this._billingSummary?.subscription ?? null;
+      const account = await getAccountOrganization();
+      if (generation === this.generation) {
+        this.organizationName = account.organization_name ?? '';
       }
     } catch (error) {
-      this._error = (error as Error).message;
-      console.error(error);
+      if (generation === this.generation) {
+        this._error =
+          error instanceof Error
+            ? error.message
+            : 'Could not load the account.';
+      }
     } finally {
-      this._loading = false;
+      if (generation === this.generation) {
+        this._loading = false;
+        this._scrollToArtifactStorageWhenLinked();
+      }
     }
   }
 
-  private async _handleSaveOrganization() {
+  private async _loadPermissions(generation: number): Promise<void> {
+    try {
+      const profile = await getUserProfile();
+      if (generation === this.generation)
+        this.permissions = profile.permissions;
+    } catch {
+      // Preserve the fallback when the profile is unavailable. The server
+      // enforces permissions on mutations.
+    } finally {
+      if (generation === this.generation) this.permissionsLoading = false;
+    }
+  }
+
+  private async _loadFeatures(generation: number): Promise<void> {
+    try {
+      const features = await getFeatures();
+      if (generation !== this.generation) return;
+      this.features = features;
+      if (features.features.billing === true) {
+        void this._refreshBillingSummary(generation);
+      }
+    } catch {
+      if (generation === this.generation) this.features = null;
+    }
+  }
+
+  private async _loadArtifactUsage(generation: number): Promise<void> {
+    try {
+      const response = await fetchWithAuth(
+        REST_API_PREFIX + '/account/session-artifacts/usage'
+      );
+      const body = response.ok ? await response.json() : null;
+      if (generation !== this.generation) return;
+      const byKind = body?.by_kind;
+      this._sessionArtifactUsage =
+        typeof body?.used_bytes === 'number' &&
+        typeof body?.budget_bytes === 'number' &&
+        typeof byKind?.screenshot === 'number' &&
+        typeof byKind?.recording === 'number'
+          ? body
+          : null;
+    } catch {
+      if (generation === this.generation) this._sessionArtifactUsage = null;
+    }
+  }
+
+  private async _handleSaveOrganization(): Promise<void> {
+    if (
+      this._loading ||
+      this._error ||
+      !this.canManageAccount ||
+      this.isSavingOrg
+    )
+      return;
+    const generation = this.generation;
     this.isSavingOrg = true;
     this.orgSuccessMessage = '';
     this.orgErrorMessage = '';
 
     try {
-      const updated = await updateAccountOrganization({
+      await updateAccountOrganization({
         organization_name: this.organizationName || null,
       });
-
-      this.accountOrganization = updated;
+      if (generation !== this.generation) return;
       this.orgSuccessMessage = 'Account name saved successfully';
-      setTimeout(() => (this.orgSuccessMessage = ''), 3000);
+      setTimeout(() => {
+        if (generation === this.generation) this.orgSuccessMessage = '';
+      }, 3000);
     } catch (error) {
-      this.orgErrorMessage = (error as Error).message;
+      if (generation === this.generation) {
+        this.orgErrorMessage =
+          error instanceof Error
+            ? error.message
+            : 'Could not save the account name.';
+      }
     } finally {
-      this.isSavingOrg = false;
+      if (generation === this.generation) this.isSavingOrg = false;
     }
   }
 
@@ -225,19 +284,25 @@ export class AccountView extends LitElement {
     return words.charAt(0).toUpperCase() + words.slice(1);
   }
 
-  private async _loadArtifactSettings(): Promise<void> {
+  private async _loadArtifactSettings(generation: number): Promise<void> {
     try {
       const res = await fetchWithAuth(
         REST_API_PREFIX + '/account/session-artifacts/settings'
       );
-      if (!res.ok) return;
-      const body = await res.json();
-      if (typeof body?.audio_storage_enabled === 'boolean') {
+      const body = res.ok ? await res.json() : null;
+      if (generation !== this.generation) return;
+      if (
+        typeof body?.audio_storage_enabled === 'boolean' &&
+        typeof body.audio_retention_days === 'number' &&
+        typeof body.audio_retention_max_days === 'number'
+      ) {
         this._artifactSettings = body;
         this._audioRetentionDraft = String(body.audio_retention_days);
+      } else {
+        this._artifactSettings = null;
       }
     } catch {
-      this._artifactSettings = null;
+      if (generation === this.generation) this._artifactSettings = null;
     }
   }
 
@@ -250,6 +315,8 @@ export class AccountView extends LitElement {
       >
     >
   ): Promise<boolean> {
+    if (!this._artifactSettings || this._artifactSettingsSaving) return false;
+    const generation = this.generation;
     this._artifactSettingsSaving = true;
     this._artifactSettingsError = '';
     try {
@@ -261,8 +328,10 @@ export class AccountView extends LitElement {
           body: JSON.stringify(change),
         }
       );
+      if (generation !== this.generation) return false;
       if (res.ok) {
         const body = await res.json();
+        if (generation !== this.generation) return false;
         this._artifactSettings = body;
         // A toggle must not clobber a retention the user is still typing.
         if (change.audio_retention_days !== undefined) {
@@ -281,19 +350,22 @@ export class AccountView extends LitElement {
         this._artifactSettingsError = 'Could not save audio storage settings.';
       }
     } catch {
-      this._artifactSettingsError = 'Could not save audio storage settings.';
+      if (generation === this.generation) {
+        this._artifactSettingsError = 'Could not save audio storage settings.';
+      }
     } finally {
-      this._artifactSettingsSaving = false;
+      if (generation === this.generation) this._artifactSettingsSaving = false;
     }
     return false;
   }
 
   private async _onAudioToggle(event: Event): Promise<void> {
     const toggle = event.target as HTMLInputElement;
+    const generation = this.generation;
     const saved = await this._saveArtifactSettings({
       audio_storage_enabled: toggle.checked,
     });
-    if (!saved) {
+    if (!saved && generation === this.generation) {
       // Lit skips an unchanged ?checked binding, so put the control back to
       // what the server still has; it must never claim a state not saved.
       toggle.checked = this._artifactSettings?.audio_storage_enabled ?? false;
@@ -311,7 +383,16 @@ export class AccountView extends LitElement {
 
   private _renderAudioStorageSettings() {
     const audio = this._artifactSettings;
-    if (!audio) return '';
+    if (audio === undefined) {
+      return html`<p class="usage-note" role="status">
+        Loading audio storage settings…
+      </p>`;
+    }
+    if (!audio) {
+      return html`<p class="usage-note" role="status">
+        Audio storage settings are unavailable.
+      </p>`;
+    }
     return html`
       <div class="audio-storage" data-testid="audio-storage-settings">
         <sl-switch
@@ -396,7 +477,6 @@ export class AccountView extends LitElement {
 
   private _renderSessionArtifactUsage() {
     const usage = this._sessionArtifactUsage;
-    if (!usage) return '';
     return html`
       <div
         class="card"
@@ -405,58 +485,122 @@ export class AccountView extends LitElement {
       >
         <div class="current-row">
           <span class="plan-name">Session artifact storage</span>
-          <a href=${this._artifactsHref()} data-testid="browse-artifacts-link"
-            >Browse artifacts</a
-          >
+          ${
+            usage
+              ? html`<a
+                  href=${this._artifactsHref()}
+                  data-testid="browse-artifacts-link"
+                  >Browse artifacts</a
+                >`
+              : ''
+          }
         </div>
-        <div class="usage-grid">
-          <div class="usage-metric">
-            <div class="usage-label">Used</div>
-            <div class="usage-value">
-              ${this._formatBytes(usage.used_bytes)} /
-              ${this._formatBytes(usage.budget_bytes)}
-            </div>
-          </div>
-          ${this._kindUsageMetric(
-            'screenshot',
-            'Screenshots',
-            usage.by_kind.screenshot
-          )}
-          ${this._kindUsageMetric(
-            'recording',
-            'Recordings',
-            usage.by_kind.recording
-          )}
-          ${this._otherArtifactKinds(usage).map(([kind, bytes]) =>
-            this._kindUsageMetric(kind, this._kindLabel(kind), bytes)
-          )}
-        </div>
+        ${
+          usage === undefined
+            ? html`<p class="usage-note" role="status">
+                Loading storage usage…
+              </p>`
+            : usage
+              ? html`<div class="usage-grid">
+                  <div class="usage-metric">
+                    <div class="usage-label">Used</div>
+                    <div class="usage-value">
+                      ${this._formatBytes(usage.used_bytes)} /
+                      ${this._formatBytes(usage.budget_bytes)}
+                    </div>
+                  </div>
+                  ${this._kindUsageMetric(
+                    'screenshot',
+                    'Screenshots',
+                    usage.by_kind.screenshot
+                  )}
+                  ${this._kindUsageMetric(
+                    'recording',
+                    'Recordings',
+                    usage.by_kind.recording
+                  )}
+                  ${this._otherArtifactKinds(usage).map(([kind, bytes]) =>
+                    this._kindUsageMetric(kind, this._kindLabel(kind), bytes)
+                  )}
+                </div>`
+              : html`<p class="usage-note" role="status">
+                  Storage usage is unavailable.
+                </p>`
+        }
         ${this._renderAudioStorageSettings()}
       </div>
-      <div class="card" id="extension-content">
-        <div class="current-row">
-          <span class="plan-name">Extension content</span>
-        </div>
-        <extension-content-setting></extension-content-setting>
-      </div>
+      ${
+        usage
+          ? html`<div class="card" id="extension-content">
+              <div class="current-row">
+                <span class="plan-name">Extension content</span>
+              </div>
+              <extension-content-setting></extension-content-setting>
+            </div>`
+          : ''
+      }
     `;
   }
 
-  private async _refreshBillingSummary(): Promise<void> {
+  private async _refreshBillingSummary(
+    generation: number,
+    refresh = false
+  ): Promise<void> {
+    const request = ++this.billingRequest;
+    let summary: BillingSummary | null = null;
     try {
       const response = await fetchWithAuth(
         REST_API_PREFIX + '/billing/summary',
-        {
-          cache: 'no-store',
-        }
+        refresh ? { cache: 'no-store' } : undefined
       );
-      if (response.ok) {
-        this._billingSummary = await response.json();
-        this.subscription = this._billingSummary?.subscription ?? null;
+      const body = response.ok ? await response.json() : null;
+      if (
+        body?.subscription === null ||
+        typeof body?.subscription?.status === 'string'
+      ) {
+        summary = body;
       }
     } catch {
-      // The comparison keeps its explicit result and offers a status refresh.
+      // The section remains unavailable until a summary can be read.
     }
+    if (generation !== this.generation || request !== this.billingRequest)
+      return;
+    if (summary || !refresh || this._billingSummary === undefined) {
+      this._billingSummary = summary;
+    }
+  }
+
+  private _renderBillingSummary() {
+    if (this.features === null) {
+      return html`<p role="status">
+        Could not load optional account features.
+      </p>`;
+    }
+    if (this.features?.features.billing !== true) return '';
+    const summary = this._billingSummary;
+    if (summary === undefined) {
+      return html`<p role="status">Loading subscription details…</p>`;
+    }
+    if (!summary) {
+      return html`<p role="status">Could not load subscription details.</p>`;
+    }
+
+    const subscription = summary.subscription;
+    const periodEnd = subscription?.current_period_end;
+    const trialExpired =
+      summary.trial?.is_expired === true ||
+      (subscription?.status === 'trialing' &&
+        !!periodEnd &&
+        parseUTCDate(periodEnd).getTime() < Date.now());
+    const displayPlanName =
+      summary.effective_plan?.name ??
+      (trialExpired ? 'Free' : (summary.plan?.name ?? 'Free'));
+
+    return html`<p class="current-plan" data-testid="billing-summary">
+      You are on ${displayPlanName} ·
+      ${trialExpired ? 'Free' : billingStatusLabel(subscription?.status)}.
+      <a href=${PLAN_PAGE_PATH}>Subscription, usage and seats</a>
+    </p>`;
   }
 
   static styles = [
@@ -537,13 +681,6 @@ export class AccountView extends LitElement {
       .cta {
         margin-top: auto;
         width: 100%;
-      }
-
-      .loading,
-      .error {
-        text-align: center;
-        margin: 1rem 0;
-        color: var(--sl-color-danger-600);
       }
 
       /* One hairline row, not five boxes inside a card: DESIGN.md depth
@@ -698,44 +835,17 @@ export class AccountView extends LitElement {
   ];
 
   render() {
-    const canManageAccount = hasPermission(this.permissions, 'manage_account');
+    const canManageAccount = this.canManageAccount;
     if (this._loading) {
       return html`
         <view-header headerText="Account" width="narrow"></view-header>
         <div class="column-layout narrow">
           <div class="main-column">
-            <div class="loading">
-              <sl-spinner style="font-size: 3rem;"></sl-spinner>
-            </div>
+            <p role="status">Loading account details…</p>
           </div>
         </div>
       `;
     }
-
-    if (this._error) {
-      return html`
-        <view-header headerText="Account" width="narrow"></view-header>
-        <div class="column-layout narrow">
-          <div class="main-column">
-            <sl-alert variant="danger" open>
-              <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
-              ${this._error}
-            </sl-alert>
-          </div>
-        </div>
-      `;
-    }
-
-    const isProprietary = this.features?.features.billing === true;
-    const periodEnd = this.subscription?.current_period_end;
-    const trialExpired =
-      this._billingSummary?.trial?.is_expired === true ||
-      (this.subscription?.status === 'trialing' &&
-        !!periodEnd &&
-        parseUTCDate(periodEnd).getTime() < Date.now());
-    const displayPlanName =
-      this._billingSummary?.effective_plan?.name ??
-      (trialExpired ? 'Free' : (this._billingSummary?.plan?.name ?? 'Free'));
 
     return html`
       <view-header headerText="Account" width="narrow"></view-header>
@@ -793,37 +903,46 @@ export class AccountView extends LitElement {
                       `
                     : ''
                 }
+                ${
+                  this._error
+                    ? html`<sl-alert variant="danger" open
+                        >${this._error}</sl-alert
+                      >`
+                    : html`<div
+                        style="display: flex; flex-direction: column; gap: 1rem;"
+                      >
+                        <sl-input
+                          label="Account name"
+                          placeholder="Enter your account name"
+                          value=${this.organizationName}
+                          @sl-input=${(e: any) =>
+                            (this.organizationName = e.target.value)}
+                          ?disabled=${this.isSavingOrg || !canManageAccount}
+                        >
+                          <span slot="help-text">
+                            ${
+                              this.permissionsLoading
+                                ? 'Checking account permissions…'
+                                : canManageAccount
+                                  ? 'This name will be displayed across the application'
+                                  : 'Changing the account name needs the manage account permission.'
+                            }
+                          </span>
+                        </sl-input>
 
-                <div style="display: flex; flex-direction: column; gap: 1rem;">
-                  <sl-input
-                    label="Account name"
-                    placeholder="Enter your account name"
-                    value=${this.organizationName}
-                    @sl-input=${(e: any) =>
-                      (this.organizationName = e.target.value)}
-                    ?disabled=${this.isSavingOrg || !canManageAccount}
-                  >
-                    <span slot="help-text">
-                      ${
-                        canManageAccount
-                          ? 'This name will be displayed across the application'
-                          : 'Changing the account name needs the manage account permission.'
-                      }
-                    </span>
-                  </sl-input>
-
-                  <div>
-                    <sl-button
-                      variant="primary"
-                      @click=${this._handleSaveOrganization}
-                      ?loading=${this.isSavingOrg}
-                      ?disabled=${!canManageAccount}
-                      data-testid="save-account-name"
-                    >
-                      Save account name
-                    </sl-button>
-                  </div>
-                </div>
+                        <div>
+                          <sl-button
+                            variant="primary"
+                            @click=${this._handleSaveOrganization}
+                            ?loading=${this.isSavingOrg}
+                            ?disabled=${!canManageAccount}
+                            data-testid="save-account-name"
+                          >
+                            Save account name
+                          </sl-button>
+                        </div>
+                      </div>`
+                }
               </sl-card>
 
               ${
@@ -840,17 +959,7 @@ export class AccountView extends LitElement {
               <outcome-definition-settings></outcome-definition-settings>
               <runner-policy-settings></runner-policy-settings>
               ${this._renderSessionArtifactUsage()}
-              ${
-                isProprietary
-                  ? html`<p class="current-plan" data-testid="billing-summary">
-                      You are on ${displayPlanName} ·
-                      ${trialExpired ? 'Free' : billingStatusLabel(this.subscription?.status)}.
-                      <a href=${PLAN_PAGE_PATH}
-                        >Subscription, usage and seats</a
-                      >
-                    </p>`
-                  : ''
-              }
+              ${this._renderBillingSummary()}
             </div>
           </div>
         </sl-tab-panel>

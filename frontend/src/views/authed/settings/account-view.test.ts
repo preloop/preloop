@@ -332,6 +332,99 @@ describe('AccountView', () => {
     expect(copy(el)).not.to.contain('needs the manage account permission');
   });
 
+  it('shows the account name and loads storage and billing independently', async () => {
+    fetchStub = createFetchStub({ billing: true });
+    const usage = Promise.withResolvers<Response>();
+    const settings = Promise.withResolvers<Response>();
+    const billing = Promise.withResolvers<Response>();
+    const profile = Promise.withResolvers<Response>();
+    const endpoints = [
+      ['/api/v1/account/session-artifacts/usage', usage],
+      ['/api/v1/account/session-artifacts/settings', settings],
+      ['/api/v1/billing/summary', billing],
+      ['/api/v1/auth/users/me', profile],
+    ] as const;
+    for (const [url, pending] of endpoints) {
+      fetchStub.withArgs(url, sinon.match.any).returns(pending.promise);
+    }
+
+    const el = await fixture<AccountView>(html`<account-view></account-view>`);
+    const root = el.shadowRoot!;
+    const name = () => root.querySelector('sl-input[label="Account name"]');
+    const save = () => root.querySelector('[data-testid="save-account-name"]');
+
+    await waitUntil(
+      () => name(),
+      'account fields should render during slow reads'
+    );
+    await waitUntil(() =>
+      endpoints.every(([url]) => fetchStub.calledWith(url))
+    );
+    expect(name()?.getAttribute('value')).to.equal('Acme Corp');
+    expect(save()?.hasAttribute('disabled')).to.equal(true);
+    expect(root.querySelector('.usage-value')).to.not.exist;
+    expect(root.querySelector('[data-testid="billing-summary"]')).to.not.exist;
+
+    profile.resolve(json({ permissions: ['manage_account'] }));
+    settings.resolve(
+      json({
+        audio_storage_enabled: false,
+        audio_retention_days: 30,
+        audio_retention_max_days: 180,
+      })
+    );
+    billing.resolve(json({ detail: 'unavailable' }, 500));
+    await waitUntil(() =>
+      root.querySelector('[data-testid="audio-storage-settings"]')
+    );
+    await waitUntil(() =>
+      copy(el).includes('Could not load subscription details.')
+    );
+    expect(save()?.hasAttribute('disabled')).to.equal(false);
+    expect(root.querySelector('[data-testid="billing-summary"]')).to.not.exist;
+
+    usage.resolve(
+      json({
+        used_bytes: 4096,
+        budget_bytes: 1048576,
+        by_kind: { screenshot: 4096, recording: 0 },
+      })
+    );
+    await waitUntil(() => root.querySelector('.usage-value'));
+    expect(copy(el)).to.contain('4 KiB');
+  });
+
+  it('ignores a previous account response after an account switch', async () => {
+    fetchStub = createFetchStub();
+    const previousAccount = Promise.withResolvers<Response>();
+    const account = fetchStub.withArgs(
+      '/api/v1/account/details',
+      sinon.match.any
+    );
+    account.onFirstCall().returns(previousAccount.promise);
+    account
+      .onSecondCall()
+      .resolves(json({ id: 'acc-2', organization_name: 'Example Workspace' }));
+
+    const el = await fixture<AccountView>(html`<account-view></account-view>`);
+    await waitUntil(() => account.callCount === 1);
+    localStorage.setItem('accessToken', 'example-other-account');
+    window.dispatchEvent(new Event('auth-change'));
+
+    const name = () =>
+      el.shadowRoot?.querySelector('sl-input[label="Account name"]');
+    await waitUntil(
+      () => name()?.getAttribute('value') === 'Example Workspace'
+    );
+    previousAccount.resolve(
+      json({ id: 'acc-1', organization_name: 'Previous Workspace' })
+    );
+    await previousAccount.promise;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await el.updateComplete;
+    expect(name()?.getAttribute('value')).to.equal('Example Workspace');
+  });
+
   it('leaves the emergency controls to the page that owns them', async () => {
     // The kill switch moved to /console/settings/emergency. A page that asks
     // about a subscription is not where an operator halts an account.
@@ -1265,6 +1358,33 @@ describe('AccountView', () => {
       'window dispatch should fetch summary once more'
     );
     expect(summaryGets()).to.equal(before + 1);
+  });
+
+  it('keeps the refreshed plan when the initial billing response arrives later', async () => {
+    fetchStub = createFetchStub({ billing: true });
+    const initial = Promise.withResolvers<Response>();
+    const summary = fetchStub.withArgs(
+      '/api/v1/billing/summary',
+      sinon.match.any
+    );
+    summary.onFirstCall().returns(initial.promise);
+    summary.onSecondCall().resolves(
+      json({
+        subscription: { status: 'active' },
+        effective_plan: { name: 'Updated Plan' },
+      })
+    );
+
+    const el = await fixture<AccountView>(html`<account-view></account-view>`);
+    await waitUntil(() => summary.callCount === 1);
+    window.dispatchEvent(new Event(BILLING_SUBSCRIPTION_CHANGED));
+
+    await waitUntil(() => copy(el).includes('Updated Plan'));
+    initial.resolve(json({ subscription: null, plan: null }));
+    await initial.promise;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await el.updateComplete;
+    expect(copy(el)).to.contain('Updated Plan');
   });
 
   it('ignores a composed child event: only a window dispatch refreshes', async () => {
