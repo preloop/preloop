@@ -194,6 +194,39 @@ updates:
           - minor
           - patch
 
+  - package-ecosystem: pip
+    directories:
+      - /runtime-plugins/browser-use-preloop
+      - /runtime-plugins/hermes-preloop
+      - /runtime-plugins/nanobot-preloop
+      - /runtime-plugins/skyvern-preloop
+    # These manifests have no lockfiles, so update dependency floors directly.
+    versioning-strategy: increase
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Athens
+    ignore:
+      # Routine SDK bumps need coordinated adapter and metadata changes.
+      # Semver filters leave security-update PRs enabled.
+      - dependency-name: nanobot-ai
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"
+      # The Browser Use adapter tests cover the supported SDK range.
+      - dependency-name: browser-use
+        versions: [">=0.8"]
+      - dependency-name: httpx
+        versions: [">=1"]
+    groups:
+      runtime-plugin-pip-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - minor
+          - patch
+
   # ------------------------------------------------------------------------
   # Frontend (npm)
   # ------------------------------------------------------------------------
