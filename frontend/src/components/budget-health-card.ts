@@ -706,7 +706,7 @@ export class BudgetHealthCard extends LitElement {
               class="sparkline-projection-line"
               points=${chart.projectedPoints}
               fill="none"
-              stroke="var(--console-chart, var(--console-chart, var(--sl-color-primary-500)))"
+              stroke="var(--console-chart, var(--sl-color-primary-500))"
               stroke-width="2"
               stroke-dasharray="4 3"
               vector-effect="non-scaling-stroke"

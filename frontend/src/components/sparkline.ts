@@ -72,10 +72,6 @@ export const sparklineStyles = css`
 
   .legend-swatch.dashed {
     border-top-style: dashed;
-    border-top-color: var(
-      --console-chart,
-      var(--console-chart, var(--sl-color-primary-500))
-    );
   }
 
   .legend-swatch.limit {

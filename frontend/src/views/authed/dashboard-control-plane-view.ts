@@ -969,6 +969,18 @@ export class DashboardView extends AuthedElement {
         margin-inline-start: 0.5rem;
         font-weight: 500;
       }
+      button.attention-action {
+        background: none;
+        border: 0;
+        padding: 0;
+        color: var(--console-link-color);
+        cursor: pointer;
+        font: inherit;
+        font-weight: 500;
+      }
+      button.attention-action:hover {
+        text-decoration: underline;
+      }
       .attention-strip.critical {
         background: color-mix(
           in srgb,
@@ -4525,10 +4537,23 @@ export class DashboardView extends AuthedElement {
             >${item.title}</a
           >
           ${item.detail ? html`<span> · ${item.detail}</span>` : nothing}
-          <a class="attention-action" href=${item.action?.href || item.href}>
-            ${item.action?.href ? item.action.label : 'Open'}
-            <span aria-hidden="true">→</span>
-          </a>
+          ${
+            item.action?.event === 'configure-limits'
+              ? html`<button
+                  class="attention-action"
+                  type="button"
+                  @click=${() => (this.showBudgetDialog = true)}
+                >
+                  ${item.action.label}
+                </button>`
+              : html`<a
+                  class="attention-action"
+                  href=${item.action?.href || item.href}
+                >
+                  ${item.action?.href ? item.action.label : 'Open'}
+                  <span aria-hidden="true">→</span>
+                </a>`
+          }
         </div>
         <a class="attention-strip-all" href="/console/attention">View all</a>
       </div>

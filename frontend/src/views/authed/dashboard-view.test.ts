@@ -1238,6 +1238,34 @@ describe('DashboardView', () => {
     ).to.equal(first.action?.href || first.href);
   });
 
+  it('opens budget limits directly from a budget attention item', async () => {
+    const element = await mountDashboard();
+    await waitUntil(
+      () => !element['loading'] && element['attentionInputs'] != null
+    );
+    element['attentionInputs'] = {
+      budgetPolicies: [
+        {
+          id: 'budget-1',
+          subject_type: 'global',
+          period: 'monthly',
+          hard_limit_usd: 100,
+          current_spend_usd: 110,
+        },
+      ],
+    } as any;
+    await element.updateComplete;
+    const root = element.shadowRoot!;
+    const action = root.querySelector<HTMLButtonElement>(
+      'button.attention-action'
+    )!;
+    expect(action.textContent).to.contain('Configure limits');
+    expect(root.querySelector('budget-limits-dialog[open]')).to.equal(null);
+    action.click();
+    await element.updateComplete;
+    expect(root.querySelector('budget-limits-dialog[open]')).to.exist;
+  });
+
   it('points each strip chip at its own row on the attention page', async () => {
     const element = await mountDashboard();
     await waitUntil(
