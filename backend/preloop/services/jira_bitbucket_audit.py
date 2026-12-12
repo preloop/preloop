@@ -83,7 +83,6 @@ class JiraBitbucketAudit:
         links = await self.merged_links(self.key)
         valid = len(links) == 1 and self.matches(data, current, links[0])
         queued = data["runtime_evidence"]
-        latest = await self.check_evidence(data["merge_sha"]) if valid else None
 
         def successes(bundle: dict[str, Any]) -> set[str]:
             return {
@@ -92,7 +91,19 @@ class JiraBitbucketAudit:
                 if check["conclusion"] == "SUCCESSFUL"
             }
 
-        successful = successes(queued) & successes(latest) if latest else set()
+        supplied = successes(queued)
+        needs_recheck = valid and any(
+            item.verdict == "complete"
+            and criteria[key].verification in supplied
+            and criteria[key].verification in item.runtime
+            for key, item in evidence.items()
+        )
+        latest = (
+            await self.check_evidence(data["merge_sha"], strict=True)
+            if needs_recheck
+            else None
+        )
+        successful = supplied & successes(latest) if latest else set()
         for key, item in evidence.items():
             expected = criteria[key].verification
             if not valid:
@@ -177,8 +188,8 @@ class JiraBitbucketAudit:
         except _READ_ERRORS:
             return []
 
-    async def check_evidence(self, sha: str) -> dict[str, Any]:
-        """Read all pages at the merge hash; never expose raw provider errors."""
+    async def check_evidence(self, sha: str, *, strict: bool = False) -> dict[str, Any]:
+        """Bound queue waits, but leave interrupted final verification retryable."""
         bundle: dict[str, Any] = {
             "provider": "bitbucket",
             "repository": self.repository,
@@ -210,7 +221,9 @@ class JiraBitbucketAudit:
                     "conclusion": state if terminal else None,
                 }
             bundle["checks"] = list(checks.values())
-        except _READ_ERRORS:
+        except _READ_ERRORS as exc:
+            if strict and isinstance(exc, _TRANSPORT_ERRORS):
+                raise ValueError("merge_evidence_unavailable") from exc
             bundle["unavailable"].append(
                 {"source": "checks", "reason": "Bitbucket commit statuses unavailable"}
             )

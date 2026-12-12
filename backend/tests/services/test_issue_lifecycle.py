@@ -1779,6 +1779,8 @@ def audit_assessments(service: IssueLifecycleService) -> list[models.Assessment]
         "data_center",
         "missing_hash",
         "overwritten",
+        "status_retry",
+        "removed_status",
         "retry",
     ],
 )
@@ -1897,6 +1899,8 @@ async def test_jira_bitbucket_completion_replay(
     jira._site_is_atlassian_cloud.return_value = case != "data_center"
     jira._adf_to_plain_text = JiraTracker._adf_to_plain_text
     link_outage = case == "retry"
+    status_outage = False
+    missing = case == "missing"
 
     async def read(method: str, endpoint: str, **kwargs: Any) -> Any:
         assert method == "GET" and kwargs["api_version"] == "3"
@@ -1924,11 +1928,11 @@ async def test_jira_bitbucket_completion_replay(
         if request.url.path == f"/2.0/repositories/{REPO}/pullrequests/42":
             return httpx.Response(200, json=pr)
         assert request.url.path == f"/2.0/repositories/{REPO}/commit/{SHA}/statuses"
+        if status_outage:
+            raise httpx.ReadTimeout("sensitive")
         if case == "denied":
             return httpx.Response(403, json={"error": {"message": "sensitive"}})
-        return httpx.Response(
-            200, json={"values": [] if case == "missing" else [status]}
-        )
+        return httpx.Response(200, json={"values": [] if missing else [status]})
 
     code = BitbucketTracker(
         str(host.id),
@@ -2067,25 +2071,34 @@ async def test_jira_bitbucket_completion_replay(
         links.clear()
     if case == "overwritten":
         status["state"] = "FAILED"
+    if case == "removed_status":
+        missing = True
     execution = crud_flow_execution.update(
         db,
         db_obj=execution,
         obj_in=FlowExecutionUpdate(status="SUCCEEDED", result=result),
     )
-    if case == "retry":
-        link_outage = True
+    if case in {"retry", "status_retry"}:
+        link_outage = case == "retry"
+        status_outage = case == "status_retry"
         db.commit()
-        with pytest.raises(ValueError, match="merge_authority_unavailable"):
+        reason = (
+            "merge_evidence_unavailable"
+            if status_outage
+            else "merge_authority_unavailable"
+        )
+        with pytest.raises(ValueError, match=reason):
             await service.finish_audit(execution)
         assert service._get("merge_audit", SHA).state == "queued"
         assert not audit_assessments(service)
         link_outage = False
+        status_outage = False
     await lifecycle_execution_finished(db, execution, flow)
     await lifecycle_execution_finished(db, execution, flow)
     (assessment,) = audit_assessments(service)
     assert assessment.flow_execution_id == execution.id
     assert assessment.purpose_verdict == (
-        "covered" if case in {"verified", "retry"} else "unverified"
+        "covered" if case in {"verified", "retry", "status_retry"} else "unverified"
     )
     if case == "overwritten":
         runtime = assessment.evidence["runtime"]

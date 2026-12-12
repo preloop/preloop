@@ -38,6 +38,10 @@ Require a successful matching check both at dispatch and at the final live
 recheck (`runtime_evidence.completion`), cited by ID with an observation in the
 independent result. Code/test prose alone cannot pass. Missing, inaccessible,
 pending, failed or mismatched proof stays unknown (unverified if none met).
+Only cited, previously successful checks supporting a claimed pass need a
+final read. A transport outage during that read leaves the audit queued for
+reconciliation. A successful read with the check absent is not an outage:
+the criterion stays unknown. Later CI cannot supply missing dispatch proof.
 Deployments need separate verification. Store the contract, PR, revision,
 runtime provenance and result locally, linked to the execution. Serialize by
 account and issue and reuse one audit per merge SHA. Recheck authority before
