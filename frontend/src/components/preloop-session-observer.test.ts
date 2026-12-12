@@ -1,3 +1,5 @@
+import { Router } from '../router';
+import { takeSessionSearch } from '../utils/session-search-context';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { setViewport, sendKeys } from '@web/test-runner-commands';
@@ -543,6 +545,19 @@ describe('PreloopSessionObserver', () => {
     input.value = 'catalog';
     input.dispatchEvent(new CustomEvent('sl-input'));
     await waitUntil(() => !!root.querySelector('[data-testid="retry-find"]'));
+    const go = sinon.stub(Router, 'go').returns(true);
+    try {
+      root.querySelector<HTMLElement>('[data-search-all]')!.click();
+      const path = String(go.firstCall.args[0]);
+      expect(path).not.to.contain('catalog');
+      const handle = new URL(path, location.origin).searchParams.get(
+        'searchRef'
+      );
+      expect(takeSessionSearch(handle)).to.equal('catalog');
+      expect(takeSessionSearch(handle)).to.be.undefined;
+    } finally {
+      go.restore();
+    }
     const panel = root.querySelector('session-list-panel')!;
     expect(
       panel.shadowRoot!.querySelectorAll('.session-select')

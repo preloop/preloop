@@ -1883,6 +1883,26 @@ describe('RuntimeSessionsView', () => {
       ).to.equal(null);
     });
 
+    it('keeps the selected transcript and previous results through a failed query', async () => {
+      const el = await renderedSearch();
+      snippetButtons(el)[1].click();
+      await el.updateComplete;
+      const root = el.shadowRoot!;
+      const reader = root.querySelector('preloop-session-observer');
+      expect(reader).to.exist;
+      fetchStub
+        .withArgs(SEARCH_URL, sinon.match.any)
+        .callsFake(async () => new Response(null, { status: 500 }));
+      await typeQuery(el, 'something else');
+      expect(root.querySelector('preloop-session-observer')).to.equal(reader);
+      await waitUntil(
+        () => !!root.querySelector('[data-testid="search-error"]')
+      );
+      expect(root.querySelector('preloop-session-observer')).to.equal(reader);
+      expect(root.querySelector('[data-previous-matches] a')).to.exist;
+      expect(window.location.search).not.to.contain('something');
+    });
+
     it('offers a friendly message and a retry when search fails', async () => {
       let fail = true;
       fetchStub.withArgs(SEARCH_URL, sinon.match.any).callsFake(async () =>
@@ -2153,7 +2173,17 @@ describe('RuntimeSessionsView', () => {
       const params = new URLSearchParams(window.location.search);
       expect(params.get('sessionId')).to.equal('runtime-session-2');
       expect(params.get('turn')).to.equal('tool-7');
-      expect(params.get('q')).to.equal('rollout plan');
+      expect(params.has('q')).to.be.false;
+      expect(history.state.sessionQuery).to.equal('rollout plan');
+      const share = element.shadowRoot!.querySelector(
+        '[data-share-search]'
+      ) as HTMLInputElement;
+      expect(new URL(share.value).searchParams.get('q')).to.equal(
+        'rollout plan'
+      );
+      expect(snippetButtons(element)[1].getAttribute('href')).not.to.contain(
+        'q='
+      );
 
       const observer = element.shadowRoot!.querySelector(
         'preloop-session-observer'

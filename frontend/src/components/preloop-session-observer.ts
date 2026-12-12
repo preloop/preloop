@@ -1,3 +1,5 @@
+import { Router } from '../router';
+import { sessionSearchPath } from '../utils/session-search-context';
 import {
   paneClosesActivity,
   terminalSessionChip,
@@ -4131,7 +4133,7 @@ export class PreloopSessionObserver extends LitElement {
                         : nothing
                     }
                     ${this.finderFailed ? html`<sl-button size="small" data-testid="retry-find" @click=${() => void this.findSessions()}>Retry</sl-button>` : nothing}
-                    ${this.searchQuery ? html`<a href=${`/console/runtime-sessions?q=${encodeURIComponent(this.searchQuery)}`}>Search all sessions</a>` : nothing}
+                    ${this.searchQuery.trim() ? html`<sl-button variant="text" size="small" data-search-all @click=${() => Router.go(sessionSearchPath(this.searchQuery.trim()))}>Search all sessions</sl-button>` : nothing}
                     <session-list-panel
                       .snippets=${this.foundSnippets}
                       .matchingTurns=${this.foundTurns}
