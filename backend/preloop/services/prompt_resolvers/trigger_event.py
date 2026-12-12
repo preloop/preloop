@@ -104,11 +104,13 @@ def _attach_publication_subject(event: Dict[str, Any], payload: Dict[str, Any]) 
     if source not in {"github", "gitlab", "jira", "bitbucket"}:
         if _is_jira_issue_payload(source, payload):
             source = "jira"
-        elif "pullrequest" in payload:
+        elif isinstance(payload.get("pullrequest"), dict):
             source = "bitbucket"
-        elif "object_attributes" in payload:
+        elif isinstance(payload.get("object_attributes"), dict):
             source = "gitlab"
-        elif "issue" in payload or "pull_request" in payload:
+        elif isinstance(payload.get("issue"), dict) or isinstance(
+            payload.get("pull_request"), dict
+        ):
             source = "github"
         else:
             return
@@ -118,7 +120,7 @@ def _attach_publication_subject(event: Dict[str, Any], payload: Dict[str, Any]) 
         return
     is_pull_request = (
         source == "bitbucket"
-        or "pull_request" in payload
+        or isinstance(payload.get("pull_request"), dict)
         or payload.get("object_kind") == "merge_request"
     )
     link = subject.get("url") or reference
@@ -310,7 +312,7 @@ def _attach_referenced_issues(
     if not isinstance(attrs, dict) or attrs.get("referenced_issues"):
         return
     is_pull_request = (
-        "pull_request" in payload
+        isinstance(payload.get("pull_request"), dict)
         or payload.get("object_kind") == "merge_request"
         or bool(attrs.get("source_branch"))
     )
@@ -387,8 +389,9 @@ class TriggerEventResolver(PromptResolver):
         normalized = copy.deepcopy(event_data)
         payload = normalized.get("payload", {})
         source = normalized.get("source", "").lower()
-        if isinstance(payload, dict):
-            _attach_publication_subject(normalized, payload)
+        if not isinstance(payload, dict):
+            return normalized
+        _attach_publication_subject(normalized, payload)
 
         # GitLab (and other trackers that already ship object_attributes):
         # keep the native object but alias number/iid and lift Note-hook
@@ -403,17 +406,15 @@ class TriggerEventResolver(PromptResolver):
                 _attach_close_reference(attrs, source)
             return normalized
 
-        # Jira issue webhooks carry ``issue.key`` and ``issue.fields``, not
-        # GitHub's title/number. Map them before the GitHub branch, which
-        # treats any ``issue`` key as a GitHub issue and would store None.
-        if isinstance(payload, dict) and _is_jira_issue_payload(source, payload):
+        # Jira issue objects use a different schema from GitHub issue objects.
+        if _is_jira_issue_payload(source, payload):
             payload["object_attributes"] = _jira_object_attributes(payload["issue"])
             normalized["payload"] = payload
             return normalized
 
         # Bitbucket Cloud: map the ``pullrequest`` object onto the same keys
         # so the reviewer preset prompt reads one shape for every provider.
-        if isinstance(payload, dict) and isinstance(payload.get("pullrequest"), dict):
+        if isinstance(payload.get("pullrequest"), dict):
             from preloop.utils.bitbucket import build_object_attributes
 
             object_attributes = build_object_attributes(payload["pullrequest"])
@@ -423,54 +424,52 @@ class TriggerEventResolver(PromptResolver):
             normalized["payload"] = payload
             return normalized
 
-        # For GitHub, create object_attributes from pull_request or issue
-        if source == "github" or "pull_request" in payload or "issue" in payload:
-            # Handle GitHub PR events
-            if "pull_request" in payload:
-                pr = payload["pull_request"]
-                # Create GitLab-style object_attributes from GitHub PR
-                object_attributes = {
-                    "title": pr.get("title"),
-                    "description": pr.get("body"),
-                    "url": pr.get("html_url"),
-                    "source_branch": pr.get("head", {}).get("ref"),
-                    "target_branch": pr.get("base", {}).get("ref"),
-                    "state": pr.get("state"),
-                    "draft": pr.get("draft", False),
-                    "author": pr.get("user", {}).get("login"),
-                    "number": pr.get("number"),
-                    "iid": pr.get("number"),  # GitLab uses iid
-                }
-                payload["object_attributes"] = object_attributes
-                _attach_referenced_issues(payload, object_attributes, source)
-                _attach_close_reference(object_attributes, source or "github")
-                self.logger.debug(
-                    f"Normalized GitHub PR to object_attributes: {object_attributes.get('title')}"
-                )
+        # Manual payloads can use these keys for application data.
+        pr = payload.get("pull_request")
+        issue = payload.get("issue")
+        if isinstance(pr, dict):
+            # Create GitLab-style object_attributes from GitHub PR
+            object_attributes = {
+                "title": pr.get("title"),
+                "description": pr.get("body"),
+                "url": pr.get("html_url"),
+                "source_branch": pr.get("head", {}).get("ref"),
+                "target_branch": pr.get("base", {}).get("ref"),
+                "state": pr.get("state"),
+                "draft": pr.get("draft", False),
+                "author": pr.get("user", {}).get("login"),
+                "number": pr.get("number"),
+                "iid": pr.get("number"),  # GitLab uses iid
+            }
+            payload["object_attributes"] = object_attributes
+            _attach_referenced_issues(payload, object_attributes, source)
+            _attach_close_reference(object_attributes, source or "github")
+            self.logger.debug(
+                f"Normalized GitHub PR to object_attributes: {object_attributes.get('title')}"
+            )
 
-            # Handle GitHub issue events
-            elif "issue" in payload:
-                issue = payload["issue"]
-                user = issue.get("user") if isinstance(issue.get("user"), dict) else {}
-                object_attributes = {
-                    "title": issue.get("title"),
-                    "description": issue.get("body"),
-                    "url": issue.get("html_url") or issue.get("url"),
-                    "state": issue.get("state"),
-                    "author": user.get("login") or user.get("username"),
-                    "number": issue.get("number"),
-                    "iid": issue.get("number"),
-                    "labels": _flatten_label_names(issue.get("labels")),
-                    "updated_at": issue.get("updated_at"),
-                }
-                payload["object_attributes"] = object_attributes
-                _enrich_object_attributes(payload, object_attributes)
-                _attach_close_reference(object_attributes, source or "github")
-                self.logger.debug(
-                    f"Normalized GitHub issue to object_attributes: {object_attributes.get('title')}"
-                )
+        elif isinstance(issue, dict):
+            user = issue.get("user") if isinstance(issue.get("user"), dict) else {}
+            object_attributes = {
+                "title": issue.get("title"),
+                "description": issue.get("body"),
+                "url": issue.get("html_url") or issue.get("url"),
+                "state": issue.get("state"),
+                "author": user.get("login") or user.get("username"),
+                "number": issue.get("number"),
+                "iid": issue.get("number"),
+                "labels": _flatten_label_names(issue.get("labels")),
+                "updated_at": issue.get("updated_at"),
+            }
+            payload["object_attributes"] = object_attributes
+            _enrich_object_attributes(payload, object_attributes)
+            _attach_close_reference(object_attributes, source or "github")
+            self.logger.debug(
+                f"Normalized GitHub issue to object_attributes: {object_attributes.get('title')}"
+            )
 
-            normalized["payload"] = payload
+        if source == "github":
+            normalized.setdefault("payload", payload)
 
         return normalized
 
