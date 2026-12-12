@@ -38,9 +38,15 @@ You can change the **Account name** later under **Settings > Account**.
 
 ## Account roles
 
-The user who creates the account has the **Owner** role.
+Preloop Cloud and Preloop Enterprise include eight built-in roles. The account
+creator is the **Owner**. The other roles are **Admin**, **Editor**,
+**Executor**, **Tracker Manager**, **Analyst**, **Viewer**, and **Developer**.
+Developer can onboard agents, manage their own agents and devices, and report
+discovery.
 
-Seven roles exist: **Owner**, **Admin**, **Editor**, **Executor**, **Tracker Manager**, **Analyst**, and **Viewer**. See [Roles & Permissions](../users/roles.md) for the permission matrix.
+In open source Preloop, all users of an account have full access within that
+account. See [Roles & Permissions](../users/roles.md) for the permission matrix
+and edition details.
 
 ---
 

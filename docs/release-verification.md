@@ -3,9 +3,11 @@
 Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in the open source Preloop.
 
 Version tags published by `scripts/release.sh` run the GitHub Actions
-[Release workflow](https://github.com/preloop/preloop/blob/main/.github/workflows/release.yml). Since v0.15.0, that workflow
-uses GitHub OIDC and Sigstore to sign build provenance for the attached release
-assets. No developer signing key or additional repository secret is needed.
+[Release workflow](https://github.com/preloop/preloop/blob/main/.github/workflows/release.yml),
+which uses GitHub OIDC and Sigstore to sign build provenance for the attached
+release assets. No developer signing key or additional repository secret is
+needed. See the [historical release exception](#historical-release-exception)
+for v0.16.0.
 
 The provenance covers CLI binaries, Python packages, the Helm chart, installers,
 Compose configuration, SBOMs, and `SHA256SUMS`. The attached
@@ -56,12 +58,14 @@ compromised.
 ## Verify a downloaded asset
 
 Use a current [GitHub CLI](https://cli.github.com/) with `gh attestation verify`.
-Select the release tag and its expected commit from a trusted source. The commit
-is also included in the verification example in each new release's notes.
+This example verifies the Linux AMD64 binary from
+[v0.17.1](https://github.com/preloop/preloop/releases/tag/v0.17.1).
+For another release with a provenance bundle, get the tag and its expected
+commit from a trusted source, such as that release's verification notes.
 
 ```bash
-RELEASE_TAG=v0.16.0
-RELEASE_COMMIT='<expected-full-commit-sha>'
+RELEASE_TAG=v0.17.1
+RELEASE_COMMIT=b46315580acb3b45cfad7590ca6829d0cef9374d
 mkdir -p release-check
 cd release-check
 gh release download "$RELEASE_TAG" --repo preloop/preloop \
@@ -155,16 +159,19 @@ scores 10 when one asset name ends in `.intoto.jsonl`, and 8 for
 `.asc`, `.minisig`, `.sig`, `.sign`, or `.sigstore`. `SHA256SUMS` and
 Windows Authenticode do not count. The aggregate is the floor of the average.
 
-Signing has been configured since v0.15.0, and v0.15.0 attaches
-`preloop-v0.15.0.intoto.jsonl`. The check still scores 2 because four of the
-five releases in the window have no such asset: v0.13.0, v0.13.1, and v0.14.0
-predate the pipeline, and v0.16.0 was published without the bundle after
-`Create Release` failed before the attest step. The workflow on `main` writes
-release notes to a file before creating the release, which is what avoids that
-failure on the next tag. Each new tag still has to finish attest, verify, and
-upload `preloop-v<version>.intoto.jsonl`. Backfilling v0.16.0 is a separate
-maintainer action against the bytes already on that release, not something a
-source change can mint. Do not treat a workflow file as a signature.
+## Historical release exception
+
+[v0.15.0](https://github.com/preloop/preloop/releases/tag/v0.15.0) shipped with
+`preloop-v0.15.0.intoto.jsonl`. [v0.16.0](https://github.com/preloop/preloop/releases/tag/v0.16.0)
+shipped without a build-provenance bundle after the Create Release job failed
+before attestation. Its `preloop-v0.16.0-historical-endorsement.json` and
+`preloop-v0.16.0-historical-endorsement.sigstore` record a later endorsement
+of the published assets. That signature establishes endorsement of those bytes
+only. Original build provenance requires verifiable evidence from the build.
+
+[v0.17.0](https://github.com/preloop/preloop/releases/tag/v0.17.0) shipped with
+its build-provenance bundle. The current workflow writes release notes to a file
+and checks that the bundle is attached before publishing the draft.
 
 Continue attaching provenance to each real release. Do not manufacture releases
 just to move the scoring window. Re-signing a historical binary today can prove
