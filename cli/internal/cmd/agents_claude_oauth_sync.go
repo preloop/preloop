@@ -101,6 +101,7 @@ const (
 )
 
 var (
+	errClaudeRecoveryIdentity     = errors.New(`Cannot verify the original Claude Code account and organization. Restore that login or run preloop agents reconnect "Claude Code" to switch accounts.`)
 	errClaudeOAuthVersionMismatch = errors.New("Preloop could not sync the Claude Code subscription with this CLI version. Run preloop update.")
 	errClaudeOAuthStoreWrite      = errors.New("claude code oauth sync: could not write the local login; credential stores may be unavailable")
 	errClaudeOAuthKeychain        = errors.New(`Claude Code's Keychain login is unavailable. Unlock this Mac's Keychain or run preloop agents reconnect "Claude Code" --setup-token.`)
@@ -251,9 +252,6 @@ func runClaudeOAuthHook(mode claudeOAuthSyncMode) (notice string) {
 	if mode != claudeOAuthSyncToolHook && mode != claudeOAuthSyncAfterToolHook {
 		observeClaudeSetupTokenExpiry(agent, state)
 		notice = claudeSetupTokenExpiryNotice(state, time.Now())
-		if state.ClaudeRecoveryFailed {
-			notice = errClaudeRecovery.Error()
-		}
 	}
 	if _, err := syncClaudeOAuthCredentialsWithMode(agent, state, false, mode); err != nil {
 		logClaudeOAuthSyncFailure(err)
@@ -266,6 +264,12 @@ func runClaudeOAuthHook(mode claudeOAuthSyncMode) (notice string) {
 		if errors.Is(err, errClaudeRecovery) {
 			return errClaudeRecovery.Error()
 		}
+		if errors.Is(err, errClaudeRecoveryIdentity) {
+			return errClaudeRecoveryIdentity.Error()
+		}
+	}
+	if state.ClaudeRecoveryFailed && mode != claudeOAuthSyncToolHook && mode != claudeOAuthSyncAfterToolHook {
+		return errClaudeRecovery.Error()
 	}
 	return notice
 }
@@ -472,7 +476,7 @@ func syncClaudeOAuthCredentialsWithMode(
 		return claudeOAuthSyncOutcome{Unchanged: true}, nil
 	}
 	if state.ClaudeRecoveryIdentity != "" && state.ClaudeRecoveryIdentity != claudeRecoveryAccount() {
-		return claudeOAuthSyncOutcome{}, errClaudeRecovery
+		return claudeOAuthSyncOutcome{}, errClaudeRecoveryIdentity
 	}
 	backoff := !force && claudeOAuthSyncBackoffActive(state)
 	cutoff := time.Now()
@@ -760,12 +764,15 @@ func watchClaudeNativeRotation(state *localEnrollmentState) error {
 	if !claudeEnrollmentStateStillPresent(state) {
 		return nil
 	}
+	previousFailure := state.ClaudeRecoveryFailed
+	state.ClaudeRecoveryFailed = false
 	state.ClaudeOAuthWatchStartedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	if err := saveLocalEnrollmentState(state); err != nil {
 		return err
 	}
 	if err := startClaudeOAuthRenewalWorker(state.ClaudeOAuthWatchStartedAt); err != nil {
 		state.ClaudeOAuthWatchStartedAt = ""
+		state.ClaudeRecoveryFailed = previousFailure
 		_ = saveLocalEnrollmentState(state)
 		return err
 	}

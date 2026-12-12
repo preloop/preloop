@@ -36,7 +36,7 @@ func TestClaudeRecoveryFromSessionHook(t *testing.T) {
 			case "revoked":
 				script = `echo '{}' > "$CLAUDE_CONFIG_DIR/.credentials.json"; exit 1`
 			case "changed identity":
-				script = `echo '{}' > "$HOME/.claude.json"` + "\n" + script
+				script = `echo '{"oauthAccount":{"accountUuid":"example-account","organizationUuid":"another-org"}}' > "$HOME/.claude.json"` + "\n" + script
 			case "opt out":
 				t.Setenv("PRELOOP_DISABLE_CLAUDE_RECOVERY", "1")
 			case "recursive":
@@ -53,16 +53,22 @@ func TestClaudeRecoveryFromSessionHook(t *testing.T) {
 			var started string
 			startClaudeOAuthRenewalWorker = func(stamp string) error { started = stamp; return nil }
 			if scenario == "first prompt" {
+				state := fixture.state()
+				state.ClaudeRecoveryFailed = true
+				state.ClaudeOAuthWatchStartedAt = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)
+				if err := saveLocalEnrollmentState(state); err != nil {
+					t.Fatal(err)
+				}
 				done := make(chan error, 1)
 				startClaudeOAuthRenewalWorker = func(stamp string) error {
 					go func() { done <- runClaudeOAuthRenewalWorker(stamp) }()
 					return nil
 				}
-				runClaudeOAuthHook(claudeOAuthSyncPromptHook)
+				promptNotice := runClaudeOAuthHook(claudeOAuthSyncPromptHook)
 				published := fixture.state().ClaudeOAuthSyncedServerExpiresMS > time.Now().UnixMilli()
 				select {
 				case err := <-done:
-					if err != nil || !published {
+					if err != nil || !published || promptNotice != "" {
 						t.Fatal("first prompt returned before fast publication")
 					}
 				case <-time.After(3 * time.Second):
@@ -84,6 +90,13 @@ func TestClaudeRecoveryFromSessionHook(t *testing.T) {
 				return
 			}
 			notice := runClaudeOAuthHook(claudeOAuthSyncHook)
+			if scenario == "changed identity" {
+				_, err := syncClaudeOAuthCredentials(fixture.agent, nil, true)
+				const repair = `preloop agents reconnect "Claude Code"`
+				if !strings.Contains(notice, repair) || err == nil || !strings.Contains(err.Error(), repair) {
+					t.Fatal("missing repair guidance for changed organization")
+				}
+			}
 			calls, _ := os.ReadFile(filepath.Join(fixture.home, "calls"))
 			wantCall := scenario == "renew" || scenario == "first prompt" || scenario == "revoked" || scenario == "changed identity"
 			if (wantCall && string(calls) != "call\n") || (!wantCall && len(calls) != 0) {
@@ -106,6 +119,20 @@ func TestClaudeRecoveryFromSessionHook(t *testing.T) {
 				t.Fatal("expected only renewed access")
 			}
 		})
+	}
+}
+
+func TestClaudeRecoveryNoticeClearsOnSync(t *testing.T) {
+	fixture := newClaudeSyncFixture(t)
+	state := fixture.state()
+	state.ClaudeRecoveryFailed = true
+	state.ClaudeOAuthSyncedLocalExpiresMS = 1700000000000
+	if err := saveLocalEnrollmentState(state); err != nil {
+		t.Fatal(err)
+	}
+	fixture.marker["expires"] = state.ClaudeOAuthSyncedLocalExpiresMS
+	if runClaudeOAuthHook(claudeOAuthSyncHook) != "" || len(fixture.puts) != 1 || fixture.state().ClaudeRecoveryFailed {
+		t.Fatal("successful publication must clear the prior recovery failure immediately")
 	}
 }
 
@@ -134,7 +161,6 @@ echo '` + syntheticClaudeSubscriptionLogin + `' > "$CLAUDE_CONFIG_DIR/.credentia
 		{"unknown identity", "", false, false},
 		{"auto", renewClaudeScript, true, true},
 		{"dry run", "", false, false},
-		{"nonterminal", renewClaudeScript, true, true},
 		{"managed", "", false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -148,7 +174,6 @@ echo '` + syntheticClaudeSubscriptionLogin + `' > "$CLAUDE_CONFIG_DIR/.credentia
 			if test.name == "opt out" {
 				t.Setenv("PRELOOP_DISABLE_CLAUDE_RECOVERY", "true")
 			}
-			setStdinTerminal(t, test.name != "nonterminal")
 			dir := filepath.Join(home, "native")
 			t.Setenv("CLAUDE_CONFIG_DIR", dir)
 			t.Setenv(claudeOAuthTokenEnvName, "")
@@ -264,6 +289,7 @@ func TestClaudeRecoveryReplansBeforeReview(t *testing.T) {
 			writePreflightFixture(t, fake.run.candidates[0].ConfigPath, `{}`)
 			writePreflightFixture(t, claudeCredentialFilePath(), `{"claudeAiOauth":{"accessToken":"sk-ant-oat01-old","refreshToken":"synthetic","expiresAt":1700000000000}}`)
 			script := `#!/bin/sh
+echo call >> "$HOME/calls"
 echo '` + syntheticClaudeSubscriptionLogin + `' > "$CLAUDE_CONFIG_DIR/.credentials.json"`
 			if err := os.WriteFile(filepath.Join(home, "claude"), []byte(script), 0700); err != nil {
 				t.Fatal(err)
@@ -281,6 +307,9 @@ echo '` + syntheticClaudeSubscriptionLogin + `' > "$CLAUDE_CONFIG_DIR/.credentia
 			}
 			err := fake.run.execute()
 			if mode == "preview" {
+				if _, statErr := os.Stat(filepath.Join(home, "calls")); !os.IsNotExist(statErr) || strings.Contains(fake.out.String(), "Automatic recovery") {
+					t.Fatal("nonterminal preview attempted automatic recovery")
+				}
 				if err == nil || preflightClaudeSubscriptionLogin(fake.run.candidates[0], fake.run.base, nil) == nil {
 					t.Fatal("passive preview renewed login")
 				}
