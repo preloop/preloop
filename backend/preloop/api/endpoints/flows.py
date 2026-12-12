@@ -4187,11 +4187,16 @@ async def trigger_flow_execution(
     **Human credential**: starts a test execution (``test_mode`` true), except
     authenticated paired chat actions, which start production executions.
     ``_chat_origin`` is reserved for verified paired chat provenance. The
-    body is free-form trigger event data, except for the reserved key
-    ``matrix``: when present it must be a list of up to 25
+    body is a trigger event object. Put inputs for ``{{trigger_event.payload}}``
+    in a top-level ``payload`` field, for example
+    ``{"payload":{"lookback_days":4}}``. Keep event metadata, top-level
+    template variables and controls at the event root. The reserved key
+    ``matrix``, when present, must be a list of up to 25
     ``{"agent_type"?, "ai_model_id"?}`` objects and the trigger fans out to
     one execution per entry, all sharing a ``batch_id`` (an empty object runs
-    the flow defaults). Without ``matrix`` the behaviour is unchanged.
+    the flow defaults). An event containing only ``matrix`` starts a batch
+    without prompt inputs, like a manual trigger without a body. Supply
+    ``payload`` alongside ``matrix`` for a prompt that reads payload inputs.
 
     **Either credential** may send ``If-Match`` with the flow's ETag. The
     execution is then created only while the flow is still at that
@@ -4332,7 +4337,10 @@ async def trigger_flow_execution(
         matrix = trigger_event_data.pop("matrix")
 
     # Trigger flow execution
-    from preloop.services.flow_trigger_service import FlowTriggerService
+    from preloop.services.flow_trigger_service import (
+        FlowTriggerService,
+        ManualTriggerPayloadError,
+    )
 
     trigger_service = FlowTriggerService(db)
 
@@ -4351,6 +4359,7 @@ async def trigger_flow_execution(
                     account_id=current_user.account_id, db=db, user=current_user
                 ),
                 expected_revision=expected_revision,
+                validate_manual_payload=chat_origin is None,
             )
         except FlowRevisionMismatchError as exc:
             raise precondition_failed(exc.current_revision) from None
@@ -4360,7 +4369,11 @@ async def trigger_flow_execution(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ModelCredentialsRejectedError as exc:
             raise HTTPException(409, exc.to_detail()) from exc
-        except (ModelRoutingError, RunnerCapabilityError) as exc:
+        except (
+            ManualTriggerPayloadError,
+            ModelRoutingError,
+            RunnerCapabilityError,
+        ) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except FlowHaltActiveError:
             raise _halted_response()
@@ -4376,6 +4389,7 @@ async def trigger_flow_execution(
             ),
             expected_revision=expected_revision,
             evaluate_precheck=chat_origin is None and not skip_precheck,
+            validate_manual_payload=chat_origin is None,
         )
     except FlowRevisionMismatchError as exc:
         raise precondition_failed(exc.current_revision) from None
@@ -4385,7 +4399,7 @@ async def trigger_flow_execution(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ModelCredentialsRejectedError as exc:
         raise HTTPException(409, exc.to_detail()) from exc
-    except (ModelRoutingError, RunnerCapabilityError) as exc:
+    except (ManualTriggerPayloadError, ModelRoutingError, RunnerCapabilityError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except FlowHaltActiveError:
         raise _halted_response()

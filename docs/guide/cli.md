@@ -669,6 +669,21 @@ preloop flow review-posting show|enable|disable|set-states|set-projects <flow-id
 preloop flow review-posting status|publish|refinalize <execution-id>
 ```
 
+For a manual flow with the prompt `Analyze {{trigger_event.payload}}`, put
+the inputs inside the event's `payload` field. Inline JSON and stdin use the
+same event shape.
+
+```bash
+preloop flow trigger analyze-activity --payload '{"payload":{"lookback_days":4}}'
+printf '%s\n' '{"payload":{"lookback_days":4}}' | preloop flow trigger analyze-activity --payload -
+```
+
+`--payload` sends the JSON object as the trigger event. A flat object such as
+`{"lookback_days":4}` supplies `{{trigger_event.lookback_days}}` and
+`{{lookback_days}}`. Keep event metadata, top-level template variables, and
+trigger controls such as the runner selection at the event root alongside
+`payload`.
+
 When stdin is not a terminal (CI), `flow trigger` waits by default, streams the execution logs and exits non-zero on `FAILED`, `STOPPED` or `TIMEOUT`. A run skipped by the pre-check exits 0. See [Flow triggers](flows/flow-triggers.md) and [Pull request review](flows/pull-request-review.md) for review posting.
 
 ## MCP servers and models
