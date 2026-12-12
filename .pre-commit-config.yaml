@@ -29,6 +29,19 @@ repos:
 
 -   repo: local
     hooks:
+      - id: forbid-review-media
+        name: Keep PR screenshots and recordings out of Git
+        entry: 'Review captures belong outside Git. Keep published guide images under docs/assets/screenshots.'
+        language: fail
+        files: |
+          (?ix)
+          (?:
+          (?: ^ | / ) (?: pr-screenshots | pr-assets ) /
+          | ^ (?: frontend/ )? docs/ux-(?:review|study|round)-[^/]+ /
+          | ^ frontend/docs/(?:mobile-lists|overview-side-stack-gap)-[^/]+ /
+          | ^ docs/(?:images/studies|assets/reviews|assets/validation/provider-discovery-feedback|assets/screenshots/request-window) /
+          | ^ backend/tests/integration/screenshots /
+          ) .* \.(?:png|apng|jpe?g|gif|webp|avif|bmp|heic|tiff?|svg|mp4|webm|mov|m4v|mkv|avi|cast)$
       - id: forbid-junk-files
         name: Forbid backup and editor junk files
         entry: 'Backup/editor junk files (*.bak, *.orig, *.swp) must not be committed. Delete the file or rename it if it is real source:'
