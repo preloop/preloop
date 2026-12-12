@@ -130,7 +130,11 @@ class FakeGitHub:
         if endpoint == f"{root}/commits/{SHA}/check-runs":
             return {
                 "check_runs": deepcopy(self.check_runs),
-                "total_count": self.check_run_total_count,
+                "total_count": (
+                    len(self.check_runs)
+                    if self.check_run_total_count is None
+                    else self.check_run_total_count
+                ),
             }
         if endpoint == f"{root}/actions/runs":
             assert params and params["head_sha"] == SHA
