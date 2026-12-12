@@ -58,12 +58,14 @@ compromised.
 ## Verify a downloaded asset
 
 Use a current [GitHub CLI](https://cli.github.com/) with `gh attestation verify`.
-Select the release tag and its expected commit from a trusted source. The commit
-is also included in the verification example in each new release's notes.
+This example verifies the Linux AMD64 binary from
+[v0.17.1](https://github.com/preloop/preloop/releases/tag/v0.17.1).
+For another release with a provenance bundle, get the tag and its expected
+commit from a trusted source, such as that release's verification notes.
 
 ```bash
-RELEASE_TAG=v0.16.0
-RELEASE_COMMIT='<expected-full-commit-sha>'
+RELEASE_TAG=v0.17.1
+RELEASE_COMMIT=b46315580acb3b45cfad7590ca6829d0cef9374d
 mkdir -p release-check
 cd release-check
 gh release download "$RELEASE_TAG" --repo preloop/preloop \
