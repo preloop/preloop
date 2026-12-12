@@ -11,7 +11,6 @@ import { editionOf } from '../../capabilities';
 import type { Edition } from '../../api';
 import { css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
-import { repeat } from 'lit/directives/repeat.js';
 
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -105,9 +104,7 @@ import { isSaaS } from '../../brand-config';
 import { normalizeObservedSession } from '../../utils/session-observer';
 import { getAgentStatusChip } from '../../utils/agent-display';
 import {
-  attentionChipLabel,
   attentionItemAnchor,
-  ATTENTION_KIND_META,
   deriveAttentionItems,
   type AttentionApproval,
   type AttentionInputs,
@@ -929,9 +926,6 @@ export class DashboardView extends AuthedElement {
         content: '· ';
       }
 
-      /* One amber line above the page, or nothing. It stays one line: the
-         chips truncate before the strip is allowed to wrap, so "View all"
-         never falls to a second row. */
       .attention-strip {
         align-items: center;
         /* A translucent mix of one warning token over the card surface reads
@@ -961,60 +955,35 @@ export class DashboardView extends AuthedElement {
         white-space: nowrap;
       }
       .attention-strip-items {
-        display: flex;
-        flex: 0 1 auto;
-        flex-wrap: nowrap;
-        gap: var(--sl-spacing-x-small);
+        flex: 1 1 auto;
         min-width: 0;
-        overflow: hidden;
+        overflow-wrap: anywhere;
+        font-size: var(--console-text-body);
+        line-height: 1.25rem;
       }
       .attention-chip-link {
-        display: flex;
-        max-width: 26ch;
-        min-width: 0;
-        text-decoration: none;
+        font-weight: 600;
       }
-      /* One chip has the strip to itself: let it say the whole reason
-         ("Configured MCP route needs inv..." read as an alarm with no
-         instruction) and truncate only when the strip runs out. */
-      .attention-chip-link:only-child {
-        max-width: 100%;
+      .attention-action {
+        display: inline-block;
+        margin-inline-start: 0.5rem;
+        font-weight: 500;
       }
-      .attention-chip-link sl-badge {
-        max-width: 100%;
-        min-width: 0;
-      }
-      /* Quiet amber: the strip behind them is already the alarm, so the
-         chips read as labels rather than as five more warnings. Soft chip
-         recipe, one tone at 16% with no border. */
-      .attention-chip-link sl-badge::part(base) {
-        align-items: center;
-        background-color: color-mix(
+      .attention-strip.critical {
+        background: color-mix(
           in srgb,
-          var(--sl-color-warning-500) 16%,
-          transparent
+          var(--sl-color-danger-500) 8%,
+          var(--console-surface)
         );
-        border-width: 0;
-        color: var(--sl-color-warning-800);
-        display: flex;
-        gap: var(--sl-spacing-3x-small);
-        max-width: 100%;
-        min-width: 0;
-      }
-      .attention-chip-link:hover sl-badge::part(base) {
-        background-color: color-mix(
+        border-color: color-mix(
           in srgb,
-          var(--sl-color-warning-500) 26%,
+          var(--sl-color-danger-500) 35%,
           transparent
         );
       }
-      /* min-width lets the label shrink inside the badge, so a long one ends
-         in an ellipsis instead of being cut mid-word by the strip. */
-      .attention-chip-text {
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+      .attention-strip.critical
+        :is(.attention-strip-icon, .attention-strip-count) {
+        color: var(--sl-color-danger-700);
       }
       .attention-strip-all {
         color: var(--sl-color-primary-700);
@@ -1702,25 +1671,13 @@ export class DashboardView extends AuthedElement {
           grid-template-columns: 1fr;
         }
 
-        /* Phone: the strip is allowed the second row it needs, and the chips
-           stop competing for one line of 390px. */
         .attention-strip {
           flex-wrap: wrap;
         }
-
         .attention-strip-items {
-          flex-wrap: wrap;
-          overflow: visible;
+          flex-basis: 100%;
+          order: 1;
         }
-
-        .attention-chip-link {
-          max-width: 100%;
-        }
-
-        .attention-strip-all {
-          margin-left: 0;
-        }
-
         /* Phone: name and numbers on one line, endpoint and copy under it,
            so a 390px row never squeezes the URL into three characters. */
         .plane-row {
@@ -4538,12 +4495,7 @@ export class DashboardView extends AuthedElement {
     `;
   }
 
-  /**
-   * One amber line across the top of the page, above everything else, or
-   * nothing at all. The side card it replaces competed with Usage for the
-   * same column and was read after it; a strip is read first because it is
-   * first, and it costs one line instead of a card.
-   */
+  /** Keep the highest-priority issue readable and the full queue one click away. */
   private renderAttentionStrip() {
     const all = this.attentionItems;
     // Low-tone items (a model priced at $0) are a question, not a problem.
@@ -4555,10 +4507,10 @@ export class DashboardView extends AuthedElement {
     if (items.length === 0) {
       return nothing;
     }
-    const visible = items.slice(0, 3);
+    const [item] = items;
 
     return html`
-      <div class="attention-strip ${lowOnly ? 'low-only' : ''}">
+      <div class="attention-strip ${lowOnly ? 'low-only' : item.severity}">
         <sl-icon
           class="attention-strip-icon"
           name=${lowOnly ? 'info-circle' : 'exclamation-triangle'}
@@ -4569,40 +4521,16 @@ export class DashboardView extends AuthedElement {
           ${lowOnly ? 'worth a look' : 'need attention'}</span
         >
         <div class="attention-strip-items">
-          ${repeat(
-            visible,
-            (item) => item.id,
-            (item) => html`
-              <a
-                class="attention-chip-link"
-                href=${attentionItemAnchor(item.id)}
-                title=${item.detail ? `${item.title} · ${item.detail}` : item.title}
-              >
-                <sl-badge
-                  class="chip"
-                  variant=${lowOnly ? 'neutral' : 'warning'}
-                  pill
-                >
-                  <sl-icon
-                    name=${ATTENTION_KIND_META[item.kind].icon}
-                    aria-hidden="true"
-                  ></sl-icon>
-                  <span class="attention-chip-text"
-                    >${attentionChipLabel(item)}</span
-                  >
-                </sl-badge>
-              </a>
-            `
-          )}
+          <a class="attention-chip-link" href=${attentionItemAnchor(item.id)}
+            >${item.title}</a
+          >
+          ${item.detail ? html`<span> · ${item.detail}</span>` : nothing}
+          <a class="attention-action" href=${item.action?.href || item.href}>
+            ${item.action?.href ? item.action.label : 'Open'}
+            <span aria-hidden="true">→</span>
+          </a>
         </div>
-        <a class="attention-strip-all" href="/console/attention"
-          >${
-            items.length > visible.length
-              ? html`+${this.formatNumber(items.length - visible.length)} more · `
-              : nothing
-          }View
-          all <span aria-hidden="true">→</span></a
-        >
+        <a class="attention-strip-all" href="/console/attention">View all</a>
       </div>
     `;
   }

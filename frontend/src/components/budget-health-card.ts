@@ -671,7 +671,7 @@ export class BudgetHealthCard extends LitElement {
     const over = hardLimit > 0 && chart.total >= hardLimit;
     const stroke = over
       ? 'var(--sl-color-danger-500)'
-      : 'var(--sl-color-primary-500)';
+      : 'var(--console-chart, var(--sl-color-primary-500))';
     const limit = hardLimit > 0 ? hardLimit : softLimit;
     const label = `Cumulative estimated spend ${this.formatCurrency(chart.total)}${
       limit > 0 ? ` against a ${this.formatCurrency(limit)} limit` : ''
@@ -692,7 +692,7 @@ export class BudgetHealthCard extends LitElement {
         points=${chart.points}
         fill="none"
         stroke=${stroke}
-        stroke-width="1.5"
+        stroke-width="2"
         vector-effect="non-scaling-stroke"
       ></polyline>
       ${
@@ -706,8 +706,8 @@ export class BudgetHealthCard extends LitElement {
               class="sparkline-projection-line"
               points=${chart.projectedPoints}
               fill="none"
-              stroke="var(--sl-color-primary-400)"
-              stroke-width="1.5"
+              stroke="var(--console-chart, var(--console-chart, var(--sl-color-primary-500)))"
+              stroke-width="2"
               stroke-dasharray="4 3"
               vector-effect="non-scaling-stroke"
             ></polyline>`

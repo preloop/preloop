@@ -1213,31 +1213,7 @@ describe('DashboardView', () => {
     );
   });
 
-  it('keeps the attention strip on one line at 1440 and shows at most three items', async () => {
-    const element = await mountDashboard();
-    await waitUntil(
-      () =>
-        !element['loading'] &&
-        !element['fetchingApprovals'] &&
-        !element['fetchingAudit'] &&
-        !element['fetchingMCPAndTools'] &&
-        element['attentionInputs'] != null,
-      'dashboard did not finish loading'
-    );
-    await element.updateComplete;
-
-    const strip = element.shadowRoot?.querySelector(
-      '.attention-strip'
-    ) as HTMLElement;
-    expect(strip, 'the attention strip').to.exist;
-    const chips = strip.querySelectorAll('a.attention-chip-link');
-    expect(chips.length, 'chips shown inline').to.be.at.most(3);
-    // The whole thing is a line, not a card: a side card cost 5 rows plus a
-    // header for the same facts.
-    expect(strip.offsetHeight, 'strip height').to.be.at.most(56);
-  });
-
-  it('prints a short chip label and keeps the full sentence in its title', async () => {
+  it('shows one complete issue with both context and a direct action', async () => {
     const element = await mountDashboard();
     await waitUntil(
       () =>
@@ -1253,12 +1229,13 @@ describe('DashboardView', () => {
       '.attention-strip a.attention-chip-link'
     ) as HTMLAnchorElement;
     const first = element['attentionItems'][0];
+    const strip = chip.closest('.attention-strip')!;
+    expect(strip.querySelectorAll('.attention-chip-link')).to.have.length(1);
+    expect(chip.textContent!.trim()).to.equal(first.title);
+    expect(strip.textContent).to.contain(first.detail);
     expect(
-      chip.querySelector('.attention-chip-text')!.textContent!.trim()
-    ).to.not.contain(' · ');
-    expect(chip.getAttribute('title')).to.equal(
-      first.detail ? `${first.title} · ${first.detail}` : first.title
-    );
+      strip.querySelector('.attention-action')!.getAttribute('href')
+    ).to.equal(first.action?.href || first.href);
   });
 
   it('points each strip chip at its own row on the attention page', async () => {
@@ -1353,8 +1330,8 @@ describe('DashboardView', () => {
     expect(strip.classList.contains('low-only')).to.be.true;
     expect(strip.textContent).to.contain('worth a look');
     expect(strip.textContent).to.contain('1 model with $0 requests');
-    expect(strip.querySelector('sl-badge')?.getAttribute('variant')).to.equal(
-      'neutral'
+    expect(strip.querySelector('.attention-action')?.textContent).to.contain(
+      'Review prices'
     );
   });
 

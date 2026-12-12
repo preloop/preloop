@@ -57,6 +57,7 @@ import {
 } from '../../utils/view-mode';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
+import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -493,6 +494,27 @@ export class ToolsView extends LitElement {
         padding: var(--sl-spacing-large) 0;
       }
 
+      .tools-placeholder {
+        display: grid;
+        gap: 1rem;
+      }
+      .tools-placeholder sl-skeleton {
+        height: 2rem;
+      }
+      .tools-placeholder .summary-placeholder {
+        padding: 0.75rem 0;
+        border-block: 1px solid var(--console-hairline);
+      }
+      .tools-placeholder .summary-placeholder sl-skeleton {
+        width: min(100%, 32rem);
+        height: 1.25rem;
+      }
+      .tool-count {
+        display: inline-block;
+        min-width: 3ch;
+        text-align: left;
+        font-variant-numeric: tabular-nums;
+      }
       .loading-indicator {
         display: flex;
         justify-content: center;
@@ -3160,15 +3182,23 @@ export class ToolsView extends LitElement {
   }
 
   private _renderTabs() {
-    const mcpCount = this._mcpTools().length;
-    const nativeCount = this._nativeTools().length;
+    const count = (value: number) =>
+      html`<span class="tool-count">${this.loading ? '…' : value}</span>`;
+    const placeholder = html`<div
+      class="tools-placeholder"
+      role="status"
+      aria-label="Loading tools"
+    >
+      <div class="summary-placeholder"><sl-skeleton></sl-skeleton></div>
+      ${Array.from({ length: 8 }, () => html`<sl-skeleton></sl-skeleton>`)}
+    </div>`;
     return html`
       <sl-tab-group @sl-tab-show=${this._handleTabShow}>
         <sl-tab slot="nav" panel="mcp" ?active=${this.activeTab === 'mcp'}
-          >MCP tools ${mcpCount}</sl-tab
+          >MCP tools ${count(this._mcpTools().length)}</sl-tab
         >
         <sl-tab slot="nav" panel="native" ?active=${this.activeTab === 'native'}
-          >Native tools ${nativeCount}</sl-tab
+          >Native tools ${count(this._nativeTools().length)}</sl-tab
         >
         <sl-tab
           slot="nav"
@@ -3180,19 +3210,19 @@ export class ToolsView extends LitElement {
           >Tool sets</sl-tab
         >
         <sl-tab-panel name="sets" ?active=${this.activeTab === 'sets'}>
-          ${this.activeTab === 'sets' ? html`<tool-sets-panel .tools=${this.tools} .servers=${this.mcpServers}></tool-sets-panel>` : nothing}
+          ${this.activeTab === 'sets' ? (this.loading ? placeholder : html`<tool-sets-panel .tools=${this.tools} .servers=${this.mcpServers}></tool-sets-panel>`) : nothing}
         </sl-tab-panel>
         <sl-tab-panel
           name="workflows"
           ?active=${this.activeTab === 'workflows'}
         >
-          ${this._renderWorkflows()}
+          ${this.loading ? (this.activeTab === 'workflows' ? placeholder : nothing) : this._renderWorkflows()}
         </sl-tab-panel>
         <sl-tab-panel name="mcp" ?active=${this.activeTab === 'mcp'}>
-          ${this.activeTab === 'mcp' ? this._renderMcpTab() : nothing}
+          ${this.activeTab === 'mcp' ? (this.loading ? placeholder : this._renderMcpTab()) : nothing}
         </sl-tab-panel>
         <sl-tab-panel name="native" ?active=${this.activeTab === 'native'}>
-          ${this.activeTab === 'native' ? this._renderNativeTab() : nothing}
+          ${this.activeTab === 'native' ? (this.loading ? placeholder : this._renderNativeTab()) : nothing}
         </sl-tab-panel>
       </sl-tab-group>
     `;
@@ -3391,7 +3421,7 @@ export class ToolsView extends LitElement {
             ${this.refreshing ? html`<sl-spinner></sl-spinner> Refreshing tools…` : nothing}
           </div>
           ${
-            this.loading
+            this.loading && this.detailId
               ? html`<div class="loading-indicator">
                   <sl-spinner></sl-spinner>
                 </div>`

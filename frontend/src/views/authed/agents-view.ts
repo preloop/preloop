@@ -4094,14 +4094,18 @@ export class AgentsView extends LitElement {
   private renderListView() {
     const rows = this.selectionRows;
 
-    if (rows.length === 0) {
+    const pending = this.loading && !this.agents;
+    if (rows.length === 0 && !pending) {
       return html` <div class="list-bounds">${this.renderEmptyState()}</div> `;
     }
 
     return html`
       <div class="list-bounds">
         <sl-card class="table-card">
+          ${pending ? html`<span role="status" class="visually-hidden">Loading agents…</span>` : nothing}
           <data-table
+            .loading=${pending}
+            skeleton-rows="8"
             .table=${this.agentTable}
             .rows=${rows}
             .selection=${this.selection}
@@ -5161,7 +5165,7 @@ export class AgentsView extends LitElement {
         <div class="content-bounds ${this.pageBoxClass}">
           <view-header
             headerText="Agents"
-            description=${this.agents?.items.length ? '' : 'Agents connected to Preloop: their gateway credentials, MCP access, and live status. Onboard agents you already run with the CLI, or deploy new ones.'}
+            description=${!this.agents || this.agents.items.length ? '' : 'Agents connected to Preloop: their gateway credentials, MCP access, and live status. Onboard agents you already run with the CLI, or deploy new ones.'}
             width="extra-wide"
           >
             <div

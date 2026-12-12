@@ -736,6 +736,33 @@ describe('AgentsView', () => {
     );
   });
 
+  it('keeps the toolbar and table in place while the first agent list arrives', async () => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fetchStub.callsFake(async (input: RequestInfo | URL) => {
+      if (input.toString().startsWith('/api/v1/agents')) await pending;
+      return defaultFetch(input);
+    });
+    const el = await fixture<AgentsView>(html`<agents-view></agents-view>`);
+    const root = el.shadowRoot!;
+    const toolbar = root.querySelector('list-toolbar')!;
+    const table = root.querySelector('table.agents-table');
+    try {
+      expect(
+        root.querySelector('view-header')!.getAttribute('description')
+      ).to.equal('');
+      expect(table!.querySelectorAll('tr.skeleton-row')).to.have.length(8);
+    } finally {
+      release();
+    }
+    await waitForAgents(el);
+    expect(root.querySelector('list-toolbar')).to.equal(toolbar);
+    expect(root.querySelector('table.agents-table')).to.equal(table);
+    expect(table!.querySelector('.skeleton-row')).to.equal(null);
+  });
+
   it('renders enrolled agents in the list and links to agent detail', async () => {
     const el = await fixture<AgentsView>(html`<agents-view></agents-view>`);
 
