@@ -631,3 +631,45 @@ async def test_draft_enabling_a_disabled_rule_keeps_its_place() -> None:
         )
     assert result.decision == "require_approval"
     assert result.matched_rule == "draft-1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("position", "decision"), [(0, "allow"), (1, "deny")])
+async def test_positioned_edit_preserves_legacy_evaluator(
+    position: int, decision: str
+) -> None:
+    """Preview keeps the stored evaluator and moves its rule before or after a deny."""
+    legacy = _stored_rule("existing", 0, "deny", 'label == "example.contains(value)"')
+    legacy.condition_type = "simple"
+    stored = [legacy, _stored_rule("fallback", 1, "deny", "true")]
+    config = models.ToolConfiguration(
+        id=uuid4(), tool_name="check_label", tool_source="builtin", is_enabled=True
+    )
+    request = PolicyEvaluationRequest(
+        name="check_label",
+        args={"label": "example.contains(value)"},
+        draft_rule={
+            "action": "allow",
+            "condition_expression": legacy.condition_expression,
+            "condition_type": "simple",
+        },
+        draft_configuration_id=config.id,
+        draft_rule_id="existing",
+        draft_with_stored_rules=True,
+        draft_index=position,
+    )
+    with (
+        patch(
+            "preloop.services.policy_simulation.crud_tool_configuration.get",
+            return_value=config,
+        ),
+        patch(
+            "preloop.services.policy_simulation.crud_tool_access_rule.get_multi_by_config",
+            return_value=stored,
+        ),
+    ):
+        result = await simulate_policy(
+            request, db=MagicMock(), account_id=uuid4(), user_id=uuid4()
+        )
+    assert result.decision == decision
+    assert result.matched_rule == ("draft-1" if position == 0 else "fallback")

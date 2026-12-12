@@ -19,6 +19,7 @@ from preloop.models.schemas.grant_introspection import GrantSample, Introspectio
 from preloop.services.grant_introspection import grant_denial_reason
 from preloop.services.model_content_policy import evaluate_model_io, load_model_io_rules
 from preloop.services.policy import load_policy_from_string
+from preloop.services.policy.loader import _detect_condition_type
 from preloop.services.policy_evaluator import (
     _also_matched_rule_ids,
     _evaluate_loaded_access_rules,
@@ -56,8 +57,10 @@ class PolicyEvaluationRequest(BaseModel):
     #: run once saved: an earlier live rule can decide the call first.
     draft_with_stored_rules: bool = False
     #: The stored rule the draft edits; it takes that rule's place. A draft
-    #: without one is a new rule and goes last, where saving appends it.
+    #: without one is new. Without an explicit position it goes last.
     draft_rule_id: str | None = Field(None, max_length=64)
+    draft_index: int | None = Field(None, ge=0)
+    draft_configuration_id: UUID | None = None
     draft_yaml: str | None = Field(None, max_length=1000000)
     stored: bool = False
     model_target: Literal["model.request", "model.response"] = "model.request"
@@ -97,14 +100,22 @@ class PolicyEvaluationResponse(BaseModel):
 
 
 def _place_draft_rule(
-    stored_rules: list[Any], draft_rules: list[Any], draft_rule_id: str | None
+    stored_rules: list[Any],
+    draft_rules: list[Any],
+    draft_rule_id: str | None,
+    draft_index: int | None = None,
 ) -> list[Any]:
     """Put the draft where it will run once saved.
 
-    An edited rule keeps its place in the order; a new rule is appended,
-    which is where saving puts it. A disabled draft (``draft_rules`` empty)
+    An explicit index places the draft among its siblings. Otherwise an
+    edited rule keeps its place and a new rule is appended. A disabled draft (``draft_rules`` empty)
     removes the rule it edits, as saving it disabled would.
     """
+    if draft_index is not None:
+        siblings = [rule for rule in stored_rules if str(rule.id) != draft_rule_id]
+        if draft_index > len(siblings):
+            raise ValueError("The selected rule position is unavailable.")
+        return siblings[:draft_index] + draft_rules + siblings[draft_index:]
     placed: list[Any] = []
     replaced = False
     for rule in stored_rules:
@@ -260,36 +271,79 @@ async def simulate_policy(
         if reason:
             return PolicyEvaluationResponse(decision="deny", description=reason)
 
-    if (
-        request.draft_rule is not None
-        and request.draft_with_stored_rules
-        and (request.server == "builtin" or server is not None)
-    ):
-        selected = await run_in_threadpool(
-            crud_tool_configuration.get_for_server,
-            db,
-            account_id=str(account_id),
-            tool_name=request.name,
-            mcp_server_id=str(server.id) if server is not None else None,
-        )
-        if len(selected) == 1:
+    if request.draft_rule is not None and request.draft_with_stored_rules:
+        if request.draft_configuration_id is not None:
+            current = await run_in_threadpool(
+                crud_tool_configuration.get,
+                db,
+                id=str(request.draft_configuration_id),
+                account_id=str(account_id),
+            )
+            if (
+                current is None
+                or current.tool_name != request.name
+                or (
+                    current.tool_source == "mcp"
+                    and (server is None or current.mcp_server_id != server.id)
+                )
+                or (
+                    current.tool_source != "mcp"
+                    and current.tool_source != request.server
+                )
+            ):
+                raise ValueError("The original tool configuration is unavailable.")
+            selected = [current]
+        elif request.server == "builtin" or server is not None:
+            selected = await run_in_threadpool(
+                crud_tool_configuration.get_for_server,
+                db,
+                account_id=str(account_id),
+                tool_name=request.name,
+                mcp_server_id=str(server.id) if server is not None else None,
+            )
+        else:
+            selected = []
+        if len(selected) > 1:
+            raise ValueError("Stored configuration is ambiguous for this tool.")
+        stored_rules = []
+        if selected:
+            config = selected[0]
+            if config.is_enabled is False:
+                return PolicyEvaluationResponse(
+                    decision="deny", description="Tool disabled"
+                )
             stored_rules = await run_in_threadpool(
                 crud_tool_access_rule.get_multi_by_config,
                 db,
-                config_id=str(selected[0].id),
+                config_id=str(config.id),
                 account_id=str(account_id),
                 enabled_only=False,
             )
-            # All rules, so an edited rule that is disabled today is still
-            # found at its place; disabled ones are dropped after placing.
-            rules = [
-                rule
-                for rule in _place_draft_rule(
-                    stored_rules, rules, request.draft_rule_id
-                )
-                if rule.is_enabled is not False
-            ]
-            config = selected[0]
+        if request.draft_index is not None:
+            existing = next(
+                (r for r in stored_rules if str(r.id) == request.draft_rule_id),
+                None,
+            )
+            if request.draft_rule_id and existing is None:
+                raise ValueError("The rule being edited no longer exists.")
+            if rules:
+                draft = rules[0]
+                if (
+                    existing is None
+                    or draft.condition_expression != existing.condition_expression
+                    or draft.condition_type != existing.condition_type
+                ):
+                    draft.condition_type = _detect_condition_type(
+                        draft.condition_expression or ""
+                    )
+        # Disabled siblings still occupy a position in the editor.
+        rules = [
+            rule
+            for rule in _place_draft_rule(
+                stored_rules, rules, request.draft_rule_id, request.draft_index
+            )
+            if rule.is_enabled is not False
+        ]
 
     if request.stored:
         # Select the exact server's configuration rather than the first same-name tool.

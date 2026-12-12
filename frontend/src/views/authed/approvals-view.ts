@@ -2242,7 +2242,7 @@ export class ApprovalsView extends AuthedElement {
     const selected = this.selection.isSelected(request.id);
     const isNew = waiting && this.newIds.includes(request.id);
     const ruleHref = !this.isQuestion(request)
-      ? approvalRuleHref(request)
+      ? approvalRuleHref(request, location.pathname + location.search)
       : null;
     return html`
       <div

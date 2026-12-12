@@ -6,6 +6,7 @@ import {
 import type { LitElement } from 'lit';
 import sinon from 'sinon';
 
+import { Router, type RouterLocation } from '../../router';
 import './tools-view';
 import type { ToolsView } from './tools-view';
 import { invalidateApiCaches } from '../../api';
@@ -2145,45 +2146,10 @@ describe('ToolsView – tabs and toolbar', () => {
     ].find((button) => button.textContent?.includes('Add rule')) as
       (HTMLElement & { click: () => void }) | undefined;
     expect(addRule).to.exist;
-    await waitUntil(
-      () => Boolean(addRule!.shadowRoot?.querySelector('button')),
-      'Add rule button did not upgrade'
-    );
-    addRule!.click();
-    await waitUntil(
-      () =>
-        (
-          ruleSet.shadowRoot?.querySelector('tool-rule-editor') as {
-            open?: boolean;
-          } | null
-        )?.open === true,
-      'Rule editor did not open'
-    );
-    await ruleSet.updateComplete;
-
-    const ruleEditor = ruleSet.shadowRoot?.querySelector('tool-rule-editor') as
-      | (HTMLElement & {
-          open?: boolean;
-          toolSchema?: { properties?: Record<string, unknown> };
-        })
-      | null;
-    expect(ruleEditor?.open).to.equal(true);
-    expect(Object.keys(ruleEditor?.toolSchema?.properties || {})).to.include(
-      'command'
-    );
-
-    await waitUntil(() => {
-      const select = ruleEditor?.shadowRoot?.querySelector(
-        'sl-select.param-select'
-      );
-      return Boolean(select);
-    }, 'Parameter select did not render');
-    const options = [
-      ...(ruleEditor!.shadowRoot?.querySelectorAll(
-        'sl-select.param-select sl-option'
-      ) || []),
-    ].map((option) => option.getAttribute('value'));
-    expect(options).to.deep.equal(['command', 'description', 'timeout']);
+    const href = new URL(addRule!.getAttribute('href')!, location.origin);
+    expect(href.pathname).to.equal('/console/tools/agent/Bash/rules/new');
+    expect(href.searchParams.get('back')).to.include('tab=native');
+    expect(ruleSet.shadowRoot!.querySelector('tool-rule-editor')).not.to.exist;
   });
 
   it('counts only enabled rules as "with rules", as the rows do (B-16)', async () => {
@@ -2801,6 +2767,28 @@ describe('ToolsView – suggested rules', () => {
       (button) => button.textContent?.trim() === label
     )!;
 
+  async function enterServerRulePage(
+    el: ToolsView,
+    open: () => void
+  ): Promise<void> {
+    const go = sinon.stub(Router, 'go');
+    try {
+      open();
+      expect(go.calledOnce).to.be.true;
+      const url = new URL(String(go.firstCall.args[0]), location.origin);
+      expect(url.pathname).to.equal('/console/tools/srv-1/rules');
+      el.onAfterEnter({
+        params: { source: 'srv-1' },
+        searchParams: url.searchParams,
+      } as RouterLocation);
+      await waitUntil(() =>
+        el.shadowRoot!.querySelector('server-rule-suggestions')
+      );
+    } finally {
+      go.restore();
+    }
+  }
+
   for (const [label, action] of [
     ['Require approval for all', 'require_approval'],
     ['Allow every call', 'allow'],
@@ -2974,14 +2962,16 @@ describe('ToolsView – suggested rules', () => {
     tools[0].free_form_code = true;
     const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
     await waitUntil(() => !(el as any).loading);
-    el.shadowRoot!.querySelector('tools-editor-component')!.dispatchEvent(
-      new CustomEvent('suggest-rules', { detail: 'srv-1' })
+    await enterServerRulePage(el, () =>
+      el
+        .shadowRoot!.querySelector('tools-editor-component')!
+        .dispatchEvent(new CustomEvent('suggest-rules', { detail: 'srv-1' }))
     );
     await el.updateComplete;
     el.shadowRoot!.querySelector<HTMLElement>('[slot="pick-tools"]')!.click();
     await el.updateComplete;
     const dialog = el.shadowRoot!.querySelector(
-      'sl-dialog[label^="Set rules"]'
+      'section[aria-label^="Set rules"]'
     )!;
     expect(dialog.textContent?.toLowerCase()).to.contain(
       'rules cannot reliably distinguish reads from writes'
@@ -3030,10 +3020,11 @@ describe('ToolsView – suggested rules', () => {
     const editor = el.shadowRoot!.querySelector(
       'tools-editor-component'
     ) as HTMLElement;
-    editor.dispatchEvent(new CustomEvent('suggest-rules', { detail: 'srv-1' }));
-    await el.updateComplete;
-
-    expect((el as any).suggestRulesFor.server.id).to.equal('srv-1');
+    await enterServerRulePage(el, () =>
+      editor.dispatchEvent(
+        new CustomEvent('suggest-rules', { detail: 'srv-1' })
+      )
+    );
     const block = el.shadowRoot!.querySelector('server-rule-suggestions')!;
     expect(block.getAttribute('wait-seconds')).to.equal('45');
     await waitUntil(
@@ -3061,15 +3052,16 @@ describe('ToolsView – suggested rules', () => {
     );
     expect(pendingRuleSuggestions()).to.equal(null);
     expect(suggestionCalls()).to.be.empty;
-    accessButton(accessDialog(el)!, 'Add rules').click();
-    const suggestions = el.shadowRoot!.querySelector<HTMLElement>(
-      '[data-testid=suggest-rules-dialog]'
-    )!;
+    await enterServerRulePage(el, () =>
+      accessButton(accessDialog(el)!, 'Add rules').click()
+    );
     await waitUntil(() => suggestionCalls().length > 0);
-    expect(suggestions.hasAttribute('open')).to.be.true;
+    const suggestions = el.shadowRoot!.querySelector<HTMLElement>(
+      'server-rule-suggestions'
+    )!;
     accessButton(suggestions, 'Choose tools manually').click();
     await waitUntil(() =>
-      el.shadowRoot!.querySelector('sl-dialog[label^="Set rules on"]')
+      el.shadowRoot!.querySelector('section[aria-label^="Set rules"]')
     );
   });
 
@@ -3083,7 +3075,8 @@ describe('ToolsView – suggested rules', () => {
     rememberRuleSuggestions('srv-1');
     const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
     await waitUntil(() => !(el as any).loading, 'Initial load did not finish');
-    expect((el as any).suggestRulesFor).to.equal(null);
+    expect(el.shadowRoot!.querySelector('server-rule-suggestions')).not.to
+      .exist;
     expect(pendingRuleSuggestions()).to.equal('srv-1');
     sessionStorage.clear();
   });
@@ -3124,7 +3117,8 @@ describe('ToolsView – suggested rules', () => {
     );
     await el.updateComplete;
 
-    expect((el as any).suggestRulesFor).to.equal(null);
+    expect(el.shadowRoot!.querySelector('server-rule-suggestions')).not.to
+      .exist;
     expect(suggestionCalls()).to.have.length(0);
     const generateCall = fetchStub
       .getCalls()

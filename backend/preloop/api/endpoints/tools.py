@@ -533,6 +533,7 @@ class RecentToolCall(BaseModel):
     """One recent call of a tool, to test a rule against."""
 
     arguments: Dict[str, Any]
+    event_id: str | None = None
     called_at: Optional[str] = None
     status: Optional[str] = None
 
@@ -542,33 +543,45 @@ class RecentToolCall(BaseModel):
 def list_recent_tool_calls(
     tool_name: str = Query(..., description="Tool name agents see"),
     limit: int = Query(5, ge=1, le=20),
+    distinct: bool = Query(True, description="Collapse identical argument sets"),
     account: Account = Depends(get_account_for_user),
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> List[RecentToolCall]:
-    """Return recent distinct argument sets an agent sent to a tool.
-
-    The rule editor offers these as examples for "Test this rule", so a rule
-    can be checked against real calls before it is saved.
+    """Return recent calls with retained arguments, newest first.
 
     Args:
-        tool_name: The tool name agents see.
-        limit: How many distinct calls to return.
+        tool_name: Tool name agents see.
+        limit: Maximum number of returned calls.
+        distinct: Collapse calls with identical arguments in the example picker.
         account: Current user's account.
         current_user: The signed-in user.
         db: Database session.
 
     Returns:
-        Newest first, one entry per distinct argument set.
+        Audit events usable as sample inputs for the policy evaluator.
     """
-    logs = crud_audit_log.get_by_account(
-        db,
-        account_id=account.id,
-        action="tool_call",
-        resource_type="tool",
-        resource_id=tool_name,
-        limit=50,
-    )
+    if not distinct:
+        # A refused call may only have a policy event. Use the same grouping as
+        # Audit so the decision and eventual execution count as a single call.
+        groups, _ = crud_audit_log.get_grouped_by_correlation(
+            db, account_id=account.id, tool_names=[tool_name], limit=50, count_limit=0
+        )
+        logs = [
+            group["primary_event"]
+            for group in groups
+            if group["primary_event"].action
+            in {"tool_call", "policy_deny", "policy_require_approval"}
+        ]
+    else:
+        logs = crud_audit_log.get_by_account(
+            db,
+            account_id=account.id,
+            action="tool_call",
+            resource_type="tool",
+            resource_id=tool_name,
+            limit=50,
+        )
     seen: set[str] = set()
     calls: List[RecentToolCall] = []
     for log in logs:
@@ -577,13 +590,24 @@ def list_recent_tool_calls(
         if not isinstance(arguments, dict):
             continue
         key = json.dumps(arguments, sort_keys=True, default=str)
-        if key in seen:
-            continue
-        seen.add(key)
+        if not distinct:
+            if (
+                arguments.get("_preloop_reference") is True
+                or "_preloop_sealed_args" in arguments
+                or "_preloop_policy_held_args" in arguments
+                or "[REDACTED:" in key
+                or "***REDACTED***" in key
+            ):
+                continue
+        else:
+            if key in seen:
+                continue
+            seen.add(key)
         stamp = getattr(log, "timestamp", None) or getattr(log, "created_at", None)
         calls.append(
             RecentToolCall(
                 arguments=arguments,
+                event_id=str(log.id) if getattr(log, "id", None) else None,
                 called_at=stamp.isoformat() if stamp else None,
                 status=log.status,
             )
@@ -2588,6 +2612,9 @@ class AccessRuleCreate(BaseModel):
     )
     condition_type: str = Field("cel", description="Type: 'simple' or 'cel'")
     priority: int = Field(0, description="Evaluation order (lower = first)")
+    expected_rule_ids: list[UUID] | None = Field(
+        None, description="Ordered snapshot when inserting at a specific position."
+    )
     before_rule_action: Literal["allow", "deny", "require_approval"] = Field(
         "require_approval", description="Expected action of the rule to insert before."
     )
@@ -2610,6 +2637,7 @@ class AccessRuleUpdate(BaseModel):
     condition_expression: Optional[str] = None
     condition_type: Optional[str] = None
     priority: Optional[int] = None
+    expected_rule_ids: list[UUID] | None = None
     description: Optional[str] = None
     is_enabled: Optional[bool] = None
     approval_workflow_id: Optional[str] = None
@@ -2785,7 +2813,21 @@ async def create_access_rule(
         )
 
     priority = rule_in.priority
-    if rule_in.before_approval_rule_id is not None:
+    if rule_in.expected_rule_ids is not None:
+        try:
+            priority = crud_tool_access_rule.reserve_position(
+                db,
+                config_id=str(config_id),
+                account_id=str(account.id),
+                expected_ids=rule_in.expected_rule_ids,
+                index=priority,
+                before_id=rule_in.before_approval_rule_id,
+                before_action=rule_in.before_rule_action,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    elif rule_in.before_approval_rule_id is not None:
         try:
             priority = crud_tool_access_rule.reserve_before_approval_rule(
                 db,
@@ -2900,7 +2942,7 @@ async def update_access_rule(
             detail="Access rule not found",
         )
 
-    update_data = rule_in.model_dump(exclude_unset=True)
+    update_data = rule_in.model_dump(exclude_unset=True, exclude={"expected_rule_ids"})
     if "action" in update_data and update_data["action"] not in (
         "allow",
         "deny",
@@ -2938,6 +2980,21 @@ async def update_access_rule(
             ),
             exclude_rule_id=rule_id,
         )
+
+    if rule_in.expected_rule_ids is not None:
+        if rule_in.priority is None:
+            raise HTTPException(status_code=422, detail="Choose a rule position.")
+        try:
+            crud_tool_access_rule.reserve_position(
+                db,
+                config_id=str(config.id),
+                account_id=account_id,
+                expected_ids=rule_in.expected_rule_ids,
+                index=rule_in.priority,
+                editing_id=rule_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     try:
         old_snapshot = {

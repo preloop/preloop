@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud import crud_audit_log
 from preloop.services.policy_evaluator import evaluate_policy
 
 FIXTURE = Path(__file__).resolve().parent.parent / "fixtures" / "stripe_mcp_tools.json"
@@ -141,6 +142,38 @@ def test_recent_calls_offer_distinct_real_arguments(
     assert response.status_code == 200, response.text
     operations = [c["arguments"]["stripe_api_operation_id"] for c in response.json()]
     assert sorted(operations) == ["PostCustomers", "PostRefunds"]
+
+
+def test_recorded_calls_keep_repeated_inputs_and_standalone_denials(
+    client: TestClient, db_session: Session, test_user: Any
+) -> None:
+    """Replay includes each real call that retained usable tool arguments."""
+    expected = []
+    for action, args in (
+        ("tool_call", {"amount": 10}),
+        ("tool_call", {"amount": 10}),
+        ("policy_deny", {"amount": 100}),
+        ("tool_call", {"memo": "[REDACTED:email]"}),
+        ("tool_call", {"_preloop_reference": True}),
+    ):
+        event = crud_audit_log.log_action(
+            db_session,
+            account_id=test_user.account_id,
+            user_id=test_user.id,
+            action=action,
+            resource_type="tool",
+            resource_id="issue_refund",
+            status="denied" if action == "policy_deny" else "success",
+            details={"tool_name": "issue_refund", "tool_args": args},
+        )
+        if "amount" in args:
+            expected.append(str(event.id))
+    response = client.get(
+        "/api/v1/tools/recent-calls",
+        params={"tool_name": "issue_refund", "distinct": "false"},
+    )
+    assert response.status_code == 200
+    assert [call["event_id"] for call in response.json()] == expected[::-1]
 
 
 def test_starter_rules_gate_refunds_and_live_writes_only(

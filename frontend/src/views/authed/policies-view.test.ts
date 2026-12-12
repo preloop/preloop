@@ -5,6 +5,9 @@ import { answerConfirmDialog } from '../../utils/test-confirm-dialog';
 import { invalidateApiCaches } from '../../api';
 import '../../components/view-header.ts';
 import './policies-view';
+import { Router, type RouterLocation } from '../../router';
+import './tool-rule-page';
+import type { ToolRulePage } from './tool-rule-page';
 import { conditionTypeFor } from './policies-view';
 import type { PoliciesView } from './policies-view';
 
@@ -56,6 +59,10 @@ describe('PoliciesView', () => {
         const url = typeof input === 'string' ? input : input.toString();
         const method = (init?.method || 'GET').toUpperCase();
 
+        if (url.endsWith('/auth/users/me'))
+          return json({ id: 'operator', username: 'Operator' });
+        if (url.endsWith('/api/v1/tools')) return json(opts.tools ?? []);
+        if (url.includes('/tools/recent-calls')) return json([]);
         if (url.endsWith('/approval-requests/call-1'))
           return json(opts.approval);
         if (url.includes('/api/v1/tools/registry')) {
@@ -196,6 +203,20 @@ describe('PoliciesView', () => {
     timeout_seconds: 300,
   };
 
+  async function openRulePage(href: string): Promise<ToolRulePage> {
+    const url = new URL(href, location.origin);
+    const [, , , source, tool, , rule] = url.pathname.split('/');
+    const editor = await fixture<ToolRulePage>(
+      html`<tool-rule-page></tool-rule-page>`
+    );
+    editor.onAfterEnter({
+      params: { source, tool, rule },
+      searchParams: url.searchParams,
+    } as RouterLocation);
+    await waitUntil(() => editor.shadowRoot?.querySelector('h1'));
+    return editor;
+  }
+
   beforeEach(() => {
     localStorage.setItem('accessToken', 'test-access-token');
     localStorage.setItem('refreshToken', 'test-refresh-token');
@@ -239,29 +260,31 @@ describe('PoliciesView', () => {
           },
         },
       });
-      const element = await fixture<PoliciesView>(
-        html`<policies-view></policies-view>`
-      );
+      await fixture<PoliciesView>(html`<policies-view></policies-view>`);
       await waitUntil(() =>
-        element.shadowRoot!.querySelector('sl-checkbox code')
+        location.pathname.endsWith('/builtin/search_issues/rules/new')
       );
-      const editor = element as any;
-      expect(editor._approvalTool.config_id).to.equal('cfg-2');
-      expect(editor._approvalRulePosition).to.deep.equal({
-        before_approval_rule_id: 'rule-2',
-        before_rule_action: 'deny',
-      });
-      expect(editor._modelIOForm.action).to.equal('require_approval');
-      expect(editor._modelIOForm.toolExpression).to.equal(
-        'args["amount"] == 0 && args["label"] == ' + JSON.stringify('a"b')
+      expect(new URL(location.href).searchParams.get('back')).to.equal(
+        '/console/approval/call-1'
       );
-      const checkbox = element.shadowRoot!.querySelector('sl-checkbox code')!
-        .parentElement as HTMLInputElement;
-      checkbox.checked = false;
-      checkbox.dispatchEvent(new CustomEvent('sl-change'));
-      expect(editor._modelIOForm.toolExpression).to.equal(
-        'args["label"] == ' + JSON.stringify('a"b')
+      const editor = await openRulePage(location.href);
+      const root = editor.shadowRoot!;
+      const chips = Array.from(
+        root.querySelectorAll('.pinned .chip b'),
+        (el) => el.textContent
       );
+      expect(chips).to.deep.equal(['amount', 'label']);
+      expect(
+        root.querySelector('.order .current .position')!.textContent
+      ).to.equal('1.');
+      root
+        .querySelector<HTMLElement>('[aria-label="Remove condition 1"]')!
+        .click();
+      await editor.updateComplete;
+      expect(
+        root.querySelector<HTMLInputElement>('[aria-label="Value 1"]')!.value
+      ).to.equal('a"b');
+      expect(root.querySelectorAll('.row')).to.have.length(1);
     } finally {
       history.replaceState(null, '', original);
     }
@@ -1133,24 +1156,24 @@ describe('PoliciesView', () => {
           ],
         })),
       });
-      const element = await fixture<PoliciesView>(
-        html`<policies-view></policies-view>`
-      );
-      await waitUntil(() => !(element as any)._loading);
-      expect((element as any)._editingAccessRule?.id).to.equal('second');
-      await element.updateComplete;
-      const picker = element.shadowRoot!.querySelector<any>(
-        'sl-select[aria-label="Approval workflow"]'
-      );
-      await waitUntil(
-        () =>
-          picker.selectedOptions[0]?.textContent.trim() === sampleWorkflow.name
-      );
-      (element as any).onAfterEnter({
-        searchParams: new URLSearchParams('rule=first'),
-      });
-      expect((element as any)._editingAccessRule?.id).to.equal('first');
-      expect((element as any)._showModelIODialog).to.be.true;
+      const go = sinon.stub(Router, 'go');
+      try {
+        const element = await fixture<PoliciesView>(
+          html`<policies-view></policies-view>`
+        );
+        await waitUntil(() => go.calledOnce);
+        expect(String(go.firstCall.args[0])).to.include(
+          '/second/search_issues/rules/second?'
+        );
+        (element as any).onAfterEnter({
+          searchParams: new URLSearchParams('rule=first'),
+        });
+        expect(String(go.lastCall.args[0])).to.include(
+          '/first/search_issues/rules/first?'
+        );
+      } finally {
+        go.restore();
+      }
     } finally {
       history.replaceState(null, '', old);
     }
@@ -1187,19 +1210,23 @@ describe('PoliciesView', () => {
       await waitUntil(() =>
         root.querySelector('[data-rule-id="search_issues"]')
       );
-      root
-        .querySelector<HTMLElement>('[data-rule-id="search_issues"]')!
+      const go = sinon.stub(Router, 'go');
+      let href: string;
+      try {
+        root
+          .querySelector<HTMLElement>('[data-rule-id="search_issues"]')!
+          .click();
+        href = String(go.firstCall.args[0]);
+      } finally {
+        go.restore();
+      }
+      const editor = await openRulePage(href);
+      editor
+        .shadowRoot!.querySelectorAll<HTMLButtonElement>('.choice')[0]
         .click();
-      await element.updateComplete;
-      const dialog = root.querySelector<HTMLElement>(
-        '[data-testid="rule-dialog"][open]'
-      )!;
-      const action = dialog.querySelector<any>('[aria-label="Policy action"]')!;
-      action.value = 'allow';
-      action.dispatchEvent(new CustomEvent('sl-change'));
-      await element.updateComplete;
-      dialog
-        .querySelector<HTMLElement>('sl-button[slot=footer][variant=primary]')!
+      await editor.updateComplete;
+      editor
+        .shadowRoot!.querySelector<HTMLButtonElement>('.savebar .primary')!
         .click();
       const request = () =>
         fetchStub
