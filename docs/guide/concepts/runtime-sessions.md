@@ -23,7 +23,7 @@ One enrolled installation can accumulate many sessions over time while keeping o
 
 ## Where Sessions Appear
 
-![The Sessions page with the session list and an open session timeline](../../assets/screenshots/guide/sessions.png)
+![Sessions with titles, descriptions, start times, last activity and a parent link](../../assets/screenshots/guide/sessions.png)
 
 In the console you can inspect sessions from:
 
@@ -31,6 +31,10 @@ In the console you can inspect sessions from:
 - **Sessions** opens the account explorer. **Audit → Session explorer** is a shortcut to the same view. Use **Resume conversations** to continue a chat, or choose **Filters → Source type → Flow execution** to see flow conversations.
 - **Cost**: spend grouped by session, model, agent, or API key
 - **Models**: per-model usage with session-level drill-down
+
+Select a session to read its **Conversation** across the full workspace. Follow a **Parent** link to inspect the session that started a subsession. **Back to sessions** returns you to your search, filters and list position.
+
+**Take over** opens the Talk composer for the selected session. The button appears when you have permission to control the agent, its Agent Control plugin is online and the session accepts commands. Opening the composer sends nothing. The composer checks delivery again when you send a message.
 
 Operators can **end a session explicitly**. That updates runtime state, emits audit and realtime events, and refreshes managed-agent summaries.
 

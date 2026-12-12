@@ -325,6 +325,8 @@ export class RuntimeSessionsView extends LitElement {
   private initialized = false;
   private unsubscribeRealtime?: () => void;
   private refreshTimer: number | null = null;
+  private refreshAfterReading = false;
+  private focusWhenLoaded = false;
   /** When the list was last requested, for the live refresh interval. */
   private lastListLoadAt = 0;
   @state() private listLoadInFlight = false;
@@ -1034,7 +1036,7 @@ export class RuntimeSessionsView extends LitElement {
     const changedFilters =
       previousFilters !== JSON.stringify(this.buildListParams());
     this.cancelSearchDebounce();
-    if (wasReading && !this.selectedSessionId) void this.restoreListFocus();
+    const returning = wasReading && !this.selectedSessionId;
     if (!this.isSearching) {
       this.clearSearchResults();
       if (
@@ -1042,8 +1044,10 @@ export class RuntimeSessionsView extends LitElement {
         (!this.selectedSessionId && !this.sessions && !this.listLoadInFlight)
       )
         void this.loadSessions(this.sessions !== null);
+      if (returning) this.resumeList(true);
       return;
     }
+    if (returning) this.resumeList(true);
     if (
       changedFilters ||
       this.searchQuery !== previousQuery ||
@@ -1151,7 +1155,11 @@ export class RuntimeSessionsView extends LitElement {
   private scheduleRefresh(): void {
     // Live traffic refreshes the list, not a search: re-running a ranked query
     // on every gateway event would reshuffle results under the reader.
-    if (this.isSearching || this.selectedSessionId) return;
+    if (this.isSearching) return;
+    if (this.selectedSessionId) {
+      this.refreshAfterReading = true;
+      return;
+    }
     // One pending refresh absorbs every event until it fires. On a busy
     // account gateway and audit events arrive many times a second; a debounce
     // that restarts on each one re-fetched the list back to back (#1584).
@@ -1165,7 +1173,11 @@ export class RuntimeSessionsView extends LitElement {
     );
     this.refreshTimer = window.setTimeout(() => {
       this.refreshTimer = null;
-      if (this.selectedSessionId || this.isSearching) return;
+      if (this.isSearching) return;
+      if (this.selectedSessionId) {
+        this.refreshAfterReading = true;
+        return;
+      }
       if (this.listLoadInFlight) {
         // The list is already on its way; ask again once it lands.
         this.scheduleRefresh();
@@ -1369,6 +1381,7 @@ export class RuntimeSessionsView extends LitElement {
   private async loadSessions(isSoftRefresh = false) {
     const started = performance.now();
     const seq = ++this.loadSequence;
+    this.refreshAfterReading = false;
     this.lastListLoadAt = Date.now();
     this.listLoadInFlight = true;
     if (!isSoftRefresh) {
@@ -1395,6 +1408,11 @@ export class RuntimeSessionsView extends LitElement {
       if (seq === this.loadSequence) {
         this.loading = false;
         this.listLoadInFlight = false;
+        if (this.focusWhenLoaded) {
+          this.focusWhenLoaded = false;
+          if (!this.selectedSessionId && !this.isSearching && this.isConnected)
+            void this.restoreListFocus();
+        }
         if (!isSoftRefresh && this.sessions?.items.length && !this.isSearching)
           void this.measureListReady(seq, started);
       }
@@ -1940,7 +1958,18 @@ export class RuntimeSessionsView extends LitElement {
     this.syncUrl({ push: true });
     if (!this.sessions && !this.isSearching && !this.listLoadInFlight)
       void this.loadSessions();
-    if (restoreFocus) void this.restoreListFocus();
+    this.resumeList(restoreFocus);
+  }
+
+  private resumeList(restoreFocus: boolean): void {
+    if (this.refreshAfterReading && !this.isSearching) {
+      this.refreshAfterReading = false;
+      this.scheduleRefresh();
+    }
+    // A cold Back has no observer until the first page finishes loading.
+    // Slash deliberately sends focus to search instead.
+    this.focusWhenLoaded = restoreFocus && this.loading && !this.isSearching;
+    if (restoreFocus && !this.focusWhenLoaded) void this.restoreListFocus();
   }
 
   private restoreListFocus(): Promise<void> {
@@ -1952,6 +1981,8 @@ export class RuntimeSessionsView extends LitElement {
       await (observer as LitElement | null)?.updateComplete;
       if (this.selectedSessionId) return;
       const panel = observer?.shadowRoot?.querySelector('session-list-panel');
+      await (panel as LitElement | null)?.updateComplete;
+      if (this.selectedSessionId || !this.isConnected) return;
       const target = this.isSearching
         ? this.resultOrigin?.isConnected
           ? this.resultOrigin
@@ -1961,7 +1992,12 @@ export class RuntimeSessionsView extends LitElement {
         : panel?.shadowRoot?.querySelector<HTMLElement>(
             '.session-select[tabindex="0"]'
           );
-      target?.focus({ preventScroll: true });
+      if (target) target.focus({ preventScroll: true });
+      else
+        this.renderRoot
+          .querySelector<HTMLElement>('list-toolbar')
+          ?.shadowRoot?.querySelector<HTMLElement>('sl-input')
+          ?.focus();
       this.listScroll?.();
       if (target) measureSession('back', started, { scope: 'account' });
     });
