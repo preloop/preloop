@@ -291,7 +291,7 @@ func TestRunnerModelRegistrationContinuesAndRecoversState(t *testing.T) {
 	defer server.Close()
 	FlagURL = server.URL
 	found := []runnerLocalModel{{BaseURL: "http://localhost:11434/v1", Model: "unavailable"}, {BaseURL: "http://localhost:11434/v1", Model: "example"}}
-	err := registerDiscoveredRunnerModels(found, io.Discard)
+	err := registerDiscoveredRunnerModels(found, io.Discard, "")
 	if err == nil || !strings.Contains(err.Error(), "unavailable") {
 		t.Fatalf("missing per-model error: %v", err)
 	}

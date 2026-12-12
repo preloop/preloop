@@ -11,7 +11,10 @@ budgets and usage records.
    permits account gateway users to send prompts to those models.
 3. Discover later with `preloop runner models`. Register with
    `preloop runner models --register`, then confirm the prompt. For unattended
-   setup, explicitly approve with `--register --yes`.
+   setup, explicitly approve with `--register --yes`. Register only some
+   models with `--model <id>` (repeatable), and name the gateway alias of a
+   single model with `--alias`, for example
+   `preloop runner models --model qwen2.5-coder:7b --alias local-coder --register`.
 4. Reconnect the runner after registration. For a service use
    `preloop runner restart`; for a foreground runner, stop it and run
    `preloop runner fg` again. The registration command prints each gateway alias.

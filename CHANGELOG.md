@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `preloop runner models --register` takes `--model <id>` (repeatable) to
+  register only the named discovered models and `--alias <name>` to choose the
+  gateway alias of a single model.
+- `preloop runner setup --name <name>` sets the runner's display name, and
+  `preloop runner rename <name>` changes it, restarting an installed service.
+  `runner fg` without `--name` now keeps the saved name instead of resetting
+  it to the hostname.
+
 ## [1.1.0-rc.13] - 2026-12-09
 
 ### Security
