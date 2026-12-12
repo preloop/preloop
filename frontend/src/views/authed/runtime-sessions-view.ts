@@ -442,6 +442,12 @@ export class RuntimeSessionsView extends LitElement {
       .search-list {
         min-width: 0;
       }
+      /* The account browser replaces the split sidebar with a full-width list.
+         Its loading preview should occupy the same column. */
+      .sessions-page .session-list-preview {
+        max-width: none;
+      }
+
       .sessions-page.has-detail .list-chrome,
       .sessions-page.has-detail .search-list {
         display: none;
@@ -3917,7 +3923,10 @@ export class RuntimeSessionsView extends LitElement {
                   : ''
               }
               ${
-                this.error && !this.sessions && !this.isSearching
+                this.error &&
+                !this.sessions &&
+                !this.isSearching &&
+                !this.selectedSessionId
                   ? this.renderLoadError()
                   : this.isSearching
                     ? html`

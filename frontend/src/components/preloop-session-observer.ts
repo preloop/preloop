@@ -1777,8 +1777,11 @@ export class PreloopSessionObserver extends LitElement {
         this.isConnected
       ) {
         this.failedPinnedSessionId = sessionId;
-        this.pinnedSessionError =
-          'This session is unavailable or does not belong to this agent. Select another session from the list.';
+        this.pinnedSessionError = this.listDetail
+          ? 'This session is unavailable. Use Back to sessions to choose another one.'
+          : this.scope === 'managed_agent'
+            ? 'This session is unavailable or does not belong to this agent. Select another session from the list.'
+            : 'This session is unavailable. Select another session from the list.';
         this.activeSessionId = null;
       }
     } finally {
@@ -3983,6 +3986,56 @@ export class PreloopSessionObserver extends LitElement {
       `;
     }
 
+    const backLink = this.listDetail
+      ? html`<a
+          class="back-to-list"
+          href=${this.listHref()}
+          @click=${(event: MouseEvent) => {
+            if (
+              event.button !== 0 ||
+              event.metaKey ||
+              event.ctrlKey ||
+              event.shiftKey ||
+              event.altKey
+            )
+              return;
+            event.preventDefault();
+            this.dispatchEvent(
+              new CustomEvent('session-list-back', {
+                bubbles: true,
+                composed: true,
+              })
+            );
+          }}
+          >← Back to sessions</a
+        >`
+      : nothing;
+
+    // A linked reader has its own loading/error state. The live waiting
+    // toolbar and empty replay instructions belong to an unselected list.
+    if (
+      this.listDetail &&
+      this.showDetail &&
+      (this.pinnedSessionPending || this.pinnedSessionError)
+    ) {
+      return html`<div class="observer list-detail show-detail">
+        <div
+          class="content"
+          id="session-detail"
+          role="region"
+          aria-label="Session detail"
+          tabindex="-1"
+        >
+          ${backLink}
+          ${
+            this.pinnedSessionError
+              ? html`<p role="alert">${this.pinnedSessionError}</p>`
+              : html`<p role="status">Loading selected session…</p>`
+          }
+        </div>
+      </div>`;
+    }
+
     const content = html`
       <div
         class="content"
@@ -4025,33 +4078,7 @@ export class PreloopSessionObserver extends LitElement {
         @artifact-scrub=${(event: CustomEvent<{ artifactId: string }>) =>
           void this.scrollToArtifact(event.detail.artifactId)}
       >
-        ${
-          this.listDetail
-            ? html`<a
-                class="back-to-list"
-                href=${this.listHref()}
-                @click=${(event: MouseEvent) => {
-                  if (
-                    event.button !== 0 ||
-                    event.metaKey ||
-                    event.ctrlKey ||
-                    event.shiftKey ||
-                    event.altKey
-                  )
-                    return;
-                  event.preventDefault();
-                  this.dispatchEvent(
-                    new CustomEvent('session-list-back', {
-                      bubbles: true,
-                      composed: true,
-                    })
-                  );
-                }}
-                >← Back to sessions</a
-              >`
-            : nothing
-        }
-        ${this.renderSessionHeader()} ${this.renderToolbar()}
+        ${backLink} ${this.renderSessionHeader()} ${this.renderToolbar()}
         ${this.pinnedSessionError ? html`<p role="alert">${this.pinnedSessionError}</p>` : nothing}
         ${this.pinnedSessionPending ? html`<p role="status">Loading selected session…</p>` : nothing}
         ${

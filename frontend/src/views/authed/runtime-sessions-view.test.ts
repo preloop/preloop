@@ -3135,6 +3135,47 @@ describe('RuntimeSessionsView', () => {
       expect((element as any).selectedSessionId).to.equal(null);
     });
 
+    it('opens a history link through the detail API after the list failed', async () => {
+      const linked = 'linked-after-failure';
+      let listReads = 0;
+      let detailReads = 0;
+      fetchStub.callsFake(async (input: FetchInput) => {
+        const url = String(input);
+        if (url.startsWith('/api/v1/runtime-sessions?')) {
+          listReads++;
+          return Response.json({ detail: 'unavailable' }, { status: 500 });
+        }
+        if (url === `/api/v1/runtime-sessions/${linked}`) {
+          detailReads++;
+          return Response.json({ session: sessionItem(linked) });
+        }
+        return Response.json({});
+      });
+      const element = await fixture<RuntimeSessionsView>(
+        html`<runtime-sessions-view></runtime-sessions-view>`
+      );
+      const root = element.shadowRoot!;
+      const error = '[data-testid="sessions-load-error"]';
+      await waitUntil(() => !!root.querySelector(error));
+
+      history.pushState(
+        {},
+        '',
+        `/console/runtime-sessions?sessionId=${linked}`
+      );
+      window.dispatchEvent(new PopStateEvent('popstate'));
+
+      await waitUntil(
+        () =>
+          !!root
+            .querySelector('preloop-session-observer')
+            ?.shadowRoot?.querySelector('#session-title')
+      );
+      expect(root.querySelector(error)).not.to.exist;
+      expect(detailReads).to.equal(1);
+      expect(listReads).to.equal(1);
+    });
+
     it('keeps an unreadable link explicit and offers Back instead of another session', async () => {
       window.history.replaceState(
         {},
@@ -3151,7 +3192,17 @@ describe('RuntimeSessionsView', () => {
       );
       expect((element as any).selectedSessionId).to.equal('gone');
       await waitUntil(() =>
-        getDeepText(element).includes('This session is unavailable')
+        getDeepText(element).includes(
+          'This session is unavailable. Use Back to sessions to choose another one.'
+        )
+      );
+      const observer = element.shadowRoot!.querySelector(
+        'preloop-session-observer'
+      )!.shadowRoot!;
+      expect(observer.querySelector('.toolbar-waiting')).not.to.exist;
+      expect(observer.querySelector('.back-to-list')).to.exist;
+      expect(getDeepText(observer)).not.to.contain(
+        'Select a session to follow'
       );
     });
 
