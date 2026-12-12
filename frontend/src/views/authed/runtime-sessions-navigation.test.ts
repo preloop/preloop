@@ -4,7 +4,11 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { Router } from '../../router';
 import { mockApi, type MockApi } from '../../test-helpers/capability-api';
-import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
+import { invalidateApiCaches } from '../../api';
+import {
+  ConnectionState,
+  unifiedWebSocketManager,
+} from '../../services/unified-websocket-manager';
 import { runtimeSessionPathRedirect } from '../../utils/runtime-session-route';
 import './runtime-sessions-view';
 import type { RuntimeSessionsView } from './runtime-sessions-view';
@@ -37,6 +41,7 @@ describe('Session route navigation', () => {
   }));
 
   beforeEach(async () => {
+    invalidateApiCaches();
     await setViewport({ width: 1280, height: 900 });
     localStorage.setItem('accessToken', 'test-token');
     connect = sinon.stub(unifiedWebSocketManager, 'connect').resolves();
@@ -103,10 +108,10 @@ describe('Session route navigation', () => {
 
   it('follows the Parent link on the reused view and restores Back and Forward', async () => {
     await router.render('/console/runtime-sessions?sessionId=child-session', {
-      history: 'replace',
+      history: 'push',
     });
     await expectSession('Review the changes');
-    expect(api.callsTo('/api/v1/runtime-sessions')).to.have.length(1);
+    expect(api.callsTo('/api/v1/runtime-sessions')).to.have.length(0);
     const view = outlet.firstElementChild as RuntimeSessionsView;
     const observer = view.shadowRoot!.querySelector(
       'preloop-session-observer'
@@ -116,7 +121,7 @@ describe('Session route navigation', () => {
       .click();
     await waitUntil(() => location.search === '?sessionId=parent-session');
     await expectSession('Prepare the release');
-    expect(api.callsTo('/api/v1/runtime-sessions')).to.have.length(2);
+    expect(api.callsTo('/api/v1/runtime-sessions')).to.have.length(0);
     expect(outlet.firstElementChild).to.equal(view);
     await waitUntil(
       () =>
@@ -125,11 +130,98 @@ describe('Session route navigation', () => {
     );
     history.back();
     await expectSession('Review the changes');
-    expect(api.callsTo('/api/v1/runtime-sessions')).to.have.length(3);
+    expect(api.callsTo('/api/v1/runtime-sessions')).to.have.length(0);
     history.forward();
     await expectSession('Prepare the release');
-    expect(api.callsTo('/api/v1/runtime-sessions')).to.have.length(4);
+    expect(api.callsTo('/api/v1/runtime-sessions')).to.have.length(0);
   });
+
+  for (const scenario of [
+    'allowed',
+    'no permission',
+    'note only',
+    'offline',
+    'wrong agent',
+    'no capability',
+  ]) {
+    it(`gates session-bound takeover on a direct link (${scenario})`, async () => {
+      api.restore();
+      const session = {
+        ...sessions[0],
+        activity_status: 'active_now',
+        agent_id: 'managed-session-agent',
+      };
+      const control = {
+        runtime_session_id: session.id,
+        managed_agent_id:
+          scenario === 'wrong agent' ? 'other' : session.agent_id,
+        mode: scenario === 'note only' ? 'note' : 'command',
+      };
+      const controlPath = `/api/v1/runtime-sessions/${session.id}/control`;
+      api = mockApi({
+        profile: {
+          permissions:
+            scenario === 'no permission'
+              ? []
+              : ['control_managed_agent', 'view_agents'],
+        },
+        routes: [
+          { path: `/api/v1/runtime-sessions/${session.id}`, body: { session } },
+          { path: controlPath, body: control },
+          {
+            path: `/api/v1/agents/${session.agent_id}`,
+            body: {
+              agent: {
+                id: session.agent_id,
+                control_enabled: true,
+                control_online: scenario !== 'offline',
+                control_capabilities:
+                  scenario === 'no capability' ? [] : ['send_text_prompt'],
+              },
+            },
+          },
+          { path: '/api/v1/approval-requests', body: [] },
+        ],
+        fallback: { status: 200, body: { items: [], total: 0 } },
+      });
+      const states = sinon.spy(unifiedWebSocketManager, 'onStateChange');
+      try {
+        await router.render(
+          '/console/runtime-sessions?sessionId=child-session',
+          { history: 'push' }
+        );
+        await expectSession('Review the changes');
+        const view = outlet.firstElementChild as RuntimeSessionsView;
+        const observer = view.shadowRoot!.querySelector(
+          'preloop-session-observer'
+        )!;
+        const takeover = () =>
+          observer.shadowRoot!.querySelector('[data-session-takeover]');
+        if (scenario !== 'no permission')
+          await waitUntil(() => api.callsTo(controlPath).length === 1);
+        if (scenario === 'allowed') {
+          await waitUntil(() => !!takeover());
+          expect(takeover()!.getAttribute('href')).to.equal(
+            '/console/agents/managed-session-agent/talk?session=child-session&source=runtime-sessions'
+          );
+          const notify = (state: ConnectionState) =>
+            states.getCalls().forEach((call) => call.args[0](state));
+          notify(ConnectionState.RECONNECTING);
+          await waitUntil(() => !takeover());
+          control.mode = 'note';
+          notify(ConnectionState.CONNECTED);
+          await waitUntil(() => api.callsTo(controlPath).length === 2);
+        }
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        expect(takeover()).to.be.null;
+        if (scenario === 'no permission')
+          expect(api.callsTo(controlPath)).to.be.empty;
+        expect(api.calls.filter((call) => call.method === 'POST')).to.be.empty;
+      } finally {
+        states.restore();
+      }
+    });
+  }
 
   it('opens a session outside the list through the path redirect', async () => {
     api.restore();
@@ -148,7 +240,7 @@ describe('Session route navigation', () => {
       fallback: { status: 200, body: { items: [], total: 0 } },
     });
     await router.render('/console/runtime-sessions?sessionId=child-session', {
-      history: 'replace',
+      history: 'push',
     });
     await expectSession('Review the changes');
     const view = outlet.firstElementChild;
