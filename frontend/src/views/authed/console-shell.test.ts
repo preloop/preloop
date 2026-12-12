@@ -1016,10 +1016,10 @@ describe('ConsoleShell', () => {
     ).to.not.contain('Needs attention');
   });
 
-  // #2822: with one approval pending, the sidebar badge and the bell agree,
+  // #2822: with one approval pending, the sidebar and Attention agree,
   // even when the Overview published its attention counts before another
   // approval was decided elsewhere (a snapshot that still says two).
-  it('counts one pending approval as 1 on both the Audit badge and the bell', async () => {
+  it('counts one pending approval as 1 on both Audit and Attention', async () => {
     const approval = (id: string) => ({
       id,
       kind: 'approval' as const,
@@ -1085,10 +1085,12 @@ describe('ConsoleShell', () => {
       'Audit badge did not show the pending approval'
     );
     await header()!.updateComplete;
-    const bell = header()!
-      .shadowRoot!.querySelector('.notification-badge')
+    const attention = header()!
+      .shadowRoot!.querySelector('.attention-count')
       ?.textContent?.trim();
-    expect(bell).to.equal('1');
+    expect(attention).to.equal('1');
+    expect(header()!.shadowRoot!.querySelector('.notification-badge')).not.to
+      .exist;
   });
 
   it('badges Approvals with the pending count published by the header', async () => {
