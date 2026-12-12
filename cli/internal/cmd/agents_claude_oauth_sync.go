@@ -151,7 +151,7 @@ func runClaudeSubscriptionToolHook(cmd *cobra.Command, _ []string) error {
 }
 
 func runClaudeOAuthRenewalWorker(startedAt string) error {
-	if os.Getenv("PRELOOP_FLOW_CREDENTIAL_REQUIRED") == "1" {
+	if os.Getenv("PRELOOP_FLOW_CREDENTIAL_REQUIRED") == "1" || os.Getenv("PRELOOP_CLAUDE_RECOVERY_ACTIVE") != "" {
 		return nil
 	}
 	agent, state, ok := claudeEnrollmentForHook()
@@ -162,9 +162,13 @@ func runClaudeOAuthRenewalWorker(startedAt string) error {
 	if err != nil || before.Credential == nil {
 		return nil
 	}
-	if (!before.Newer || before.Credential.ExpiresAtMS <= time.Now().UnixMilli()) &&
-		waitForClaudeNativeRotation(state, before, claudeOAuthNativeWatch).Credential == nil {
-		return nil
+	if !before.Newer || before.Credential.ExpiresAtMS <= time.Now().UnixMilli() {
+		if waitForClaudeNativeRotation(state, before, claudeOAuthNativeWatch).Credential == nil {
+			current, readErr := readLocalEnrollmentState(agent)
+			if readErr != nil || startedAt == "" || current.ClaudeOAuthWatchStartedAt != startedAt || !claudeRecoveryEnabled() {
+				return nil
+			}
+		}
 	}
 	_, err = syncClaudeOAuthCredentialsWithMode(agent, nil, false, claudeOAuthSyncWorker)
 	return err
@@ -232,7 +236,7 @@ func maybeSyncClaudeOAuthFromHook(prompt bool) string {
 }
 
 func runClaudeOAuthHook(mode claudeOAuthSyncMode) (notice string) {
-	if os.Getenv("PRELOOP_FLOW_CREDENTIAL_REQUIRED") == "1" {
+	if os.Getenv("PRELOOP_FLOW_CREDENTIAL_REQUIRED") == "1" || os.Getenv("PRELOOP_CLAUDE_RECOVERY_ACTIVE") != "" {
 		return ""
 	}
 	defer func() {
@@ -247,6 +251,9 @@ func runClaudeOAuthHook(mode claudeOAuthSyncMode) (notice string) {
 	if mode != claudeOAuthSyncToolHook && mode != claudeOAuthSyncAfterToolHook {
 		observeClaudeSetupTokenExpiry(agent, state)
 		notice = claudeSetupTokenExpiryNotice(state, time.Now())
+		if state.ClaudeRecoveryFailed {
+			notice = errClaudeRecovery.Error()
+		}
 	}
 	if _, err := syncClaudeOAuthCredentialsWithMode(agent, state, false, mode); err != nil {
 		logClaudeOAuthSyncFailure(err)
@@ -255,6 +262,9 @@ func runClaudeOAuthHook(mode claudeOAuthSyncMode) (notice string) {
 		}
 		if errors.Is(err, errClaudeOAuthKeychain) {
 			return errClaudeOAuthKeychain.Error()
+		}
+		if errors.Is(err, errClaudeRecovery) {
+			return errClaudeRecovery.Error()
 		}
 	}
 	return notice
@@ -461,6 +471,9 @@ func syncClaudeOAuthCredentialsWithMode(
 	if !claudeSubscriptionRoutingEnabled(state) || isClaudeAccessOnlySource(state.ClaudeOAuthCredentialSource) {
 		return claudeOAuthSyncOutcome{Unchanged: true}, nil
 	}
+	if state.ClaudeRecoveryIdentity != "" && state.ClaudeRecoveryIdentity != claudeRecoveryAccount() {
+		return claudeOAuthSyncOutcome{}, errClaudeRecovery
+	}
 	backoff := !force && claudeOAuthSyncBackoffActive(state)
 	cutoff := time.Now()
 	if mode == claudeOAuthSyncToolHook {
@@ -601,7 +614,25 @@ func reconcileClaudeOAuthBundle(
 	if mode == claudeOAuthSyncToolHook {
 		cutoff = cutoff.Add(claudeOAuthPreToolWindow)
 	}
-	if (mode == claudeOAuthSyncPromptHook || mode == claudeOAuthSyncToolHook) &&
+	best := newestClaudeOAuthMarker(markers)
+	pull := best != nil && best.Expires > bundle.Credential.ExpiresAtMS &&
+		(best.HasRefreshToken == nil || *best.HasRefreshToken)
+	if !pull && len(markers) == 1 && markers[0].CredentialType == anthropicClaudeCodeOAuthCredentialType &&
+		markers[0].Expires > 0 && markers[0].Expires <= time.Now().UnixMilli() &&
+		bundle.Credential.ExpiresAtMS <= time.Now().UnixMilli() && claudeRecoveryEnabled() && claudeRecoveryAccount() != "" {
+		switch mode {
+		case claudeOAuthSyncHook:
+			return claudeOAuthSyncOutcome{Unchanged: true}, watchClaudeNativeRotation(state)
+		case claudeOAuthSyncPromptHook, claudeOAuthSyncToolHook:
+			if err := watchClaudeNativeRotation(state); err != nil {
+				return claudeOAuthSyncOutcome{}, err
+			}
+			return claudeOAuthSyncOutcome{Unchanged: true}, waitForClaudePublication(agent, state.ClaudeOAuthWatchStartedAt)
+		case claudeOAuthSyncWorker:
+			return recoverEnrolledClaudeLogin(client, agent, state, bundle, markers[0])
+		}
+	}
+	if !pull && (mode == claudeOAuthSyncPromptHook || mode == claudeOAuthSyncToolHook) &&
 		len(markers) == 1 && markers[0].Expires <= cutoff.UnixMilli() &&
 		bundle.Credential.ExpiresAtMS <= cutoff.UnixMilli() {
 		if rotated := waitForClaudeNativeRotation(state, bundle, claudeOAuthNativeWait); rotated.Credential != nil {
@@ -611,11 +642,8 @@ func reconcileClaudeOAuthBundle(
 			return claudeOAuthSyncOutcome{Unchanged: true}, watchClaudeNativeRotation(state)
 		}
 	}
-	best := newestClaudeOAuthMarker(markers)
 	serverNewer := best != nil && claudeServerMarkerNewer(*best, state, bundle.Credential.ExpiresAtMS)
 	conflict := serverNewer && bundle.Newer
-	pull := best != nil && best.Expires > bundle.Credential.ExpiresAtMS &&
-		(best.HasRefreshToken == nil || *best.HasRefreshToken)
 	// At equal expiry the server can drop its old refresh grant while
 	// retaining its access token if the two snapshots differ.
 	matchedExpiry := best != nil && best.Expires == bundle.Credential.ExpiresAtMS
@@ -628,6 +656,10 @@ func reconcileClaudeOAuthBundle(
 			return recordClaudeOAuthSyncFailure(state, err)
 		}
 		outcome.Conflict = conflict
+		if mode != claudeOAuthSyncInline && outcome.Direction == claudeOAuthSyncDirectionPull &&
+			state.ClaudeOAuthSyncedLocalExpiresMS <= time.Now().UnixMilli() && claudeRecoveryEnabled() {
+			return outcome, watchClaudeNativeRotation(state)
+		}
 		return outcome, nil
 	case (pushWanted || dropLegacyRefresh) && bundle.Credential.ExpiresAtMS > time.Now().UnixMilli() &&
 		(best == nil || best.Expires < bundle.Credential.ExpiresAtMS || (matchedExpiry && !conflict) || dropLegacyRefresh):
@@ -698,8 +730,27 @@ func waitForClaudeNativeRotation(state *localEnrollmentState, before claudeOAuth
 			current.Credential.ExpiresAtMS > time.Now().UnixMilli() {
 			return current
 		}
+		if worker && current.Credential != nil &&
+			current.Credential.ExpiresAtMS <= time.Now().UnixMilli() && claudeRecoveryEnabled() && claudeRecoveryAccount() != "" {
+			break
+		}
 	}
 	return claudeOAuthLocalBundle{}
+}
+
+func waitForClaudePublication(agent AgentConfig, started string) error {
+	deadline := time.Now().Add(claudeOAuthNativeWait)
+	for time.Now().Before(deadline) {
+		time.Sleep(min(100*time.Millisecond, time.Until(deadline)))
+		current, err := readLocalEnrollmentState(agent)
+		if err != nil || current.ClaudeOAuthWatchStartedAt != started {
+			break
+		}
+		if current.ClaudeRecoveryFailed {
+			return errClaudeRecovery
+		}
+	}
+	return nil
 }
 
 func watchClaudeNativeRotation(state *localEnrollmentState) error {
@@ -812,6 +863,7 @@ func pullClaudeOAuthBundle(
 	state.ClaudeOAuthSyncLastAttempt = ""
 	state.ClaudeOAuthFailedExpiresMS = 0
 	state.ClaudeOAuthWatchStartedAt = ""
+	state.ClaudeRecoveryFailed = false
 	outcome := claudeOAuthSyncOutcome{
 		Direction:   claudeOAuthSyncDirectionPull,
 		PulledFrom:  codexOAuthModelLabel(groups, modelID),
@@ -862,6 +914,7 @@ func pushClaudeOAuthGroups(
 	state.ClaudeOAuthSyncLastAttempt = ""
 	state.ClaudeOAuthFailedExpiresMS = 0
 	state.ClaudeOAuthWatchStartedAt = ""
+	state.ClaudeRecoveryFailed = false
 	outcome := claudeOAuthSyncOutcome{Direction: claudeOAuthSyncDirectionPush, Updated: updated}
 	if saveErr := saveLocalEnrollmentState(state); saveErr != nil {
 		return outcome, fmt.Errorf("claude code oauth sync: credentials were pushed but the local stamp was not saved: %w", saveErr)

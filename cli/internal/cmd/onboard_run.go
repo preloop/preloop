@@ -802,7 +802,7 @@ func (r *onboardRun) execute() error {
 	}
 
 	plan := r.plan()
-	if r.offerClaudeRecovery(plan, 30*time.Second) {
+	if (stdinIsTerminal() || nonInteractiveAutoConfirm()) && r.recoverClaudeLogin(plan, claudeRecoveryTimeout) {
 		plan = r.plan()
 	}
 	if errors.Is(r.inventoryErr, errInventoryDisabled) {

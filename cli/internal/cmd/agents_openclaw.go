@@ -623,6 +623,9 @@ func executeManagedEnrollment(agent AgentConfig, opts managedEnrollmentOptions) 
 	}
 
 	state, err := planManagedEnrollment(client, baseURL, agent, opts, input, output)
+	if !opts.DryRun && errors.Is(err, errClaudeLoginExpired) && recoverClaudeForEnrollment(output, claudeRecoveryTimeout) {
+		state, err = planManagedEnrollment(client, baseURL, agent, opts, input, output)
+	}
 	if err != nil {
 		return err
 	}

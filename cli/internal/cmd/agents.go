@@ -950,6 +950,8 @@ type localEnrollmentState struct {
 	ClaudeOAuthFailedExpiresMS int64 `json:"claude_oauth_failed_expires_ms,omitempty"`
 	// ClaudeOAuthWatchStartedAt limits detached native renewal watchers.
 	ClaudeOAuthWatchStartedAt string `json:"claude_oauth_watch_started_at,omitempty"`
+	ClaudeRecoveryIdentity    string `json:"claude_recovery_identity,omitempty"`
+	ClaudeRecoveryFailed      bool   `json:"claude_recovery_failed,omitempty"`
 	// ClaudeOAuthSyncModelIDs caches one model id per distinct Claude Code
 	// OAuth secret for this enrollment.
 	ClaudeOAuthSyncModelIDs []string `json:"claude_oauth_sync_model_ids,omitempty"`
