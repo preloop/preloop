@@ -70,6 +70,7 @@ import {
   type DismissedAttentionItem,
   type NeedsYouAnsweredRow,
   type NeedsYouLane,
+  type NeedsYouSection,
 } from '../../utils/attention';
 import type { SpendOutlierFinding } from '../../spend-outliers-api';
 import { REMOVE_AGENT_CONSEQUENCE } from '../../utils/agent-display';
@@ -836,6 +837,18 @@ export class AttentionView extends AuthedElement {
     const [inputs, features] = await Promise.all([
       loadAttentionInputs({
         includeMCPFindings: this.focusedItemId?.startsWith('mcp:'),
+        onAnswersLoaded: (answers, dismissals) => {
+          // Subsequent refreshes must keep the existing, interactive lane
+          // intact until the whole batch is ready.
+          if (
+            !this.loading ||
+            generation !== this.refreshGeneration ||
+            !this.isConnected
+          )
+            return;
+          this.answeredItems = answers;
+          this.dismissals = dismissals;
+        },
         onApprovalsLoaded: (approvals) => {
           if (generation !== this.refreshGeneration || !this.isConnected)
             return;
@@ -1545,8 +1558,7 @@ export class AttentionView extends AuthedElement {
    * "Needs you": everything a person has to answer, in four lanes. Approvals
    * without a kind are the same rows as before, now in "Waiting now".
    */
-  private renderNeedsYou() {
-    const { open, answered, count } = this.derived.needsYou;
+  private renderNeedsYou({ open, answered, count }: NeedsYouSection) {
     if (open.length === 0 && !answered) return nothing;
     return html`
       <sl-card class="content-card needs-you" id=${this.sectionId('approval')}>
@@ -2656,7 +2668,7 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
   }
 
   render() {
-    const { items, dismissed } = this.derived;
+    const { items, dismissed, needsYou } = this.derived;
     const grouped = groupAttentionItems(items);
 
     return html`
@@ -2706,7 +2718,7 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
           }
           ${
             this.loading
-              ? html`${this.approvalsReady ? this.renderNeedsYou() : nothing}
+              ? html`${this.approvalsReady ? this.renderNeedsYou(needsYou) : nothing}
                   <div class="loading-container" role="status">
                     <sl-spinner style="font-size: 2rem;"></sl-spinner>
                     <span>Loading other attention items…</span>
@@ -2721,7 +2733,7 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
                       : nothing
                   }
                   <div class="sections">
-                    ${this.renderNeedsYou()}
+                    ${this.renderNeedsYou(needsYou)}
                     ${
                       items.length === 0
                         ? this.renderAllClear(dismissed.length)
