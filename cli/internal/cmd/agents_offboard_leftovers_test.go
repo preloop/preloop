@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/preloop/preloop/cli/internal/testenv"
 )
 
 // protects=offboarding Claude Code removes the plugin bundle, its session
@@ -11,8 +13,7 @@ import (
 // directory, and keeps another agent's files; fails_when=any of those stays
 // under ~/.preloop after offboard; no_claim=the server-side archive.
 func TestRemoveOffboardLeftoversClaudeCode(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	home := testenv.SetTempHome(t)
 	t.Setenv("PRELOOP_DISABLE_TELEMETRY", "true")
 	root := filepath.Join(home, ".preloop")
 	write := func(rel, body string) string {
