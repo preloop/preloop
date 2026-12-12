@@ -11,6 +11,7 @@ import '../../../components/delivery-report-policy-settings';
 import '../../../components/outcome-definition-settings';
 import { hasPermission, type UserPermissions } from '../../../permissions';
 import { ConsoleStatus } from '../../../controllers/console-status';
+import { getConsoleAuthIdentity } from '../../../utils/console-auth-identity';
 import { parseUTCDate } from '../../../utils/date';
 import { billingStatusLabel } from '../../../utils/billing-status';
 import { LitElement, html, css, unsafeCSS } from 'lit';
@@ -59,6 +60,7 @@ export class AccountView extends LitElement {
   @state() private orgErrorMessage = '';
   @state() private _billingSummary?: BillingSummary | null;
   @state() private _loading = true;
+  @state() private signedIn = false;
   @state() private _error: string | null = null;
   @state() private _sessionArtifactUsage?: SessionArtifactUsage | null;
   @state() private _artifactSettings?: SessionArtifactSettings | null;
@@ -68,7 +70,7 @@ export class AccountView extends LitElement {
 
   private generation = 0;
   private billingRequest = 0;
-  private accessToken: string | null = null;
+  private authIdentity: string | null = null;
 
   private get canManageAccount(): boolean {
     return (
@@ -84,7 +86,7 @@ export class AccountView extends LitElement {
   };
 
   private _handleAuthChange = (): void => {
-    if (localStorage.getItem('accessToken') !== this.accessToken) {
+    if (getConsoleAuthIdentity() !== this.authIdentity) {
       this._fetchData();
     }
   };
@@ -111,8 +113,9 @@ export class AccountView extends LitElement {
 
   private _fetchData(): void {
     const generation = ++this.generation;
-    this.accessToken = localStorage.getItem('accessToken');
-    this._loading = true;
+    this.authIdentity = getConsoleAuthIdentity();
+    this.signedIn = this.authIdentity !== null;
+    this._loading = this.signedIn;
     this._error = null;
     this.permissionsLoading = true;
     this.permissions = undefined;
@@ -127,7 +130,7 @@ export class AccountView extends LitElement {
     this._audioRetentionDraft = '';
     this._artifactSettingsSaving = false;
     this._artifactSettingsError = '';
-    if (!this.accessToken) return;
+    if (!this.signedIn) return;
 
     void this._loadOrganization(generation);
     void this._loadPermissions(generation);
@@ -152,7 +155,7 @@ export class AccountView extends LitElement {
     } finally {
       if (generation === this.generation) {
         this._loading = false;
-        this._scrollToArtifactStorageWhenLinked();
+        this._scrollToLinkedSection();
       }
     }
   }
@@ -251,15 +254,14 @@ export class AccountView extends LitElement {
   }
 
   /**
-   * Timeline placeholders for evicted or expired screenshots link here with
-   * `#session-artifact-storage`; bring the card into view once it renders.
+   * Scroll to linked storage or extension settings once the view renders.
    */
-  private _scrollToArtifactStorageWhenLinked(): void {
-    if (window.location.hash !== '#session-artifact-storage') return;
+  private _scrollToLinkedSection(): void {
+    const hash = window.location.hash;
+    if (hash !== '#session-artifact-storage' && hash !== '#extension-content')
+      return;
     void this.updateComplete.then(() => {
-      this.renderRoot
-        .querySelector('#session-artifact-storage')
-        ?.scrollIntoView({ block: 'start' });
+      this.renderRoot.querySelector(hash)?.scrollIntoView({ block: 'start' });
     });
   }
 
@@ -529,16 +531,9 @@ export class AccountView extends LitElement {
         }
         ${this._renderAudioStorageSettings()}
       </div>
-      ${
-        usage
-          ? html`<div class="card" id="extension-content">
-              <div class="current-row">
-                <span class="plan-name">Extension content</span>
-              </div>
-              <extension-content-setting></extension-content-setting>
-            </div>`
-          : ''
-      }
+      <extension-content-setting
+        id="extension-content"
+      ></extension-content-setting>
     `;
   }
 
@@ -836,12 +831,18 @@ export class AccountView extends LitElement {
 
   render() {
     const canManageAccount = this.canManageAccount;
-    if (this._loading) {
+    if (!this.signedIn || this._loading) {
       return html`
         <view-header headerText="Account" width="narrow"></view-header>
         <div class="column-layout narrow">
           <div class="main-column">
-            <p role="status">Loading account details…</p>
+            ${
+              this.signedIn
+                ? html`<p role="status">Loading account details…</p>`
+                : html`<p role="status">
+                    <a href="/login">Sign in</a> to view account settings.
+                  </p>`
+            }
           </div>
         </div>
       `;

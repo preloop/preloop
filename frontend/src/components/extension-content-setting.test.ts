@@ -97,6 +97,18 @@ describe('extension-content-setting', () => {
     expect(control.checked).to.equal(true);
   });
 
+  it('does not save a confirmation after the account card is removed', async () => {
+    const { el, saved } = await mount({});
+    const confirmation = Promise.withResolvers<boolean>();
+    el.confirm = () => confirmation.promise;
+    await flip(el, false);
+
+    el.remove();
+    confirmation.resolve(true);
+    await confirmation.promise;
+    expect(saved).to.deep.equal([]);
+  });
+
   it('turns back on without a question', async () => {
     const { el, saved, asked } = await mount({
       initial: settings({ collect_enabled: false, stored_contents: 0 }),

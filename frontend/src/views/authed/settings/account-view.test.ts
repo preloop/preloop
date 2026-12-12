@@ -332,8 +332,17 @@ describe('AccountView', () => {
     expect(copy(el)).not.to.contain('needs the manage account permission');
   });
 
+  function accountToken(accountId: string, version: number): string {
+    return `header.${btoa(JSON.stringify({ sub: 'user-1', account_id: accountId, exp: version }))}.signature`;
+  }
+
   it('shows the account name and loads storage and billing independently', async () => {
     fetchStub = createFetchStub({ billing: true });
+    fetchStub
+      .withArgs('/api/v1/account/extension-content/settings', sinon.match.any)
+      .resolves(
+        json({ collect_enabled: true, stored_contents: 1, retention_days: 30 })
+      );
     const usage = Promise.withResolvers<Response>();
     const settings = Promise.withResolvers<Response>();
     const billing = Promise.withResolvers<Response>();
@@ -365,7 +374,11 @@ describe('AccountView', () => {
     expect(root.querySelector('.usage-value')).to.not.exist;
     expect(root.querySelector('[data-testid="billing-summary"]')).to.not.exist;
 
-    profile.resolve(json({ permissions: ['manage_account'] }));
+    profile.resolve(
+      json({
+        permissions: ['manage_account', 'view_agents', 'manage_policies'],
+      })
+    );
     settings.resolve(
       json({
         audio_storage_enabled: false,
@@ -383,6 +396,13 @@ describe('AccountView', () => {
     expect(save()?.hasAttribute('disabled')).to.equal(false);
     expect(root.querySelector('[data-testid="billing-summary"]')).to.not.exist;
 
+    await waitUntil(() =>
+      root
+        .querySelector('extension-content-setting')
+        ?.shadowRoot?.querySelector('sl-switch')
+    );
+    expect(root.querySelector('.usage-value')).to.not.exist;
+
     usage.resolve(
       json({
         used_bytes: 4096,
@@ -395,6 +415,7 @@ describe('AccountView', () => {
   });
 
   it('ignores a previous account response after an account switch', async () => {
+    localStorage.setItem('accessToken', accountToken('acc-1', 1));
     fetchStub = createFetchStub();
     const previousAccount = Promise.withResolvers<Response>();
     const account = fetchStub.withArgs(
@@ -408,7 +429,7 @@ describe('AccountView', () => {
 
     const el = await fixture<AccountView>(html`<account-view></account-view>`);
     await waitUntil(() => account.callCount === 1);
-    localStorage.setItem('accessToken', 'example-other-account');
+    localStorage.setItem('accessToken', accountToken('acc-2', 2));
     window.dispatchEvent(new Event('auth-change'));
 
     const name = () =>
@@ -423,6 +444,50 @@ describe('AccountView', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     await el.updateComplete;
     expect(name()?.getAttribute('value')).to.equal('Example Workspace');
+  });
+
+  it('keeps unsaved account name edits on token rotation', async () => {
+    localStorage.setItem('accessToken', accountToken('acc-1', 1));
+    const { el } = await saveButton(['manage_account']);
+    const input = el.shadowRoot!.querySelector(
+      'sl-input[label="Account name"]'
+    )!;
+    input.value = 'Unsaved account name';
+    input.dispatchEvent(new Event('sl-input'));
+    await el.updateComplete;
+
+    localStorage.setItem('accessToken', accountToken('acc-1', 2));
+    window.dispatchEvent(new Event('auth-change'));
+    await el.updateComplete;
+    expect(
+      el.shadowRoot!.querySelector('sl-input[label="Account name"]')
+    ).to.equal(input);
+    expect(input.value).to.equal('Unsaved account name');
+  });
+
+  it('shows a sign-in link on sign-out and discards a pending account response', async () => {
+    fetchStub = createFetchStub();
+    const previous = Promise.withResolvers<Response>();
+    const details = fetchStub.withArgs(
+      '/api/v1/account/details',
+      sinon.match.any
+    );
+    details.returns(previous.promise);
+    const el = await fixture<AccountView>(html`<account-view></account-view>`);
+    await waitUntil(() => details.callCount === 1);
+
+    localStorage.removeItem('accessToken');
+    window.dispatchEvent(new Event('auth-change'));
+    await el.updateComplete;
+    const link = () => el.shadowRoot?.querySelector('a[href="/login"]');
+    expect(link()).to.exist;
+    expect(copy(el)).not.to.contain('Loading account details');
+    previous.resolve(json({ organization_name: 'Previous account' }));
+    await previous.promise;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(link()).to.exist;
+    expect(el.shadowRoot?.querySelector('sl-input[label="Account name"]')).not
+      .to.exist;
   });
 
   it('leaves the emergency controls to the page that owns them', async () => {
