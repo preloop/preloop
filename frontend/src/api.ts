@@ -2792,7 +2792,8 @@ export async function getAccountRuntimeSessions(
 
 /** Find by identity and captured content, returning family context in one read. */
 export async function findRuntimeSessions(
-  params: RuntimeSessionListParams = {}
+  params: RuntimeSessionListParams = {},
+  signal?: AbortSignal
 ): Promise<AccountRuntimeSessionListResponse> {
   const body = Object.fromEntries(
     new URLSearchParams(buildRuntimeSessionListQuery(params))
@@ -2809,6 +2810,7 @@ export async function findRuntimeSessions(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      signal,
     }
   );
   if (!response.ok) throw new Error('Failed to find sessions');

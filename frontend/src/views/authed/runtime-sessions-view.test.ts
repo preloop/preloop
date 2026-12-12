@@ -341,6 +341,7 @@ describe('RuntimeSessionsView', () => {
           items: [
             {
               id: 'runtime-session-1',
+              title: 'Rollout plan overview',
               session_source_type: 'claude_code',
               session_source_id: 'workspace-42',
               session_reference: 'claude-session-42',
@@ -1900,6 +1901,14 @@ describe('RuntimeSessionsView', () => {
         '[data-testid="search-error"]'
       )!;
       expect(alert.textContent).to.contain('Search is unavailable');
+      const fallback = element.shadowRoot!.querySelector<HTMLAnchorElement>(
+        '[data-testid="loaded-titles"] a'
+      )!;
+      expect(fallback.textContent).to.contain('Rollout plan overview');
+      expect(new URL(fallback.href).searchParams.has('q')).to.equal(false);
+      expect(new URL(fallback.href).searchParams.get('sessionId')).to.equal(
+        'runtime-session-1'
+      );
       fail = false;
       (
         alert.querySelector('[data-testid="search-retry"]') as HTMLElement

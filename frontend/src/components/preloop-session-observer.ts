@@ -706,6 +706,8 @@ export class PreloopSessionObserver extends LitElement {
   @state() private foundSnippets: Record<string, string> = {};
   @state() private foundTurns: Record<string, string> = {};
   @state() private searchNotice = '';
+  @state() private finderFailed = false;
+  private finderController?: AbortController;
   private finderSequence = 0;
   private finderDebounce?: ReturnType<typeof setTimeout>;
 
@@ -717,25 +719,31 @@ export class PreloopSessionObserver extends LitElement {
       this.foundSnippets = {};
       this.foundTurns = {};
       this.searchNotice = '';
-      this.searchNotice = '';
       return;
     }
+    this.finderFailed = false;
     this.searchNotice = 'Searching...';
+    this.finderController?.abort();
+    const controller = new AbortController();
+    this.finderController = controller;
     try {
-      const page = await findRuntimeSessions({
-        query,
-        limit: 100,
-        ...(this.scope === 'managed_agent'
-          ? { agent: this.scopeId }
-          : this.scope === 'account'
-            ? {}
-            : {
-                sessionIds: this.observedSessions
-                  .map((row) => row.id)
-                  .filter((id) => /^[0-9a-f-]{36}$/i.test(id))
-                  .slice(0, 500),
-              }),
-      });
+      const page = await findRuntimeSessions(
+        {
+          query,
+          limit: 100,
+          ...(this.scope === 'managed_agent'
+            ? { agent: this.scopeId }
+            : this.scope === 'account'
+              ? {}
+              : {
+                  sessionIds: this.observedSessions
+                    .map((row) => row.id)
+                    .filter((id) => /^[0-9a-f-]{36}$/i.test(id))
+                    .slice(0, 500),
+                }),
+        },
+        controller.signal
+      );
       if (sequence !== this.finderSequence) return;
       this.foundSessions = normalizeObservedSessions(
         [...page.items, ...(page.related_sessions ?? [])],
@@ -752,8 +760,9 @@ export class PreloopSessionObserver extends LitElement {
         page.search_warning ||
         (page.has_more ? 'More matches are available in Sessions.' : '');
     } catch {
-      if (sequence === this.finderSequence)
-        this.searchNotice = 'Search is unavailable. Try again.';
+      if (sequence !== this.finderSequence) return;
+      this.finderFailed = true;
+      this.searchNotice = 'Search is unavailable.';
     }
   }
 
@@ -1186,6 +1195,8 @@ export class PreloopSessionObserver extends LitElement {
     super.disconnectedCallback();
     clearTimeout(this.finderDebounce);
     this.finderSequence++;
+    this.finderController?.abort();
+    this.finderFailed = false;
     ++this.pinnedSessionRequest;
     this.pinnedSessionPending = null;
     this.clearDesktopRecheck();
@@ -1217,6 +1228,8 @@ export class PreloopSessionObserver extends LitElement {
     }
     if (changed.has('scopeId') && changed.get('scopeId') !== undefined) {
       this.finderSequence++;
+      this.finderController?.abort();
+      this.finderFailed = false;
       this.foundSessions = null;
       this.foundSnippets = {};
       this.foundTurns = {};
@@ -2572,9 +2585,14 @@ export class PreloopSessionObserver extends LitElement {
   }
 
   private get filteredSessions(): ObservedSession[] {
-    return this.searchQuery.trim()
-      ? (this.foundSessions ?? [])
-      : this.observedSessions;
+    const query = this.searchQuery.trim().toLowerCase();
+    if (!query) return this.observedSessions;
+    return (
+      this.foundSessions ??
+      this.observedSessions.filter((row) =>
+        row.title.toLowerCase().includes(query)
+      )
+    );
   }
 
   private get activeEvents(): FlowGatewayEvent[] {
@@ -4085,10 +4103,14 @@ export class PreloopSessionObserver extends LitElement {
                                 event.target as HTMLInputElement
                               ).value;
                               this.finderSequence++;
+                              this.finderController?.abort();
+                              this.finderFailed = false;
                               this.foundSessions = null;
                               this.foundSnippets = {};
                               this.foundTurns = {};
-                              this.searchNotice = '';
+                              this.searchNotice = this.searchQuery.trim()
+                                ? 'Searching...'
+                                : '';
                               clearTimeout(this.finderDebounce);
                               this.finderDebounce = setTimeout(
                                 () => void this.findSessions(),
@@ -4100,7 +4122,15 @@ export class PreloopSessionObserver extends LitElement {
                             <sl-icon name="search" slot="prefix"></sl-icon>
                           </sl-input>`
                     }
-                    ${this.searchNotice ? html`<p role="status">${this.searchNotice}</p>` : nothing}
+                    ${
+                      this.searchNotice
+                        ? html`<p role="status">
+                            ${this.searchNotice}
+                            ${!this.foundSessions ? html`Showing title matches from ${this.observedSessions.length} loaded sessions.` : nothing}
+                          </p>`
+                        : nothing
+                    }
+                    ${this.finderFailed ? html`<sl-button size="small" data-testid="retry-find" @click=${() => void this.findSessions()}>Retry</sl-button>` : nothing}
                     ${this.searchQuery ? html`<a href=${`/console/runtime-sessions?q=${encodeURIComponent(this.searchQuery)}`}>Search all sessions</a>` : nothing}
                     <session-list-panel
                       .snippets=${this.foundSnippets}
@@ -4110,8 +4140,9 @@ export class PreloopSessionObserver extends LitElement {
                       .activeSessionId=${this.activeSessionId}
                       .emptyText=${
                         this.searchQuery
-                          ? this.searchNotice ||
-                            'No sessions matched. Searched titles, first prompts, directories, agents, IDs and captured content.'
+                          ? this.searchNotice
+                            ? 'No matching sessions to display.'
+                            : 'No sessions matched. Searched titles, first prompts, directories, agents, IDs and captured content.'
                           : this.observedSessions.length === 0
                             ? this.emptyText
                             : ''

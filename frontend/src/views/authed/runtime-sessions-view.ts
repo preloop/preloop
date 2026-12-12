@@ -336,6 +336,7 @@ export class RuntimeSessionsView extends LitElement {
   static LIVE_REFRESH_MIN_INTERVAL_MS = 10_000;
   private searchDebounce: number | null = null;
   private loadSequence = 0;
+  private searchController?: AbortController;
   private searchSequence = 0;
   private appliedLocationSearch = '';
   private onPopState = () => this.applyLocation();
@@ -906,6 +907,8 @@ export class RuntimeSessionsView extends LitElement {
       this.refreshTimer = null;
     }
     this.cancelSearchDebounce();
+    this.searchSequence++;
+    this.searchController?.abort();
     window.removeEventListener('popstate', this.onPopState);
     window.removeEventListener('keydown', this.handleSearchShortcut);
   }
@@ -1192,14 +1195,19 @@ export class RuntimeSessionsView extends LitElement {
     }
 
     const seq = ++this.searchSequence;
+    this.searchController?.abort();
+    this.searchController = new AbortController();
     this.searchLoading = true;
     this.searchError = null;
     try {
-      const results = await findRuntimeSessions({
-        ...this.buildListParams(),
-        query,
-        limit: SEARCH_RESULT_LIMIT,
-      });
+      const results = await findRuntimeSessions(
+        {
+          ...this.buildListParams(),
+          query,
+          limit: SEARCH_RESULT_LIMIT,
+        },
+        this.searchController.signal
+      );
       if (seq !== this.searchSequence) return;
       this.foundSessions = results;
       this.searchResults = results.content_search ?? null;
@@ -1224,6 +1232,7 @@ export class RuntimeSessionsView extends LitElement {
   private clearSearchResults(): void {
     // A newer sequence number also abandons any search still in flight.
     this.searchSequence += 1;
+    this.searchController?.abort();
     this.searchResults = null;
     this.foundSessions = null;
     this.searchError = null;
@@ -2592,13 +2601,18 @@ export class RuntimeSessionsView extends LitElement {
   private async loadMoreFound(): Promise<void> {
     if (!this.foundSessions?.has_more) return;
     const seq = ++this.searchSequence;
+    this.searchController?.abort();
+    this.searchController = new AbortController();
     try {
-      const page = await findRuntimeSessions({
-        ...this.buildListParams(),
-        query: this.searchQuery.trim(),
-        limit: SEARCH_RESULT_LIMIT,
-        offset: this.foundSessions.next_offset ?? 0,
-      });
+      const page = await findRuntimeSessions(
+        {
+          ...this.buildListParams(),
+          query: this.searchQuery.trim(),
+          limit: SEARCH_RESULT_LIMIT,
+          offset: this.foundSessions.next_offset ?? 0,
+        },
+        this.searchController.signal
+      );
       if (seq !== this.searchSequence || !this.foundSessions) return;
       this.searchResults = page.content_search
         ? {
@@ -2641,6 +2655,27 @@ export class RuntimeSessionsView extends LitElement {
     }
   }
 
+  private renderLoadedTitles() {
+    const loaded = this.sessions?.items ?? [];
+    if (!loaded.length) return nothing;
+    const query = this.searchQuery.trim().toLowerCase();
+    const matches = loaded.filter((row) =>
+      row.title?.toLowerCase().includes(query)
+    );
+    return html`<div data-testid="loaded-titles">
+      <p role="status">
+        ${matches.length} title matches in ${loaded.length} loaded sessions.
+      </p>
+      ${matches.map((row) => html`<p><a href=${this.loadedSessionHref(row.id)}>${row.title} ↗</a></p>`)}
+    </div>`;
+  }
+
+  private loadedSessionHref(id: string): string {
+    const url = new URL(this.searchSessionHref(id), window.location.origin);
+    url.searchParams.delete('q');
+    return url.pathname + url.search;
+  }
+
   private renderSearchResults() {
     // A keystroke makes searchQuery non-empty immediately, while the request
     // waits behind the debounce. Until a response (or error) exists, this is
@@ -2655,6 +2690,7 @@ export class RuntimeSessionsView extends LitElement {
             <sl-spinner></sl-spinner>
             <div>Searching session content...</div>
           </div>
+          ${this.renderLoadedTitles()}
         </sl-card>
       `;
     }
@@ -2751,7 +2787,8 @@ export class RuntimeSessionsView extends LitElement {
       </div>`;
     }
     const results = this.searchResults?.results ?? [];
-    if (this.searchError && !results.length) return error;
+    if (this.searchError && !results.length)
+      return html`${error}${this.renderLoadedTitles()}`;
     if (results.length === 0) {
       return html`
         <sl-card>
