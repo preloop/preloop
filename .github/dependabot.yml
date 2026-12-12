@@ -194,6 +194,32 @@ updates:
           - minor
           - patch
 
+  - package-ecosystem: pip
+    directories:
+      - /runtime-plugins/browser-use-preloop
+      - /runtime-plugins/hermes-preloop
+      - /runtime-plugins/nanobot-preloop
+      - /runtime-plugins/skyvern-preloop
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Athens
+    ignore:
+      # The adapter verifies the exact SDK version in the plugin metadata.
+      - dependency-name: nanobot-ai
+      # The Browser Use adapter tests cover the supported SDK range.
+      - dependency-name: browser-use
+        versions: [">=0.8"]
+      - dependency-name: httpx
+        versions: [">=1"]
+    groups:
+      runtime-plugin-pip-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - minor
+          - patch
+
   # ------------------------------------------------------------------------
   # Frontend (npm)
   # ------------------------------------------------------------------------
