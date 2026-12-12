@@ -7,39 +7,31 @@
 # through the declared support period in SECURITY.md, and "someone notices"
 # is not a mechanism.
 #
-# Grouping policy: minor and patch bumps arrive as one PR per ecosystem per
-# week, because reviewing forty single-line PRs is how a team learns to
-# rubber-stamp them. Majors stay ungrouped so each one gets read.
-#
-# Security updates are not affected by the weekly schedule. Dependabot opens
-# those as soon as an advisory lands, and they are deliberately left
-# ungrouped so a fix is never blocked behind an unrelated bump.
+# Routine version updates arrive monthly, with one open batch at a time
+# per update lane. The backend has its own batch because its hash-pinned
+# Python locks must be regenerated from pyproject.toml and tested together.
+# Dependabot security updates have a separate limit and run on advisories
+# independently of this schedule. Only backend lockstep families share
+# security PRs.
 
 version: 2
 
-updates:
-  # ------------------------------------------------------------------------
-  # Go CLI
-  # ------------------------------------------------------------------------
-  - package-ecosystem: gomod
-    directory: /cli
+multi-ecosystem-groups:
+  routine-dependencies:
     schedule:
-      interval: weekly
-      day: monday
+      interval: monthly
       time: "06:00"
       timezone: Europe/Athens
-    open-pull-requests-limit: 5
-    labels:
-      - dependencies
-      - cli
+    open-pull-requests-limit: 1
     commit-message:
       prefix: "chore(deps)"
-    groups:
-      gomod-minor-patch:
-        applies-to: version-updates
-        update-types:
-          - minor
-          - patch
+
+updates:
+  - package-ecosystem: gomod
+    directory: /cli
+    patterns: ["*"]
+    multi-ecosystem-group: routine-dependencies
+    labels: [dependencies, cli]
 
   # ------------------------------------------------------------------------
   # Backend (Python)
@@ -81,31 +73,19 @@ updates:
       - requirements/**
       - .github/requirements/**
     schedule:
-      interval: weekly
-      day: monday
+      interval: monthly
       time: "06:00"
       timezone: Europe/Athens
-    open-pull-requests-limit: 5
-    labels:
-      - dependencies
-      - backend
+    open-pull-requests-limit: 1
+    labels: [dependencies, backend]
     commit-message:
       prefix: "chore(deps)"
-    # mcp 2.x removed streamablehttp_client (replaced by streamable_http_client
-    # plus httpx2). mcp_client_pool and the integration test client still import
-    # the 1.x name, so pyproject.toml stays at mcp<2 until that migration.
-    # Ignore mcp majors so Dependabot does not keep proposing mcp<3.
-    # fastmcp 4.x requires mcp>=2 (fastmcp-slim client/server extra). Keep 3.x
-    # until the mcp v2 client migration lands.
+    # MCP and FastMCP major upgrades need a coordinated client migration.
     ignore:
       - dependency-name: "mcp"
         update-types: ["version-update:semver-major"]
       - dependency-name: "fastmcp"
         update-types: ["version-update:semver-major"]
-    # Group order matters: dependabot assigns a dependency to the first group
-    # whose patterns match, so the lockstep families have to come before the
-    # catch-all pip-minor-patch group.
-    #
     # These families pin each other with `==` (or with a floor equal to their
     # own version), so a PR that moves one member and not the others is not a
     # risky update, it is an unresolvable one. Each `==` below was read off the
@@ -120,22 +100,12 @@ updates:
     #   boto3 1.43.89          -> botocore>=1.43.89,<1.44.0
     #   grpcio-status 1.83.1   -> grpcio>=1.83.1
     #
-    # sqlalchemy is deliberately not one of these: its extras (`asyncio`) are
-    # extras of the same distribution, and alembic only asks for
-    # SQLAlchemy>=1.4.23, so the two can move independently without breaking.
-    #
-    # Unlike the catch-all group these also apply to security updates. The
-    # policy above keeps security updates ungrouped so a fix is never blocked
-    # behind an unrelated bump, but for a family that pins itself exactly,
-    # "one PR per package" produces a PR that cannot be merged at all. Grouping
-    # only the family keeps the fix unblocked and installable.
+    # Keep security fixes for each lockstep family together and allow
+    # every other advisory to produce its own PR.
     groups:
-      pydantic:
-        patterns:
-          - pydantic
-          - pydantic-core
-          - pydantic-settings
-          - pydantic-extra-types
+      pip-monthly:
+        applies-to: version-updates
+        patterns: ["*"]
       pydantic-security:
         applies-to: security-updates
         patterns:
@@ -143,12 +113,6 @@ updates:
           - pydantic-core
           - pydantic-settings
           - pydantic-extra-types
-      psycopg:
-        patterns:
-          - psycopg
-          - psycopg-binary
-          - psycopg-c
-          - psycopg-pool
       psycopg-security:
         applies-to: security-updates
         patterns:
@@ -156,9 +120,6 @@ updates:
           - psycopg-binary
           - psycopg-c
           - psycopg-pool
-      opentelemetry:
-        patterns:
-          - opentelemetry-*
       opentelemetry-security:
         applies-to: security-updates
         patterns:
@@ -166,12 +127,6 @@ updates:
       # botocore is bumped by boto3's own release train and s3transfer carries
       # a matching botocore range; awscli is not a dependency here but is
       # listed so it cannot arrive on its own later.
-      aws-sdk:
-        patterns:
-          - boto3
-          - botocore
-          - s3transfer
-          - awscli
       aws-sdk-security:
         applies-to: security-updates
         patterns:
@@ -179,34 +134,24 @@ updates:
           - botocore
           - s3transfer
           - awscli
-      grpc:
-        patterns:
-          - grpcio
-          - grpcio-*
       grpc-security:
         applies-to: security-updates
         patterns:
           - grpcio
           - grpcio-*
-      pip-minor-patch:
-        applies-to: version-updates
-        update-types:
-          - minor
-          - patch
-
   - package-ecosystem: pip
     directories:
       - /runtime-plugins/browser-use-preloop
       - /runtime-plugins/hermes-preloop
       - /runtime-plugins/nanobot-preloop
       - /runtime-plugins/skyvern-preloop
-    # These manifests have no lockfiles, so update dependency floors directly.
+    # Update dependency floors directly. A SemVer filter cannot classify
+    # requirements-only changes without an installed version, so match by
+    # name and let the existing compatibility bounds limit candidates.
     versioning-strategy: increase
-    schedule:
-      interval: weekly
-      day: monday
-      time: "06:00"
-      timezone: Europe/Athens
+    patterns: ["*"]
+    multi-ecosystem-group: routine-dependencies
+    labels: [dependencies]
     ignore:
       # Routine SDK bumps need coordinated adapter and metadata changes.
       # Semver filters leave security-update PRs enabled.
@@ -220,180 +165,24 @@ updates:
         versions: [">=0.8"]
       - dependency-name: httpx
         versions: [">=1"]
-    groups:
-      runtime-plugin-pip-minor-patch:
-        applies-to: version-updates
-        update-types:
-          - minor
-          - patch
 
-  # ------------------------------------------------------------------------
-  # Frontend (npm)
-  # ------------------------------------------------------------------------
+  # One job covers the existing app, CI tools and runtime plugin locks.
   - package-ecosystem: npm
-    directory: /frontend
-    schedule:
-      interval: weekly
-      day: monday
-      time: "06:00"
-      timezone: Europe/Athens
-    open-pull-requests-limit: 5
-    labels:
-      - dependencies
-      - frontend
-    commit-message:
-      prefix: "chore(deps)"
-    groups:
-      npm-minor-patch:
-        applies-to: version-updates
-        update-types:
-          - minor
-          - patch
+    directories:
+      - /frontend
+      - /.github/runner-image
+      - /.github/tools/clawhub
+      - /runtime-plugins/claude-preloop
+      - /runtime-plugins/harness-preloop
+      - /runtime-plugins/harness-preloop/agents/pi
+      - /runtime-plugins/harness-preloop/agents/deepseek
+    patterns: ["*"]
+    multi-ecosystem-group: routine-dependencies
+    labels: [dependencies, frontend, ci]
 
-  # Lockfiles Scorecard scans that are not the frontend app. Without these,
-  # a transitive advisory (undici, hono, fast-uri, brace-expansion) sits
-  # until someone notices. Security updates stay ungrouped.
-  - package-ecosystem: npm
-    directory: /.github/runner-image
-    schedule:
-      interval: weekly
-      day: monday
-      time: "06:00"
-      timezone: Europe/Athens
-    open-pull-requests-limit: 3
-    labels:
-      - dependencies
-      - ci
-    commit-message:
-      prefix: "chore(deps)"
-    groups:
-      runner-image-npm-minor-patch:
-        applies-to: version-updates
-        update-types:
-          - minor
-          - patch
-
-  - package-ecosystem: npm
-    directory: /.github/tools/clawhub
-    schedule:
-      interval: weekly
-      day: monday
-      time: "06:00"
-      timezone: Europe/Athens
-    open-pull-requests-limit: 3
-    labels:
-      - dependencies
-      - ci
-    commit-message:
-      prefix: "chore(deps)"
-    groups:
-      clawhub-npm-minor-patch:
-        applies-to: version-updates
-        update-types:
-          - minor
-          - patch
-
-  - package-ecosystem: npm
-    directory: /runtime-plugins/claude-preloop
-    schedule:
-      interval: weekly
-      day: monday
-      time: "06:00"
-      timezone: Europe/Athens
-    open-pull-requests-limit: 3
-    labels:
-      - dependencies
-    commit-message:
-      prefix: "chore(deps)"
-    groups:
-      claude-plugin-npm-minor-patch:
-        applies-to: version-updates
-        update-types:
-          - minor
-          - patch
-
-  - package-ecosystem: npm
-    directory: /runtime-plugins/harness-preloop/agents/pi
-    schedule:
-      interval: weekly
-      day: monday
-      time: "06:00"
-      timezone: Europe/Athens
-    open-pull-requests-limit: 3
-    labels:
-      - dependencies
-    commit-message:
-      prefix: "chore(deps)"
-    groups:
-      pi-npm-minor-patch:
-        applies-to: version-updates
-        update-types:
-          - minor
-          - patch
-
-  # The harness plugin and the pinned DeepSeek CLI are separate lockfiles.
-  # Dependency graph alerts fire here; without an updater entry those alerts
-  # never become a PR.
-  - package-ecosystem: npm
-    directory: /runtime-plugins/harness-preloop
-    schedule:
-      interval: weekly
-      day: monday
-      time: "06:00"
-      timezone: Europe/Athens
-    open-pull-requests-limit: 3
-    labels:
-      - dependencies
-    commit-message:
-      prefix: "chore(deps)"
-    groups:
-      harness-npm-minor-patch:
-        applies-to: version-updates
-        update-types:
-          - minor
-          - patch
-
-  - package-ecosystem: npm
-    directory: /runtime-plugins/harness-preloop/agents/deepseek
-    schedule:
-      interval: weekly
-      day: monday
-      time: "06:00"
-      timezone: Europe/Athens
-    open-pull-requests-limit: 3
-    labels:
-      - dependencies
-    commit-message:
-      prefix: "chore(deps)"
-    groups:
-      deepseek-npm-minor-patch:
-        applies-to: version-updates
-        update-types:
-          - minor
-          - patch
-
-  # ------------------------------------------------------------------------
-  # GitHub Actions
-  # ------------------------------------------------------------------------
-  # Every action in this repo is pinned to a commit SHA with a version
-  # comment, which OpenSSF Scorecard requires and which dependabot
-  # understands: it rewrites the SHA and the comment together.
+  # Dependabot updates the pinned SHA and its version comment together.
   - package-ecosystem: github-actions
     directory: /
-    schedule:
-      interval: weekly
-      day: monday
-      time: "06:00"
-      timezone: Europe/Athens
-    open-pull-requests-limit: 5
-    labels:
-      - dependencies
-      - ci
-    commit-message:
-      prefix: "chore(deps)"
-    groups:
-      actions-minor-patch:
-        applies-to: version-updates
-        update-types:
-          - minor
-          - patch
+    patterns: ["*"]
+    multi-ecosystem-group: routine-dependencies
+    labels: [dependencies, ci]
