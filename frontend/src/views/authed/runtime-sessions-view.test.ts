@@ -1496,6 +1496,49 @@ describe('RuntimeSessionsView', () => {
     expect(content).to.contain('openai/gpt-5');
   });
 
+  describe('list loading', () => {
+    it('shows an accessible row preview until the first response confirms an empty list', async () => {
+      const response = Promise.withResolvers<Response>();
+      fetchStub
+        .withArgs(
+          sinon.match(/^\/api\/v1\/runtime-sessions\?/),
+          sinon.match.any
+        )
+        .returns(response.promise);
+
+      const element = await fixture<RuntimeSessionsView>(
+        html`<runtime-sessions-view></runtime-sessions-view>`
+      );
+      const root = element.shadowRoot!;
+      const preview = root.querySelector(
+        '[data-testid="sessions-list-preview"]'
+      )!;
+      const toolbar = root.querySelector('list-toolbar');
+      expect(toolbar).to.exist;
+      expect(preview.getAttribute('aria-busy')).to.equal('true');
+      expect(preview.querySelector('[aria-hidden="true"]')).to.exist;
+      expect(preview.querySelector('sl-spinner, a, button, [tabindex]')).to.not
+        .exist;
+      expect(
+        root.querySelector('[role="status"]')?.textContent?.trim()
+      ).to.equal('Loading sessions…');
+      expect(
+        root.querySelector('.session-count')?.textContent?.trim()
+      ).to.equal('');
+      expect(root.querySelector('preloop-session-observer')).to.not.exist;
+
+      response.resolve(Response.json({ items: [], total: 0 }));
+      await waitUntil(() => root.querySelector('preloop-session-observer'));
+
+      expect(root.querySelector('[data-testid="sessions-list-preview"]')).to.not
+        .exist;
+      expect(root.querySelector('list-toolbar')).to.equal(toolbar);
+      expect(
+        root.querySelector('.session-count')?.textContent?.trim()
+      ).to.equal('0 sessions');
+    });
+  });
+
   describe('collection bar', () => {
     it('states the matching session count in one live region', async () => {
       const element = (await fixture(
