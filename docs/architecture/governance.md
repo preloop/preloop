@@ -68,7 +68,10 @@ rule, overlapping rules and condition errors. Model text is an optional separate
 sample; model I/O and sensitive-data evaluators also disable their audit and
 notification hooks. Simulation does not dispatch tools, create approvals or
 record usage. The console's `policy_simulation` capability exposes draft testing
-in the rule dialog and YAML editor. Paths are evaluated as submitted, without
+in the rule editor and YAML editor. The Tools page can preview an unsaved rule
+at the end of the tool’s order, in place of a saved rule, or immediately before
+the rule identified by an approval. Reordering checks the full previous order
+under the tool configuration lock. Paths are evaluated as submitted, without
 normalization, so operators can test traversal and repeated-slash samples.
 
 Console monetary values use the shared USD formatter, with exact precision in tooltips; non-USD provider invoices retain their denomination through shared currency helpers. Server timestamps use the UTC-aware date utilities. Wide tables use the shared `table-scroll` stylesheet in both document CSS and Lit shadow roots so content scrolls within its container at phone widths. Full list-controller migration remains incremental.

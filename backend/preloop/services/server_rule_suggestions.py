@@ -1528,6 +1528,8 @@ def save_rules(
         workflow = crud_approval_workflow.get(
             db, id=uuid.UUID(approval_workflow_id), account_id=account_id
         )
+        if workflow is None:
+            raise ValueError("The chosen approval workflow is no longer available.")
     if workflow is None:
         workflow = crud_approval_workflow.get_default(db, account_id=account_id)
 
@@ -1605,6 +1607,19 @@ def save_rules(
                 )
         key = (expression, rule.action)
         if key in existing[rule.tool]:
+            if (
+                approval_workflow_id
+                and rule.action == "require_approval"
+                and any(
+                    row.is_enabled
+                    and (row.condition_expression or None, row.action) == key
+                    and row.approval_workflow_id != workflow.id
+                    for row in config.access_rules
+                )
+            ):
+                raise ValueError(
+                    f"{rule.tool} has a matching rule with a different workflow."
+                )
             results.append(saved.model_copy(update={"status": "exists"}))
             continue
         pending.append(

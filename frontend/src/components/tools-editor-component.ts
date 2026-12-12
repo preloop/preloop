@@ -16,6 +16,7 @@ import type { AccessRuleSummary } from './governance-rule-set-editor';
 import type { RuleFormData } from './tool-rule-editor';
 import type { GatewayUsageByTool, McpDefault } from '../types';
 import './tool-list-item';
+import type { ApprovalStart } from '../utils/ladder-rule';
 import '../table/table-pagination';
 import { confirmDialog } from './confirm-dialog';
 import {
@@ -187,6 +188,7 @@ export class ToolsEditorComponent extends LitElement {
   @state() private pageIndex = 0;
   private pageCatalogKey = '';
 
+  @property({ attribute: false }) approvalStart: ApprovalStart | null = null;
   @state() private expandedTools: Set<string> = new Set();
   @state() private collapsedGroups: Set<string> = new Set();
   private _hasAutoCollapsed = false;
@@ -233,6 +235,12 @@ export class ToolsEditorComponent extends LitElement {
   }
 
   willUpdate(changedProperties: Map<string | number | symbol, unknown>) {
+    if (changedProperties.has('approvalStart') && this.approvalStart) {
+      this.expandedTools = new Set([
+        ...this.expandedTools,
+        this.approvalStart.toolKey,
+      ]);
+    }
     if (changedProperties.has('query') || changedProperties.has('filtered')) {
       this.searchClosed = new Set();
     }
@@ -1331,6 +1339,7 @@ export class ToolsEditorComponent extends LitElement {
           .policies=${this.approvalPolicies}
           .features=${this.features}
           .expanded=${this.expandedTools.has(toolRowKey(tool))}
+          .approvalStart=${this.approvalStart?.toolKey === toolRowKey(tool) ? this.approvalStart : null}
           @toggle-expand=${this._handleToggleExpand}
         ></tool-list-item>
       `;

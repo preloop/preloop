@@ -281,7 +281,7 @@ describe('ToolListItem – justification settings', () => {
     expect(ruleSummaryText(el)).to.contain('unavailable');
   });
 
-  it('links ruleless MCP tools to the server policy that governs unmatched calls', async () => {
+  it('links the fallback rung to the account defaults that govern unmatched MCP calls', async () => {
     stubApi();
     const el = await createItem();
     el.tool = {
@@ -293,14 +293,14 @@ describe('ToolListItem – justification settings', () => {
     el.expanded = true;
     await el.updateComplete;
     expect(ruleSummaryText(el)).to.equal('No active rules');
-    const editor = el.shadowRoot!.querySelector('governance-rule-set-editor')!;
+    const editor = el.shadowRoot!.querySelector('tool-rule-ladder')!;
     await editor.updateComplete;
     expect(
-      editor.shadowRoot!.querySelector('.empty-rules')?.textContent
-    ).not.to.contain('allowed');
+      editor.shadowRoot!.querySelector('.fallback')?.textContent
+    ).to.contain('Unavailable');
     expect(
-      editor.shadowRoot!.querySelector('.rules-hint a')?.getAttribute('href')
-    ).to.equal('/console/policies?server=server-1');
+      editor.shadowRoot!.querySelector('.fallback a')?.getAttribute('href')
+    ).to.equal('/console/policies?defaults=1');
     el.tool = { ...el.tool, approval_workflow_id: 'workflow-1' };
     await el.updateComplete;
     expect(ruleSummaryText(el)).to.contain('tool workflow requires approval');
@@ -352,6 +352,7 @@ describe('ToolListItem – justification settings', () => {
   it('passes a rule delete or reorder up once, with the tool attached', async () => {
     stubApi();
     const el = await createItem();
+    el.mode = 'scoped';
     el.expanded = true;
     await el.updateComplete;
     const editor = el.shadowRoot?.querySelector(

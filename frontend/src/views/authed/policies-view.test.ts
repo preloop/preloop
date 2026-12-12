@@ -1,3 +1,4 @@
+import { Router } from '../../router';
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { answerConfirmDialog } from '../../utils/test-confirm-dialog';
@@ -210,91 +211,19 @@ describe('PoliciesView', () => {
     invalidateApiCaches();
   });
 
-  it('opens the originating tool and drops only unchecked arguments', async () => {
+  it('opens legacy approval links in the inline tool editor', async () => {
     const original = location.href;
+    const go = sinon.stub(Router, 'go').returns(true);
     history.replaceState(null, '', '?from_approval=call-1');
     try {
-      fetchStub = createFetchStub({
-        tools: [
-          { ...sampleTool, config_id: 'cfg-1' },
-          {
-            ...sampleTool,
-            config_id: 'cfg-2',
-            access_rules: [{ id: 'rule-2', is_enabled: true, action: 'deny' }],
-          },
-        ],
-        approval: {
-          id: 'call-1',
-          tool_name: sampleTool.name,
-          tool_configuration_id: 'cfg-2',
-          rule_context: { source: 'rule_evaluation_error', rule_id: 'rule-2' },
-          tool_args: {
-            amount: 0,
-            label: 'a"b',
-            _preloop_tool_origin: 'native',
-            _permission_prompt_fingerprint: 'synthetic',
-            _permission_prompt_consumed: true,
-            _claude_tool_use_id: 'sample',
-            _preloop_native_delivery_warning: 'warning',
-          },
-        },
-      });
-      const element = await fixture<PoliciesView>(
-        html`<policies-view></policies-view>`
-      );
-      await waitUntil(() =>
-        element.shadowRoot!.querySelector('sl-checkbox code')
-      );
-      const editor = element as any;
-      expect(editor._approvalTool.config_id).to.equal('cfg-2');
-      expect(editor._approvalRulePosition).to.deep.equal({
-        before_approval_rule_id: 'rule-2',
-        before_rule_action: 'deny',
-      });
-      expect(editor._modelIOForm.action).to.equal('require_approval');
-      expect(editor._modelIOForm.toolExpression).to.equal(
-        'args["amount"] == 0 && args["label"] == ' + JSON.stringify('a"b')
-      );
-      const checkbox = element.shadowRoot!.querySelector('sl-checkbox code')!
-        .parentElement as HTMLInputElement;
-      checkbox.checked = false;
-      checkbox.dispatchEvent(new CustomEvent('sl-change'));
-      expect(editor._modelIOForm.toolExpression).to.equal(
-        'args["label"] == ' + JSON.stringify('a"b')
+      fetchStub = createFetchStub();
+      await fixture<PoliciesView>(html`<policies-view></policies-view>`);
+      await waitUntil(() => go.called);
+      expect(go.firstCall.args[0]).to.equal(
+        '/console/tools?from_approval=call-1'
       );
     } finally {
-      history.replaceState(null, '', original);
-    }
-  });
-
-  it('requires the originating native configuration even if an MCP tool has the same name', async () => {
-    const original = location.href;
-    history.replaceState(null, '', '?from_approval=call-1');
-    try {
-      fetchStub = createFetchStub({
-        tools: [
-          { ...sampleTool, config_id: 'mcp-1', name: 'Bash', source: 'mcp' },
-        ],
-        approval: {
-          id: 'call-1',
-          tool_name: 'Bash',
-          tool_configuration_id: 'native-1',
-          rule_context: { source: 'agent_permission_hook' },
-          tool_args: { command: 'pwd' },
-        },
-      });
-      const element = await fixture<PoliciesView>(
-        html`<policies-view></policies-view>`
-      );
-      await waitUntil(() =>
-        element.shadowRoot!.textContent!.includes(
-          'The original tool or call arguments are unavailable.'
-        )
-      );
-      expect(element.shadowRoot!.querySelector('.rule-dialog[open]')).to.equal(
-        null
-      );
-    } finally {
+      go.restore();
       history.replaceState(null, '', original);
     }
   });
@@ -1106,6 +1035,24 @@ describe('PoliciesView', () => {
       view._approvalPolicies = [{ name: 'Manual' }];
       view._savedDefaults.default_approval_workflow = 'Manual';
       expect(view._savedToolFallback()).to.equal('require_approval');
+    } finally {
+      history.replaceState(null, '', old);
+    }
+  });
+
+  it('opens the account defaults linked from a tool fallback', async () => {
+    const old = location.href;
+    history.replaceState(null, '', '?defaults=1');
+    try {
+      fetchStub = createFetchStub();
+      const page = await fixture<PoliciesView>(
+        html`<policies-view></policies-view>`
+      );
+      await waitUntil(
+        () =>
+          page.shadowRoot?.querySelector<HTMLDetailsElement>('#policy-defaults')
+            ?.open === true
+      );
     } finally {
       history.replaceState(null, '', old);
     }

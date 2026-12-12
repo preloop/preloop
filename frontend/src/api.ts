@@ -7887,7 +7887,7 @@ export interface AccessRuleCreate {
   condition_type?: 'simple' | 'cel';
   before_approval_rule_id?: string;
   before_rule_action?: AccessRule['action'];
-  priority?: number;
+  priority?: number | null;
   description?: string | null;
   is_enabled?: boolean;
   approval_workflow_id?: string | null;
@@ -7901,6 +7901,29 @@ export interface AccessRuleUpdate {
   description?: string | null;
   is_enabled?: boolean;
   approval_workflow_id?: string | null;
+}
+
+/** Persist an entire reviewed tool-rule order in one transaction. */
+export async function reorderAccessRules(
+  configId: string,
+  previous: string[],
+  ordered: string[]
+): Promise<void> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/tool-configurations/${configId}/access-rules/order`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ previous, ordered }),
+    }
+  );
+  if (!response.ok)
+    throw new Error(
+      extractErrorMessage(
+        await response.json().catch(() => ({})),
+        'Could not reorder rules.'
+      )
+    );
 }
 
 export async function listAccessRules(configId: string): Promise<AccessRule[]> {
@@ -10656,6 +10679,7 @@ export async function getHostedModels(): Promise<HostedModelCatalog> {
 }
 
 export interface PolicyEvaluationResult {
+  fallback_source?: 'native' | 'policy' | null;
   decision: string;
   matched_rule: string | null;
   description?: string;
@@ -11393,14 +11417,19 @@ export interface SavedSuggestedRule {
 export async function saveSuggestedRules(
   serverId: string,
   rules: DraftRule[],
-  expectedRules?: Record<string, { id: string; action: string } | null>
+  expectedRules?: Record<string, { id: string; action: string } | null>,
+  approvalWorkflowId?: string | null
 ): Promise<SavedSuggestedRule[]> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/mcp-servers/${encodeURIComponent(serverId)}/rule-suggestions/save`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rules, expected_rules: expectedRules }),
+      body: JSON.stringify({
+        rules,
+        expected_rules: expectedRules,
+        approval_workflow_id: approvalWorkflowId,
+      }),
     }
   );
   if (!response.ok) {
@@ -11418,7 +11447,7 @@ export interface RecentToolCall {
   status?: string | null;
 }
 
-/** Recent distinct calls of a tool, to test a rule against. Empty on 403. */
+/** Recent distinct calls of a tool, to test a rule against. */
 export async function getRecentToolCalls(
   toolName: string
 ): Promise<RecentToolCall[]> {
@@ -11426,8 +11455,11 @@ export async function getRecentToolCalls(
     `${REST_API_PREFIX}/tools/recent-calls?tool_name=${encodeURIComponent(toolName)}`,
     { passive: true }
   );
-  if (!response.ok) return [];
-  return response.json();
+  if (!response.ok) throw new Error('Recent calls could not be loaded.');
+  const calls = await response.json();
+  if (!Array.isArray(calls))
+    throw new Error('Unexpected recent calls response.');
+  return calls;
 }
 
 /** Post one test message to a Slack incoming webhook. */

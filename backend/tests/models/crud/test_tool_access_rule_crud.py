@@ -38,6 +38,53 @@ class TestToolAccessRuleCRUD:
         db_session.flush()
         return tool_config
 
+    def test_reorder_checks_the_complete_previous_order(
+        self, db_session: Session, create_account: Callable[..., models.Account]
+    ) -> None:
+        """A stale or partial reorder leaves the last accepted order intact."""
+        account = create_account()
+        config = self._create_tool_config(db_session, account.id)
+        ids = [
+            crud_tool_access_rule.create(
+                db_session,
+                obj_in={
+                    "account_id": account.id,
+                    "tool_configuration_id": config.id,
+                    "action": action,
+                    "priority": priority,
+                    "condition_type": "cel",
+                },
+            ).id
+            for priority, action in enumerate(("allow", "deny"))
+        ]
+        reverse = list(reversed(ids))
+        crud_tool_access_rule.reorder(
+            db_session,
+            config_id=config.id,
+            account_id=account.id,
+            previous=ids,
+            ordered=reverse,
+        )
+        for previous, ordered in (
+            (ids, ids),
+            (reverse, ids[:1]),
+            (reverse, ids[:1] * 2),
+        ):
+            with pytest.raises(ValueError):
+                crud_tool_access_rule.reorder(
+                    db_session,
+                    config_id=config.id,
+                    account_id=account.id,
+                    previous=previous,
+                    ordered=ordered,
+                )
+        rules = crud_tool_access_rule.get_multi_by_config(
+            db_session, config_id=str(config.id), account_id=str(account.id)
+        )
+        assert [(rule.id, rule.priority) for rule in rules] == list(
+            zip(reverse, range(2), strict=False)
+        )
+
     def test_create_and_get(self, db_session: Session, create_account):
         """Test creating an access rule and retrieving by ID."""
         account = create_account()

@@ -2587,7 +2587,10 @@ class AccessRuleCreate(BaseModel):
         None, description="CEL or simple expression"
     )
     condition_type: str = Field("cel", description="Type: 'simple' or 'cel'")
-    priority: int = Field(0, description="Evaluation order (lower = first)")
+    priority: int | None = Field(
+        0,
+        description="Evaluation order (lower = first). Null appends under the configuration lock.",
+    )
     before_rule_action: Literal["allow", "deny", "require_approval"] = Field(
         "require_approval", description="Expected action of the rule to insert before."
     )
@@ -2688,6 +2691,51 @@ async def list_access_rules(
         )
         for r in rules
     ]
+
+
+class AccessRuleOrder(BaseModel):
+    """The order the viewer saw, and the proposed permutation."""
+
+    previous: list[UUID]
+    ordered: list[UUID]
+
+
+@router.put("/tool-configurations/{config_id}/access-rules/order", status_code=204)
+@require_permission("manage_tools")
+def reorder_access_rules(
+    config_id: UUID,
+    order: AccessRuleOrder,
+    account: Account = Depends(get_account_for_user),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> None:
+    """Reorder a tool's access rules together or report a stale ladder."""
+    ensure_permission_in_oss(db, current_user, "manage_tools")
+    config = crud_tool_configuration.get(
+        db, id=str(config_id), account_id=str(account.id), for_update=True
+    )
+    if not config:
+        raise HTTPException(status_code=404, detail="Tool configuration not found")
+    try:
+        crud_tool_access_rule.reorder(
+            db,
+            config_id=config_id,
+            account_id=account.id,
+            previous=order.previous,
+            ordered=order.ordered,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    log_config_change(
+        db,
+        user=current_user,
+        config_type="tool_rule",
+        action="updated",
+        new_value={
+            "tool": config.tool_name,
+            "ordered_rule_ids": list(map(str, order.ordered)),
+        },
+    )
 
 
 def _reject_duplicate_access_rule(
@@ -2796,6 +2844,11 @@ async def create_access_rule(
             )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+    elif priority is None:
+        rules = crud_tool_access_rule.get_multi_by_config(
+            db, config_id=str(config_id), account_id=str(account.id)
+        )
+        priority = max((rule.priority for rule in rules), default=-1) + 1
 
     try:
         rule = crud_tool_access_rule.create(

@@ -7,6 +7,7 @@ import { customElement, state } from 'lit/decorators.js';
 import {
   getTools,
   getToolsSummary,
+  getApprovalRequest,
   getMCPServers,
   getMCPServer,
   deleteMCPServer,
@@ -25,6 +26,7 @@ import {
   saveSuggestedRules,
   type RuleAction,
   updateAccessRule,
+  reorderAccessRules,
   deleteAccessRule,
   fetchWithAuth,
   getAccountGovernanceDefaults,
@@ -34,13 +36,18 @@ import {
 } from '../../api';
 import type { AccountGovernanceDefaults, McpDefault } from '../../types';
 import '../../components/mcp-server-form';
-import '../../components/policy-generate-dialog';
 import {
   clearRuleSuggestions,
   pendingRuleSuggestions,
 } from '../../utils/pending-rule-suggestions';
 import type { SavedSuggestedRule } from '../../api';
-import '../../components/server-rule-suggestions';
+import '../../components/tool-rule-ladder';
+import type { ApprovalStart } from '../../utils/ladder-rule';
+import {
+  approvalRuleHref,
+  isUnmatchedHookCall,
+} from '../../utils/approval-question';
+import { withoutApprovalMetadata } from '../../utils/approval-identity';
 import '../../components/tools-editor-component';
 import '../../components/mcp-setup-dialog';
 import '../../components/tool-sets-panel';
@@ -89,7 +96,6 @@ import type { GatewayUsageByTool } from '../../types';
 import { consoleDialogStyles } from '../../styles/console-dialog';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import { ruleActionLabel } from '../../utils/rule-actions';
-import { CODE_RULE_GUIDANCE } from '../../utils/rule-words';
 import { Router } from '../../router';
 import '../../components/view-header';
 import {
@@ -205,12 +211,6 @@ function selectValue(event: Event): string {
 export class ToolsView extends LitElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
   @state() private tools: ToolWithRules[] = [];
-  /** "Describe a rule" opened from a server or a tool. */
-  @state() private _describeScope: {
-    serverName: string;
-    toolName?: string;
-    freeFormCode?: boolean;
-  } | null = null;
   @state() private mcpServers: MCPServer[] = [];
   @state() private approvalPolicies: ApprovalWorkflow[] = [];
   @state() private shellPreset: NativeShellPreset | null = null;
@@ -245,6 +245,8 @@ export class ToolsView extends LitElement {
   @state() private nativeLayout: ToolsLayout = { ...EMPTY_LAYOUT };
   /** Enrolled agents, to say which agent import added a server. */
   @state() private importAgents: ToolsEditorAgent[] = [];
+  @state() private approvalStart: ApprovalStart | null = null;
+  private openedApproval = '';
   @state() private detailId: string | null = null;
   @state() private detailQuery = '';
   @state() private mcpFiltersExpanded = false;
@@ -265,17 +267,7 @@ export class ToolsView extends LitElement {
   @state() private accessSaving = false;
   @state() private accessError = '';
   /** The server whose suggested rules are open, and how long to wait. */
-  @state() private suggestRulesFor: {
-    server: MCPServer;
-    waitSeconds: number;
-    authoring: boolean;
-  } | null = null;
-  @state() private bulkServer: MCPServer | null = null;
-  @state() private bulkFilter = '';
-  @state() private bulkSelected = new Set<string>();
-  @state() private bulkAction: RuleAction = 'require_approval';
-  @state() private bulkSaving = false;
-  @state() private bulkError = '';
+
   @state() private hasDefaultAIModel = false;
   @state() private toolUsageStats: GatewayUsageByTool[] = [];
 
@@ -287,6 +279,28 @@ export class ToolsView extends LitElement {
     consoleDialogStyles,
     unsafeCSS(consoleStyles),
     css`
+      .server-ladder {
+        margin: 0 0 16px;
+      }
+      .server-ladder h2 {
+        margin: 0 0 8px;
+        font-size: var(--sl-font-size-large);
+      }
+      .server-ladder > label {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 13px;
+        margin: 0 0 8px;
+      }
+      .server-ladder select {
+        font: inherit;
+        color: inherit;
+        background: var(--sl-color-neutral-0);
+        border: 1px solid var(--sl-color-neutral-300);
+        border-radius: 4px;
+        padding: 5px;
+      }
       .access-actions {
         display: flex;
         flex-wrap: wrap;
@@ -802,6 +816,12 @@ export class ToolsView extends LitElement {
       }
       if (generation === this.toolsLoadGeneration) {
         this._offerPendingRuleSuggestions();
+        void this._openApprovalStart();
+        if (
+          this.detailId &&
+          new URLSearchParams(location.search).has('write_rules')
+        )
+          void this.loadToolSchemas();
       }
     }
   }
@@ -1055,39 +1075,79 @@ export class ToolsView extends LitElement {
     this._chooseAccess(server);
   }
 
-  /** "Suggest rules" from a server's row: the user asked, so wait longer. */
-  private _openRuleSuggestions(serverId: string) {
-    const server = this.mcpServers.find((s) => s.id === serverId);
-    if (!server) return;
-    this.suggestRulesFor = { server, waitSeconds: 45, authoring: true };
+  /** Resolve a stored approval to exactly one available tool before showing its draft. */
+  private async _openApprovalStart(): Promise<void> {
+    const id = new URLSearchParams(location.search).get('from_approval') || '';
+    if (!id || id === this.openedApproval || !this.hasLoadedTools) return;
+    this.openedApproval = id;
+    try {
+      const request = await getApprovalRequest(id);
+      const candidates = this.tools.filter(
+        (tool) =>
+          tool.name === request.tool_name &&
+          !tool.missing_tool &&
+          !tool.shadowed &&
+          (!isUnmatchedHookCall(request) || tool.source === 'agent') &&
+          (request.tool_configuration_id
+            ? tool.config_id === request.tool_configuration_id
+            : !request.server_name || tool.source_name === request.server_name)
+      );
+      const tool = candidates[0];
+      if (
+        !approvalRuleHref(request) ||
+        candidates.length !== 1 ||
+        this._isSharedTool(tool)
+      )
+        throw new Error('The original tool or call arguments are unavailable.');
+      const context = request.rule_context;
+      const anchored =
+        context?.source === 'tool_access_rule' ||
+        context?.source === 'rule_evaluation_error';
+      const origin = anchored
+        ? tool.access_rules?.find(
+            (r) => r.id === context?.rule_id && r.is_enabled
+          )
+        : undefined;
+      if (
+        anchored &&
+        (!origin ||
+          (context?.source === 'tool_access_rule' &&
+            origin.action !== 'require_approval'))
+      )
+        throw new Error('The original approval rule has changed.');
+      await this.loadToolSchemas();
+      if (new URLSearchParams(location.search).get('from_approval') !== id)
+        return;
+      this.activeTab = tool.source === 'agent' ? 'native' : 'mcp';
+      this.detailId = tool.source === 'mcp' ? tool.source_id : null;
+      this.detailQuery = tool.name;
+      this.filters = { ...EMPTY_FILTERS, query: tool.name };
+      this.nativeFilters = { ...EMPTY_NATIVE_FILTERS, query: tool.name };
+      this.approvalStart = {
+        toolKey: toolRowKey(tool),
+        arguments: withoutApprovalMetadata(request.tool_args),
+        workflow: request.approval_workflow_id || '',
+        beforeId: origin?.id,
+        beforeAction: origin?.action as RuleAction | undefined,
+      };
+    } catch (e) {
+      this.error =
+        e instanceof Error ? e.message : 'Could not open the call as a rule.';
+    }
   }
 
-  private _renderCodeGuidance(serverId: string) {
-    const names = this._getServerTools(serverId)
-      .filter((tool) => tool.free_form_code)
-      .map((tool) => tool.name);
-    return names.length
-      ? html`<p><strong>${names.join(', ')}.</strong> ${CODE_RULE_GUIDANCE}</p>`
-      : nothing;
+  private _closeApprovalStart(): void {
+    this.openedApproval = '';
+    this.approvalStart = null;
+    const url = new URL(location.href);
+    url.searchParams.delete('from_approval');
+    if (this.detailId) url.searchParams.set('server', this.detailId);
+    window.history.replaceState(window.history.state, '', url);
   }
 
-  private _openBulkRule(server: MCPServer) {
-    this.bulkServer = server;
-    this.suggestRulesFor = null;
-    this.bulkSelected = new Set();
-    this.bulkFilter = '';
-    this.bulkAction = 'require_approval';
-    this.bulkError = '';
-  }
-
-  /** A bulk edit can change one active blanket rule or add a new one. */
-  private _canSetBulkRule(tool: ToolWithRules): boolean {
-    const rules = tool.access_rules ?? [];
-    return (
-      !rules.length ||
-      (rules.length === 1 &&
-        rules[0].is_enabled &&
-        ['', 'true'].includes(rules[0].condition_expression?.trim() || ''))
+  private _openRuleSuggestions(serverId: string): void {
+    Router.go(
+      '/console/tools?server=' + encodeURIComponent(serverId) + '&write_rules=1'
     );
   }
 
@@ -1254,147 +1314,6 @@ export class ToolsView extends LitElement {
     </sl-dialog>`;
   }
 
-  private async _applyBulkRule() {
-    if (!this.bulkServer || !this.bulkSelected.size || this.bulkSaving) return;
-    this.bulkSaving = true;
-    this.bulkError = '';
-    try {
-      const server = this.bulkServer;
-      const selected = this._getServerTools(server.id).filter((tool) =>
-        this.bulkSelected.has(tool.name)
-      );
-      if (
-        selected.length !== this.bulkSelected.size ||
-        !selected.every((tool) => this._canSetBulkRule(tool))
-      )
-        throw new Error(
-          'Review your selection. Some tools have different rules.'
-        );
-      const expected = Object.fromEntries(
-        selected.map((tool) => {
-          const rule = tool.access_rules?.[0];
-          return [
-            tool.name,
-            rule ? { id: rule.id, action: rule.action } : null,
-          ];
-        })
-      );
-      const results = await saveSuggestedRules(
-        server.id,
-        [...this.bulkSelected].map((tool) => ({
-          tool,
-          action: this.bulkAction,
-        })),
-        expected
-      );
-      this.bulkServer = null;
-      if (this._reportSavedRules(results, server)) await this.loadData();
-    } catch (error) {
-      this.bulkError =
-        error instanceof Error ? error.message : 'Could not save rules.';
-      await this.loadData();
-    } finally {
-      this.bulkSaving = false;
-    }
-  }
-
-  private _renderBulkRule() {
-    if (!this.bulkServer) return nothing;
-    const tools = this._getServerTools(this.bulkServer.id);
-    const visible = tools.filter((tool) =>
-      tool.name.toLowerCase().includes(this.bulkFilter.toLowerCase())
-    );
-    const eligible = visible.filter((tool) => this._canSetBulkRule(tool));
-    const selected = tools.filter((tool) => this.bulkSelected.has(tool.name));
-    const changed = selected.filter(
-      (tool) =>
-        tool.access_rules?.length &&
-        tool.access_rules[0].action !== this.bulkAction
-    ).length;
-    const added = selected.filter((tool) => !tool.access_rules?.length).length;
-    const toggle = (names: string[], checked: boolean) => {
-      const selected = new Set(this.bulkSelected);
-      for (const name of names) {
-        if (checked) selected.add(name);
-        else selected.delete(name);
-      }
-      this.bulkSelected = selected;
-    };
-    return html`<sl-dialog
-      open
-      label=${`Set rules on ${this.bulkServer.name}`}
-      @sl-request-close=${(event: Event) => {
-        if (this.bulkSaving) event.preventDefault();
-        else this.bulkServer = null;
-      }}
-    >
-      ${this._renderCodeGuidance(this.bulkServer.id)}
-      <sl-input
-        label="Filter tools"
-        .value=${this.bulkFilter}
-        @sl-input=${(event: Event) => (this.bulkFilter = (event.target as HTMLInputElement).value)}
-      ></sl-input>
-      <sl-checkbox
-        ?disabled=${!eligible.length}
-        ?checked=${eligible.length > 0 && eligible.every((tool) => this.bulkSelected.has(tool.name))}
-        @sl-change=${(event: Event) =>
-          toggle(
-            eligible.map((t) => t.name),
-            (event.target as HTMLInputElement).checked
-          )}
-      >
-        Select all ${eligible.length} matching tools
-      </sl-checkbox>
-      <ul
-        style="max-height: 32vh; overflow: auto; list-style: none; padding: 0;"
-      >
-        ${visible.map(
-          (tool) =>
-            html`<li>
-              <sl-checkbox
-                ?disabled=${!this._canSetBulkRule(tool)}
-                ?checked=${this.bulkSelected.has(tool.name)}
-                @sl-change=${(event: Event) => toggle([tool.name], (event.target as HTMLInputElement).checked)}
-                >${tool.name} ·
-                ${!this._canSetBulkRule(tool) ? 'Edit rules on the tool' : tool.access_rules?.length ? ruleActionLabel(tool.access_rules[0].action) : 'No rule'}</sl-checkbox
-              >
-            </li>`
-        )}
-      </ul>
-      <sl-select
-        label="Rule for every call"
-        .value=${this.bulkAction}
-        @sl-change=${(event: Event) => (this.bulkAction = (event.target as HTMLSelectElement).value as RuleAction)}
-      >
-        <sl-option value="require_approval">Require approval</sl-option>
-        <sl-option value="deny">Deny</sl-option
-        ><sl-option value="allow">Allow</sl-option>
-      </sl-select>
-      ${selected.length ? html`<p role="status">${added} to add · ${changed} to change · ${selected.length - added - changed} already set</p>` : nothing}
-      ${this.bulkError ? html`<p role="alert">${this.bulkError}</p>` : nothing}
-      <sl-button
-        slot="footer"
-        ?disabled=${this.bulkSaving}
-        @click=${() => (this.bulkServer = null)}
-        >Cancel</sl-button
-      >
-      <sl-button
-        slot="footer"
-        variant="primary"
-        ?loading=${this.bulkSaving}
-        ?disabled=${!this.bulkSelected.size}
-        @click=${this._applyBulkRule}
-        >Save for ${this.bulkSelected.size} tools</sl-button
-      >
-    </sl-dialog>`;
-  }
-
-  private _closeRuleSuggestions(results: SavedSuggestedRule[] = []) {
-    const server = this.suggestRulesFor?.server;
-    this.suggestRulesFor = null;
-    if (this._reportSavedRules(results, server)) void this.loadData();
-  }
-
   // ─── Event handlers ──────────────────────────────────
 
   private _isSharedTool(tool: ToolWithRules): boolean {
@@ -1501,17 +1420,13 @@ export class ToolsView extends LitElement {
           approval_workflow_id: formData.approval_workflow_id,
         });
       } else {
-        const existingRules = tool.access_rules || [];
-        const maxPriority = existingRules.reduce(
-          (max, r) => Math.max(max, r.priority),
-          -1
-        );
-
         await createAccessRule(configId, {
           action: formData.action,
           condition_expression: formData.condition_expression,
           condition_type: formData.condition_type,
-          priority: maxPriority + 1,
+          priority: null,
+          before_approval_rule_id: e.detail.beforeId,
+          before_rule_action: e.detail.beforeAction,
           description: formData.description,
           is_enabled: formData.is_enabled,
           approval_workflow_id: formData.approval_workflow_id,
@@ -1574,14 +1489,15 @@ export class ToolsView extends LitElement {
     };
 
     try {
-      // Update each rule's priority
-      await Promise.all(
-        reorderedRules.map((r) =>
-          updateAccessRule(r.id, { priority: r.priority })
-        )
+      await reorderAccessRules(
+        e.detail.tool.config_id,
+        e.detail.previous,
+        reorderedRules.map((r) => r.id)
       );
       await this.loadData();
+      e.detail.resolve?.();
     } catch (err: any) {
+      await this.loadData();
       this.error = err.message || 'Failed to reorder rules';
     }
   }
@@ -2177,6 +2093,15 @@ export class ToolsView extends LitElement {
     this.activeTab = isToolsTab(tab) ? tab : 'mcp';
     this._readFilterLocation();
     this._openWorkflowDeepLink();
+    this.approvalStart = null;
+    this.openedApproval = '';
+    void this._openApprovalStart();
+    if (
+      this.detailId &&
+      new URLSearchParams(location.search).has('write_rules') &&
+      this.hasLoadedTools
+    )
+      void this.loadToolSchemas();
   };
 
   private _clearFilters() {
@@ -2784,6 +2709,42 @@ export class ToolsView extends LitElement {
     `;
   }
 
+  private _renderServerLadder(server: MCPServer) {
+    if (
+      !new URLSearchParams(location.search).has('write_rules') ||
+      server.is_shared ||
+      server.read_only
+    )
+      return nothing;
+    const tools = this._enabledServerTools(server.id);
+    if (!tools.length) return html`<p>No enabled tools on this server.</p>`;
+    const tool = tools.find((t) => t.name === this.bulkPreview) || tools[0];
+    return html`<section class="server-ladder">
+      <h2>Rules for multiple tools</h2>
+      <label
+        >Preview tool
+        <select
+          .value=${tool.name}
+          @change=${(e: Event) => (this.bulkPreview = (e.target as HTMLSelectElement).value)}
+        >
+          ${tools.map((t) => html`<option value=${t.name} ?selected=${t.name === tool.name}>${t.name}</option>`)}
+        </select></label
+      >
+      <tool-rule-ladder
+        .tool=${tool}
+        .targets=${tools}
+        .workflows=${this.approvalPolicies}
+        .mcpDefault=${this.mcpDefault}
+        @save-rule=${this._handleSaveRule}
+        @delete-rule=${this._handleDeleteRule}
+        @reorder-rules=${this._handleReorderRules}
+        @code-rules-added=${() => this.loadData()}
+        @ladder-rules-saved=${() => this.loadData()}
+      ></tool-rule-ladder>
+    </section>`;
+  }
+
+  @state() private bulkPreview = '';
   private _renderMcpEditor(detail?: MCPServer) {
     const tools = detail
       ? this._getServerTools(detail.id)
@@ -2826,6 +2787,8 @@ export class ToolsView extends LitElement {
           if (server) this._chooseAccess(server);
         }}
         family="mcp"
+        @approval-draft-closed=${this._closeApprovalStart}
+        .approvalStart=${this.approvalStart}
         .tools=${tools}
         .toolStats=${Object.fromEntries(this._getToolStatsMap())}
         .mcpServers=${detail ? [detail] : this.mcpServers}
@@ -2843,10 +2806,6 @@ export class ToolsView extends LitElement {
         @connect-oauth=${(e: CustomEvent) => this._handleConnectOAuth(e.detail)}
         @disconnect-oauth=${(e: CustomEvent) => this._handleDisconnectOAuth(e.detail)}
         @scan-server=${(e: CustomEvent) => this._handleScanMCPServer(e.detail)}
-        @describe-rule=${(e: CustomEvent) => {
-          e.stopPropagation();
-          this._describeScope = e.detail;
-        }}
         @suggest-rules=${(e: CustomEvent) =>
           this._openRuleSuggestions(e.detail)}
         @edit-server=${this._handleServerEdit}
@@ -2999,6 +2958,8 @@ export class ToolsView extends LitElement {
         @toggle-expand=${() => this.loadToolSchemas()}
         family="native"
         .tools=${this._getFilteredNativeTools()}
+        @approval-draft-closed=${this._closeApprovalStart}
+        .approvalStart=${this.approvalStart}
         .accountAsksByDefault=${this._nativeAsksByDefault()}
         .approvalPolicies=${this.approvalPolicies}
         .features=${this.features}
@@ -3203,18 +3164,6 @@ export class ToolsView extends LitElement {
       ? this.mcpServers.find((s) => s.id === this.detailId)
       : undefined;
     return html`
-      <policy-generate-dialog
-        .open=${this._describeScope !== null}
-        scopeServer=${this._describeScope?.serverName || ''}
-        scopeTool=${this._describeScope?.toolName || ''}
-        .freeFormCode=${this._describeScope?.freeFormCode === true}
-        .workflows=${this.approvalPolicies}
-        @policy-saved=${() => {
-          this._describeScope = null;
-          void this.loadData();
-        }}
-        @closed=${() => (this._describeScope = null)}
-      ></policy-generate-dialog>
       <view-header
         headerText=${this.detailId ? detail?.name || 'MCP server' : 'Tools'}
         description=${this.detailId ? '' : 'Tools your agents can call and the rules that govern them.'}
@@ -3397,7 +3346,7 @@ export class ToolsView extends LitElement {
                 </div>`
               : this.detailId
                 ? detail
-                  ? this._renderMcpEditor(detail)
+                  ? html`${this._renderServerLadder(detail)}${this._renderMcpEditor(detail)}`
                   : html`<p role="status">
                       This server is unavailable. Return to All tools to see the
                       servers you can access.
@@ -3421,46 +3370,7 @@ export class ToolsView extends LitElement {
         @saved=${this._handlePolicySaved}
       ></approval-workflow-dialog>
 
-      ${this._renderAccessChoice()} ${this._renderBulkRule()}
-      <sl-dialog
-        label=${`Write rules for ${this.suggestRulesFor?.server.name || 'multiple tools'}`}
-        data-testid="suggest-rules-dialog"
-        ?open=${this.suggestRulesFor !== null}
-        @sl-request-close=${(e: CustomEvent) => {
-          if (e.target === e.currentTarget) this._closeRuleSuggestions();
-        }}
-      >
-        ${
-          this.suggestRulesFor
-            ? html`${this._renderCodeGuidance(this.suggestRulesFor.server.id)}<server-rule-suggestions
-                  .authoring=${this.suggestRulesFor.authoring}
-                  server-id=${this.suggestRulesFor.server.id}
-                  server-name=${this.suggestRulesFor.server.name}
-                  wait-seconds=${this.suggestRulesFor.waitSeconds}
-                  @suggestions-done=${(e: CustomEvent) =>
-                    this._closeRuleSuggestions(e.detail.results)}
-                  @suggestions-loaded=${(e: CustomEvent) => {
-                    if (!e.detail.offered) {
-                      this._closeRuleSuggestions();
-                      showToast(
-                        e.detail.hasTools
-                          ? e.detail.message ||
-                              'No suggested rules for this server.'
-                          : 'This server has not listed any tools yet. Scan it first.',
-                        'primary'
-                      );
-                    }
-                  }}
-                  ><sl-button
-                    slot="pick-tools"
-                    size="small"
-                    @click=${() => this.suggestRulesFor && this._openBulkRule(this.suggestRulesFor.server)}
-                    >Choose tools manually</sl-button
-                  ></server-rule-suggestions
-                >`
-            : nothing
-        }
-      </sl-dialog>
+      ${this._renderAccessChoice()}
     `;
   }
 }

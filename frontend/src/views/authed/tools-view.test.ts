@@ -1,3 +1,4 @@
+import { Router } from '../../router';
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import {
   pendingRuleSuggestions,
@@ -638,6 +639,78 @@ describe('ToolsView (approvals + conditions)', () => {
       current: { type: 'string' },
     });
     expect(schemas.callCount).to.equal(2);
+  });
+
+  it('checks the originating configuration and removes internal approval metadata', async () => {
+    const page = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const view = page as any;
+    await waitUntil(() => !view.toolsContextLoading);
+    const original = location.href;
+    const target = {
+      ...view.tools[0],
+      source: 'agent',
+      name: 'refund',
+      config_id: 'native-1',
+      access_rules: [{ id: 'rule-1', action: 'deny', is_enabled: true }],
+    };
+    const request = {
+      id: 'call-1',
+      tool_name: 'refund',
+      tool_configuration_id: 'native-1',
+      tool_args: {
+        amount: 0,
+        memo: 'example',
+        _permission_prompt_consumed: true,
+      },
+      rule_context: { source: 'rule_evaluation_error', rule_id: 'rule-1' },
+    };
+    fetchStub
+      .withArgs('/api/v1/approval-requests/call-1')
+      .resolves(Response.json(request));
+    try {
+      view.tools = [{ ...target, source: 'mcp', config_id: 'other-1' }, target];
+      history.replaceState(null, '', '?from_approval=call-1');
+      await view._openApprovalStart();
+      expect(view.approvalStart).to.include({
+        beforeId: 'rule-1',
+        beforeAction: 'deny',
+      });
+      expect(view.approvalStart.arguments).to.deep.equal({
+        amount: 0,
+        memo: 'example',
+      });
+    } finally {
+      history.replaceState(null, '', original);
+    }
+  });
+
+  it('rejects a same-name server tool when an approval identifies a native hook', async () => {
+    const page = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const view = page as any;
+    await waitUntil(() => !view.toolsContextLoading);
+    const original = location.href;
+    try {
+      view.tools = [
+        { ...view.tools[0], source: 'mcp', name: 'refund', config_id: 'mcp-1' },
+      ];
+      fetchStub.withArgs('/api/v1/approval-requests/call-2').resolves(
+        Response.json({
+          id: 'call-2',
+          tool_name: 'refund',
+          tool_configuration_id: 'native-1',
+          tool_args: { amount: 0 },
+          rule_context: { source: 'agent_permission_hook' },
+        })
+      );
+      history.replaceState(null, '', '?from_approval=call-2');
+      await view._openApprovalStart();
+      expect(view.approvalStart).to.equal(null);
+      expect(view.error).to.contain(
+        'original tool or call arguments are unavailable'
+      );
+    } finally {
+      history.replaceState(null, '', original);
+    }
   });
 
   it('does not save a rule if full tool schemas cannot be loaded', async () => {
@@ -2128,62 +2201,19 @@ describe('ToolsView – tabs and toolbar', () => {
     await nativeEditor.updateComplete;
     await bashItem!.updateComplete;
 
-    const ruleSet = bashItem!.shadowRoot?.querySelector(
-      'governance-rule-set-editor'
-    ) as LitElement & {
-      toolSchema?: { properties?: Record<string, unknown> };
-    };
-    expect(ruleSet).to.exist;
-    expect(Object.keys(ruleSet.toolSchema?.properties || {})).to.deep.equal([
+    const ladder = bashItem!.shadowRoot?.querySelector('tool-rule-ladder');
+    expect(ladder).to.exist;
+    ladder!.shadowRoot!.querySelector<HTMLButtonElement>('.add')!.click();
+    await ladder!.updateComplete;
+    const when = ladder!.shadowRoot!.querySelector<HTMLSelectElement>(
+      'select[aria-label="When"]'
+    )!;
+    expect([...when.options].map((option) => option.value)).to.deep.equal([
+      '',
       'command',
       'description',
       'timeout',
     ]);
-
-    const addRule = [
-      ...(ruleSet.shadowRoot?.querySelectorAll('sl-button') || []),
-    ].find((button) => button.textContent?.includes('Add rule')) as
-      (HTMLElement & { click: () => void }) | undefined;
-    expect(addRule).to.exist;
-    await waitUntil(
-      () => Boolean(addRule!.shadowRoot?.querySelector('button')),
-      'Add rule button did not upgrade'
-    );
-    addRule!.click();
-    await waitUntil(
-      () =>
-        (
-          ruleSet.shadowRoot?.querySelector('tool-rule-editor') as {
-            open?: boolean;
-          } | null
-        )?.open === true,
-      'Rule editor did not open'
-    );
-    await ruleSet.updateComplete;
-
-    const ruleEditor = ruleSet.shadowRoot?.querySelector('tool-rule-editor') as
-      | (HTMLElement & {
-          open?: boolean;
-          toolSchema?: { properties?: Record<string, unknown> };
-        })
-      | null;
-    expect(ruleEditor?.open).to.equal(true);
-    expect(Object.keys(ruleEditor?.toolSchema?.properties || {})).to.include(
-      'command'
-    );
-
-    await waitUntil(() => {
-      const select = ruleEditor?.shadowRoot?.querySelector(
-        'sl-select.param-select'
-      );
-      return Boolean(select);
-    }, 'Parameter select did not render');
-    const options = [
-      ...(ruleEditor!.shadowRoot?.querySelectorAll(
-        'sl-select.param-select sl-option'
-      ) || []),
-    ].map((option) => option.getAttribute('value'));
-    expect(options).to.deep.equal(['command', 'description', 'timeout']);
   });
 
   it('counts only enabled rules as "with rules", as the rows do (B-16)', async () => {
@@ -2953,100 +2983,55 @@ describe('ToolsView – suggested rules', () => {
     }
   });
 
-  it('sets rules for the reviewed selection from the manual picker', async () => {
-    servers = [makeServer('srv-1', '2026-02-01T00:00:00Z')];
-    tools = [
-      'read_record',
-      'update_record',
-      'update_label',
-      'update_total',
-    ].map((name) => makeTool('srv-1', name));
-    const blanket = {
-      id: 'existing',
-      action: 'allow',
-      is_enabled: true,
-      condition_expression: null,
-    };
-    tools[1].access_rules = [blanket];
-    tools[3].access_rules = [
-      { ...blanket, condition_expression: 'args.amount > 0' },
-    ];
-    tools[0].free_form_code = true;
-    const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
+  it('opens the same ladder from the server menu and appends to selected tools', async () => {
+    servers = [makeServer('srv-1', '2026-02-01T00:00:00Z', 'Records')];
+    tools = ['read_record', 'update_record'].map((name) =>
+      makeTool('srv-1', name)
+    );
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(() => !(el as any).loading);
-    el.shadowRoot!.querySelector('tools-editor-component')!.dispatchEvent(
-      new CustomEvent('suggest-rules', { detail: 'srv-1' })
-    );
-    await el.updateComplete;
-    el.shadowRoot!.querySelector<HTMLElement>('[slot="pick-tools"]')!.click();
-    await el.updateComplete;
-    const dialog = el.shadowRoot!.querySelector(
-      'sl-dialog[label^="Set rules"]'
-    )!;
-    expect(dialog.textContent?.toLowerCase()).to.contain(
-      'rules cannot reliably distinguish reads from writes'
-    );
-    const filter = dialog.querySelector('sl-input') as any;
-    filter.value = 'update';
-    filter.dispatchEvent(new Event('sl-input'));
-    await el.updateComplete;
-    const all = dialog.querySelector('sl-checkbox') as any;
-    all.checked = true;
-    all.dispatchEvent(new Event('sl-change'));
-    await el.updateComplete;
-    expect(dialog.querySelector('p[role="status"]')!.textContent).to.contain(
-      '1 to add · 1 to change · 0 already set'
-    );
-    expect(dialog.querySelectorAll('li sl-checkbox[disabled]')).to.have.length(
-      1
-    );
-    (dialog.querySelector('sl-button[variant=primary]') as HTMLElement).click();
-    await waitUntil(() =>
-      suggestionCalls().some((call) => String(call.args[0]).endsWith('/save'))
-    );
-    const call = suggestionCalls().find((call) =>
-      String(call.args[0]).endsWith('/save')
-    )!;
-    expect(
-      JSON.parse(String((call.args[1] as RequestInit).body)).expected_rules
-    ).to.deep.equal({
-      update_label: null,
-      update_record: { id: 'existing', action: 'allow' },
-    });
-    expect(
-      JSON.parse(String((call.args[1] as RequestInit).body))
-        .rules.map((r: any) => r.tool)
-        .sort()
-    ).to.deep.equal(['update_label', 'update_record']);
+    const go = sinon.stub(Router, 'go').returns(true);
+    try {
+      el.shadowRoot!.querySelector('tools-editor-component')!.dispatchEvent(
+        new CustomEvent('suggest-rules', { detail: 'srv-1' })
+      );
+      expect(go.firstCall.args[0]).to.equal(
+        '/console/tools?server=srv-1&write_rules=1'
+      );
+      history.replaceState(null, '', String(go.firstCall.args[0]));
+      el.onAfterEnter();
+      await waitUntil(() =>
+        el.shadowRoot!.querySelector('.server-ladder tool-rule-ladder')
+      );
+      const ladder = el.shadowRoot!.querySelector<any>(
+        '.server-ladder tool-rule-ladder'
+      );
+      await ladder.updateComplete;
+      ladder.shadowRoot.querySelector('.add').click();
+      await ladder.updateComplete;
+      const second = ladder.shadowRoot.querySelector(
+        '.choices input[type=checkbox]:not([disabled])'
+      );
+      second.checked = true;
+      second.dispatchEvent(new Event('change'));
+      await ladder.updateComplete;
+      ladder.shadowRoot.querySelector('.primary').click();
+      await waitUntil(() =>
+        suggestionCalls().some((c) => String(c.args[0]).endsWith('/save'))
+      );
+      const call = suggestionCalls().find((c) =>
+        String(c.args[0]).endsWith('/save')
+      )!;
+      const body = JSON.parse(String((call.args[1] as RequestInit).body));
+      expect(
+        body.rules.map((r: { tool: string }) => r.tool).sort()
+      ).to.deep.equal(['read_record', 'update_record']);
+    } finally {
+      go.restore();
+    }
   });
 
-  it('opens the suggested rules from a server row and waits longer', async () => {
-    servers = [makeServer('srv-1', '2026-02-01T00:00:00Z')];
-    tools = [makeTool('srv-1')];
-    const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
-    await waitUntil(() => !(el as any).loading, 'Initial load did not finish');
-    await el.updateComplete;
-
-    const editor = el.shadowRoot!.querySelector(
-      'tools-editor-component'
-    ) as HTMLElement;
-    editor.dispatchEvent(new CustomEvent('suggest-rules', { detail: 'srv-1' }));
-    await el.updateComplete;
-
-    expect((el as any).suggestRulesFor.server.id).to.equal('srv-1');
-    const block = el.shadowRoot!.querySelector('server-rule-suggestions')!;
-    expect(block.getAttribute('wait-seconds')).to.equal('45');
-    await waitUntil(
-      () => suggestionCalls().length > 0,
-      'no suggestion request'
-    );
-    const body = JSON.parse(
-      String((suggestionCalls()[0].args[1] as RequestInit).body)
-    );
-    expect(body.wait_seconds).to.equal(45);
-  });
-
-  it('keeps the OAuth choice open, including when there are no suggestions', async () => {
+  it('keeps the OAuth access choice until its server ladder is requested', async () => {
     servers = [
       {
         ...makeServer('srv-1', '2026-02-01T00:00:00Z'),
@@ -3060,17 +3045,15 @@ describe('ToolsView – suggested rules', () => {
       accessDialog(el)?.textContent?.includes('allows every call')
     );
     expect(pendingRuleSuggestions()).to.equal(null);
-    expect(suggestionCalls()).to.be.empty;
-    accessButton(accessDialog(el)!, 'Add rules').click();
-    const suggestions = el.shadowRoot!.querySelector<HTMLElement>(
-      '[data-testid=suggest-rules-dialog]'
-    )!;
-    await waitUntil(() => suggestionCalls().length > 0);
-    expect(suggestions.hasAttribute('open')).to.be.true;
-    accessButton(suggestions, 'Choose tools manually').click();
-    await waitUntil(() =>
-      el.shadowRoot!.querySelector('sl-dialog[label^="Set rules on"]')
-    );
+    const go = sinon.stub(Router, 'go').returns(true);
+    try {
+      accessButton(accessDialog(el)!, 'Add rules').click();
+      expect(go.firstCall.args[0]).to.equal(
+        '/console/tools?server=srv-1&write_rules=1'
+      );
+    } finally {
+      go.restore();
+    }
   });
 
   it('keeps waiting while the OAuth server is not connected', async () => {
@@ -3083,7 +3066,7 @@ describe('ToolsView – suggested rules', () => {
     rememberRuleSuggestions('srv-1');
     const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
     await waitUntil(() => !(el as any).loading, 'Initial load did not finish');
-    expect((el as any).suggestRulesFor).to.equal(null);
+    expect(el.shadowRoot!.querySelector('.server-ladder')).to.equal(null);
     expect(pendingRuleSuggestions()).to.equal('srv-1');
     sessionStorage.clear();
   });
@@ -3124,7 +3107,7 @@ describe('ToolsView – suggested rules', () => {
     );
     await el.updateComplete;
 
-    expect((el as any).suggestRulesFor).to.equal(null);
+    expect(el.shadowRoot!.querySelector('.server-ladder')).to.equal(null);
     expect(suggestionCalls()).to.have.length(0);
     const generateCall = fetchStub
       .getCalls()

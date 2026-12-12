@@ -9,7 +9,7 @@ describe('approval rule drafts', () => {
       tool_args: { amount: 5 },
     } as unknown as ApprovalRequest;
     expect(approvalRuleHref(request)).to.equal(
-      '/console/policies?from_approval=sample%2Fcall'
+      '/console/tools?from_approval=sample%2Fcall'
     );
   });
 
@@ -23,7 +23,7 @@ describe('approval rule drafts', () => {
       tool_args: { command: 'pwd', _preloop_tool_origin: 'native' },
     } as unknown as ApprovalRequest;
     expect(approvalRuleHref(hook)).to.equal(
-      '/console/policies?from_approval=shell-call'
+      '/console/tools?from_approval=shell-call'
     );
     expect(approvalRuleHref({ ...hook, tool_configuration_id: null })).to.equal(
       null
