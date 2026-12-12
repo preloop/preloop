@@ -6,11 +6,79 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import SQLAlchemyError
 
 from preloop.models import models
+from preloop.models.crud.session_search_document import MAX_SESSION_RESULTS
 from preloop.schemas.gateway_usage import AccountRuntimeSessionListResponse
 from preloop.schemas.session_find import SessionFindRequest
-from preloop.schemas.session_search import SessionSearchFilters, SessionSearchRequest
-from preloop.services import session_search_audit
+from preloop.schemas.session_search import (
+    SessionSearchFilters,
+    SessionSearchRequest,
+    SessionSearchResponse,
+)
+from preloop.services import session_search, session_search_audit
 from preloop.services.runtime_session_explorer import RuntimeSessionExplorerService
+
+
+def _content_page(
+    db: Session,
+    *,
+    account: models.Account,
+    actor: session_search_audit.SearchActor,
+    query: str,
+    filters: SessionSearchFilters,
+    limit: int,
+    offset: int,
+) -> SessionSearchResponse:
+    """Fill a finder page using the smaller audited keyword search windows."""
+
+    def search(start: int, size: int) -> SessionSearchResponse:
+        request = SessionSearchRequest(
+            query=query,
+            mode="keyword",
+            limit=min(size, MAX_SESSION_RESULTS),
+            offset=start,
+            max_snippets_per_session=3,
+            filters=filters,
+        )
+
+        def run() -> SessionSearchResponse:
+            # Isolate a failing query without enclosing the audit commit and
+            # refresh in a savepoint that the commit would close.
+            with db.begin_nested():
+                return session_search.search_sessions(
+                    db, account_id=account.id, request=request
+                )
+
+        return session_search_audit.audited_search(
+            db, account_id=account.id, actor=actor, request=request, run=run
+        )
+
+    page = search(offset, limit)
+    if limit <= MAX_SESSION_RESULTS:
+        return page
+
+    # Keep offsets tied to rank even if a concurrent write shifts a session
+    # across a window boundary. Show each matching session only once.
+    results = {row.runtime_session_id: row for row in page.results}
+    elapsed = page.elapsed_ms
+    total = page.total
+    for start in range(
+        offset + MAX_SESSION_RESULTS, offset + limit, MAX_SESSION_RESULTS
+    ):
+        if start >= total:
+            break
+        chunk = search(start, offset + limit - start)
+        elapsed += chunk.elapsed_ms
+        total = chunk.total
+        for row in chunk.results:
+            results.setdefault(row.runtime_session_id, row)
+    return page.model_copy(
+        update={
+            "limit": limit,
+            "results": list(results.values()),
+            "elapsed_ms": elapsed,
+            "total": total,
+        }
+    )
 
 
 def find_sessions(
@@ -64,30 +132,25 @@ def find_sessions(
             account=account, agent=payload.agent, agent_kind=payload.agent_kind
         )
         try:
-            with db.begin_nested():
-                matches = session_search_audit.audited_search(
-                    db,
-                    account_id=account.id,
-                    actor=actor,
-                    request=SessionSearchRequest(
-                        query=query,
-                        mode="keyword",
-                        limit=payload.limit,
-                        offset=payload.offset,
-                        max_snippets_per_session=3,
-                        filters=SessionSearchFilters(
-                            start_date=page.period_start,
-                            end_date=page.period_end,
-                            session_ids=payload.session_ids,
-                            session_principals=principals,
-                            session_source_types=source_types,
-                            session_source_type=payload.session_source_type,
-                            session_status=payload.status,
-                            session_has_artifacts=payload.has_artifacts,
-                            session_workspace_id=payload.workspace_id,
-                        ),
-                    ),
-                )
+            matches = _content_page(
+                db,
+                account=account,
+                actor=actor,
+                query=query,
+                limit=payload.limit,
+                offset=payload.offset,
+                filters=SessionSearchFilters(
+                    start_date=page.period_start,
+                    end_date=page.period_end,
+                    session_ids=payload.session_ids,
+                    session_principals=principals,
+                    session_source_types=source_types,
+                    session_source_type=payload.session_source_type,
+                    session_status=payload.status,
+                    session_has_artifacts=payload.has_artifacts,
+                    session_workspace_id=payload.workspace_id,
+                ),
+            )
         except SQLAlchemyError:
             page.search_warning = (
                 "Search is unavailable. Try again."
@@ -144,9 +207,7 @@ def find_sessions(
                 "operator_note",
             }
         }
-        page.has_more = page.has_more or matches.total > payload.offset + len(
-            matches.results
-        )
+        page.has_more = page.has_more or matches.total > payload.offset + payload.limit
         page.total = None if page.has_more else len(page.items)
     page.next_offset = payload.offset + payload.limit if page.has_more else None
     page.related_sessions, page.related_truncated = explorer.session_family(
