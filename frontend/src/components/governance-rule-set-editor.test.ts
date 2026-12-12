@@ -25,6 +25,19 @@ describe('GovernanceRuleSetEditor', () => {
     expect(label).to.deep.equal(['Add rule']);
   });
 
+  it('keeps the filtered Tools tab open and supplies both tool and server to Policies', async () => {
+    const el = await fixture<GovernanceRuleSetEditor>(
+      html`<governance-rule-set-editor
+        .serverId=${'s-1'}
+        .toolName=${'read record'}
+      ></governance-rule-set-editor>`
+    );
+    const link = el.shadowRoot!.querySelector('a[target="_blank"]')!;
+    expect(link.getAttribute('href')).to.equal(
+      '/console/policies?server=s-1&tool=read%20record'
+    );
+  });
+
   function rule(id: string, action: string, priority: number) {
     return {
       id,

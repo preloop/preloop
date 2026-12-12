@@ -253,6 +253,41 @@ describe('PolicyGenerateDialog', () => {
   // Apply policy event
   // ---------------------------------------------------------------------------
 
+  it('requires explicit scope confirmation before applying a generated unconditional model decision', async () => {
+    stubGenerate(
+      JSON.stringify({
+        version: '1.0',
+        metadata: { name: 'example' },
+        model_io: [
+          {
+            id: 'review',
+            target: 'model.request',
+            conditions: [{ action: 'redact', expression: 'true' }],
+          },
+        ],
+      })
+    );
+    const el = await fixture<PolicyGenerateDialog>(
+      html`<policy-generate-dialog .open=${true}></policy-generate-dialog>`
+    );
+    (el as any)._prompt = 'Redact requests';
+    await (el as any)._generate();
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    expect(root.querySelector('.scope-review')?.textContent).to.include(
+      'Redact every model request. Redact stored copies only.'
+    );
+    const save = root.querySelector<any>(
+      '.footer-actions sl-button[variant=primary]'
+    )!;
+    expect(save.disabled).to.be.true;
+    const checkbox = root.querySelector<any>('[data-testid=confirm-every]')!;
+    checkbox.checked = true;
+    checkbox.dispatchEvent(new CustomEvent('sl-change'));
+    await el.updateComplete;
+    expect(save.disabled).to.be.false;
+  });
+
   it('Save applies the proposal in one step and reports policy-saved', async () => {
     const yamlContent = 'version: "1.0"';
     let uploaded = '';
@@ -346,6 +381,11 @@ describe('PolicyGenerateDialog', () => {
 
     const root = el.shadowRoot!;
     const plain = root.querySelector('[data-testid="generate-plain"]')!;
+    expect(
+      root.querySelector('[data-testid=generated-scope]')?.textContent
+    ).to.include(
+      'Require approval for matching calls to stripe_api_write on Stripe'
+    );
     expect(plain.textContent).to.contain(
       'When any agent calls Stripe stripe_api_write for a refund'
     );

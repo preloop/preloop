@@ -90,6 +90,8 @@ describe('PoliciesView classifier detector', () => {
     await waitUntil(() => !(element as any)._loading, 'still loading');
     await waitUntil(() => (element as any)._currentExportYaml, 'no export');
     (element as any).openModelIODialog();
+    (element as any)._chooseTarget('model.request');
+    (element as any)._applyPreset('block-pii-prompts');
     await element.updateComplete;
     return element;
   }
@@ -223,7 +225,10 @@ describe('PoliciesView classifier detector', () => {
     // fails_when=the checkbox sits flush under the radio group;
     // no_claim=pixel-exact layout (screenshots in the PR).
     const element = await mountWithDialog();
-    (element as any)._patchModelIOForm({ target: 'model.request' });
+    (element as any)._patchModelIOForm({
+      target: 'model.request',
+      action: 'redact',
+    });
     await element.updateComplete;
     const radios = element.shadowRoot!.querySelector(
       '[data-testid="rule-target"]'

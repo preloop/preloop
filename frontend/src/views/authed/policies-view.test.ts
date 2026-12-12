@@ -1,5 +1,8 @@
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import shoelaceLight from '@shoelace-style/shoelace/dist/themes/light.css?inline';
+import shoelaceDark from '@shoelace-style/shoelace/dist/themes/dark.css?inline';
+
 import { answerConfirmDialog } from '../../utils/test-confirm-dialog';
 
 import { invalidateApiCaches } from '../../api';
@@ -56,6 +59,7 @@ describe('PoliciesView', () => {
         const url = typeof input === 'string' ? input : input.toString();
         const method = (init?.method || 'GET').toUpperCase();
 
+        if (url.endsWith('/auth/users/me')) return json({ permissions: null });
         if (url.endsWith('/approval-requests/call-1'))
           return json(opts.approval);
         if (url.includes('/api/v1/tools/registry')) {
@@ -456,6 +460,12 @@ describe('PoliciesView', () => {
     await element.updateComplete;
 
     expect((element as any)._permissionDenied).to.equal(false);
+    const add = Array.from(
+      element.shadowRoot!.querySelectorAll('sl-button')
+    ).find((b) => b.textContent?.includes('Add rule'))!;
+    expect(add.hasAttribute('disabled')).to.be.true;
+    add.click();
+    expect((element as any)._showModelIODialog).to.be.false;
     expect(element.shadowRoot?.querySelector('sl-tab-group')).to.exist;
   });
 
@@ -815,6 +825,8 @@ describe('PoliciesView', () => {
     }
 
     view.openModelIODialog();
+    view._chooseTarget('tool');
+    view._chooseScope('every');
     view._patchModelIOForm({
       ruleType: 'tool',
       toolName: JSON.stringify(['records', 'read_record']),
@@ -1259,6 +1271,7 @@ describe('PoliciesView', () => {
       .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input.toString();
         const method = (init?.method || 'GET').toUpperCase();
+        if (url.endsWith('/auth/users/me')) return json({ permissions: null });
         if (url.endsWith('/api/v1/tools/rules') && method === 'GET') {
           return json([]);
         }
@@ -1297,6 +1310,8 @@ describe('PoliciesView', () => {
     await waitUntil(() => !(element as any)._loading, 'still loading');
 
     (element as any).openModelIODialog();
+    (element as any)._chooseTarget('model.request');
+    (element as any)._applyPreset('block-pii-prompts');
     (element as any)._modelIOForm = {
       ...(element as any)._modelIOForm,
       id: 'deny-pii',
@@ -2025,9 +2040,76 @@ describe('PoliciesView', () => {
       )) as PoliciesView;
       await waitUntil(() => !(element as any)._loading, 'still loading');
       (element as any).openModelIODialog();
+      (element as any)._chooseTarget('model.request');
+      (element as any)._applyPreset('block-pii-prompts');
       await element.updateComplete;
       return element;
     }
+
+    it('keeps selected preset text readable against its background in both themes', async () => {
+      const style = document.createElement('style');
+      style.textContent = shoelaceLight + shoelaceDark;
+      document.head.append(style);
+      try {
+        const element = await mountWithDialog();
+        const card = element.shadowRoot!.querySelector(
+          '[data-preset=block-pii-prompts]'
+        )!;
+        expect(card.getAttribute('aria-pressed')).to.equal('true');
+        const luminance = (rgb: string) => {
+          const [r, g, b] = rgb
+            .match(/[\d.]+/g)!
+            .map((n) => Number(n) / 255)
+            .map((v) =>
+              v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
+            );
+          return r * 0.2126 + g * 0.7152 + b * 0.0722;
+        };
+        for (const theme of ['light', 'dark']) {
+          element.className = 'sl-theme-' + theme;
+          const bg = luminance(getComputedStyle(card).backgroundColor);
+          const text = getComputedStyle(card.querySelector('.preset-summary')!);
+          const fg = luminance(text.color);
+          expect(parseFloat(text.fontSize)).to.be.at.least(15);
+          expect(
+            (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05),
+            theme
+          ).to.be.at.least(4.5);
+        }
+      } finally {
+        style.remove();
+      }
+    });
+
+    it('prefills the exact server and tool, retaining the current filter when dismissed', async () => {
+      const original = location.href;
+      history.replaceState(null, '', '?server=s-1&tool=search_issues');
+      try {
+        fetchStub = createFetchStub({
+          tools: ['s-1', 's-2'].map((source_id) => ({
+            ...sampleTool,
+            source: 'mcp',
+            source_id,
+            source_name: source_id,
+          })),
+        });
+        const el = await fixture<PoliciesView>(
+          html`<policies-view></policies-view>`
+        );
+        const view = el as any;
+        await waitUntil(() => view._showModelIODialog);
+        expect(view._selectedTool.source_id).to.equal('s-1');
+        expect(view._scope).to.equal('');
+        view._ruleQuery = 'read';
+        view._ruleDecision = 'allow';
+        view.closeModelIODialog();
+        expect(view._ruleQuery).to.equal('read');
+        expect(view._ruleDecision).to.equal('allow');
+        expect(location.search).to.equal('?server=s-1');
+      } finally {
+        history.replaceState(null, '', original);
+      }
+    });
 
     it('encodes tool option values so names with spaces stay intact', async () => {
       const element = await mountWithDialog();
@@ -2090,53 +2172,90 @@ describe('PoliciesView', () => {
       expect((element as any)._showModelIODialog).to.be.false;
     });
 
-    it('offers tool and model rule types with request and response sides', async () => {
+    it('clears incompatible fields on a target change and never broadens an empty match', async () => {
       const element = await mountWithDialog();
-
-      const ruleType = element.shadowRoot?.querySelector(
-        '[data-testid="rule-type"]'
-      );
-      expect(ruleType?.textContent).to.contain('A tool call');
-      expect(ruleType?.textContent).to.contain('Model text');
-
-      const target = element.shadowRoot?.querySelector(
-        '[data-testid="rule-target"]'
-      );
-      expect(target?.textContent).to.contain('the prompt, before it reaches');
-      expect(target?.textContent).to.contain('the completion, after the');
-
-      (element as any)._patchModelIOForm({ ruleType: 'tool' });
-      await element.updateComplete;
-      expect(element.shadowRoot?.querySelector('[data-testid="rule-target"]'))
-        .to.not.exist;
-    });
-
-    it('keeps tool and model conditions separate when switching rule type', async () => {
-      const element = await mountWithDialog();
+      const view = element as any;
+      view._patchModelIOForm({
+        detectClassifier: true,
+        classifierName: 'sensitive',
+        redactUpstream: true,
+        approvalWorkflow: 'Review',
+      });
       const root = element.shadowRoot!;
-      const patch = async (ruleType: 'model' | 'tool') => {
-        (element as any)._patchModelIOForm({ ruleType });
+      const choose = async (selector: string, value: string) => {
+        const field = root.querySelector<any>(selector)!;
+        field.value = value;
+        field.dispatchEvent(new CustomEvent('sl-change'));
         await element.updateComplete;
       };
-      await patch('tool');
-      const input = root.querySelector<HTMLElement & { value: string }>(
-        'sl-textarea[aria-label="Policy expression"]'
-      )!;
-      expect(input.value).to.equal('');
-      input.value = 'args.name == "sample"';
-      input.dispatchEvent(new CustomEvent('sl-input'));
-      await patch('model');
-      expect((element as any)._modelIOForm.expression).to.equal(
-        'pii.found == true'
+      await choose('[data-testid=rule-type]', 'tool');
+      expect(view._modelIOForm.approvalWorkflow).to.equal('');
+      expect(view._modelIOForm.redactUpstream).to.equal(false);
+      expect(view._modelIOForm.detectClassifier).to.equal(false);
+      expect(root.textContent).to.contain('Target changed');
+      const save = () =>
+        root.querySelector<any>(
+          '.rule-dialog sl-button[variant=primary][slot=footer]'
+        )!;
+      expect(save().disabled).to.be.true;
+      expect(root.querySelector('.rule-review')?.textContent).to.include(
+        'Choose a tool'
       );
-      await patch('tool');
-      expect(
-        (
-          root.querySelector(
-            'sl-textarea[aria-label="Policy expression"]'
-          ) as any
-        ).value
-      ).to.equal('args.name == "sample"');
+      await choose('[aria-label="Policy tool"]', 'search_issues');
+      expect(save().disabled).to.be.true;
+      await choose('[data-testid=rule-scope]', 'matching');
+      view._updateComparison({ field: 'title', value: 'a"b' });
+      await element.updateComplete;
+      expect(view._modelIOForm.toolExpression).to.equal(
+        'args["title"] == ' + JSON.stringify('a"b')
+      );
+      expect(save().disabled).to.be.false;
+      view._updateComparison({ value: '' });
+      await element.updateComplete;
+      expect(save().disabled).to.be.true;
+      await view.saveModelIORule();
+      expect(view._ruleDialogError).to.include('needs a condition');
+      await choose('[data-testid=rule-scope]', 'every');
+      expect(save().disabled).to.be.false;
+      expect(root.querySelector('.rule-review')?.textContent).to.include(
+        'Deny every call to search_issues on Built-in'
+      );
+      await choose('[aria-label="Policy action"]', 'allow');
+      expect(root.querySelector('.rule-review')?.textContent).to.include(
+        'Allow every call'
+      );
+      await choose('[aria-label="Policy action"]', 'require_approval');
+      expect(save().disabled).to.be.true;
+      await choose('[data-testid=rule-type]', 'model.response');
+      expect(view._modelIOForm.toolName).to.equal('');
+      expect(view._scope).to.equal('');
+      expect(root.querySelector('[data-preset=block-pii-prompts]')).to.equal(
+        null
+      );
+    });
+
+    it('protects stored IDs, invalid expressions and the upstream redaction choice', async () => {
+      const element = await mountWithDialog();
+      const v = element as any;
+      v._modelIORules = [
+        { ...v.buildModelIORuleFromForm(), id: 'block-pii-prompts' },
+      ];
+      expect(v._ruleProblem()).to.include('already exists');
+      v._applyPreset('block-pii-prompts');
+      expect(v._modelIOForm.id).to.equal('block-pii-prompts-2');
+      v._patchModelIOForm({ action: 'redact', expression: 'pii.found ==' });
+      expect(v._ruleProblem()).to.include('operator');
+      v._patchModelIOForm({ expression: 'pii.found == true' });
+      expect(v._reviewRule()).to.include('stored copies only');
+      v._patchModelIOForm({ redactUpstream: true });
+      expect(v._reviewRule()).to.include('Rewrite');
+      expect(v.buildModelIORuleFromForm().redact_upstream).to.equal(true);
+      v._chooseTarget('model.response');
+      v._chooseScope('every');
+      expect(v.buildModelIORuleFromForm().redact_upstream).to.equal(false);
+      expect(v.buildModelIORuleFromForm().conditions[0].expression).to.equal(
+        'true'
+      );
     });
 
     it('explains what each detector produces', async () => {

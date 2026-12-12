@@ -3,8 +3,10 @@ import { customElement, property, state } from 'lit/decorators.js';
 import {
   evaluatePolicy,
   type PolicyEvaluationResult,
+  type ModelIORule,
   type RecentToolCall,
 } from '../api';
+import { readSensitiveData } from '../utils/sensitive-data-policy';
 import { ruleActionLabel } from '../utils/rule-actions';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
@@ -42,6 +44,8 @@ export function recentCallLabel(call: RecentToolCall, focusField = ''): string {
 /** Draft testing shared by the tool rule dialog and YAML editor. */
 @customElement('policy-simulator')
 export class PolicySimulator extends LitElement {
+  @property({ attribute: false }) draftModel?: ModelIORule;
+  @property({ attribute: false }) policyYaml = '';
   @property() toolName = '';
   @property() server = 'builtin';
   @property() draftYaml: string | undefined;
@@ -94,27 +98,67 @@ export class PolicySimulator extends LitElement {
       );
     }
     if (
-      ['draftRule', 'draftYaml', 'toolName', 'server'].some((key) =>
-        changed.has(key)
-      )
+      [
+        'draftRule',
+        'draftRuleId',
+        'draftYaml',
+        'toolName',
+        'server',
+        'draftModel',
+        'policyYaml',
+        '_modelText',
+        '_args',
+        '_grant',
+      ].some((key) => changed.has(key))
     ) {
       const snapshot = JSON.stringify([
+        this.draftRuleId,
+        this.draftModel,
+        this._modelText,
+        this._args,
+        this._grant,
         this.draftRule,
         this.draftYaml,
         this.toolName,
         this.server,
       ]);
-      if (snapshot !== this._policySnapshot) this._result = null;
+      if (snapshot !== this._policySnapshot || changed.has('policyYaml')) {
+        this._result = null;
+        this._error = '';
+      }
       this._policySnapshot = snapshot;
     }
   }
 
   private async _simulate() {
     if (this._busy) return;
+    await this.updateComplete;
+    if (this._busy) return;
+    const snapshot = this._policySnapshot;
     this._busy = true;
     this._error = '';
     this._result = null;
     try {
+      if (this.draftModel) {
+        const sensitive = readSensitiveData(this.policyYaml) as
+          { detectors?: unknown } | undefined;
+        const result = await evaluatePolicy({
+          // This endpoint requires a tool name even for model-only samples.
+          name: 'sample',
+          model_target: this.draftModel.target,
+          model_text: this._modelText,
+          draft_yaml: JSON.stringify({
+            version: '1.0',
+            metadata: { name: 'Model rule sample' },
+            model_io: [this.draftModel],
+            ...(sensitive?.detectors
+              ? { sensitive_data: { detectors: sensitive.detectors } }
+              : {}),
+          }),
+        });
+        if (snapshot === this._policySnapshot) this._result = result;
+        return;
+      }
       const args = JSON.parse(this._args);
       if (!args || typeof args !== 'object' || Array.isArray(args))
         throw new Error('Sample arguments must be a JSON object.');
@@ -124,7 +168,7 @@ export class PolicySimulator extends LitElement {
         (!grant || typeof grant !== 'object' || Array.isArray(grant))
       )
         throw new Error('Synthetic grant must be a JSON object.');
-      this._result = await evaluatePolicy({
+      const result = await evaluatePolicy({
         name: this.toolName,
         server: this.server,
         args,
@@ -140,7 +184,9 @@ export class PolicySimulator extends LitElement {
             }),
         ...(this._modelText ? { model_text: this._modelText } : {}),
       });
+      if (snapshot === this._policySnapshot) this._result = result;
     } catch (err) {
+      if (snapshot !== this._policySnapshot) return;
       this._error =
         err instanceof Error ? err.message : 'Failed to simulate policy';
     } finally {
@@ -165,6 +211,29 @@ export class PolicySimulator extends LitElement {
   }
 
   render() {
+    if (this.draftModel)
+      return html`<section aria-label="Test this model rule">
+        <p class="model-io-hint">
+          Use synthetic text. Preloop evaluates this draft with its detectors
+          without applying it or creating an approval. Other rules are excluded.
+        </p>
+        <sl-textarea
+          label=${this.draftModel.target === 'model.request' ? 'Sample prompt' : 'Sample response'}
+          .value=${this._modelText}
+          @sl-input=${(e: Event) => {
+            this._modelText = (e.target as HTMLTextAreaElement).value;
+          }}
+        ></sl-textarea>
+        <sl-button
+          ?loading=${this._busy}
+          ?disabled=${this._busy || !this._modelText.trim()}
+          @click=${this._simulate}
+          >Simulate</sl-button
+        >
+        <div role="status">
+          ${this._error || (this._result ? (this._result.model_decision ? `Model decision · ${ruleActionLabel(this._result.model_decision)}` : 'No model decision returned.') : '')}
+        </div>
+      </section>`;
     return html`<section
       aria-label=${this.draftYaml !== undefined ? 'Simulate draft policy' : 'Test this rule'}
     >

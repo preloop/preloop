@@ -1,4 +1,11 @@
 import './code-rule-presets';
+import {
+  ruleScope,
+  expressionError,
+  isEveryCall,
+  reviewToolRule,
+  type Scope,
+} from '../utils/rule-review';
 import { suggestServerRules, type CodePreset } from '../api';
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -152,6 +159,7 @@ export class ToolRuleEditor extends LitElement {
    */
   @state() private _action: 'allow' | 'deny' | 'require_approval' =
     'require_approval';
+  @state() private _scope: Scope = 'matching';
   @state() private _conditionExpression = '';
   @state() private _description = '';
   @state() private _isEnabled = true;
@@ -225,14 +233,21 @@ export class ToolRuleEditor extends LitElement {
       }
 
       .form-group .hint {
-        font-size: var(--sl-font-size-x-small);
-        color: var(--console-meta-color);
+        font-size: 0.875rem;
+        line-height: 1.25rem;
+        color: var(--console-help-color, var(--sl-color-neutral-800));
         margin-top: var(--sl-spacing-2x-small);
       }
 
+      sl-radio-group::part(form-control-input) {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem 1rem;
+        margin-block: 0.5rem;
+      }
       .action-cards {
         display: grid;
-        grid-template-columns: repeat(3, 1fr);
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
         gap: var(--sl-spacing-small);
       }
 
@@ -282,8 +297,9 @@ export class ToolRuleEditor extends LitElement {
       }
 
       .action-card .action-desc {
-        font-size: var(--sl-font-size-x-small);
-        color: var(--console-meta-color);
+        font-size: 0.875rem;
+        line-height: 1.25rem;
+        color: var(--console-help-color, var(--sl-color-neutral-800));
         margin-top: var(--sl-spacing-2x-small);
       }
 
@@ -585,6 +601,9 @@ export class ToolRuleEditor extends LitElement {
 
   private _initForm() {
     this._initializing = true;
+    const saved = this.rule?.condition_expression?.trim();
+    this._scope =
+      this.rule && (!saved || isEveryCall(saved)) ? 'every' : 'matching';
     this._simpleField = '';
     this._simpleOperator = '==';
     this._simpleValue = '';
@@ -1086,6 +1105,19 @@ export class ToolRuleEditor extends LitElement {
     RuleFormData,
     'condition_expression' | 'condition_type'
   > {
+    if (this._scope === 'every')
+      return {
+        condition_expression:
+          this.rule?.condition_expression &&
+          isEveryCall(this.rule.condition_expression)
+            ? this.rule.condition_expression
+            : null,
+        condition_type:
+          this.rule?.condition_expression &&
+          isEveryCall(this.rule.condition_expression)
+            ? this.rule.condition_type
+            : 'simple',
+      };
     const expression =
       (this._hasAdvancedConditions
         ? this._useCelEditor
@@ -1112,9 +1144,22 @@ export class ToolRuleEditor extends LitElement {
     };
   }
 
+  private _scopeError() {
+    if (this._scope === 'every') return '';
+    if (
+      this._hasAdvancedConditions &&
+      !this._useCelEditor &&
+      this._conditions.some((c) => !c.field.trim() || !c.value)
+    )
+      return 'Complete each comparison or choose Every call.';
+    return expressionError(this._conditionFields().condition_expression || '');
+  }
+
   private _handleSave() {
     if (this._saving) return;
-    const patternError = this._invalidPatternMessage();
+    const patternError =
+      this._scopeError() ||
+      (this._scope === 'matching' && this._invalidPatternMessage());
     if (patternError) {
       this._error = patternError;
       return;
@@ -1137,7 +1182,9 @@ export class ToolRuleEditor extends LitElement {
     const formData: RuleFormData = {
       action: this._action,
       ...this._conditionFields(),
-      description: this._description.trim() || this._globDescriptionFallback(),
+      description:
+        this._description.trim() ||
+        (this._scope === 'every' ? null : this._globDescriptionFallback()),
       is_enabled: this._isEnabled,
       approval_workflow_id: approvalWorkflowId,
     };
@@ -1386,6 +1433,8 @@ export class ToolRuleEditor extends LitElement {
             value: this._simpleValue,
           },
         ];
+    if (this._scopeError())
+      return html`<p class="hint" role="status">${this._scopeError()}</p>`;
     const sentence = describeRuleSentence({
       serverLabel: this._serverLabel,
       toolName: this.toolName,
@@ -1581,7 +1630,7 @@ export class ToolRuleEditor extends LitElement {
           @sl-input=${(e: Event) =>
             (this._conditionExpression = (e.target as any).value)}
           placeholder='e.g., args.amount > 1000 && args.currency == "USD"'
-          help-text="Leave empty for a catch-all rule (matches all calls)"
+          help-text="Enter a condition for matching calls."
         ></sl-textarea>
         <div class="cel-help">
           <strong>Available variables:</strong> <code>args.*</code> (tool
@@ -1851,27 +1900,33 @@ export class ToolRuleEditor extends LitElement {
         <sl-divider></sl-divider>
 
         <div class="form-group">
-          <label>When does this rule apply?</label>
+          ${ruleScope(this._scope, (scope) => {
+            this._scope = scope;
+            this._error = null;
+          })}
           ${
             this.freeFormCode
               ? html`<p class="hint code-guidance">${CODE_RULE_GUIDANCE}</p>`
               : this._preservedExpression
                 ? ''
                 : html`<div class="hint">
-                    Pick an argument of the tool and the values to match. Leave
-                    it empty to match every call.
+                    ${this._scope === 'matching' ? 'Pick an argument of the tool and the values to match.' : ''}
                   </div>`
           }
           ${
-            this._preservedExpression
-              ? html`<div class="preserved-condition">
-                  <p class="hint">
-                    This saved expression is read-only in the simple editor.
-                  </p>
-                  ${this._renderSentence()}
-                </div>`
-              : html`${this._renderHintChoices()}
-                ${this._renderConditionEditor()} ${this._renderSentence()}`
+            this._scope === 'every'
+              ? html`<p class="rule-sentence" data-testid="rule-sentence">
+                  ${reviewToolRule(this._action, this.toolName, this.serverName || 'built-in tools', null, this.workflows.find((w) => w.id === this._approvalWorkflowId)?.name)}
+                </p>`
+              : this._preservedExpression
+                ? html`<div class="preserved-condition">
+                    <p class="hint">
+                      This saved expression is read-only in the simple editor.
+                    </p>
+                    ${this._renderSentence()}
+                  </div>`
+                : html`${this._renderHintChoices()}
+                  ${this._renderConditionEditor()} ${this._renderSentence()}`
           }
         </div>
 
@@ -1927,7 +1982,7 @@ export class ToolRuleEditor extends LitElement {
             : ''
         }
         ${
-          this.features.policy_simulation
+          this.features.policy_simulation && !this._scopeError()
             ? html`<policy-simulator
                 .toolName=${this.toolName}
                 .server=${this.serverName || 'builtin'}
@@ -1950,6 +2005,7 @@ export class ToolRuleEditor extends LitElement {
           <sl-button
             variant="primary"
             ?loading=${this._saving}
+            ?disabled=${Boolean(this._scopeError())}
             @click=${this._handleSave}
           >
             ${this._isEditing ? 'Update rule' : 'Add rule'}

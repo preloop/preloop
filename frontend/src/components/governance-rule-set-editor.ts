@@ -479,9 +479,10 @@ export class GovernanceRuleSetEditor extends LitElement {
         ${
           this.serverId
             ? html`<a
-                href=${`/console/policies?server=${encodeURIComponent(this.serverId)}`}
-                >View server policy</a
-              >`
+                  href=${`/console/policies?server=${encodeURIComponent(this.serverId)}`}
+                  >View server policy</a
+                >
+                ${this.toolName && !this.readOnly ? html` · <a target="_blank" rel="noopener" href=${`/console/policies?server=${encodeURIComponent(this.serverId)}&tool=${encodeURIComponent(this.toolName)}`}>Add in Policies (new tab)</a>` : ''}`
             : ''
         }
       </p>
