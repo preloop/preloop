@@ -60,6 +60,29 @@ const flip = async (el: ExtensionContentSetting, checked: boolean) => {
 };
 
 describe('extension-content-setting', () => {
+  it('keeps the card visible while loading and after a failed settings read', async () => {
+    const response = Promise.withResolvers<ExtensionContentSettings>();
+    const el = await fixture<ExtensionContentSetting>(
+      html`<extension-content-setting
+        .loader=${() => response.promise}
+        .accessLoader=${async () => true}
+      ></extension-content-setting>`
+    );
+    const root = el.shadowRoot!;
+    const card = root.querySelector('section');
+    expect(
+      card?.querySelector('[role="status"]')?.textContent?.trim()
+    ).to.equal('Loading extension content settings…');
+    expect(root.querySelector('sl-switch')).not.to.exist;
+
+    response.reject(new Error('Unavailable'));
+    await waitUntil(() =>
+      root.textContent?.includes('Extension content settings are unavailable.')
+    );
+    expect(root.querySelector('section')).to.equal(card);
+    expect(root.querySelector('sl-switch')).not.to.exist;
+  });
+
   it('is on by default and states redaction limits, readers and retention', async () => {
     const { el } = await mount({});
     const control = el.shadowRoot!.querySelector('sl-switch') as HTMLElement & {
@@ -95,6 +118,18 @@ describe('extension-content-setting', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(saved).to.deep.equal([]);
     expect(control.checked).to.equal(true);
+  });
+
+  it('does not save a confirmation after the account card is removed', async () => {
+    const { el, saved } = await mount({});
+    const confirmation = Promise.withResolvers<boolean>();
+    el.confirm = () => confirmation.promise;
+    await flip(el, false);
+
+    el.remove();
+    confirmation.resolve(true);
+    await confirmation.promise;
+    expect(saved).to.deep.equal([]);
   });
 
   it('turns back on without a question', async () => {

@@ -74,8 +74,9 @@ func TestRunnerModelStreamPullAndCancellation(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 	proxy.handle(runnerModelRequest{RequestID: "one", Operation: "next"})
-	if frame := nextModelFrame(t, proxy); frame["data"] != "" {
-		t.Fatalf("expected blank SSE separator: %v", frame)
+	// Blank SSE separators are not forwarded: each frame costs pull credit.
+	if frame := nextModelFrame(t, proxy); frame["data"] != "data: second" {
+		t.Fatalf("expected the next event, not a separator: %v", frame)
 	}
 	proxy.handle(runnerModelRequest{RequestID: "one", Operation: "cancel"})
 	select {
@@ -486,5 +487,100 @@ func TestRunnerModelTimeoutFreesSlotWithBlockedSocket(t *testing.T) {
 			t.Fatal("timeout retained slot behind full frame queue")
 		case <-time.After(time.Millisecond):
 		}
+	}
+}
+
+func streamingModelServer(t *testing.T, events int) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		for i := 0; i < events; i++ {
+			fmt.Fprintf(w, "data: %d\n\n", i)
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestRunnerModelWindowSendsWithoutWaitingForEachPull(t *testing.T) {
+	server := streamingModelServer(t, 10)
+	proxy := newRunnerModelProxy([]runnerLocalModel{{ID: "model-1", BaseURL: server.URL + "/v1", Model: "example"}})
+	defer proxy.cancel()
+	proxy.handle(runnerModelRequest{RequestID: "one", Operation: "start", ModelID: "model-1", BaseURL: server.URL + "/v1",
+		Body: json.RawMessage(`{"model":"example","stream":true}`), Window: 4})
+	for i := 0; i < 4; i++ {
+		if frame := nextModelFrame(t, proxy); frame["data"] != fmt.Sprintf("data: %d", i) {
+			t.Fatalf("frame %d: %v", i, frame)
+		}
+	}
+	select {
+	case extra := <-proxy.frames:
+		t.Fatalf("sent beyond the window: %v", extra)
+	case <-time.After(50 * time.Millisecond):
+	}
+	// One `next` may release several frames.
+	proxy.handle(runnerModelRequest{RequestID: "one", Operation: "next", Credit: 3})
+	for i := 4; i < 7; i++ {
+		if frame := nextModelFrame(t, proxy); frame["data"] != fmt.Sprintf("data: %d", i) {
+			t.Fatalf("frame %d: %v", i, frame)
+		}
+	}
+	select {
+	case extra := <-proxy.frames:
+		t.Fatalf("sent beyond the credit: %v", extra)
+	case <-time.After(50 * time.Millisecond):
+	}
+	proxy.handle(runnerModelRequest{RequestID: "one", Operation: "next", Credit: 10})
+	var last map[string]any
+	for i := 7; i <= 10; i++ {
+		last = nextModelFrame(t, proxy)
+	}
+	if last["data"] != "data: [DONE]" || last["done"] != true {
+		t.Fatalf("final frame: %v", last)
+	}
+	timings, _ := last["timings"].(map[string]float64)
+	for _, key := range []string{"upstream_headers_ms", "upstream_first_byte_ms", "upstream_end_ms"} {
+		if _, ok := timings[key]; !ok {
+			t.Fatalf("final frame lacks %s: %v", key, last)
+		}
+	}
+}
+
+func TestRunnerModelWindowIsClampedToServerBuffer(t *testing.T) {
+	server := streamingModelServer(t, runnerModelMaxWindow+5)
+	proxy := newRunnerModelProxy([]runnerLocalModel{{ID: "model-1", BaseURL: server.URL + "/v1", Model: "example"}})
+	defer proxy.cancel()
+	proxy.handle(runnerModelRequest{RequestID: "one", Operation: "start", ModelID: "model-1", BaseURL: server.URL + "/v1",
+		Body: json.RawMessage(`{"model":"example","stream":true}`), Window: 1000})
+	for i := 0; i < runnerModelMaxWindow; i++ {
+		frame := nextModelFrame(t, proxy)
+		if i == 0 {
+			if _, ok := frame["timings"].(map[string]float64)["upstream_headers_ms"]; !ok {
+				t.Fatalf("first frame lacks upstream timings: %v", frame)
+			}
+		}
+	}
+	select {
+	case extra := <-proxy.frames:
+		t.Fatalf("sent beyond the server buffer: %v", extra)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestRunnerModelNonstreamReportsTimings(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		fmt.Fprint(w, `{"choices":[]}`)
+	}))
+	defer server.Close()
+	proxy := newRunnerModelProxy([]runnerLocalModel{{ID: "model-1", BaseURL: server.URL + "/v1", Model: "example"}})
+	defer proxy.cancel()
+	proxy.handle(runnerModelRequest{RequestID: "one", Operation: "start", ModelID: "model-1", BaseURL: server.URL + "/v1",
+		Body: json.RawMessage(`{"model":"example"}`)})
+	frame := nextModelFrame(t, proxy)
+	timings, _ := frame["timings"].(map[string]float64)
+	if frame["done"] != true || timings["upstream_end_ms"] < timings["upstream_headers_ms"] {
+		t.Fatalf("%v", frame)
 	}
 }

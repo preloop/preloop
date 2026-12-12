@@ -1642,6 +1642,9 @@ class OpenAIGatewayService:
         # keeps it request-scoped under the same discipline as the retry count.
         self._gateway_request_id = uuid.uuid4().hex
         self._first_model_response_at = None
+        # Per-hop latency for runner-bound models (usage meta_data).
+        self._request_perf_start = time.perf_counter()
+        self._runner_timings: Optional[Dict[str, Any]] = None
 
     def _observe_first_model_response(self) -> None:
         """Remember the first upstream body event, independently of completion."""
@@ -9661,8 +9664,24 @@ class OpenAIGatewayService:
                 else None
             )
             self.release_db_for_wait(ai_model)
+            started = getattr(self, "_request_perf_start", None)
+            dispatch_ms = (
+                round((time.perf_counter() - started) * 1000, 1)
+                if started is not None
+                else None
+            )
+
+            def record_runner_timings(timings: Dict[str, Any]) -> None:
+                # Gateway receive -> dispatch, then transport hops relative
+                # to dispatch (see runner_model_proxy.RunnerModelStream).
+                self._runner_timings = {"gateway_dispatch_ms": dispatch_ms, **timings}
+
             return runner_completion(
-                ai_model, body, stream=stream, total_seconds=total_seconds
+                ai_model,
+                body,
+                stream=stream,
+                total_seconds=total_seconds,
+                on_timings=record_runner_timings,
             )
         kwargs = self._build_completion_kwargs(
             ai_model,
@@ -12536,6 +12555,7 @@ class OpenAIGatewayService:
                 if _is_openrouter_upstream(ai_model)
                 else None,
                 "first_response_at": self._first_model_response_at,
+                "runner_timings": getattr(self, "_runner_timings", None),
                 "usage_warnings": (
                     self._usage_warnings(usage_details)
                     + (
