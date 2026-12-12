@@ -30,17 +30,18 @@ func (r *onboardRun) offerClaudeRecovery(plan onboardPlan, timeout time.Duration
 		if before.ready(time.Now().UnixMilli()) {
 			return true
 		}
+		account := claudeRecoveryAccount()
 		fmt.Fprintln(r.output, "Claude Code login expired. One native Claude prompt without tools uses quota and may incur charges.")
 		fmt.Fprint(r.output, "Type recover to send it and recheck the login, or press Enter to skip: ")
 		answer, err := r.input.ReadString('\n')
 		if err != nil || strings.TrimSpace(answer) != "recover" {
 			return false
 		}
-		if runClaudeRecovery(before, timeout) {
+		if runClaudeRecovery(before, account, timeout) {
 			fmt.Fprintln(r.output, "Claude Code login refreshed. Rechecking setup.")
 			return true
 		}
-		fmt.Fprintln(r.output, "Could not verify a fresh Claude Code login. Check your connection or run `claude auth login`, then rerun.")
+		fmt.Fprintln(r.output, "Could not verify a fresh Claude Code login. Check your connection or run `claude auth login --claudeai`, then rerun.")
 		return false
 	}
 	return false
@@ -52,7 +53,7 @@ func claudeRecoveryAccount() [3]string {
 		firstNonEmptyString(lookupString(account, "email"), lookupString(account, "emailAddress"))}
 }
 
-func runClaudeRecovery(before *claudeOAuthCredential, timeout time.Duration) bool {
+func runClaudeRecovery(before *claudeOAuthCredential, account [3]string, timeout time.Duration) bool {
 	root, err := config.GetConfigDir()
 	if err != nil || os.MkdirAll(root, 0700) != nil {
 		return false
@@ -65,21 +66,27 @@ func runClaudeRecovery(before *claudeOAuthCredential, timeout time.Duration) boo
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	current, _ := resolveClaudeOAuthCredentialWithContext(ctx)
-	if current == nil || *current != *before || ctx.Err() != nil {
+	if current == nil || ctx.Err() != nil || account != claudeRecoveryAccount() {
 		return false
 	}
-	account := claudeRecoveryAccount()
+	if *current != *before {
+		return oauthPayloadEpochMillis(current.ExpiresAtMS) > time.Now().UnixMilli()
+	}
 	dir, err := os.MkdirTemp("", "preloop-claude-*")
 	if err != nil {
 		return false
 	}
 	defer os.RemoveAll(dir)
 	process := exec.CommandContext(ctx, "claude", "--print", "Reply only OK.",
-		"--safe-mode", "--setting-sources", "", "--tools", "", "--strict-mcp-config",
+		"--safe-mode", "--setting-sources", "", "--tools", "",
 		"--disable-slash-commands", "--no-session-persistence", "--max-turns", "1")
 	process.Dir = dir
 	process.Env = []string{"CLAUDE_CODE_MAX_RETRIES=0", "CLAUDE_CODE_NONSTREAMING_TIMEOUT_RETRIES=0"}
-	for _, key := range []string{"HOME", "USERPROFILE", "PATH", "SystemRoot", "APPDATA", "LOCALAPPDATA", "PRELOOP_DISABLE_TELEMETRY"} {
+	for _, key := range []string{
+		"HOME", "USERPROFILE", "PATH", "SystemRoot", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP",
+		"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+		"NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "PRELOOP_DISABLE_TELEMETRY",
+	} {
 		if value, ok := os.LookupEnv(key); ok {
 			process.Env = append(process.Env, key+"="+value)
 		}
@@ -93,7 +100,6 @@ func runClaudeRecovery(before *claudeOAuthCredential, timeout time.Duration) boo
 	}
 	err = process.Run()
 	fresh, _ := resolveClaudeOAuthCredentialWithContext(ctx)
-	return err == nil && ctx.Err() == nil && fresh != nil && fresh.Source == before.Source &&
-		fresh.AccessToken != before.AccessToken && account == claudeRecoveryAccount() &&
+	return err == nil && ctx.Err() == nil && fresh != nil && account == claudeRecoveryAccount() &&
 		oauthPayloadEpochMillis(fresh.ExpiresAtMS) > time.Now().UnixMilli()
 }

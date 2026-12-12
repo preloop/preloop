@@ -49,6 +49,8 @@ echo '` + syntheticClaudeSubscriptionLogin + `' > "$CLAUDE_CONFIG_DIR/.credentia
 			t.Setenv(claudeOAuthTokenEnvName, "")
 			t.Setenv("PATH", home)
 			t.Setenv("PRELOOP_TOKEN", "must-not-inherit")
+			t.Setenv("HTTPS_PROXY", "https://proxy.example.com")
+			t.Setenv("NODE_EXTRA_CA_CERTS", "fixture.pem")
 			if test.name == "busy" {
 				root, err := config.GetConfigDir()
 				if err != nil || os.MkdirAll(root, 0700) != nil {
@@ -74,6 +76,8 @@ echo call >> "$HOME/calls"
 echo private-output >&2
 echo private-output
 [ -z "$PRELOOP_TOKEN" ] && [ "$CLAUDE_CODE_MAX_RETRIES" = 0 ] || exit 2
+[ "$HTTPS_PROXY" = https://proxy.example.com ] && [ "$NODE_EXTRA_CA_CERTS" = fixture.pem ] || exit 2
+case "$*" in *--strict-mcp-config*) exit 2 ;; esac
 case "$PWD" in */preloop-claude-*) ;; *) exit 2 ;; esac
 printf '%s\n' "$@" > "$HOME/args"
 ` + test.script
@@ -99,7 +103,10 @@ printf '%s\n' "$@" > "$HOME/args"
 			}
 			if test.called {
 				args, _ := os.ReadFile(filepath.Join(home, "args"))
-				for _, flag := range []string{"--safe-mode\n", "--tools\n\n", "--max-turns\n1\n", "--no-session-persistence\n", "--strict-mcp-config\n"} {
+				if !ok && !strings.Contains(output.String(), "claude auth login --claudeai") {
+					t.Fatal("missing subscription sign-in guidance")
+				}
+				for _, flag := range []string{"--safe-mode\n", "--tools\n\n", "--max-turns\n1\n", "--no-session-persistence\n"} {
 					if !strings.Contains(string(args), flag) || !strings.Contains(output.String(), "may incur charges") {
 						t.Fatal("missing isolation or cost disclosure")
 					}
@@ -109,6 +116,17 @@ printf '%s\n' "$@" > "$HOME/args"
 				t.Fatal("expected expired then usable login")
 			}
 		})
+	}
+}
+
+func TestClaudeRecoveryAcceptsConcurrentRotation(t *testing.T) {
+	home := setPreflightTestEnv(t)
+	t.Setenv("PATH", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	writePreflightFixture(t, claudeCredentialFilePath(), syntheticClaudeSubscriptionLogin)
+	before := &claudeOAuthCredential{Source: claudeOAuthSourceKeychain, ExpiresAtMS: 1700000000000}
+	if !runClaudeRecovery(before, claudeRecoveryAccount(), time.Second) {
+		t.Fatal("a fresh file login should supersede the expired Keychain snapshot without a CLI call")
 	}
 }
 
