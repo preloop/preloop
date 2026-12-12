@@ -42,6 +42,7 @@ function stubFetch(opts: StubOpts) {
         }
       }
       opts.calls.push({ url, method, body });
+      if (url.endsWith('/auth/users/me')) return json({ permissions: null });
 
       if (url.endsWith('/api/v1/tools/rules') && method === 'GET') {
         return json(opts.tools ?? []);
@@ -179,10 +180,11 @@ describe('Policies page repro', () => {
     stub = m.stub;
     headerButton(m.element, 'Add rule').click();
     await m.element.updateComplete;
-    // Default form: preset selected, id empty. Save is disabled; calling
+    // A fresh form requires a deliberate target. Calling
     // save still writes the message into the dialog, not the page overlay.
     const save = dialogSave(m.element) as HTMLButtonElement;
-    expect(save.disabled, 'Save stays off until the id is filled').to.be.true;
+    expect(save.disabled, 'Save stays off until a target is selected').to.be
+      .true;
     await (m.element as any).saveModelIORule();
     await m.element.updateComplete;
 
@@ -191,16 +193,19 @@ describe('Policies page repro', () => {
     );
     expect(posted).to.have.length(0);
     expect((m.element as any)._ruleDialogError).to.contain(
-      'Rule id is required'
+      'Choose a tool call'
     );
     expect(ruleDialog(m.element).open, 'dialog stays open').to.be.true;
-    expect(ruleDialog(m.element).textContent).to.contain('Rule id is required');
+    expect(ruleDialog(m.element).textContent).to.contain('Choose a tool call');
   });
 
   it('R3 API 403 on Save shows the error inside the dialog', async () => {
     const m = await mount({ createStatus: 403 });
     stub = m.stub;
     headerButton(m.element, 'Add rule').click();
+    await m.element.updateComplete;
+    (m.element as any)._chooseTarget('model.request');
+    (m.element as any)._applyPreset('block-pii-prompts');
     await m.element.updateComplete;
     const idInput = ruleDialog(m.element).querySelector('sl-input') as any;
     idInput.value = 'deny-pii';
@@ -223,6 +228,9 @@ describe('Policies page repro', () => {
     const m = await mount();
     stub = m.stub;
     headerButton(m.element, 'Add rule').click();
+    await m.element.updateComplete;
+    (m.element as any)._chooseTarget('model.request');
+    (m.element as any)._applyPreset('block-pii-prompts');
     await m.element.updateComplete;
     const card = (id: string) =>
       ruleDialog(m.element).querySelector(
@@ -294,6 +302,8 @@ describe('Policies page repro', () => {
     stub = m.stub;
     headerButton(m.element, 'Add rule').click();
     await m.element.updateComplete;
+    (m.element as any)._chooseTarget('tool');
+    (m.element as any)._chooseScope('matching');
     (m.element as any)._patchModelIOForm({
       ruleType: 'tool',
       toolName: 'shell',

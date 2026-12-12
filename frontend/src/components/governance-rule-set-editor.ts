@@ -26,6 +26,7 @@ export class GovernanceRuleSetEditor extends LitElement {
   @property({ type: String }) toolName = '';
   /** MCP server name and id for an MCP tool; empty for built-in tools. */
   @property({ type: String }) serverName = '';
+  @property({ type: Boolean }) builtin = false;
   @property({ type: String }) serverId = '';
   @property({ type: Boolean }) globalPresets = false;
   @property({ type: Boolean }) readOnly = false;
@@ -481,9 +482,10 @@ export class GovernanceRuleSetEditor extends LitElement {
             ? html`<a
                 href=${`/console/policies?server=${encodeURIComponent(this.serverId)}`}
                 >View server policy</a
-              >`
+              > `
             : ''
         }
+        ${this.toolName && !this.readOnly && (this.serverId || this.builtin) ? html`${this.serverId ? ' · ' : ''}<a target="_blank" rel="noopener" href=${`/console/policies?${this.serverId ? `server=${encodeURIComponent(this.serverId)}&` : ''}tool=${encodeURIComponent(this.toolName)}`}>Add in Policies (new tab)</a>` : ''}
       </p>
       <div class="rules-list">
         ${

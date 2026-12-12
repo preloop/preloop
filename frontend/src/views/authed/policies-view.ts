@@ -1,4 +1,14 @@
 import '../../components/code-rule-presets';
+import {
+  comparisonExpression,
+  expressionError,
+  isEveryCall,
+  reviewToolRule,
+  reviewModelRule,
+  ruleScope,
+  type Comparison,
+  type Scope,
+} from '../../utils/rule-review';
 import { withoutApprovalMetadata } from '../../utils/approval-identity';
 import {
   approvalRuleHref,
@@ -108,7 +118,8 @@ import {
  * Actions the rule dialog offers. `notify` (#959) is for model text rules
  * only: the call proceeds and policy owners are told. Tool rules never get it.
  */
-type ModelIOFormAction = 'allow' | 'deny' | 'require_approval' | 'notify';
+type ModelIOFormAction = ModelIORule['conditions'][number]['action'];
+type RuleTarget = 'tool' | ModelIORule['target'];
 
 // Types for tool access rules
 function toolOptionValue(tool: ToolRuleIndexRow): string {
@@ -315,7 +326,18 @@ export class PoliciesView extends LitElement {
   @state() private _error: string | null = null;
   @state() private _permissionDenied = false;
   /** Read-only governance editor for members without `manage_policies`. */
-  @state() private _canManagePolicies = true;
+  @state() private _canManagePolicies = false;
+  @state() private _canManageTools = false;
+  @state() private _targetChosen = false;
+  @state() private _scope: Scope = '';
+  @state() private _customExpression = false;
+  @state() private _comparison: Comparison = {
+    field: '',
+    operator: '==',
+    value: '',
+  };
+  @state() private _switchNotice = '';
+  private _editorOpened = 0;
   @state() private _canManageAccount = false;
   @state() private _features: { [key: string]: boolean | string[] } = {};
 
@@ -606,16 +628,24 @@ export class PoliciesView extends LitElement {
         clip: rect(0 0 0 0);
       }
 
+      .access-rule-details {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+      }
       .rule-condition {
         display: block;
         font-family: var(--sl-font-mono);
-        font-size: var(--console-text-meta);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        font-size: 0.8125rem;
+        line-height: 1.25rem;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
       }
 
       .access-rule-info {
+        min-width: 0;
+        flex-wrap: wrap;
+        overflow-wrap: anywhere;
         display: flex;
         align-items: center;
         gap: var(--sl-spacing-medium);
@@ -673,8 +703,10 @@ export class PoliciesView extends LitElement {
       }
 
       .model-io-hint {
-        font-size: var(--sl-font-size-x-small);
-        color: var(--console-meta-color);
+        font-size: 0.875rem;
+        color: var(--console-help-color, var(--sl-color-neutral-800));
+        max-width: var(--console-reading-width, 68ch);
+        overflow-wrap: anywhere;
         margin: var(--sl-spacing-2x-small) 0 var(--sl-spacing-medium);
         line-height: 1.5;
       }
@@ -741,14 +773,71 @@ export class PoliciesView extends LitElement {
       }
 
       /* Add rule dialog */
-      .rule-dialog::part(panel) {
-        max-width: 620px;
+      .rule-dialog {
+        --width: 36rem;
+        --footer-spacing: 1rem;
+        --body-spacing: 1rem 1.5rem;
+        overflow-wrap: anywhere;
       }
-
+      .rule-dialog.complex {
+        --width: 48rem;
+      }
+      .rule-dialog::part(panel) {
+        max-width: calc(100% - 1rem);
+        max-height: calc(100dvh - 1rem);
+      }
+      .rule-dialog::part(footer) {
+        border-top: 1px solid var(--console-hairline);
+      }
+      .rule-dialog .form-group {
+        margin-bottom: 1.25rem;
+      }
+      .rule-dialog sl-radio-group::part(form-control-label),
+      .rule-dialog .form-group label {
+        margin-bottom: 0.5rem;
+        font-size: 0.875rem;
+        font-weight: 600;
+        color: var(--sl-color-neutral-900);
+      }
       .rule-dialog sl-radio-group::part(form-control-input) {
         display: flex;
-        flex-direction: column;
-        gap: var(--sl-spacing-2x-small);
+        gap: 0.75rem 1.25rem;
+        flex-wrap: wrap;
+      }
+      .rule-dialog summary {
+        cursor: pointer;
+        font-weight: 500;
+        font-size: 0.875rem;
+        padding-block: 0.5rem;
+      }
+      .rule-dialog code,
+      .rule-dialog sl-textarea::part(textarea) {
+        font: 0.8125rem/1.25rem var(--sl-font-mono);
+        overflow-wrap: anywhere;
+      }
+      .comparison {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+        gap: 0.75rem;
+      }
+      .comparison > * {
+        min-width: 0;
+      }
+      .rule-review {
+        margin-bottom: 0.75rem;
+        text-align: left;
+        color: var(--sl-color-neutral-900);
+        font-size: var(--console-text-prose, 0.9375rem);
+        line-height: var(--console-prose-leading, 1.4375rem);
+        max-height: 18dvh;
+        overflow: auto;
+      }
+      @media (max-height: 32rem), (max-width: 35rem) {
+        .rule-dialog {
+          --header-spacing: 0.5rem 1rem;
+          --footer-spacing: 0.5rem 1rem;
+          --body-spacing: 0.75rem 1rem;
+        }
       }
 
       .preset-list {
@@ -788,26 +877,27 @@ export class PoliciesView extends LitElement {
         color: var(--sl-color-neutral-900);
       }
 
+      .preset-card:focus-visible {
+        outline: 2px solid var(--sl-color-primary-700);
+        outline-offset: 2px;
+      }
       .preset-summary {
-        font-size: var(--sl-font-size-x-small);
-        color: var(--sl-color-neutral-600);
+        font-size: var(--console-text-prose, 0.9375rem);
+        line-height: var(--console-prose-leading, 1.4375rem);
+        color: var(--sl-color-neutral-800);
       }
-
-      .preset-meta {
-        font-size: var(--sl-font-size-x-small);
-        color: var(--console-meta-color);
+      .preset-card.selected .preset-summary {
+        color: var(--sl-color-neutral-900);
       }
-
       .detector-facts {
-        margin: var(--sl-spacing-x-small) 0 0;
-        padding-left: var(--sl-spacing-large);
-        font-size: var(--sl-font-size-x-small);
-        color: var(--console-meta-color);
-        line-height: 1.7;
+        margin: 0.5rem 0 0;
+        padding-left: 1.25rem;
+        font-size: 0.875rem;
+        line-height: 1.25rem;
+        color: var(--console-help-color, var(--sl-color-neutral-800));
       }
-
       .model-io-hint code {
-        font-size: var(--sl-font-size-x-small);
+        font-size: 0.8125rem;
       }
 
       .detector-row {
@@ -1176,6 +1266,10 @@ export class PoliciesView extends LitElement {
         this._loading = false;
         return;
       }
+      this._canManageTools = hasPermission(
+        profile?.permissions,
+        'manage_tools'
+      );
       this._canManagePolicies = hasPermission(
         profile?.permissions,
         'manage_policies'
@@ -1185,12 +1279,13 @@ export class PoliciesView extends LitElement {
         'manage_account'
       );
     } catch {
-      // Profile unavailable: fall through and let the API answer.
+      // Keep the list readable, but don't open editors without a permission check.
+      this._canManageTools = this._canManagePolicies = false;
     }
     await this.loadData();
     if (!this._error) this._openRuleLink(new URLSearchParams(location.search));
     const id = new URLSearchParams(location.search).get('from_approval');
-    if (id && !this._error) {
+    if (id && !this._error && this._canManageTools) {
       try {
         const request = await getApprovalRequest(id);
         const matches = this._tools.filter(
@@ -1226,6 +1321,7 @@ export class PoliciesView extends LitElement {
           throw new Error('The original approval rule has changed.');
         }
         this.openModelIODialog();
+        this._targetChosen = true;
         this._approvalTool = matches[0];
         if (origin) {
           this._approvalRulePosition = {
@@ -1249,6 +1345,7 @@ export class PoliciesView extends LitElement {
             )?.name || '',
           toolExpression: this._selectedArgumentExpression(),
         });
+        this._scope = this._argumentConditions.length ? 'matching' : '';
       } catch (error) {
         this._reportError(error, 'Could not open the call as a rule');
       }
@@ -1271,7 +1368,8 @@ export class PoliciesView extends LitElement {
       return;
     }
     const server = toolRule?.sourceId || params.get('server') || '';
-    if (!server && !toolRule) {
+    const name = params.get('tool');
+    if (!server && !toolRule && !name) {
       this._ruleServer = '';
       return;
     }
@@ -1285,6 +1383,21 @@ export class PoliciesView extends LitElement {
     );
     this._ruleServer = server === 'other' || exists ? server : '';
     if (toolRule) this.openModelIODialog({ toolRule });
+    else if (name && this._canManageTools) {
+      const matches = this._tools.filter(
+        (t) =>
+          !t.missing_tool &&
+          t.name === name &&
+          (server ? t.source_id === server : t.source === 'builtin')
+      );
+      this.openModelIODialog();
+      this._chooseTarget('tool');
+      if (matches.length === 1)
+        this._patchModelIOForm({ toolName: toolOptionValue(matches[0]) });
+      else
+        this._ruleDialogError =
+          'The original tool is unavailable. Choose a tool and server.';
+    }
   }
 
   private _approvalRulePosition?: {
@@ -1481,6 +1594,23 @@ export class PoliciesView extends LitElement {
   private openModelIODialog(
     rule: ModelIORule | { toolRule: ToolAccessRule } | null = null
   ) {
+    if (
+      this._loading ||
+      (rule
+        ? 'toolRule' in rule
+          ? !this._canManageTools
+          : !this._canManagePolicies
+        : !this._canManagePolicies && !this._canManageTools)
+    ) {
+      showToast('You need permission to manage this type of rule.', 'warning');
+      return;
+    }
+    this._editorOpened = performance.now();
+    this._targetChosen = Boolean(rule);
+    this._switchNotice = '';
+    this._scope = '';
+    this._customExpression = false;
+    this._comparison = { field: '', operator: '==', value: '' };
     this._approvalTool = null;
     this._approvalRulePosition = undefined;
     this._argumentConditions = [];
@@ -1556,11 +1686,24 @@ export class PoliciesView extends LitElement {
       this._editingModelIOId = null;
       this._modelIOForm = this._emptyModelIOForm();
     }
+    if (rule) {
+      const expression =
+        'toolRule' in rule
+          ? this._modelIOForm.toolExpression
+          : this._modelIOForm.expression;
+      this._scope =
+        expression.trim() && !isEveryCall(expression) ? 'matching' : 'every';
+      this._customExpression = true;
+    }
     this._showModelIODialog = true;
   }
 
   private closeModelIODialog() {
-    if (new URLSearchParams(location.search).has('rule'))
+    if (
+      ['rule', 'tool'].some((key) =>
+        new URLSearchParams(location.search).has(key)
+      )
+    )
       this._setServerLocation(this._ruleServer);
     this._showModelIODialog = false;
     this._argumentConditions = [];
@@ -1577,7 +1720,10 @@ export class PoliciesView extends LitElement {
    * inner controls must never be able to close it at all.
    */
   private _handleModelIORequestClose = (event: CustomEvent) => {
-    if ((event.detail as { source?: string })?.source === 'overlay') {
+    if (
+      this._savingModelIO ||
+      (event.detail as { source?: string })?.source === 'overlay'
+    ) {
       event.preventDefault();
       return;
     }
@@ -1585,6 +1731,7 @@ export class PoliciesView extends LitElement {
   };
 
   private _patchModelIOForm(patch: Partial<typeof this._modelIOForm>) {
+    if (this._savingModelIO) return;
     const next = { ...this._modelIOForm, ...patch };
     // Classifiers and upstream rewriting exist only on model.request; the
     // server rejects them elsewhere with a 422.
@@ -1595,10 +1742,14 @@ export class PoliciesView extends LitElement {
         next.redactUpstream = false;
       }
     }
-    // Tool rules have no notify action; fall back to the dialog's default.
-    if (next.ruleType === 'tool' && next.action === 'notify') {
+    // Tool rules have no notify or redact action; fall back to the dialog's default.
+    if (
+      next.ruleType === 'tool' &&
+      (next.action === 'notify' || next.action === 'redact')
+    ) {
       next.action = 'deny';
     }
+    this._ruleDialogError = '';
     this._modelIOForm = next;
   }
 
@@ -1608,8 +1759,12 @@ export class PoliciesView extends LitElement {
     if (!preset) {
       return;
     }
+    this._scope = 'matching';
     this._patchModelIOForm({
       presetId,
+      approvalWorkflow: '',
+      redactUpstream: false,
+      classifierName: '',
       conditionMode: 'preset',
       ruleType: 'model',
       target: preset.target,
@@ -1626,7 +1781,7 @@ export class PoliciesView extends LitElement {
       id:
         this._modelIOForm.idTouched && this._modelIOForm.id.trim()
           ? this._modelIOForm.id
-          : preset.id,
+          : this._suggestId(preset.id),
     });
   }
 
@@ -1679,7 +1834,7 @@ export class PoliciesView extends LitElement {
         );
       }
     }
-    if (!form.expression.trim() && form.action !== 'allow') {
+    if (!form.expression.trim() && this._scope === 'matching') {
       warnings.push(
         'Add a condition. An empty condition matches every scanned request.'
       );
@@ -1715,9 +1870,9 @@ export class PoliciesView extends LitElement {
     }
     // The backend defaults a condition to `simple`, so a CEL expression saved
     // without its type would be evaluated by the wrong engine. Send the type
-    // the same way tool rules do. Only an allow rule may fall back to
-    // "always": saveModelIORule rejects an empty deny condition first.
-    const expression = form.expression.trim() || 'true';
+    // the same way tool rules do. Only an explicit Every call uses true.
+    const expression =
+      this._scope === 'every' ? 'true' : form.expression.trim();
     const primaryCondition = {
       expression,
       action: form.action,
@@ -1759,27 +1914,18 @@ export class PoliciesView extends LitElement {
   }
 
   private async saveModelIORule() {
+    if (this._savingModelIO) return;
+    const problem = this._ruleProblem();
+    if (problem) {
+      this._ruleDialogError = problem;
+      return;
+    }
     const form = this._modelIOForm;
     if (form.ruleType === 'tool') {
       await this.saveToolRuleFromForm();
       return;
     }
-    if (!form.expression.trim() && form.action !== 'allow') {
-      this._ruleDialogError =
-        `A ${ruleActionLabel(form.action).toLowerCase()} rule needs a condition. An empty condition would ` +
-        'match every scanned request.';
-      return;
-    }
-    if (form.detectClassifier && !form.classifierName) {
-      this._ruleDialogError =
-        'Pick the classifier this rule runs, or turn the Classifier detector off.';
-      return;
-    }
     const rule = this.buildModelIORuleFromForm();
-    if (!rule.id) {
-      this._ruleDialogError = 'Rule id is required';
-      return;
-    }
     this._savingModelIO = true;
     try {
       if (this._editingModelIOId) {
@@ -1797,15 +1943,19 @@ export class PoliciesView extends LitElement {
   }
 
   private async saveToolRuleFromForm() {
-    const form = this._modelIOForm;
-    const action = form.action;
-    if (action === 'notify') {
-      this._ruleDialogError = 'Notify is only available for model text rules.';
+    const problem = this._ruleProblem();
+    if (problem) {
+      this._ruleDialogError = problem;
       return;
     }
-    const tool =
-      this._approvalTool ??
-      this._tools.find((item) => toolOptionValue(item) === form.toolName);
+    const form = this._modelIOForm;
+    const action = form.action;
+    if (action === 'redact' || action === 'notify') {
+      this._ruleDialogError =
+        'This action is only available for model text rules.';
+      return;
+    }
+    const tool = this._selectedTool;
     if (!tool) {
       this._ruleDialogError = 'Choose a tool';
       return;
@@ -1840,9 +1990,7 @@ export class PoliciesView extends LitElement {
         condition_expression: sameCondition
           ? saved.condition_expression
           : form.toolExpression.trim() || null,
-        condition_type: sameCondition
-          ? saved.condition_type
-          : conditionTypeFor(form.toolExpression),
+        condition_type: this._toolConditionType(),
         is_enabled: form.enabled,
         ...this._approvalRulePosition,
         approval_workflow_id:
@@ -2854,7 +3002,10 @@ export class PoliciesView extends LitElement {
   }) {
     const isModel = Boolean(rule.modelRule);
     const isTool = Boolean(rule.toolRule?.accessRuleId);
-    if (!isModel && !isTool) {
+    if (
+      !(isModel ? this._canManagePolicies : this._canManageTools) ||
+      (!isModel && !isTool)
+    ) {
       return '';
     }
     const toggle = () => {
@@ -2953,6 +3104,7 @@ export class PoliciesView extends LitElement {
   private _setServerLocation(server: string): void {
     const url = new URL(location.href);
     url.searchParams.delete('rule');
+    url.searchParams.delete('tool');
     if (server) url.searchParams.set('server', server);
     else url.searchParams.delete('server');
     history.replaceState(history.state, '', url);
@@ -3044,7 +3196,7 @@ export class PoliciesView extends LitElement {
             this._rulePage = 0;
           }}
         >
-          ${['allow', 'deny', 'require_approval', 'notify'].map(
+          ${['allow', 'deny', 'require_approval', 'notify', 'redact'].map(
             (action) =>
               html`<sl-option value=${action}
                 >${ruleActionLabel(action)}</sl-option
@@ -3239,7 +3391,10 @@ export class PoliciesView extends LitElement {
                                 class="rule-condition"
                                 title=${rule.condition}
                                 >${rule.condition}</code
-                              >
+                              ><sl-copy-button
+                                .value=${rule.condition}
+                                @click=${(event: Event) => event.stopPropagation()}
+                              ></sl-copy-button>
                             </div>`
                           : nothing
                       }
@@ -3343,6 +3498,187 @@ export class PoliciesView extends LitElement {
       : '/console/tools?tab=workflows';
   }
 
+  private _chooseTarget(target: RuleTarget) {
+    if (
+      this._editingModelIOId ||
+      this._editingAccessRule ||
+      this._approvalTool ||
+      this._savingModelIO
+    )
+      return;
+    const tool = target === 'tool';
+    if (tool ? !this._canManageTools : !this._canManagePolicies) return;
+    this._switchNotice = this._targetChosen
+      ? 'Target changed. The previous condition, detectors and workflow were cleared.'
+      : '';
+    this._targetChosen = true;
+    this._scope = '';
+    this._comparison = { field: '', operator: '==', value: '' };
+    this._customExpression = false;
+    this._modelIOForm = this._emptyModelIOForm();
+    this._patchModelIOForm({
+      ruleType: tool ? 'tool' : 'model',
+      target: tool ? 'model.request' : target,
+      expression: '',
+      presetId: '',
+      detectPii: false,
+      conditionMode: 'custom',
+      id: tool ? '' : this._suggestId('deny-' + target.replace('.', '-')),
+    });
+    void this.updateComplete.then(() => {
+      if (this._showModelIODialog)
+        performance.measure('preloop.policy.editable-target', {
+          start: this._editorOpened,
+        });
+    });
+  }
+
+  private _suggestId(base: string) {
+    let candidate = base;
+    for (
+      let n = 2;
+      this._modelIORules.some((rule) => rule.id === candidate);
+      n++
+    )
+      candidate = `${base}-${n}`;
+    return candidate;
+  }
+
+  private _chooseScope(scope: Scope) {
+    if (this._savingModelIO || scope === this._scope) return;
+    this._scope = scope;
+    if (this._modelIOForm.ruleType === 'tool') {
+      this._patchModelIOForm({
+        toolExpression:
+          scope === 'every'
+            ? ''
+            : this._argumentConditions.length
+              ? this._selectedArgumentExpression()
+              : this._customExpression
+                ? ''
+                : comparisonExpression(this._comparison),
+      });
+    } else {
+      this._patchModelIOForm({
+        expression: scope === 'every' ? 'true' : '',
+        conditionMode: 'custom',
+        conditionType: 'auto',
+        presetId: '',
+      });
+    }
+  }
+
+  private get _selectedTool() {
+    return (
+      this._approvalTool ??
+      this._tools.find((t) => toolOptionValue(t) === this._modelIOForm.toolName)
+    );
+  }
+
+  private _ruleProblem(): string {
+    const form = this._modelIOForm;
+    if (!this._targetChosen)
+      return 'Choose a tool call, model request or model response.';
+    const tool = form.ruleType === 'tool';
+    if (tool ? !this._canManageTools : !this._canManagePolicies)
+      return 'You do not have permission to manage this rule.';
+    if (tool && !this._selectedTool) return 'Choose a tool and server.';
+    if (!tool) {
+      if (!form.id.trim()) return 'Rule id is required.';
+      if (
+        !this._editingModelIOId &&
+        this._modelIORules.some((rule) => rule.id === form.id.trim())
+      )
+        return 'This ID already exists. Choose another ID or edit the existing rule.';
+      if (form.detectClassifier && !form.classifierName)
+        return 'Pick the classifier this rule runs, or turn the Classifier detector off.';
+      if (
+        (form.action === 'redact' ||
+          form.extraConditions.some((c) => c.action === 'redact')) &&
+        form.detectClassifier &&
+        !form.redactUpstream
+      )
+        return 'Classifier redaction requires rewriting flagged segments upstream.';
+    }
+    if (!this._scope) return 'Choose which calls this rule applies to.';
+    if (
+      this._scope === 'every' &&
+      tool &&
+      form.toolExpression.trim() &&
+      !isEveryCall(form.toolExpression)
+    )
+      return 'Review the condition before saving.';
+    if (this._scope === 'matching') {
+      const expression = tool ? form.toolExpression : form.expression;
+      if (!expression.trim())
+        return 'A matching rule needs a condition. Choose Every call to remove this limit.';
+      if (
+        !tool &&
+        form.conditionType === 'simple' &&
+        conditionTypeFor(expression) === 'cel'
+      )
+        return 'Choose CEL or automatic detection for this expression.';
+      const problem = expressionError(expression);
+      if (problem) return problem;
+    }
+    if (
+      form.action === 'require_approval' &&
+      !form.approvalWorkflow &&
+      !this._approvalPolicies.some((p) => p.is_default)
+    )
+      return 'Choose an approval workflow.';
+    return '';
+  }
+
+  private _reviewRule() {
+    const f = this._modelIOForm;
+    const tool = this._selectedTool;
+    const workflow =
+      f.approvalWorkflow ||
+      this._approvalPolicies.find((w) => w.is_default)?.name;
+    if (f.ruleType === 'tool' && tool)
+      return reviewToolRule(
+        f.action,
+        tool.name,
+        tool.managed_agent_name || tool.source_name || tool.source,
+        f.toolExpression,
+        workflow
+      );
+    return reviewModelRule(this.buildModelIORuleFromForm(), 0, workflow);
+  }
+
+  private _sampleRule() {
+    if (!this._features.policy_simulation || this._ruleProblem())
+      return nothing;
+    const f = this._modelIOForm;
+    const tool = this._selectedTool;
+    return html`<details>
+      <summary>Test a sample without enforcing this rule</summary>
+      ${
+        f.ruleType === 'tool' && tool
+          ? html` ${this._approvalRulePosition ? html`<p>Preview appends the draft. Saving places it before the original approval rule.</p>` : nothing}
+              <policy-simulator
+                .toolName=${tool.name}
+                .server=${tool.source === 'mcp' ? tool.source_name : 'builtin'}
+                .draftRuleId=${this._editingAccessRule?.id}
+                .draftRule=${{ action: f.action, condition_expression: f.toolExpression.trim() || null, condition_type: this._toolConditionType(), is_enabled: f.enabled }}
+              ></policy-simulator>`
+          : html`<policy-simulator
+              .draftModel=${this.buildModelIORuleFromForm()}
+              .policyYaml=${this._currentExportYaml}
+            ></policy-simulator>`
+      }
+    </details>`;
+  }
+
+  private _toolConditionType() {
+    const rule = this._editingAccessRule;
+    return rule &&
+      this._modelIOForm.toolExpression === (rule.condition_expression ?? '')
+      ? rule.condition_type
+      : conditionTypeFor(this._modelIOForm.toolExpression);
+  }
+
   private renderModelIODialog() {
     const form = this._modelIOForm;
     const workflow = this._approvalPolicies.find(
@@ -3350,9 +3686,22 @@ export class PoliciesView extends LitElement {
     );
     const isTool = form.ruleType === 'tool';
     const warnings = this._modelIOFormWarnings();
+    const problem = this._ruleProblem();
+    const locked = Boolean(
+      this._approvalTool ||
+      this._editingAccessRule ||
+      this._editingModelIOId ||
+      this._savingModelIO
+    );
+    const target = this._targetChosen ? (isTool ? 'tool' : form.target) : '';
+    const tool = this._selectedTool;
+    const existing =
+      isTool && tool
+        ? this._toolAccessRules.filter((r) => r.toolValue === form.toolName)
+        : [];
     return html`
       <sl-dialog
-        class="rule-dialog"
+        class="rule-dialog ${this._targetChosen && (!isTool || this._customExpression) ? 'complex' : ''}"
         label=${
           this._editingModelIOId || this._editingAccessRule
             ? 'Edit rule'
@@ -3362,263 +3711,390 @@ export class PoliciesView extends LitElement {
         ?open=${this._showModelIODialog}
         @sl-request-close=${this._handleModelIORequestClose}
       >
-        <div class="form-group">
-          <label>What does this rule govern?</label>
-          <sl-radio-group
-            aria-label="Rule type"
-            ?disabled=${Boolean(this._approvalTool)}
-            data-testid="rule-type"
-            .value=${form.ruleType}
-            @sl-change=${(e: any) =>
-              this._patchModelIOForm({ ruleType: e.target.value })}
-          >
-            <sl-radio value="tool">A tool call</sl-radio>
-            <sl-radio value="model">Model text</sl-radio>
-          </sl-radio-group>
-          <p class="model-io-hint">
-            ${
-              isTool
-                ? 'Runs when an agent calls a tool through the firewall. Saving a tool rule needs the Tools permission, not only Policies.'
-                : 'Runs on text going to or coming back from a model.'
-            }
-          </p>
-        </div>
-
-        ${
-          isTool
-            ? html`
-                <div class="form-group">
-                  <label>Tool</label>
-                  <sl-select
-                    aria-label="Policy tool"
-                    ?disabled=${Boolean(this._approvalTool)}
-                    .value=${
-                      form.toolName ? encodeURIComponent(form.toolName) : ''
-                    }
-                    @sl-change=${(e: any) =>
-                      this._patchModelIOForm({
-                        toolName: decodeURIComponent(e.target.value),
-                      })}
-                  >
-                    ${this._tools.map(
-                      (tool) =>
-                        html`<sl-option
-                          value=${encodeURIComponent(toolOptionValue(tool))}
-                          >${tool.name}${tool.source === 'mcp' ? ' · ' + tool.source_name : ''}${tool.managed_agent_name ? ' · ' + tool.managed_agent_name : ''}</sl-option
-                        >`
-                    )}
-                  </sl-select>
-                </div>
-              `
-            : html`
-                <div class="form-group">
-                  <label>Which side of the call?</label>
-                  <sl-radio-group
-                    aria-label="Rule target"
-                    data-testid="rule-target"
-                    .value=${form.target}
-                    @sl-change=${(e: any) =>
-                      this._patchModelIOForm({ target: e.target.value })}
-                  >
-                    <sl-radio value="model.request">
-                      Request: the prompt, before it reaches the provider
-                    </sl-radio>
-                    <sl-radio value="model.response">
-                      Response: the completion, after the provider replies
-                    </sl-radio>
-                  </sl-radio-group>
-                  ${
-                    form.target === 'model.request'
-                      ? html`<sl-checkbox
-                            class="redact-upstream"
-                            data-testid="redact-upstream"
-                            ?checked=${form.redactUpstream}
-                            @sl-change=${(e: any) =>
-                              this._patchModelIOForm({
-                                redactUpstream: e.target.checked,
-                              })}
-                            >Also rewrite the request sent upstream</sl-checkbox
-                          >
-                          <p class="model-io-hint">
-                            Applies to redact conditions. Off keeps the original
-                            request upstream and redacts only what is stored.
-                          </p>`
-                      : nothing
-                  }
-                </div>
-
-                <div class="form-group">
-                  <label>Rule id</label>
-                  <sl-input
-                    aria-label="Policy ID"
-                    .value=${form.id}
-                    placeholder="deny-pii-in-prompts"
-                    ?disabled=${Boolean(this._editingModelIOId)}
-                    @sl-input=${(e: any) =>
-                      this._patchModelIOForm({
-                        id: e.target.value,
-                        idTouched: true,
-                      })}
-                  ></sl-input>
-                </div>
-              `
-        }
-
-        <div class="form-group">
-          <label>Action</label>
-          <sl-select
-            aria-label="Policy action"
-            .value=${form.action}
-            @sl-change=${(e: any) =>
-              this._patchModelIOForm({ action: e.target.value })}
-          >
-            <sl-option value="allow"
-              >${this._approvalTool ? 'Allow next time' : 'Allow'}</sl-option
+        <div ?inert=${this._savingModelIO}>
+          <div class="form-group" data-testid="rule-target">
+            <sl-radio-group
+              label="1. Target"
+              data-testid="rule-type"
+              .value=${target}
+              @sl-change=${(e: CustomEvent) => this._chooseTarget((e.target as HTMLInputElement).value as RuleTarget)}
             >
-            <sl-option value="deny">Deny</sl-option>
-            <sl-option value="require_approval"
-              >${this._approvalTool ? 'Always ask' : 'Require approval'}</sl-option
-            >
-            ${
-              isTool
-                ? nothing
-                : html`<sl-option value="notify">Notify</sl-option>`
-            }
-          </sl-select>
+              <sl-radio
+                value="tool"
+                ?disabled=${locked || !this._canManageTools}
+                >Tool call</sl-radio
+              >
+              <sl-radio
+                value="model.request"
+                ?disabled=${locked || !this._canManagePolicies}
+                >Model request</sl-radio
+              >
+              <sl-radio
+                value="model.response"
+                ?disabled=${locked || !this._canManagePolicies}
+                >Model response</sl-radio
+              >
+            </sl-radio-group>
+            ${!this._canManageTools ? html`<p class="model-io-hint">Tool rules require Manage tools permission.</p>` : nothing}
+            ${!this._canManagePolicies ? html`<p class="model-io-hint">Model rules require Manage policies permission.</p>` : nothing}
+            ${!locked && this._targetChosen ? html`<p class="model-io-hint">Changing the target resets this draft.</p>` : nothing}
+            ${this._switchNotice ? html`<p role="status">${this._switchNotice}</p>` : nothing}
+          </div>
           ${
-            form.action === 'notify'
-              ? html`<p class="model-io-hint" data-testid="notify-hint">
-                  The call goes through unchanged. Each match is recorded with a
-                  short excerpt (secrets redacted) and policy owners are told by
-                  email, push or the approval workflow's chat channel, at most
-                  once an hour per rule and user. Later deny or approval rules
-                  still apply.
-                </p>`
-              : nothing
-          }
-        </div>
-
-        ${
-          form.action === 'require_approval'
-            ? html`
-                <div class="form-group">
-                  <label>Approval workflow</label>
+            this._targetChosen
+              ? html`
                   ${
-                    this._approvalPolicies.length === 0
+                    isTool
                       ? html`
-                          <p class="model-io-hint">
-                            No approval workflows yet. Create one before you can
-                            require approval.
-                          </p>
+                          <div class="form-group">
+                            <label>Tool</label>
+                            <sl-select
+                              aria-label="Policy tool"
+                              ?disabled=${Boolean(this._approvalTool || this._editingAccessRule)}
+                              .value=${
+                                form.toolName
+                                  ? encodeURIComponent(form.toolName)
+                                  : ''
+                              }
+                              @sl-change=${(e: any) => {
+                                if (form.toolName) {
+                                  this._scope = '';
+                                  this._customExpression = false;
+                                  this._comparison = {
+                                    field: '',
+                                    operator: '==',
+                                    value: '',
+                                  };
+                                  this._switchNotice =
+                                    'Tool changed. Choose a new scope.';
+                                }
+                                this._patchModelIOForm({
+                                  toolName: decodeURIComponent(e.target.value),
+                                  toolExpression: '',
+                                });
+                              }}
+                            >
+                              ${this._tools
+                                .filter(
+                                  (t) =>
+                                    !t.missing_tool ||
+                                    toolOptionValue(t) === form.toolName
+                                )
+                                .map(
+                                  (tool) =>
+                                    html`<sl-option
+                                      value=${encodeURIComponent(toolOptionValue(tool))}
+                                      >${tool.name}${tool.source === 'mcp' ? ' · ' + tool.source_name : ''}${tool.managed_agent_name ? ' · ' + tool.managed_agent_name : ''}</sl-option
+                                    >`
+                                )}
+                            </sl-select>
+                          </div>
+                          ${
+                            existing.length
+                              ? html`<details>
+                                  <summary>
+                                    Existing decisions (${existing.length})
+                                  </summary>
+                                  <ul>
+                                    ${existing.map((r) => html`<li>${ruleActionLabel(r.action)} ${r.isEnabled ? '' : '(disabled)'} · <code>${r.condition || 'Every call'}</code></li>`)}
+                                  </ul>
+                                </details>`
+                              : nothing
+                          }
                         `
                       : html`
-                          <sl-select
-                            aria-label="Approval workflow"
-                            placeholder="Choose a workflow"
-                            .value=${workflow?.id || ''}
-                            @sl-change=${(event: Event) => {
-                              const id = (event.target as HTMLSelectElement)
-                                .value;
-                              this._patchModelIOForm({
-                                approvalWorkflow:
-                                  this._approvalPolicies.find(
-                                    (item) => item.id === id
-                                  )?.name || '',
-                              });
-                            }}
-                          >
-                            ${this._approvalPolicies.map(
-                              (policy) =>
-                                html`<sl-option value=${policy.id}
-                                  >${policy.name}</sl-option
-                                >`
-                            )}
-                          </sl-select>
+                          <p class="model-io-hint">
+                            ${form.target === 'model.request' ? 'Check the prompt before it reaches the provider.' : 'Check the completion after the provider replies.'}
+                          </p>
+                          ${!form.extraConditions.length ? this._renderPresets() : nothing}
                         `
                   }
-                  <sl-button
-                    size="small"
-                    variant="text"
-                    href=${this._workflowEditorHref(workflow)}
-                    target="_blank"
-                    rel="noopener"
-                  >
-                    ${workflow ? 'Edit workflow' : 'Manage workflows'}
-                    <sl-icon slot="suffix" name="box-arrow-up-right"></sl-icon>
-                  </sl-button>
-                </div>
-              `
-            : ''
-        }
-        ${isTool ? this._renderToolCondition() : this._renderModelCondition()}
-        ${
-          isTool
-            ? ''
-            : html`
-                <div class="form-group">
-                  <label>If a detector times out</label>
-                  <sl-select
-                    aria-label="Detector timeout behavior"
-                    .value=${form.onDetectorTimeout}
-                    @sl-change=${(e: any) =>
-                      this._patchModelIOForm({
-                        onDetectorTimeout: e.target.value,
-                      })}
-                  >
-                    <sl-option value="deny">
-                      Deny the call (fail closed)
-                    </sl-option>
-                    <sl-option value="allow">
-                      Skip this rule and continue
-                    </sl-option>
-                  </sl-select>
-                </div>
-              `
-        }
-        ${
-          warnings.length > 0
-            ? html`
-                <sl-alert variant="warning" open data-testid="rule-warnings">
-                  <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
-                  <ul class="yaml-error-list">
-                    ${warnings.map((warning) => html`<li>${warning}</li>`)}
-                  </ul>
-                </sl-alert>
-              `
-            : ''
-        }
-        ${
-          this._ruleDialogError
-            ? html`
-                <sl-alert variant="danger" open data-testid="rule-dialog-error">
-                  <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
-                  ${
-                    this._ruleDialogError instanceof DuplicateAccessRuleError
-                      ? html`${this._ruleDialogError.message}
-                          <a href=${this._ruleDialogError.href}
-                            >Open existing rule</a
-                          >`
-                      : this._ruleDialogError
-                  }
-                </sl-alert>
-              `
-            : ''
-        }
+                  <div class="form-group">
+                    <label>2. Decision</label>
+                    <sl-select
+                      aria-label="Policy action"
+                      .value=${form.action}
+                      @sl-change=${(e: any) =>
+                        this._patchModelIOForm({
+                          action: e.target.value,
+                          ...(!isTool &&
+                          !this._editingModelIOId &&
+                          !form.idTouched
+                            ? {
+                                id: this._suggestId(
+                                  `${e.target.value.replace('_', '-')}-${form.target.replace('.', '-')}`
+                                ),
+                              }
+                            : {}),
+                          ...(!form.extraConditions.length &&
+                          e.target.value !== 'redact'
+                            ? { redactUpstream: false }
+                            : {}),
+                          ...(!form.extraConditions.length &&
+                          e.target.value !== 'require_approval'
+                            ? { approvalWorkflow: '' }
+                            : {}),
+                        })}
+                    >
+                      <sl-option value="allow"
+                        >${this._approvalTool ? 'Allow next time' : 'Allow'}</sl-option
+                      >
+                      <sl-option value="deny">Deny</sl-option>
+                      <sl-option value="require_approval"
+                        >${this._approvalTool ? 'Always ask' : 'Require approval'}</sl-option
+                      >
+                      ${
+                        isTool
+                          ? nothing
+                          : html`<sl-option value="notify">Notify</sl-option
+                              ><sl-option value="redact">Redact</sl-option>`
+                      }
+                    </sl-select>
+                    ${form.action !== 'notify' ? html`<p class="model-io-hint">${ruleActionMeta(form.action).description}</p>` : nothing}
+                    ${
+                      !isTool &&
+                      form.target === 'model.request' &&
+                      (form.action === 'redact' ||
+                        form.extraConditions.some((c) => c.action === 'redact'))
+                        ? html`<sl-checkbox
+                              class="redact-upstream"
+                              data-testid="redact-upstream"
+                              ?checked=${form.redactUpstream}
+                              @sl-change=${(e: any) => this._patchModelIOForm({ redactUpstream: e.target.checked })}
+                              >Also rewrite the request sent to the
+                              provider</sl-checkbox
+                            >
+                            <p class="model-io-hint">
+                              ${
+                                form.detectClassifier
+                                  ? 'Required for classifier redaction. Preloop replaces whole flagged segments before sending the request to the provider.'
+                                  : 'When off, the provider gets the original prompt. Only stored copies are redacted.'
+                              }
+                            </p>`
+                        : nothing
+                    }
+                    ${
+                      form.action === 'notify'
+                        ? html`<p
+                            class="model-io-hint"
+                            data-testid="notify-hint"
+                          >
+                            The call goes through unchanged. Each match is
+                            recorded with a short excerpt (secrets redacted) and
+                            policy owners are told by email, push or the
+                            approval workflow's chat channel, at most once an
+                            hour per rule and user. Later deny or approval rules
+                            still apply.
+                          </p>`
+                        : nothing
+                    }
+                  </div>
 
-        <sl-button slot="footer" @click=${this.closeModelIODialog}>
+                  ${
+                    form.action === 'require_approval'
+                      ? html`
+                          <div class="form-group">
+                            <label>Approval workflow</label>
+                            ${
+                              this._approvalPolicies.length === 0
+                                ? html`
+                                    <p class="model-io-hint">
+                                      No approval workflows yet. Create one
+                                      before you can require approval.
+                                    </p>
+                                  `
+                                : html`
+                                    <sl-select
+                                      aria-label="Approval workflow"
+                                      placeholder=${this._approvalPolicies.find((w) => w.is_default)?.name || 'Choose a workflow'}
+                                      .value=${workflow?.id || ''}
+                                      @sl-change=${(event: Event) => {
+                                        const id = (
+                                          event.target as HTMLSelectElement
+                                        ).value;
+                                        this._patchModelIOForm({
+                                          approvalWorkflow:
+                                            this._approvalPolicies.find(
+                                              (item) => item.id === id
+                                            )?.name || '',
+                                        });
+                                      }}
+                                    >
+                                      ${this._approvalPolicies.map(
+                                        (policy) =>
+                                          html`<sl-option value=${policy.id}
+                                            >${policy.name}</sl-option
+                                          >`
+                                      )}
+                                    </sl-select>
+                                  `
+                            }
+                            <sl-button
+                              size="small"
+                              variant="text"
+                              href=${this._workflowEditorHref(workflow)}
+                              target="_blank"
+                              rel="noopener"
+                            >
+                              ${workflow ? 'Edit workflow' : 'Manage workflows'}
+                              <sl-icon
+                                slot="suffix"
+                                name="box-arrow-up-right"
+                              ></sl-icon>
+                            </sl-button>
+                          </div>
+                        `
+                      : ''
+                  }
+                  <div class="form-group">
+                    ${ruleScope(this._scope, (scope) => this._chooseScope(scope), '3. Scope')}
+                    ${this._scope === 'every' ? html`<p class="model-io-hint">No condition limits this rule.</p>` : nothing}
+                  </div>
+                  ${this._scope === 'matching' && isTool ? this._renderToolCondition() : !isTool && this._scope ? this._renderModelCondition() : nothing}
+                  ${
+                    isTool
+                      ? ''
+                      : html`
+                          <div class="form-group">
+                            <sl-input
+                              label="Rule ID"
+                              aria-label="Policy ID"
+                              .value=${form.id}
+                              ?disabled=${Boolean(this._editingModelIOId)}
+                              @sl-input=${(e: any) => this._patchModelIOForm({ id: e.target.value, idTouched: true })}
+                            ></sl-input>
+                          </div>
+                          <div class="form-group">
+                            <label>If a detector times out</label>
+                            <sl-select
+                              aria-label="Detector timeout behavior"
+                              .value=${form.onDetectorTimeout}
+                              @sl-change=${(e: any) =>
+                                this._patchModelIOForm({
+                                  onDetectorTimeout: e.target.value,
+                                })}
+                            >
+                              <sl-option value="deny">
+                                Deny the call (fail closed)
+                              </sl-option>
+                              <sl-option value="allow">
+                                Skip this rule and continue
+                              </sl-option>
+                            </sl-select>
+                          </div>
+                        `
+                  }
+                  ${
+                    warnings.length > 0
+                      ? html`
+                          <sl-alert
+                            variant="warning"
+                            open
+                            data-testid="rule-warnings"
+                          >
+                            <sl-icon
+                              slot="icon"
+                              name="exclamation-triangle"
+                            ></sl-icon>
+                            <ul class="yaml-error-list">
+                              ${warnings.map((warning) => html`<li>${warning}</li>`)}
+                            </ul>
+                          </sl-alert>
+                        `
+                      : ''
+                  }
+                  ${this._sampleRule()}
+                `
+              : nothing
+          }
+          ${
+            this._ruleDialogError
+              ? html`
+                  <sl-alert
+                    variant="danger"
+                    open
+                    data-testid="rule-dialog-error"
+                    @sl-after-show=${(e: Event) => (e.currentTarget as HTMLElement).scrollIntoView({ block: 'nearest' })}
+                  >
+                    <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
+                    ${
+                      this._ruleDialogError instanceof DuplicateAccessRuleError
+                        ? html`${this._ruleDialogError.message}
+                            <a href=${this._ruleDialogError.href}
+                              >Open existing rule</a
+                            >`
+                        : this._ruleDialogError
+                    }
+                  </sl-alert>
+                `
+              : ''
+          }
+        </div>
+        <div slot="footer" class="rule-review" aria-live="polite">
+          ${problem || this._reviewRule()}
+          ${!problem && !form.enabled ? 'This rule is disabled.' : ''}
+        </div>
+        <sl-button
+          slot="footer"
+          ?disabled=${this._savingModelIO}
+          @click=${this.closeModelIODialog}
+        >
           Cancel
         </sl-button>
         <sl-button
           slot="footer"
           variant="primary"
           ?loading=${this._savingModelIO}
-          ?disabled=${form.ruleType === 'model' && !form.id.trim()}
+          ?disabled=${Boolean(problem) || this._savingModelIO}
           @click=${() => this.saveModelIORule()}
         >
           Save
         </sl-button>
       </sl-dialog>
     `;
+  }
+
+  private _updateComparison(patch: Partial<Comparison>) {
+    this._comparison = { ...this._comparison, ...patch };
+    this._patchModelIOForm({
+      toolExpression: comparisonExpression(this._comparison),
+    });
+  }
+
+  private _renderPresets() {
+    const form = this._modelIOForm;
+    return html`<details open class="form-group">
+      <summary>Start from a preset</summary>
+      <p class="model-io-hint">
+        A preset replaces the decision, detectors and condition.
+      </p>
+      <div class="preset-list" data-testid="rule-presets">
+        ${MODEL_IO_PRESETS.filter((p) => p.target === form.target).map(
+          (preset) => {
+            const selected =
+              form.conditionMode === 'preset' &&
+              form.presetId === preset.id &&
+              form.action === preset.action &&
+              form.detectPii === preset.detectPii &&
+              form.detectInjection === preset.detectInjection &&
+              form.detectModeration === preset.detectModeration &&
+              !form.detectClassifier;
+            return html`<button
+              type="button"
+              class="preset-card ${selected ? 'selected' : ''}"
+              aria-pressed=${String(selected)}
+              data-preset=${preset.id}
+              @click=${() => this._applyPreset(preset.id)}
+            >
+              <span class="preset-label"
+                >${selected ? '✓ ' : ''}${preset.label}</span
+              >
+              <span class="preset-summary">${preset.summary}</span>
+            </button>`;
+          }
+        )}
+      </div>
+    </details>`;
   }
 
   private _renderToolCondition() {
@@ -3659,26 +4135,65 @@ export class PoliciesView extends LitElement {
               ><code>${condition.expression}</code></sl-checkbox
             >`
         )}
-        <sl-textarea
-          aria-label="Policy expression"
-          ?readonly=${Boolean(this._argumentConditions.length)}
-          rows="2"
-          placeholder="Leave empty to apply to every call to this tool"
-          .value=${form.toolExpression}
-          @sl-input=${(e: any) =>
-            this._patchModelIOForm({ toolExpression: e.target.value })}
-        ></sl-textarea>
-        <p class="model-io-hint">
-          ${
-            tool?.free_form_code
-              ? 'Leave the condition empty to match every call.'
-              : html`Simple matches a field, for example
-                  <code>session.id != ''</code>. CEL can call methods and
-                  combine checks, for example
-                  <code>args.command.contains("rm")</code>. An empty condition
-                  applies to every call to this tool.`
-          }
-        </p>
+        ${
+          !this._customExpression && !this._argumentConditions.length
+            ? html`
+                <div class="comparison">
+                  <sl-input
+                    label="Argument"
+                    placeholder="project"
+                    .value=${this._comparison.field}
+                    @sl-input=${(e: any) => this._updateComparison({ field: e.target.value })}
+                  ></sl-input>
+                  <sl-select
+                    label="Operator"
+                    .value=${this._comparison.operator}
+                    @sl-change=${(e: any) => this._updateComparison({ operator: e.target.value })}
+                  >
+                    <sl-option value="==">equals</sl-option>
+                    <sl-option value="!=">does not equal</sl-option>
+                    <sl-option value="contains">contains</sl-option>
+                  </sl-select>
+                  <sl-input
+                    label="Text value"
+                    placeholder="example"
+                    .value=${this._comparison.value}
+                    @sl-input=${(e: any) => this._updateComparison({ value: e.target.value })}
+                  ></sl-input>
+                </div>
+                <p class="model-io-hint">
+                  Compare a top-level argument with text. Use CEL for numbers,
+                  nested fields or multiple checks.
+                </p>
+                ${form.toolExpression ? html`<code>${form.toolExpression}</code> <sl-copy-button .value=${form.toolExpression}></sl-copy-button>` : nothing}
+                <sl-button
+                  size="small"
+                  variant="text"
+                  @click=${() => {
+                    this._customExpression = true;
+                  }}
+                  >Edit expression</sl-button
+                >
+              `
+            : html` <sl-textarea
+                  aria-label="Policy expression"
+                  label="Condition expression"
+                  ?readonly=${Boolean(this._argumentConditions.length)}
+                  rows="2"
+                  .value=${form.toolExpression}
+                  @sl-input=${(e: any) =>
+                    this._patchModelIOForm({ toolExpression: e.target.value })}
+                ></sl-textarea>
+                <details>
+                  <summary>Expression examples</summary>
+                  <p class="model-io-hint">
+                    Simple matches a field, for example
+                    <code>session.id != ''</code>. CEL combines checks and calls
+                    methods such as
+                    <code>args.project.contains("example")</code>.
+                  </p>
+                </details>`
+        }
       </div>
     `;
   }
@@ -3708,93 +4223,70 @@ export class PoliciesView extends LitElement {
     };
 
     return html`
-      <div class="form-group">
-        <label>When should it fire?</label>
-
-        <sl-radio-group
-          aria-label="Condition mode"
-          data-testid="condition-mode"
-          .value=${form.conditionMode}
-          @sl-change=${(e: any) => this._setConditionMode(e.target.value)}
-        >
-          <sl-radio value="preset">Start from a preset</sl-radio>
-          <sl-radio value="custom">Write my own condition</sl-radio>
-        </sl-radio-group>
-      </div>
-
       ${
-        usePreset
-          ? html`
-              <div class="preset-list" data-testid="rule-presets">
-                ${MODEL_IO_PRESETS.map(
-                  (preset) => html`
-                    <button
-                      type="button"
-                      class="preset-card ${
-                        form.presetId === preset.id ? 'selected' : ''
-                      }"
-                      data-preset=${preset.id}
-                      @click=${() => this._applyPreset(preset.id)}
+        this._scope !== 'matching'
+          ? nothing
+          : usePreset
+            ? html`
+                <div class="form-group">
+                  <label>Condition</label>
+                  <code>${form.expression}</code>
+                  <sl-copy-button .value=${form.expression}></sl-copy-button>
+                  <sl-button
+                    size="small"
+                    variant="text"
+                    @click=${() => this._setConditionMode('custom')}
+                    >Edit expression</sl-button
+                  >
+                </div>
+              `
+            : html`
+                <div class="form-group">
+                  <sl-textarea
+                    label="Condition expression"
+                    aria-label="Condition expression"
+                    rows="2"
+                    data-testid="condition-expression"
+                    placeholder="pii.found == true"
+                    .value=${form.expression}
+                    @sl-input=${(e: any) =>
+                      this._patchModelIOForm({ expression: e.target.value })}
+                  ></sl-textarea>
+                  <details>
+                    <summary>Examples and expression language</summary>
+                    <p class="model-io-hint">
+                      Reads detector facts and request attributes, for example
+                      <code>injection.score &gt; 0.7</code>,
+                      <code>moderation.flagged == true</code>,
+                      <code>model.name == 'example-approved-model'</code>, or
+                      <code>session.id != ''</code>.
+                    </p>
+                    <label>Condition language</label>
+                    <sl-select
+                      aria-label="Condition type"
+                      data-testid="condition-type"
+                      .value=${form.conditionType}
+                      @sl-change=${(e: any) =>
+                        this._patchModelIOForm({
+                          conditionType: e.target.value,
+                        })}
                     >
-                      <span class="preset-label">${preset.label}</span>
-                      <span class="preset-summary">${preset.summary}</span>
-                      <span class="preset-meta">
-                        ${preset.target} &middot;
-                        ${ruleActionLabel(preset.action)} &middot;
-                        <code>${preset.expression}</code>
-                      </span>
-                    </button>
-                  `
-                )}
-              </div>
-              <p class="model-io-hint">
-                The preset sets the detectors and the condition below. Switch to
-                "Write my own condition" to change the expression.
-              </p>
-            `
-          : html`
-              <div class="form-group">
-                <sl-textarea
-                  aria-label="Condition expression"
-                  rows="2"
-                  data-testid="condition-expression"
-                  placeholder="pii.found == true"
-                  .value=${form.expression}
-                  @sl-input=${(e: any) =>
-                    this._patchModelIOForm({ expression: e.target.value })}
-                ></sl-textarea>
-                <p class="model-io-hint">
-                  Reads detector facts and request attributes, for example
-                  <code>injection.score &gt; 0.7</code>,
-                  <code>moderation.flagged == true</code>,
-                  <code>model.name == 'example-approved-model'</code>, or
-                  <code>session.id != ''</code>.
-                </p>
-              </div>
-              <div class="form-group">
-                <label>Condition language</label>
-                <sl-select
-                  aria-label="Condition type"
-                  data-testid="condition-type"
-                  .value=${form.conditionType}
-                  @sl-change=${(e: any) =>
-                    this._patchModelIOForm({ conditionType: e.target.value })}
-                >
-                  <sl-option value="auto">
-                    Detect automatically (recommended)
-                  </sl-option>
-                  <sl-option value="simple">Simple comparison</sl-option>
-                  <sl-option value="cel">CEL expression</sl-option>
-                </sl-select>
-                <p class="model-io-hint">
-                  Simple reads comparisons such as
-                  <code>pii.found == true</code>. Pick CEL when the expression
-                  uses <code>contains(...)</code>, <code>in</code>, indexing, or
-                  anything the automatic check reads as simple but the server
-                  rejects.
-                </p>
-              </div>
-            `
+                      <sl-option value="auto">
+                        Detect automatically (recommended)
+                      </sl-option>
+                      <sl-option value="simple">Simple comparison</sl-option>
+                      <sl-option value="cel">CEL expression</sl-option>
+                    </sl-select>
+                    <p class="model-io-hint">
+                      Simple reads comparisons such as
+                      <code>pii.found == true</code>. Pick CEL when the
+                      expression uses <code>contains(...)</code>,
+                      <code>in</code>, indexing, or anything the automatic check
+                      reads as simple but the server rejects.
+                    </p>
+                  </details>
+                </div>
+              `
       }
 
       <div class="form-group">
@@ -3828,19 +4320,22 @@ export class PoliciesView extends LitElement {
             ? this._renderClassifierPicker()
             : nothing
         }
-        <ul class="detector-facts">
-          ${DETECTOR_FACTS.map(
-            (detector) => html`
-              <li>
-                <strong>${detector.label}</strong> produces
-                ${detector.facts.map(
-                  (fact, index) =>
-                    html`${index > 0 ? ', ' : ''}<code>${fact}</code>`
-                )}
-              </li>
-            `
-          )}
-        </ul>
+        <details>
+          <summary>Available detector facts</summary>
+          <ul class="detector-facts">
+            ${DETECTOR_FACTS.map(
+              (detector) => html`
+                <li>
+                  <strong>${detector.label}</strong> produces
+                  ${detector.facts.map(
+                    (fact, index) =>
+                      html`${index > 0 ? ', ' : ''}<code>${fact}</code>`
+                  )}
+                </li>
+              `
+            )}
+          </ul>
+        </details>
         ${
           form.extraConditions.length > 0
             ? html`
@@ -4935,6 +5430,7 @@ defaults:
                 <sl-button
                   size="small"
                   variant="primary"
+                  ?disabled=${this._loading || !this._canManagePolicies}
                   @click=${this._openGenerateDialog}
                 >
                   <sl-icon slot="prefix" name="magic"></sl-icon>
@@ -4942,6 +5438,7 @@ defaults:
                 </sl-button>
                 <sl-button
                   size="small"
+                  ?disabled=${this._loading || (!this._canManageTools && !this._canManagePolicies)}
                   @click=${() => this.openModelIODialog()}
                 >
                   <sl-icon slot="prefix" name="plus-lg"></sl-icon>

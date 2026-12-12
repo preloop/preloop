@@ -8007,7 +8007,7 @@ export async function deleteAccessRule(ruleId: string): Promise<void> {
 export interface ModelIOCondition {
   expression: string;
   /** `notify` is model I/O only: record and tell policy owners, never block. */
-  action: 'allow' | 'deny' | 'require_approval' | 'notify';
+  action: 'allow' | 'deny' | 'require_approval' | 'notify' | 'redact';
   condition_type?: 'simple' | 'cel';
   description?: string | null;
 }
@@ -10670,6 +10670,7 @@ export async function getHostedModels(): Promise<HostedModelCatalog> {
 }
 
 export interface PolicyEvaluationResult {
+  model_decision?: string | null;
   decision: string;
   matched_rule: string | null;
   description?: string;

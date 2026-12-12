@@ -10,6 +10,58 @@ describe('policy simulator', () => {
     localStorage.removeItem('accessToken');
   });
 
+  it('cannot present a classifier fallback as a sample decision', async () => {
+    const fetch = sinon.stub(window, 'fetch');
+    const rule = {
+      target: 'model.request',
+      id: 'classifier',
+      detectors: { classifier: { name: 'sample' } },
+      conditions: [{ action: 'deny', expression: 'classifier.flagged' }],
+    };
+    const el = await fixture<PolicySimulator>(
+      html`<policy-simulator .draftModel=${rule}></policy-simulator>`
+    );
+    expect(el.textContent).to.contain(
+      'Samples are unavailable for classifier rules'
+    );
+    expect(el.querySelector('sl-button')).not.to.exist;
+    await (el as any)._simulate();
+    expect(fetch.called).to.be.false;
+  });
+
+  it('tests a model response in isolation and clears the result on a changed sample', async () => {
+    const fetch = sinon
+      .stub(window, 'fetch')
+      .resolves(
+        new Response(
+          JSON.stringify({ decision: 'allow', model_decision: 'deny' })
+        )
+      );
+    const rule = {
+      target: 'model.response',
+      id: 'review',
+      conditions: [{ action: 'deny', expression: 'true' }],
+    };
+    const el = await fixture<PolicySimulator>(
+      html`<policy-simulator .draftModel=${rule}></policy-simulator>`
+    );
+    const input = el.querySelector<any>('sl-textarea')!;
+    input.value = 'Example response';
+    input.dispatchEvent(new Event('sl-input'));
+    await (el as any)._simulate();
+    await el.updateComplete;
+    expect(fetch.calledOnce).to.be.true;
+    expect(fetch.firstCall.args[0]).to.contain('/policies/evaluate');
+    const body = JSON.parse(fetch.firstCall.args[1]!.body as string);
+    expect(body.model_target).to.equal('model.response');
+    expect(JSON.parse(body.draft_yaml).model_io).to.deep.equal([rule]);
+    expect(el.textContent).to.contain('Model decision · Deny');
+    input.value = 'Another response';
+    input.dispatchEvent(new Event('sl-input'));
+    await el.updateComplete;
+    expect(el.textContent).not.to.contain('Model decision');
+  });
+
   it('submits an unsaved rule and reports condition errors in light DOM', async () => {
     const response = {
       decision: 'require_approval',
