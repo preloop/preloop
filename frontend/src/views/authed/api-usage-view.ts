@@ -1,3 +1,15 @@
+import { historyStateForNavigation } from '../../utils/in-app-history';
+import {
+  customDates,
+  investigationClock,
+  investigationHref,
+  InvestigationPosition,
+  investigationStyles,
+  requestScope,
+  retainedWindow,
+  type RequestScope,
+} from './cost-investigation';
+import { parseDigestLink, type DigestPeriod } from '../../utils/digest-period';
 import { REST_API_PREFIX } from '../../api-path';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { parseUTCDate } from '../../utils/date';
@@ -22,6 +34,8 @@ import '../../components/time-range-select.ts';
 import '../../components/history-cutoff-row.ts';
 import {
   fetchWithAuth,
+  getAccountAgent,
+  getAccountDetails,
   getAccountGatewayUsageSearch,
   getAccountGatewayUsageSummary,
   getAccountRateLimitReport,
@@ -73,6 +87,7 @@ import {
   resolveTimeRange,
   ceilToMinute,
   timeRangeShortLabel,
+  timeRangeComparisonLabel,
   type TimeRangeKey,
 } from '../../utils/time-range';
 
@@ -81,6 +96,10 @@ import {
 // `utils/time-range`, so "30d" here is the same 30 days Cost and the model
 // detail page ask the server for.
 const DATE_RANGE_OPTIONS: Array<{ value: TimeRangeKey; label: string }> = [
+  { value: 'today', label: 'Today' },
+  { value: 'this-week', label: 'This week' },
+  { value: 'this-month', label: 'This month' },
+  { value: 'last-month', label: 'Last month' },
   { value: 'last-24h', label: '24h' },
   { value: 'last-7', label: '7d' },
   { value: 'last-30', label: '30d' },
@@ -203,6 +222,7 @@ export class ApiUsageView extends LitElement {
   });
 
   static styles = [
+    investigationStyles,
     tableScrollStyles,
     unsafeCSS(consoleStyles),
     listTableStyles,
@@ -234,12 +254,13 @@ export class ApiUsageView extends LitElement {
       }
 
       .toolbar time-range-select {
-        --time-range-select-width: 110px;
+        --time-range-select-width: 140px;
       }
 
       /* The window the numbers cover, restated beside the control that chose
          it, because the sibling pages used to disagree about "30 days". */
       .range-window {
+        overflow-wrap: anywhere;
         color: var(--sl-color-neutral-600);
         font-size: var(--sl-font-size-small);
         font-variant-numeric: tabular-nums;
@@ -539,6 +560,8 @@ export class ApiUsageView extends LitElement {
       }
 
       .search-list {
+        max-height: min(60vh, 36rem);
+        overflow: auto;
         display: flex;
         flex-direction: column;
       }
@@ -632,11 +655,52 @@ export class ApiUsageView extends LitElement {
   connectedCallback() {
     super.connectedCallback();
 
-    this.selectedRange = this.rangeFromLocation();
-    this.rangeChosenByUser = false;
+    this.readInvestigation();
     window.addEventListener('popstate', this.restoreRangeFromLocation);
-    void this.loadSummary();
     void this.loadHistoryWindow();
+  }
+
+  private clock = ceilToMinute();
+  private readonly position = new InvestigationPosition(this);
+  @state() private scope: RequestScope = {};
+  @state() private period: DigestPeriod | null = null;
+  @state() private verified = false;
+  private agentPrincipal?: Promise<string>;
+
+  private readInvestigation(chosen = false): void {
+    this.position.restore();
+    this.clock = investigationClock();
+    this.scope = requestScope();
+    this.agentPrincipal = undefined;
+    this.period = parseDigestLink(location.search).period;
+    this.applyRange(this.rangeFromLocation(), chosen);
+  }
+
+  private savePosition = (): void => {
+    this.position.save(this.selectedRange, this.clock, this.period);
+  };
+
+  private investigate = (period: DigestPeriod): void => {
+    this.savePosition();
+    this.position.pushPeriod(period);
+    this.readInvestigation(true);
+  };
+
+  private setScope(scope: RequestScope): void {
+    this.savePosition();
+    history.pushState(historyStateForNavigation('push'), '', location.href);
+    replaceListFilters({
+      agent: null,
+      model: null,
+      provider: null,
+      flow: null,
+      ...scope,
+    });
+    this.scope = requestScope();
+    void this.loadSearchResults();
+    this.renderRoot
+      .querySelector('.usage-search')
+      ?.scrollIntoView({ block: 'center' });
   }
 
   private rangeFromLocation(): TimeRangeKey {
@@ -651,8 +715,7 @@ export class ApiUsageView extends LitElement {
 
   private readonly restoreRangeFromLocation = () => {
     if (window.location.pathname !== '/console/cost/gateway') return;
-    const range = this.rangeFromLocation();
-    if (range !== this.selectedRange) this.applyRange(range, false);
+    this.readInvestigation();
   };
 
   /**
@@ -664,6 +727,7 @@ export class ApiUsageView extends LitElement {
   }
 
   disconnectedCallback() {
+    this.position.stop();
     window.removeEventListener('popstate', this.restoreRangeFromLocation);
     if (this.searchDebounce) {
       clearTimeout(this.searchDebounce);
@@ -676,7 +740,8 @@ export class ApiUsageView extends LitElement {
 
   /** The selected window, in the shape the gateway endpoints take. */
   private rangeParams(): GatewayUsageSummaryParams {
-    const range = resolveTimeRange(this.selectedRange, ceilToMinute());
+    if (this.period) return { ...this.period };
+    const range = resolveTimeRange(this.selectedRange, this.clock);
     const params: GatewayUsageSummaryParams = {};
 
     if (range.startDate) {
@@ -691,6 +756,7 @@ export class ApiUsageView extends LitElement {
   }
 
   private async exportUsage(): Promise<void> {
+    if (!this.verified) return;
     this.exportingUsage = true;
     try {
       const range = this.rangeParams();
@@ -731,13 +797,34 @@ export class ApiUsageView extends LitElement {
     this.loading = true;
     this.error = null;
 
+    this.verified = false;
+    this.summary = null;
+    this.searchResults = null;
+    this.searchError = null;
+    this.previousSummary = null;
+    this.rateLimitReport = null;
+    const link = parseDigestLink(location.search);
+    if (link.error) {
+      this.error = 'Invalid account or date range. Choose a new period.';
+      this.loading = false;
+      return;
+    }
+    if (link.accountId) {
+      const account = await getAccountDetails().catch(() => null);
+      if (generation !== this.summaryLoadGeneration) return;
+      if (account?.id?.toLowerCase() !== link.accountId) {
+        this.error = 'Cannot verify this digest for the active account.';
+        this.loading = false;
+        return;
+      }
+    }
+    this.verified = true;
     const previousRange = resolvePreviousTimeRange(
       this.selectedRange,
-      ceilToMinute()
+      this.clock
     );
-    this.previousSummary = null;
     // The comparison needs totals only and can arrive after current usage.
-    if (previousRange.startDate) {
+    if (!this.period && previousRange.startDate) {
       void getAccountGatewayUsageSummary({
         startDate: previousRange.startDate,
         endDate: previousRange.endDate ?? undefined,
@@ -753,7 +840,6 @@ export class ApiUsageView extends LitElement {
     try {
       const params = this.rangeParams();
       void this.loadSearchResults();
-      this.rateLimitReport = null;
       void getAccountRateLimitReport(params)
         .then((report) => {
           if (generation === this.summaryLoadGeneration)
@@ -788,7 +874,6 @@ export class ApiUsageView extends LitElement {
           ? error.message
           : 'Failed to load gateway usage summary';
       this.summary = null;
-      this.searchResults = null;
       this.rateLimitReport = null;
       this.previousSummary = null;
     } finally {
@@ -801,8 +886,24 @@ export class ApiUsageView extends LitElement {
     const range = DATE_RANGE_OPTIONS.find(
       (option) => option.value === value
     )?.value;
-    if (!range || range === this.selectedRange) return;
-    replaceListFilters({ range });
+    if (
+      !range ||
+      (range === this.selectedRange && !this.period && this.verified)
+    )
+      return;
+    if (this.period) {
+      this.savePosition();
+      history.pushState(historyStateForNavigation('push'), '', location.href);
+    }
+    replaceListFilters({
+      range,
+      as_of: null,
+      start_date: null,
+      end_date: null,
+      account_id: null,
+    });
+    this.period = null;
+    this.clock = ceilToMinute();
     this.applyRange(range, true);
   }
 
@@ -811,6 +912,7 @@ export class ApiUsageView extends LitElement {
     this.rangeChosenByUser = chosenByUser;
     // An in-flight search still carries the old window. Bump so its answer
     // cannot overwrite the results this range is about to load.
+    clearTimeout(this.searchDebounce);
     this.searchRequestId++;
     this.searchLoading = false;
     void this.loadSummary();
@@ -823,13 +925,41 @@ export class ApiUsageView extends LitElement {
    * change one list.
    */
   private async loadSearchResults() {
+    if (!this.verified) return;
+    clearTimeout(this.searchDebounce);
+    this.searchResults = null;
+    this.searchError = null;
     // Two searches can be in flight at once, and the slower one must not
     // overwrite the newer answer.
     const request = ++this.searchRequestId;
     this.searchLoading = true;
 
     try {
+      const { model, provider, agent, flow } = this.scope;
+      let runtimePrincipalId: string | undefined;
+      if (agent) {
+        // Attribution also includes bound sessions. Search only accepts
+        // an exact principal, and must never widen on a failed lookup.
+        if (!/^[a-zA-Z0-9_-]+$/.test(agent))
+          throw new Error('Invalid agent filter.');
+        this.agentPrincipal ??= getAccountAgent(agent, {
+          lightweight: true,
+          include: [],
+        }).then(({ agent: identity }) => {
+          if (identity?.id !== agent)
+            throw new Error('Agent identity unavailable.');
+          return identity.session_source_id || identity.id;
+        });
+        runtimePrincipalId = await this.agentPrincipal;
+        if (request !== this.searchRequestId) return;
+        if (!runtimePrincipalId)
+          throw new Error('No matching runtime principal.');
+      }
       const results = await getAccountGatewayUsageSearch({
+        modelAlias: model,
+        providerName: provider,
+        runtimePrincipalId,
+        flowId: flow,
         ...this.rangeParams(),
         query: this.searchQuery.trim() || undefined,
         limit: 10,
@@ -846,6 +976,7 @@ export class ApiUsageView extends LitElement {
       }
       // A failed search says so where the results would be; the numbers above
       // it are still true and stay on screen.
+      this.agentPrincipal = undefined;
       this.searchError =
         error instanceof Error
           ? error.message
@@ -859,6 +990,10 @@ export class ApiUsageView extends LitElement {
   }
 
   private handleSearchQueryChange(event: Event) {
+    ++this.searchRequestId;
+    this.searchLoading = true;
+    this.searchResults = null;
+    this.searchError = null;
     this.searchQuery = (
       event.target as HTMLInputElement & { value: string }
     ).value;
@@ -875,7 +1010,7 @@ export class ApiUsageView extends LitElement {
 
   /** The short form of the selected range, for stat labels ("$ est. · 30d"). */
   private rangeChipLabel(): string {
-    return timeRangeShortLabel(this.selectedRange);
+    return this.period ? 'Custom' : timeRangeShortLabel(this.selectedRange);
   }
 
   /**
@@ -884,7 +1019,14 @@ export class ApiUsageView extends LitElement {
    * page prints is what it was actually given.
    */
   private rangeWindowLabel(): string {
-    const requested = resolveTimeRange(this.selectedRange, ceilToMinute());
+    if (this.period) {
+      const visible = retainedWindow(
+        this.period,
+        this.summary ?? this.searchResults
+      );
+      return `${visible === this.period ? '' : 'Available history · '}${visible.startDate} to ${visible.endDate} (UTC, end exclusive)`;
+    }
+    const requested = this.rangeParams();
     return formatTimeRangeWindow({
       startDate: this.summary?.period_start ?? requested.startDate,
       endDate: this.summary?.period_end ?? requested.endDate,
@@ -897,13 +1039,15 @@ export class ApiUsageView extends LitElement {
    * spend doubled or moved a percent.
    */
   private spendComparisonDetail(): string {
+    if (this.period) return 'Gateway estimate for this interval';
     // "All time" has no window before it to compare against.
-    if (
-      !resolvePreviousTimeRange(this.selectedRange, ceilToMinute()).startDate
-    ) {
+    if (this.selectedRange === 'all') {
       return 'All recorded gateway spend';
     }
-    const previousLabel = `prior ${this.rangeChipLabel()}`;
+    const previousLabel =
+      this.selectedRange === 'last-month'
+        ? 'month before'
+        : timeRangeComparisonLabel(this.selectedRange);
     const current = this.summary?.estimated_cost ?? 0;
     const previous = this.previousSummary?.estimated_cost ?? 0;
     if (!previous || previous <= 0) {
@@ -1434,6 +1578,7 @@ export class ApiUsageView extends LitElement {
             <div class="breakdown-secondary">
               ${model.provider_name || 'Unknown provider'}
             </div>
+            ${model.model_alias ? html`<sl-button size="small" @click=${() => this.setScope({ ...this.scope, model: model.model_alias!, provider: model.provider_name ?? undefined })}>Captured requests</sl-button>` : nothing}
           </div>`,
       },
       {
@@ -1766,7 +1911,7 @@ export class ApiUsageView extends LitElement {
           <sl-icon name="search"></sl-icon>
           <div>
             ${
-              this.searchQuery.trim()
+              this.searchQuery.trim() || Object.keys(this.scope).length
                 ? 'No captured gateway interactions matched this search.'
                 : 'No captured gateway interactions are available yet.'
             }
@@ -1820,7 +1965,7 @@ export class ApiUsageView extends LitElement {
           ${this.formatDateTimeLabel(item.timestamp)} ·
           <token-figures .usage=${item.token_usage}></token-figures> ·
           ${html`<span title=${formatUsdExact(item.estimated_cost)}>${formatUsd(item.estimated_cost)}</span>`}
-          ${item.flow_name ? html` · ${item.flow_name}` : ''}
+          est. ${item.flow_name ? html` · ${item.flow_name}` : ''}
           ${
             item.runtime_principal_name
               ? html` · Principal ${item.runtime_principal_name}`
@@ -1874,29 +2019,56 @@ export class ApiUsageView extends LitElement {
     `;
   }
 
+  private renderSpendLink() {
+    if (!this.verified) return nothing;
+    if (this.selectedRange === 'all' && !this.period)
+      return html`<span class="investigation"
+        >Choose a bounded period to open Spend.</span
+      >`;
+    const params = new URLSearchParams(location.search);
+    const href = investigationHref(
+      'spend',
+      params.get('range') === 'custom' ? 'custom' : this.selectedRange,
+      this.clock,
+      this.period,
+      this.scope,
+      params.get('tab') || (this.scope.model ? 'models' : 'agents')
+    );
+    return html`<a
+      class="investigation"
+      @click=${this.savePosition}
+      href=${href}
+      >Attributed spend →</a
+    >`;
+  }
+
   render() {
     return html`
       <div class="page">
         <view-header
           headerText="Gateway traffic"
-          description="How much went through the gateway, and how close is it to provider rate limits?"
+          description="Gateway totals and CSV cover all requests in the period. Costs are estimates. Search filters only captured interactions."
         ></view-header>
         <div class="toolbar">
           <time-range-select
             ariaLabel="Gateway usage range"
-            .value=${this.selectedRange}
-            .options=${DATE_RANGE_OPTIONS}
+            .value=${this.period ? 'custom' : this.selectedRange}
+            .options=${this.period ? [{ value: 'custom', label: 'Custom' }, ...DATE_RANGE_OPTIONS] : DATE_RANGE_OPTIONS}
             @range-change=${this.handleRangeChange}
           ></time-range-select>
+          ${this.verified ? customDates(this.investigate) : nothing}
           <span class="range-window">${this.rangeWindowLabel()}</span>
           <sl-button
+            ?disabled=${!this.verified}
             data-export-usage
             ?loading=${this.exportingUsage}
             @click=${this.exportUsage}
             title="Export all gateway requests in this date range, without message content"
             >Export usage</sl-button
           >
+          ${this.renderSpendLink()}
           <sl-input
+            ?disabled=${!this.verified}
             class="usage-search"
             label="Search captured interactions"
             placeholder="Search prompts, outputs, or metadata"
@@ -1918,6 +2090,61 @@ export class ApiUsageView extends LitElement {
                 </sl-alert>
               `
             : ''
+        }
+        ${
+          this.verified
+            ? html`
+                ${
+                  Object.keys(this.scope).length
+                    ? html`<div class="investigation">
+                        Requests only ·
+                        ${Object.entries(this.scope)
+                          .map(([key, value]) => key + ' ' + value)
+                          .join(' · ')}
+                        ${this.scope.agent ? ' · Exact runtime principal only. Session attribution may differ.' : ''}
+                        <sl-button
+                          size="small"
+                          @click=${() => this.setScope({})}
+                          >Clear filters</sl-button
+                        >
+                      </div>`
+                    : nothing
+                }
+                <sl-card
+                  class="breakdown-card ${
+                    this.searchLoading ? 'is-updating' : ''
+                  }"
+                  aria-busy=${this.searchLoading ? 'true' : 'false'}
+                >
+                  <div slot="header" class="section-header">
+                    <div class="section-title">
+                      <sl-icon name="search"></sl-icon>
+                      <span>Captured interactions</span>
+                    </div>
+                    <span class="section-subtitle">
+                      ${
+                        this.searchQuery.trim() ||
+                        Object.keys(this.scope).length
+                          ? 'Up to 10 indexed matches · estimates only'
+                          : 'Up to 10 recent indexed requests'
+                      }
+                    </span>
+                  </div>
+                  ${
+                    this.searchQuery.trim() || Object.keys(this.scope).length
+                      ? this.renderSearchResults(this.searchResults)
+                      : html`<collapsible-section
+                          class="interactions-section"
+                          heading="recent interactions"
+                          storage-key="api-usage:interactions"
+                          >${this.renderSearchResults(
+                            this.searchResults
+                          )}</collapsible-section
+                        >`
+                  }
+                </sl-card>
+              `
+            : nothing
         }
         ${
           this.loading && !this.summary
@@ -1943,10 +2170,14 @@ export class ApiUsageView extends LitElement {
                     ${this.renderSummary(this.summary)}
                     <!-- The per-subaccount rollup sits below the KPIs so it
                          never pushes them down the page (#1696). -->
-                    <capability-extension
-                      name="usage-rollup"
-                      .context=${{ range: this.selectedRange }}
-                    ></capability-extension>
+                    ${
+                      !this.period
+                        ? html`<capability-extension
+                            name="usage-rollup"
+                            .context=${{ range: this.selectedRange }}
+                          ></capability-extension>`
+                        : nothing
+                    }
 
                     <sl-card class="breakdown-card">
                       <div slot="header" class="section-header">
@@ -1964,39 +2195,6 @@ export class ApiUsageView extends LitElement {
                         storage-key="api-usage:sessions"
                         >${this.renderSessionBreakdown()}</collapsible-section
                       >
-                    </sl-card>
-
-                    <sl-card
-                      class="breakdown-card ${
-                        this.searchLoading ? 'is-updating' : ''
-                      }"
-                      aria-busy=${this.searchLoading ? 'true' : 'false'}
-                    >
-                      <div slot="header" class="section-header">
-                        <div class="section-title">
-                          <sl-icon name="search"></sl-icon>
-                          <span>Captured interactions</span>
-                        </div>
-                        <span class="section-subtitle">
-                          ${
-                            this.searchQuery.trim()
-                              ? 'Search results from the indexed gateway corpus'
-                              : 'Recent indexed gateway interactions'
-                          }
-                        </span>
-                      </div>
-                      ${
-                        this.searchQuery.trim()
-                          ? this.renderSearchResults(this.searchResults)
-                          : html`<collapsible-section
-                              class="interactions-section"
-                              heading="recent interactions"
-                              storage-key="api-usage:interactions"
-                              >${this.renderSearchResults(
-                                this.searchResults
-                              )}</collapsible-section
-                            >`
-                      }
                     </sl-card>
 
                     <sl-card class="breakdown-card">

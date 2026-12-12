@@ -1,3 +1,14 @@
+import { downloadBlob } from '../../utils/records-format';
+import {
+  customDates,
+  investigationClock,
+  investigationHref,
+  InvestigationPosition,
+  investigationStyles,
+  requestScope,
+  retainedWindow,
+  type RequestScope,
+} from './cost-investigation';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
 import { parseUTCDate } from '../../utils/date';
@@ -117,6 +128,8 @@ const MODEL_PRICING_DOCS_URL =
   'https://docs.preloop.ai/guide/model-price-refresh';
 
 type DateRangePreset =
+  | 'last-24h'
+  | 'last-365'
   | 'today'
   | 'this-week'
   | 'this-month'
@@ -205,6 +218,8 @@ type ImportedConversationThread = {
 
 const COST_DATE_RANGE_STORAGE_KEY = 'preloop.cost.dateRange';
 const DATE_RANGE_PRESETS: DateRangePreset[] = [
+  'last-24h',
+  'last-365',
   'today',
   'this-week',
   'this-month',
@@ -220,12 +235,14 @@ const DATE_RANGE_PRESETS: DateRangePreset[] = [
 // Month-to-date and Projected cards are computed from.
 const DATE_RANGE_OPTIONS: { value: DateRangePreset; label: string }[] = [
   { value: 'today', label: 'Today' },
+  { value: 'last-24h', label: '24h' },
   { value: 'this-week', label: 'This week' },
   { value: 'this-month', label: 'This month' },
   { value: 'last-month', label: 'Last month' },
   { value: 'last-7', label: '7d' },
   { value: 'last-30', label: '30d' },
   { value: 'last-90', label: '90d' },
+  { value: 'last-365', label: '1y' },
 ];
 
 type CostHeadlineSnapshot = Pick<
@@ -276,6 +293,8 @@ export class CostView extends AuthedElement {
   @state() private digestSwitching = false;
   private digestAccountId: string | null = null;
   private readonly restoreUrlPeriod = () => {
+    if (!['/console/cost', '/console/cost/spend'].includes(location.pathname))
+      return;
     this.readUrlPeriod();
     void this.load();
   };
@@ -458,6 +477,7 @@ export class CostView extends AuthedElement {
   }
 
   static styles = [
+    investigationStyles,
     tableScrollStyles,
     [
       consoleDialogStyles,
@@ -494,8 +514,14 @@ export class CostView extends AuthedElement {
           color: var(--sl-color-neutral-600);
         }
 
-        /* Wide enough for "Last month"; the shared control is 96px by default,
-         which is sized for 24h/7d/30d chips. */
+        [data-breakdown] {
+          margin: 0;
+          font: inherit;
+        }
+        [data-breakdown] sl-select {
+          width: 12rem;
+          max-width: 100%;
+        }
         .toolbar time-range-select {
           --time-range-select-width: 140px;
         }
@@ -503,6 +529,7 @@ export class CostView extends AuthedElement {
         /* The window the numbers cover, restated beside the control that chose
          it, plus how fresh they are now that there is no Refresh button. */
         .range-window {
+          overflow-wrap: anywhere;
           color: var(--sl-color-neutral-600);
           font-size: var(--sl-font-size-small);
           font-variant-numeric: tabular-nums;
@@ -879,6 +906,10 @@ export class CostView extends AuthedElement {
           font-style: italic;
         }
 
+        .analytics-table-wrap a.investigation {
+          display: inline-flex;
+          white-space: nowrap;
+        }
         .analytics-table-wrap {
           overflow-x: auto;
         }
@@ -998,7 +1029,15 @@ export class CostView extends AuthedElement {
     );
   }
 
+  private clock = ceilToMinute();
+  private readonly position = new InvestigationPosition(this);
+  @state() private scope: RequestScope = {};
+  @state() private custom = false;
+
   private readUrlPeriod() {
+    this.position.restore();
+    this.clock = investigationClock();
+    this.scope = requestScope();
     const link = parseDigestLink(window.location.search);
     this.digestPeriod = link.period;
     this.digestAccountId = link.accountId;
@@ -1011,12 +1050,19 @@ export class CostView extends AuthedElement {
     this.selectedRange =
       DATE_RANGE_PRESETS.find((preset) => preset === range) ??
       this.loadStoredDateRange();
+    this.custom = !!link.period && params.get('range') === 'custom';
     const tab = params.get('tab');
     this.activeTab = tab && CostView.LINKABLE_TABS.has(tab) ? tab : 'agents';
     this.summary = null;
+    this.focusBreakdown = !!tab && !this.requestedPanel;
+    void this.updateComplete.then(() => {
+      const group = this.renderRoot.querySelector('sl-tab-group');
+      group?.show(this.activeTab);
+    });
   }
 
   disconnectedCallback() {
+    this.position.stop();
     ++this.loadGeneration;
     this.pendingHealth = undefined;
     this.unsubscribeSnapshotReset?.();
@@ -1032,6 +1078,12 @@ export class CostView extends AuthedElement {
    * with no hint where to look.
    */
   protected updated(): void {
+    if (this.focusBreakdown && this.requestedPeriod) {
+      this.focusBreakdown = false;
+      this.renderRoot
+        .querySelector<HTMLElement>('[data-breakdown]')
+        ?.focus({ preventScroll: true });
+    }
     if (
       this.loading ||
       !this.requestedPanel ||
@@ -1048,6 +1100,7 @@ export class CostView extends AuthedElement {
     target.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 
+  private focusBreakdown = false;
   private requestedPanel: string | null = null;
 
   private loadStoredDateRange(): DateRangePreset {
@@ -1067,7 +1120,7 @@ export class CostView extends AuthedElement {
    */
   private getDateParams(
     range: DateRangePreset = this.selectedRange,
-    now: Date = new Date()
+    now: Date = this.clock
   ): DateRangeParams {
     if (this.digestPeriod) return { ...this.digestPeriod };
     const window = resolveTimeRange(range, now);
@@ -1079,7 +1132,7 @@ export class CostView extends AuthedElement {
 
   private getPreviousDateParams(
     range: DateRangePreset,
-    now: Date = new Date()
+    now: Date = this.clock
   ): DateRangeParams {
     const window = resolvePreviousTimeRange(range, now);
     return {
@@ -1189,7 +1242,9 @@ export class CostView extends AuthedElement {
         '',
         withoutDigestPeriod(window.location.href)
       );
-    replaceListFilters({ range: value });
+    this.custom = false;
+    this.clock = ceilToMinute();
+    replaceListFilters({ range: value, as_of: null });
     this.selectedRange = value;
     this.previousRangeSummary = null;
     this.persistDateRange(value);
@@ -1200,7 +1255,11 @@ export class CostView extends AuthedElement {
     range: DateRangePreset,
     period: DateRangeParams
   ): string {
-    if (this.digestPeriod || range === 'last-month') {
+    if (
+      this.digestPeriod ||
+      new URLSearchParams(location.search).has('as_of') ||
+      range === 'last-month'
+    ) {
       return JSON.stringify([
         this.digestPeriod ? 'digest' : range,
         period.startDate,
@@ -1224,7 +1283,7 @@ export class CostView extends AuthedElement {
     // rounded up to the minute so loads within a minute ask the same window
     // and share the server's and this tab's cached answers. Rounding up
     // never leaves out a request that already happened.
-    const now = ceilToMinute(new Date());
+    const now = this.clock;
     const period = this.getDateParams(range, now);
     this.loading = true;
     this.error = null;
@@ -1328,7 +1387,7 @@ export class CostView extends AuthedElement {
       this.summary = summary;
       this.readyBreakdowns = new Set();
       this.currentPeriod = this.digestPeriod
-        ? { ...period }
+        ? retainedWindow(period, summary)
         : {
             startDate: summary.period_start,
             endDate: summary.period_end,
@@ -1817,7 +1876,9 @@ export class CostView extends AuthedElement {
    */
   private rangeChipLabel(): string {
     return this.digestPeriod
-      ? 'Digest period'
+      ? this.custom
+        ? 'Custom'
+        : 'Digest period'
       : timeRangeShortLabel(this.renderedRange ?? this.selectedRange);
   }
 
@@ -1828,8 +1889,16 @@ export class CostView extends AuthedElement {
    * actually given.
    */
   private rangeWindowLabel(): string {
-    if (this.digestPeriod)
-      return `Digest period: ${this.digestPeriod.startDate} to ${this.digestPeriod.endDate} (UTC; end exclusive)`;
+    if (this.digestPeriod) {
+      const visible = retainedWindow(this.digestPeriod, this.summary);
+      const label =
+        visible !== this.digestPeriod
+          ? 'Available history'
+          : this.custom
+            ? 'Custom'
+            : 'Digest period';
+      return `${label}: ${visible.startDate} to ${visible.endDate} (UTC, end exclusive)`;
+    }
     const params = this.getDateParams();
     const start = parseUTCDate(this.summary?.period_start || params.startDate);
     const end = parseUTCDate(this.summary?.period_end || params.endDate);
@@ -1881,7 +1950,7 @@ export class CostView extends AuthedElement {
       (this.loading && this.renderedRange !== this.selectedRange)
     )
       return null;
-    const now = new Date();
+    const now = this.clock;
     if (this.selectedRange === 'today') {
       const dayStart = new Date(this.getDateParams('today').startDate);
       const elapsedHours = Math.max(
@@ -1931,6 +2000,8 @@ export class CostView extends AuthedElement {
     if (this.selectedRange === 'this-week') return 'prior week';
     if (this.selectedRange === 'this-month') return 'prior month';
     if (this.selectedRange === 'last-month') return 'month before';
+    if (this.selectedRange === 'last-24h' || this.selectedRange === 'last-365')
+      return 'prior ' + this.rangeChipLabel();
     if (this.selectedRange === 'last-7') return 'prior 7d';
     if (this.selectedRange === 'last-90') return 'prior 90d';
     return 'prior 30d';
@@ -3125,6 +3196,94 @@ export class CostView extends AuthedElement {
       : html`${formatUsd(value)}`;
   }
 
+  private savePosition = (): void => {
+    this.position.save(this.selectedRange, this.clock, this.digestPeriod);
+  };
+
+  private requestLink(scope: RequestScope, count?: number) {
+    if (
+      this.digestBlocked ||
+      !this.requestedPeriod ||
+      this.usingSnapshot ||
+      (this.loading && this.summary)
+    )
+      return count === undefined ? nothing : this.formatNumber(count);
+    const label =
+      count === undefined ? 'Gateway traffic' : this.formatNumber(count);
+    const href = investigationHref(
+      'gateway',
+      this.custom ? 'custom' : this.selectedRange,
+      this.clock,
+      this.digestPeriod,
+      scope,
+      this.activeTab
+    );
+    return html`<a
+      class="investigation"
+      title="Inspect captured requests in Gateway traffic"
+      aria-label=${label + ' · Inspect captured requests in Gateway traffic'}
+      href=${href}
+      @click=${this.savePosition}
+      >${label} →</a
+    >`;
+  }
+
+  private investigate = (period: DigestPeriod, spike = false): void => {
+    this.savePosition();
+    this.position.pushPeriod(period);
+    if (spike && !['agents', 'models'].includes(this.activeTab))
+      replaceListFilters({ tab: 'models' });
+    this.readUrlPeriod();
+    void this.load();
+    this.renderRoot
+      .querySelector('.toolbar')
+      ?.scrollIntoView({ block: 'start' });
+  };
+
+  private updateIssueFlow = (event: CustomEvent<string>): void => {
+    replaceListFilters({ flow: event.detail || null, agent: null });
+    this.scope = requestScope();
+  };
+
+  private renderPicker() {
+    const options: Record<string, string> = {
+      agents: 'Agents',
+      models: 'Models',
+      tools: 'Tools',
+      sessions: 'Sessions',
+      users: 'Users',
+      'work-items': 'Work items',
+      issues: 'Issues',
+    };
+    if (this.copilotTabShown) options.copilot = 'Copilot and Claude Code';
+    if (this.teamBudgetsEnabled) options.teams = 'Teams';
+    if (this.reconciliationEnabled) options.reconciliation = 'Reconciliation';
+    return html`<h2
+        data-breakdown
+        tabindex="-1"
+        aria-label=${'Spend by ' + options[this.activeTab]}
+      >
+        <sl-select
+          aria-label="Spend breakdown"
+          size="small"
+          hoist
+          value=${this.activeTab}
+          @sl-change=${(event: Event) => {
+            const tab = (event.target as HTMLSelectElement).value;
+            this.renderRoot.querySelector('sl-tab-group')?.show(tab);
+          }}
+        >
+          <span slot="prefix">By</span>
+          ${Object.entries(options).map(([key, label]) => html`<sl-option value=${key}>${label}</sl-option>`)}
+        </sl-select>
+      </h2>
+      <sl-button
+        size="small"
+        @click=${() => this.renderRoot.querySelector('.analytics-card')?.scrollIntoView({ block: 'start' })}
+        >View breakdown</sl-button
+      >`;
+  }
+
   private renderBreakdown() {
     return html`
       <sl-card class="analytics-card">
@@ -3240,6 +3399,8 @@ export class CostView extends AuthedElement {
               () =>
                 html`<issue-cost-view
                   embedded
+                  .flowId=${this.scope.flow ?? ''}
+                  @issue-flow-change=${this.updateIssueFlow}
                   .period=${this.currentPeriod}
                 ></issue-cost-view>`
             )}</sl-tab-panel
@@ -3373,7 +3534,17 @@ export class CostView extends AuthedElement {
         label: 'Requests',
         numeric: true,
         value: (r) => r.request_count,
-        cell: (r) => this.formatNumber(r.request_count),
+        cell: (r) =>
+          r.model_alias
+            ? this.requestLink(
+                {
+                  ...this.scope,
+                  model: r.model_alias,
+                  provider: r.provider_name ?? undefined,
+                },
+                r.request_count
+              )
+            : this.formatNumber(r.request_count),
       },
       {
         key: 'tokens',
@@ -3624,6 +3795,7 @@ export class CostView extends AuthedElement {
   ): ListTable<T> {
     return new ListTable<T>(this, {
       listId,
+      url: { prefix: listId },
       getRowId,
       pageSize: 25,
       defaultSorting: [{ id: defaultSort, desc: true }],
@@ -3666,24 +3838,37 @@ export class CostView extends AuthedElement {
         numeric: false,
         value: (r) => r.name,
         cell: (row) =>
-          row.agentId
-            ? html`<a
-                href=${`/console/agents/${encodeURIComponent(row.agentId)}`}
-                >${row.name}</a
-              >`
-            : row.flowId
+          html`${
+            row.agentId && this.editPermissions.allows('view_agents')
               ? html`<a
-                  href=${`/console/flows/${encodeURIComponent(row.flowId)}`}
+                  href=${`/console/agents/${encodeURIComponent(row.agentId)}`}
                   >${row.name}</a
                 >`
-              : row.name,
+              : row.flowId
+                ? html`<a
+                    href=${`/console/flows/${encodeURIComponent(row.flowId)}`}
+                    >${row.name}</a
+                  >`
+                : row.name
+          }
+          ${row.key === 'other' ? html`<small> · Unmatched</small>` : nothing}`,
       },
       {
         key: 'requests',
         label: 'Requests',
         numeric: true,
         value: (r) => r.requests,
-        cell: (r) => this.formatNumber(r.requests),
+        cell: (r) =>
+          (r.agentId && this.editPermissions.allows('view_agents')) || r.flowId
+            ? this.requestLink(
+                {
+                  ...this.scope,
+                  agent: r.agentId ?? undefined,
+                  flow: r.flowId ?? undefined,
+                },
+                r.requests
+              )
+            : this.formatNumber(r.requests),
       },
       {
         key: 'tokens',
@@ -3710,6 +3895,28 @@ export class CostView extends AuthedElement {
     ];
   }
 
+  /** Only server attribution buckets are disjoint. Never export session fallbacks. */
+  private exportAttribution(): void {
+    const rows = this.summary?.attribution;
+    if (!rows?.length || !this.currentPeriod || this.usingSnapshot) return;
+    const report = {
+      period_start: this.currentPeriod.startDate,
+      period_end: this.currentPeriod.endDate,
+      attribution: rows.map((row) => ({
+        name: row.name,
+        agent_id: row.agent_id,
+        flow_id: row.flow_id,
+        unmatched: row.key === 'other',
+        request_count: row.request_count,
+        estimated_cost_usd: row.estimated_cost,
+      })),
+    };
+    downloadBlob(
+      new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }),
+      'preloop-spend-attribution.json'
+    );
+  }
+
   private renderAgentsTab() {
     const rows = this.buildAgentGroups();
     if (!rows.length) {
@@ -3717,6 +3924,20 @@ export class CostView extends AuthedElement {
     }
     return html`
       <div class="tab-panel-body">
+        ${
+          this.summary?.attribution?.length
+            ? html`<div class="investigation">
+                <sl-button
+                  size="small"
+                  data-export-attribution
+                  @click=${this.exportAttribution}
+                  >Export all attribution (JSON)</sl-button
+                >
+                Estimated gateway cost by flow, agent or principal. Unmatched
+                requests stay separate.
+              </div>`
+            : nothing
+        }
         ${this.renderSpendTable(this.agentTable, rows, 'Spend by agent', 'agents')}
       </div>
     `;
@@ -4761,7 +4982,7 @@ export class CostView extends AuthedElement {
       <div class="page">
         <view-header
           headerText="Spend"
-          description="What did we pay, and for which agents, tools, sessions, people and work items? Includes imported GitHub Copilot and Claude Code usage."
+          description="Estimated gateway spend by attribution. Imported GitHub Copilot and Claude Code usage is separate. Check reconciliation for billed amounts."
         ></view-header>
 
         ${this.activeAccountLabel ? html`<p class="active-account">Active account: ${this.activeAccountLabel}</p>` : nothing}
@@ -4770,13 +4991,38 @@ export class CostView extends AuthedElement {
           <time-range-select
             ariaLabel="Cost date range"
             .value=${this.digestPeriod ? 'digest' : this.selectedRange}
-            .options=${this.digestPeriod ? [{ value: 'digest', label: 'Digest period' }, ...DATE_RANGE_OPTIONS] : DATE_RANGE_OPTIONS}
+            .options=${this.digestPeriod ? [{ value: 'digest', label: this.custom ? 'Custom' : 'Digest period' }, ...DATE_RANGE_OPTIONS] : DATE_RANGE_OPTIONS}
             @range-change=${this.handleRangeChange}
           ></time-range-select>
+          ${this.requestedPeriod ? this.renderPicker() : nothing}
+          ${this.requestedPeriod ? customDates(this.investigate) : nothing}
           <span class="range-window" title=${this.rangeWindowTitle()}
             >${this.rangeWindowLabel()}</span
           >
-          ${this.renderSpendSettings()}
+          ${this.renderSpendSettings()} ${this.requestLink(this.scope)}
+          ${
+            Object.keys(this.scope).length
+              ? html`<div class="investigation">
+                  Gateway request filters ·
+                  ${Object.entries(this.scope)
+                    .map(([key, value]) => key + ' ' + value)
+                    .join(' · ')}
+                  <sl-button
+                    size="small"
+                    @click=${() => {
+                      this.scope = {};
+                      replaceListFilters({
+                        agent: null,
+                        model: null,
+                        provider: null,
+                        flow: null,
+                      });
+                    }}
+                    >Clear filters</sl-button
+                  >
+                </div>`
+              : nothing
+          }
         </div>
 
         ${
@@ -4836,6 +5082,7 @@ export class CostView extends AuthedElement {
                     (this.currentPeriod ?? this.requestedPeriod)
                       ? html`<spend-chart
                           .period=${this.currentPeriod ?? this.requestedPeriod}
+                          .investigate=${(period: DigestPeriod) => this.investigate(period, true)}
                           .snapshotWindow=${this.snapshotWindow}
                         ></spend-chart>`
                       : nothing
