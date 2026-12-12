@@ -2602,8 +2602,62 @@ describe('RuntimeSessionsView', () => {
       );
       expect(loadingState).to.not.equal(null);
       expect(loadingState!.textContent).to.contain('Searching session content');
+      expect(
+        element.shadowRoot!.querySelector('[data-testid="loaded-titles"] a')
+          ?.textContent
+      ).to.contain('Rollout plan overview');
       release?.(null);
     });
+
+    for (const outcome of ['a late response', 'an abort error']) {
+      it(`keeps newer results after a superseded search ends with ${outcome}`, async () => {
+        let settle!: () => void;
+        const find = fetchStub.withArgs(SEARCH_URL, sinon.match.any);
+        find.onFirstCall().callsFake(
+          () =>
+            new Promise<Response>((resolve, reject) => {
+              settle = () => {
+                if (outcome === 'an abort error')
+                  reject(new DOMException('Aborted', 'AbortError'));
+                else resolve(new Response(JSON.stringify(searchResponse())));
+              };
+            })
+        );
+        find
+          .onSecondCall()
+          .resolves(
+            new Response(
+              JSON.stringify(
+                searchResponse({ query: 'missing', total: 0, results: [] })
+              )
+            )
+          );
+        const element = await fixture<RuntimeSessionsView>(
+          html`<runtime-sessions-view></runtime-sessions-view>`
+        );
+        await waitUntil(() => !(element as any).loading);
+        const load = sinon.spy(element as any, 'loadSearchResults');
+        await typeQuery(element, 'rollout plan');
+        await waitUntil(() => find.calledOnce);
+        const signal = (find.firstCall.args[1] as RequestInit).signal;
+        expect(signal?.aborted).to.equal(false);
+        await typeQuery(element, 'missing');
+        const root = element.shadowRoot!;
+        await waitUntil(
+          () => !!root.querySelector('[data-testid="search-empty"]')
+        );
+        expect(signal?.aborted).to.equal(true);
+        settle();
+        await load.firstCall.returnValue;
+        await element.updateComplete;
+        expect(root.querySelector('[data-testid="search-error"]')).to.equal(
+          null
+        );
+        expect(root.querySelector('[data-testid="search-empty"]')).to.not.equal(
+          null
+        );
+      });
+    }
 
     it('renders an empty state when nothing matched', async () => {
       fetchStub

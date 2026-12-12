@@ -4126,7 +4126,7 @@ export class PreloopSessionObserver extends LitElement {
                       this.searchNotice
                         ? html`<p role="status">
                             ${this.searchNotice}
-                            ${!this.foundSessions ? html`Showing title matches from ${this.observedSessions.length} loaded sessions.` : nothing}
+                            ${!this.foundSessions && this.observedSessions.length ? html`Showing title matches from ${this.observedSessions.length} loaded sessions.` : nothing}
                           </p>`
                         : nothing
                     }

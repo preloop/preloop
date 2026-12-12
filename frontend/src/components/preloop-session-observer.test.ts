@@ -496,6 +496,29 @@ describe('PreloopSessionObserver', () => {
     return text;
   }
 
+  it('offers retry without suggesting title matches when no sessions are loaded', async () => {
+    fetchStub
+      .withArgs('/api/v1/runtime-sessions/find', sinon.match.any)
+      .resolves(new Response(null, { status: 500 }));
+    const el = await fixture<PreloopSessionObserver>(
+      html`<preloop-session-observer
+        scope="managed_agent"
+        scopeId="agent-1"
+        .sessions=${[]}
+      ></preloop-session-observer>`
+    );
+    const root = el.shadowRoot!;
+    const input = root.querySelector(
+      'sl-input[aria-label="Search sessions"]'
+    ) as HTMLInputElement;
+    input.value = 'catalog';
+    input.dispatchEvent(new CustomEvent('sl-input'));
+    await waitUntil(() => !!root.querySelector('[data-testid="retry-find"]'));
+    const status = root.querySelector('.sidebar [role="status"]')!.textContent;
+    expect(status).to.contain('Search is unavailable');
+    expect(status).not.to.contain('Showing title matches');
+  });
+
   it('keeps loaded title matches and offers one retry when content search fails', async () => {
     const find = fetchStub.withArgs(
       '/api/v1/runtime-sessions/find',
