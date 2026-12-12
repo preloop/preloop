@@ -146,7 +146,7 @@ The post updates as votes arrive. A quorum workflow can show **1 of 2 approved**
 An unanswered request shows its deadline in the post. When the request closes,
 the post shows the outcome and removes the decision buttons.
 
-![A sample Slack channel selected in the workflow editor](../../pr-screenshots/personal-chat-approvals/slack-channel-setup.png)
+![A sample Slack channel selected in the workflow editor](../../assets/screenshots/approvals/slack-channel-setup.png)
 
 ### Use a standard workflow and send private messages
 
@@ -191,7 +191,7 @@ or expires. If the platform refuses the update, the bot can send a short
 follow-up. You can receive a personal message even when the workflow also posts
 in Slack. Turning off the preference keeps your account linked.
 
-![A private Mattermost question with two numbered choices and its reply command](../../pr-screenshots/personal-chat-approvals/mattermost-question.png)
+![A private Mattermost question with two numbered choices and its reply command](../../assets/screenshots/approvals/mattermost-question.png)
 
 ## Talk to a flow
 

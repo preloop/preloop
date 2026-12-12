@@ -102,3 +102,21 @@ runtime-plugins/*-preloop/src/maintenance.generated.ts
 
 # Rendered by the release workflow from SHA256SUMS (#2867); never committed.
 backend/preloop/static/installers/cli-manifest.json
+
+# Local PR evidence and generated failure captures. Keep published screenshots
+# under docs/assets/screenshots and test baselines with their visual specs.
+pr-screenshots/
+pr-assets/
+/docs/ux-review-*/
+/docs/ux-study-*/
+/docs/ux-round-*/
+/frontend/docs/ux-review-*/
+/frontend/docs/ux-study-*/
+/frontend/docs/ux-round-*/
+/frontend/docs/mobile-lists-*/
+/frontend/docs/overview-side-stack-gap-*/
+/docs/images/studies/
+/docs/assets/reviews/
+/docs/assets/validation/provider-discovery-feedback/
+/docs/assets/screenshots/request-window/
+/backend/tests/integration/screenshots/
