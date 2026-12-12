@@ -227,6 +227,65 @@ describe('console-header bell empty state', () => {
     );
   }
 
+  it('omits unavailable approvals and runs for a restricted member without offering retry', async () => {
+    invalidateApiCaches();
+    const respond = window.fetch;
+    const restricted: string[] = [];
+    window.fetch = async (input, init) => {
+      const url = new URL(String(input), location.origin);
+      if (url.pathname.endsWith('/features'))
+        return Response.json({ features: { runner_sharing: true } });
+      if (
+        url.pathname.endsWith('/runner-notices') ||
+        url.pathname.endsWith('/approval-requests') ||
+        url.pathname.endsWith('/flows/executions')
+      ) {
+        restricted.push(url.pathname);
+        return new Response('{}', { status: 403 });
+      }
+      return respond(input, init);
+    };
+    const el = await fixture<ConsoleHeader>(
+      html`<console-header></console-header>`
+    );
+    await waitUntil(() => !!el.shadowRoot!.querySelector('.empty-state'));
+    await el['refreshRunnerNotices']();
+    expect(restricted).to.have.members([
+      '/api/v1/runner-notices',
+      '/api/v1/approval-requests',
+      '/api/v1/flows/executions',
+    ]);
+    expect(dropdownText(el)).not.to.contain('Retry');
+    expect(el.shadowRoot!.querySelector('[role=alert]')).not.to.exist;
+  });
+
+  it('names a failed settings check before runner sharing is known', async () => {
+    invalidateApiCaches();
+    const respond = window.fetch;
+    let settings = 0;
+    let notices = 0;
+    window.fetch = async (input, init) => {
+      if (String(input).includes('/features') && ++settings === 1)
+        return new Response('{}', { status: 503 });
+      if (String(input).includes('/runner-notices')) notices++;
+      return respond(input, init);
+    };
+    const el = await fixture<ConsoleHeader>(
+      html`<console-header></console-header>`
+    );
+    await waitUntil(() => !!el.shadowRoot!.querySelector('[role=alert]'));
+    expect(dropdownText(el)).to.contain(
+      'Could not check notification settings'
+    );
+    expect(dropdownText(el)).not.to.contain('runner notifications');
+    el.shadowRoot!.querySelector<HTMLElement>(
+      '[role=alert] sl-button'
+    )!.click();
+    await waitUntil(() => !!el.shadowRoot!.querySelector('.empty-state'));
+    expect(settings).to.equal(2);
+    expect(notices).to.equal(0);
+  });
+
   it('keeps the bell honest during a delayed check and retries only the failed source', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));

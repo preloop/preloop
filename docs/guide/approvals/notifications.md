@@ -286,13 +286,16 @@ curl -X POST "https://preloop.example.com/api/v1/approval-requests/$REQUEST_ID/a
 
 ## Web Dashboard
 
-Always on. The notification bell shows pending requests; clicking one opens the full request with arguments, timeline, and Approve/Decline buttons. Updates arrive over WebSocket: new requests and status changes appear without a refresh.
+The red badge on the bell counts unread notifications in this browser session.
+Open the bell to read them. Use **Older** and **Newer** to move between pages.
+The menu also shows active runs and pending requests. Select a request to see
+its arguments, timeline, and decision buttons. New requests and status changes
+arrive over WebSocket.
 
-The bell's notification feed contains events received during the current browser
-session. Needs attention also lists durable open findings, including extension
-findings when the server exposes device fleet. Those findings remain until
-resolved or dismissed, so an empty notification feed can coexist with an attention
-count. The bell repeats the attention count and links to the list.
+The **Attention** link beside the bell opens the queue of items that need
+review, including pending approvals and open findings. An extension finding
+can remain there until you resolve or dismiss it, even after you have read
+every notification.
 
 ---
 
