@@ -18,6 +18,7 @@ import {
 } from '../../../compliance-settings';
 import { loadExtensionMode } from '../../../extension-mode-api';
 import {
+  complianceHref,
   detailStyles,
   factList,
   shortHash,
@@ -145,18 +146,15 @@ const settled = <T>(result: PromiseSettledResult<T>): T | null =>
   result.status === 'fulfilled' ? result.value : null;
 
 /** Content devices report that no pin covers, or the server says so. */
-function contentChanged(
-  row: ExtensionAggregate | null,
-  pins: ExtensionPin[]
-): boolean {
+function contentEvidence(row: ExtensionAggregate | null, pins: ExtensionPin[]) {
   const pinned = pins.map((pin) => pin.content_hash);
   const unpinned = (row?.content_hashes ?? []).filter(
     (b) => b.content_hash && !b.pinned && !pinned.includes(b.content_hash)
   );
-  return (
+  const changed =
     row?.effective_state === 'content_changed' ||
-    (pinned.length > 0 && unpinned.length > 0)
-  );
+    (pinned.length > 0 && unpinned.length > 0);
+  return { pinned, unpinned, changed };
 }
 
 const sameKey = (a: Key, b: Key): boolean =>
@@ -338,7 +336,7 @@ export class ExtensionDetailView extends LitElement {
     if (row?.approval_state === 'unapproved')
       enforcement = (await deps.enforcement([key]).catch(() => []))[0] ?? null;
     // The mode only explains changed content, so only then is it read.
-    const mode = contentChanged(row, settled(pins) ?? [])
+    const mode = contentEvidence(row, settled(pins) ?? []).changed
       ? await deps.extensionMode().catch(() => null)
       : null;
     if (generation !== this.generation) return;
@@ -508,9 +506,7 @@ export class ExtensionDetailView extends LitElement {
     const key = this.key;
     const row = this.data?.row;
     return html`<view-header headerText=${this.name()} width="wide">
-      <a slot="top" class="back" href="/console/settings/compliance"
-        >← Compliance</a
-      >
+      <a slot="top" class="back" href=${complianceHref()}>← Compliance</a>
       ${
         key
           ? html`<div slot="description" class="header-line identity-line">
@@ -669,7 +665,8 @@ export class ExtensionDetailView extends LitElement {
                         (device) =>
                           html`<tr>
                             <td>
-                              <a href=${deviceHref(device.fingerprint)}
+                              <a
+                                href=${complianceHref(deviceHref(device.fingerprint))}
                                 >${nameOf(device.fingerprint)}</a
                               >
                             </td>
@@ -726,7 +723,7 @@ export class ExtensionDetailView extends LitElement {
         ${data.others.map(
           (other) =>
             html`<li>
-              <a href=${extensionHref(other)}
+              <a href=${complianceHref(extensionHref(other))}
                 >${agentLabel(other.agent_kind)}</a
               >
               ${stateChip(other.effective_state ?? other.approval_state)}
@@ -824,11 +821,7 @@ export class ExtensionDetailView extends LitElement {
   private renderDrift(data: Loaded): TemplateResult {
     const row = data.row;
     const buckets = row?.content_hashes ?? [];
-    const pinned = data.pins.map((pin) => pin.content_hash);
-    const unpinned = buckets.filter(
-      (b) => b.content_hash && !b.pinned && !pinned.includes(b.content_hash)
-    );
-    const changed = contentChanged(row, data.pins);
+    const { pinned, unpinned, changed } = contentEvidence(row, data.pins);
     const kind = this.key!.extension_kind;
     const readable = kind !== 'mcp_server';
     return html`<sl-card data-testid="extension-drift">
@@ -941,6 +934,7 @@ export class ExtensionDetailView extends LitElement {
   }
 
   private renderDecide(data: Loaded): TemplateResult {
+    const { changed, pinned, unpinned } = contentEvidence(data.row, data.pins);
     const current = data.row?.approval_state ?? 'unknown';
     const mode = current === 'approved' ? data.row?.approval_mode : null;
     // Approving again is how changed content gets reviewed and pinned.
@@ -957,6 +951,16 @@ export class ExtensionDetailView extends LitElement {
       </sl-card>`;
     return html`<sl-card data-testid="extension-decide">
       <div slot="header" class="card-title">Decide</div>
+      ${
+        changed
+          ? html` <p data-testid="decision-evidence">
+              <strong>Changed since approval</strong><br />
+              Approved hashes:
+              ${pinned.length ? pinned.map((hash, i) => html`${i ? ', ' : ''}<code title=${hash}>${shortHash(hash)}</code>`) : 'Unavailable'}
+              ${unpinned.map((bucket) => html`<br />Unpinned hash: <code title=${bucket.content_hash!}>${shortHash(bucket.content_hash!)}</code> · ${bucket.device_count} device${bucket.device_count === 1 ? '' : 's'}`)}
+            </p>`
+          : nothing
+      }
       <sl-textarea
         label="Reason (optional)"
         rows="2"
@@ -1026,7 +1030,7 @@ export class ExtensionDetailView extends LitElement {
         <div class="content">
           <p class="page-message" data-testid="not-found">
             No device reports this extension and nobody has decided on it.
-            <a href="/console/settings/compliance">Back to Compliance</a>
+            <a href=${complianceHref()}>Back to Compliance</a>
           </p>
         </div>`;
     if (this.status === 'error' || !this.data)
@@ -1040,6 +1044,10 @@ export class ExtensionDetailView extends LitElement {
           </p>
         </div>`;
     const data = this.data;
+    const { changed } = contentEvidence(data.row, data.pins);
+    const review = html`<div class="detail-grid">
+      ${this.renderDrift(data)} ${this.renderDecide(data)}
+    </div>`;
     return html`${this.renderHeader()}
       <div class="content">
         ${
@@ -1049,14 +1057,12 @@ export class ExtensionDetailView extends LitElement {
                 No device reports this extension now; its decisions are kept.
               </p>`
         }
+        ${changed ? review : nothing}
         <div class="detail-grid">
           ${this.renderAbout(data.row)}
           ${this.renderVersions(data.row, data.devices)}
         </div>
-        ${this.renderWhere(data)}
-        <div class="detail-grid">
-          ${this.renderDrift(data)} ${this.renderDecide(data)}
-        </div>
+        ${this.renderWhere(data)} ${changed ? nothing : review}
         ${this.renderHistory(data.decisions)}
       </div>`;
   }
