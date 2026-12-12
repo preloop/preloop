@@ -344,6 +344,7 @@
   "GET /api/v1/runtime-sessions/resolve": "deny",
   "GET /api/v1/runtime-sessions/search/saved": "deny",
   "GET /api/v1/runtime-sessions/search/saved/{saved_search_id}": "deny",
+  "GET /api/v1/runtime-sessions/workers/results": "deny",
   "GET /api/v1/runtime-sessions/settings/embedding": "deny",
   "GET /api/v1/runtime-sessions/{runtime_session_id}": "deny",
   "GET /api/v1/runtime-sessions/{runtime_session_id}/activity": "deny",

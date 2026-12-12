@@ -688,10 +688,11 @@ def test_with_the_switch_off_the_session_tree_and_stop_hide_other_members(
             monkeypatch.setattr(
                 session_supervision, "user_holds_permission", lambda *_a: True
             )
-        account_id, caller = session_supervision._session_access(
+        account_id, caller, user = session_supervision._session_access(
             db_session, None, "token", permission, mine.id
         )
         assert (account_id, caller) == (str(people.dev.account_id), None)
+        assert user is people.dev
         with pytest.raises(HTTPException) as hidden:
             session_supervision._session_access(
                 db_session, None, "token", permission, theirs.id
