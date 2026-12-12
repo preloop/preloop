@@ -411,6 +411,13 @@ for report fields and coverage semantics.
 
 Spend-level onboarding runs a direct gateway route/accounting probe by default; skip it with `--skip-live-validate`. The probe reads managed configuration but does not launch the application or verify that it consumed that configuration. Application behavior remains unverified.
 
+If interactive onboarding finds an expired Claude Code subscription login with
+a refresh grant, type `recover` to let Claude Code send one tool-free prompt.
+It uses quota and may incur charges. Press Enter to skip. Neither `--yes` nor
+a dry run sends this prompt. Preloop waits up to 30 seconds for the native call,
+checks the saved login again, then rebuilds the setup review on success. If
+recovery fails, check your connection or run `claude auth login --claudeai`.
+
 `agents reconnect` preserves the existing enrollment, model bindings, policies,
 gateway config and backups. It repairs a shared credential once and attaches any
 legacy split model rows to it. It only updates subscription models owned by this

@@ -802,6 +802,9 @@ func (r *onboardRun) execute() error {
 	}
 
 	plan := r.plan()
+	if r.offerClaudeRecovery(plan, 30*time.Second) {
+		plan = r.plan()
+	}
 	if errors.Is(r.inventoryErr, errInventoryDisabled) {
 		fmt.Fprintln(r.output, inventoryDisabledNotice) //nolint:errcheck
 	}
