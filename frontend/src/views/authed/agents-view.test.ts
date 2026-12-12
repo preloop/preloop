@@ -2321,21 +2321,42 @@ describe('AgentsView', () => {
     const search = toolbar.shadowRoot!.querySelector<
       HTMLElement & { value: string }
     >('sl-input.search-input')!;
+    const waitForFilteredAgent = async (lastSeenFiltered: boolean) => {
+      await waitUntil(
+        () =>
+          fetchStub.getCalls().some((call) => {
+            const url = new URL(String(call.args[0]), window.location.origin);
+            return (
+              url.pathname === '/api/v1/agents' &&
+              url.searchParams.get('query') === 'alpha' &&
+              url.searchParams.has('last_seen_after') === lastSeenFiltered
+            );
+          }) &&
+          !el['loading'] &&
+          el.selection.order.includes('agent-1'),
+        'the filtered agent became selectable'
+      );
+      await el.updateComplete;
+    };
+
     search.value = 'alpha';
     search.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
-    await el.updateComplete;
+    await waitForFilteredAgent(false);
+
     const lastSeen = toolbar.querySelector<HTMLElement & { value: string }>(
       'sl-select'
     )!;
     lastSeen.value = 'last_24_hours';
     lastSeen.dispatchEvent(new CustomEvent('sl-change', { bubbles: true }));
-    await el.updateComplete;
-    await nextFrame();
+    await waitForFilteredAgent(true);
 
     el.selection.toggle('agent-1');
     await el.updateComplete;
     await nextFrame();
-    expect(toolbar.hasAttribute('selecting')).to.equal(true);
+    expect(
+      toolbar.hasAttribute('selecting'),
+      'selection toolbar active'
+    ).to.equal(true);
     expect(getComputedStyle(search).visibility).to.equal('hidden');
 
     // Escape is the way out, and the toolbar comes back exactly as it was:
