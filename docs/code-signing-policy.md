@@ -7,11 +7,14 @@ certificate by [SignPath Foundation](https://signpath.org/).
 
 ## Signed release provenance
 
-Since v0.15.0, GitHub release assets carry Sigstore build provenance generated
-with the Release workflow's GitHub OIDC identity. This covers all attached CLI
-binaries, Python packages, Helm charts, installers, Compose configuration,
-SBOMs, and the checksum manifest. See [release verification](release-verification.md)
-for verification commands and coverage limits.
+The Release workflow uses its GitHub OIDC identity to sign Sigstore build
+provenance for staged release assets, including CLI binaries, Python packages,
+Helm charts, installers, Compose configuration, SBOMs, and the checksum
+manifest. v0.15.0 shipped with a build-provenance bundle. v0.16.0 shipped
+without one and has a later signed endorsement of its published assets.
+See [release verification](release-verification.md) for verification commands
+and [the v0.16.0 exception](release-verification.md#historical-release-exception)
+for details.
 
 ## Windows Authenticode
 
@@ -24,8 +27,8 @@ Windows CLI release binaries published on
 These artifacts are built by GitHub Actions from this repository on version
 tags (`v*`). When SignPath credentials and policy are configured, they are
 submitted for Authenticode signing before attachment to the release. Otherwise
-the workflow warns and publishes them without Authenticode signatures. macOS
-and Linux binaries use the Sigstore provenance above, not Authenticode.
+the workflow warns and publishes them without Authenticode signatures. The
+Sigstore release bundle covers Windows, macOS, and Linux binaries when attached.
 
 See also [windows-code-signing.md](./windows-code-signing.md) for CI wiring and
 maintainer setup.

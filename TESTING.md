@@ -8,7 +8,9 @@ Unit tests are designed to test individual components in isolation. They are wri
 
 ### Coverage
 
-Code coverage is measured for all components and is enforced in the CI/CD pipeline. The goal is to maintain a high level of coverage, with a target of at least 75% overall (CI `--fail-under=60`) and 80% for most components.
+The GitHub Actions **CI** job reports combined backend unit-test coverage.
+It enforces a 60% minimum on whole-suite backend runs. Selective backend runs
+report coverage without applying that minimum.
 
 ### Running Tests
 
@@ -114,7 +116,7 @@ with the static import graph in `scripts/ci_import_graph.py`. Shared roots
 lock files, `.github/**`), version tags, the `ci:full` label, full reruns,
 stacked pull requests, the merge queue, the nightly schedule and manual
 runs select the whole suite. The `ci-selection` artifact records the files
-and reason. CI runner jobs have explicit timeouts of at most ten minutes.
+and reason.
 
 `scripts/run_backend_shard.py plan --budget` packs those files using the latest
 whole-suite JUnit times from main, with `.github/backend-shard-durations.json`
@@ -125,32 +127,25 @@ Regular groups run [pytest-xdist](https://pypi.org/project/pytest-xdist/) with
 `--dist worksteal`. They create a fresh database for the job and one clone per
 worker. GitHub-hosted shards start a disposable pgvector container when
 Postgres is unavailable. See the [self-hosted runner guide](.github/self-hosted-runners.md).
-The **CI** job combines coverage and applies the 60% floor to whole-suite runs.
+The [CI workflow](.github/workflows/ci.yml) combines the backend shards'
+coverage data. See [Running Tests](#running-tests) to measure backend
+coverage locally.
 
 The frontend uses recorded session timings to generate Web Test Runner
 shards. **Frontend Tests** keeps formatting, type checks, the production build,
 config and fleet-map tests, and the CSP sweep. The **CI** result covers all
 frontend groups.
-Pull requests skip backend, frontend, CLI, plugin, and Helm jobs when
-those trees did not change; `main` pushes run every job, with backend tests
-selected from the diff against the last green `main` commit. The required
-check is the **CI** aggregator. It requires each selected suite to pass or
-have [verified identical-input evidence](docs/ci-test-reuse.md). A new push to the same PR, or a newer push to `main`, cancels the
-in-progress run; tag, merge-queue, schedule and manual runs are never
-cancelled. Docker image builds run on `main` and tags, not on pull requests.
+CI selects jobs using the changed paths and the run type. On settled `main`
+runs, backend selection uses the diff against the last green `main` commit
+when full-suite evidence cannot be reused. The **CI** aggregator requires
+each selected suite to pass or have [verified identical-input evidence](docs/ci-test-reuse.md).
+A new push to the same pull request cancels its in-progress run. Docker image
+builds run on `main` and tags, not on pull requests.
 
 GitLab CI (`.gitlab-ci.yml`) splits the same suite into per-component
 jobs for parallel execution and reporting, such as
 `test:unit:preloop-sync` and individual endpoint tests like
 `test:unit:preloop-endpoints-mcp`.
-
-### Mutation Testing
-
-To ensure the quality of our tests, we use mutation testing to identify and improve weak tests that are not effectively testing the code.
-
-### Detailed Coverage Plan
-
-See [docs/TEST_COVERAGE_PLAN.md](docs/TEST_COVERAGE_PLAN.md) for the full coverage plan, measuring instructions, and phase-by-phase implementation history.
 
 ## Integration and Functional Tests
 
