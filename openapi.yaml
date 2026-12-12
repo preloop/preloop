@@ -39390,6 +39390,12 @@ components:
             format: date-time
           - type: 'null'
           title: Last Activity At
+        last_exchange_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Exchange At
         latest_seq:
           type: integer
           title: Latest Seq
