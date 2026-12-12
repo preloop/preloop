@@ -874,52 +874,113 @@ describe('inventory-card', () => {
     }
   });
 
-  it('opens a phone tab strip on the remembered tab with room on both sides', async () => {
-    localStorage.setItem(INVENTORY_TAB_STORAGE_KEY, 'devices');
+  // These isolated fixtures need the Shoelace spacing used by the tab labels,
+  // the navigation buttons and the phone fade.
+  const tabSpacing =
+    '--sl-spacing-small:8px;--sl-spacing-medium:16px;--sl-spacing-x-large:32px;--console-text-body:14px';
+
+  it('lets a mouse reach the last tab when large counts overflow a desktop card', async () => {
     const wrapper = await fixture<HTMLDivElement>(
-      html`<div style="width: 320px"></div>`
+      html`<div style="width: 628px; ${tabSpacing}"></div>`
     );
     const el = document.createElement('inventory-card') as InventoryCard;
     Object.assign(el, {
       agentRows: [agentRow()],
       showUsers: true,
-      usersTotal: 28,
       showDevices: true,
-      devicesTotal: 4,
-      agentsTotal: 10,
-      flowsTotal: 30,
-      modelsTotal: 16,
-      toolsTotal: 16,
+      agentsTotal: 10425,
+      flowsTotal: 5026,
+      modelsTotal: 1024,
+      toolsTotal: 4722,
+      usersTotal: 5432,
+      devicesTotal: 2431,
     });
     wrapper.appendChild(el);
     await el.updateComplete;
-    const group = el.shadowRoot!.querySelector(
-      'sl-tab-group'
-    ) as HTMLElement & {
-      updateComplete: Promise<unknown>;
-    };
-    await group.updateComplete;
-    // No scroll buttons: they clipped the previous tab into a "< 28" fragment.
-    expect(group.hasAttribute('no-scroll-controls')).to.be.true;
-    const nav = group.shadowRoot!.querySelector(
-      '.tab-group__nav'
-    ) as HTMLElement;
-    const active = el.shadowRoot!.querySelector(
+    const group = el.shadowRoot!.querySelector('sl-tab-group')!;
+    const end = () =>
+      group.shadowRoot!.querySelector<HTMLElement>(
+        '.tab-group__scroll-button--end'
+      );
+    await waitUntil(
+      () => Boolean(end()?.offsetWidth),
+      'overflow has a pointer control'
+    );
+    end()!.click();
+    const nav =
+      group.shadowRoot!.querySelector<HTMLElement>('.tab-group__nav')!;
+    const devices = el.shadowRoot!.querySelector<HTMLElement>(
       'sl-tab[panel="devices"]'
-    ) as HTMLElement;
-    await waitUntil(() => nav.scrollLeft > 0, 'strip scrolls to the tab');
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    const navBox = nav.getBoundingClientRect();
-    const tabBox = active.getBoundingClientRect();
-    expect(tabBox.right).to.be.at.most(navBox.right);
-    expect(tabBox.left - navBox.left).to.be.at.least(16);
-    const agents = el.shadowRoot!.querySelector<HTMLElement>(
-      'sl-tab[panel="agents"]'
     )!;
-    agents.click();
+    await waitUntil(
+      () =>
+        devices.getBoundingClientRect().right <=
+        nav.getBoundingClientRect().right,
+      'last tab is visible'
+    );
+    devices.click();
     await el.updateComplete;
-    expect(localStorage.getItem(INVENTORY_TAB_STORAGE_KEY)).to.equal('agents');
-    expect(el.shadowRoot!.querySelector('.agent-table')).to.exist;
+    expect(localStorage.getItem(INVENTORY_TAB_STORAGE_KEY)).to.equal('devices');
+  });
+
+  it('opens a phone tab strip on the remembered tab with room on both sides', async () => {
+    await setViewport({ width: 390, height: 844 });
+    try {
+      localStorage.setItem(INVENTORY_TAB_STORAGE_KEY, 'devices');
+      const wrapper = await fixture<HTMLDivElement>(
+        html`<div style="width: 320px; ${tabSpacing}"></div>`
+      );
+      const el = document.createElement('inventory-card') as InventoryCard;
+      Object.assign(el, {
+        agentRows: [agentRow()],
+        showUsers: true,
+        usersTotal: 28,
+        showDevices: true,
+        devicesTotal: 4,
+        agentsTotal: 10,
+        flowsTotal: 30,
+        modelsTotal: 16,
+        toolsTotal: 16,
+      });
+      wrapper.appendChild(el);
+      await el.updateComplete;
+      const group = el.shadowRoot!.querySelector(
+        'sl-tab-group'
+      ) as HTMLElement & {
+        updateComplete: Promise<unknown>;
+      };
+      await group.updateComplete;
+      const nav = group.shadowRoot!.querySelector(
+        '.tab-group__nav'
+      ) as HTMLElement;
+      const active = el.shadowRoot!.querySelector(
+        'sl-tab[panel="devices"]'
+      ) as HTMLElement;
+      expect(
+        getComputedStyle(group.shadowRoot!.querySelector('[part="nav"]')!)
+          .maskImage
+      ).to.contain('linear-gradient');
+      await waitUntil(() => {
+        const navBox = nav.getBoundingClientRect();
+        const tabBox = active.getBoundingClientRect();
+        return (
+          nav.scrollLeft > 0 &&
+          tabBox.right <= navBox.right &&
+          tabBox.left - navBox.left >= 16
+        );
+      }, 'remembered tab scrolls fully into view');
+      const agents = el.shadowRoot!.querySelector<HTMLElement>(
+        'sl-tab[panel="agents"]'
+      )!;
+      agents.click();
+      await el.updateComplete;
+      expect(localStorage.getItem(INVENTORY_TAB_STORAGE_KEY)).to.equal(
+        'agents'
+      );
+      expect(el.shadowRoot!.querySelector('.agent-table')).to.exist;
+    } finally {
+      await setViewport({ width: 800, height: 600 });
+    }
   });
 
   it('shows the configured Agents token total in a phone summary without a toggle', async () => {

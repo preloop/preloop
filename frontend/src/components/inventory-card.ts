@@ -429,6 +429,11 @@ export class InventoryCard extends LitElement {
     columns: this.agentColumns(),
   });
 
+  // Keep the overflow arrows whenever a mouse is available, even on a
+  // narrow card or a touch device with a mouse attached.
+  private readonly finePointer = window.matchMedia('(any-pointer: fine)');
+  private onPointerChange = () => this.requestUpdate();
+
   private onResize = () => {
     const limit = window.innerHeight > TALL_VIEWPORT ? ROWS_TALL : ROWS_DEFAULT;
     if (limit !== this.rowLimit) {
@@ -903,6 +908,7 @@ export class InventoryCard extends LitElement {
     }
     this.onResize();
     window.addEventListener('resize', this.onResize);
+    this.finePointer.addEventListener('change', this.onPointerChange);
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
@@ -939,6 +945,7 @@ export class InventoryCard extends LitElement {
 
   disconnectedCallback(): void {
     window.removeEventListener('resize', this.onResize);
+    this.finePointer.removeEventListener('change', this.onPointerChange);
     super.disconnectedCallback();
   }
 
@@ -1229,7 +1236,7 @@ export class InventoryCard extends LitElement {
         @touchstart=${touched}
       >
         <sl-tab-group
-          no-scroll-controls
+          ?no-scroll-controls=${!this.finePointer.matches}
           @sl-tab-show=${(event: CustomEvent<{ name: string }>) => {
             const name = event.detail.name as InventoryTab;
             if ((TAB_ORDER as string[]).includes(name)) {
