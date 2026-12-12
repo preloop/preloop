@@ -95,6 +95,29 @@ describe('FlowExecutionsView', () => {
       );
   }
 
+  it('restores filtered paging and resets page on a changed filter', async () => {
+    history.replaceState(
+      { preloopInAppDepth: 1 },
+      '',
+      '/console/flows/executions?status=FAILED&page=3&size=50'
+    );
+    fetchStub = stub([]);
+    const view = await fixture<FlowExecutionsView>(
+      html`<flow-executions-view></flow-executions-view>`
+    );
+    await waitUntil(() =>
+      fetchStub
+        .getCalls()
+        .some((call) => String(call.args[0]).includes('skip=100'))
+    );
+    view.goToPage(2);
+    expect(location.search).to.include('page=2');
+    expect(location.search).to.include('status=FAILED');
+    view.setStatusFilter('all');
+    expect(location.search).not.to.include('page=');
+    expect(history.state.preloopInAppDepth).to.equal(1);
+  });
+
   it('renders the header and empty state with no executions', async () => {
     fetchStub = stub([]);
     const el = (await fixture(

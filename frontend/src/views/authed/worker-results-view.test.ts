@@ -84,6 +84,37 @@ describe('Worker results', () => {
     expect(root.querySelector('article')).to.equal(null);
   });
 
+  it('expands a multiline summary without hiding the outcome link', async () => {
+    sinon.stub(window, 'fetch').callsFake(async () =>
+      Response.json({
+        items: [
+          {
+            ...child,
+            outcome: {
+              ...child.outcome,
+              summary: 'A line of evidence.\n'.repeat(12),
+            },
+          },
+        ],
+      })
+    );
+    const view = await fixture<WorkerResultsView>(
+      html`<worker-results-view></worker-results-view>`
+    );
+    const root = view.shadowRoot!;
+    const summary = () => root.querySelector('worker-summary')?.shadowRoot;
+    await waitUntil(() => !!summary()?.querySelector('button'));
+    const button = summary()!.querySelector('button')!;
+    const p = summary()!.querySelector('p')!;
+    expect(p.clientHeight).to.be.lessThan(p.scrollHeight);
+    expect(root.querySelector('footer a')).to.exist;
+    button.click();
+    await waitUntil(() => button.getAttribute('aria-expanded') === 'true');
+    expect(p.clientHeight).to.equal(p.scrollHeight);
+    button.click();
+    await waitUntil(() => button.getAttribute('aria-expanded') === 'false');
+  });
+
   it('does not treat a zero exit as clean for a registered worker', async () => {
     sinon.stub(window, 'fetch').resolves(
       Response.json([

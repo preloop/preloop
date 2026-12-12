@@ -225,20 +225,29 @@ export function executionDetailUrl(
   return `/console/flows/executions/${encodeURIComponent(execution.id)}`;
 }
 
-/** The session this run opened, found by id in the sessions list. */
-export function executionSessionUrl(
+/** Control command references are not runtime session ids. */
+export function executionSessionId(
   execution: FlowExecutionActionResource
-): string {
+): string | null {
   const binding = execution.trigger_event_details?._agent_control;
   const session =
     binding && typeof binding === 'object'
       ? (binding as Record<string, unknown>).history_session_id ||
         (binding as Record<string, unknown>).runtime_session_id
       : null;
-  return `/console/runtime-sessions?query=${encodeURIComponent(
+  return (
     execution.runtime_session_id ||
-      (typeof session === 'string' ? session : execution.id)
-  )}`;
+    (typeof session === 'string' ? session : null)
+  );
+}
+
+export function executionSessionUrl(
+  execution: FlowExecutionActionResource
+): string {
+  const id = executionSessionId(execution);
+  return id
+    ? `/console/runtime-sessions?sessionId=${encodeURIComponent(id)}`
+    : `/console/runtime-sessions?q=${encodeURIComponent(execution.id)}`;
 }
 
 export function flowExecutionActions(

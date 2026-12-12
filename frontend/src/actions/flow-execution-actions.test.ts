@@ -123,7 +123,7 @@ describe('flowExecutionActions', () => {
     expect(actionIds(withSession)).to.contain('open-session');
     expect(
       withSession.find((action) => action.id === 'open-session')!.href
-    ).to.equal('/console/runtime-sessions?query=e1');
+    ).to.equal('/console/runtime-sessions?q=e1');
     expect(
       actionIds(flowExecutionActions({ id: 'e1', status: 'SUCCEEDED' }, ctx))
     ).to.not.contain('open-session');
@@ -207,6 +207,6 @@ describe('persistent execution session link', () => {
           },
         },
       })
-    ).to.equal('/console/runtime-sessions?query=session-example');
+    ).to.equal('/console/runtime-sessions?sessionId=session-example');
   });
 });

@@ -30,6 +30,7 @@ import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import '../../components/view-header.ts';
 import './worker-results-view';
+import '../../components/run-investigation';
 import '../../components/legal-hold-control';
 import '../../components/json-tree.ts';
 import '../../components/list-toolbar.ts';
@@ -345,6 +346,7 @@ export class RuntimeSessionsView extends LitElement {
   private searchController?: AbortController;
   private searchSequence = 0;
   private appliedLocationSearch = '';
+  @state() private investigationSession?: RuntimeSessionSummary;
   @state() private spawnId: string | null = null;
   private linkedWorkerSession: string | null = null;
   private appliedQuery = '';
@@ -3192,6 +3194,12 @@ export class RuntimeSessionsView extends LitElement {
           // for the session (#870); inert otherwise.
           liveDesktop: true,
         }}
+        @pinned-session-loaded=${(
+          event: CustomEvent<RuntimeSessionSummary>
+        ) => {
+          if (event.detail.id === this.selectedSessionId)
+            this.investigationSession = event.detail;
+        }}
         @session-selected=${(event: CustomEvent) => {
           if (
             event.detail.sessionId === this.selectedSessionId &&
@@ -3742,9 +3750,23 @@ export class RuntimeSessionsView extends LitElement {
 
   render() {
     const filters = this.extraFilters;
-    const supervision = this.sessions?.items.find(
-      (row) => row.id === this.selectedSessionId
-    )?.supervision_state;
+    const selected =
+      this.selectedSessionId &&
+      (!this.isSearching || this.selectedSearchSessionVisible)
+        ? (this.foundSessions?.items.find(
+            (row) => row.id === this.selectedSessionId
+          ) ??
+          this.foundSessions?.related_sessions?.find(
+            (row) => row.id === this.selectedSessionId
+          ) ??
+          this.observerSessions().find(
+            (row) => row.id === this.selectedSessionId
+          ) ??
+          (this.investigationSession?.id === this.selectedSessionId
+            ? this.investigationSession
+            : undefined))
+        : undefined;
+    const supervision = selected?.supervision_state;
     return html`
       <div
         class="sessions-page ${this.selectedSessionId && (!this.isSearching || this.selectedSearchSessionVisible) ? 'has-detail' : ''}"
@@ -3795,6 +3817,7 @@ export class RuntimeSessionsView extends LitElement {
         <div class="dashboard extra-wide">
           <div class="main-column">
             <div class="page">
+              ${selected ? html`<run-investigation .session=${selected}></run-investigation>` : nothing}
               ${
                 this.selectedSessionId &&
                 (supervision ||
