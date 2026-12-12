@@ -1,3 +1,4 @@
+import { sessionSearchPath } from '../../utils/session-search-context';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
@@ -341,6 +342,7 @@ describe('RuntimeSessionsView', () => {
           items: [
             {
               id: 'runtime-session-1',
+              title: 'Rollout plan overview',
               session_source_type: 'claude_code',
               session_source_id: 'workspace-42',
               session_reference: 'claude-session-42',
@@ -1882,6 +1884,58 @@ describe('RuntimeSessionsView', () => {
       ).to.equal(null);
     });
 
+    for (const source of ['handoff', 'shared link']) {
+      it(`opens a ${source} and cleans the address bar`, async () => {
+        const path =
+          source === 'handoff'
+            ? sessionSearchPath('rollout plan')
+            : '/console/runtime-sessions?q=rollout+plan';
+        history.replaceState({}, '', path);
+        const el = await fixture<RuntimeSessionsView>(
+          html`<runtime-sessions-view></runtime-sessions-view>`
+        );
+        await waitUntil(() => searchCalls().length > 0);
+        expect(
+          JSON.parse(String((searchCalls()[0].args[1] as RequestInit).body))
+            .query
+        ).to.equal('rollout plan');
+        for (const key of ['q', 'searchRef'])
+          expect(new URLSearchParams(location.search).has(key)).to.equal(false);
+        expect(history.state.sessionQuery).to.equal('rollout plan');
+        expect((el as any).searchQuery).to.equal('rollout plan');
+      });
+    }
+
+    it('keeps the selected transcript and previous results through a failed query', async () => {
+      const el = await renderedSearch();
+      snippetButtons(el)[1].click();
+      await el.updateComplete;
+      const root = el.shadowRoot!;
+      const reader = root.querySelector('preloop-session-observer');
+      expect(reader).to.exist;
+      fetchStub
+        .withArgs(SEARCH_URL, sinon.match.any)
+        .callsFake(async () => new Response(null, { status: 500 }));
+      await typeQuery(el, 'something else');
+      expect(root.querySelector('preloop-session-observer')).to.equal(reader);
+      await waitUntil(
+        () => !!root.querySelector('[data-testid="search-error"]')
+      );
+      expect(root.querySelector('preloop-session-observer')).to.equal(reader);
+      const previous = root.querySelector<HTMLAnchorElement>(
+        '[data-previous-matches] a'
+      )!;
+      expect(previous.href).not.to.contain('q=');
+      previous.click();
+      await el.updateComplete;
+      expect(history.state.sessionQuery).to.equal('something else');
+      expect(new URLSearchParams(location.search).get('sessionId')).to.equal(
+        'runtime-session-2'
+      );
+      expect(new URLSearchParams(location.search).has('turn')).to.be.false;
+      expect(window.location.search).not.to.contain('something');
+    });
+
     it('offers a friendly message and a retry when search fails', async () => {
       let fail = true;
       fetchStub.withArgs(SEARCH_URL, sinon.match.any).callsFake(async () =>
@@ -1900,6 +1954,14 @@ describe('RuntimeSessionsView', () => {
         '[data-testid="search-error"]'
       )!;
       expect(alert.textContent).to.contain('Search is unavailable');
+      const fallback = element.shadowRoot!.querySelector<HTMLAnchorElement>(
+        '[data-testid="loaded-titles"] a'
+      )!;
+      expect(fallback.textContent).to.contain('Rollout plan overview');
+      expect(new URL(fallback.href).searchParams.has('q')).to.equal(false);
+      expect(new URL(fallback.href).searchParams.get('sessionId')).to.equal(
+        'runtime-session-1'
+      );
       fail = false;
       (
         alert.querySelector('[data-testid="search-retry"]') as HTMLElement
@@ -2144,7 +2206,23 @@ describe('RuntimeSessionsView', () => {
       const params = new URLSearchParams(window.location.search);
       expect(params.get('sessionId')).to.equal('runtime-session-2');
       expect(params.get('turn')).to.equal('tool-7');
-      expect(params.get('q')).to.equal('rollout plan');
+      expect(params.has('q')).to.be.false;
+      expect(history.state.sessionQuery).to.equal('rollout plan');
+      const share = element.shadowRoot!.querySelector(
+        '[data-share-search]'
+      ) as HTMLInputElement;
+      const slot = share.shadowRoot!.querySelector<HTMLSlotElement>(
+        'button slot[name="copy-icon"]'
+      )!;
+      expect(slot.assignedElements()[0].textContent!.trim()).to.equal(
+        'Copy link including search text'
+      );
+      expect(new URL(share.value).searchParams.get('q')).to.equal(
+        'rollout plan'
+      );
+      expect(snippetButtons(element)[1].getAttribute('href')).not.to.contain(
+        'q='
+      );
 
       const observer = element.shadowRoot!.querySelector(
         'preloop-session-observer'
@@ -2593,8 +2671,62 @@ describe('RuntimeSessionsView', () => {
       );
       expect(loadingState).to.not.equal(null);
       expect(loadingState!.textContent).to.contain('Searching session content');
+      expect(
+        element.shadowRoot!.querySelector('[data-testid="loaded-titles"] a')
+          ?.textContent
+      ).to.contain('Rollout plan overview');
       release?.(null);
     });
+
+    for (const outcome of ['a late response', 'an abort error']) {
+      it(`keeps newer results after a superseded search ends with ${outcome}`, async () => {
+        let settle!: () => void;
+        const find = fetchStub.withArgs(SEARCH_URL, sinon.match.any);
+        find.onFirstCall().callsFake(
+          () =>
+            new Promise<Response>((resolve, reject) => {
+              settle = () => {
+                if (outcome === 'an abort error')
+                  reject(new DOMException('Aborted', 'AbortError'));
+                else resolve(new Response(JSON.stringify(searchResponse())));
+              };
+            })
+        );
+        find
+          .onSecondCall()
+          .resolves(
+            new Response(
+              JSON.stringify(
+                searchResponse({ query: 'missing', total: 0, results: [] })
+              )
+            )
+          );
+        const element = await fixture<RuntimeSessionsView>(
+          html`<runtime-sessions-view></runtime-sessions-view>`
+        );
+        await waitUntil(() => !(element as any).loading);
+        const load = sinon.spy(element as any, 'loadSearchResults');
+        await typeQuery(element, 'rollout plan');
+        await waitUntil(() => find.calledOnce);
+        const signal = (find.firstCall.args[1] as RequestInit).signal;
+        expect(signal?.aborted).to.equal(false);
+        await typeQuery(element, 'missing');
+        const root = element.shadowRoot!;
+        await waitUntil(
+          () => !!root.querySelector('[data-testid="search-empty"]')
+        );
+        expect(signal?.aborted).to.equal(true);
+        settle();
+        await load.firstCall.returnValue;
+        await element.updateComplete;
+        expect(root.querySelector('[data-testid="search-error"]')).to.equal(
+          null
+        );
+        expect(root.querySelector('[data-testid="search-empty"]')).to.not.equal(
+          null
+        );
+      });
+    }
 
     it('renders an empty state when nothing matched', async () => {
       fetchStub

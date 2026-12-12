@@ -1,3 +1,6 @@
+import { takeSessionSearch } from '../../utils/session-search-context';
+import { historyStateForNavigation } from '../../utils/in-app-history';
+import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
 import '../../components/flow-conversation-list';
 import { stripBillingHeader } from '../../utils/session-subject';
 import { randomUuid } from '../../utils/random-uuid';
@@ -336,8 +339,16 @@ export class RuntimeSessionsView extends LitElement {
   static LIVE_REFRESH_MIN_INTERVAL_MS = 10_000;
   private searchDebounce: number | null = null;
   private loadSequence = 0;
+  private searchController?: AbortController;
   private searchSequence = 0;
   private appliedLocationSearch = '';
+  private appliedQuery = '';
+  private previousMatches: Array<Record<string, unknown>> = [];
+
+  private get historyQuery(): string {
+    const value = window.history.state?.sessionQuery;
+    return typeof value === 'string' ? value : '';
+  }
   private onPopState = () => this.applyLocation();
 
   static styles = [
@@ -906,6 +917,8 @@ export class RuntimeSessionsView extends LitElement {
       this.refreshTimer = null;
     }
     this.cancelSearchDebounce();
+    this.searchSequence++;
+    this.searchController?.abort();
     window.removeEventListener('popstate', this.onPopState);
     window.removeEventListener('keydown', this.handleSearchShortcut);
   }
@@ -926,7 +939,11 @@ export class RuntimeSessionsView extends LitElement {
     const params = new URLSearchParams(window.location.search);
     this.selectedSessionId = params.get('sessionId');
     this.linkedSessionId = this.selectedSessionId;
-    this.searchQuery = params.get('q') ?? '';
+    this.searchQuery =
+      params.get('q') ??
+      takeSessionSearch(params.get('searchRef')) ??
+      this.historyQuery;
+    this.appliedQuery = this.searchQuery;
     this.focusTurnId = params.get('turn');
     this.focusArtifactId = params.get('artifact');
     const range = params.get('range');
@@ -953,6 +970,7 @@ export class RuntimeSessionsView extends LitElement {
     this.sort = ['started', 'cost', 'requests'].includes(sort ?? '')
       ? (sort as typeof this.sort)
       : 'last_activity';
+    if (params.has('q') || params.has('searchRef')) this.syncUrl();
   }
 
   /**
@@ -964,7 +982,12 @@ export class RuntimeSessionsView extends LitElement {
    */
   private applyLocation(): void {
     // Back/Forward can reach both the router hook and the popstate listener.
-    if (window.location.search === this.appliedLocationSearch) return;
+    if (
+      window.location.search === this.appliedLocationSearch &&
+      this.historyQuery === this.appliedQuery
+    )
+      return;
+    this.previousMatches = [];
     const previousQuery = this.searchQuery;
     this.readLocation();
     this.cancelSearchDebounce();
@@ -1192,15 +1215,21 @@ export class RuntimeSessionsView extends LitElement {
     }
 
     const seq = ++this.searchSequence;
+    this.searchController?.abort();
+    this.searchController = new AbortController();
     this.searchLoading = true;
     this.searchError = null;
     try {
-      const results = await findRuntimeSessions({
-        ...this.buildListParams(),
-        query,
-        limit: SEARCH_RESULT_LIMIT,
-      });
+      const results = await findRuntimeSessions(
+        {
+          ...this.buildListParams(),
+          query,
+          limit: SEARCH_RESULT_LIMIT,
+        },
+        this.searchController.signal
+      );
       if (seq !== this.searchSequence) return;
+      this.previousMatches = [];
       this.foundSessions = results;
       this.searchResults = results.content_search ?? null;
       if (results.search_warning && !results.items.length)
@@ -1224,10 +1253,12 @@ export class RuntimeSessionsView extends LitElement {
   private clearSearchResults(): void {
     // A newer sequence number also abandons any search still in flight.
     this.searchSequence += 1;
+    this.searchController?.abort();
     this.searchResults = null;
     this.foundSessions = null;
     this.searchError = null;
     this.searchLoading = false;
+    this.previousMatches = [];
     this.focusTurnId = null;
   }
 
@@ -1550,12 +1581,8 @@ export class RuntimeSessionsView extends LitElement {
   }
 
   /**
-   * Mirror the view into the location.
-   *
-   * The query and the focused turn ride along with the session, so a link to
-   * "the place in this session where that happened" reproduces that view when
-   * it is opened again. Opening a snippet pushes rather than replaces, which
-   * is what gives the back button something to return to.
+   * Keep session and turn links portable. Search text stays with this history entry
+   * unless the reader explicitly copies a link including the query.
    */
   private syncUrl(options: { push?: boolean } = {}) {
     const url = new URL(window.location.href);
@@ -1565,11 +1592,8 @@ export class RuntimeSessionsView extends LitElement {
       url.searchParams.delete('sessionId');
     }
     const query = this.searchQuery.trim();
-    if (query) {
-      url.searchParams.set('q', query);
-    } else {
-      url.searchParams.delete('q');
-    }
+    url.searchParams.delete('q');
+    url.searchParams.delete('searchRef');
     if (this.focusTurnId) {
       url.searchParams.set('turn', this.focusTurnId);
     } else {
@@ -1597,11 +1621,20 @@ export class RuntimeSessionsView extends LitElement {
     }
     const target = `${url.pathname}${url.search}${url.hash}`;
     if (options.push) {
-      window.history.pushState({}, '', target);
+      window.history.pushState(
+        { ...historyStateForNavigation('push'), sessionQuery: query },
+        '',
+        target
+      );
     } else {
-      window.history.replaceState(window.history.state, '', target);
+      window.history.replaceState(
+        { ...window.history.state, sessionQuery: query },
+        '',
+        target
+      );
     }
     this.appliedLocationSearch = url.search;
+    this.appliedQuery = query;
   }
 
   private handleRangeChange(event: Event) {
@@ -1638,7 +1671,20 @@ export class RuntimeSessionsView extends LitElement {
    * character.
    */
   private handleSearchChange(event: CustomEvent<{ value: string }>) {
+    if (
+      this.searchDebounce === null &&
+      !this.searchLoading &&
+      !this.searchError
+    ) {
+      this.previousMatches = this.searchResultSessions();
+    }
+    ++this.searchSequence;
+    this.searchController?.abort();
     this.searchQuery = event.detail.value;
+    this.searchLoading = false;
+    this.searchResults = null;
+    this.foundSessions = null;
+    this.searchError = null;
     this.cancelSearchDebounce();
     this.searchDebounce = window.setTimeout(() => {
       this.searchDebounce = null;
@@ -1715,6 +1761,7 @@ export class RuntimeSessionsView extends LitElement {
   }
 
   private async applyFilters() {
+    this.previousMatches = [];
     this.cancelSearchDebounce();
     this.dropPin();
     await this.runQuery();
@@ -1972,12 +2019,28 @@ export class RuntimeSessionsView extends LitElement {
     void this.focusSelectedDetail();
   }
 
+  private readerSessions() {
+    const results = this.searchResultSessions();
+    if (
+      !(
+        this.searchLoading ||
+        this.searchDebounce !== null ||
+        this.searchError
+      ) ||
+      !this.selectedSessionId ||
+      results.some((row) => row.id === this.selectedSessionId)
+    )
+      return results;
+    const selected = [...this.previousMatches, ...this.observerSessions()].find(
+      (row) => row.id === this.selectedSessionId
+    );
+    return selected ? [...results, selected] : results;
+  }
+
   private get selectedSearchSessionVisible(): boolean {
     return (
       !!this.selectedSessionId &&
-      this.searchResultSessions().some(
-        (row) => row.id === this.selectedSessionId
-      )
+      this.readerSessions().some((row) => row.id === this.selectedSessionId)
     );
   }
 
@@ -2315,6 +2378,22 @@ export class RuntimeSessionsView extends LitElement {
     `;
   }
 
+  private renderShareSearch() {
+    const share = new URL(window.location.href);
+    share.searchParams.set('q', this.searchQuery.trim());
+    return html`
+      <sl-copy-button
+        data-share-search
+        .value=${share.href}
+        copy-label="Copy link including search text"
+        success-label="Search link copied"
+        ><span slot="copy-icon"
+          >Copy link including search text</span
+        ></sl-copy-button
+      >
+    `;
+  }
+
   private renderSearchNotices() {
     const coverage = this.partialCoverageThrough();
     const floor = this.coverageFloorFrom();
@@ -2592,13 +2671,18 @@ export class RuntimeSessionsView extends LitElement {
   private async loadMoreFound(): Promise<void> {
     if (!this.foundSessions?.has_more) return;
     const seq = ++this.searchSequence;
+    this.searchController?.abort();
+    this.searchController = new AbortController();
     try {
-      const page = await findRuntimeSessions({
-        ...this.buildListParams(),
-        query: this.searchQuery.trim(),
-        limit: SEARCH_RESULT_LIMIT,
-        offset: this.foundSessions.next_offset ?? 0,
-      });
+      const page = await findRuntimeSessions(
+        {
+          ...this.buildListParams(),
+          query: this.searchQuery.trim(),
+          limit: SEARCH_RESULT_LIMIT,
+          offset: this.foundSessions.next_offset ?? 0,
+        },
+        this.searchController.signal
+      );
       if (seq !== this.searchSequence || !this.foundSessions) return;
       this.searchResults = page.content_search
         ? {
@@ -2641,6 +2725,35 @@ export class RuntimeSessionsView extends LitElement {
     }
   }
 
+  private renderLoadedTitles() {
+    const loaded = this.sessions?.items ?? [];
+    if (!loaded.length) return nothing;
+    const query = this.searchQuery.trim().toLowerCase();
+    const matches = loaded.filter((row) =>
+      row.title?.toLowerCase().includes(query)
+    );
+    return html`<div data-testid="loaded-titles">
+      <p role="status">
+        ${matches.length} title matches in ${loaded.length} loaded sessions.
+      </p>
+      ${matches.map((row) => html`<p><a href=${this.loadedSessionHref(row.id)} @click=${(event: MouseEvent) => this.openSearchSession(event, row.id)}>${row.title} ↗</a></p>`)}
+    </div>`;
+  }
+
+  private loadedSessionHref(id: string): string {
+    const url = new URL(this.searchSessionHref(id), window.location.origin);
+    url.searchParams.delete('q');
+    return url.pathname + url.search;
+  }
+
+  private renderPreviousMatches() {
+    if (!this.previousMatches.length) return nothing;
+    return html`<details open data-previous-matches>
+      <summary>Previous results</summary>
+      ${this.previousMatches.map((row) => html`<p><a href=${this.loadedSessionHref(String(row.id))} @click=${(event: MouseEvent) => this.openSearchSession(event, String(row.id))}>${row.title || row.id}</a></p>`)}
+    </details>`;
+  }
+
   private renderSearchResults() {
     // A keystroke makes searchQuery non-empty immediately, while the request
     // waits behind the debounce. Until a response (or error) exists, this is
@@ -2655,6 +2768,7 @@ export class RuntimeSessionsView extends LitElement {
             <sl-spinner></sl-spinner>
             <div>Searching session content...</div>
           </div>
+          ${this.renderLoadedTitles()}${this.renderPreviousMatches()}
         </sl-card>
       `;
     }
@@ -2751,7 +2865,8 @@ export class RuntimeSessionsView extends LitElement {
       </div>`;
     }
     const results = this.searchResults?.results ?? [];
-    if (this.searchError && !results.length) return error;
+    if (this.searchError && !results.length)
+      return html`${error}${this.renderLoadedTitles()}${this.renderPreviousMatches()}`;
     if (results.length === 0) {
       return html`
         <sl-card>
@@ -3611,12 +3726,13 @@ export class RuntimeSessionsView extends LitElement {
                             class="search-list"
                             aria-label="Search results"
                           >
+                            ${this.renderShareSearch()}
                             ${this.renderSearchNotices()}
                             ${this.renderSearchResults()}
                           </section>
                           ${
                             this.selectedSearchSessionVisible
-                              ? this.renderObserver(this.searchResultSessions())
+                              ? this.renderObserver(this.readerSessions())
                               : ''
                           }
                         </div>

@@ -1,3 +1,5 @@
+import { Router } from '../router';
+import { takeSessionSearch } from '../utils/session-search-context';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { setViewport, sendKeys } from '@web/test-runner-commands';
@@ -495,6 +497,83 @@ describe('PreloopSessionObserver', () => {
     });
     return text;
   }
+
+  it('offers retry without suggesting title matches when no sessions are loaded', async () => {
+    fetchStub
+      .withArgs('/api/v1/runtime-sessions/find', sinon.match.any)
+      .resolves(new Response(null, { status: 500 }));
+    const el = await fixture<PreloopSessionObserver>(
+      html`<preloop-session-observer
+        scope="managed_agent"
+        scopeId="agent-1"
+        .sessions=${[]}
+      ></preloop-session-observer>`
+    );
+    const root = el.shadowRoot!;
+    const input = root.querySelector(
+      'sl-input[aria-label="Search sessions"]'
+    ) as HTMLInputElement;
+    input.value = 'catalog';
+    input.dispatchEvent(new CustomEvent('sl-input'));
+    await waitUntil(() => !!root.querySelector('[data-testid="retry-find"]'));
+    const status = root.querySelector('.sidebar [role="status"]')!.textContent;
+    expect(status).to.contain('Search is unavailable');
+    expect(status).not.to.contain('Showing title matches');
+  });
+
+  it('keeps loaded title matches and offers one retry when content search fails', async () => {
+    const find = fetchStub.withArgs(
+      '/api/v1/runtime-sessions/find',
+      sinon.match.any
+    );
+    find.onFirstCall().resolves(new Response(null, { status: 500 }));
+    find.onSecondCall().resolves(new Response(JSON.stringify({ items: [] })));
+    const el = await fixture<PreloopSessionObserver>(
+      html`<preloop-session-observer
+        scope="managed_agent"
+        scopeId="agent-1"
+        .sessions=${[
+          { ...session, title: 'Catalog review' },
+          { ...session, id: 'other', title: 'Unrelated' },
+        ]}
+      ></preloop-session-observer>`
+    );
+    const root = el.shadowRoot!;
+    const input = root.querySelector(
+      'sl-input[aria-label="Search sessions"]'
+    ) as HTMLInputElement;
+    input.value = 'catalog';
+    input.dispatchEvent(new CustomEvent('sl-input'));
+    await waitUntil(() => !!root.querySelector('[data-testid="retry-find"]'));
+    const go = sinon.stub(Router, 'go').returns(true);
+    try {
+      root.querySelector<HTMLElement>('[data-search-all]')!.click();
+      const path = String(go.firstCall.args[0]);
+      expect(path).not.to.contain('catalog');
+      const handle = new URL(path, location.origin).searchParams.get(
+        'searchRef'
+      );
+      expect(takeSessionSearch(handle)).to.equal('catalog');
+      expect(takeSessionSearch(handle)).to.be.undefined;
+    } finally {
+      go.restore();
+    }
+    const panel = root.querySelector('session-list-panel')!;
+    expect(
+      panel.shadowRoot!.querySelectorAll('.session-select')
+    ).to.have.length(1);
+    expect(panel.shadowRoot!.textContent).to.contain('Catalog review');
+    expect(
+      root
+        .querySelector('.sidebar')!
+        .textContent!.match(/Search is unavailable/g)
+    ).to.have.length(1);
+    (root.querySelector('[data-testid="retry-find"]') as HTMLElement).click();
+    await waitUntil(
+      () => !!panel.shadowRoot!.textContent?.includes('No sessions matched')
+    );
+    expect(find.callCount).to.equal(2);
+  });
 
   it('resolves a pinned session beyond the first page without selecting the newest', async () => {
     const older = { ...session, id: 'older-session', agent_id: 'agent-1' };
