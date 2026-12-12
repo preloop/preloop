@@ -814,3 +814,36 @@ async def test_failed_consent_lookup_does_not_replace_grant_refusal(
     )
     pool.get_client.assert_not_awaited()
     policy.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_member_refusal_in_direct_wrapper_and_approval_replay(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Direct tool helpers and poll replay refuse before calling policy."""
+    mcp, user, policy, _, _, wrapper = runtime
+    row = server()
+    row.connection_mode = "per_member"
+    monkeypatch.setattr(gateway, "_resolve_proxied_tool_server", lambda *args: row)
+    monkeypatch.setattr(
+        gateway,
+        "select_connection",
+        MagicMock(side_effect=gateway.SignInRequiredError(str(row.id), row.name)),
+    )
+    audit = MagicMock()
+    monkeypatch.setattr(mcp, "_record_attributed_refusal", audit)
+    client = AsyncMock()
+    monkeypatch.setitem(wrapper.__globals__, "get_mcp_client_pool", client)
+    internal = f"account_{user.account_id.replace('-', '_')}_first_read"
+    for result in (
+        await wrapper(),
+        await mcp.call_registered_tool_without_policy(
+            internal, {}, account_id=user.account_id
+        ),
+    ):
+        assert result.is_error
+        assert result.structured_content["code"] == "upstream_sign_in_required"
+        assert result.structured_content["connect_url"].endswith(str(row.id))
+    assert audit.call_count == 2
+    policy.assert_not_awaited()
+    client.assert_not_called()

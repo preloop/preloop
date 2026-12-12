@@ -9,6 +9,7 @@ import '@shoelace-style/shoelace/dist/components/switch/switch.js';
 import { consoleDialogStyles } from '../styles/console-dialog';
 
 export interface MCPServer {
+  connection_mode?: 'shared' | 'per_member';
   is_shared?: boolean;
   read_only?: boolean;
   id: string;

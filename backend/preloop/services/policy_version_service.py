@@ -205,6 +205,7 @@ class PolicyVersionService:
         self,
         snapshot_id: UUID,
         preview_only: bool = False,
+        actor_id: UUID | None = None,
     ) -> Tuple[Optional[PolicyDiffResult], bool, Optional[str]]:
         """Rollback to a previous snapshot.
 
@@ -233,7 +234,9 @@ class PolicyVersionService:
             snapshot_policy = PolicyDocument.model_validate(snapshot.snapshot_data)
 
             # Apply using PolicyApplier
-            applier = PolicyApplier(self.db, account_id=self.account_id)
+            applier = PolicyApplier(
+                self.db, account_id=self.account_id, actor_id=actor_id
+            )
             result = applier.apply(snapshot_policy, dry_run=False, resolve_env=False)
 
             if not result.success:

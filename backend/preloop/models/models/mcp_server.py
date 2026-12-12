@@ -48,6 +48,10 @@ class MCPServer(Base):
     # Never set automatically (#1135).
     tool_prefix: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
 
+    connection_mode: Mapped[str] = mapped_column(
+        String(16), default="shared", server_default="shared"
+    )
+
     # Authentication configuration
     auth_type: Mapped[str] = mapped_column(
         String(50), nullable=False, default="none"

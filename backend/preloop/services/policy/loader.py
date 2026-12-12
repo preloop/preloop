@@ -1402,6 +1402,23 @@ class PolicyApplier:
                 self.db, account_id=self.account_id, name=server_def.name
             )
 
+            if not dry_run and (
+                server_def.connection_mode == "per_member"
+                or (existing and existing.connection_mode == "per_member")
+            ):
+                from preloop.models.crud import crud_user, tool_sets
+
+                actor = (
+                    crud_user.get(self.db, id=self.actor_id) if self.actor_id else None
+                )
+                if (
+                    actor is None
+                    or str(actor.account_id) != self.account_id
+                    or not tool_sets.can_manage(self.db, actor)
+                ):
+                    raise ValueError(
+                        "An account administrator must configure member connections."
+                    )
             # Check if auth_config is a redaction marker (from exported snapshots)
             # If so, we should NOT overwrite existing credentials
             auth_config_is_redacted = (
@@ -1417,6 +1434,8 @@ class PolicyApplier:
                         "transport": server_def.transport,
                         "auth_type": server_def.auth_type,
                     }
+                    if "connection_mode" in server_def.model_fields_set:
+                        changes["connection_mode"] = server_def.connection_mode
                     if "tool_prefix" in server_def.model_fields_set:
                         changes["tool_prefix"] = server_def.tool_prefix
                     # Only update auth_config if:
@@ -1474,6 +1493,7 @@ class PolicyApplier:
                             "name": server_def.name,
                             "url": server_def.url,
                             "tool_prefix": server_def.tool_prefix,
+                            "connection_mode": server_def.connection_mode,
                             "transport": server_def.transport,
                             "auth_type": server_def.auth_type,
                             "auth_config": actual_auth_config,
@@ -2085,7 +2105,7 @@ def export_current_policy(
         )
         server_defs = []
         for server in mcp_servers:
-            if include_credentials:
+            if include_credentials and server.connection_mode != "per_member":
                 # Include actual credentials (for internal snapshots/versioning)
                 auth_config = server.auth_config
             else:
@@ -2100,6 +2120,7 @@ def export_current_policy(
                     url=server.url,
                     server_id=server.id,
                     tool_prefix=server.tool_prefix,
+                    connection_mode=server.connection_mode,
                     transport=server.transport,
                     auth_type=server.auth_type,
                     auth_config=auth_config,

@@ -196,6 +196,11 @@ async def observe(
                 **build_rule_context(
                     source=SOURCE_TOOL_REGISTRY, decision="require_approval"
                 ),
+                **(
+                    {"upstream_identity": subject["upstream_identity"]}
+                    if subject.get("upstream_identity")
+                    else {}
+                ),
                 "registry_entry_id": str(entry.id),
                 "decision": "require_approval",
                 "explanation": "Approve this MCP tool route once for the account.",

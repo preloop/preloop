@@ -496,15 +496,6 @@ def test_revoked_grant_is_refused_before_the_source(flow: Flow) -> None:
     _assert_owner_absent(rows)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Known gap: with the audit outbox off, the refused call's declined "
-        "tool_call row is handed to the async writer from an asyncio.to_thread "
-        "worker, which has no running loop, so the write is skipped. When "
-        "this passes, the refusal audit is deterministic; update the guide."
-    ),
-)
 def test_revoked_grant_leaves_a_declined_tool_call_row(flow: Flow) -> None:
     flow.provider.revoked = True
 

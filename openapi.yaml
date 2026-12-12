@@ -11423,6 +11423,476 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/upstream-connections:
+    get:
+      tags:
+      - Upstream connections
+      summary: List Connections
+      description: Include disconnected servers on the first visit after a mode switch.
+      operationId: list_connections_api_v1_upstream_connections_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  additionalProperties: true
+                  type: object
+                type: array
+                title: Response List Connections Api V1 Upstream Connections Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/upstream-connections/{server_id}/token:
+    put:
+      tags:
+      - Upstream connections
+      summary: Connect Token
+      description: Replace the current member's own token.
+      operationId: connect_token_api_v1_upstream_connections__server_id__token_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TokenInput'
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/upstream-connections/{server_id}:
+    delete:
+      tags:
+      - Upstream connections
+      summary: Disconnect
+      description: Disconnect the current identity and invalidate its assignments.
+      operationId: disconnect_api_v1_upstream_connections__server_id__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/upstream-connections/{server_id}/members:
+    get:
+      tags:
+      - Upstream connections
+      summary: List Members
+      description: Return membership and usage metadata to the administrator.
+      operationId: list_members_api_v1_upstream_connections__server_id__members_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+                title: Response List Members Api V1 Upstream Connections  Server Id  Members
+                  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/upstream-connections/{server_id}/members/{user_id}:
+    delete:
+      tags:
+      - Upstream connections
+      summary: Revoke Member
+      description: Revoke one grant without accessing its secret.
+      operationId: revoke_member_api_v1_upstream_connections__server_id__members__user_id__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: User Id
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/upstream-connections/{server_id}/consent/{assignment_id}:
+    post:
+      tags:
+      - Upstream connections
+      summary: Record Consent
+      description: The named member confirms a specific machine's use of their connection.
+      operationId: record_consent_api_v1_upstream_connections__server_id__consent__assignment_id__post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: assignment_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Assignment Id
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/upstream-connections/{server_id}/assignments/{kind}/{principal_id}:
+    get:
+      tags:
+      - Upstream connections
+      summary: Get Assignment
+      description: Show the assignment for one machine.
+      operationId: get_assignment_api_v1_upstream_connections__server_id__assignments__kind___principal_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: kind
+        in: path
+        required: true
+        schema:
+          enum:
+          - agent
+          - key
+          type: string
+          title: Kind
+      - name: principal_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Principal Id
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Get Assignment Api V1 Upstream Connections  Server
+                  Id  Assignments  Kind   Principal Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    put:
+      tags:
+      - Upstream connections
+      summary: Set Assignment
+      description: Assign a member or dedicated service connection to one machine.
+      operationId: set_assignment_api_v1_upstream_connections__server_id__assignments__kind___principal_id__put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: kind
+        in: path
+        required: true
+        schema:
+          enum:
+          - agent
+          - key
+          type: string
+          title: Kind
+      - name: principal_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Principal Id
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssignmentInput'
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/upstream-connections/{server_id}/authorize-token:
+    post:
+      tags:
+      - Upstream connections
+      summary: Authorize Member
+      description: Mint a short-lived sign-in code bound to this member's grant.
+      operationId: authorize_member_api_v1_upstream_connections__server_id__authorize_token_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Authorize Member Api V1 Upstream Connections  Server
+                  Id  Authorize Token Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/upstream-connections/{server_id}/shared-authorize-token:
+    post:
+      tags:
+      - Upstream connections
+      summary: Authorize Shared
+      description: Activate Shared connection only after a fresh administrator sign-in.
+      operationId: authorize_shared_api_v1_upstream_connections__server_id__shared_authorize_token_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Authorize Shared Api V1 Upstream Connections  Server
+                  Id  Shared Authorize Token Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/upstream-connections/{server_id}/assignments/{kind}/{principal_id}/authorize-token:
+    post:
+      tags:
+      - Upstream connections
+      summary: Authorize Service
+      description: Bind the service provider sign-in to the dedicated machine grant.
+      operationId: authorize_service_api_v1_upstream_connections__server_id__assignments__kind___principal_id__authorize_token_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: kind
+        in: path
+        required: true
+        schema:
+          enum:
+          - agent
+          - key
+          type: string
+          title: Kind
+      - name: principal_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Principal Id
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Authorize Service Api V1 Upstream Connections  Server
+                  Id  Assignments  Kind   Principal Id  Authorize Token Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/tools/recent-calls:
     get:
       tags:
@@ -42116,6 +42586,34 @@ components:
       - facets
       title: ArtifactSearchOut
       description: One page of account-wide artifact search, newest first.
+    AssignmentInput:
+      properties:
+        mode:
+          type: string
+          enum:
+          - unassigned
+          - owner
+          - member
+          - service
+          title: Mode
+        user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: User Id
+        token:
+          anyOf:
+          - type: string
+            format: password
+            writeOnly: true
+          - type: 'null'
+          title: Token
+      type: object
+      required:
+      - mode
+      title: AssignmentInput
+      description: Select the connection to use for a managed agent or API key.
     AttentionDismissalListResponse:
       properties:
         items:
@@ -62915,6 +63413,13 @@ components:
       description: Result of ``POST /auth/logout``.
     MCPServerCreate:
       properties:
+        connection_mode:
+          type: string
+          enum:
+          - shared
+          - per_member
+          title: Connection Mode
+          default: shared
         name:
           type: string
           title: Name
@@ -62973,6 +63478,13 @@ components:
         the authenticated user in the endpoint handler.'
     MCPServerResponse:
       properties:
+        connection_mode:
+          type: string
+          enum:
+          - shared
+          - per_member
+          title: Connection Mode
+          default: shared
         name:
           anyOf:
           - type: string
@@ -63083,6 +63595,13 @@ components:
       description: Schema for MCP server response.
     MCPServerUpdate:
       properties:
+        connection_mode:
+          type: string
+          enum:
+          - shared
+          - per_member
+          title: Connection Mode
+          default: shared
         name:
           anyOf:
           - type: string
@@ -79798,6 +80317,18 @@ components:
       - expires_in
       title: Token
       description: Token response model.
+    TokenInput:
+      properties:
+        token:
+          type: string
+          format: password
+          title: Token
+          writeOnly: true
+      type: object
+      required:
+      - token
+      title: TokenInput
+      description: Write-only upstream secret.
     TokenPair:
       properties:
         access_token:

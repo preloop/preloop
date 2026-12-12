@@ -1872,6 +1872,14 @@ def create_api_key(
         if any(s.startswith("mcp:") or s == "*" for s in key_data.scopes):
             raise HTTPException(400, "Issue a separate key for approval decisions")
     context_data = _trusted_upstream_key_context(key_data, current_user, db)
+    if (
+        key_data.purpose == "mcp_client"
+        and vars(current_user).get("_auth_api_key") is None
+    ):
+        context_data = {
+            **(context_data or {}),
+            "interactive_member_id": str(current_user.id),
+        }
     _require_admin_for_telemetry_scope(key_data, current_user, db)
 
     # Generate a secure random key

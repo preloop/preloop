@@ -1,3 +1,4 @@
+import '../../../components/upstream-connections';
 import { apiKeyDisplayName } from '../../../utils/api-key-name';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { LitElement, css, html, unsafeCSS, nothing } from 'lit';
@@ -853,6 +854,10 @@ export class ApiKeyView extends LitElement {
               </div>
             </sl-card>
 
+            <upstream-connections
+              kind="key"
+              .principalId=${this.keyId || ''}
+            ></upstream-connections>
             <sl-card>
               <h2 class="section-header">Session observer</h2>
               <preloop-session-observer
