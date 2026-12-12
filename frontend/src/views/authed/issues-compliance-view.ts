@@ -194,7 +194,13 @@ export class IssuesComplianceView extends LitElement {
           font-size: var(--console-text-meta, 0.8125rem);
         }
 
+        .score-help {
+          font-size: var(--sl-font-size-small);
+          margin: 0 0 var(--sl-spacing-small);
+        }
+
         .search-bar {
+          flex-wrap: wrap;
           display: flex;
           gap: var(--sl-spacing-small);
           align-items: center;
@@ -686,6 +692,18 @@ export class IssuesComplianceView extends LitElement {
     }
 
     return html`
+      ${
+        this._issues.some(
+          (issue) =>
+            !this._complianceResults[issue.id] &&
+            !this._loadingCompliance[issue.id]
+        )
+          ? html`<p class="score-help">
+              “Not scored” means no result is available for this check. Choose
+              <strong>Score</strong> to review one issue with AI.
+            </p>`
+          : nothing
+      }
       <div class="table-container">
         <sl-card class="table-card">
           <div class="table-scroll">
