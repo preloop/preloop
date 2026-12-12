@@ -39,9 +39,10 @@ describe('console heading scale', () => {
   it('puts card h2, h3 and h4 on the 15px card-title size', () => {
     const root = render(
       '<sl-card><h2 slot="header">Audit integrity</h2></sl-card>' +
+        '<sl-card><div slot="header"><h2>Credentials</h2></div></sl-card>' +
         '<section><h3>Verify offline</h3><h4>Limits</h4></section>'
     );
-    for (const tag of ['h2', 'h3', 'h4']) {
+    for (const tag of ['h2', 'div[slot="header"] h2', 'h3', 'h4']) {
       expect(sizeOf(root.querySelector(tag)), tag).to.equal('15px');
       expect(getComputedStyle(root.querySelector(tag)!).fontWeight).to.equal(
         '600'
