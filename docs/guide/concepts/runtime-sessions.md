@@ -28,7 +28,7 @@ One enrolled installation can accumulate many sessions over time while keeping o
 In the console you can inspect sessions from:
 
 - **Agents**: live canvas and detail views for enrolled runtimes
-- **Audit → Sessions**: account-scoped session explorer with transcript, replay, requests, and the [Optimize](../cost/session-optimization.md) tab
+- **Sessions** opens the account explorer. **Audit → Session explorer** is a shortcut to the same view. Use **Resume conversations** to continue a chat, or choose **Filters → Source type → Flow execution** to see flow conversations.
 - **Cost**: spend grouped by session, model, agent, or API key
 - **Models**: per-model usage with session-level drill-down
 

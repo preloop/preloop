@@ -104,7 +104,7 @@ const NAV_ALIASES: Record<string, string[]> = {
   '/console/cost/spend': ['/console/cost/by-issue', '/console/cost/work-items'],
 };
 
-const SIDEBAR_BREAKPOINT = 768;
+const SIDEBAR_BREAKPOINT = 950;
 
 const TOAST_VARIANTS = [
   'primary',
@@ -286,7 +286,7 @@ export class ConsoleShell extends LitElement {
         transition: opacity 0.25s ease;
       }
 
-      @media (max-width: 768px) {
+      @media (max-width: 950px) {
         .sidebar {
           position: fixed;
           left: 0;
@@ -428,7 +428,7 @@ export class ConsoleShell extends LitElement {
         height: 100%;
       }
 
-      @media (max-width: 768px) {
+      @media (max-width: 950px) {
         .main-content {
           padding: var(--console-page-padding-x-compact);
         }
@@ -994,8 +994,10 @@ export class ConsoleShell extends LitElement {
     // A Talk page continues a conversation: it belongs to Sessions, the
     // conversations home, not to the agent it happens to address.
     if (/^\/console\/agents\/[^/]+\/talk$/.test(current)) {
-      return target === '/console/sessions';
+      return target === '/console/runtime-sessions';
     }
+    if (current === '/console/sessions')
+      return target === '/console/runtime-sessions';
     if (exact) {
       return current === target;
     }
@@ -1060,7 +1062,6 @@ export class ConsoleShell extends LitElement {
       this._isNavActive('/console/governance') ||
       this._isNavActive('/console/delivery-reports') ||
       this._isNavActive('/console/approvals') ||
-      this._isNavActive('/console/runtime-sessions') ||
       this._isNavActive('/console/audit') ||
       this._isNavActive('/console/artifacts') ||
       this._isNavActive('/console/settings/records')
@@ -1253,11 +1254,9 @@ export class ConsoleShell extends LitElement {
                       `
                     )}
                     ${
-                      // Conversations to continue, across agents: the
-                      // sessions-first home, next to the agents they belong to.
-                      this._canAccess('/console/sessions')
+                      this._canAccess('/console/runtime-sessions')
                         ? this._renderNavLink(
-                            '/console/sessions',
+                            '/console/runtime-sessions',
                             html`
                               <span class="nav-row">
                                 <sl-icon
@@ -1406,12 +1405,20 @@ export class ConsoleShell extends LitElement {
                                       }</span
                                     >`
                                   )}
-                                  ${this._renderNavLink(
-                                    '/console/runtime-sessions',
-                                    html`<span class="nav-row"
-                                      >Session explorer</span
-                                    >`
-                                  )}
+                                  ${
+                                    this._canAccess('/console/runtime-sessions')
+                                      ? html`<li>
+                                          <a
+                                            class="sidebar-link"
+                                            href="/console/runtime-sessions"
+                                            @click=${this._handleNavClick}
+                                            ><span class="nav-row"
+                                              >Session explorer</span
+                                            ></a
+                                          >
+                                        </li>`
+                                      : nothing
+                                  }
                                   ${
                                     this._canShowWeeklyReview()
                                       ? this._renderNavLink(

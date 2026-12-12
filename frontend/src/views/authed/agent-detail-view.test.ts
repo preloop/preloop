@@ -2077,6 +2077,11 @@ describe('AgentDetailView', () => {
       try {
         await element.updateComplete;
         expect(element.shadowRoot!.textContent).to.contain('Loading spend');
+        const strip = element.shadowRoot!.querySelector('.strip-spend')!;
+        expect(
+          parseFloat(getComputedStyle(strip).minBlockSize)
+        ).to.be.greaterThan(0);
+        expect(getComputedStyle(strip.parentElement!).display).to.equal('grid');
         assertUnavailable();
       } finally {
         release();

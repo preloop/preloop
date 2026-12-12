@@ -546,8 +546,9 @@ export class AgentDetailView extends LitElement {
       }
 
       .summary-strip {
-        display: flex;
-        flex-wrap: wrap;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        container-type: inline-size;
         align-items: baseline;
         justify-content: space-between;
         gap: 8px var(--sl-spacing-medium);
@@ -598,12 +599,21 @@ export class AgentDetailView extends LitElement {
         color: var(--console-meta-color, var(--sl-color-neutral-500));
       }
 
+      /* Keep a dedicated row while asynchronous totals replace placeholders. */
       .strip-spend {
+        min-block-size: 4.5rem;
+        align-content: center;
+        min-width: 0;
         display: flex;
         flex-wrap: wrap;
         align-items: center;
         gap: var(--sl-spacing-x-small);
-        margin-left: auto;
+      }
+
+      @container (min-width: 68rem) {
+        .strip-spend {
+          min-block-size: 2.5rem;
+        }
       }
 
       .strip-spend .strip-label,

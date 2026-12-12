@@ -337,6 +337,7 @@ export class RuntimeSessionsView extends LitElement {
   static LIVE_REFRESH_DEBOUNCE_MS = 250;
   /** Live events refresh the list at most this often. */
   static LIVE_REFRESH_MIN_INTERVAL_MS = 10_000;
+  @state() private filtersOpen = false;
   private searchDebounce: number | null = null;
   private loadSequence = 0;
   private searchController?: AbortController;
@@ -370,6 +371,54 @@ export class RuntimeSessionsView extends LitElement {
          rules reach the selects and the Apply/Reset pair. They share one
          row with the search at 1440 instead of claiming 180px each and
          wrapping (#1689). */
+      .session-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      @media (max-width: 720px) {
+        .session-actions sl-button {
+          --sl-input-height-small: 44px;
+        }
+      }
+      .search-options[hidden] {
+        display: none;
+      }
+      .search-options {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+        margin-block-start: calc(-1 * var(--sl-spacing-medium));
+      }
+      .filter-chip {
+        display: inline-flex;
+        align-items: center;
+        max-width: 100%;
+        gap: 8px;
+        min-height: 32px;
+        padding: 4px 10px;
+        border-radius: var(--sl-border-radius-pill);
+        border: 1px solid var(--sl-color-neutral-300);
+        color: var(--sl-color-neutral-800);
+        background: var(--sl-color-neutral-50);
+        font: inherit;
+        font-size: var(--console-text-meta, 13px);
+        cursor: pointer;
+      }
+      .filter-chip span:first-child {
+        overflow-wrap: anywhere;
+      }
+      .filter-chip:hover {
+        border-color: var(--console-link-color);
+      }
+      [data-testid='toggle-filters'] {
+        width: 110px;
+        flex: none;
+      }
+      list-toolbar sl-select[hidden] {
+        display: none;
+      }
       list-toolbar sl-select,
       list-toolbar sl-input[type='date'] {
         min-width: 150px;
@@ -463,16 +512,18 @@ export class RuntimeSessionsView extends LitElement {
 
       .embedding-settings-toggle {
         display: block;
-        margin: 0 0 var(--sl-spacing-small) auto;
+        margin: 0 0 0 auto;
         padding: 0;
         border: none;
         background: transparent;
-        color: var(--sl-color-primary-600);
-        font-size: var(--sl-font-size-x-small);
+        color: var(--console-link-color);
+        min-height: 32px;
+        font-size: var(--console-text-meta, 13px);
         cursor: pointer;
       }
 
       .embedding-settings {
+        width: 100%;
         display: block;
         margin-bottom: var(--sl-spacing-medium);
       }
@@ -1782,6 +1833,7 @@ export class RuntimeSessionsView extends LitElement {
     this.status = 'all';
     this.workspaceId = '';
     this.hasArtifacts = 'all';
+    this.sort = 'last_activity';
     this.interactionQuery = '';
     this.clearSearchResults();
     this.syncUrl();
@@ -2203,8 +2255,66 @@ export class RuntimeSessionsView extends LitElement {
     }
   }
 
+  private get extraFilters() {
+    const active: { label: string; clear: () => void }[] = [];
+    if (this.sessionSourceType !== 'all')
+      active.push({
+        label: this.sourceTypeLabel(this.sessionSourceType),
+        clear: () => {
+          this.sessionSourceType = 'all';
+        },
+      });
+    if (this.status !== 'all')
+      active.push({
+        label:
+          this.status === 'active'
+            ? 'Open'
+            : this.status === 'ended'
+              ? 'Ended'
+              : this.status,
+        clear: () => {
+          this.status = 'all';
+        },
+      });
+    if (this.workspaceId)
+      active.push({
+        label:
+          'Workspace · ' +
+          (this.seenWorkspaces.get(this.workspaceId) || this.workspaceId) +
+          (this.isSearching ? ' (paused)' : ''),
+        clear: () => {
+          this.workspaceId = '';
+        },
+      });
+    if (this.hasArtifacts !== 'all')
+      active.push({
+        label:
+          this.hasArtifacts === 'any'
+            ? 'Any artifact'
+            : ARTIFACT_GROUP_LABELS[this.hasArtifacts as ArtifactKindGroup] ||
+              this.hasArtifacts,
+        clear: () => {
+          this.hasArtifacts = 'all';
+        },
+      });
+    if (this.sort !== 'last_activity')
+      active.push({
+        label:
+          'Sort · ' +
+          { started: 'Started', cost: 'Cost', requests: 'Requests' }[
+            this.sort
+          ] +
+          (this.isSearching ? ' (paused)' : ''),
+        clear: () => {
+          this.sort = 'last_activity';
+        },
+      });
+    return active;
+  }
+
   private hasActiveFilters(): boolean {
     return (
+      this.sort !== 'last_activity' ||
       this.selectedRange !== 'last-30' ||
       this.searchQuery !== '' ||
       this.sessionSourceType !== 'all' ||
@@ -3518,6 +3628,7 @@ export class RuntimeSessionsView extends LitElement {
   }
 
   render() {
+    const filters = this.extraFilters;
     return html`
       <div
         class="sessions-page ${this.selectedSessionId && (!this.isSearching || this.selectedSearchSessionVisible) ? 'has-detail' : ''}"
@@ -3525,19 +3636,23 @@ export class RuntimeSessionsView extends LitElement {
         <view-header
           class="list-chrome"
           headerText="Sessions"
-          description="Everything your agents did, as it happened: prompts, responses, tool calls, and cost per session. Follow live or replay later."
+          description="Search agent activity or replay a session."
           width="extra-wide"
         >
-          <sl-button
-            slot="main-column"
-            class="new-runner-session"
-            size="small"
-            variant="primary"
-            @click=${() => void this.openNewSession()}
-            >New session</sl-button
-          >
+          <div slot="main-column" class="session-actions">
+            <sl-button size="small" href="/console/sessions"
+              >Resume conversations</sl-button
+            >
+            <sl-button
+              class="new-runner-session"
+              size="small"
+              variant="primary"
+              @click=${() => void this.openNewSession()}
+              >New session</sl-button
+            >
+          </div>
         </view-header>
-        <flow-conversation-list class="list-chrome"></flow-conversation-list>
+
         ${
           this.newSessionError
             ? html`<sl-alert
@@ -3571,6 +3686,7 @@ export class RuntimeSessionsView extends LitElement {
               >
                 <sl-select
                   size="small"
+                  ?hidden=${!this.filtersOpen}
                   label="Source type"
                   value=${this.sessionSourceType}
                   @sl-change=${this.handleSessionSourceTypeChange}
@@ -3585,6 +3701,7 @@ export class RuntimeSessionsView extends LitElement {
                 </sl-select>
                 <sl-select
                   size="small"
+                  ?hidden=${!this.filtersOpen}
                   label="Workspace"
                   value=${this.workspaceId}
                   ?disabled=${this.isSearching}
@@ -3601,6 +3718,7 @@ export class RuntimeSessionsView extends LitElement {
                 </sl-select>
                 <sl-select
                   size="small"
+                  ?hidden=${!this.filtersOpen}
                   label="Status"
                   value=${this.status}
                   @sl-change=${this.handleStatusChange}
@@ -3641,6 +3759,7 @@ export class RuntimeSessionsView extends LitElement {
                 }
                 <sl-select
                   size="small"
+                  ?hidden=${!this.filtersOpen}
                   label="Has artifacts"
                   data-testid="has-artifacts-filter"
                   value=${this.hasArtifacts}
@@ -3655,6 +3774,7 @@ export class RuntimeSessionsView extends LitElement {
                 </sl-select>
                 <sl-select
                   size="small"
+                  ?hidden=${!this.filtersOpen}
                   label="Sort"
                   .value=${this.sort}
                   ?disabled=${this.isSearching}
@@ -3673,6 +3793,15 @@ export class RuntimeSessionsView extends LitElement {
                   <sl-option value="cost">Cost</sl-option>
                   <sl-option value="requests">Requests</sl-option>
                 </sl-select>
+                <sl-button
+                  size="small"
+                  data-testid="toggle-filters"
+                  aria-expanded=${String(this.filtersOpen)}
+                  @click=${() => {
+                    this.filtersOpen = !this.filtersOpen;
+                  }}
+                  >Filters${filters.length ? ' (' + filters.length + ')' : ''}</sl-button
+                >
                 <span
                   slot="actions"
                   class="filter-actions"
@@ -3689,20 +3818,40 @@ export class RuntimeSessionsView extends LitElement {
                   >${this.sessionCountLabel}</span
                 >
               </list-toolbar>
-              <div class="list-chrome">${this.renderEmbeddingSettings()}</div>
-              ${
-                this.isPremium
-                  ? nothing
-                  : html`
-                      <button
-                        type="button"
-                        class="titles-upsell-hint list-chrome"
-                        @click=${this.openTitlesUpgrade}
-                      >
-                        Unlock AI titles for these sessions
-                      </button>
-                    `
-              }
+              <div
+                class="list-chrome search-options"
+                ?hidden=${!this.filtersOpen && !this.embeddingSettingsOpen && filters.length === 0}
+              >
+                ${filters.map(
+                  ({ label, clear }) =>
+                    html`<button
+                      type="button"
+                      class="filter-chip"
+                      aria-label=${`Remove ${label}`}
+                      @click=${() => {
+                        clear();
+                        void this.applyFilters();
+                      }}
+                    >
+                      <span>${label}</span><span aria-hidden="true">×</span>
+                    </button>`
+                )}
+                ${this.renderEmbeddingSettings()}
+                ${
+                  this.isPremium
+                    ? nothing
+                    : html`
+                        <button
+                          type="button"
+                          class="titles-upsell-hint list-chrome"
+                          @click=${this.openTitlesUpgrade}
+                        >
+                          Unlock AI titles for these sessions
+                        </button>
+                      `
+                }
+              </div>
+              ${this.sessionSourceType === 'flow_execution' ? html`<flow-conversation-list class="list-chrome"></flow-conversation-list>` : nothing}
               ${
                 this.error && this.sessions
                   ? html`

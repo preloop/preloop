@@ -1,3 +1,4 @@
+import { terminalLocation, terminalPlace } from '../utils/terminal-location';
 import { formatRelativeTime, parseUTCDate } from '../utils/date';
 import { terminalSessionChip } from '../utils/terminal-location';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
@@ -64,6 +65,7 @@ export class SessionListPanel extends LitElement {
   @property({ type: String })
   emptyText = '';
 
+  @property({ type: Boolean }) agentScoped = false;
   @property({ attribute: false }) matchingTurns: Record<string, string> = {};
   @property({ attribute: false }) snippets: Record<string, string> = {};
   @property({ attribute: false }) matchedIds: string[] = [];
@@ -99,8 +101,7 @@ export class SessionListPanel extends LitElement {
         min-height: 0;
       }
 
-      /* Compact rows (#1585): three single lines per session, so a page of
-         20 fits in about two viewports instead of 50 tall cards in 30. */
+      /* Keep status and recency visible even when the title needs two lines. */
       button {
         background: transparent;
         border: 0;
@@ -164,6 +165,7 @@ export class SessionListPanel extends LitElement {
       }
 
       .session-card.active {
+        background: var(--console-selected-tint);
         border-left-color: var(--sl-color-primary-600);
       }
 
@@ -176,6 +178,7 @@ export class SessionListPanel extends LitElement {
       }
 
       .title-row sl-badge {
+        flex: none;
         max-width: 60%;
         min-width: 0;
       }
@@ -186,8 +189,13 @@ export class SessionListPanel extends LitElement {
         text-overflow: ellipsis;
       }
 
-      .title,
-      .meta {
+      .session-select .meta {
+        display: flex;
+        gap: 4px;
+        line-height: 20px;
+        white-space: nowrap;
+      }
+      .subtitle {
         min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -195,11 +203,21 @@ export class SessionListPanel extends LitElement {
       }
 
       .title {
+        min-width: 0;
+        overflow: hidden;
+        overflow-wrap: anywhere;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        line-height: 20px;
+        font-size: var(--console-text-body, 14px);
         color: var(--sl-color-neutral-900);
         font-weight: 600;
       }
 
       .meta {
+        overflow-wrap: anywhere;
+        line-height: 1.4;
         color: var(--console-meta-color);
         font-size: var(--sl-font-size-small);
       }
@@ -513,11 +531,28 @@ export class SessionListPanel extends LitElement {
    * Subtitle and last activity on one line: "Gateway · m-2 · 5m ago".
    * The title spells it out ("Last activity ..."), with the full timestamp.
    */
+  private contextLabel(session: ObservedSession) {
+    if (!this.agentScoped)
+      return (
+        session.agentName ||
+        session.flowName ||
+        session.runtimePrincipalName ||
+        session.subtitle
+      );
+    const location = terminalLocation(session.raw);
+    return (
+      (location && terminalPlace(location)) ||
+      session.cwd?.split('/').filter(Boolean).pop() ||
+      session.subtitle
+    );
+  }
+
   private metaLine(session: ObservedSession, long = false): string {
     const when = long
       ? `Last activity ${this.formatLongDate(session.lastActivityAt)}`
       : this.formatShortDate(session.lastActivityAt);
-    return session.subtitle ? `${session.subtitle} · ${when}` : when;
+    const label = this.contextLabel(session);
+    return label ? `${label} · ${when}` : when;
   }
 
   private formatLongDate(value: string | null): string {
@@ -627,7 +662,8 @@ export class SessionListPanel extends LitElement {
                   event.altKey
                 )
                   return;
-                if ((event.target as HTMLElement).closest('a, button')) return;
+                if ((event.target as HTMLElement).closest('a, button, details'))
+                  return;
                 this.selectSession(session);
               }}
             >
@@ -669,7 +705,10 @@ export class SessionListPanel extends LitElement {
                 <!-- One line of context: what ran it and when. The full
                      text is the tooltip when the row truncates it. -->
                 <div class="meta" title=${this.metaLine(session, true)}>
-                  ${this.metaLine(session)}
+                  ${this.contextLabel(session) ? html`<span class="subtitle">${this.contextLabel(session)} · </span>` : nothing}<span
+                    style="flex:none"
+                    >${this.formatShortDate(session.lastActivityAt)}</span
+                  >
                 </div>
                 <div class="metric-row">
                   ${
@@ -724,8 +763,17 @@ export class SessionListPanel extends LitElement {
                     </div>`
                   : nothing
               }
-              ${session.firstPrompt ? html`<div class="meta" title=${session.firstPrompt}>${session.firstPrompt.slice(0, 120)}</div>` : nothing}
-              ${session.cwd ? html`<div class="meta" title=${session.cwd}>${session.cwd}</div>` : nothing}
+              ${
+                this.activeSessionId === session.id &&
+                (session.firstPrompt || session.cwd || session.latestModelAlias)
+                  ? html`<details class="meta">
+                      <summary>Session details</summary>
+                      ${session.firstPrompt ? html`<div>${session.firstPrompt}</div>` : nothing}
+                      ${session.cwd ? html`<div>${session.cwd}</div>` : nothing}
+                      ${session.latestModelAlias ? html`<div>${session.latestModelAlias}</div>` : nothing}
+                    </details>`
+                  : nothing
+              }
               ${this.snippets[session.id] ? html`<div class="meta" data-matching-snippet>${this.snippets[session.id].replace(/<\/?mark>/g, '')}</div>` : nothing}
               ${
                 children
