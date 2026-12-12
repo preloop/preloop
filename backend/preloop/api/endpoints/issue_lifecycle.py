@@ -271,7 +271,9 @@ def reconcile_audit(
                     ),
                 )
 
-            execution = await service.schedule_audit(flow, dispatch)
+            execution = await service.schedule_audit(
+                flow, dispatch, recover_pending=True
+            )
             if execution and execution.status in {
                 "SUCCEEDED",
                 "FAILED",

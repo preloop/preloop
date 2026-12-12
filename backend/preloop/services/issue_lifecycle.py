@@ -30,6 +30,7 @@ from preloop.services.issue_lifecycle_provider import (
 
 #: Recorded on every audit assessment so readers can tell evaluator changes.
 AUDIT_EVALUATOR_VERSION = "merge-audit/2"
+PRIVATE_AUDIT_NUMBERS = "private_merge_audit_issue_numbers"
 _NO_EVIDENCE_REASON = (
     "No reachable evidence: the audit cited neither code, tests and an "
     "observation nor supplied CI or preview evidence with an observation."
@@ -456,10 +457,19 @@ class IssueLifecycleService:
         dispatch: Callable[[models.FlowExecution], Awaitable[None]],
         *,
         expected_merge_sha: str | None = None,
+        recover_pending: bool = False,
     ) -> models.FlowExecution | None:
         """Revalidate closure, create one independent run and dispatch durably."""
         if str(flow.id) != str(self.policy.get("audit_flow_id")):
             return None
+        if PRIVATE_AUDIT_NUMBERS in self.policy:
+            numbers = self.policy[PRIVATE_AUDIT_NUMBERS]
+            if (
+                not isinstance(numbers, list)
+                or not all(type(number) is int and number > 0 for number in numbers)
+                or self.number not in numbers
+            ):
+                return None
         if (
             flow.account_id != self.account_id
             or (flow.agent_config or {}).get("lifecycle_kind") != "merge_audit"
@@ -508,8 +518,19 @@ class IssueLifecycleService:
             row = self._get("merge_audit", merge.sha)
             if row and row.state == "published":
                 return None
+            should_dispatch = True
             execution: models.FlowExecution | None
             if row and row.execution_id:
+                if PRIVATE_AUDIT_NUMBERS in self.policy and not row.data.get(
+                    "internal_only"
+                ):
+                    self._put(
+                        "merge_audit",
+                        merge.sha,
+                        row.state,
+                        {**row.data, "internal_only": True},
+                    )
+                should_dispatch = recover_pending or not row.data.get("internal_only")
                 execution = crud_flow_execution.get_without_workspace(
                     self.db, id=row.execution_id, account_id=self.account_id
                 )
@@ -532,7 +553,7 @@ class IssueLifecycleService:
             raise ValueError("lifecycle_execution_missing")
         # The durable PENDING execution is recoverable if dispatch fails. The
         # normal worker's execution claim also tolerates repeated delivery.
-        if execution.status == "PENDING":
+        if should_dispatch and execution.status == "PENDING":
             # Dispatch/recovery keeps the full execution contract, including
             # a retained workspace when a pending run needs it.
             execution = crud_flow_execution.get(
@@ -597,6 +618,8 @@ class IssueLifecycleService:
             }
         else:
             data = dict(row.data)
+        if PRIVATE_AUDIT_NUMBERS in self.policy:
+            data["internal_only"] = True
         checks = polled or await self.provider.check_evidence(merge.sha)
         if self._defer_until_checks(merge.sha, data, checks):
             return None
@@ -733,6 +756,7 @@ class IssueLifecycleService:
                     "follow_ups": {},
                     "deployment_verification": None,
                 }
+                data.pop("internal_only", None)
                 row = self._put("deployment_audit", operation, "queued", data)
             event = {
                 "source": "authorized_deployment",
@@ -772,6 +796,10 @@ class IssueLifecycleService:
                 raise ValueError("audit_execution_not_bound")
             if row.state == "published":
                 return row.data
+            internal_only = kind == "merge_audit" and (
+                row.data.get("internal_only") is True
+                or PRIVATE_AUDIT_NUMBERS in self.policy
+            )
             if execution.status != "SUCCEEDED":
                 if execution.status not in {
                     "FAILED",
@@ -802,16 +830,18 @@ class IssueLifecycleService:
                         ],
                     },
                 }
-                marker = f"<!-- preloop-{kind}:{self.account_id}:{self.issue.id}:{operation} -->"
-                data["comment_url"] = await self.provider.upsert_comment(
-                    self.number, marker, self._audit_comment(data, execution.id)
+                return await self._publish_audit(
+                    kind,
+                    operation,
+                    data,
+                    execution,
+                    contract,
+                    internal_only=internal_only,
                 )
-                self._put(kind, operation, "published", data)
-                self._record_assessment(data, execution, contract)
-                return data
             result = AuditResult.model_validate(execution.result)
             if (
-                result.checked_out_sha != envelope.get("deployed_revision", sha)
+                result.checked_out_sha
+                != row.data.get("deployed_revision", row.data["merge_sha"])
                 or result.issue_revision != row.data["issue_revision"]
             ):
                 raise ValueError("audit_revision_mismatch")
@@ -838,7 +868,7 @@ class IssueLifecycleService:
             if current.revision != row.data["issue_revision"]:
                 verdict = "unknown"
             follow_ups = dict(row.data.get("follow_ups", {}))
-            if self.policy.get("create_follow_ups") is True:
+            if not internal_only and self.policy.get("create_follow_ups") is True:
                 for item in result.follow_ups:
                     if (
                         item.criterion_id not in evidence
@@ -879,6 +909,24 @@ class IssueLifecycleService:
                 if deployment
                 else None,
             }
+            return await self._publish_audit(
+                kind, operation, data, execution, contract, internal_only=internal_only
+            )
+
+    async def _publish_audit(
+        self,
+        kind: str,
+        operation: str,
+        data: dict[str, Any],
+        execution: models.FlowExecution,
+        contract: ReadinessContract,
+        *,
+        internal_only: bool,
+    ) -> dict[str, Any]:
+        """Finalize both outcomes under the issue lock, even without a comment."""
+        if internal_only:
+            data["internal_only"] = True
+        else:
             body = self._audit_comment(data, execution.id)
             marker = (
                 f"<!-- preloop-{kind}:{self.account_id}:{self.issue.id}:{operation} -->"
@@ -886,9 +934,9 @@ class IssueLifecycleService:
             data["comment_url"] = await self.provider.upsert_comment(
                 self.number, marker, body
             )
-            self._put(kind, operation, "published", data)
-            self._record_assessment(data, execution, contract)
-            return data
+        self._put(kind, operation, "published", data)
+        self._record_assessment(data, execution, contract)
+        return data
 
     def _record_assessment(
         self,

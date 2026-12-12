@@ -44,6 +44,32 @@ restore an implementation session, and the verified merge SHA is carried in
 `payload.sha` for the existing runner checkout path. Configure its environment
 profile with the relevant checks and dependency services for the application.
 
+### Internal-only merge audit pilot
+
+On one GitHub project, use `PUT /api/v1/projects/{project_id}` to add
+`"private_merge_audit_issue_numbers": [12, 34]` inside `settings.issue_lifecycle`.
+Preserve the other settings, including `audit_flow_id`. Use a dedicated audit
+flow scoped to that project with the read-only setup above. No readiness label
+or implementation flow is required for an audit alone.
+
+The key's presence enables private mode. Only listed positive integer issue
+numbers can dispatch; an empty or malformed list blocks dispatch, including
+deferred checks and reconciliation. Duplicate closes reuse one execution per
+issue and verified closing merge SHA. Use `POST /audit/reconcile` under the issue
+lifecycle endpoint to retry a lost pending dispatch with the same execution.
+
+`published` means finalized internally: the controller still reads GitHub but
+never comments or creates follow-ups, even on failure or if `create_follow_ups`
+is true. Removing the key restores normal publication for new audits, not ones
+already queued or waiting privately. Separate deployment audits and readiness
+actions retain their own publication behavior.
+
+Before closure, store a structured readiness contract with criteria for the
+current title and body via refinement. Issue text alone or a contract for an
+older revision yields no criteria and an `unknown` verdict. Delivery Report
+can read successful pinned results without a comment URL. Runner failures leave
+an internal unknown assessment, not a successful evidence bundle.
+
 ## Refine and authorize
 
 All endpoints below require tenant authentication and existing issue/flow

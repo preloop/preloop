@@ -24,10 +24,12 @@ from preloop.models.crud import (
     crud_tracker,
 )
 from preloop.schemas.issue_lifecycle import Criterion, ReadinessContract
+from preloop.services.delivery_report import merge_audit_record
 from preloop.services.flow_trigger_service import FlowTriggerService
 from preloop.services.issue_lifecycle import IssueLifecycleService
 from preloop.services.issue_lifecycle_provider import GitHubLifecycleProvider
 from preloop.services.issue_lifecycle_runtime import (
+    build_lifecycle_service,
     lifecycle_execution_finished,
     sweep_deferred_merge_audits,
 )
@@ -57,6 +59,7 @@ class FakeGitHub:
         self.timeline: list[dict[str, Any]] = []
         self.prs: dict[int, dict[str, Any]] = {}
         self.calls: list[tuple[str, str]] = []
+        self.read_only = False
         self.fail_after_creation = False
         self.change_before_label = False
         # Runtime evidence GitHub holds for the merge commit.
@@ -117,6 +120,8 @@ class FakeGitHub:
         params: dict[str, Any] | None = None,
     ) -> Any:
         self.calls.append((method, endpoint))
+        if self.read_only and method != "GET":
+            pytest.fail(f"Unexpected tracker write: {method} {endpoint}")
         root = f"/repos/{REPO}"
         if any(part in endpoint for part in self.slow):
             await asyncio.sleep(1)
@@ -833,6 +838,163 @@ async def test_merge_to_terminal_hook_one_audit_and_deduplicated_followups(
         assert issue["labels"] == []
         assert SHA in issue["body"]
     assert transport.issues[1]["state"] == "closed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("numbers", [[], [2], None, "1", [True], [1.0], [1, -2]])
+async def test_private_gate_denies_before_discovery(rig: tuple, numbers: Any) -> None:
+    service, transport, _, flow = rig
+    transport.read_only = True
+    transport.merge()
+    service.policy["private_merge_audit_issue_numbers"] = numbers
+    dispatch = AsyncMock()
+    for expected in (None, SHA):
+        assert (
+            await service.schedule_audit(flow, dispatch, expected_merge_sha=expected)
+            is None
+        )
+    assert not transport.calls
+    dispatch.assert_not_awaited()
+    assert service._get("merge_audit", SHA) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status", ["SUCCEEDED", "FAILED", "CANCELLED", "TIMED_OUT", "ABORTED"]
+)
+@pytest.mark.parametrize("deferred", [False, True])
+async def test_private_terminal_is_sticky(
+    rig: tuple, status: str, deferred: bool
+) -> None:
+    service, transport, _, flow = rig
+    transport.read_only = True
+    service.policy["private_merge_audit_issue_numbers"] = [1]
+    contract = await contract_for(service)
+    await service.refine(contract)
+    transport.merge()
+    dispatch = AsyncMock()
+    if deferred:
+        transport.check_runs[0].update(status="in_progress", conclusion=None)
+        assert await service.schedule_audit(flow, dispatch) is None
+        transport.check_runs[0].update(status="completed", conclusion="success")
+        service.policy["private_merge_audit_issue_numbers"] = []
+        assert (
+            await service.schedule_audit(flow, dispatch, expected_merge_sha=SHA) is None
+        )
+        del service.policy["private_merge_audit_issue_numbers"]
+    execution = await service.schedule_audit(
+        flow, dispatch, expected_merge_sha=SHA if deferred else None
+    )
+    assert (await service.schedule_audit(flow, dispatch)).id == execution.id
+    dispatch.assert_awaited_once()
+    service.policy.pop("private_merge_audit_issue_numbers", None)
+    result = audit_result(contract, "gap") if status == "SUCCEEDED" else None
+    if result:
+        result["internal_only"] = False
+    crud_flow_execution.update(
+        service.db,
+        db_obj=execution,
+        obj_in=FlowExecutionUpdate(status=status, result=result),
+    )
+    execution.trigger_event_details["payload"]["lifecycle"]["internal_only"] = False
+    summary = await service.finish_audit(execution)
+    assert summary == await service.finish_audit(execution)
+    assert summary["verdict"] == ("gap" if result else "unknown")
+    assert not summary["follow_ups"] and not summary.get("comment_url")
+    (assessment,) = audit_assessments(service)
+    assert assessment.evidence["criteria"] == summary["evidence"]["criteria"]
+    if result:
+        assert merge_audit_record(execution)["purpose"]["criteria"][0]["met"] is False
+    assert await service.schedule_audit(flow, dispatch) is None
+
+
+@pytest.mark.asyncio
+async def test_private_project_scope(
+    rig: tuple, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, transport, _, flow = rig
+    transport.read_only = True
+    project = crud_issue_lifecycle.get_project(
+        service.db, project_id=service.issue.project_id, account_id=service.account_id
+    )
+    policy = {**service.policy, "private_merge_audit_issue_numbers": [1]}
+    crud_project.update(
+        service.db, db_obj=project, obj_in={"settings": {"issue_lifecycle": policy}}
+    )
+    client = Mock(tracker_type="other")
+    monkeypatch.setattr(
+        "preloop.services.issue_lifecycle_runtime.get_tracker_client",
+        AsyncMock(return_value=client),
+    )
+    with pytest.raises(ValueError, match="lifecycle_provider_unsupported"):
+        await build_lifecycle_service(
+            service.db, issue_id=service.issue.id, account_id=service.account_id
+        )
+    client.tracker_type = "github"
+    scoped = await build_lifecycle_service(
+        service.db, issue_id=service.issue.id, account_id=service.account_id
+    )
+    assert scoped.policy["private_merge_audit_issue_numbers"] == [1]
+    dispatch = AsyncMock()
+    foreign = {"project_id": str(uuid4())}
+    for repositories in ([foreign], [*flow.git_clone_config["repositories"], foreign]):
+        flow.git_clone_config = {**flow.git_clone_config, "repositories": repositories}
+        with pytest.raises(ValueError, match="audit_requires_exact_project"):
+            await scoped.schedule_audit(flow, dispatch)
+    dispatch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_private_policy_protects_in_flight_audit(rig: tuple) -> None:
+    service, transport, _, flow = rig
+    transport.read_only = True
+    contract = await contract_for(service)
+    await service.refine(contract)
+    transport.merge()
+    execution = await service.schedule_audit(flow, AsyncMock())
+    service.policy["private_merge_audit_issue_numbers"] = [1]
+    crud_flow_execution.update(
+        service.db,
+        db_obj=execution,
+        obj_in=FlowExecutionUpdate(status="SUCCEEDED", result=audit_result(contract)),
+    )
+    assert (await service.finish_audit(execution))["verdict"] == "complete"
+    assert audit_assessments(service)[0].purpose_verdict == "covered"
+
+
+@pytest.mark.asyncio
+async def test_private_pending_recovery_reuses_execution(rig: tuple) -> None:
+    service, transport, _, flow = rig
+    transport.read_only = True
+    transport.merge()
+    service.policy["private_merge_audit_issue_numbers"] = [1]
+    with pytest.raises(TimeoutError):
+        await service.schedule_audit(flow, AsyncMock(side_effect=TimeoutError))
+    original = service._get("merge_audit", SHA).execution_id
+    dispatch = AsyncMock()
+    execution = await service.schedule_audit(flow, dispatch, recover_pending=True)
+    assert execution.id == original
+    dispatch.assert_awaited_once_with(execution)
+
+
+@pytest.mark.asyncio
+async def test_private_without_readiness_stays_unknown(rig: tuple) -> None:
+    service, transport, _, flow = rig
+    transport.read_only = True
+    transport.merge()
+    service.policy["private_merge_audit_issue_numbers"] = [1]
+    execution = await service.schedule_audit(flow, AsyncMock())
+    contract = ReadinessContract.model_validate(
+        execution.trigger_event_details["payload"]["lifecycle"]["contract"]
+    )
+    assert not contract.criteria
+    crud_flow_execution.update(
+        service.db,
+        db_obj=execution,
+        obj_in=FlowExecutionUpdate(status="SUCCEEDED", result=audit_result(contract)),
+    )
+    assert (await service.finish_audit(execution))["verdict"] == "unknown"
+    assert audit_assessments(service)[0].criteria_snapshot == []
 
 
 @pytest.mark.asyncio
