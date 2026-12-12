@@ -94,9 +94,13 @@ final status, and exits non-zero. A cancelled CI job therefore does not leave
 the run going. Without it, an interrupt only ends the CLI and the execution
 keeps running.
 
+--payload sends a JSON trigger event object. Put inputs for
+{{trigger_event.payload}} inside a top-level "payload" field. Event metadata,
+top-level template variables, and trigger controls stay at the event root.
+
 Examples:
   preloop flow trigger pull-request-reviewer
-  preloop flow trigger 11111111-2222-4333-8444-555555555555 --payload '{"ref":"main"}'
+  preloop flow trigger analyze-activity --payload '{"payload":{"lookback_days":4}}'
   cat event.json | preloop flow trigger pull-request-reviewer --payload -`,
 	Args: cobra.ExactArgs(1),
 	RunE: runFlowTrigger,
@@ -104,7 +108,7 @@ Examples:
 
 func init() {
 	flowCmd.AddCommand(flowTriggerCmd, newFlowRetryCmd(), newFlowPrecheckCmd())
-	flowTriggerCmd.Flags().String("payload", "", "JSON trigger payload, or - to read stdin")
+	flowTriggerCmd.Flags().String("payload", "", "JSON trigger event object, or - to read stdin")
 	flowTriggerCmd.Flags().Bool("wait", false, "stream logs until the execution finishes (default on when stdin is not a TTY)")
 	flowTriggerCmd.Flags().String("runner", "", "pin the execution to a self-hosted runner id, name, or label")
 	flowTriggerCmd.Flags().Duration("timeout", defaultFlowWaitTimeout, "how long --wait will poll before exiting")
@@ -150,7 +154,7 @@ func runFlowTrigger(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	payload, err := parseTriggerPayload(payloadFlag, os.Stdin)
+	payload, err := parseTriggerPayload(payloadFlag, cmd.InOrStdin())
 	if err != nil {
 		return err
 	}

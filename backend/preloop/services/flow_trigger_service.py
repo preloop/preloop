@@ -73,6 +73,7 @@ from preloop.sync.event_normalizer import (
 from preloop.sync.services.event_bus import get_nats_client
 from preloop.utils.bitbucket import normalize_uuid as normalize_bitbucket_uuid
 from preloop.utils.bitbucket import payload_commit_hash as bitbucket_payload_commit_hash
+from preloop.utils.prompt_filters import parse_placeholders
 from preloop.utils.workspace_seed import attach_workspace_file_paths
 
 from .flow_orchestrator import FlowExecutionOrchestrator
@@ -537,6 +538,10 @@ def _triage_timestamp(value: Any) -> Optional[datetime]:
     except ValueError:
         return None
     return parsed if parsed.tzinfo is not None else None
+
+
+class ManualTriggerPayloadError(ValueError):
+    """A manual trigger body is missing the payload its prompt reads."""
 
 
 class FlowDispatchError(Exception):
@@ -3646,6 +3651,7 @@ class FlowTriggerService:
         authorization_context: AuthorizationContext | None = None,
         expected_revision: Optional[RevisionCondition] = None,
         evaluate_precheck: bool = False,
+        validate_manual_payload: bool = False,
         webhook_revision: int | None = None,
         readmit_note_id: uuid.UUID | None = None,
     ) -> Dict[str, Any]:
@@ -3692,6 +3698,8 @@ class FlowTriggerService:
                 endpoint sets it. Never evaluated for a retry, continuation,
                 conversation turn or delegated child, whatever is passed:
                 something already decided those should run.
+            validate_manual_payload: Check for missing prompt inputs on a
+                direct manual trigger with a body, after pre-check enrichment.
 
         Returns:
             Dict with execution_id and status. For a run the pre-check
@@ -3701,6 +3709,7 @@ class FlowTriggerService:
         Raises:
             FlowRevisionMismatchError: ``expected_revision`` does not hold;
                 no execution was created.
+            ManualTriggerPayloadError: The prompt reads a missing payload.
         """
         # Get the flow
         flow_id_str = str(flow_id)
@@ -3788,6 +3797,23 @@ class FlowTriggerService:
                 trigger_details = with_precheck_document(
                     trigger_details, outcome.document
                 )
+
+        if (
+            validate_manual_payload
+            and trigger_event_data
+            and "payload" not in trigger_details
+            and any(
+                item.name == "trigger_event.payload"
+                or item.name.startswith("trigger_event.payload.")
+                for item in parse_placeholders(flow.prompt_template)
+            )
+        ):
+            raise ManualTriggerPayloadError(
+                "The flow prompt reads trigger_event.payload, but the trigger "
+                "event has no top-level 'payload' field. Put prompt inputs "
+                'under "payload", for example {"payload":{"lookback_days":4}}. '
+                "Keep trigger controls at the top level."
+            )
 
         from preloop.services.flow_orchestrator import _make_json_serializable
 

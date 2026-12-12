@@ -166,9 +166,6 @@ func TestFlowTriggerPostsAndPrintsID(t *testing.T) {
 	FlagToken, FlagURL = "tok", server.URL
 	t.Cleanup(func() { FlagToken, FlagURL = oldToken, oldURL })
 
-	if err := flowTriggerCmd.Flags().Set("payload", `{"ref":"main"}`); err != nil {
-		t.Fatal(err)
-	}
 	if err := flowTriggerCmd.Flags().Set("wait", "false"); err != nil {
 		t.Fatal(err)
 	}
@@ -179,21 +176,45 @@ func TestFlowTriggerPostsAndPrintsID(t *testing.T) {
 		_ = flowTriggerCmd.Flags().Set("payload", "")
 		_ = flowTriggerCmd.Flags().Set("wait", "false")
 		_ = flowTriggerCmd.Flags().Set("runner", "")
+		flowTriggerCmd.SetIn(nil)
+		flowTriggerCmd.SetOut(nil)
 	})
 
-	var out bytes.Buffer
-	flowTriggerCmd.SetOut(&out)
-	if err := runFlowTrigger(flowTriggerCmd, []string{"Nightly Review"}); err != nil {
-		t.Fatalf("runFlowTrigger: %v", err)
-	}
-	if gotPath != "POST /api/v1/flows/"+flowID+"/trigger" {
-		t.Fatalf("path = %q", gotPath)
-	}
-	if gotBody["ref"] != "main" {
-		t.Fatalf("body = %#v", gotBody)
-	}
-	if !strings.Contains(out.String(), "exec-1") {
-		t.Fatalf("output = %q", out.String())
+	for _, tt := range []struct {
+		name, event string
+		stdin       bool
+	}{
+		{"flat inline", `{"lookback_days":4}`, false},
+		{"flat stdin", `{"lookback_days":4}`, true},
+		{"full event inline", `{"payload":{"lookback_days":4},"source":"manual"}`, false},
+		{"full event stdin", `{"payload":{"lookback_days":4},"source":"manual"}`, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			gotBody = nil
+			flag := tt.event
+			if tt.stdin {
+				flag = "-"
+				flowTriggerCmd.SetIn(strings.NewReader(tt.event + "\n"))
+			}
+			if err := flowTriggerCmd.Flags().Set("payload", flag); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			flowTriggerCmd.SetOut(&out)
+			if err := runFlowTrigger(flowTriggerCmd, []string{"Nightly Review"}); err != nil {
+				t.Fatalf("runFlowTrigger: %v", err)
+			}
+			if gotPath != "POST /api/v1/flows/"+flowID+"/trigger" {
+				t.Fatalf("path = %q", gotPath)
+			}
+			body, err := json.Marshal(gotBody)
+			if err != nil || string(body) != tt.event {
+				t.Fatalf("body = %s, want %s (marshal error: %v)", body, tt.event, err)
+			}
+			if !strings.Contains(out.String(), "exec-1") {
+				t.Fatalf("output = %q", out.String())
+			}
+		})
 	}
 }
 
