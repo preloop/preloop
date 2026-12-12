@@ -2,6 +2,7 @@ import { LitElement, css, html, nothing } from 'lit';
 import type { TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/switch/switch.js';
+import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
 import { confirmDialog } from './confirm-dialog';
 import {
   canManageExtensionContent,
@@ -22,7 +23,7 @@ export class ExtensionContentSetting extends LitElement {
   @property({ attribute: false }) saver = updateExtensionContentSettings;
   @property({ attribute: false }) accessLoader = canManageExtensionContent;
   @property({ attribute: false }) confirm = confirmDialog;
-  @state() private settings: ExtensionContentSettings | null = null;
+  @state() private settings?: ExtensionContentSettings | null;
   @state() private canManage = false;
   @state() private saving = false;
   @state() private error = '';
@@ -31,6 +32,16 @@ export class ExtensionContentSetting extends LitElement {
     :host {
       display: block;
       font-size: var(--console-text-body);
+    }
+    .card {
+      border: 1px solid var(--sl-color-neutral-300);
+      border-radius: 16px;
+      padding: 1rem 1.25rem;
+    }
+    h2 {
+      margin: 0;
+      font: inherit;
+      font-weight: 700;
     }
     .meta {
       color: var(--console-meta-color);
@@ -46,6 +57,7 @@ export class ExtensionContentSetting extends LitElement {
   }
 
   private async load(): Promise<void> {
+    this.settings = undefined;
     try {
       const [settings, canManage] = await Promise.all([
         this.loader(),
@@ -64,12 +76,14 @@ export class ExtensionContentSetting extends LitElement {
     if (!settings) return;
     const enable = control.checked;
     if (!enable) {
+      const identity = getConsoleAuthIdentity();
       const confirmed = await this.confirm({
         title: 'Stop collecting extension content?',
         message: `Devices will stop uploading extension content, and the ${settings.stored_contents} stored content(s) of this account are deleted now. Approvals, pins and the inventory are kept.`,
         confirmLabel: 'Turn off and delete',
         variant: 'danger',
       });
+      if (!this.isConnected || identity !== getConsoleAuthIdentity()) return;
       if (!confirmed) {
         control.checked = true;
         return;
@@ -94,9 +108,7 @@ export class ExtensionContentSetting extends LitElement {
     }
   }
 
-  render(): TemplateResult | typeof nothing {
-    const settings = this.settings;
-    if (!settings) return nothing;
+  private renderSettings(settings: ExtensionContentSettings): TemplateResult {
     return html`
       <sl-switch
         class="collect"
@@ -116,6 +128,26 @@ export class ExtensionContentSetting extends LitElement {
         ${this.canManage ? '' : 'Only an account admin can change this.'}
       </p>
       ${this.error ? html`<p class="meta" role="alert">${this.error}</p>` : nothing}
+    `;
+  }
+
+  render(): TemplateResult {
+    const settings = this.settings;
+    return html`
+      <section class="card" aria-labelledby="extension-content-heading">
+        <h2 id="extension-content-heading">Extension content</h2>
+        ${
+          settings
+            ? this.renderSettings(settings)
+            : html`<p class="meta" role="status">
+                ${
+                  settings === undefined
+                    ? 'Loading extension content settings…'
+                    : 'Extension content settings are unavailable.'
+                }
+              </p>`
+        }
+      </section>
     `;
   }
 }
