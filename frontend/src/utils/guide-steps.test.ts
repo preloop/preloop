@@ -144,11 +144,39 @@ describe('guide steps catalogue', () => {
         }),
         'fix-not-connected'
       );
-      expect(step?.label).to.equal('Connect 2 registered agents');
+      expect(step?.label).to.equal('Resume setup for 2 agents');
       expect(step?.target).to.deep.equal({ href: '/console/agents' });
     });
 
     // Protects AC 12 as well.
+    it('resumes writable setup directly and counts verified SDK and tool-only agents', () => {
+      const waiting = {
+        id: 'agent/1',
+        onboarding_state: 'waiting_for_local_config',
+      };
+      const managedAgents = [waiting, { ...registeredAgent, read_only: true }];
+      const steps = resolve({ managedAgents });
+      expect(find(steps, 'fix-not-connected')?.target).to.deep.equal({
+        href: '/console/agents/agent%2F1?tab=credentials',
+      });
+      expect(find(steps, 'setup-agent')?.done).to.equal(false);
+      expect(
+        find(resolve({ managedAgents, permissions: [] }), 'fix-not-connected')
+      ).not.to.exist;
+      for (const agent of [
+        { onboarding_state: 'mcp_proxy_only' },
+        {
+          ...registeredAgent,
+          enrolled_via: 'operator_registration',
+          total_requests: 1,
+        },
+      ]) {
+        const ready = resolve({ managedAgents: [agent] });
+        expect(find(ready, 'setup-agent')?.done).to.equal(true);
+        expect(find(ready, 'fix-not-connected')).not.to.exist;
+      }
+    });
+
     it('fix-flow-failing needs three failed runs in a row, newest first', () => {
       const failing = find(
         resolve({

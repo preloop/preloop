@@ -340,8 +340,6 @@ export class AgentsView extends LitElement {
   @state() private showOnboardingDialog = ['govern', 'cli'].includes(
     new URL(window.location.href).searchParams.get('onboard') ?? ''
   );
-  // Used to track agents count from the last fetch to detect new registrations
-  private previousAgentCount = -1;
   // Used to track the exact set of agent IDs to detect additions/removals for layout resets
   private previousAgentIds: string[] | null = null;
   // Tracks if the onboarding dialog was automatically opened at least once upon page load
@@ -1767,27 +1765,9 @@ export class AgentsView extends LitElement {
       if (generation !== this.agentsLoadGeneration) return;
       void this.refreshGatewaySummary();
 
-      // Check if a new agent was registered while the dialog is open
-      if (
-        this.showOnboardingDialog &&
-        this.previousAgentCount !== -1 &&
-        agentsData.items.length > this.previousAgentCount
-      ) {
-        this.showOnboardingDialog = false;
-
-        // Show success toast
-        const alertEl = Object.assign(document.createElement('sl-alert'), {
-          variant: 'success',
-          duration: 4000,
-          closable: true,
-          innerHTML: `<sl-icon slot="icon" name="check2-circle"></sl-icon> <strong>Success</strong><br>A new agent was successfully registered!`,
-        });
-        document.body.append(alertEl);
-        alertEl.toast();
-      }
-
+      // Registration can precede credential delivery. Keep the wizard open
+      // until the user finishes, even when a fleet refresh finds new agents.
       this.agents = agentsData;
-      this.previousAgentCount = agentsData.items.length;
       // Only a first visit with no agents at all opens the wizard. A filter
       // that matches nothing (a kind hidden last time, a search) is not "no
       // agents": it gets the filtered empty state instead.
@@ -1795,7 +1775,7 @@ export class AgentsView extends LitElement {
         !this.hasAutoOpenedOnboarding &&
         !this.agentFiltersActive &&
         (agentsData.total ?? 0) === 0 &&
-        this.previousAgentCount === 0
+        agentsData.items.length === 0
       ) {
         this.showOnboardingDialog = true;
         this.hasAutoOpenedOnboarding = true;
@@ -3726,7 +3706,6 @@ export class AgentsView extends LitElement {
           ...page.items.filter((item) => !seen.has(item.id)),
         ],
       };
-      this.previousAgentCount = this.agents.items.length;
       this.initializeNodePositions(false);
     } catch (error) {
       showToast(

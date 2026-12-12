@@ -1,3 +1,4 @@
+import { gatewayExample, setupUrl } from '../utils/agent-setup';
 import { cliInstallCommand } from '../utils/cli-install';
 import type { Edition } from '../api';
 import { LitElement, html, nothing, unsafeCSS } from 'lit';
@@ -13,11 +14,14 @@ import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
 import {
   getAIModels,
+  getAccountDetails,
+  getAccountRuntimeSessionInteractions,
   getAccountAgent,
   getAccountAgents,
   createFlow,
   createManagedAgent,
   createManagedAgentCredential,
+  revokeManagedAgentCredential,
   replaceManagedAgentModelBindings,
   updateManagedAgent,
   removeAccountAgent,
@@ -35,11 +39,6 @@ import { deployWizardStyles } from '../styles/deploy-wizard';
 
 type OnboardingPath = 'choose' | 'govern' | 'cli' | 'deploy' | 'custom';
 
-// Per-run session header the gateway maps a LangGraph thread_id onto. This MUST
-// match the header name the gateway implementation reads. If the gateway team
-// changes it, update this constant (and the snippet rendered below).
-const PRELOOP_SESSION_HEADER = 'X-Preloop-Session-Id';
-
 // First-data polling: after the credential + snippet are shown we poll the
 // managed-agent summary for the first gateway request. `total_requests` is the
 // most reliable signal — it is derived from api_usage rows and deterministically
@@ -51,9 +50,6 @@ const FIRST_DATA_POLL_TIMEOUT_MS = 3 * 60 * 1000; // stop polling after ~3 minut
 // Absolute wall-clock cap for CLI-path polling. Soft deadline can extend on
 // each new agent arrival, but never past this hard stop.
 const CLI_AGENT_POLL_HARD_CAP_MS = 10 * 60 * 1000;
-// How long the "Connected" success state stays up before auto-dismiss.
-const FIRST_DATA_SUCCESS_DISMISS_MS = 2000;
-
 @customElement('preloop-deploy-wizard')
 export class PreloopDeployWizard extends LitElement {
   static styles = [unsafeCSS(consoleStyles), deployWizardStyles];
@@ -163,7 +159,21 @@ export class PreloopDeployWizard extends LitElement {
   // Timer/handle bookkeeping so we can cancel cleanly on teardown / navigation.
   private customPollTimer: number | null = null;
   private customPollDeadline = 0;
-  private customDismissTimer: number | null = null;
+  @state() private workspace = '';
+  @state() private lastChecked = '';
+  @state() private checkFailed = false;
+  @state() private canViewSessions = false;
+  @state() private canManageBudgets = false;
+  @state() private canManageTools = false;
+  @state() private call: {
+    href: string;
+    time: string;
+    outcome: string;
+  } | null = null;
+  private cliGeneration = 0;
+  private customGeneration = 0;
+  private registrationGeneration = 0;
+  @state()
   private customPolling = false;
 
   // CLI-path polling: while the CLI command screen is open we watch the
@@ -193,6 +203,15 @@ export class PreloopDeployWizard extends LitElement {
     // not offered to anyone the settings page would refuse.
     void getUserProfile()
       .then((user) => {
+        this.canViewSessions = hasPermission(
+          user.permissions,
+          'view_runtime_sessions'
+        );
+        this.canManageBudgets = hasPermission(
+          user.permissions,
+          'manage_budgets'
+        );
+        this.canManageTools = hasPermission(user.permissions, 'manage_tools');
         this.canConnectClaudeOrg = hasPermission(
           user.permissions,
           'manage_account'
@@ -230,10 +249,20 @@ export class PreloopDeployWizard extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
-    // Cancel any in-flight polling / dismiss timers so a torn-down wizard does
+    // Cancel any in-flight polling timers so a torn-down wizard does
     // not keep firing fetches or dispatch events after it is gone.
     this.cancelFirstDataPolling();
     this.cancelCliAgentPolling();
+    this.registrationGeneration++;
+    this.clearKey();
+  }
+
+  private clearKey() {
+    this.customCredentialToken = null;
+    // Detached Lit elements may not update again. Clear the copy control too.
+    const key = this.shadowRoot?.querySelector('sl-copy-button[data-key]') as
+      (HTMLElement & { value: string }) | null;
+    if (key) key.value = '';
   }
 
   updated(changedProperties: Map<string, unknown>) {
@@ -243,13 +272,27 @@ export class PreloopDeployWizard extends LitElement {
       if (this.initialPath === 'deploy') {
         this.deploySubStep = 'type';
       }
-      if (this.initialPath === 'custom') {
+      if (
+        this.initialPath === 'custom' ||
+        changedProperties.get('initialPath') === 'custom' ||
+        this.customAgentId ||
+        this.customBusy
+      ) {
         this.resetCustomState();
       }
     }
     // Poll for CLI-onboarded agents only while the CLI command screen is
     // showing (same lifecycle as the custom-path first-data poll).
     if (changedProperties.has('onboardingPath')) {
+      if (!this.workspace && ['cli', 'custom'].includes(this.onboardingPath)) {
+        void getAccountDetails()
+          .then((account) => {
+            this.workspace = account.organization_name || account.id || '';
+          })
+          .catch(() => {
+            this.workspace = '';
+          });
+      }
       if (this.rememberOnboarding) {
         const url = new URL(window.location.href);
         if (this.onboardingPath === 'cli' || this.onboardingPath === 'govern') {
@@ -305,6 +348,7 @@ export class PreloopDeployWizard extends LitElement {
   }
 
   private handleBack() {
+    if (this.customBusy) return;
     if (this.onboardingPath === 'choose') {
       this.dispatchEvent(
         new CustomEvent('deploy-cancel', { bubbles: true, composed: true })
@@ -342,17 +386,19 @@ export class PreloopDeployWizard extends LitElement {
       } else if (this.customSubStep === 'result') {
         // Show-once guard: the credential token cannot be recovered. Confirm
         // before leaving the result screen.
-        const confirmed = window.confirm(
-          'The agent credential token is shown only once and cannot be ' +
-            'recovered. Have you copied it somewhere safe? Leaving this screen ' +
-            'will discard the token.'
-        );
+        const confirmed =
+          !this.customCredentialToken ||
+          window.confirm(
+            'The agent credential token is shown only once and cannot be ' +
+              'recovered. Have you copied it somewhere safe? Leaving this screen ' +
+              'will discard the token.'
+          );
         if (!confirmed) {
           return;
         }
         // Stop any first-data polling and discard the token from memory.
         this.cancelFirstDataPolling();
-        this.customCredentialToken = null;
+        this.clearKey();
         this.customAgentId = null;
         this.customSubStep = 'name';
       }
@@ -361,8 +407,10 @@ export class PreloopDeployWizard extends LitElement {
   }
 
   private resetCustomState() {
+    ++this.registrationGeneration;
     this.cancelFirstDataPolling();
     this.customSubStep = 'name';
+    this.call = null;
     this.customDisplayName = '';
     this.customDescription = '';
     this.customTagsInput = '';
@@ -370,7 +418,7 @@ export class PreloopDeployWizard extends LitElement {
     this.customError = '';
     this.customSelectedModelIds = [];
     this.customAgentId = null;
-    this.customCredentialToken = null;
+    this.clearKey();
     this.customModelAlias = null;
     this.customConnState = 'waiting';
     this.customConnRequestCount = 0;
@@ -439,6 +487,7 @@ export class PreloopDeployWizard extends LitElement {
    * display name first so the user cannot skip ahead without one.
    */
   private handleCustomContinueToModels() {
+    if (this.customBusy) return;
     const displayName = this.customDisplayName.trim();
     if (!displayName) {
       this.customError = 'Agent name is required.';
@@ -463,6 +512,8 @@ export class PreloopDeployWizard extends LitElement {
    * placeholder alias the user must replace.
    */
   private async handleCustomRegister() {
+    if (this.customBusy) return;
+    const generation = ++this.registrationGeneration;
     const displayName = this.customDisplayName.trim();
     if (!displayName) {
       this.customError = 'Agent name is required.';
@@ -531,16 +582,31 @@ export class PreloopDeployWizard extends LitElement {
       // Scopes must be in RUNTIME_SESSION_ALLOWED_SCOPES (api/auth/router.py);
       // mcp:read/mcp:write authorize gateway model traffic. gateway:invoke is
       // rejected at mint time (HTTP 400).
+      // A user may close setup while registration is in progress. Leave
+      // the agent available to resume, without issuing an unnecessary key.
+      if (generation !== this.registrationGeneration) return;
       const result = await createManagedAgentCredential(agent.id, {
         name: `${displayName} gateway credential`,
         scopes: ['mcp:read', 'mcp:write'],
       });
+      if (generation !== this.registrationGeneration) {
+        // The user closed the wizard mid-mint. No one saw this key. Keep
+        // the agent resumable and revoke only the unpresented credential.
+        await revokeManagedAgentCredential(
+          agent.id,
+          result.credential.id
+        ).catch(() =>
+          console.warn('Could not revoke an unpresented gateway credential.')
+        );
+        return;
+      }
       this.customCredentialToken = result.token;
 
       // 5. Show the result screen (token presented ONCE) and start watching for
       // the agent's first gateway request.
       this.customConnState = 'waiting';
       this.customConnRequestCount = 0;
+      this.call = null;
       this.customSubStep = 'result';
       this.dispatchEvent(
         new CustomEvent('deploy-custom-agent-success', {
@@ -549,7 +615,8 @@ export class PreloopDeployWizard extends LitElement {
           detail: { agent },
         })
       );
-      this.startFirstDataPolling(agent.id);
+      if (generation === this.registrationGeneration)
+        this.startFirstDataPolling(agent.id);
     } catch (error: any) {
       if (createdAgentId) {
         await removeAccountAgent(createdAgentId, {
@@ -576,29 +643,38 @@ export class PreloopDeployWizard extends LitElement {
    */
   private startFirstDataPolling(agentId: string) {
     this.cancelFirstDataPolling();
+    const generation = this.customGeneration;
+    this.lastChecked = '';
+    this.checkFailed = false;
     this.customPolling = true;
     this.customPollDeadline = Date.now() + FIRST_DATA_POLL_TIMEOUT_MS;
     const poll = async () => {
       if (!this.customPolling || this.customAgentId !== agentId) {
         return;
       }
-      let detectedCount: number | null = null;
       try {
-        const detail = await getAccountAgent(agentId);
-        const agent = detail?.agent as ManagedAgentSummary | undefined;
-        const count = Number(agent?.total_requests ?? 0);
+        const detail = await getAccountAgent(agentId, {
+          lightweight: true,
+          include: ['aggregate'],
+        });
+        if (generation !== this.customGeneration) return;
+        this.lastChecked = new Date().toLocaleTimeString();
+        this.checkFailed = false;
+        const count = Number(
+          detail.aggregate?.total_requests ?? detail.agent.total_requests
+        );
         if (Number.isFinite(count) && count > 0) {
-          detectedCount = count;
+          this.customPolling = false;
+          this.customPollTimer = null;
+          this.customConnRequestCount = count;
+          this.customConnState = 'connected';
+          this.clearKey();
+          if (this.canViewSessions) void this.loadCall(agentId, generation);
+          return;
         }
       } catch {
-        // Transient errors are ignored; we keep polling until the deadline.
-      }
-      if (!this.customPolling || this.customAgentId !== agentId) {
-        return;
-      }
-      if (detectedCount !== null) {
-        this.onFirstDataDetected(detectedCount);
-        return;
+        if (generation !== this.customGeneration) return;
+        this.checkFailed = true;
       }
       if (Date.now() >= this.customPollDeadline) {
         // Cap reached: stop polling and leave the manual "Done" button as the
@@ -617,42 +693,47 @@ export class PreloopDeployWizard extends LitElement {
     this.customPollTimer = window.setTimeout(poll, FIRST_DATA_POLL_INTERVAL_MS);
   }
 
-  /**
-   * Handle the first detected gateway request: show the connected success state,
-   * wait briefly so the user sees it, then close the dialog and surface the
-   * agent in the fleet via `deploy-wizard-done`.
-   */
-  private onFirstDataDetected(requestCount: number) {
-    this.customPolling = false;
-    if (this.customPollTimer !== null) {
-      window.clearTimeout(this.customPollTimer);
-      this.customPollTimer = null;
+  private async loadCall(agentId: string, generation: number) {
+    try {
+      const detail = await getAccountAgent(agentId, {
+        lightweight: true,
+        include: ['sessions'],
+        session_limit: 1,
+      });
+      const session =
+        detail.sessions?.[0]?.id ?? detail.agent.runtime_session_id;
+      if (!session || generation !== this.customGeneration) return;
+      const result = await getAccountRuntimeSessionInteractions(session, {
+        interactionLimit: 1,
+      });
+      const event = result.items[0];
+      if (
+        generation !== this.customGeneration ||
+        !event?.api_usage_id ||
+        event.runtime_session_id !== session
+      )
+        return;
+      const params = new URLSearchParams({
+        sessionId: session,
+        turn: event.api_usage_id,
+      });
+      this.call = {
+        href: '/console/runtime-sessions?' + params.toString(),
+        time: new Date(event.timestamp).toLocaleString(),
+        outcome: event.outcome === 'success' ? 'Succeeded' : 'Failed',
+      };
+    } catch {
+      // The agent link remains available when retention limits event access.
     }
-    this.customConnRequestCount = requestCount;
-    this.customConnState = 'connected';
-    this.requestUpdate();
-    this.customDismissTimer = window.setTimeout(() => {
-      this.customDismissTimer = null;
-      this.customCredentialToken = null;
-      this.dispatchEvent(
-        new CustomEvent('deploy-wizard-done', {
-          bubbles: true,
-          composed: true,
-        })
-      );
-    }, FIRST_DATA_SUCCESS_DISMISS_MS);
   }
 
   /** Stop all first-data timers and clear the polling flag. */
   private cancelFirstDataPolling() {
+    ++this.customGeneration;
     this.customPolling = false;
     if (this.customPollTimer !== null) {
       window.clearTimeout(this.customPollTimer);
       this.customPollTimer = null;
-    }
-    if (this.customDismissTimer !== null) {
-      window.clearTimeout(this.customDismissTimer);
-      this.customDismissTimer = null;
     }
   }
 
@@ -660,13 +741,17 @@ export class PreloopDeployWizard extends LitElement {
    * Begin watching the managed-agents list while the CLI command screen is
    * open. The first fetch snapshots the agents that already exist (the
    * baseline); every agent that appears afterwards was just onboarded by the
-   * CLI and flips the screen to a "✓ <agent> connected" line. Polling reuses
+   * CLI and adds a registration link. Polling reuses
    * the custom-path cadence/cap and stops on navigation, teardown, or timeout.
    */
-  private startCliAgentPolling() {
+  private startCliAgentPolling(retry = false) {
+    const baseline = this.cliBaselineIds;
     this.cancelCliAgentPolling();
-    this.cliConnectedAgents = [];
-    this.cliBaselineIds = null;
+    const generation = this.cliGeneration;
+    this.lastChecked = '';
+    this.checkFailed = false;
+    if (retry) this.cliBaselineIds = baseline;
+    else this.cliConnectedAgents = [];
     this.cliPollingActive = true;
     const now = Date.now();
     this.cliPollHardStop = now + CLI_AGENT_POLL_HARD_CAP_MS;
@@ -675,15 +760,17 @@ export class PreloopDeployWizard extends LitElement {
       this.cliPollHardStop
     );
     const poll = async () => {
-      if (!this.cliPollingActive) {
+      if (generation !== this.cliGeneration) {
         return;
       }
       try {
         const response = await getAccountAgents({ limit: 100 });
         const items = response.items || [];
-        if (!this.cliPollingActive) {
+        if (generation !== this.cliGeneration) {
           return;
         }
+        this.lastChecked = new Date().toLocaleTimeString();
+        this.checkFailed = false;
         if (this.cliBaselineIds === null) {
           this.cliBaselineIds = new Set(items.map((agent) => agent.id));
         } else {
@@ -692,7 +779,11 @@ export class PreloopDeployWizard extends LitElement {
           );
           const arrivals = items.filter(
             (agent) =>
-              !this.cliBaselineIds!.has(agent.id) && !knownIds.has(agent.id)
+              !this.cliBaselineIds!.has(agent.id) &&
+              !knownIds.has(agent.id) &&
+              !agent.is_shared &&
+              !agent.read_only &&
+              agent.enrolled_via !== 'operator_registration'
           );
           if (arrivals.length > 0) {
             this.cliConnectedAgents = [...this.cliConnectedAgents, ...arrivals];
@@ -705,9 +796,10 @@ export class PreloopDeployWizard extends LitElement {
           }
         }
       } catch {
-        // Transient errors are ignored; we keep polling until the deadline.
+        if (generation !== this.cliGeneration) return;
+        this.checkFailed = true;
       }
-      if (!this.cliPollingActive) {
+      if (generation !== this.cliGeneration) {
         return;
       }
       if (Date.now() >= this.cliPollDeadline) {
@@ -725,6 +817,7 @@ export class PreloopDeployWizard extends LitElement {
 
   /** Stop the CLI-path agents-list polling and clear its timer. */
   private cancelCliAgentPolling() {
+    ++this.cliGeneration;
     this.cliPollingActive = false;
     this.cliBaselineIds = null;
     if (this.cliPollTimer !== null) {
@@ -743,34 +836,13 @@ export class PreloopDeployWizard extends LitElement {
       : `${window.location.origin}/openai/v1`;
   }
 
-  private buildCustomSnippet(baseUrl: string, token: string): string {
-    // The `model` param must be a gateway alias bound to this agent. Use the
-    // primary selected model's alias; if none was chosen, show a placeholder.
-    const modelAlias =
-      this.customModelAlias || 'your-model-alias  # set an allowed model';
-    return `from langgraph.prebuilt import create_react_agent
-from langchain_openai import ChatOpenAI
-
-# Route all model traffic through Preloop's OpenAI-compatible gateway.
-llm = ChatOpenAI(
-    base_url="${baseUrl}",
-    api_key="${token}",  # Preloop gateway credential (shown once)
-    model="${modelAlias}",
-)
-
-agent = create_react_agent(llm, tools=[])
-
-# Pass a per-run session id so Preloop groups this run's traffic. The
-# LangGraph thread_id maps to the ${PRELOOP_SESSION_HEADER} header. This
-# header name MUST match the Preloop gateway implementation.
-thread_id = "run-12345"
-agent.invoke(
-    {"messages": [{"role": "user", "content": "Hello"}]},
-    config={
-        "configurable": {"thread_id": thread_id},
-        "metadata": {"headers": {"${PRELOOP_SESSION_HEADER}": thread_id}},
-    },
-)`;
+  private renderCheckStatus(active: boolean, retry: () => void) {
+    return html`<div class="check-status">
+      <span>Workspace · ${this.workspace || window.location.host}</span>
+      ${this.lastChecked ? html`<span>Last checked · ${this.lastChecked}</span>` : nothing}
+      ${this.checkFailed ? html`<span role="status">Could not check the connection.</span>` : nothing}
+      ${active ? nothing : html`<sl-button size="small" data-retry @click=${retry}>Check again</sl-button>`}
+    </div>`;
   }
 
   /**
@@ -1013,17 +1085,15 @@ agent.invoke(
     return html`
       <div class="wizard-shell">
         ${this.renderStepHeader(
-          'Govern existing agents',
-          `Bring agents you already run under Preloop's control plane. The CLI
-           can autodiscover local agents, or you can onboard a custom agent it
-           cannot reach.`
+          'Where do you run your agent?',
+          'Choose how you manage its configuration.'
         )}
 
         <div class="wizard-card-grid">
           ${this.renderOptionCard(
             'terminal',
-            'Autodiscover via CLI',
-            'Install the Preloop CLI and discover local running agents automatically.',
+            'On this computer',
+            'Use the CLI to find installed agents and choose which ones to configure.',
             () => {
               this.onboardingPath = 'cli';
               this.requestUpdate();
@@ -1031,8 +1101,8 @@ agent.invoke(
           )}
           ${this.renderOptionCard(
             'plug',
-            'Connect a custom agent',
-            "Onboard an existing agent (LangGraph, custom SDK) the CLI can't discover.",
+            'In my own application',
+            'Set the gateway URL and a private key in your server or SDK.',
             () => {
               this.resetCustomState();
               this.onboardingPath = 'custom';
@@ -1044,8 +1114,8 @@ agent.invoke(
               ? html`<div class="wizard-card-wide" data-option="claude-org">
                   ${this.renderOptionCard(
                     'building',
-                    'Claude Team or Enterprise, no install',
-                    'Paste one block into claude.ai managed settings and every seat uses Preloop. Nothing to install on developer machines.',
+                    'Managed Claude workspace',
+                    'For Claude Team or Enterprise admins. Managed settings apply to every seat in the workspace.',
                     () => {
                       this.dispatchEvent(
                         new CustomEvent('deploy-cancel', {
@@ -1073,7 +1143,7 @@ agent.invoke(
       <div class="wizard-shell">
         ${this.renderStepHeader(
           'Install the CLI and discover agents',
-          `Run the installer on the machine where your agents live. It opens sign-in and lets you choose what to set up.`
+          `The CLI checks local agent configuration files. Sign in, review the agents it finds and choose which ones to set up.`
         )}
 
         <div class="command-steps">
@@ -1086,9 +1156,10 @@ agent.invoke(
         </div>
 
         <p class="wizard-copy">
-          Full onboarding connects tools, enables supported approval hooks and
-          console control, routes supported models for budgets, and installs a
-          Preloop runner on this machine.
+          Full setup updates local configuration, connects tools and supported
+          model routes, enables approval hooks and installs a Preloop runner. To
+          undo an agent’s setup, run <code>preloop agents offboard</code>
+          and select the agent.
         </p>
 
         ${this.renderActions(!this.hideBack)}
@@ -1096,55 +1167,45 @@ agent.invoke(
     `;
   }
 
-  /**
-   * Live status under the CLI command boxes: a waiting line while we watch
-   * for CLI-onboarded agents, flipping to one "✓ <agent> connected" line per
-   * agent as they land, with a link to the Agents page.
-   */
   private renderCliConnStatus() {
-    const connected = this.cliConnectedAgents;
-    if (!this.cliPollingActive && connected.length === 0) {
-      return nothing;
-    }
-    return html`
-      <div class="conn-status">
-        ${connected.map(
-          (agent) => html`
-            <div class="cli-connected-line">
-              ✓ ${agent.display_name} connected
-            </div>
-          `
+    return html`<div class="conn-status">
+      <div role="status">
+        ${this.cliConnectedAgents.map(
+          (agent) =>
+            html` <div class="cli-connected-line">
+              Registered ·
+              <a
+                class="cli-connected-link"
+                href=${'/console/agents/' + encodeURIComponent(agent.id)}
+                >${agent.display_name}</a
+              >
+            </div>`
         )}
         ${
-          connected.length > 0
-            ? html`
-                <p class="cli-next">
-                  Next: connect the tools you want governed, for example Stripe.
-                  <a class="cli-next-link" href="/console/tools?add_server=1"
-                    >Connect a tool</a
-                  >
-                </p>
-                <a class="cli-connected-link" href="/console/agents"
-                  >View it on the Agents page</a
-                >
-              `
-            : nothing
-        }
-        ${
           this.cliPollingActive
-            ? html`
-                <div class="conn-waiting">
-                  <sl-spinner></sl-spinner>
-                  <span>
-                    Waiting for the CLI. Onboarded agents appear here
-                    automatically.
-                  </span>
-                </div>
-              `
-            : nothing
+            ? html`<div class="conn-waiting">
+                <sl-spinner></sl-spinner>Watching for new registrations…
+              </div>`
+            : html`<span
+                >Automatic checks stopped. Confirm the CLI signed in to this
+                workspace and finished setup.</span
+              >`
         }
       </div>
-    `;
+      ${this.renderCheckStatus(this.cliPollingActive, () => this.startCliAgentPolling(true))}
+      ${
+        this.cliConnectedAgents.length > 0
+          ? html`
+              <p class="wizard-copy">
+                Open the agent above to review its sessions. For a tool-only
+                setup, ask the agent to list available tools. Model traffic is
+                optional.
+              </p>
+              ${this.canManageTools ? html`<a class="cli-next-link" href="/console/tools?add_server=1">Connect a tool</a>` : nothing}
+            `
+          : nothing
+      }
+    </div>`;
   }
 
   private renderCustomPathState() {
@@ -1333,6 +1394,7 @@ agent.invoke(
     return html`
       <div class="wizard-summary">
         <div class="wizard-summary-title">About to register</div>
+        ${this.workspace ? row('Workspace', this.workspace) : nothing}
         ${row('Agent', this.customDisplayName.trim() || 'Not set')}
         ${
           this.customDescription.trim()
@@ -1354,93 +1416,127 @@ agent.invoke(
   private renderCustomResultState() {
     const baseUrl = this.buildGatewayBaseUrl();
     const token = this.customCredentialToken || '';
-    const snippet = this.buildCustomSnippet(baseUrl, token);
-
+    const snippet = gatewayExample(baseUrl, this.customModelAlias);
+    const connected = this.customConnState === 'connected';
+    const agentId = this.customAgentId;
+    const agentUrl = '/console/agents/' + encodeURIComponent(agentId ?? '');
     return html`
       ${this.renderStepHeader(
-        'Your agent is connected',
-        `Point your agent at the Preloop gateway with the base URL and
-         credential below, then route its model traffic through it.`
+        connected ? 'First call seen' : 'Agent registered',
+        html`<strong>${this.customDisplayName}</strong> ·
+          ${connected ? 'Your application reached the gateway.' : 'Send a model request to verify this application.'}`
       )}
-
-      <div class="notice warning">
-        <sl-icon name="exclamation-triangle"></sl-icon>
-        <span>
-          This credential token is shown only once and cannot be recovered. Copy
-          it now and store it securely.
-        </span>
-      </div>
-
-      <div class="command-steps">
-        ${this.renderCommandStep(
-          'Gateway base URL (OpenAI-compatible)',
-          baseUrl
-        )}
-        ${this.renderCommandStep('Gateway credential (api_key)', token)}
-
-        <div class="command-step">
-          <div class="command-label">
-            <span
-              >Example: LangGraph + OpenAI SDK with a per-run session id</span
-            >
-          </div>
-          <div class="command-row">
-            <pre class="command-code command-snippet">${snippet}</pre>
-            <sl-copy-button .value=${snippet}></sl-copy-button>
-          </div>
-        </div>
-
-        ${this.renderCustomConnStatus()}
-      </div>
-
-      ${this.renderActions(
-        !this.hideBack,
-        html`
-          <sl-button
-            variant=${
-              this.customConnState === 'connected' ? 'success' : 'primary'
-            }
-            @click=${() => {
-              this.cancelFirstDataPolling();
-              this.customCredentialToken = null;
-              this.dispatchEvent(
-                new CustomEvent('deploy-wizard-done', {
-                  bubbles: true,
-                  composed: true,
-                })
-              );
-            }}
-          >
-            Done
-          </sl-button>
-        `
-      )}
-    `;
-  }
-
-  private renderCustomConnStatus() {
-    if (this.customConnState === 'connected') {
-      const count = this.customConnRequestCount;
-      const label =
-        count > 0
-          ? `Agent connected: ${count} request${count === 1 ? '' : 's'} received`
-          : 'Agent connected';
-      return html`
-        <div class="conn-status">
-          <div class="conn-connected">
-            <sl-icon name="check-circle"></sl-icon>
-            <span>${label}</span>
-          </div>
-        </div>
-      `;
-    }
-    return html`
+      ${
+        token
+          ? html`
+              <div class="notice warning">
+                <sl-icon name="exclamation-triangle"></sl-icon>
+                <span
+                  >This key is shown only once. Copy it now. It disappears after
+                  the first call or when you leave. Store it as
+                  <code>PRELOOP_GATEWAY_KEY</code> in your server
+                  environment.</span
+                >
+              </div>
+              <div class="command-steps">
+                <div class="command-step">
+                  <div class="command-label">Gateway credential</div>
+                  <div class="command-row">
+                    <code class="command-code">••••••••••••</code>
+                    <sl-copy-button
+                      data-key
+                      .value=${token}
+                      copy-label="Copy gateway credential"
+                    ></sl-copy-button>
+                  </div>
+                </div>
+                ${this.renderCommandStep('Gateway base URL', baseUrl)}
+                <p class="wizard-copy">
+                  ${this.customModelAlias ? nothing : html`<a href=${agentUrl + '?tab=models'} target="_blank" rel="noopener">Configure a model</a> and replace <code>your-model-alias</code>. `}
+                  Run this Python example with the OpenAI SDK. It sends one
+                  short message without tools. Model charges may apply.
+                </p>
+                <div class="command-step">
+                  <div class="command-label">Test request</div>
+                  <div class="command-row">
+                    <pre class="command-code command-snippet">${snippet}</pre>
+                    <sl-copy-button
+                      .value=${snippet}
+                      copy-label="Copy test request"
+                    ></sl-copy-button>
+                  </div>
+                </div>
+              </div>
+            `
+          : nothing
+      }
       <div class="conn-status">
-        <div class="conn-waiting">
-          <sl-spinner></sl-spinner>
-          <span>Waiting for your agent's first request…</span>
-        </div>
+        ${
+          connected
+            ? html`
+                <div class="conn-connected" role="status">
+                  <sl-icon name="check-circle"></sl-icon>
+                  ${this.customConnRequestCount}
+                  ${this.customConnRequestCount === 1 ? 'request' : 'requests'}
+                  received
+                </div>
+                ${
+                  this.call
+                    ? html`<a href=${this.call.href}
+                        >Inspect latest call · ${this.call.time} ·
+                        ${this.call.outcome}</a
+                      >`
+                    : !this.canViewSessions
+                      ? nothing
+                      : html`<a href=${agentUrl + '?tab=sessions'}
+                          >Inspect agent sessions</a
+                        >`
+                }
+                ${this.canManageBudgets ? html`<a href=${agentUrl + '?tab=models'}>Review model budgets</a>` : nothing}
+              `
+            : html`
+                <div class="conn-waiting" role="status">
+                  ${
+                    this.customPolling
+                      ? html`<sl-spinner></sl-spinner>Waiting for the first
+                          gateway request…`
+                      : html`Automatic checks stopped. Check the URL, key and
+                        allowed model, then restart your application.`
+                  }
+                </div>
+                ${
+                  agentId
+                    ? html`
+                        ${this.renderCheckStatus(this.customPolling, () => this.startFirstDataPolling(agentId))}
+                        <a
+                          href=${setupUrl(agentId)}
+                          target="_blank"
+                          rel="noopener"
+                          >Resume setup in Credentials</a
+                        >
+                      `
+                    : nothing
+                }
+              `
+        }
       </div>
+      ${this.renderActions(
+        !connected && !this.hideBack,
+        html`<sl-button
+          variant="primary"
+          @click=${() => {
+            this.cancelFirstDataPolling();
+            this.clearKey();
+            this.dispatchEvent(
+              new CustomEvent('deploy-wizard-done', {
+                bubbles: true,
+                composed: true,
+              })
+            );
+          }}
+          >Done</sl-button
+        >`
+      )}
     `;
   }
 

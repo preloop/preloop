@@ -626,6 +626,48 @@ describe('AgentDetailView', () => {
       expect(report!.textContent).to.include('The agent was kept.');
     });
 
+    it('resumes unverified applications without recovering or minting a key', async () => {
+      const el = await fixture<AgentDetailView>(
+        html`<agent-detail-view .agentId=${'agent-1'}></agent-detail-view>`
+      );
+      const view = el as any;
+      await waitUntil(
+        () => !view.loading && !!view.agent && !view.spendLoading
+      );
+      view.agent = {
+        ...view.agent,
+        enrolled_via: 'operator_registration',
+        onboarding_state: 'incomplete',
+        total_requests: 0,
+        last_request_at: null,
+      };
+      view.aggregate = null;
+      view.canManageAgents = true;
+      await el.updateComplete;
+      const link = el.shadowRoot!.querySelector<HTMLAnchorElement>(
+        '[data-manual-setup-link]'
+      )!;
+      expect(link.textContent).to.contain('Resume setup');
+      link.click();
+      await el.updateComplete;
+      const setup = el.shadowRoot!.querySelector('[data-sdk-setup]')!;
+      expect(setup.textContent).to.contain('PRELOOP_GATEWAY_KEY');
+      expect(setup.textContent).to.contain('openai/gpt-5');
+      expect(
+        fetchStub
+          .getCalls()
+          .some(
+            (c) =>
+              String(c.args[0]).endsWith('/credentials') &&
+              c.args[1]?.method === 'POST'
+          )
+      ).to.equal(false);
+      view.aggregate = { total_requests: 1 };
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('[data-manual-setup-link]')).not.to
+        .exist;
+    });
+
     it('loads credentials and open manual setup only inside Credentials, retaining them between tabs', async () => {
       const state = { onboarding: 'fully_onboarded', pending: false };
       serveAgent(state);
