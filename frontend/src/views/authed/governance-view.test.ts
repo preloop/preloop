@@ -171,6 +171,35 @@ describe('Governance findings', () => {
       await el.updateComplete;
     }
   });
+  it('restores list selections from the Back entry without sharing evidence', async () => {
+    const el = await mount();
+    const select =
+      el.shadowRoot!.querySelector<HTMLSelectElement>('[name="user_id"]')!;
+    select.value = finding.user_id!;
+    select.dispatchEvent(new Event('change'));
+    el.remove();
+    expect(location.search).not.to.contain(finding.user_id!);
+    const restored = await mount();
+    expect(
+      restored.shadowRoot!.querySelector<HTMLSelectElement>('[name="user_id"]')!
+        .value
+    ).to.equal(finding.user_id);
+    expect(
+      new URLSearchParams(api.callsTo(`${BASE}/findings`).at(-1)!.search).get(
+        'user_id'
+      )
+    ).to.equal(finding.user_id);
+  });
+
+  it('keeps audit evidence gated by audit access', async () => {
+    const el = await mount('finding-1');
+    Object.assign(el, { permissions: ['view_policies'] });
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('a[href^="/console/audit"]')).to.equal(
+      null
+    );
+  });
+
   it('drills down to session and audit evidence, quotes the rule and restores dismissal', async () => {
     const el = await mount('finding-1');
     expect(
@@ -178,9 +207,15 @@ describe('Governance findings', () => {
         'a[href="/console/runtime-sessions?sessionId=session-1"]'
       )
     ).to.exist;
-    expect(
-      el.shadowRoot!.querySelector('a[href="/console/audit?event=event-1"]')
-    ).to.exist;
+    const link = el.shadowRoot!.querySelector<HTMLAnchorElement>(
+      'a[href^="/console/audit"]'
+    )!;
+    expect(Object.fromEntries(new URL(link.href).searchParams)).to.deep.equal({
+      event: 'event-1',
+      user_id: finding.user_id,
+      since: '2026-10-05T07:00:00.000Z',
+      until: '2026-10-12T07:00:00.000Z',
+    });
     expect(el.shadowRoot!.textContent).to.contain('must.tools');
     expect(el.shadowRoot!.textContent).to.contain('Tools (requirement)');
     expect(el.shadowRoot!.textContent).to.contain('Gateway usage data');

@@ -1,3 +1,4 @@
+import { auditActor, validInstant } from '../../utils/audit-link';
 import { REST_API_PREFIX } from '../../api-path';
 import { fleetFindingTitle } from '../../device-fleet-api';
 import { humaniseAction } from '../../utils/outcome-label';
@@ -190,13 +191,6 @@ const OUTCOME_OPTIONS = [
 const AUDIT_LIST_ID = 'audit-events';
 const AUDIT_PAGE_SIZES = [25, 50, 100];
 
-/** An ISO instant from the URL, normalised, or '' when it is not one. */
-function validInstant(value: string | null): string {
-  if (!value || !/^\d{4}-\d{2}-\d{2}T/.test(value)) return '';
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? '' : parsed.toISOString();
-}
-
 @customElement('audit-view')
 export class AuditView extends AuthedElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
@@ -222,6 +216,7 @@ export class AuditView extends AuthedElement {
     : 25;
 
   // Filters
+  @state() private _actorId = '';
   @state() private _eventTypeFilters: string[] = [];
   @state() private _outcomeFilters: string[] = [];
   /**
@@ -296,13 +291,6 @@ export class AuditView extends AuthedElement {
 
     this._readFilterLocation();
     window.addEventListener('popstate', this._onFilterPopState);
-    const params = new URLSearchParams(window.location.search);
-    const event = params.get('event');
-    if (event) {
-      this._deepLinkEventId = event;
-      this._deepLinkPending = true;
-    }
-
     this._loadUsers();
     this._loadTimeline();
     this._connectRealtime();
@@ -310,6 +298,7 @@ export class AuditView extends AuthedElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this._timelineGeneration++;
     window.removeEventListener('popstate', this._onFilterPopState);
     if (this._unsubscribeRealtime) {
       this._unsubscribeRealtime();
@@ -489,6 +478,7 @@ export class AuditView extends AuthedElement {
     const params = new URLSearchParams();
     params.set('skip', String(skip));
     params.set('limit', String(limit));
+    if (this._actorId) params.set('user_id', this._actorId);
     for (const t of this._eventTypeFilters) {
       if (t === APPROVAL_DECISION_FILTER) {
         for (const action of APPROVAL_DECISION_ACTIONS) {
@@ -633,7 +623,28 @@ export class AuditView extends AuthedElement {
       return;
     }
     this._deepLinkPending = false;
+    const generation = this._timelineGeneration;
+    // A linked window must stay intact. Find the matching page inside it.
+    if (this._windowSince) {
+      const match =
+        this._total > this._groups.length ? await this._scanForEvent(id) : null;
+      if (generation !== this._timelineGeneration) return;
+      if (match) {
+        this._page = Math.floor(match.index / this._pageSize);
+        this._syncPageLocation();
+        await this._loadTimeline();
+        if (generation + 1 !== this._timelineGeneration) return;
+        const group = this._groupForEvent(id, this._groups);
+        if (group) {
+          this._revealGroup(group);
+          return;
+        }
+      }
+      showToast('Event not in the current range', 'warning');
+      return;
+    }
     const when = await this._findEventTime(id);
+    if (generation !== this._timelineGeneration) return;
     if (!when) {
       showToast('Event not in the current range', 'warning');
       return;
@@ -642,11 +653,12 @@ export class AuditView extends AuthedElement {
     this._startDate = day;
     this._throughDate = day;
     this._page = 0;
-    this._deepLinkPending = true;
     this._syncFilterLocation();
     await this._loadTimeline();
-    if (this._deepLinkPending) {
-      this._deepLinkPending = false;
+    if (generation + 1 !== this._timelineGeneration) return;
+    const match = this._groupForEvent(id, this._groups);
+    if (match) this._revealGroup(match);
+    else {
       showToast('Event not in the current range', 'warning');
     }
   }
@@ -669,7 +681,15 @@ export class AuditView extends AuthedElement {
       console.error('Failed to fetch a linked audit event:', e);
       return null;
     }
+    return (await this._scanForEvent(id))?.timestamp ?? null;
+  }
+
+  private async _scanForEvent(
+    id: string
+  ): Promise<{ timestamp: string; index: number } | null> {
+    const generation = this._timelineGeneration;
     for (let page = 0; page < DEEP_LINK_PAGES; page += 1) {
+      if (generation !== this._timelineGeneration) return null;
       try {
         const params = this._timelineParams(
           page * DEEP_LINK_PAGE_SIZE,
@@ -685,7 +705,10 @@ export class AuditView extends AuthedElement {
         const group = this._groupForEvent(id, groups);
         if (group) {
           const sub = group.sub_events.find((each) => each.id === id);
-          return sub?.timestamp || group.primary_event.timestamp;
+          return {
+            timestamp: sub?.timestamp || group.primary_event.timestamp,
+            index: page * DEEP_LINK_PAGE_SIZE + groups.indexOf(group),
+          };
         }
         if (groups.length < DEEP_LINK_PAGE_SIZE) return null;
       } catch (e) {
@@ -739,6 +762,9 @@ export class AuditView extends AuthedElement {
 
   private _readFilterLocation(): void {
     const params = new URLSearchParams(window.location.search);
+    this._deepLinkEventId = params.get('event');
+    this._deepLinkPending = !!this._deepLinkEventId;
+    this._actorId = auditActor(params.get('user_id'));
     this._eventTypeFilters = params.getAll('event_type');
     this._outcomeFilters = params.getAll('outcome');
     this._outcomeMatchAny = params.get('outcome_match') === 'any';
@@ -808,12 +834,20 @@ export class AuditView extends AuthedElement {
   }
 
   private _onFilterPopState = (): void => {
+    if (location.pathname !== '/console/audit') {
+      this._timelineGeneration++;
+      return;
+    }
+    this._highlightedKey = null;
+    this._expandedGroups = new Set();
+    this._cancelToolSearch();
     this._readFilterLocation();
-    void this._loadTimeline({ background: this._groups.length > 0 });
+    void this._loadTimeline();
   };
 
   private _syncFilterLocation(): void {
     replaceListFilters({
+      user_id: this._actorId,
       event_type: this._eventTypeFilters,
       outcome: this._outcomeFilters,
       outcome_match: this._outcomeMatchAny ? 'any' : null,
@@ -861,6 +895,7 @@ export class AuditView extends AuthedElement {
   /** Whether any filter narrows the timeline, so "no rows" means "no match". */
   private get _hasActiveFilters(): boolean {
     return Boolean(
+      this._actorId ||
       this._eventTypeFilters.length ||
       this._outcomeFilters.length ||
       this._toolNameFilter ||
@@ -875,6 +910,7 @@ export class AuditView extends AuthedElement {
 
   private _clearFilters() {
     this._cancelToolSearch();
+    this._actorId = '';
     this._eventTypeFilters = [];
     this._outcomeFilters = [];
     this._outcomeMatchAny = false;
@@ -1867,11 +1903,12 @@ export class AuditView extends AuthedElement {
 
   /**
    * The filters a link set that the bar has no control for: the exact
-   * window and the exact tools. Each is a removable tag, so the page says
+   * actor, window and exact tools. Each is a removable tag, so the page says
    * what it is narrowed to.
    */
   private _renderLinkedScope() {
-    if (!this._windowSince && this._toolFilters.length === 0) return nothing;
+    if (!this._actorId && !this._windowSince && this._toolFilters.length === 0)
+      return nothing;
     const when = (iso: string) =>
       new Date(iso).toLocaleString(undefined, {
         month: 'short',
@@ -1880,6 +1917,20 @@ export class AuditView extends AuthedElement {
         minute: '2-digit',
       });
     return html`<div class="linked-scope" data-testid="audit-linked-scope">
+      ${
+        this._actorId
+          ? html`<sl-tag
+              size="small"
+              removable
+              data-testid="audit-actor-tag"
+              @sl-remove=${() => {
+                this._actorId = '';
+                this._applyFilters();
+              }}
+              >Actor: ${this._getUserDisplay(this._actorId)}</sl-tag
+            >`
+          : nothing
+      }
       ${
         this._windowSince
           ? html`<sl-tag
