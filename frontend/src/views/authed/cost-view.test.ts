@@ -892,6 +892,34 @@ describe('CostView', () => {
     expect(healthCalls()).to.have.length(2);
   });
 
+  it('keeps pending and displayed accounting findings through token refresh', async () => {
+    let release!: () => void;
+    holdHealth = new Promise<void>((resolve) => (release = resolve));
+    healthPayload = {
+      checks: [
+        {
+          key: 'token_details_normalized',
+          status: 'warn',
+          detail: 'Check totals',
+        },
+      ],
+    };
+    const element = await fixture<CostView>(html`<cost-view></cost-view>`);
+    const finding = () =>
+      element.shadowRoot!.querySelector('[aria-label="Accounting health"]');
+    try {
+      await settled(element);
+      invalidateApiCaches();
+    } finally {
+      holdHealth = null;
+      release();
+    }
+    await waitUntil(finding);
+    invalidateApiCaches();
+    await element.updateComplete;
+    expect(finding()).to.exist;
+  });
+
   it('paints the spend chart while the headline summary is still loading', async () => {
     let release!: () => void;
     holdSummary = new Promise<void>((resolve) => (release = resolve));

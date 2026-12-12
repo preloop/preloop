@@ -938,8 +938,7 @@ export class CostView extends AuthedElement {
     );
     this.readUrlPeriod();
     this.unsubscribeSnapshotReset = onApiCachesInvalidated(() => {
-      this.pendingHealth = undefined;
-      this.accountingFindings = [];
+      // Token refresh also fires this hook. Only invalidate saved totals here.
       if (!this.usingSnapshot) return;
       this.usingSnapshot = false;
       this.summary = null;
