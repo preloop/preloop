@@ -226,7 +226,7 @@ export function executionDetailUrl(
 }
 
 /** Control command references are not runtime session ids. */
-export function executionSessionId(
+function executionSessionId(
   execution: FlowExecutionActionResource
 ): string | null {
   const binding = execution.trigger_event_details?._agent_control;
@@ -243,11 +243,11 @@ export function executionSessionId(
 
 export function executionSessionUrl(
   execution: FlowExecutionActionResource
-): string {
+): string | undefined {
   const id = executionSessionId(execution);
   return id
     ? `/console/runtime-sessions?sessionId=${encodeURIComponent(id)}`
-    : `/console/runtime-sessions?q=${encodeURIComponent(execution.id)}`;
+    : undefined;
 }
 
 export function flowExecutionActions(
@@ -281,7 +281,10 @@ export function flowExecutionActions(
         id: 'open-session',
         label: 'Open session',
         icon: 'chat-left-text',
-        available: (item) => Boolean(item.agent_session_reference),
+        available: (item) =>
+          ctx.sessionHref
+            ? Boolean(item.agent_session_reference)
+            : Boolean(executionSessionId(item)),
         href: ctx.sessionHref
           ? ctx.sessionHref(execution)
           : executionSessionUrl(execution),

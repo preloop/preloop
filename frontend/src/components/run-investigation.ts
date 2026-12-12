@@ -28,6 +28,7 @@ export class RunInvestigation extends LitElement {
   @state() private failed = false;
   @state() private more = false;
   private spend = new Map<string, GatewayUsageByModel[] | null>();
+  @state() private originRun?: string;
   private expandedWorkers = new Set<string>();
   private generation = 0;
   private offset = 0;
@@ -113,6 +114,7 @@ export class RunInvestigation extends LitElement {
         this.session?.id !== changed.get('session')?.id)
     ) {
       this.rows = [];
+      this.originRun = undefined;
       this.expandedWorkers.clear();
       this.spend = new Map();
       this.permissions = [];
@@ -129,6 +131,20 @@ export class RunInvestigation extends LitElement {
     }
   }
 
+  /** Membership comes from the execution filter. The summary can name a different run. */
+  private async linkedSession(
+    run: string,
+    id: string
+  ): Promise<RuntimeSessionSummary | undefined> {
+    const page = await getAccountRuntimeSessions({
+      flowExecutionId: run,
+      query: id,
+      startDate: new Date(0).toISOString(),
+      limit: 100,
+    });
+    return page.items.find((item) => item.id === id);
+  }
+
   private async load(): Promise<void> {
     const generation = ++this.generation;
     this.loading = true;
@@ -137,16 +153,33 @@ export class RunInvestigation extends LitElement {
       const profile = await getUserProfile();
       if (generation !== this.generation || !profile) return;
       this.permissions = profile.permissions;
+      if (!hasPermission(this.permissions, 'view_runtime_sessions')) return;
       if (this.session) {
+        const params = new URLSearchParams(location.search);
+        const run = params.get('runId');
+        if (
+          run &&
+          params.get('sessionId') === this.session.id &&
+          hasPermission(this.permissions, 'view_flows')
+        ) {
+          const known =
+            run === this.session.flow_execution_id ||
+            (this.session.session_source_type === 'flow_execution' &&
+              run === this.session.session_source_id);
+          const match =
+            known ||
+            (await this.linkedSession(run, this.session.id).catch(
+              () => undefined
+            ));
+          if (generation !== this.generation) return;
+          if (match) this.originRun = run;
+        }
+        this.loading = false;
         await this.updateComplete;
         this.restoreLink();
         return;
       }
-      if (
-        !this.executionId ||
-        !hasPermission(this.permissions, 'view_runtime_sessions')
-      )
-        return;
+      if (!this.executionId) return;
       const params = new URLSearchParams(location.search);
       const page = await getAccountRuntimeSessions({
         flowExecutionId: this.executionId,
@@ -155,9 +188,7 @@ export class RunInvestigation extends LitElement {
         offset: this.requestedOffset,
       });
       if (generation !== this.generation) return;
-      const matches = page.items.filter(
-        (row) => row.flow_execution_id === this.executionId && row.id
-      );
+      const matches = page.items;
       this.offset = this.requestedOffset;
       this.rows = matches;
       this.more =
@@ -172,15 +203,9 @@ export class RunInvestigation extends LitElement {
         /^[a-zA-Z0-9_-]+$/.test(id) &&
         !matches.some((row) => row.id === id)
       ) {
-        const detail = await getAccountRuntimeSessionDetail(id).catch(
-          () => null
-        );
+        const pinned = await this.linkedSession(this.executionId, id);
         if (generation !== this.generation) return;
-        if (
-          detail?.session?.id === id &&
-          detail.session.flow_execution_id === this.executionId
-        )
-          this.rows = [detail.session, ...matches];
+        if (pinned) this.rows = [pinned, ...matches];
       }
       await this.updateComplete;
       this.restoreLink();
@@ -252,12 +277,8 @@ export class RunInvestigation extends LitElement {
     spend.set(id, null);
     try {
       const detail = await getAccountRuntimeSessionDetail(id);
-      if (
-        detail.session.id !== id ||
-        (this.executionId &&
-          detail.session.flow_execution_id !== this.executionId)
-      )
-        throw new Error('Session mismatch');
+      // The row already passed the scoped list query. Spend belongs to the session.
+      if (detail.session.id !== id) throw new Error('Session mismatch');
       spend.set(id, detail.usage_by_model);
     } catch {
       spend.delete(id);
@@ -294,7 +315,14 @@ export class RunInvestigation extends LitElement {
     );
     const target = new URLSearchParams({ sessionId: row.id });
     if (position) target.set('position', position);
-    const run = row.flow_execution_id;
+    const run =
+      this.originRun ||
+      (row.session_source_type === 'flow_execution'
+        ? row.session_source_id
+        : null) ||
+      row.flow_execution_id;
+    const sessionParams = new URLSearchParams(position);
+    if (this.executionId) sessionParams.set('runId', this.executionId);
     const current =
       new URLSearchParams(location.search).get('sessionId') === row.id;
     const count = Object.values(row.artifact_counts ?? {}).reduce(
@@ -308,7 +336,9 @@ export class RunInvestigation extends LitElement {
       <div class="identity">
         ${
           this.session
-            ? run && hasPermission(this.permissions, 'view_flows')
+            ? !this.loading &&
+              run &&
+              hasPermission(this.permissions, 'view_flows')
               ? html`<a
                   @click=${this.rememberLink}
                   href=${'/console/flows/executions/' + encodeURIComponent(run) + '?' + target}
@@ -317,7 +347,7 @@ export class RunInvestigation extends LitElement {
               : html`Session ${row.id}`
             : html`<a
                 @click=${this.rememberLink}
-                href=${runtimeSessionPathRedirect(row.id, position)}
+                href=${runtimeSessionPathRedirect(row.id, sessionParams.toString())}
                 >${row.title || row.alias || 'Session'}<small
                   >${row.id}</small
                 ></a

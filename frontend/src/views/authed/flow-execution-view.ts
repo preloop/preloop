@@ -50,7 +50,6 @@ import { actionsFor } from '../../actions';
 import {
   canRetryExecution,
   confirmRetryExecution,
-  executionSessionId,
 } from '../../actions/flow-execution-actions';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import '../../components/resource-actions.ts';
@@ -1272,6 +1271,9 @@ export class FlowExecutionView extends LitElement {
   @state()
   private timelineRowsShown = TIMELINE_ROWS_SHOWN;
 
+  /** Anchor an earlier window while reading evidence, even as live rows arrive. */
+  @state() private timelineEndKey?: string;
+
   /** Hook sessions and seat usage of a Copilot or Cursor host run. */
   @state()
   private hostSessions: HostExecSessionsResponse | null = null;
@@ -1427,6 +1429,7 @@ export class FlowExecutionView extends LitElement {
     this.realtimeRecoveryPending = false;
     this.nextRealtimeRecoveryAt = 0;
     this.timelineRowsShown = TIMELINE_ROWS_SHOWN;
+    this.timelineEndKey = undefined;
     this.metadataRevision++;
     this.observedAgentStart = undefined;
     window.clearTimeout(this.metadataRefreshTimer);
@@ -3282,11 +3285,13 @@ export class FlowExecutionView extends LitElement {
   private toggleFollowLive() {
     this.followLive = !this.followLive;
     if (this.followLive) {
-      this.scrollTimelineToBottom();
+      this.jumpToLatest();
     }
   }
 
   private jumpToLatest() {
+    this.timelineEndKey = undefined;
+    this.timelineRowsShown = TIMELINE_ROWS_SHOWN;
     this.followLive = true;
     this.scrollTimelineToBottom();
   }
@@ -3653,10 +3658,13 @@ export class FlowExecutionView extends LitElement {
       (row) => row.kind === 'event' && row.item.tool?.key === key
     );
     if (index < 0) return;
-    this.timelineRowsShown = Math.max(
-      this.timelineRowsShown,
-      rows.length - index
+    this.timelineRowsShown = TIMELINE_ROWS_SHOWN;
+    const end = Math.max(
+      TIMELINE_ROWS_SHOWN,
+      index + Math.floor(TIMELINE_ROWS_SHOWN / 2)
     );
+    this.timelineEndKey = end < rows.length ? rows[end - 1].key : undefined;
+    this.followLive = false;
     this.expandedToolEntries.add(key);
     this.activeTab = 'timeline';
     this.rememberTab('timeline');
@@ -3679,8 +3687,12 @@ export class FlowExecutionView extends LitElement {
     // The newest entries, oldest first. A long run is hundreds of rows, and
     // drawing all of them made the page tens of thousands of pixels tall
     // before anyone scrolled (#1586).
-    const hiddenRows = Math.max(0, rows.length - this.timelineRowsShown);
-    const visibleRows = hiddenRows > 0 ? rows.slice(hiddenRows) : rows;
+    const anchor = this.timelineEndKey
+      ? rows.findIndex((row) => row.key === this.timelineEndKey)
+      : -1;
+    const end = anchor < 0 ? rows.length : anchor + 1;
+    const hiddenRows = Math.max(0, end - this.timelineRowsShown);
+    const visibleRows = rows.slice(hiddenRows, end);
     const repeatedBilling = this.repeatedBillingKeys(visibleRows);
     // The first reads only. Status rows from the detail row can already be
     // showing, so this is a line under them, not a replacement for them.
@@ -3780,6 +3792,26 @@ export class FlowExecutionView extends LitElement {
                   (row) =>
                     this.renderTimelineRow(row, repeatedBilling.has(row.key))
                 )
+          }
+          ${
+            end < rows.length
+              ? html`<div class="load-previous">
+                  <sl-button
+                    size="small"
+                    data-testid="timeline-later"
+                    @click=${() => {
+                      const next = end + TIMELINE_ROWS_SHOWN;
+                      this.timelineEndKey =
+                        next < rows.length ? rows[next - 1].key : undefined;
+                      this.timelineRowsShown = TIMELINE_ROWS_SHOWN;
+                    }}
+                    >Show later entries</sl-button
+                  >
+                  <sl-button size="small" @click=${this.jumpToLatest}
+                    >Latest entries</sl-button
+                  >
+                </div>`
+              : nothing
           }
           ${
             timelineLoading
@@ -4815,9 +4847,7 @@ ${execution.resolved_input_prompt}</pre>
             onCancel: () => void this.stopExecution(),
             onRetry: () => void this.retryExecution(),
           }).filter(
-            (action) =>
-              action.id !== 'open-session' ||
-              (this.canViewSessions && !!executionSessionId(execution))
+            (action) => action.id !== 'open-session' || this.canViewSessions
           )}
         ></resource-actions>
         ${

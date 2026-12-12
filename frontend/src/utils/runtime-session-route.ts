@@ -19,6 +19,7 @@ export function sessionPosition(id: string, search: string): string {
   if (source.get('sessionId') !== id) return '';
   const position = new URLSearchParams();
   for (const key of [
+    'runId',
     'turn',
     'artifact',
     'spawn_id',

@@ -569,7 +569,7 @@ describe('FlowExecutionView', () => {
     );
     (view as any).execution = {
       ...(view as any).execution,
-      mcp_usage_logs: Array.from({ length: 75 }, (_, n) => ({
+      mcp_usage_logs: Array.from({ length: 1000 }, (_, n) => ({
         id: 'step-' + n,
         tool_name: 'inspect',
         status: n === 1 || n === 70 ? 'failed' : 'success',
@@ -585,6 +585,11 @@ describe('FlowExecutionView', () => {
     );
     expect(root.activeElement!.querySelector('sl-details')!.open).to.be.true;
     expect(location.search).to.contain('tab=timeline');
+    expect(root.querySelectorAll('.timeline-row').length).to.be.at.most(60);
+    root.querySelector<HTMLElement>('[data-testid="timeline-later"]')!.click();
+    await view.updateComplete;
+    expect(root.querySelector('[data-tool-key="step-70"]')).to.exist;
+    expect(root.querySelectorAll('.timeline-row').length).to.be.at.most(60);
   });
 
   it('reads a bounded first page and draws only the newest timeline rows (#1586)', async () => {

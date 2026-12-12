@@ -1,6 +1,10 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { invalidateUserProfileCache } from '../api';
-import { mockApi, type MockApi } from '../test-helpers/capability-api';
+import {
+  mockApi,
+  type MockApi,
+  type RecordedCall,
+} from '../test-helpers/capability-api';
 import type { RunInvestigation } from './run-investigation';
 import './run-investigation';
 
@@ -28,16 +32,20 @@ describe('Run investigation', () => {
     history.replaceState(null, '', '/');
   });
 
-  it('uses the exact run, rejects unrelated rows and opens only the requested outcome', async () => {
+  it('keeps legacy and multi-run sessions and opens only the requested outcome', async () => {
     api = mockApi({
       routes: [
         {
           path,
           body: {
             items: [
-              row,
-              { ...row, id: 'session-2' },
-              { ...row, id: 'other', flow_execution_id: 'another' },
+              {
+                ...row,
+                flow_execution_id: null,
+                session_source_type: 'flow_execution',
+                session_source_id: 'run-1',
+              },
+              { ...row, id: 'session-2', flow_execution_id: 'another' },
             ],
           },
         },
@@ -62,7 +70,10 @@ describe('Run investigation', () => {
       new URLSearchParams(api.callsTo(path)[0].search).get('flow_execution_id')
     ).to.equal('run-1');
     const second = root.querySelectorAll('article')[1];
-    expect(second.querySelector('a')?.search).to.equal('?sessionId=session-2');
+    expect(
+      new URLSearchParams(second.querySelector('a')?.search).get('sessionId')
+    ).to.equal('session-2');
+    expect(second.querySelector('a')?.search).to.include('runId=run-1');
     expect(
       second.querySelector<HTMLAnchorElement>('a[href*="artifacts"]')?.search
     ).to.equal('?sessionId=session-2');
@@ -86,7 +97,16 @@ describe('Run investigation', () => {
     api = mockApi({
       routes: [
         { path, body: { items: [] } },
-        { path: path + '/session-1', body: { session: row } },
+        {
+          path,
+          method: 'POST',
+          body: {
+            items: [
+              { ...row, id: 'session-10' },
+              { ...row, flow_execution_id: null },
+            ],
+          },
+        },
       ],
     });
     const panel = await fixture<RunInvestigation>(
@@ -96,17 +116,86 @@ describe('Run investigation', () => {
     expect(panel.shadowRoot!.activeElement?.textContent).to.contain(
       'Artifacts'
     );
+    const scoped = api.callsTo(path, 'POST')[0];
+    expect(scoped.search).to.include('flow_execution_id=run-1');
+    expect(scoped.body).to.deep.equal({ query: 'session-1' });
     expect(history.state.preloopInAppDepth).to.equal(2);
     expect(location.search).to.contain('tab=logs');
+  });
+
+  it('retains the originating run of a shared session only after a scoped match', async () => {
+    history.replaceState(
+      null,
+      '',
+      '/console/runtime-sessions?sessionId=session-1&runId=earlier'
+    );
+    api = mockApi({
+      routes: [{ path, method: 'POST', body: { items: [row] } }],
+    });
+    const panel = await fixture<RunInvestigation>(
+      html`<run-investigation .session=${row}></run-investigation>`
+    );
+    await waitUntil(
+      () =>
+        panel.shadowRoot!.querySelector('a')?.pathname.endsWith('/earlier') ===
+        true
+    );
+    expect(api.callsTo(path, 'POST')[0].search).to.include(
+      'flow_execution_id=earlier'
+    );
+  });
+
+  it('restores a run session page and moves between pages without losing the tab', async () => {
+    history.replaceState(null, '', '/console/flows/executions/run-1?tab=logs');
+    api = mockApi({
+      routes: [
+        {
+          path,
+          body: (call: RecordedCall) => {
+            const offset = Number(
+              new URLSearchParams(call.search).get('offset')
+            );
+            return {
+              items: [{ ...row, id: 's-' + offset }],
+              has_more: offset === 0,
+            };
+          },
+        },
+      ],
+    });
+    const render = () =>
+      fixture<RunInvestigation>(
+        html`<run-investigation executionId="run-1"></run-investigation>`
+      );
+    const first = await render();
+    await waitUntil(
+      () => !!first.shadowRoot!.querySelector('section > button')
+    );
+    first.shadowRoot!.querySelector('section > button')!.click();
+    await waitUntil(
+      () => !!first.shadowRoot!.querySelector('[data-session="s-10"]')
+    );
+    expect(location.search).to.include('sessionOffset=10');
+    first.remove();
+    const restored = await render();
+    await waitUntil(
+      () => !!restored.shadowRoot!.querySelector('[data-session="s-10"]')
+    );
+    restored.shadowRoot!.querySelector('section > button')!.click();
+    await waitUntil(
+      () => !!restored.shadowRoot!.querySelector('[data-session="s-0"]')
+    );
+    expect(location.search).to.equal('?tab=logs');
   });
 
   it('keeps spend scoped to the expanded session', async () => {
     api = mockApi({
       routes: [
+        { path, body: { items: [{ ...row, supervision_state: null }] } },
         {
           path: path + '/session-1',
           body: {
-            session: row,
+            session: { ...row, flow_execution_id: 'other-run' },
             usage_by_model: [
               {
                 model_alias: 'Small model',
@@ -119,7 +208,7 @@ describe('Run investigation', () => {
       ],
     });
     const panel = await fixture<RunInvestigation>(
-      html`<run-investigation .session=${row}></run-investigation>`
+      html`<run-investigation executionId="run-1"></run-investigation>`
     );
     const root = panel.shadowRoot!;
     await waitUntil(() => !!root.querySelector('summary'));

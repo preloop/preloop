@@ -167,6 +167,29 @@ describe('FlowExecutionsView', () => {
     expect(el.shadowRoot?.textContent).to.contain('No executions found');
   });
 
+  it('marks a clicked execution and restores focus on return', async () => {
+    fetchStub = stub(EXECUTIONS);
+    const render = () =>
+      fixture<FlowExecutionsView>(
+        html`<flow-executions-view></flow-executions-view>`
+      );
+    const list = await render();
+    await waitUntil(() => !!list.shadowRoot!.querySelector('tbody a.row-link'));
+    const link =
+      list.shadowRoot!.querySelector<HTMLAnchorElement>('tbody a.row-link')!;
+    link.addEventListener('click', (event) => event.preventDefault());
+    link.click();
+    expect(new URLSearchParams(location.search).get('at')).to.equal(
+      link.dataset.execution
+    );
+    list.remove();
+    const restored = await render();
+    await waitUntil(() => !!restored.shadowRoot!.activeElement);
+    expect(
+      restored.shadowRoot!.activeElement?.getAttribute('data-execution')
+    ).to.equal(link.dataset.execution);
+  });
+
   it('renders a table row per execution', async () => {
     fetchStub = stub(EXECUTIONS);
     const el = (await fixture(

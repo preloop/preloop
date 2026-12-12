@@ -117,13 +117,22 @@ describe('flowExecutionActions', () => {
 
   it('offers Open session only for a run that opened one', () => {
     const withSession = flowExecutionActions(
-      { id: 'e1', status: 'SUCCEEDED', agent_session_reference: 'sess-1' },
+      { id: 'e1', status: 'SUCCEEDED', runtime_session_id: 'sess-1' },
       ctx
     );
     expect(actionIds(withSession)).to.contain('open-session');
     expect(
       withSession.find((action) => action.id === 'open-session')!.href
-    ).to.equal('/console/runtime-sessions?q=e1');
+    ).to.equal('/console/runtime-sessions?sessionId=sess-1');
+    const runner = {
+      id: 'e1',
+      status: 'SUCCEEDED',
+      agent_session_reference: 'runner:command',
+    };
+    expect(executionSessionUrl(runner)).to.be.undefined;
+    expect(actionIds(flowExecutionActions(runner, ctx))).not.to.include(
+      'open-session'
+    );
     expect(
       actionIds(flowExecutionActions({ id: 'e1', status: 'SUCCEEDED' }, ctx))
     ).to.not.contain('open-session');
