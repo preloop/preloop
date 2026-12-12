@@ -123,6 +123,11 @@ export interface LoadAttentionInputsOptions {
   includeMCPFindings?: boolean;
   /** Deliver actionable approvals without waiting for background analytics. */
   onApprovalsLoaded?: (approvals: AttentionApproval[]) => void;
+  /** Preview answers only once we can exclude previously dismissed ones. */
+  onAnswersLoaded?: (
+    answers: AttentionApproval[],
+    dismissals: AttentionDismissal[]
+  ) => void;
 }
 
 /**
@@ -147,6 +152,49 @@ export async function loadAttentionInputs(
   // Started alongside the others; never rejects (see loadPolicyNotices).
   const policyNotices = loadPolicyNotices();
   const classifierStatus = loadClassifierStatus();
+  const pendingRequest = (
+    prefetched.approvals
+      ? Promise.resolve(prefetched.approvals)
+      : listApprovalRequests({
+          status: 'pending',
+          limit: ATTENTION_QUERY.approvalsLimit,
+        })
+  ).then((approvals) => {
+    const pending = Array.isArray(approvals)
+      ? approvals.filter((approval) =>
+          isUnexpiredPendingApproval(approval, now)
+        )
+      : [];
+    options.onApprovalsLoaded?.(pending);
+    return pending;
+  });
+  const dismissalsRequest = getAttentionDismissals();
+  const answersRequest =
+    options.includeAnsweredItems === false
+      ? Promise.resolve([] as AttentionApproval[])
+      : // Approved and declined are both answers (a skipped to-do is a
+        // decline); the backend delivers either to the asking agent.
+        Promise.all(
+          (['approved', 'declined'] as const).map((status) =>
+            listApprovalRequests({
+              status,
+              uncollected_human_items: true,
+              limit: ATTENTION_QUERY.approvalsLimit,
+            })
+          )
+        ).then((lists) => lists.flat());
+  if (options.onAnswersLoaded && options.includeAnsweredItems !== false) {
+    // Keep these inputs independent in the full load if either request fails.
+    void Promise.all([answersRequest, dismissalsRequest]).then(
+      ([answers, dismissed]) => {
+        options.onAnswersLoaded?.(
+          answers,
+          dismissed === DISMISSALS_UNSUPPORTED ? [] : dismissed
+        );
+      },
+      () => undefined
+    );
+  }
 
   const [
     approvals,
@@ -161,21 +209,7 @@ export async function loadAttentionInputs(
     spendOutliers,
     answeredItems,
   ] = await Promise.allSettled([
-    (prefetched.approvals
-      ? Promise.resolve(prefetched.approvals)
-      : listApprovalRequests({
-          status: 'pending',
-          limit: ATTENTION_QUERY.approvalsLimit,
-        })
-    ).then((approvals) => {
-      const pending = Array.isArray(approvals)
-        ? approvals.filter((approval) =>
-            isUnexpiredPendingApproval(approval, now)
-          )
-        : [];
-      options.onApprovalsLoaded?.(pending);
-      return pending;
-    }),
+    pendingRequest,
     prefetched.agents
       ? Promise.resolve({ items: prefetched.agents })
       : getAccountAgents({ status: 'all', limit: ATTENTION_QUERY.agentsLimit }),
@@ -214,7 +248,7 @@ export async function loadAttentionInputs(
           // section made this the slowest call on Overview (#1582).
           breakdowns: ['models'],
         }),
-    getAttentionDismissals(),
+    dismissalsRequest,
     // An override is a price, including one of $0. Without this the console
     // asks for a price somebody set a month ago. A 403 on an account without
     // the feature drops the list, and the rules fall back to spend.
@@ -227,18 +261,7 @@ export async function loadAttentionInputs(
     // Findings the server already evaluated (#960). A 403 for an operator
     // without cost access drops the section like any other input.
     getSpendOutliers(),
-    options.includeAnsweredItems === false
-      ? Promise.resolve([] as AttentionApproval[])
-      : // Approved and declined are both answers (a skipped to-do is a
-        // decline); the backend delivers either to the asking agent.
-        Promise.all(
-          (['approved', 'declined'] as const).map((status) =>
-            listApprovalRequests({
-              status,
-              limit: ATTENTION_QUERY.approvalsLimit,
-            })
-          )
-        ).then((lists) => lists.flat()),
+    answersRequest,
   ]);
 
   const dismissalList =
@@ -293,8 +316,8 @@ export async function loadAttentionInputs(
       spendOutliers.status === 'fulfilled' && Array.isArray(spendOutliers.value)
         ? (spendOutliers.value as SpendOutlierFinding[])
         : [],
-    // Only human items with a non-waiting continuation are read from these;
-    // the derivation drops every other row.
+    // The derivation checks delivery rules and supports older servers that
+    // ignore uncollected_human_items.
     answeredItems:
       answeredItems.status === 'fulfilled' && Array.isArray(answeredItems.value)
         ? (answeredItems.value as AttentionApproval[])

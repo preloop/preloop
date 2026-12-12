@@ -506,6 +506,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         now: Optional[datetime] = None,
         halt_cutoff: Optional[datetime] = None,
         not_voted_by: Optional[Union[UUID, str]] = None,
+        uncollected_human_items: bool = False,
     ) -> "Query[ApprovalRequest]":
         """The account's requests with the list filters applied, unordered.
 
@@ -538,6 +539,25 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
 
         if tool_name:
             query = query.filter(self.model.tool_name == tool_name)
+
+        if uncollected_human_items:
+            # Mirror human_items.answer_is_owed before paging. In-band and
+            # record-only answers never receive a pickup acknowledgement.
+            mode = self.model.tool_args[("continuation", "mode")].astext
+            stopped = self.model.rule_context["caller_stopped_at"].astext
+            query = query.filter(
+                self.model.status.in_(("approved", "declined")),
+                self.model.item_kind.is_not(None),
+                self.model.picked_up_at.is_(None),
+                or_(
+                    self.model.defaulted_at.is_not(None),
+                    mode == "resume",
+                    and_(
+                        func.coalesce(func.nullif(mode, ""), "waiting") == "waiting",
+                        or_(stopped != "", self.model.dialog_shown.is_not(None)),
+                    ),
+                ),
+            )
 
         if not_voted_by:
             query = query.filter(
@@ -578,6 +598,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         now: Optional[datetime] = None,
         halt_cutoff: Optional[datetime] = None,
         not_voted_by: Optional[Union[UUID, str]] = None,
+        uncollected_human_items: bool = False,
     ) -> list[ApprovalRequest]:
         """Get approval requests for an account with optional filters.
 
@@ -604,6 +625,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             now=now,
             halt_cutoff=halt_cutoff,
             not_voted_by=not_voted_by,
+            uncollected_human_items=uncollected_human_items,
         )
         return (
             query.order_by(self.model.requested_at.desc(), self.model.id.desc())
@@ -625,6 +647,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         now: Optional[datetime] = None,
         halt_cutoff: Optional[datetime] = None,
         not_voted_by: Optional[Union[UUID, str]] = None,
+        uncollected_human_items: bool = False,
     ) -> int:
         """How many rows ``get_multi_by_account`` pages over, same filters."""
         query = self._account_query(
@@ -638,6 +661,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             now=now,
             halt_cutoff=halt_cutoff,
             not_voted_by=not_voted_by,
+            uncollected_human_items=uncollected_human_items,
         )
         return int(
             query.with_entities(func.count(self.model.id)).order_by(None).scalar() or 0

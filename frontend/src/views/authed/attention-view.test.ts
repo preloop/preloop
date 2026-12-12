@@ -2090,6 +2090,42 @@ describe('AttentionView', () => {
         lane.getAttribute('data-lane')
       );
 
+    it('shows uncollected answers while analytics are still pending', async () => {
+      let release!: () => void;
+      pendingGatewaySummary = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      answeredResponse = [
+        humanItem('done', { status: 'approved', delivery_stale: true }),
+        humanItem('hidden', { status: 'approved' }),
+      ];
+      dismissalsResponse = [
+        {
+          item_id: 'answered:hidden',
+          fingerprint: 'resolved:',
+          reason: 'expected',
+        },
+      ];
+      declinedResponse = [humanItem('skipped', { status: 'declined' })];
+      const el = await fixture<AttentionView>(
+        html`<attention-view></attention-view>`
+      );
+      try {
+        await waitUntil(() => lanes(el).includes('answered'));
+        expect(
+          el.shadowRoot!.querySelectorAll('.human-answered')
+        ).to.have.length(2);
+        expect(el.shadowRoot!.querySelector('sl-spinner')).to.exist;
+        expect(el.shadowRoot!.querySelector('.chip-strip')).not.to.exist;
+        expect(el.shadowRoot!.querySelector('.answered-dismiss')).not.to.exist;
+      } finally {
+        release();
+      }
+      await (el as any).refreshInFlight;
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('.answered-dismiss')).to.exist;
+    });
+
     it('draws the lanes under one "Needs you" heading with its count', async () => {
       approvalsResponse = [
         ...approvalsResponse,
