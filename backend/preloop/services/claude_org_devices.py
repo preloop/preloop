@@ -52,6 +52,7 @@ from preloop.models.crud import (
 from preloop.models.crud.claude_org_device import OFFBOARD_CONNECTION_RETIRED
 from preloop.schemas.claude_org_device import (
     BOOTSTRAP_REASONS,
+    ClaudeOrgDeviceCapacity,
     ClaudeOrgDeviceClaim,
 )
 from preloop.services import extension_decision_set
@@ -369,6 +370,21 @@ def _member_active(db: Session, member_user_id: Any) -> bool:
     return user is None or bool(user.is_active)
 
 
+def device_capacity(
+    db: Session, *, connection: models.ClaudeOrgConnection
+) -> ClaudeOrgDeviceCapacity:
+    """Round one tenth down, allowing one slot even for a single-device org."""
+    active, unidentified = crud_claude_org_device.capacity_counts(
+        db, account_id=connection.account_id, connection_id=connection.id
+    )
+    return ClaudeOrgDeviceCapacity(
+        active=active,
+        limit=connection.max_devices,
+        unidentified=unidentified,
+        unidentified_limit=max(1, connection.max_devices // 10),
+    )
+
+
 def claim_device(
     db: Session,
     *,
@@ -477,13 +493,12 @@ def claim_device(
         >= MAX_DEVICES_PER_EMAIL
     ):
         raise refuse(409, "device_limit", exclude)
-    if (
-        crud_claude_org_device.count_active(
-            db, connection_id=connection.id, exclude_id=exclude
-        )
-        >= connection.max_devices
-    ):
-        raise refuse(409, "device_limit", exclude)
+    if existing is None or existing.bootstrap_state == "offboarded":
+        capacity = device_capacity(db, connection=connection)
+        if capacity.active >= capacity.limit or (
+            not email and capacity.unidentified >= capacity.unidentified_limit
+        ):
+            raise refuse(409, "device_limit", exclude)
 
     naming_fields = {}
     account = crud_account.get(db, id=account_id)
