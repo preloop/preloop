@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -347,7 +348,10 @@ var runnerModelsCmd = &cobra.Command{
 		bases, _ := cmd.Flags().GetStringSlice("base-url")
 		register, _ := cmd.Flags().GetBool("register")
 		yes, _ := cmd.Flags().GetBool("yes")
-		return discoverAndRegisterRunnerModels(cmd.InOrStdin(), cmd.OutOrStdout(), bases, register, yes)
+		models, _ := cmd.Flags().GetStringSlice("model")
+		alias, _ := cmd.Flags().GetString("alias")
+		return discoverAndRegisterRunnerModels(cmd.InOrStdin(), cmd.OutOrStdout(), bases, register, yes,
+			runnerModelSelection{Models: models, Alias: alias})
 	},
 }
 
@@ -355,6 +359,8 @@ func init() {
 	runnerCmd.AddCommand(runnerModelsCmd)
 	runnerModelsCmd.Flags().StringSlice("base-url", nil, "additional loopback OpenAI-compatible /v1 base URL")
 	runnerModelsCmd.Flags().Bool("register", false, "offer to register discovered models")
+	runnerModelsCmd.Flags().StringSlice("model", nil, "only these discovered model IDs (repeatable)")
+	runnerModelsCmd.Flags().String("alias", "", "gateway model name for the one selected model (default: runner-<id>/<host:port>/v1/<model>)")
 	runnerModelsCmd.Flags().Bool("yes", false, "explicitly approve registration without prompting (requires --register)")
 }
 
@@ -410,13 +416,63 @@ func discoverRunnerModelsAt(all []string) ([]runnerLocalModel, error) {
 	return found, nil
 }
 
-func discoverAndRegisterRunnerModels(in io.Reader, out io.Writer, bases []string, register, yes bool) error {
-	return discoverAndRegisterRunnerModelsWithTTY(in, out, bases, register, yes, loginTerminal())
+// runnerModelSelection narrows discovery to named models and optionally
+// names the gateway alias of the single model selected.
+type runnerModelSelection struct {
+	Models []string
+	Alias  string
 }
 
-func discoverAndRegisterRunnerModelsWithTTY(in io.Reader, out io.Writer, bases []string, register, yes, tty bool) error {
+func (s runnerModelSelection) apply(found []runnerLocalModel) ([]runnerLocalModel, error) {
+	alias := strings.TrimSpace(s.Alias)
+	if s.Alias != "" && (alias == "" || len(alias) > 255 ||
+		strings.IndexFunc(alias, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0) {
+		return nil, fmt.Errorf("--alias must be 1-255 characters without spaces")
+	}
+	if len(s.Models) == 0 {
+		if alias != "" && len(found) != 1 {
+			return nil, fmt.Errorf("--alias names one model; select it with --model")
+		}
+		return found, nil
+	}
+	wanted := map[string]bool{}
+	for _, name := range s.Models {
+		wanted[strings.TrimSpace(name)] = true
+	}
+	selected := []runnerLocalModel{}
+	matched := map[string]bool{}
+	for _, model := range found {
+		if wanted[model.Model] {
+			selected = append(selected, model)
+			matched[model.Model] = true
+		}
+	}
+	var missing []string
+	for name := range wanted {
+		if !matched[name] {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		return nil, fmt.Errorf("no discovered model named %s", strings.Join(missing, ", "))
+	}
+	if alias != "" && len(selected) != 1 {
+		return nil, fmt.Errorf("--alias names one model, but %d match --model", len(selected))
+	}
+	return selected, nil
+}
+
+func discoverAndRegisterRunnerModels(in io.Reader, out io.Writer, bases []string, register, yes bool, selection runnerModelSelection) error {
+	return discoverAndRegisterRunnerModelsWithTTY(in, out, bases, register, yes, loginTerminal(), selection)
+}
+
+func discoverAndRegisterRunnerModelsWithTTY(in io.Reader, out io.Writer, bases []string, register, yes, tty bool, selection runnerModelSelection) error {
 	found, err := discoverRunnerModels(bases)
 	if err != nil {
+		return err
+	}
+	if found, err = selection.apply(found); err != nil {
 		return err
 	}
 	for _, model := range found {
@@ -436,10 +492,10 @@ func discoverAndRegisterRunnerModelsWithTTY(in io.Reader, out io.Writer, bases [
 			return err
 		}
 	}
-	return registerDiscoveredRunnerModels(found, out)
+	return registerDiscoveredRunnerModels(found, out, strings.TrimSpace(selection.Alias))
 }
 
-func registerDiscoveredRunnerModels(found []runnerLocalModel, out io.Writer) error {
+func registerDiscoveredRunnerModels(found []runnerLocalModel, out io.Writer, aliasOverride string) error {
 	state, err := readRunnerState()
 	if err != nil || state == nil || state.ID == "" {
 		return fmt.Errorf("start or set up this runner before registering models")
@@ -463,6 +519,9 @@ func registerDiscoveredRunnerModels(found []runnerLocalModel, out io.Writer) err
 			ID string `json:"id"`
 		}
 		alias := "runner-" + strings.Split(state.ID, "-")[0] + "/" + strings.TrimPrefix(model.BaseURL, "http://") + "/" + model.Model
+		if aliasOverride != "" {
+			alias = aliasOverride
+		}
 		err = client.Post(api.RESTPrefix+"/runners/"+state.ID+"/models", map[string]any{
 			"name": model.Model + " (runner)", "provider_name": "openai", "model_identifier": model.Model,
 			"api_endpoint": model.BaseURL, "meta_data": map[string]any{"gateway": map[string]any{"enabled": true, "model_alias": alias}},

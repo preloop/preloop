@@ -167,6 +167,17 @@ func runRunnerSetup(cmd *cobra.Command, args []string) error {
 	}
 	consent, _ := cmd.Flags().GetString("flow-execution-consent")
 	yes, _ := cmd.Flags().GetBool("yes")
+	if cmd.Flags().Changed("name") {
+		raw, _ := cmd.Flags().GetString("name")
+		name, err := validateRunnerName(raw)
+		if err != nil {
+			return err
+		}
+		// The service runs plain `runner fg`, which registers this name.
+		if err := saveRunnerName(name); err != nil {
+			return err
+		}
+	}
 	tty := loginTerminal()
 	return performRunnerSetup(runnerSetupRequest{
 		Out:      out,
@@ -378,7 +389,7 @@ func installRunnerFromSetup(req runnerSetupRequest) error {
 	}
 	waitForRunnerOnline(req.Out)
 	if req.tty() {
-		if err := discoverAndRegisterRunnerModelsWithTTY(req.In, req.Out, nil, true, false, req.tty()); err != nil {
+		if err := discoverAndRegisterRunnerModelsWithTTY(req.In, req.Out, nil, true, false, req.tty(), runnerModelSelection{}); err != nil {
 			fmt.Fprintf(req.Out, "Local models: %v. Retry with: preloop runner models --register\n", err)
 		}
 	}

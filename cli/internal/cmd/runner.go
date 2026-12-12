@@ -140,7 +140,7 @@ func init() {
 	runnerFgCmd.Flags().BoolVar(&discoveryNoExtensionContent, "no-extension-content", false, "omit redacted extension content from discovery reports")
 	runnerFgCmd.Flags().BoolVar(&inventoryNoExtensionDetails, "no-extension-details", false, "omit extension descriptions from discovery reports")
 	runnerFgCmd.Flags().StringSlice("labels", nil, "labels used to match runner pools")
-	runnerFgCmd.Flags().String("name", "", "runner display name (default: hostname)")
+	runnerFgCmd.Flags().String("name", "", "runner display name (default: the saved name, else hostname)")
 	runnerFgCmd.Flags().String("device-ref", "", "stable device reference shared with discovery (hashed before reporting)")
 	runnerFgCmd.Flags().Bool("org-bootstrap", false, "run as the inventory-only runner an organization bootstrap installed")
 	_ = runnerFgCmd.Flags().MarkHidden("org-bootstrap")
@@ -296,6 +296,13 @@ func runRunnerFg(cmd *cobra.Command, args []string) error {
 	hostname, _ := os.Hostname()
 	if once.registersEphemeral() {
 		labels = ephemeralRunnerLabels(labels, hostname, os.Getpid())
+	}
+	if name == "" && !once.registersEphemeral() {
+		// A name chosen with setup --name or `runner rename` survives
+		// restarts of a service that runs plain `runner fg`.
+		if saved, err := readRunnerState(); err == nil && saved.Name != "" {
+			name = saved.Name
+		}
 	}
 	if name == "" {
 		name = hostname

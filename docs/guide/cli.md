@@ -67,6 +67,9 @@ preloop runner rotate-token          # issue a new runner token and restart the 
 preloop runner inventory [--refresh] [--json]  # harnesses this runner reports
 preloop runner models                # discover local OpenAI-compatible servers
 preloop runner models --register     # approve models for the account gateway
+preloop runner models --model qwen2.5-coder:7b --alias local-coder --register
+                                     # approve one model under a chosen alias
+preloop runner rename <name>         # change the display name; restarts the service
 preloop runner sessions status       # which harnesses accept remote sessions
 preloop runner sessions enable <harness> [-y]   # allow remote sessions for one harness
 preloop runner sessions disable <harness>
@@ -75,11 +78,11 @@ preloop runner dirs add <path> [--mode read_only|write] [--harness id,...] [--la
 preloop runner dirs remove <id|path>
 ```
 
-`runner fg` also takes `--name`, `--concurrency`, `--once` (with `--wait-for-job`), `--ephemeral`, `--flow-execution-consent` and `--device-ref`. `runner setup --yes` installs without asking; pair it with `--flow-execution-consent`. Remote sessions and directories are covered in [Remote sessions](runners/remote-sessions.md).
+`runner fg` also takes `--name`, `--concurrency`, `--once` (with `--wait-for-job`), `--ephemeral`, `--flow-execution-consent` and `--device-ref`. Without `--name`, `runner fg` uses the name saved by `runner setup --name` or `runner rename`, else the hostname. `runner setup --yes` installs without asking; pair it with `--flow-execution-consent`. Remote sessions and directories are covered in [Remote sessions](runners/remote-sessions.md).
 
-`preloop runner setup` asks on a terminal when the account policy is `optional`, installs without a question when it is `required`, and prints one line when it is `forbidden`. On Windows it registers a per-user logon task; no elevation is needed, and an error names the device policy when task creation is blocked. The installed service registers as the hostname with labels `personal`, `os:<os>` and `arch:<arch>`. Remove it with `preloop runner disable`.
+`preloop runner setup` asks on a terminal when the account policy is `optional`, installs without a question when it is `required`, and prints one line when it is `forbidden`. On Windows it registers a per-user logon task; no elevation is needed, and an error names the device policy when task creation is blocked. The installed service registers as the hostname (or the `--name` you pass to setup) with labels `personal`, `os:<os>` and `arch:<arch>`. Remove it with `preloop runner disable`.
 
-Use `--register --yes` for explicit noninteractive approval and `--base-url http://localhost:11434/v1` for an additional loopback server. `PRELOOP_RUNNER_STATE_DIR` selects an isolated runner state directory. See [runner-proxied local models](runner-local-models.md) for registration and transport limits.
+Use `--register --yes` for explicit noninteractive approval, `--model <id>` (repeatable) to register only the named discovered models, `--alias <name>` to choose the gateway alias of the one selected model, and `--base-url http://localhost:11434/v1` for an additional loopback server. `PRELOOP_RUNNER_STATE_DIR` selects an isolated runner state directory. See [runner-proxied local models](runner-local-models.md) for registration and transport limits.
 
 ## Restricted CI
 
