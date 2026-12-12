@@ -261,6 +261,26 @@ updates:
           - patch
 
   - package-ecosystem: npm
+    directory: /environments/preloop/tools
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Athens
+    open-pull-requests-limit: 3
+    labels:
+      - dependencies
+      - ci
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      environment-tools-npm-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: npm
     directory: /runtime-plugins/claude-preloop
     schedule:
       interval: weekly
