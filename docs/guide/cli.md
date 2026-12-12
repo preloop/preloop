@@ -411,6 +411,22 @@ for report fields and coverage semantics.
 
 Spend-level onboarding runs a direct gateway route/accounting probe by default; skip it with `--skip-live-validate`. The probe reads managed configuration but does not launch the application or verify that it consumed that configuration. Application behavior remains unverified.
 
+During onboarding (including unattended setup) and normal enrolled use, Preloop
+can ask Claude Code to renew a confirmed expired subscription login automatically.
+If the login has a refresh grant and a verifiable account, Claude Code may send
+one tool-free prompt. **This uses quota and may incur charges.** Set
+`PRELOOP_DISABLE_CLAUDE_RECOVERY=1` in the environment launching Preloop and
+Claude Code to opt out. Status, plan previews and dry runs never send it.
+
+The native call has a 30-second limit and a four-minute cooldown. Enrolled hooks
+first allow time for normal rotation. Preloop checks the saved account and new
+expiry before resuming setup or syncing only renewed access to the gateway.
+Claude Code keeps the refresh grant. The helper requests Haiku and does not
+override managed policy. A prompt waits up to two seconds for publication;
+if renewal takes longer, the first request may need a retry once it finishes.
+If recovery fails, check your connection
+or sign in with `claude auth login --claudeai`.
+
 `agents reconnect` preserves the existing enrollment, model bindings, policies,
 gateway config and backups. It repairs a shared credential once and attaches any
 legacy split model rows to it. It only updates subscription models owned by this
