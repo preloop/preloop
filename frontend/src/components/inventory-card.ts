@@ -300,6 +300,7 @@ function timeValue(value: string | null | undefined): number {
  */
 @customElement('inventory-card')
 export class InventoryCard extends LitElement {
+  @property({ type: Boolean }) refreshing = false;
   @property({ type: Array }) agentRows: InventoryAgentRow[] = [];
   @property({ type: Array }) flowRows: InventoryFlowRow[] = [];
   @property({ type: Array }) modelRows: InventoryModelRow[] = [];
@@ -359,6 +360,7 @@ export class InventoryCard extends LitElement {
   @property({ type: Boolean }) usageLoading = false;
   /** Whether the usage belongs to the range in the header. */
   @property({ type: Boolean }) usageAvailable = true;
+  @property({ type: Boolean }) flowToolUsageAvailable: boolean | null = null;
   @property({ type: Boolean }) modelUsageAvailable = true;
   /**
    * Per-tab overrides for {@link usageLoading}. The tabs do not share one
@@ -1153,6 +1155,11 @@ export class InventoryCard extends LitElement {
     return html`
       <div slot="header" class="card-head">
         <span class="title">Inventory</span>
+        ${
+          this.refreshing
+            ? html`<small role="status">Refreshing…</small>`
+            : nothing
+        }
         <div class="header-controls">
           <sl-select
             class="sort-select"
@@ -1289,7 +1296,9 @@ export class InventoryCard extends LitElement {
     pending = this.usageLoading,
     available = this.activeTab === 'models'
       ? this.modelUsageAvailable
-      : this.usageAvailable
+      : this.activeTab === 'flows' || this.activeTab === 'tools'
+        ? (this.flowToolUsageAvailable ?? this.usageAvailable)
+        : this.usageAvailable
   ) {
     if (pending) {
       return html`<sl-skeleton

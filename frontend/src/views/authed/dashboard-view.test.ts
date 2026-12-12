@@ -62,7 +62,11 @@ describe('DashboardView', () => {
    * asks for a 30-day copy after first paint.
    */
   let breakdownGate: Promise<void> | null;
+  let agentUsageGate: Promise<void> | null;
   let breakdownCalls = 0;
+  let pulseGate: Promise<void> | null;
+  let pulseStatus: number;
+  let profileAccount: string;
   /** Holds every gateway summary call, for tests about a range change. */
   let summaryGate: Promise<void> | null;
   let priorSummaryGate: Promise<void> | null;
@@ -98,7 +102,11 @@ describe('DashboardView', () => {
     executionsGate = null;
     overviewGate = null;
     breakdownGate = null;
+    agentUsageGate = null;
     breakdownCalls = 0;
+    pulseGate = null;
+    pulseStatus = 200;
+    profileAccount = 'overview-account';
     summaryGate = null;
     priorSummaryGate = null;
     seriesGate = null;
@@ -509,6 +517,9 @@ describe('DashboardView', () => {
           ) {
             await priorSummaryGate;
           }
+          if (url.includes('breakdown=agents') && agentUsageGate) {
+            await agentUsageGate;
+          }
           if (url.includes('include_breakdown=true')) {
             breakdownCalls += 1;
             if (breakdownGate) {
@@ -571,6 +582,9 @@ describe('DashboardView', () => {
         }
 
         if (url.startsWith('/api/v1/overview/pulse')) {
+          if (pulseGate) await pulseGate;
+          if (pulseStatus !== 200)
+            return new Response('{}', { status: pulseStatus });
           const query = new URL(url, 'http://x').searchParams;
           return json({
             since: query.get('start_date'),
@@ -639,6 +653,8 @@ describe('DashboardView', () => {
 
         if (url === '/api/v1/auth/users/me') {
           return json({
+            id: 'overview-user',
+            account_id: profileAccount,
             username: 'tester',
             email: 'tester@example.com',
             email_verified: true,
@@ -985,19 +1001,19 @@ describe('DashboardView', () => {
         url.startsWith('/api/v1/account/gateway-usage/summary')
       )
     ).to.be.true;
-    // Two for the cards (summary + breakdown upgrade), one for the prior
+    // Three for the cards (summary and two independent breakdowns), one for the prior
     // window behind the Usage delta, and one rolling 30-day breakdown for
     // attention (a calendar month is not those 30 days).
     expect(
       urls.filter((url) =>
         url.startsWith('/api/v1/account/gateway-usage/summary')
       ).length
-    ).to.equal(4);
+    ).to.equal(5);
     expect(urls.some((url) => url.includes('include_breakdown=false'))).to.be
       .true;
     expect(
       urls.filter((url) => url.includes('include_breakdown=true')).length
-    ).to.equal(2);
+    ).to.equal(3);
     // One list of agents for the whole load: the attention rules are handed
     // the list the fold already fetched. The other two are the Compliance
     // card's reads, the same routes Settings > Compliance and Agents use.
@@ -2867,20 +2883,30 @@ describe('DashboardView', () => {
       expect(element['inventoryToolRows'][0].calls).to.equal(0);
     });
 
-    it('does not label cached usage from another range as 30d', async () => {
-      const payload = btoa(JSON.stringify({ sub: 'range-cache-tester' }));
-      localStorage.setItem('accessToken', `header.${payload}.signature`);
+    it('keeps Inventory identities and skips another range’s cached usage', async () => {
+      localStorage.setItem('overview_usage_range', 'last-24h');
       const first = await mountLoaded();
-      first['gatewayTimeRange'] = 'last-24h';
-      await first['refreshUsageBreakdown'](first['getGatewayStartDate']());
-      first['saveDashboardCache']();
-      const restored = document.createElement(
-        'dashboard-view'
-      ) as DashboardView;
-      restored['loadCachedDashboardData']();
-      expect(restored['aiModels']).to.have.length(1);
-      expect(restored['gatewaySummary']).to.equal(null);
-      expect(restored['aiModelOverview']).to.have.length(0);
+      expect(first['inventoryModelRows'][0].requests).to.equal(10);
+      first.remove();
+
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      aiModelsGate = overviewGate = breakdownGate = pulseGate = gate;
+      localStorage.setItem('overview_usage_range', 'last-30');
+      try {
+        const restored = await mountDashboard();
+        await waitUntil(() => restored['snapshots'].models !== undefined);
+        expect(restored['inventoryModelRows'][0].alias).to.equal(
+          'OpenAI GPT-5.4'
+        );
+        expect(restored['snapshots'].modelUsage).to.be.undefined;
+        expect(restored['snapshots'].usage).to.be.undefined;
+        expect(restored['snapshots'].agentUsage).to.be.undefined;
+        expect(restored['snapshots'].pulse).to.be.undefined;
+        expect(restored['modelUsagePending']).to.be.true;
+      } finally {
+        release();
+      }
     });
 
     it('hides old-range spend while loading and after a failed range refresh', async () => {
@@ -3184,6 +3210,31 @@ describe('DashboardView', () => {
       );
     });
 
+    it('fills Flow and Tool usage while agent attribution is pending', async () => {
+      let releaseAgents = () => {};
+      agentUsageGate = new Promise<void>((resolve) => {
+        releaseAgents = resolve;
+      });
+      try {
+        const element = await mountDashboard();
+        const inventory = element.shadowRoot!.querySelector('inventory-card')!;
+        await waitUntil(
+          () =>
+            element['fetchingAgentUsage'] &&
+            inventory.flowToolUsageAvailable === true
+        );
+        expect(inventory.usageAvailable).to.be.false;
+        expect(inventory.usageLoading).to.be.true;
+        expect(inventory.usageLoadingFlowCost).to.be.false;
+        expect(inventory.usageLoadingTools).to.be.false;
+        releaseAgents();
+        await waitUntil(() => inventory.usageAvailable);
+        expect(inventory.usageLoading).to.be.false;
+      } finally {
+        releaseAgents();
+      }
+    });
+
     it('skeletons the usage columns until the breakdown lands', async () => {
       let releaseBreakdown = () => {};
       breakdownGate = new Promise<void>((resolve) => {
@@ -3366,7 +3417,7 @@ describe('DashboardView', () => {
       // agents routes of Settings > Compliance and Agents: 34. Next steps
       // reads the user's guide state once (GET /guide/me): 35. The
       // classifier-unavailable cards read /policies/classifiers/status
-      // once (#2760): 36.
+      // once (#2760): 36. Independent agent attribution adds one: 37.
       const pageUrls = fetchStub
         .getCalls()
         .map((call) => String(call.args[0]))
@@ -3377,7 +3428,7 @@ describe('DashboardView', () => {
             !url.startsWith('/api/v1/roles') &&
             !url.startsWith('/api/v1/users')
         );
-      expect(pageUrls.length, pageUrls.join('\n')).to.equal(36);
+      expect(pageUrls.length, pageUrls.join('\n')).to.equal(37);
       // AC 17: one guide read, and a cold load with an empty browser writes
       // nothing.
       expect(
@@ -3572,13 +3623,12 @@ describe('DashboardView', () => {
           summaryQueries
             .find((query) => query.get('include_breakdown') === 'true')
             ?.getAll('breakdown')
-        ).to.deep.equal([
-          'models',
-          'flows',
-          'tool_invocations',
-          'days',
-          'agents',
-        ]);
+        ).to.deep.equal(['models', 'flows', 'tool_invocations', 'days']);
+        expect(
+          summaryQueries.filter(
+            (query) => query.getAll('breakdown').join(',') === 'agents'
+          )
+        ).to.have.length(1);
 
         releasePrior();
         await waitUntil(() => usage.priorSummary != null);
@@ -3847,42 +3897,103 @@ describe('DashboardView', () => {
       expect(element['inventoryModelRows'][0].alias).to.equal('OpenAI GPT-5.4');
     });
 
-    it('restores the models from the cache so a reload paints rows', async () => {
-      // The cache is keyed on the token subject, so this test needs a token
-      // shaped like one.
-      const payload = btoa(JSON.stringify({ sub: 'cache-tester' }));
-      localStorage.setItem('accessToken', `header.${payload}.signature`);
-      const key = 'preloop:dashboard:cache-tester';
-      sessionStorage.removeItem(key);
+    it('restores Inventory and Pulse while their live reads are held', async () => {
+      const first = await mountLoaded();
+      await waitUntil(() => first['currentPulse'] !== null);
+      first.remove();
 
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      aiModelsGate = overviewGate = breakdownGate = pulseGate = gate;
       try {
-        const first = await mountLoaded();
-        expect(first['aiModels'].length).to.equal(1);
+        const restored = await mountDashboard();
+        await waitUntil(() => restored['snapshots'].pulse !== undefined);
+        const inventory = restored.shadowRoot!.querySelector('inventory-card')!;
+        await restored.updateComplete;
+        expect(inventory.loadingModels).to.be.false;
+        expect(inventory.usageLoadingModels).to.be.false;
+        expect(inventory.refreshing).to.be.true;
+        expect(restored['snapshots'].agentUsage).to.exist;
+        const activity = restored.shadowRoot!.querySelector(
+          'fleet-activity-card'
+        )!;
+        const delivery = restored.shadowRoot!.querySelector('delivery-card')!;
+        expect(activity.refreshing).to.be.true;
+        expect(delivery.refreshing).to.be.true;
+        expect(restored['inventoryModelRows'][0]).to.include({
+          alias: 'OpenAI GPT-5.4',
+          requests: 10,
+        });
+        expect(restored['currentPulse']?.activity.activity_total).to.equal(3);
+        expect(restored['pulseInFlight']).to.exist;
 
-        // Writes are coalesced onto requestIdleCallback (2s timeout), so a
-        // busy CI runner can finish the second pass before the cache lands.
-        await waitUntil(
-          () => JSON.parse(sessionStorage.getItem(key) || '{}').tools != null,
-          'dashboard cache did not persist tools',
-          { timeout: 4000 }
-        );
-        const cached = JSON.parse(sessionStorage.getItem(key) || '{}');
-        expect(cached.tools, 'tools were already cached').to.exist;
-        expect(cached.aiModels?.[0]?.name).to.equal('OpenAI GPT-5.4');
-
-        // A reload restores them before the slow pass resolves, exactly the
-        // way `tools` already was.
-        const reloaded = await mountDashboard();
-        expect(reloaded['aiModels'][0].name).to.equal('OpenAI GPT-5.4');
-        expect(reloaded['inventoryModelRows'][0].alias).to.equal(
-          'OpenAI GPT-5.4'
-        );
-        await waitUntil(
-          () => !reloaded['fetchingMCPAndTools'],
-          'second pass did not finish'
-        );
+        pulseStatus = 403;
+        release();
+        await waitUntil(() => restored['pulseFailed']);
+        await restored.updateComplete;
+        expect(activity.refreshing).to.be.false;
+        expect(delivery.refreshing).to.be.false;
+        expect(restored['currentPulse']).to.be.null;
+        expect(restored['snapshots'].pulse).to.be.undefined;
       } finally {
-        sessionStorage.removeItem(key);
+        release();
+      }
+    });
+
+    it('drops saved agent usage when analytics history is refused', async () => {
+      const first = await mountLoaded();
+      expect(first['inventoryAgentUsage']).to.exist;
+      first.remove();
+
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      fetchStub
+        .withArgs(
+          sinon.match((url: string) => url.includes('breakdown=agents'))
+        )
+        .callsFake(async () => {
+          await gate;
+          return new Response(
+            JSON.stringify({
+              detail: { code: 'analytics_history_unavailable' },
+            }),
+            { status: 403 }
+          );
+        });
+      try {
+        const restored = await mountDashboard();
+        await waitUntil(
+          () =>
+            restored['snapshots'].agentUsage !== undefined &&
+            restored['fetchingAgentUsage']
+        );
+        release();
+        await waitUntil(() => !restored['fetchingAgentUsage']);
+        expect(restored['inventoryAgentUsage']).to.be.undefined;
+      } finally {
+        release();
+      }
+    });
+
+    it('does not restore Overview data for a different verified account', async () => {
+      const first = await mountLoaded();
+      await waitUntil(() => first['currentPulse'] !== null);
+      first.remove();
+
+      profileAccount = 'another-overview-account';
+      localStorage.setItem('accessToken', 'another-test-access-token');
+      invalidateApiCaches();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      aiModelsGate = pulseGate = gate;
+      try {
+        const restored = await mountDashboard();
+        await restored['snapshotScope'];
+        await restored['profileReady'];
+        expect(restored['inventoryModelRows']).to.be.empty;
+        expect(restored['currentPulse']).to.be.null;
+      } finally {
+        release();
       }
     });
 

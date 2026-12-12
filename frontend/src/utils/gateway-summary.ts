@@ -85,7 +85,10 @@ export interface AgentPeriodUsage {
  * rows written under a per-run principal.
  */
 export function agentUsageById(
-  summary: AccountGatewayUsageSummaryResponse | null | undefined
+  summary:
+    | Pick<AccountGatewayUsageSummaryResponse, 'usage_by_agent'>
+    | null
+    | undefined
 ): Map<string, AgentPeriodUsage> {
   const usage = new Map<string, AgentPeriodUsage>();
   for (const row of summary?.usage_by_agent || []) {

@@ -19991,6 +19991,71 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/ai-models/overview/failure-counts:
+    get:
+      tags:
+      - AI Models
+      - AI Models
+      summary: Count AI Model Failures Since Acknowledgement
+      description: Return post-marker failure counts for the requested visible models.
+      operationId: get_ai_models_failure_counts_api_v1_ai_models_overview_failure_counts_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: start_date
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Start Date
+      - name: end_date
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: End Date
+      - name: failed_since
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              type: string
+          - type: 'null'
+          description: Repeatable '<ai_model_id>:<ISO-8601 timestamp>' pair.
+          title: Failed Since
+        description: Repeatable '<ai_model_id>:<ISO-8601 timestamp>' pair.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: integer
+                title: Response Get Ai Models Failure Counts Api V1 Ai Models Overview
+                  Failure Counts Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/ai-models/{model_id}:
     get:
       tags:
@@ -21787,6 +21852,21 @@ paths:
       security:
       - bearerAuth: []
       parameters:
+      - name: projection
+        in: query
+        required: false
+        schema:
+          enum:
+          - full
+          - headline
+          - comparison
+          - sections
+          - attribution
+          - subscription
+          - pricing
+          type: string
+          default: full
+          title: Projection
       - name: start_date
         in: query
         required: false
@@ -21914,7 +21994,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/CostAnalyticsSummaryResponse'
+                anyOf:
+                - $ref: '#/components/schemas/CostAnalyticsSummaryResponse'
+                - $ref: '#/components/schemas/CostComparison'
+                - $ref: '#/components/schemas/CostSections'
+                title: Response Get Cost Summary Api V1 Cost Summary Get
         '422':
           description: Validation Error
           content:
@@ -49271,32 +49355,13 @@ components:
           type: string
           format: date-time
           title: Period End
-        total_requests:
-          type: integer
-          title: Total Requests
-          default: 0
-        successful_requests:
-          type: integer
-          title: Successful Requests
-          default: 0
-        failed_requests:
-          type: integer
-          title: Failed Requests
-          default: 0
-        token_usage:
-          $ref: '#/components/schemas/GatewayTokenUsage'
-        estimated_cost:
-          type: number
-          title: Estimated Cost
-          default: 0.0
-        unpriced_requests:
-          type: integer
-          title: Unpriced Requests
-          default: 0
-        unpriced_tokens:
-          type: integer
-          title: Unpriced Tokens
-          default: 0
+        attribution:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/CostAttribution'
+            type: array
+          - type: 'null'
+          title: Attribution
         unpriced_models:
           items:
             $ref: '#/components/schemas/UnpricedModelUsage'
@@ -49306,8 +49371,6 @@ components:
           anyOf:
           - $ref: '#/components/schemas/PriceCatalogInfo'
           - type: 'null'
-        budget:
-          $ref: '#/components/schemas/GatewayBudgetSummary'
         requests_by_day:
           items:
             $ref: '#/components/schemas/GatewayUsageByDay'
@@ -49348,6 +49411,40 @@ components:
           anyOf:
           - $ref: '#/components/schemas/SubscriptionUsageSummary'
           - type: 'null'
+        has_imported_usage:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Has Imported Usage
+          description: Whether the headline window contains imported events.
+        total_requests:
+          type: integer
+          title: Total Requests
+          default: 0
+        successful_requests:
+          type: integer
+          title: Successful Requests
+          default: 0
+        failed_requests:
+          type: integer
+          title: Failed Requests
+          default: 0
+        token_usage:
+          $ref: '#/components/schemas/GatewayTokenUsage'
+        estimated_cost:
+          type: number
+          title: Estimated Cost
+          default: 0.0
+        unpriced_requests:
+          type: integer
+          title: Unpriced Requests
+          default: 0
+        unpriced_tokens:
+          type: integer
+          title: Unpriced Tokens
+          default: 0
+        budget:
+          $ref: '#/components/schemas/GatewayBudgetSummary'
         previous:
           anyOf:
           - $ref: '#/components/schemas/CostAnalyticsSummaryResponse'
@@ -49362,6 +49459,61 @@ components:
       - budget
       title: CostAnalyticsSummaryResponse
       description: Open-source cost overview response.
+    CostAttribution:
+      properties:
+        key:
+          type: string
+          title: Key
+        name:
+          type: string
+          title: Name
+        agent_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Agent Id
+        flow_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Id
+        request_count:
+          type: integer
+          title: Request Count
+        token_usage:
+          $ref: '#/components/schemas/GatewayTokenUsage'
+        estimated_cost:
+          type: number
+          title: Estimated Cost
+      type: object
+      required:
+      - key
+      - name
+      - request_count
+      - token_usage
+      - estimated_cost
+      title: CostAttribution
+      description: One disjoint bucket of gateway spending.
+    CostComparison:
+      properties:
+        period_start:
+          type: string
+          format: date-time
+          title: Period Start
+        period_end:
+          type: string
+          format: date-time
+          title: Period End
+        estimated_cost:
+          type: number
+          title: Estimated Cost
+      type: object
+      required:
+      - period_start
+      - period_end
+      - estimated_cost
+      title: CostComparison
+      description: Scalar spend for a history-restricted comparison period.
     CostHealthCheck:
       properties:
         key:
@@ -49401,6 +49553,78 @@ components:
       - status
       title: CostHealthResponse
       description: Account-scoped gateway accounting self-check result.
+    CostSections:
+      properties:
+        period_start:
+          type: string
+          format: date-time
+          title: Period Start
+        period_end:
+          type: string
+          format: date-time
+          title: Period End
+        attribution:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/CostAttribution'
+            type: array
+          - type: 'null'
+          title: Attribution
+        unpriced_models:
+          items:
+            $ref: '#/components/schemas/UnpricedModelUsage'
+          type: array
+          title: Unpriced Models
+        price_catalog:
+          anyOf:
+          - $ref: '#/components/schemas/PriceCatalogInfo'
+          - type: 'null'
+        requests_by_day:
+          items:
+            $ref: '#/components/schemas/GatewayUsageByDay'
+          type: array
+          title: Requests By Day
+        usage_by_model:
+          items:
+            $ref: '#/components/schemas/GatewayUsageByModel'
+          type: array
+          title: Usage By Model
+        usage_by_flow:
+          items:
+            $ref: '#/components/schemas/GatewayUsageByFlow'
+          type: array
+          title: Usage By Flow
+        usage_by_session:
+          items:
+            $ref: '#/components/schemas/GatewayUsageBySession'
+          type: array
+          title: Usage By Session
+        total_sessions:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Total Sessions
+          description: Sessions in the period when the session breakdown is paged
+            (session_limit), on the first page only.
+        usage_by_tool:
+          items:
+            $ref: '#/components/schemas/GatewayUsageByTool'
+          type: array
+          title: Usage By Tool
+        imported_usage:
+          anyOf:
+          - $ref: '#/components/schemas/ImportedUsageSummary'
+          - type: 'null'
+        subscription_usage:
+          anyOf:
+          - $ref: '#/components/schemas/SubscriptionUsageSummary'
+          - type: 'null'
+      type: object
+      required:
+      - period_start
+      - period_end
+      title: CostSections
+      description: Selected detail sections, without synthetic zero totals.
     CostTimeseriesResponse:
       properties:
         period_start:

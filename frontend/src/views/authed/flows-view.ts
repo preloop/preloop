@@ -1,3 +1,11 @@
+import {
+  getConsoleSnapshotScope,
+  readConsoleSnapshot,
+  removeConsoleSnapshot,
+  removeConsoleSnapshots,
+  writeConsoleSnapshot,
+  type ConsoleSnapshotScope,
+} from '../../utils/console-snapshot';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
 import { formatUsd, formatUsdExact } from '../../utils/money';
@@ -25,7 +33,9 @@ import { router } from '../../router';
 import { Router } from '../../router';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import {
+  ApiError,
   getFlowSummaries,
+  onApiCachesInvalidated,
   type FlowSummary,
   getFlowPresets,
   getFlowExecutions,
@@ -122,6 +132,56 @@ function flowSummaryRow(summary: FlowSummary): FlowListItem {
     ai_model_id: summary.ai_model_id ?? undefined,
     execution_stats: summary.execution_stats ?? undefined,
   };
+}
+
+const FLOW_SNAPSHOT_LIMIT = 30;
+const FLOW_SNAPSHOT_PREFIX = 'flows-summary-v1:';
+
+interface FlowSnapshot {
+  rows: FlowListItem[];
+  total: number;
+}
+
+function flowSnapshotKey(range: FlowRange): string {
+  return FLOW_SNAPSHOT_PREFIX + range;
+}
+
+/** Keep list fields and numeric usage, omitting running jobs and run subjects. */
+function flowSnapshot(flows: FlowListItem[]): FlowListItem[] {
+  return flows.slice(0, FLOW_SNAPSHOT_LIMIT).map((flow) => {
+    const stats = flow.execution_stats;
+    const run = serverLastRun(stats);
+    return {
+      id: flow.id,
+      name: flow.name,
+      description: flow.description,
+      icon: flow.icon,
+      is_enabled: flow.is_enabled,
+      ci_only: flow.ci_only,
+      model_health: flow.model_health,
+      source_preset_id: flow.source_preset_id,
+      trigger_event_source: flow.trigger_event_source,
+      trigger_event_types: flow.trigger_event_types,
+      schedule_state: flow.schedule_state,
+      execution_stats: stats
+        ? {
+            since: stats.since,
+            runs: stats.runs,
+            failed: stats.failed,
+            cost: stats.cost,
+            token_usage: stats.token_usage,
+            total_execs: stats.total_execs,
+            last_run_at: stats.last_run_at,
+            last_run: run && {
+              id: run.id,
+              status: run.status,
+              start_time: run.start_time,
+              end_time: run.end_time,
+            },
+          }
+        : undefined,
+    };
+  });
 }
 
 export interface FlowExecution extends ExecutionSubjectSource {
@@ -857,6 +917,18 @@ export class FlowsView extends LitElement {
   @state() private activeExecutions: FlowExecution[] = [];
   @state() private trackerNames: Record<string, string> = {};
   @state() private isLoading = true;
+  @state() private flowSnapshotTotal: number | null = null;
+
+  private get showingFlowSnapshot(): boolean {
+    return this.flowSnapshotTotal !== null;
+  }
+
+  private get hasPartialFlowSnapshot(): boolean {
+    return (
+      this.flowSnapshotTotal !== null &&
+      this.flowSnapshotTotal > this.flows.length
+    );
+  }
   /** Set when the flows fetch failed, so the page says so instead of "none". */
   @state() private loadError: string | null = null;
   @state() private triggeringFlowId: string | null = null;
@@ -891,6 +963,21 @@ export class FlowsView extends LitElement {
 
   async connectedCallback() {
     super.connectedCallback();
+    this.unsubscribeCacheReset = onApiCachesInvalidated(() => {
+      const generation = ++this.flowsLoadGeneration;
+      ++this.statsLoadGeneration;
+      this.flows = [];
+      this.executions = [];
+      this.activeExecutions = [];
+      this.flowSnapshotTotal = null;
+      this.flowRowsRange = null;
+      this.loadError = null;
+      this.isLoading = true;
+      queueMicrotask(() => {
+        if (this.isConnected && generation === this.flowsLoadGeneration)
+          void this.loadData();
+      });
+    });
     this.currentView = loadInitialFlowsViewMode();
     this.narrowViewportSubscription = subscribeNarrowViewport((narrow) => {
       this.narrowViewport = narrow;
@@ -904,6 +991,8 @@ export class FlowsView extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this.unsubscribeCacheReset?.();
+    this.unsubscribeCacheReset = null;
     ++this.flowsLoadGeneration;
     ++this.statsLoadGeneration;
     if (this.summaryRefreshTimer !== null) {
@@ -982,19 +1071,106 @@ export class FlowsView extends LitElement {
   }
 
   private get rangeLabel(): string {
-    if (this.range === 'day') return '24h';
-    if (this.range === 'week') return '7d';
-    if (this.range === 'year') return '1y';
+    return this.labelForRange(this.range);
+  }
+
+  private labelForRange(range: FlowRange): string {
+    if (range === 'day') return '24h';
+    if (range === 'week') return '7d';
+    if (range === 'year') return '1y';
     return '30d';
   }
 
   private flowsLoadGeneration = 0;
   private statsLoadGeneration = 0;
+  private flowRowsRange: FlowRange | null = null;
+  private unsubscribeCacheReset: (() => void) | null = null;
+
+  private restoreFlowSnapshot(
+    scope: Promise<ConsoleSnapshotScope | null>,
+    range: FlowRange,
+    isCurrent: () => boolean
+  ): void {
+    void scope.then((identity) => {
+      if (!isCurrent() || this.flowRowsRange === range) return;
+      const snapshot = readConsoleSnapshot<FlowSnapshot>(
+        identity,
+        flowSnapshotKey(range)
+      );
+      if (
+        !Array.isArray(snapshot?.rows) ||
+        !snapshot.rows.length ||
+        !Number.isSafeInteger(snapshot.total) ||
+        snapshot.total < snapshot.rows.length
+      )
+        return;
+      this.flows = snapshot.rows;
+      this.flowRowsRange = range;
+      this.flowSnapshotTotal = snapshot.total;
+      this.isLoading = false;
+    });
+  }
+
+  private acceptFlowRows(
+    summaries: FlowSummary[],
+    scope: Promise<ConsoleSnapshotScope | null>,
+    range: FlowRange,
+    isCurrent: () => boolean
+  ): void {
+    this.flows = summaries.map(flowSummaryRow);
+    this.flowRowsRange = range;
+    this.flowSnapshotTotal = null;
+    this.loadError = null;
+    const rows = this.flows;
+    void scope.then((identity) => {
+      if (!isCurrent()) return;
+      if (rows.length)
+        writeConsoleSnapshot(identity, flowSnapshotKey(range), {
+          rows: flowSnapshot(rows),
+          total: rows.length,
+        });
+      else removeConsoleSnapshot(identity, flowSnapshotKey(range));
+    });
+  }
+
+  private invalidateFlowSnapshots(
+    scope: Promise<ConsoleSnapshotScope | null>
+  ): void {
+    // Older stats requests predate the successful write and must not restore it.
+    ++this.statsLoadGeneration;
+    void scope.then((identity) =>
+      removeConsoleSnapshots(identity, FLOW_SNAPSHOT_PREFIX)
+    );
+  }
+
+  private clearRefusedFlowSnapshot(
+    error: unknown,
+    scope: Promise<ConsoleSnapshotScope | null>
+  ): boolean {
+    if (!(error instanceof ApiError) || ![401, 403].includes(error.status))
+      return false;
+    this.flows = [];
+    this.flowRowsRange = null;
+    this.flowSnapshotTotal = null;
+    void scope.then((identity) =>
+      removeConsoleSnapshots(identity, FLOW_SNAPSHOT_PREFIX)
+    );
+    return true;
+  }
 
   async loadData() {
     const generation = ++this.flowsLoadGeneration;
     const statsGeneration = ++this.statsLoadGeneration;
-    this.isLoading = true;
+    const range = this.range;
+    const scope = getConsoleSnapshotScope(['view_flows']);
+    const isCurrent = () =>
+      generation === this.flowsLoadGeneration &&
+      statsGeneration === this.statsLoadGeneration &&
+      range === this.range;
+    let refused = false;
+    this.isLoading = this.flows.length === 0;
+    this.loadError = null;
+    this.restoreFlowSnapshot(scope, range, () => !refused && isCurrent());
     try {
       // Defer /flows/presets (~38KB) until the presets UI is shown or a flow
       // turns out to have been cloned from one.
@@ -1021,6 +1197,7 @@ export class FlowsView extends LitElement {
         includeStats: true,
         statsSince: this.rangeStartDate(),
       }).catch((error) => {
+        if (isCurrent()) refused = this.clearRefusedFlowSnapshot(error, scope);
         console.error('Failed to load flows:', error);
         const reason =
           error instanceof Error && error.message
@@ -1029,7 +1206,7 @@ export class FlowsView extends LitElement {
         failure = /[.!?]$/.test(reason) ? reason : `${reason}.`;
         return null;
       });
-      if (generation !== this.flowsLoadGeneration) return;
+      if (!isCurrent()) return;
       if (flows === null) {
         // The card's title already says the flows could not be loaded, so
         // this holds the reason, not a second copy of the title.
@@ -1037,8 +1214,7 @@ export class FlowsView extends LitElement {
         return;
       }
       this.loadError = null;
-      if (statsGeneration === this.statsLoadGeneration)
-        this.flows = flows.map(flowSummaryRow);
+      this.acceptFlowRows(flows, scope, range, isCurrent);
       if (this.flows.length === 0) {
         this.showPresets = true;
       } else if (!this.hasInitializedPresetVisibility) {
@@ -1084,6 +1260,14 @@ export class FlowsView extends LitElement {
     const generation = ++this.statsLoadGeneration;
     const lifecycle = this.flowsLoadGeneration;
     const range = this.range;
+    const scope = getConsoleSnapshotScope(['view_flows']);
+    this.loadError = null;
+    const isCurrent = () =>
+      generation === this.statsLoadGeneration &&
+      lifecycle === this.flowsLoadGeneration &&
+      range === this.range;
+    let refused = false;
+    this.restoreFlowSnapshot(scope, range, () => !refused && isCurrent());
     try {
       const flows = await getFlowSummaries({
         includeStats: true,
@@ -1095,9 +1279,16 @@ export class FlowsView extends LitElement {
         range !== this.range
       )
         return;
-      if (Array.isArray(flows)) this.flows = flows.map(flowSummaryRow);
+      if (Array.isArray(flows))
+        this.acceptFlowRows(flows, scope, range, isCurrent);
     } catch (error) {
       // Keep the numbers already on screen; they name their own window.
+      if (isCurrent()) {
+        refused = this.clearRefusedFlowSnapshot(error, scope);
+        this.loadError = refused
+          ? 'Access to flows is unavailable.'
+          : 'Could not refresh the flow statistics.';
+      }
       console.error('Failed to refresh flow stats:', error);
     } finally {
       if (
@@ -1168,6 +1359,11 @@ export class FlowsView extends LitElement {
     const stats = this.statsLoadGeneration;
     const lifecycle = this.flowsLoadGeneration;
     const range = this.range;
+    const scope = getConsoleSnapshotScope(['view_flows']);
+    const isCurrent = () =>
+      stats === this.statsLoadGeneration &&
+      lifecycle === this.flowsLoadGeneration &&
+      range === this.range;
     try {
       const flows = await getFlowSummaries({
         includeStats: true,
@@ -1179,8 +1375,11 @@ export class FlowsView extends LitElement {
         range !== this.range
       )
         return;
-      if (Array.isArray(flows)) this.flows = flows.map(flowSummaryRow);
+      if (Array.isArray(flows))
+        this.acceptFlowRows(flows, scope, range, isCurrent);
     } catch (error) {
+      if (isCurrent() && this.clearRefusedFlowSnapshot(error, scope))
+        this.loadError = 'Access to flows is unavailable.';
       console.error('Failed to refresh flow stats:', error);
     }
   }
@@ -1388,7 +1587,9 @@ export class FlowsView extends LitElement {
       'asc'
     );
     this.selection.setItems(
-      this.loadError || this.flows.length === 0 ? [] : this.visibleRows
+      this.showingFlowSnapshot || this.loadError || this.flows.length === 0
+        ? []
+        : this.visibleRows
     );
   }
 
@@ -1412,6 +1613,8 @@ export class FlowsView extends LitElement {
   private get resultsLabel(): string {
     if (this.isLoading) return '';
     const shown = this.visibleRows.length;
+    if (this.hasPartialFlowSnapshot)
+      return `${shown} shown · ${this.flows.length} saved of ${this.flowSnapshotTotal} flows`;
     const total = this.rows.length;
     const noun = shown === 1 ? 'flow' : 'flows';
     return shown === total
@@ -1434,6 +1637,7 @@ export class FlowsView extends LitElement {
    * (`src/actions/flow-actions.ts`).
    */
   private getRowActions(row: FlowListRow): ResourceAction[] {
+    if (this.showingFlowSnapshot) return [];
     return actionsFor('flow', flowActionResource(row), {
       includeOpen: true,
       busy: this.triggeringFlowId === row.id,
@@ -1463,7 +1667,9 @@ export class FlowsView extends LitElement {
   private async toggleFlowEnabled(row: FlowListRow) {
     const next = row.status === 'paused';
     try {
+      const scope = getConsoleSnapshotScope(['view_flows']);
       const updated = await updateFlow(row.id, { is_enabled: next });
+      this.invalidateFlowSnapshots(scope);
       this.flows = this.flows.map((flow) =>
         flow.id === row.id
           ? {
@@ -1523,7 +1729,7 @@ export class FlowsView extends LitElement {
       item-id=${row.id}
       label=${`Select ${row.name}`}
       ?checked=${this.selection.isSelected(row.id)}
-      ?disabled=${this.selection.busy}
+      ?disabled=${this.showingFlowSnapshot || this.selection.busy}
       @selection-toggle=${this.selection.handleToggleEvent}
     ></list-select-checkbox>`;
   }
@@ -1567,6 +1773,7 @@ export class FlowsView extends LitElement {
         variant: 'danger',
       });
       if (!confirmed) return;
+      const scope = getConsoleSnapshotScope(['view_flows']);
       const result = await this.selection.run(
         'delete',
         items,
@@ -1574,6 +1781,7 @@ export class FlowsView extends LitElement {
         { verb: 'delete', verbPast: 'deleted', noun: 'flow' }
       );
       const deleted = new Set(result.succeeded.map((item) => item.id));
+      if (deleted.size) this.invalidateFlowSnapshots(scope);
       this.flows = this.flows.filter((flow) => !deleted.has(flow.id));
       return;
     }
@@ -1601,7 +1809,8 @@ export class FlowsView extends LitElement {
     });
     if (!confirmed) return;
 
-    await this.selection.run(
+    const scope = getConsoleSnapshotScope(['view_flows']);
+    const result = await this.selection.run(
       actionId,
       items,
       async (item) => {
@@ -1616,6 +1825,7 @@ export class FlowsView extends LitElement {
         noun: 'flow',
       }
     );
+    if (result.succeeded.length) this.invalidateFlowSnapshots(scope);
   }
 
   async deleteFlowHandler(row: FlowListRow) {
@@ -1630,7 +1840,9 @@ export class FlowsView extends LitElement {
     if (!confirmed) return;
 
     try {
+      const scope = getConsoleSnapshotScope(['view_flows']);
       await deleteFlow(row.id);
+      this.invalidateFlowSnapshots(scope);
       this.flows = this.flows.filter((flow) => flow.id !== row.id);
       showToast(`${row.name} deleted`, 'success');
     } catch (error) {
@@ -1667,6 +1879,36 @@ export class FlowsView extends LitElement {
       <div class="column-layout extra-wide">
         <div class="main-column">
           ${
+            this.flowRowsRange &&
+            this.flowRowsRange !== this.range &&
+            this.flows.length
+              ? html`<p role="status">
+                  ${
+                    this.loadError
+                      ? `Showing ${this.labelForRange(this.flowRowsRange)}. Could not refresh ${this.rangeLabel}.`
+                      : `Showing ${this.labelForRange(this.flowRowsRange)} while ${this.rangeLabel} loads.`
+                  }
+                </p>`
+              : this.showingFlowSnapshot
+                ? html`<p role="status">
+                    ${
+                      this.loadError
+                        ? 'Showing saved flows. Refresh failed.'
+                        : 'Showing saved flows while refreshing.'
+                    }
+                  </p>`
+                : nothing
+          }
+          ${
+            this.showingFlowSnapshot && this.loadError
+              ? html`<sl-button
+                  size="small"
+                  @click=${() => void this.loadData()}
+                  >Try again</sl-button
+                >`
+              : nothing
+          }
+          ${
             inFlight.length > 0
               ? html`
                   <div class="active-executions">
@@ -1683,7 +1925,7 @@ export class FlowsView extends LitElement {
               : nothing
           }
           ${
-            this.loadError
+            this.loadError && this.flows.length === 0
               ? this.renderLoadError()
               : this.flows.length > 0
                 ? html`
@@ -2117,7 +2359,9 @@ export class FlowsView extends LitElement {
 
   private get emptyResultText(): string {
     return this.hasActiveFilters
-      ? 'No flows match these filters.'
+      ? this.hasPartialFlowSnapshot
+        ? 'No saved flows match these filters.'
+        : 'No flows match these filters.'
       : 'No flows yet.';
   }
 

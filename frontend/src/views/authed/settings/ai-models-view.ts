@@ -18,6 +18,7 @@ import {
   ApiError,
   onApiCachesInvalidated,
   getAIModels,
+  getAIModelsFailureCounts,
   getAIModelsOverview,
   getAttentionDismissals,
   dismissAttentionItem,
@@ -828,21 +829,15 @@ export class AIModelsView extends LitElement {
       return;
     }
     try {
-      const split = await getAIModelsOverview({
+      const counts = await getAIModelsFailureCounts({
         ...params,
         failedSinceByModel: pairs,
       });
       if (!isCurrent()) return;
-      const counts = new Map(
-        split.models.map((item) => [
-          item.ai_model_id,
-          item.failed_requests_since,
-        ])
-      );
       // Merge rather than replace: the rest of the page is already painted
       // from the first answer, and the two windows are the same.
       const merged = new Map(this.modelOverview);
-      for (const [modelId, failedSince] of counts) {
+      for (const [modelId, failedSince] of Object.entries(counts)) {
         const item = merged.get(modelId);
         if (item && typeof failedSince === 'number') {
           merged.set(modelId, {

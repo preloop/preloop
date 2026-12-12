@@ -6,6 +6,10 @@ import './agents-view.ts';
 import type { AgentListRow, AgentsView } from './agents-view';
 import { ListTable } from '../../table';
 import { invalidateApiCaches } from '../../api';
+import {
+  getConsoleSnapshotScope,
+  readConsoleSnapshot,
+} from '../../utils/console-snapshot';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import { bulkActionButton, bulkCountText } from '../../utils/test-bulk-bar';
@@ -312,6 +316,60 @@ describe('AgentsView', () => {
       return new Response('Not found', { status: 404 });
     };
     fetchStub.callsFake(defaultFetch);
+  });
+
+  it('paints scoped saved agents while the first page revalidates', async () => {
+    invalidateApiCaches();
+    localStorage.setItem('preloop.agents.view_mode', 'list');
+    agentItems[0].tags = { private_note: 'do not persist this' };
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let holdAgents = false;
+    fetchStub.callsFake(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), location.origin);
+      if (url.pathname === '/api/v1/auth/users/me') {
+        return new Response(
+          JSON.stringify({
+            id: 'agent-user',
+            account_id: 'agent-account',
+            permissions: ['view_agents'],
+          })
+        );
+      }
+      if (url.pathname === '/api/v1/agents' && holdAgents) await pending;
+      return defaultFetch(input);
+    });
+
+    const first = await fixture<AgentsView>(html`<agents-view></agents-view>`);
+    await waitForAgents(first);
+    const scope = await getConsoleSnapshotScope(['view_agents']);
+    await waitUntil(() => !!readConsoleSnapshot(scope, 'agents-list-v1:all'));
+    expect(
+      JSON.stringify(readConsoleSnapshot(scope, 'agents-list-v1:all'))
+    ).to.not.contain('do not persist this');
+    first.remove();
+
+    holdAgents = true;
+    agentItems = [makeAgent('new', 'Fresh agent', 'claude_code')];
+    const second = await fixture<AgentsView>(html`<agents-view></agents-view>`);
+    try {
+      await waitForAgents(second);
+      expect(second.shadowRoot?.textContent).to.contain(
+        'Claude Code Workspace'
+      );
+      expect(second.shadowRoot?.textContent).to.contain('Showing saved agents');
+      expect(second.shadowRoot?.textContent).to.not.contain('Fresh agent');
+    } finally {
+      release();
+    }
+    await waitUntil(() =>
+      second.shadowRoot?.textContent?.includes('Fresh agent')
+    );
+    expect(second.shadowRoot?.textContent).to.not.contain(
+      'Showing saved agents'
+    );
   });
 
   it('mounts Copilot inventory gaps only with the extension feature', async () => {
@@ -2263,21 +2321,42 @@ describe('AgentsView', () => {
     const search = toolbar.shadowRoot!.querySelector<
       HTMLElement & { value: string }
     >('sl-input.search-input')!;
+    const waitForFilteredAgent = async (lastSeenFiltered: boolean) => {
+      await waitUntil(
+        () =>
+          fetchStub.getCalls().some((call) => {
+            const url = new URL(String(call.args[0]), window.location.origin);
+            return (
+              url.pathname === '/api/v1/agents' &&
+              url.searchParams.get('query') === 'alpha' &&
+              url.searchParams.has('last_seen_after') === lastSeenFiltered
+            );
+          }) &&
+          !el['loading'] &&
+          el.selection.order.includes('agent-1'),
+        'the filtered agent became selectable'
+      );
+      await el.updateComplete;
+    };
+
     search.value = 'alpha';
     search.dispatchEvent(new CustomEvent('sl-input', { bubbles: true }));
-    await el.updateComplete;
+    await waitForFilteredAgent(false);
+
     const lastSeen = toolbar.querySelector<HTMLElement & { value: string }>(
       'sl-select'
     )!;
     lastSeen.value = 'last_24_hours';
     lastSeen.dispatchEvent(new CustomEvent('sl-change', { bubbles: true }));
-    await el.updateComplete;
-    await nextFrame();
+    await waitForFilteredAgent(true);
 
     el.selection.toggle('agent-1');
     await el.updateComplete;
     await nextFrame();
-    expect(toolbar.hasAttribute('selecting')).to.equal(true);
+    expect(
+      toolbar.hasAttribute('selecting'),
+      'selection toolbar active'
+    ).to.equal(true);
     expect(getComputedStyle(search).visibility).to.equal('hidden');
 
     // Escape is the way out, and the toolbar comes back exactly as it was:

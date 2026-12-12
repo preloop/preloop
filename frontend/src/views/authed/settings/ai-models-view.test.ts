@@ -1032,6 +1032,11 @@ describe('AIModelsView attention dismissals', () => {
           ]);
         }
 
+        if (url.startsWith('/api/v1/ai-models/overview/failure-counts')) {
+          overviewRequests.push(url);
+          return json({ 'model-1': 2 });
+        }
+
         if (url.startsWith('/api/v1/ai-models/overview')) {
           overviewRequests.push(url);
           return json({
@@ -1249,7 +1254,9 @@ describe('AIModelsView attention dismissals', () => {
     const splitRequest = overviewRequests.find((url) =>
       url.includes('failed_since')
     )!;
-    expect(splitRequest).to.exist;
+    expect(splitRequest).to.match(
+      /^\/api\/v1\/ai-models\/overview\/failure-counts\?/
+    );
     expect(decodeURIComponent(splitRequest)).to.contain(
       'failed_since=model-1:2026-09-13T08:00:00Z'
     );

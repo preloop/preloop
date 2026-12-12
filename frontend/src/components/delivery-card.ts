@@ -57,6 +57,7 @@ export function costLine(cost: PulseCost): string {
  */
 @customElement('delivery-card')
 export class DeliveryCard extends LitElement {
+  @property({ type: Boolean }) refreshing = false;
   @property({ attribute: false }) pulse: OverviewPulse | null = null;
   @property({ type: Boolean }) loading = false;
   @property({ type: Boolean }) failed = false;
@@ -365,6 +366,11 @@ export class DeliveryCard extends LitElement {
       <sl-card class="content-card">
         <div slot="header" class="card-head">
           <div class="title">Delivery</div>
+          ${
+            this.refreshing
+              ? html`<small role="status">Refreshing…</small>`
+              : nothing
+          }
         </div>
         <div class="body">${this.renderBody()}</div>
       </sl-card>

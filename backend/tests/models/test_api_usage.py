@@ -852,6 +852,16 @@ def test_get_gateway_usage_by_model_separates_unpriced_from_zero_priced(
     )
     assert timedelta(minutes=4) < age < timedelta(minutes=6)
 
+    rows_without_zero_priced_count = crud_api_usage.get_gateway_usage_by_model(
+        db_session,
+        account_id=str(test_user.account_id),
+        limit=None,
+        include_zero_priced_count=False,
+    )
+    assert rows_without_zero_priced_count == [
+        dict(item, zero_priced_request_count=0) for item in rows
+    ]
+
 
 def test_get_gateway_usage_by_model_unpriced_count_matches_the_summary(
     db_session, test_user

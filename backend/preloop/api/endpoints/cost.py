@@ -7,7 +7,7 @@ import threading
 import time
 from concurrent.futures import Future
 from datetime import date, datetime, timedelta, timezone
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 from uuid import UUID
 
 from fastapi import (
@@ -29,6 +29,9 @@ from preloop.models.crud import crud_account, crud_api_usage
 from preloop.models.db.session import get_db_session
 from preloop.schemas.cost_analytics import (
     CostAnalyticsSummaryResponse,
+    CostAttribution,
+    CostSections,
+    CostComparison,
     CostHealthResponse,
     CostTimeseriesResponse,
     ImportedUsageByConversation,
@@ -44,7 +47,7 @@ from preloop.schemas.cost_analytics import (
     SubscriptionUsageSummary,
     UnpricedModelUsage,
 )
-from preloop.schemas.gateway_usage import UsageBreakdown
+from preloop.schemas.gateway_usage import UsageBreakdown, GatewayTokenUsage
 from preloop.services.analytics_history import restrict_history_window
 from preloop.services.gateway_accounting_check import run_accounting_checks
 from preloop.services.ledger_backfill import (
@@ -226,10 +229,23 @@ def get_cost_timeseries(
     )
 
 
-@router.get("/summary", response_model=CostAnalyticsSummaryResponse)
+CostProjection = Literal[
+    "full",
+    "headline",
+    "comparison",
+    "sections",
+    "attribution",
+    "subscription",
+    "pricing",
+]
+CostResult = CostAnalyticsSummaryResponse | CostComparison | CostSections
+
+
+@router.get("/summary", response_model=CostResult)
 @heavy_route
 @require_permission("view_cost")
 def get_cost_summary(
+    projection: CostProjection = "full",
     start_date: Optional[datetime] = Query(None),
     end_date: Optional[datetime] = Query(None),
     runtime_principal_id: Optional[str] = Query(None),
@@ -274,7 +290,7 @@ def get_cost_summary(
     ),
     db: Session = Depends(get_db_session),
     current_user: models.User = Depends(get_current_active_user),
-) -> CostAnalyticsSummaryResponse:
+) -> CostResult:
     """Return the OSS cost overview using gateway usage and pricing metadata."""
     if (compare_start_date is None) != (compare_end_date is None):
         raise HTTPException(
@@ -282,8 +298,15 @@ def get_cost_summary(
             detail="compare_start_date and compare_end_date go together.",
         )
     account = get_account_or_404(db, current_user)
+    if projection != "full" and compare_start_date is not None:
+        raise HTTPException(
+            status_code=422, detail="Comparison dates require the full projection."
+        )
+    if projection == "sections" and not breakdown:
+        raise HTTPException(status_code=422, detail="Select at least one breakdown.")
     summary = _cached_cost_summary(
         db,
+        projection=projection,
         account=account,
         start_date=start_date,
         end_date=end_date,
@@ -295,7 +318,8 @@ def get_cost_summary(
         session_offset=session_offset,
     )
     if compare_start_date is not None and compare_end_date is not None:
-        summary.previous = _cached_cost_summary(
+        assert isinstance(summary, CostAnalyticsSummaryResponse)
+        previous = _cached_cost_summary(
             db,
             account=account,
             start_date=compare_start_date,
@@ -305,6 +329,8 @@ def get_cost_summary(
             include_breakdown=False,
             breakdown=None,
         )
+        assert isinstance(previous, CostAnalyticsSummaryResponse)
+        summary.previous = previous
     return summary
 
 
@@ -319,9 +345,7 @@ CLOSED_WINDOW_GRACE = timedelta(hours=1)
 CLOSED_SUMMARY_CACHE_TTL_SECONDS = 6 * 60 * 60.0
 _SUMMARY_CACHE_MAX_ENTRIES = 512
 _SUMMARY_CACHE_LOCK = threading.Lock()
-_SUMMARY_CACHE: dict[
-    tuple[object, ...], tuple[float, Future[CostAnalyticsSummaryResponse]]
-] = {}
+_SUMMARY_CACHE: dict[tuple[object, ...], tuple[float, Future[CostResult]]] = {}
 
 
 def summary_cache_ttl(end: datetime, now: Optional[datetime] = None) -> float:
@@ -353,7 +377,8 @@ def _cached_cost_summary(
     breakdown: Optional[list[UsageBreakdown]],
     session_limit: Optional[int] = None,
     session_offset: int = 0,
-) -> CostAnalyticsSummaryResponse:
+    projection: CostProjection = "full",
+) -> CostResult:
     """Share exact-window aggregates, including concurrent reads.
 
     Open windows are shared for ``SUMMARY_CACHE_TTL_SECONDS``; closed windows
@@ -381,6 +406,7 @@ def _cached_cost_summary(
         tuple(sorted(set(breakdown))) if breakdown is not None else None,
         session_limit,
         session_offset,
+        projection,
     )
     ttl = summary_cache_ttl(end)
     now = time.monotonic()
@@ -406,6 +432,7 @@ def _cached_cost_summary(
     try:
         result = _build_cost_summary(
             db,
+            projection=projection,
             account=account,
             start_date=start,
             end_date=end,
@@ -441,127 +468,159 @@ def _build_cost_summary(
     breakdown: Optional[list[UsageBreakdown]],
     session_limit: Optional[int] = None,
     session_offset: int = 0,
-) -> CostAnalyticsSummaryResponse:
+    projection: CostProjection = "full",
+) -> CostResult:
     """One window of the cost overview (totals, and breakdowns if asked)."""
     selected = set(breakdown) if breakdown is not None else None
     include_imported = include_breakdown and (
         selected is None or "imported" in selected
     )
-    summary = ModelGatewayUsageService(db).get_account_summary(
-        account=account,
+    # The cache wrapper has already applied the account's history policy.
+    assert start_date is not None and end_date is not None
+    window = dict(period_start=start_date, period_end=end_date)
+    filters: dict[str, Any] = dict(
+        account_id=str(account.id),
         start_date=start_date,
         end_date=end_date,
         runtime_principal_id=runtime_principal_id,
-        include_breakdown=include_breakdown,
-        breakdowns=selected,
-        exclude_retries=exclude_retries,
-        session_limit=session_limit,
-        session_offset=session_offset,
-    )
-    # Imported (observed) spend is reported as a SEPARATE block, using the
-    # summary's normalized window: it is never added into estimated_cost or
-    # the budget figures (issue #123 — imported and gateway-metered spend
-    # must not silently mix).
-    imported_totals = crud_api_usage.get_imported_usage_summary(
-        db,
-        account_id=str(account.id),
-        start_date=summary.period_start,
-        end_date=summary.period_end,
-        runtime_principal_id=runtime_principal_id,
-    )
-    imported_usage = None
-    if imported_totals["event_count"]:
-        imported_usage = ImportedUsageSummary(
-            event_count=imported_totals["event_count"],
-            total_tokens=imported_totals["total_tokens"],
-            imported_cost=imported_totals["imported_cost"],
-            usage_by_model=[
-                ImportedUsageByModel(**row)
-                for row in crud_api_usage.get_imported_usage_by_model(
-                    db,
-                    account_id=str(account.id),
-                    start_date=summary.period_start,
-                    end_date=summary.period_end,
-                    runtime_principal_id=runtime_principal_id,
-                )
-            ]
-            if include_imported
-            else [],
-            # Per-conversation rollup for the console: subagent workers
-            # (parent_conversation_id) nest under their parent thread, and
-            # estimated vs reconciled amounts stay separate fields — the UI
-            # must never add them together (design-partner honesty rail).
-            usage_by_conversation=[
-                ImportedUsageByConversation(**row)
-                for row in crud_api_usage.get_imported_usage_by_conversation(
-                    db,
-                    account_id=str(account.id),
-                    start_date=summary.period_start,
-                    end_date=summary.period_end,
-                    runtime_principal_id=runtime_principal_id,
-                )
-            ]
-            if include_imported
-            else [],
-        )
-    # Subscription workload is a SEPARATE block too: its marginal spend is
-    # $0 and its API-equivalent figure is an estimate, never a bill (#1401).
-    subscription_totals = crud_api_usage.get_subscription_usage_summary(
-        db,
-        account_id=str(account.id),
-        start=summary.period_start,
-        end=summary.period_end,
-        runtime_principal_id=runtime_principal_id,
         exclude_retries=exclude_retries,
     )
-    subscription_usage = None
-    if subscription_totals["request_count"]:
-        requests = subscription_totals["request_count"]
-        covered = subscription_totals["coverage_rows"]
-        subscription_usage = SubscriptionUsageSummary(
-            request_count=requests,
-            prompt_tokens=subscription_totals["prompt_tokens"],
-            completion_tokens=subscription_totals["completion_tokens"],
-            total_tokens=subscription_totals["total_tokens"],
-            api_equivalent_cost=subscription_totals["api_equivalent_cost"],
-            covered_requests=covered,
-            coverage=covered / requests,
+    service = ModelGatewayUsageService(db)
+    if projection == "comparison":
+        return CostComparison(
+            **window, estimated_cost=crud_api_usage.get_cost_comparison(db, **filters)
         )
-    return CostAnalyticsSummaryResponse(
-        period_start=summary.period_start,
-        period_end=summary.period_end,
-        total_requests=summary.total_requests,
-        successful_requests=summary.successful_requests,
-        failed_requests=summary.failed_requests,
-        token_usage=summary.token_usage,
-        estimated_cost=summary.estimated_cost,
-        unpriced_requests=summary.unpriced_requests,
-        unpriced_tokens=summary.unpriced_tokens,
-        unpriced_models=[
-            UnpricedModelUsage(**row)
-            for row in crud_api_usage.get_unpriced_model_breakdown(
+    if projection == "attribution":
+        return CostSections(
+            **window,
+            attribution=[
+                CostAttribution(**row, token_usage=GatewayTokenUsage.from_row(row))
+                for row in crud_api_usage.get_cost_attribution(db, **filters)
+            ],
+        )
+    result: CostSections
+    if projection in ("full", "headline"):
+        summary = service.get_account_summary(
+            account=account,
+            start_date=start_date,
+            end_date=end_date,
+            runtime_principal_id=runtime_principal_id,
+            include_breakdown=include_breakdown and projection == "full",
+            breakdowns=selected,
+            exclude_retries=exclude_retries,
+            session_limit=session_limit,
+            session_offset=session_offset,
+        )
+        result = CostAnalyticsSummaryResponse.model_validate(summary.model_dump())
+        if projection == "headline":
+            result.has_imported_usage = crud_api_usage.has_imported_usage(
                 db,
                 account_id=str(account.id),
                 start_date=summary.period_start,
                 end_date=summary.period_end,
                 runtime_principal_id=runtime_principal_id,
-                exclude_retries=exclude_retries,
+            )
+            result.price_catalog = _price_catalog_info()
+            return result
+        start_date, end_date = summary.period_start, summary.period_end
+    else:
+        sections = (
+            service.get_account_breakdowns(
+                account=account,
+                start_date=start_date,
+                end_date=end_date,
+                runtime_principal_id=runtime_principal_id,
+                include_breakdown=True,
+                breakdowns=selected,
+                session_limit=session_limit,
+                session_offset=session_offset,
+            )
+            if projection == "sections"
+            else {}
+        )
+        result = CostSections(**window, **sections)
+    # Imported and subscription workload remain separate from gateway spend.
+    if projection == "full" or (projection == "sections" and include_imported):
+        imported_totals = crud_api_usage.get_imported_usage_summary(
+            db,
+            account_id=str(account.id),
+            start_date=start_date,
+            end_date=end_date,
+            runtime_principal_id=runtime_principal_id,
+        )
+        imported_usage = None
+        if imported_totals["event_count"]:
+            imported_usage = ImportedUsageSummary(
+                event_count=imported_totals["event_count"],
+                total_tokens=imported_totals["total_tokens"],
+                imported_cost=imported_totals["imported_cost"],
+                usage_by_model=[
+                    ImportedUsageByModel(**row)
+                    for row in crud_api_usage.get_imported_usage_by_model(
+                        db,
+                        account_id=str(account.id),
+                        start_date=start_date,
+                        end_date=end_date,
+                        runtime_principal_id=runtime_principal_id,
+                    )
+                ]
+                if include_imported
+                else [],
+                # Per-conversation rollup for the console: subagent workers
+                # (parent_conversation_id) nest under their parent thread, and
+                # estimated vs reconciled amounts stay separate fields — the UI
+                # must never add them together (design-partner honesty rail).
+                usage_by_conversation=[
+                    ImportedUsageByConversation(**row)
+                    for row in crud_api_usage.get_imported_usage_by_conversation(
+                        db,
+                        account_id=str(account.id),
+                        start_date=start_date,
+                        end_date=end_date,
+                        runtime_principal_id=runtime_principal_id,
+                    )
+                ]
+                if include_imported
+                else [],
+            )
+        result.imported_usage = imported_usage
+    if projection in ("full", "subscription"):
+        subscription_totals = crud_api_usage.get_subscription_usage_summary(
+            db,
+            account_id=str(account.id),
+            start=start_date,
+            end=end_date,
+            runtime_principal_id=runtime_principal_id,
+            exclude_retries=exclude_retries,
+        )
+        subscription_usage = None
+        if subscription_totals["request_count"]:
+            requests = subscription_totals["request_count"]
+            covered = subscription_totals["coverage_rows"]
+            subscription_usage = SubscriptionUsageSummary(
+                request_count=requests,
+                prompt_tokens=subscription_totals["prompt_tokens"],
+                completion_tokens=subscription_totals["completion_tokens"],
+                total_tokens=subscription_totals["total_tokens"],
+                api_equivalent_cost=subscription_totals["api_equivalent_cost"],
+                covered_requests=covered,
+                coverage=covered / requests,
+            )
+        result.subscription_usage = subscription_usage
+    if projection == "pricing" or (
+        isinstance(result, CostAnalyticsSummaryResponse) and result.unpriced_requests
+    ):
+        result.unpriced_models = [
+            UnpricedModelUsage(**row)
+            for row in crud_api_usage.get_unpriced_model_breakdown(
+                db,
+                **filters,
                 limit=UNPRICED_MODELS_LIMIT,
             )
         ]
-        if summary.unpriced_requests
-        else [],
-        price_catalog=_price_catalog_info(),
-        budget=summary.budget,
-        requests_by_day=summary.requests_by_day,
-        usage_by_model=summary.usage_by_model,
-        usage_by_flow=summary.usage_by_flow,
-        usage_by_session=summary.usage_by_session,
-        total_sessions=summary.total_sessions,
-        usage_by_tool=summary.usage_by_tool,
-        imported_usage=imported_usage,
-        subscription_usage=subscription_usage,
-    )
+    if projection in ("full", "pricing"):
+        result.price_catalog = _price_catalog_info()
+    return result
 
 
 @router.get("/work-items", response_model=WorkItemCostReport)
