@@ -235,6 +235,8 @@ def _filter_value(value: Any) -> Any:
     validated request cannot inflate the row. UUIDs and datetimes stay
     exact: they are not caller-length strings.
     """
+    if isinstance(value, (list, tuple)):
+        return [_filter_value(item) for item in value]
     if isinstance(value, datetime):
         return value.isoformat()
     if isinstance(value, UUID):
