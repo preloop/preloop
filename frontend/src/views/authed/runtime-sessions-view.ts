@@ -799,6 +799,54 @@ export class RuntimeSessionsView extends LitElement {
         color: var(--sl-color-neutral-900);
       }
 
+      /* Match the observer's default list width and its single-column
+         layout on phones. The bars stay still while the request is pending. */
+      .session-list-preview {
+        max-width: 360px;
+      }
+
+      @media (max-width: 950px) {
+        .session-list-preview {
+          max-width: none;
+        }
+      }
+
+      .session-preview-row {
+        display: grid;
+        gap: 8px;
+        padding: 8px var(--sl-spacing-small);
+        border-block-end: 1px solid var(--console-hairline);
+        border-inline-start: 3px solid transparent;
+      }
+
+      .session-preview-row span {
+        height: 12px;
+        border-radius: var(--sl-border-radius-small);
+        background: var(--sl-color-neutral-200);
+      }
+
+      .session-preview-title {
+        width: 64%;
+      }
+
+      .session-preview-row:nth-child(even) .session-preview-title {
+        width: 48%;
+      }
+
+      .session-preview-source {
+        width: 44%;
+      }
+
+      .session-preview-metrics {
+        width: 30%;
+      }
+
+      .session-preview-status {
+        margin: var(--sl-spacing-small) 0 0;
+        color: var(--console-meta-color);
+        font-size: var(--sl-font-size-small);
+      }
+
       .empty-state,
       .loading-state {
         text-align: center;
@@ -3084,6 +3132,28 @@ export class RuntimeSessionsView extends LitElement {
     });
   }
 
+  private renderListPreview() {
+    return html`
+      <div class="session-list-preview">
+        <div aria-busy="true" data-testid="sessions-list-preview">
+          <div aria-hidden="true">
+            ${Array.from(
+              { length: 4 },
+              () => html`
+                <div class="session-preview-row">
+                  <span class="session-preview-title"></span>
+                  <span class="session-preview-source"></span>
+                  <span class="session-preview-metrics"></span>
+                </div>
+              `
+            )}
+          </div>
+        </div>
+        <p class="session-preview-status" role="status">Loading sessions…</p>
+      </div>
+    `;
+  }
+
   private renderObserver(sessions: Array<Record<string, unknown>> | unknown[]) {
     return html`
       <preloop-session-observer
@@ -3949,14 +4019,7 @@ export class RuntimeSessionsView extends LitElement {
                         </div>
                       `
                     : this.loading
-                      ? html`
-                          <sl-card>
-                            <div class="loading-state">
-                              <sl-spinner></sl-spinner>
-                              <div>Loading sessions…</div>
-                            </div>
-                          </sl-card>
-                        `
+                      ? this.renderListPreview()
                       : html` ${this.renderObserver(this.observerSessions())} `
               }
             </div>
