@@ -911,8 +911,10 @@ def _publication_reason(
     return reason
 
 
-def _completion_result(message: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
-    result = message.get("result")
+def _completion_result(
+    message: Mapping[str, Any], key: str = "result"
+) -> Optional[Dict[str, Any]]:
+    result = message.get(key)
     if not isinstance(result, dict):
         return None
     try:
@@ -956,6 +958,19 @@ def validate_host_exec_completion(
             result,
         )
     return "SUCCEEDED", None, result
+
+
+def _host_agent_document(message: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Return the bounded agent document without platform or transport fields."""
+    from preloop.services.flow_artifacts import sanitize_captured_result
+    from preloop.services.flow_result_schema import PLATFORM_RESULT_KEYS
+    from preloop.services.native_result import NATIVE_CANDIDATES_KEY
+
+    document = sanitize_captured_result(_completion_result(message, "agent_result"))
+    if document is not None:
+        for key in PLATFORM_RESULT_KEYS | {NATIVE_CANDIDATES_KEY}:
+            document.pop(key, None)
+    return document
 
 
 def finalize_runner_completion(
@@ -1007,6 +1022,19 @@ def finalize_runner_completion(
         from preloop.services.host_exec_continuation import check_resumed_session
 
         status, error = check_resumed_session(status, error, result, pending)
+        if status == "SUCCEEDED" and result is not None and "agent_result" in message:
+            from preloop.services.flow_orchestrator import _result_artifact_confirmation
+
+            document = _host_agent_document(message)
+            if document is None:
+                status, error = "FAILED", "Invalid host execution agent result"
+            else:
+                if _result_artifact_confirmation(document) == "failure":
+                    status = "FAILED"
+                    error = "Agent reported an explicit failure in result.json."
+                metadata = dict(result)
+                metadata.pop("status", None)
+                result = {**document, **metadata}
         status, error, result = apply_host_publication_completion(
             status, error, result, message, pending
         )

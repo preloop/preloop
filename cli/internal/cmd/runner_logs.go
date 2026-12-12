@@ -378,6 +378,10 @@ func nativeRunnerResult(b *runnerLogBuffer, waitErr error) (map[string]any, erro
 
 // maskRunnerCredentials covers the forms commonly printed by command tools.
 func maskRunnerCredentials(text string, secrets []string) string {
+	return runnerCredentialMasker(secrets)(text)
+}
+
+func runnerCredentialMasker(secrets []string) func(string) string {
 	var forms []string
 	for _, secret := range secrets {
 		if secret == "" {
@@ -405,10 +409,12 @@ func maskRunnerCredentials(text string, secrets []string) string {
 		forms = append(forms, string(lower))
 	}
 	sort.Slice(forms, func(i, j int) bool { return len(forms[i]) > len(forms[j]) })
-	for _, form := range forms {
-		text = strings.ReplaceAll(text, form, "[REDACTED]")
+	return func(text string) string {
+		for _, form := range forms {
+			text = strings.ReplaceAll(text, form, "[REDACTED]")
+		}
+		return text
 	}
-	return text
 }
 
 // noteRequestedModel records the flow's model as observed after a successful

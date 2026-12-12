@@ -230,6 +230,12 @@ func TestHostExecAndDockerOutcomesUseDistinctProtocolsAfterLogs(t *testing.T) {
 			buffer := &runnerLogBuffer{native: native}
 			_, _ = io.WriteString(buffer, "final marker\n")
 			outcome := leasedJobOutcome{executionID: "execution", status: "SUCCEEDED", hostExec: native, profile: "native", result: map[string]any{"status": "success"}, logBuffer: buffer, evidenceUpload: "failed"}
+			if native {
+				workspace := t.TempDir()
+				prior := snapshotHostAgentResults(workspace, nil)
+				writeAgentResult(t, workspace, `{"signals":["one"]}`)
+				applyHostAgentResultFile(&outcome, workspace, nil, prior)
+			}
 			if err = writeJobOutcome(conn, outcome); err != nil {
 				t.Fatal(err)
 			}
@@ -240,6 +246,11 @@ func TestHostExecAndDockerOutcomesUseDistinctProtocolsAfterLogs(t *testing.T) {
 				}
 				complete := received[1]
 				if native {
+					document, _ := complete["agent_result"].(map[string]any)
+					signals, _ := document["signals"].([]any)
+					if len(document) != 1 || len(signals) != 1 || signals[0] != "one" {
+						t.Fatalf("missing agent document: %v", complete)
+					}
 					if complete["completion_protocol"] != "host_exec" || complete["host_exec_profile"] != "native" || complete["launch_version"] != nil {
 						t.Fatalf("native envelope=%v", complete)
 					}

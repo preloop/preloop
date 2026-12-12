@@ -7,6 +7,7 @@ import pytest
 from preloop.models.schemas.flow_runner import HostExecProfileAdvertisement
 from preloop.services.host_exec import (
     HOST_EXEC_AGENT_TYPE,
+    HOST_EXEC_MAX_RESULT_BYTES,
     finalize_runner_completion,
     host_exec_flow_error,
     host_exec_harness,
@@ -441,6 +442,68 @@ _COPILOT_LEASE = {
     "agent_type": "copilot",
     "host_exec_profile": "copilot-seat",
 }
+
+
+def test_host_agent_document_reaches_strict_schema_without_runner_status() -> None:
+    from preloop.services.flow_child_wait import completion_record
+    from preloop.services.flow_result_schema import validate_result_document
+    from preloop.services.native_result import NATIVE_CANDIDATES_KEY
+
+    message = _copilot_completion({"status": "success", "harness": "copilot_cli"})
+    message["agent_result"] = {
+        "signals": ["one"],
+        "harness": "other",
+        "session_id": "untrusted",
+        "trusted_publication": {},
+        "host_publication": {},
+        NATIVE_CANDIDATES_KEY: {},
+        "usage": {"output_tokens": 9},
+    }
+    status, error, stored = finalize_runner_completion(message, _COPILOT_LEASE)
+    assert (status, error) == ("SUCCEEDED", None)
+    assert stored == {
+        "signals": ["one"],
+        "harness": "copilot_cli",
+        "gateway_metered": False,
+    }
+    schema = {
+        "type": "object",
+        "properties": {"signals": {"type": "array"}},
+        "required": ["signals"],
+        "additionalProperties": False,
+    }
+    assert validate_result_document(stored, schema)["valid"]
+    record = completion_record(
+        SimpleNamespace(id="child", status=status, result=stored),
+        flow=SimpleNamespace(id="flow"),
+        parent_execution_id="parent",
+        root_execution_id="parent",
+    )
+    assert record["artifacts"][0]["parts"][0]["data"]["signals"] == ["one"]
+
+
+def test_host_agent_document_cannot_confirm_the_harness() -> None:
+    message = _copilot_completion({"harness": "copilot_cli"})
+    message["agent_result"] = {"status": "success"}
+    assert finalize_runner_completion(message, _COPILOT_LEASE)[0] == "FAILED"
+
+
+def test_host_agent_document_preserves_authored_status_and_failure() -> None:
+    message = _copilot_completion({"status": "success", "harness": "copilot_cli"})
+    message["agent_result"] = {"status": "reviewed", "verdict": "fail"}
+    status, _, stored = finalize_runner_completion(message, _COPILOT_LEASE)
+    assert status == "SUCCEEDED"
+    assert stored and stored["status"] == "reviewed"
+    message["agent_result"] = {"verdict": "error"}
+    assert finalize_runner_completion(message, _COPILOT_LEASE)[0] == "FAILED"
+
+
+def test_host_agent_document_respects_completion_limit() -> None:
+    message = _copilot_completion({"status": "success", "harness": "copilot_cli"})
+    message["agent_result"] = {"text": "a" * HOST_EXEC_MAX_RESULT_BYTES}
+    status, _, stored = finalize_runner_completion(message, _COPILOT_LEASE)
+    assert status == "FAILED"
+    assert stored and "text" not in stored
 
 
 def test_copilot_completion_is_marked_not_gateway_metered() -> None:
