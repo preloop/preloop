@@ -24876,6 +24876,65 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/flows/lookup:
+    get:
+      tags:
+      - Flows
+      summary: Read Flow Choices
+      description: Page visible flows with only the requested selector's binding metadata.
+      operationId: read_flow_choices_api_v1_flows_lookup_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: purpose
+        in: query
+        required: true
+        schema:
+          enum:
+          - ci
+          - chat
+          type: string
+          title: Purpose
+      - name: skip
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Skip
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 500
+          minimum: 1
+          default: 100
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/FlowChoice'
+                title: Response Read Flow Choices Api V1 Flows Lookup Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/flows/summary:
     get:
       tags:
@@ -56034,6 +56093,44 @@ components:
         A separate pool from session artifacts: this is what a checkpoint or
 
         evidence capture is admitted against.'
+    FlowChoice:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          title: Name
+        chat_alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Chat Alias
+        source_preset_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Source Preset Id
+        ci_project_ids:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Ci Project Ids
+        shared:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Shared
+      type: object
+      required:
+      - id
+      - name
+      title: FlowChoice
+      description: Selector metadata only. An absent binding means the flow is ineligible.
     FlowCommitTriggerSkip:
       properties:
         timestamp:
