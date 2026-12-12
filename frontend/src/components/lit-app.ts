@@ -177,6 +177,9 @@ export class LitApp extends LitElement {
       },
       {
         path: '/register',
+        // The guard only redirects. Returning nothing lets the router load
+        // the chunk through `component`, with its pending and retry panels.
+        component: 'register-view',
         action: async (context, commands) => {
           // Check if registration is enabled
           try {
@@ -188,8 +191,7 @@ export class LitApp extends LitElement {
           } catch (error) {
             // If we can't check, allow registration (fail open)
           }
-          await publicRouteLoaders['register-view']();
-          return commands.component('register-view');
+          return undefined;
         },
       },
       { path: '/forgot-password', component: 'forgot-password-view' },
@@ -214,14 +216,14 @@ export class LitApp extends LitElement {
       ...this.contentMarkdownRoutes(),
       {
         path: '/pricing',
-        action: async (_context, commands) => {
+        component: 'public-pricing-view',
+        action: (_context, commands) => {
           if (isSelfHosted()) return commands.redirect('/login');
           const existing = this.reuseSsrStaticWrapper('/pricing');
           if (existing) {
             return existing;
           }
-          await publicRouteLoaders['public-pricing-view']();
-          return commands.component('public-pricing-view');
+          return undefined;
         },
       },
       {

@@ -2,6 +2,7 @@ import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { router, Router, LOCATION_CHANGED } from '../router';
 import { CapabilityRouteGate } from '../lazy-routes';
+import { invalidateApiCaches } from '../api';
 
 import type { LitApp } from './lit-app';
 import { consoleRouteLoaders } from './console-route-loaders';
@@ -134,6 +135,42 @@ describe('LitApp routing', () => {
           ?.childElementCount,
       'Expected /forgot-password to load its chunk and render'
     );
+  });
+
+  it('redirects a disabled /register before fetching its chunk', async () => {
+    invalidateApiCaches();
+    fetchStub.callsFake(async () =>
+      Response.json({
+        features: { registration: false },
+        permissions: [],
+      })
+    );
+    const el = await fixture<HTMLElement>(html`<lit-app></lit-app>`);
+    Router.go('/register');
+    await waitUntil(
+      () => el.shadowRoot?.querySelector('login-view'),
+      'Expected disabled registration to land on /login'
+    );
+    expect(window.location.pathname).to.equal('/login');
+    expect(definedElements(['register-view'])).to.deep.equal([]);
+    invalidateApiCaches();
+  });
+
+  it('loads /register and a cold SaaS /pricing through their route', async () => {
+    invalidateApiCaches();
+    (window as any).BRAND_CONFIG.edition = 'saas';
+    const el = await fixture<HTMLElement>(html`<lit-app></lit-app>`);
+    for (const [path, tag] of [
+      ['/register', 'register-view'],
+      ['/pricing', 'public-pricing-view'],
+    ]) {
+      Router.go(path);
+      await waitUntil(
+        () => el.shadowRoot?.querySelector(tag)?.shadowRoot?.childElementCount,
+        `Expected ${path} to load its chunk and render`
+      );
+    }
+    invalidateApiCaches();
   });
 
   // Runs before any test that mounts the console: those leave lazy console
