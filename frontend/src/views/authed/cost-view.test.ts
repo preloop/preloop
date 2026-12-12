@@ -39,6 +39,7 @@ describe('CostView', () => {
   // lands relative to what the reader does next.
   let holdOverrideList: Promise<void> | null = null;
   // Holds the headline summary open, to see what paints before it lands.
+  let holdHealth: Promise<void> | null = null;
   let holdSummary: Promise<void> | null = null;
 
   // One override per shape worth reading: a live negotiated rate on a model
@@ -269,6 +270,7 @@ describe('CostView', () => {
           );
         }
         if (url.includes('/api/v1/cost/health')) {
+          if (holdHealth) await holdHealth;
           return new Response(JSON.stringify(healthPayload), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
@@ -809,6 +811,85 @@ describe('CostView', () => {
       '[role="status"][aria-busy="true"]'
     );
     expect(loading).to.exist;
+  });
+
+  it('lets the first tab selection steer the breakdown while totals load', async () => {
+    let release!: () => void;
+    holdSummary = new Promise<void>((resolve) => (release = resolve));
+    const element = await fixture<CostView>(html`<cost-view></cost-view>`);
+    const root = element.shadowRoot!;
+    const tabs = root.querySelector('sl-tab-group');
+    const healthCalls = () =>
+      fetchStub
+        .getCalls()
+        .filter(({ args }) => String(args[0]).includes('/cost/health'));
+    try {
+      expect(tabs).to.exist;
+      await waitUntil(() => healthCalls().length === 1);
+      root
+        .querySelector('sl-tab[panel=models]')!
+        .dispatchEvent(
+          new MouseEvent('click', { bubbles: true, composed: true })
+        );
+      await waitUntil(
+        () => new URLSearchParams(location.search).get('tab') === 'models'
+      );
+      expect(costUrls()).to.have.length(1);
+      expect(root.querySelector('[aria-label="Cost summary metrics"]')).not.to
+        .exist;
+      expect(root.querySelector('[data-section="models"][aria-busy=true]')).to
+        .exist;
+    } finally {
+      release();
+    }
+    await waitUntil(() => element['loadedTabs'].has('models'));
+    expect(root.querySelector('sl-tab-group')).to.equal(tabs);
+    expect(healthCalls()).to.have.length(1);
+    expect(costUrls().some((url) => url.includes('breakdown=models'))).to.be
+      .true;
+    expect(costUrls().some((url) => url.includes('projection=attribution'))).to
+      .be.false;
+  });
+
+  it('shares only pending account health across range changes without holding totals', async () => {
+    let release!: () => void;
+    holdHealth = new Promise<void>((resolve) => (release = resolve));
+    healthPayload = {
+      checks: [
+        {
+          key: 'token_details_normalized',
+          status: 'warn',
+          detail: 'Check totals',
+        },
+      ],
+    };
+    const element = await fixture<CostView>(html`<cost-view></cost-view>`);
+    const changeRange = async (value: string) => {
+      element
+        .shadowRoot!.querySelector('time-range-select')!
+        .dispatchEvent(new CustomEvent('range-change', { detail: { value } }));
+      await settled(element);
+    };
+    const healthCalls = () =>
+      fetchStub
+        .getCalls()
+        .filter(({ args }) => String(args[0]).includes('/cost/health'));
+    try {
+      await settled(element);
+      await changeRange('last-7');
+      expect(healthCalls()).to.have.length(1);
+      expect(
+        element.shadowRoot!.querySelector('[aria-label="Cost summary metrics"]')
+      ).to.exist;
+    } finally {
+      holdHealth = null;
+      release();
+    }
+    await waitUntil(() =>
+      element.shadowRoot!.querySelector('[aria-label="Accounting health"]')
+    );
+    await changeRange('last-30');
+    expect(healthCalls()).to.have.length(2);
   });
 
   it('paints the spend chart while the headline summary is still loading', async () => {
@@ -2751,6 +2832,12 @@ describe('CostView', () => {
     window.history.replaceState({}, '', digestUrl);
     const element = await fixture<CostView>(html`<cost-view></cost-view>`);
     await settled(element);
+    expect(element.shadowRoot?.querySelector('sl-tab-group')).not.to.exist;
+    expect(
+      fetchStub
+        .getCalls()
+        .some(({ args }) => String(args[0]).includes('/cost/health'))
+    ).to.be.false;
     expect(costUrls()).to.have.length(0);
     expect(
       element.shadowRoot?.querySelector('[aria-label="Cost summary metrics"]')
