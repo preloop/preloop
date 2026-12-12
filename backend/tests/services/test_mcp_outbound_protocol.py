@@ -146,6 +146,27 @@ def install_peer(monkeypatch: pytest.MonkeyPatch, peer: Peer) -> MCPClient:
 
 
 @pytest.mark.asyncio
+async def test_list_tools_on_query_selected_transport(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The provider selects the tool list using the query on every MCP request."""
+
+    class SplitPeer(Peer):
+        def respond(self, request: httpx.Request) -> httpx.Response:
+            if request.url.params.get("split_writes") != "true":
+                return httpx.Response(404)
+            return super().respond(request)
+
+    peer = SplitPeer()
+    default = install_peer(monkeypatch, peer)
+    split = MCPClient(default.url + "?split_writes=true")
+    assert split.config_fingerprint != default.config_fingerprint
+    await split.connect()
+    assert [tool.name for tool in await split.list_tools()] == ["echo"]
+    assert "tools/list" in peer.methods
+
+
+@pytest.mark.asyncio
 async def test_modern_peer_uses_discovery_and_per_request_headers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

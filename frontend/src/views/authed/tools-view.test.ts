@@ -223,6 +223,57 @@ describe('ToolsView (approvals + conditions)', () => {
     invalidateApiCaches();
   });
 
+  it('loads client activity and tool set bindings when the clients tab opens', async () => {
+    const origin = location.href;
+    try {
+      fetchStub.withArgs(sinon.match(/connected-mcp-clients$/)).callsFake(
+        async () =>
+          new Response(
+            JSON.stringify([
+              {
+                client_name: 'Sample client',
+                user_name: 'Test member',
+                client_id: 'sample client',
+                user_id: 'member',
+                tool_calls: 3,
+                tool_set_id: 'set-1',
+              },
+            ])
+          )
+      );
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() =>
+        el.shadowRoot!.querySelector('sl-tab[panel="clients"]')
+      );
+      (
+        el.shadowRoot!.querySelector('sl-tab[panel="clients"]') as HTMLElement
+      ).click();
+      await waitUntil(() =>
+        el
+          .shadowRoot!.querySelector('connected-mcp-clients')
+          ?.shadowRoot?.querySelector('tbody tr')
+      );
+      const panel = el.shadowRoot!.querySelector(
+        'connected-mcp-clients'
+      )!.shadowRoot!;
+      expect(location.search).to.include('tab=clients');
+      expect(panel.querySelector('tbody tr')!.textContent).to.include(
+        'Sample client'
+      );
+      expect(panel.querySelector('tool-set-binding')).to.have.property(
+        'value',
+        'set-1'
+      );
+      expect(panel.querySelector('tool-set-binding')).to.have.property(
+        'path',
+        '/clients/member/sample%20client'
+      );
+      expect(panel.querySelector('.count')!.textContent).to.equal('3');
+    } finally {
+      history.replaceState(null, '', origin);
+    }
+  });
+
   for (const [stage, message] of [
     [
       'token_exchange',

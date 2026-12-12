@@ -6,15 +6,7 @@ import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/details/details.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
-import {
-  createApiKey,
-  listConnectedMcpClients,
-  revokeMcpClient,
-  type ConnectedMcpClient,
-} from '../api';
-import './tool-set-binding';
-import { toolSetRequest, type ToolSet } from '../services/tool-sets';
-import { confirmDialog } from './confirm-dialog';
+import { createApiKey } from '../api';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import { cliInstallCommand } from '../utils/cli-install';
 import { randomUuid } from '../utils/random-uuid';
@@ -94,6 +86,9 @@ export class MCPSetupDialog extends LitElement {
         white-space: pre-wrap;
         overflow-wrap: anywhere;
       }
+      a {
+        color: var(--sl-color-primary-700);
+      }
       .scope {
         max-width: 18rem;
         margin-block: var(--sl-spacing-medium);
@@ -112,74 +107,20 @@ export class MCPSetupDialog extends LitElement {
     `,
   ];
   @property() setSlug = '';
-  @state() private sets: ToolSet[] | null = null;
   @property({ type: Boolean }) open = false;
   @state() private client: McpSetupClientId = 'claude-code';
   @state() private scope: ClaudeMcpScope = 'project';
   @state() private key = '';
   @state() private pending = false;
   @state() private error = '';
-  @state() private connections: ConnectedMcpClient[] | null = null;
-  @state() private connectionError = '';
-  @state() private revoking = false;
-
-  private async loadConnections() {
-    const generation = this.generation;
-    this.connections = null;
-    this.connectionError = '';
-    try {
-      const [clients, sets] = await Promise.all([
-        listConnectedMcpClients(),
-        toolSetRequest<ToolSet[]>().catch(() => null),
-      ]);
-      if (generation === this.generation) this.sets = sets;
-      if (generation === this.generation) this.connections = clients;
-    } catch {
-      if (generation === this.generation)
-        this.connectionError = 'Could not load connected clients.';
-    }
-  }
-
-  private async revoke(client: ConnectedMcpClient) {
-    if (this.revoking) return;
-    if (
-      !(await confirmDialog({
-        title: 'Revoke this connection?',
-        message: `${client.client_name || 'This client'} will need to sign in again as ${client.user_name} to call tools.`,
-        confirmLabel: 'Revoke connection',
-        variant: 'danger',
-      }))
-    )
-      return;
-    this.revoking = true;
-    try {
-      await revokeMcpClient(client);
-      await this.loadConnections();
-    } catch {
-      this.connectionError = 'Could not revoke the client. Try again.';
-    } finally {
-      this.revoking = false;
-    }
-  }
-
   private generation = 0;
 
   protected willUpdate(changed: Map<PropertyKey, unknown>) {
     if (changed.has('open') && !this.open) {
       this.generation++;
-      this.connections = null;
-      this.connectionError = '';
       this.key = '';
       this.error = '';
       this.pending = false;
-    } else if (
-      changed.has('open') &&
-      this.open &&
-      this.shadowRoot?.querySelector(
-        'sl-details[summary="Connected clients"][open]'
-      )
-    ) {
-      void this.loadConnections();
     }
   }
 
@@ -332,56 +273,22 @@ export class MCPSetupDialog extends LitElement {
               </sl-details>`
         }
       </section>
-      <sl-details
-        summary="Connected clients"
-        @sl-show=${(event: Event) => {
-          if (event.target === event.currentTarget) void this.loadConnections();
-        }}
-      >
-        ${this.connectionError ? html`<p role="alert">${this.connectionError}</p>` : nothing}
-        ${
-          this.connections === null
-            ? this.connectionError
-              ? nothing
-              : html`<p role="status">Loading clients…</p>`
-            : this.connections.length
-              ? html`<p>Activity counts from the first observed use.</p>
-                  ${this.connections.map(
-                    (client) =>
-                      html`<section>
-                        <h3>${client.client_name || 'MCP client'}</h3>
-                        <label
-                          >Tool set
-                          <tool-set-binding
-                            .sets=${this.sets}
-                            .value=${client.tool_set_id || ''}
-                            .path=${'/clients/' + encodeURIComponent(client.user_id) + '/' + encodeURIComponent(client.client_id)}
-                            @binding-changed=${(e: CustomEvent<string>) => {
-                              client.tool_set_id = e.detail || null;
-                            }}
-                          ></tool-set-binding
-                        ></label>
-                        <p>Signed in as ${client.user_name}</p>
-                        <p>
-                          First use:
-                          ${client.first_use ? new Date(client.first_use).toLocaleString() : 'Unobserved'}
-                          · Last use:
-                          ${client.last_use ? new Date(client.last_use).toLocaleString() : 'Unobserved'}
-                          · Tool calls: ${client.tool_calls}
-                        </p>
-                        <sl-button
-                          size="small"
-                          variant="danger"
-                          outline
-                          ?disabled=${this.revoking}
-                          @click=${() => this.revoke(client)}
-                          >Revoke</sl-button
-                        >
-                      </section>`
-                  )}`
-              : html`<p>No signed-in clients.</p>`
-        }
-      </sl-details>
+      <p>
+        <a
+          href="/console/tools?tab=clients"
+          @click=${(event: MouseEvent) => {
+            if (
+              !event.metaKey &&
+              !event.ctrlKey &&
+              !event.shiftKey &&
+              !event.altKey
+            ) {
+              this.dispatchEvent(new CustomEvent('close'));
+            }
+          }}
+          >Manage connected clients</a
+        >
+      </p>
       <sl-details summary="Full onboarding with the Preloop CLI">
         <p>
           Set up tools, model budgets, and supported approval hooks and console

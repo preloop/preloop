@@ -219,6 +219,8 @@ servers:
     description: Product analytics, feature flags and experiments.
     url: https://mcp.posthog.com/mcp
     auth_type: oauth
+    endpoint_options:
+      Separate read and write tools: https://mcp.posthog.com/mcp?split_writes=true
     suggested_prefix: posthog
     docs_url: https://posthog.com/docs/model-context-protocol
     match:

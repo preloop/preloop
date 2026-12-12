@@ -267,6 +267,78 @@ describe('PoliciesView', () => {
     }
   });
 
+  it('lets a call draft match part of a long string and opt into full object equality', async () => {
+    const original = location.href;
+    history.replaceState(null, '', '?from_approval=call-1');
+    const code = 'x'.repeat(4999) + '\n';
+    const options = Object.fromEntries(
+      Array.from({ length: 40 }, (_, i) => [
+        `key_${i}`,
+        { nested: { value: i } },
+      ])
+    );
+    try {
+      fetchStub = createFetchStub({
+        tools: [{ ...sampleTool, config_id: 'cfg-1' }],
+        approval: {
+          id: 'call-1',
+          tool_name: sampleTool.name,
+          tool_configuration_id: 'cfg-1',
+          tool_args: { code, options, count: 0 },
+        },
+      });
+      const el = await fixture<PoliciesView>(
+        html`<policies-view></policies-view>`
+      );
+      const root = el.shadowRoot!;
+      await waitUntil(() => root.querySelector('.call-argument'));
+      const [codeRow, objectRow] = root.querySelectorAll('.call-argument');
+      const condition = () =>
+        (
+          root.querySelector(
+            '[aria-label="Policy expression"]'
+          ) as HTMLTextAreaElement
+        ).value;
+      expect(condition()).to.equal('args["count"] == 0');
+      expect(
+        codeRow.querySelector('summary code')!.textContent!.length
+      ).to.be.lessThan(150);
+      expect(
+        objectRow.querySelector('summary code')!.textContent!.length
+      ).to.be.lessThan(150);
+      (codeRow.querySelector('summary') as HTMLElement).click();
+      expect(codeRow.querySelector('details')!.open).to.equal(true);
+      expect(codeRow.querySelector('pre')!.textContent).to.equal(code);
+      const body = root
+        .querySelector('.rule-dialog')!
+        .shadowRoot!.querySelector('[part="body"]')!;
+      expect(body.scrollWidth).to.be.at.most(body.clientWidth + 1);
+      expect(body.scrollHeight).to.be.greaterThan(body.clientHeight);
+      for (const row of [codeRow, objectRow]) {
+        const check = row.querySelector('sl-checkbox')!;
+        expect(check.checked).to.equal(false);
+        check.checked = true;
+        check.dispatchEvent(new Event('sl-change'));
+      }
+      await el.updateComplete;
+      const select = codeRow.querySelector('sl-select')!;
+      for (const op of ['contains', 'startsWith']) {
+        select.value = op;
+        select.dispatchEvent(new Event('sl-change'));
+        await el.updateComplete;
+        const text = codeRow.querySelector('sl-textarea')!;
+        text.value = 'part"\n';
+        text.dispatchEvent(new Event('sl-input'));
+        await el.updateComplete;
+        expect(condition()).to.equal(
+          `args["code"].${op}(${JSON.stringify(text.value)}) && args["options"] == ${JSON.stringify(options)} && args["count"] == 0`
+        );
+      }
+    } finally {
+      history.replaceState(null, '', original);
+    }
+  });
+
   it('requires the originating native configuration even if an MCP tool has the same name', async () => {
     const original = location.href;
     history.replaceState(null, '', '?from_approval=call-1');

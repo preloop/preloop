@@ -151,6 +151,7 @@ class CatalogServer(BaseModel):
     auth_note: Optional[str] = None
     bearer_auth_note: Optional[str] = None
     docs_url: str
+    endpoint_options: dict[str, str] = Field(default_factory=dict)
     match: CatalogMatch = Field(default_factory=CatalogMatch)
     starter_rules: List[CatalogStarterRule] = Field(default_factory=list)
     hints: List[CatalogHint] = Field(default_factory=list)
