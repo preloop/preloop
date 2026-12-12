@@ -1,17 +1,16 @@
 """Live provider authority and idempotent external effects for issue lifecycles."""
 
 import asyncio
-from contextlib import asynccontextmanager
-from contextvars import ContextVar
-from collections.abc import AsyncIterator
-from dataclasses import dataclass
-from hashlib import sha256
 import ipaddress
 import json
 import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from hashlib import sha256
 from typing import Any, Protocol
 from urllib.parse import urlparse
-
 
 PUBLICATION_TIMEOUT_SECONDS = 8.0
 PUBLICATION_MAX_REQUESTS = 128
@@ -143,6 +142,9 @@ class GitHubRequests(Protocol):
 class GitHubLifecycleProvider:
     """GitHub adapter. Unknown/truncated authority fails closed."""
 
+    _CHECK_RUN_PAGE_SIZE = 100
+    _CHECK_RUN_MAX_PAGES = 10
+
     def __init__(self, client: GitHubRequests, repository: str) -> None:
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
             raise ValueError("invalid_lifecycle_repository")
@@ -204,19 +206,19 @@ class GitHubLifecycleProvider:
         )
 
     async def merged_links(self, number: int) -> list[MergeLink]:
-        """Require a closing commit tied to a provider-linked merged PR.
-
-        A completed/manual close with no closing commit never qualifies.
-        Linked PRs are reloaded rather than trusting webhook body text.
-        """
+        """Return merged PRs backed by GitHub's closing evidence."""
         snapshot = await self.issue(number)
         if snapshot.state != "closed":
             return []
         timeline = await self._pages(f"{self.root}/issues/{number}/timeline")
         closes = [item for item in timeline if item.get("event") == "closed"]
-        if not closes or not closes[-1].get("commit_id"):
+        if not closes:
             return []
-        closing_sha = closes[-1]["commit_id"]
+        closing_sha = closes[-1].get("commit_id", "")
+        if closing_sha is None:
+            return await self._merged_closer(number, timeline)
+        if not closing_sha:
+            return []
         numbers = set()
         for item in timeline:
             source = (item.get("source") or {}).get("issue") or {}
@@ -252,6 +254,136 @@ class GitHubLifecycleProvider:
         # Audit the final closing revision once, retaining all linked merged
         # contributions in its evidence envelope.
         return sorted(links, key=lambda link: link.sha == closing_sha)
+
+    async def _merged_closer(
+        self, number: int, timeline: list[dict[str, Any]]
+    ) -> list[MergeLink]:
+        """Verify the PR explicitly recorded by the latest issue close."""
+        state_changes = [
+            item for item in timeline if item.get("event") in {"closed", "reopened"}
+        ]
+        latest = state_changes[-1]
+        closed_at = latest.get("created_at")
+        # Both APIs return UTC timestamps in the same format. A tied state
+        # change leaves the fallback without an unambiguous close.
+        if (
+            latest["event"] != "closed"
+            or not isinstance(closed_at, str)
+            or not closed_at
+            or any(
+                not isinstance(timestamp, str) or timestamp >= closed_at
+                for timestamp in (item.get("created_at") for item in state_changes[:-1])
+            )
+        ):
+            return []
+
+        owner, repository = self.repository.split("/")
+        result = await self._request(
+            "POST",
+            "/graphql",
+            data={
+                "query": """
+                    query IssueCloser(
+                      $owner: String!, $repository: String!, $number: Int!
+                    ) {
+                      repository(owner: $owner, name: $repository) {
+                        nameWithOwner
+                        issue(number: $number) {
+                          number
+                          state
+                          closedAt
+                          timelineItems(
+                            last: 2, itemTypes: [CLOSED_EVENT, REOPENED_EVENT]
+                          ) {
+                            nodes {
+                              __typename
+                              ... on ReopenedEvent { createdAt }
+                              ... on ClosedEvent {
+                                id
+                                createdAt
+                                closer {
+                                  __typename
+                                  ... on PullRequest {
+                                    number
+                                    repository { nameWithOwner }
+                                    merged
+                                    mergedAt
+                                    mergeCommit { oid }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                """,
+                "variables": {
+                    "owner": owner,
+                    "repository": repository,
+                    "number": number,
+                },
+            },
+        )
+        if not isinstance(result, dict) or result.get("errors"):
+            return []
+        repo_name = self.repository.casefold()
+        try:
+            repo = result["data"]["repository"]
+            issue = repo["issue"]
+            nodes = issue["timelineItems"]["nodes"]
+            if (
+                str(repo["nameWithOwner"]).casefold() != repo_name
+                or issue["number"] != number
+                or issue["state"] != "CLOSED"
+                or issue["closedAt"] != closed_at
+                or not isinstance(nodes, list)
+                or not 1 <= len(nodes) <= 2
+                or (len(nodes) == 2 and nodes[0]["createdAt"] >= closed_at)
+            ):
+                return []
+            event = nodes[-1]
+            if (
+                event["__typename"] != "ClosedEvent"
+                or event["createdAt"] != closed_at
+                or (latest.get("node_id") and latest["node_id"] != event["id"])
+            ):
+                return []
+            closer = event["closer"]
+            pr_number = closer["number"]
+            sha = closer["mergeCommit"]["oid"]
+            merged_at = closer["mergedAt"]
+            if (
+                closer["__typename"] != "PullRequest"
+                or str(closer["repository"]["nameWithOwner"]).casefold() != repo_name
+                or type(pr_number) is not int
+                or pr_number <= 0
+                or closer["merged"] is not True
+                or not isinstance(merged_at, str)
+                or not merged_at
+                or merged_at > closed_at
+                or not isinstance(sha, str)
+                or not re.fullmatch(r"[0-9a-f]{40}", sha)
+            ):
+                return []
+        except (KeyError, TypeError):
+            return []
+
+        pr = await self._request("GET", f"{self.root}/pulls/{pr_number}")
+        try:
+            if (
+                pr["number"] == pr_number
+                and pr["merged"] is True
+                and pr["merged_at"] == merged_at
+                and pr["merge_commit_sha"] == sha
+                and str(pr["base"]["repo"]["full_name"]).casefold() == repo_name
+                and isinstance(pr["html_url"], str)
+                and pr["html_url"]
+            ):
+                return [MergeLink(pr_number, sha, pr["html_url"])]
+        except (KeyError, TypeError):
+            return []
+        return []
 
     async def require_ready_label(self, label: str) -> None:
         """Require an existing repository label; never create project vocabulary."""
@@ -342,19 +474,43 @@ class GitHubLifecycleProvider:
         return result["html_url"]
 
     async def _check_runs(self, sha: str) -> list[dict[str, Any]]:
-        """Normalize one bounded GitHub check-run read at the pinned SHA."""
-        raw = await self._request(
-            "GET", f"{self.root}/commits/{sha}/check-runs", params={"per_page": 100}
-        )
-        listed = raw.get("check_runs") or []
-        if int(raw.get("total_count") or 0) > len(listed):
+        """Normalize a complete, bounded check-run list at the pinned SHA."""
+        page_size = self._CHECK_RUN_PAGE_SIZE
+        total = None
+        listed: dict[int, dict[str, Any]] = {}
+        for page in range(1, self._CHECK_RUN_MAX_PAGES + 1):
+            raw = await self._request(
+                "GET",
+                f"{self.root}/commits/{sha}/check-runs",
+                params={"per_page": page_size, "page": page},
+            )
+            count = raw.get("total_count")
+            batch = raw.get("check_runs")
+            if (
+                type(count) is not int
+                or not 0 <= count <= self._CHECK_RUN_MAX_PAGES * page_size
+                or (total is not None and count != total)
+                or not isinstance(batch, list)
+                or len(batch) != min(page_size, count - len(listed))
+            ):
+                raise ValueError("check_runs_truncated")
+            total = count
+            for run in batch:
+                run_id = run["id"]
+                if type(run_id) is not int or run_id in listed:
+                    raise ValueError("check_runs_truncated")
+                listed[run_id] = run
+            if len(listed) == total:
+                break
+        else:
             raise ValueError("check_runs_truncated")
+
         checks: list[dict[str, Any]] = []
-        for run in listed:
+        for run_id, run in listed.items():
             output = run.get("output") or {}
             checks.append(
                 {
-                    "id": f"check:{run['id']}",
+                    "id": f"check:{run_id}",
                     "name": str(run.get("name") or "")[:EVIDENCE_TEXT_LIMIT],
                     "status": run.get("status"),
                     "conclusion": run.get("conclusion"),
