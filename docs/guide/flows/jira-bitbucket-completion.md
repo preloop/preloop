@@ -15,6 +15,9 @@ synced repository UUID, `MERGED` and full merge hash, never source head.
 No selection by recency. Missing, ambiguous or unreadable authority means
 no dispatch; repair the link or access and reconcile. Merge before closing;
 a later Bitbucket event alone does not dispatch an audit.
+Transport failures reading the issue, links or PR leave the audit unpublished.
+Retry the delivery or use `POST /api/v1/issues/{issue_id}/lifecycle/audit/reconcile`
+after access recovers. No retry timer runs before a merge is established.
 
 An issue editor (`edit_issues`) reads the lifecycle revision with
 `GET /api/v1/issues/{issue_id}/lifecycle` (`view_issues`) and submits a
@@ -23,13 +26,16 @@ the same path plus `/refine` before closure. Automated refinement is disabled
 for this adapter. Resolve dependencies and decisions first. Use unique stable
 IDs and observable outcomes, e.g.
 `{"id":"persist","outcome":"The saved theme survives restart","verification":"check:restart-theme"}`.
-The verification value names a dedicated trusted CI status key. Restrict
+The verification value names a dedicated trusted CI status key (1–74 ASCII
+letters, digits or `_.:-`). Refinement rejects other verification formats and
+deployment-required criteria. Restrict
 status writers and Jira link editors; these records are not signed attestations.
 Only use jobs whose success actually asserts the stated outcome. Generic
 build success is not acceptance. Missing criteria are not inferred.
 
 Collect statuses from the bound repository at the exact merge commit.
-Require a successful matching check, cited by ID with an observation in the
+Require a successful matching check both at dispatch and at the final live
+recheck (`runtime_evidence.completion`), cited by ID with an observation in the
 independent result. Code/test prose alone cannot pass. Missing, inaccessible,
 pending, failed or mismatched proof stays unknown (unverified if none met).
 Deployments need separate verification. Store the contract, PR, revision,

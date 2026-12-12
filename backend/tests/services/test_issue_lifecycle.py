@@ -1778,6 +1778,8 @@ def audit_assessments(service: IssueLifecycleService) -> list[models.Assessment]
         "wrong_tracker",
         "data_center",
         "missing_hash",
+        "overwritten",
+        "retry",
     ],
 )
 async def test_jira_bitbucket_completion_replay(
@@ -1894,9 +1896,12 @@ async def test_jira_bitbucket_completion_replay(
     )
     jira._site_is_atlassian_cloud.return_value = case != "data_center"
     jira._adf_to_plain_text = JiraTracker._adf_to_plain_text
+    link_outage = case == "retry"
 
     async def read(method: str, endpoint: str, **kwargs: Any) -> Any:
         assert method == "GET" and kwargs["api_version"] == "3"
+        if link_outage and endpoint.endswith("remotelink"):
+            raise httpx.ReadTimeout("sensitive")
         return {"issue/APP-12": raw, "issue/1001/remotelink": links}[endpoint]
 
     jira._make_request.side_effect = read
@@ -1959,6 +1964,17 @@ async def test_jira_bitbucket_completion_replay(
         ],
     )
     duplicate = contract.model_copy(update={"criteria": contract.criteria * 2})
+    if case == "verified":
+        for invalid in (
+            {"deployment_required": True},
+            {"verification": "manual"},
+            {"verification": "check:"},
+        ):
+            unsupported = contract.criteria[0].model_copy(update=invalid)
+            with pytest.raises(ValueError, match="jira_requires_verifiable_criteria"):
+                await service.refine(
+                    contract.model_copy(update={"criteria": [unsupported]})
+                )
     with pytest.raises(ValueError, match="jira_requires_unique_acceptance_criteria"):
         await service.refine(duplicate)
     assert not (await service.refine(contract))["blockers"]
@@ -1992,6 +2008,11 @@ async def test_jira_bitbucket_completion_replay(
     async def replay() -> Any:
         return await trigger._start_flow_execution(flow, event, None)
 
+    if case == "retry":
+        with pytest.raises(ValueError, match="merge_authority_unavailable"):
+            await service.schedule_audit(flow, AsyncMock())
+        assert service._get("merge_audit", SHA) is None
+        link_outage = False
     execution = await replay()
     if case in {
         "ambiguous",
@@ -2044,18 +2065,32 @@ async def test_jira_bitbucket_completion_replay(
     ]
     if case == "relinked":
         links.clear()
+    if case == "overwritten":
+        status["state"] = "FAILED"
     execution = crud_flow_execution.update(
         db,
         db_obj=execution,
         obj_in=FlowExecutionUpdate(status="SUCCEEDED", result=result),
     )
+    if case == "retry":
+        link_outage = True
+        db.commit()
+        with pytest.raises(ValueError, match="merge_authority_unavailable"):
+            await service.finish_audit(execution)
+        assert service._get("merge_audit", SHA).state == "queued"
+        assert not audit_assessments(service)
+        link_outage = False
     await lifecycle_execution_finished(db, execution, flow)
     await lifecycle_execution_finished(db, execution, flow)
     (assessment,) = audit_assessments(service)
     assert assessment.flow_execution_id == execution.id
     assert assessment.purpose_verdict == (
-        "covered" if case == "verified" else "unverified"
+        "covered" if case in {"verified", "retry"} else "unverified"
     )
+    if case == "overwritten":
+        runtime = assessment.evidence["runtime"]
+        assert runtime["checks"][0]["conclusion"] == "SUCCESSFUL"
+        assert runtime["completion"]["checks"][0]["conclusion"] == "FAILED"
     assert "sensitive" not in str(assessment.evidence)
     assert assessment.evidence["runtime"]["repository_uuid"] == repo_id
     assert assessment.evidence["comment_url"] is None

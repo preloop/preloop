@@ -22,10 +22,10 @@ _PR = re.compile(
     r"https://bitbucket\.org/([\w.-]+/[\w.-]+)/pull-requests/([1-9][0-9]{0,17})/?",
     re.ASCII,
 )
+_CHECK_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,74}")
+_TRANSPORT_ERRORS = (TrackerError, httpx.HTTPError, TimeoutError)
 _READ_ERRORS = (
-    TrackerError,
-    httpx.HTTPError,
-    TimeoutError,
+    *_TRANSPORT_ERRORS,
     ValueError,
     KeyError,
     TypeError,
@@ -47,6 +47,17 @@ class JiraBitbucketAudit:
     repository_id: UUID
     bound_project_id: str
 
+    @staticmethod
+    def supports(criterion: Criterion) -> bool:
+        """Accept only criteria that this merge-time provider can prove."""
+        prefix, separator, key = criterion.verification.partition(":")
+        return (
+            not criterion.deployment_required
+            and prefix == "check"
+            and separator == ":"
+            and _CHECK_KEY.fullmatch(key) is not None
+        )
+
     def matches(
         self, data: dict[str, Any], current: IssueSnapshot, merge: MergeLink
     ) -> bool:
@@ -67,15 +78,21 @@ class JiraBitbucketAudit:
         current: IssueSnapshot,
         criteria: dict[str, Criterion],
         evidence: dict[str, CriterionEvidence],
-    ) -> None:
+    ) -> dict[str, Any]:
         """Require both a still-authoritative merge and dedicated runtime proof."""
         links = await self.merged_links(self.key)
         valid = len(links) == 1 and self.matches(data, current, links[0])
-        successful = {
-            check["id"]
-            for check in data["runtime_evidence"]["checks"]
-            if check["conclusion"] == "SUCCESSFUL"
-        }
+        queued = data["runtime_evidence"]
+        latest = await self.check_evidence(data["merge_sha"]) if valid else None
+
+        def successes(bundle: dict[str, Any]) -> set[str]:
+            return {
+                check["id"]
+                for check in bundle["checks"]
+                if check["conclusion"] == "SUCCESSFUL"
+            }
+
+        successful = successes(queued) & successes(latest) if latest else set()
         for key, item in evidence.items():
             expected = criteria[key].verification
             if not valid:
@@ -88,6 +105,7 @@ class JiraBitbucketAudit:
             ):
                 item.verdict = "unknown"
                 item.reason = "Missing successful acceptance check or observation."
+        return {**queued, "completion": latest}
 
     async def issue(self, number: int | str) -> IssueSnapshot:
         """Reject moved, recycled or cross-project Jira keys."""
@@ -154,6 +172,8 @@ class JiraBitbucketAudit:
             ):
                 return []
             return [MergeLink(pr_id, sha, url)]
+        except _TRANSPORT_ERRORS as exc:
+            raise ValueError("merge_authority_unavailable") from exc
         except _READ_ERRORS:
             return []
 
@@ -177,7 +197,7 @@ class JiraBitbucketAudit:
                 key = status["key"]
                 state = status["state"]
                 if (
-                    not re.fullmatch(r"[A-Za-z0-9_.:-]{1,74}", key)
+                    not _CHECK_KEY.fullmatch(key)
                     or key in checks
                     or status.get("commit", {}).get("hash", sha) != sha
                 ):

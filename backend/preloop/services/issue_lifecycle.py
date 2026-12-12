@@ -212,6 +212,8 @@ class IssueLifecycleService:
             ids = [item.id for item in contract.criteria]
             if not ids or len(ids) != len(set(ids)):
                 raise ValueError("jira_requires_unique_acceptance_criteria")
+            if not all(self.provider.supports(item) for item in contract.criteria):
+                raise ValueError("jira_requires_verifiable_criteria")
             if (
                 contract.dependencies
                 or contract.blocking_decisions
@@ -874,10 +876,11 @@ class IssueLifecycleService:
             evidence = {item.criterion_id: item for item in result.criteria}
             if len(evidence) != len(result.criteria) or set(evidence) != set(criteria):
                 raise ValueError("audit_acceptance_coverage_mismatch")
-            supplied = runtime_evidence_ids(row.data.get("runtime_evidence"))
+            runtime = row.data.get("runtime_evidence")
+            supplied = runtime_evidence_ids(runtime)
             current = await self.provider.issue(self.number)
             if isinstance(self.provider, JiraBitbucketAudit):
-                await self.provider.verify_criteria(
+                runtime = await self.provider.verify_criteria(
                     row.data, current, criteria, evidence
                 )
                 result.follow_ups = []
@@ -931,6 +934,7 @@ class IssueLifecycleService:
             data = {
                 **row.data,
                 "verdict": verdict,
+                "runtime_evidence": runtime,
                 "evidence": result.model_dump(),
                 "follow_ups": follow_ups,
                 "deployment_verification": {
