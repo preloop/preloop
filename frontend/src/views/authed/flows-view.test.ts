@@ -155,7 +155,7 @@ describe('FlowsView', () => {
     }
   });
 
-  it('paints saved flow rows and drops them on permission refusal', async () => {
+  it('labels a partial saved flow list and clears it when retry is refused', async () => {
     localStorage.setItem('preloop.flows.view_mode', 'list');
     const flow = {
       id: 'flow-1',
@@ -176,7 +176,7 @@ describe('FlowsView', () => {
     const denied = new Promise<void>((resolve) => {
       release = resolve;
     });
-    let revalidating = false;
+    let refreshStatus: 500 | 403 | null = null;
     fetchStub = sinon
       .stub(window, 'fetch')
       .callsFake(async (input: RequestInfo | URL) => {
@@ -191,11 +191,19 @@ describe('FlowsView', () => {
           );
         }
         if (url.pathname === '/api/v1/flows/summary') {
-          if (revalidating) {
+          if (refreshStatus) {
             await denied;
-            return new Response('{}', { status: 403 });
+            return new Response('{}', { status: refreshStatus });
           }
-          return new Response(JSON.stringify([flow]));
+          return new Response(
+            JSON.stringify(
+              Array.from({ length: 31 }, (_, index) => ({
+                ...flow,
+                id: `flow-${index}`,
+                name: `Saved flow ${index}`,
+              }))
+            )
+          );
         }
         return new Response('[]');
       });
@@ -213,16 +221,31 @@ describe('FlowsView', () => {
     ).to.not.contain('do not persist this');
     first.remove();
 
-    revalidating = true;
+    refreshStatus = 500;
     const second = await fixture<FlowsView>(html`<flows-view></flows-view>`);
     try {
       await waitUntil(() =>
         second.shadowRoot?.textContent?.includes('Showing saved flows')
       );
       expect(second.shadowRoot?.textContent).to.contain('Saved flow');
+      expect(second.shadowRoot?.textContent).to.contain(
+        '30 shown · 30 saved of 31 flows'
+      );
     } finally {
       release();
     }
+    await waitUntil(() =>
+      second.shadowRoot?.textContent?.includes(
+        'Showing saved flows. Refresh failed.'
+      )
+    );
+    expect(second.shadowRoot?.textContent).to.contain('30 saved of 31 flows');
+    refreshStatus = 403;
+    const retry = Array.from(
+      second.shadowRoot!.querySelectorAll('sl-button')
+    ).find((button) => button.textContent?.trim() === 'Try again');
+    expect(retry).to.exist;
+    retry!.click();
     await waitUntil(() =>
       second.shadowRoot?.textContent?.includes('Could not load your flows')
     );

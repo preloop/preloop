@@ -513,6 +513,13 @@ def _build_cost_summary(
         )
         result = CostAnalyticsSummaryResponse.model_validate(summary.model_dump())
         if projection == "headline":
+            result.has_imported_usage = crud_api_usage.has_imported_usage(
+                db,
+                account_id=str(account.id),
+                start_date=summary.period_start,
+                end_date=summary.period_end,
+                runtime_principal_id=runtime_principal_id,
+            )
             result.price_catalog = _price_catalog_info()
             return result
         start_date, end_date = summary.period_start, summary.period_end

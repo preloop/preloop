@@ -338,6 +338,10 @@ class CostComparison(BaseModel):
 class CostAnalyticsSummaryResponse(CostSections):
     """Open-source cost overview response."""
 
+    has_imported_usage: Optional[bool] = Field(
+        None, description="Whether the headline window contains imported events."
+    )
+
     total_requests: int = 0
     successful_requests: int = 0
     failed_requests: int = 0

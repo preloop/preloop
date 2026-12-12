@@ -1338,7 +1338,9 @@ export class CostView extends AuthedElement {
       });
       this.loading = false;
       void this.loadTab(this.activeTab, generation);
-      void this.loadTab('imported', generation);
+      // Imported is a separate card. Older servers return its totals inline.
+      if (summary.has_imported_usage ?? summary.imported_usage?.event_count)
+        void this.loadTab('imported', generation);
       void this.loadTab('subscription', generation);
       if (summary.unpriced_requests) void this.loadTab('pricing', generation);
       void this.loadContext(generation);

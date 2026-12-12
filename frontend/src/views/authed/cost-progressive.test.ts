@@ -153,15 +153,15 @@ describe('Cost progressive loading', () => {
     expect(
       urls.some((u) => u.searchParams.get('projection') === 'attribution')
     ).to.equal(true);
-    expect(tabBreakdowns()).to.deep.equal(['imported']);
+    expect(tabBreakdowns()).to.deep.equal([]);
     await element['handleTabShow'](
       new CustomEvent('sl-tab-show', { detail: { name: 'users' } })
     );
-    expect(tabBreakdowns()).to.deep.equal(['imported', 'sessions']);
+    expect(tabBreakdowns()).to.deep.equal(['sessions']);
     await element['handleTabShow'](
       new CustomEvent('sl-tab-show', { detail: { name: 'tools' } })
     );
-    expect(tabBreakdowns()).to.deep.equal(['imported', 'sessions', 'tools']);
+    expect(tabBreakdowns()).to.deep.equal(['sessions', 'tools']);
   });
 
   it('keeps totals visible after a breakdown failure and retries only that section', async () => {
@@ -317,6 +317,11 @@ describe('Cost progressive loading', () => {
     handler = async (url) => {
       if (url.pathname.endsWith('/cost/summary')) {
         const response = await fallback(url);
+        if (url.searchParams.get('projection') === 'headline')
+          return reply({
+            ...(await response.json()),
+            has_imported_usage: true,
+          });
         return reply({
           ...(await response.json()),
           imported_usage: {
@@ -331,14 +336,13 @@ describe('Cost progressive loading', () => {
       return fallback(url);
     };
     const element = await fixture<CostView>(html`<cost-view></cost-view>`);
-    await waitUntil(() => !element['loading']);
+    await waitUntil(() => element['loadedTabs'].has('imported'));
     await element.updateComplete;
     expect(element['summary']!.estimated_cost).to.equal(42);
     expect(
       element.shadowRoot!.querySelector('[aria-label="Imported usage totals"]')!
         .textContent
     ).to.include('$7.00');
-    await waitUntil(() => element['loadedTabs'].has('imported'));
     expect(
       urls.filter(
         (url) =>

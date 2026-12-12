@@ -2074,6 +2074,7 @@ export interface CostHealthResponse {
 }
 
 export interface CostAnalyticsSummaryResponse extends AccountGatewayUsageSummaryResponse {
+  has_imported_usage?: boolean | null;
   attribution?:
     | {
         key: string;

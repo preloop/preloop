@@ -137,6 +137,11 @@ function flowSummaryRow(summary: FlowSummary): FlowListItem {
 const FLOW_SNAPSHOT_LIMIT = 30;
 const FLOW_SNAPSHOT_PREFIX = 'flows-summary-v1:';
 
+interface FlowSnapshot {
+  rows: FlowListItem[];
+  total: number;
+}
+
 function flowSnapshotKey(range: FlowRange): string {
   return FLOW_SNAPSHOT_PREFIX + range;
 }
@@ -912,7 +917,18 @@ export class FlowsView extends LitElement {
   @state() private activeExecutions: FlowExecution[] = [];
   @state() private trackerNames: Record<string, string> = {};
   @state() private isLoading = true;
-  @state() private showingFlowSnapshot = false;
+  @state() private flowSnapshotTotal: number | null = null;
+
+  private get showingFlowSnapshot(): boolean {
+    return this.flowSnapshotTotal !== null;
+  }
+
+  private get hasPartialFlowSnapshot(): boolean {
+    return (
+      this.flowSnapshotTotal !== null &&
+      this.flowSnapshotTotal > this.flows.length
+    );
+  }
   /** Set when the flows fetch failed, so the page says so instead of "none". */
   @state() private loadError: string | null = null;
   @state() private triggeringFlowId: string | null = null;
@@ -953,7 +969,7 @@ export class FlowsView extends LitElement {
       this.flows = [];
       this.executions = [];
       this.activeExecutions = [];
-      this.showingFlowSnapshot = false;
+      this.flowSnapshotTotal = null;
       this.flowRowsRange = null;
       this.loadError = null;
       this.isLoading = true;
@@ -1077,14 +1093,20 @@ export class FlowsView extends LitElement {
   ): void {
     void scope.then((identity) => {
       if (!isCurrent() || this.flowRowsRange === range) return;
-      const snapshot = readConsoleSnapshot<FlowListItem[]>(
+      const snapshot = readConsoleSnapshot<FlowSnapshot>(
         identity,
         flowSnapshotKey(range)
       );
-      if (!Array.isArray(snapshot) || !snapshot.length) return;
-      this.flows = snapshot;
+      if (
+        !Array.isArray(snapshot?.rows) ||
+        !snapshot.rows.length ||
+        !Number.isSafeInteger(snapshot.total) ||
+        snapshot.total < snapshot.rows.length
+      )
+        return;
+      this.flows = snapshot.rows;
       this.flowRowsRange = range;
-      this.showingFlowSnapshot = true;
+      this.flowSnapshotTotal = snapshot.total;
       this.isLoading = false;
     });
   }
@@ -1097,17 +1119,16 @@ export class FlowsView extends LitElement {
   ): void {
     this.flows = summaries.map(flowSummaryRow);
     this.flowRowsRange = range;
-    this.showingFlowSnapshot = false;
+    this.flowSnapshotTotal = null;
     this.loadError = null;
     const rows = this.flows;
     void scope.then((identity) => {
       if (!isCurrent()) return;
       if (rows.length)
-        writeConsoleSnapshot(
-          identity,
-          flowSnapshotKey(range),
-          flowSnapshot(rows)
-        );
+        writeConsoleSnapshot(identity, flowSnapshotKey(range), {
+          rows: flowSnapshot(rows),
+          total: rows.length,
+        });
       else removeConsoleSnapshot(identity, flowSnapshotKey(range));
     });
   }
@@ -1130,7 +1151,7 @@ export class FlowsView extends LitElement {
       return false;
     this.flows = [];
     this.flowRowsRange = null;
-    this.showingFlowSnapshot = false;
+    this.flowSnapshotTotal = null;
     void scope.then((identity) =>
       removeConsoleSnapshots(identity, FLOW_SNAPSHOT_PREFIX)
     );
@@ -1148,6 +1169,7 @@ export class FlowsView extends LitElement {
       range === this.range;
     let refused = false;
     this.isLoading = this.flows.length === 0;
+    this.loadError = null;
     this.restoreFlowSnapshot(scope, range, () => !refused && isCurrent());
     try {
       // Defer /flows/presets (~38KB) until the presets UI is shown or a flow
@@ -1591,6 +1613,8 @@ export class FlowsView extends LitElement {
   private get resultsLabel(): string {
     if (this.isLoading) return '';
     const shown = this.visibleRows.length;
+    if (this.hasPartialFlowSnapshot)
+      return `${shown} shown · ${this.flows.length} saved of ${this.flowSnapshotTotal} flows`;
     const total = this.rows.length;
     const noun = shown === 1 ? 'flow' : 'flows';
     return shown === total
@@ -1874,6 +1898,15 @@ export class FlowsView extends LitElement {
                     }
                   </p>`
                 : nothing
+          }
+          ${
+            this.showingFlowSnapshot && this.loadError
+              ? html`<sl-button
+                  size="small"
+                  @click=${() => void this.loadData()}
+                  >Try again</sl-button
+                >`
+              : nothing
           }
           ${
             inFlight.length > 0
@@ -2326,7 +2359,9 @@ export class FlowsView extends LitElement {
 
   private get emptyResultText(): string {
     return this.hasActiveFilters
-      ? 'No flows match these filters.'
+      ? this.hasPartialFlowSnapshot
+        ? 'No saved flows match these filters.'
+        : 'No flows match these filters.'
       : 'No flows yet.';
   }
 

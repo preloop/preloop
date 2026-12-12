@@ -49407,6 +49407,12 @@ components:
           anyOf:
           - $ref: '#/components/schemas/SubscriptionUsageSummary'
           - type: 'null'
+        has_imported_usage:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Has Imported Usage
+          description: Whether the headline window contains imported events.
         total_requests:
           type: integer
           title: Total Requests

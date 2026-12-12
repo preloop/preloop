@@ -5500,6 +5500,26 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             0.0,
         )
 
+    def has_imported_usage(
+        self,
+        db: Session,
+        *,
+        account_id: str,
+        start_date: datetime,
+        end_date: datetime,
+        runtime_principal_id: Optional[str] = None,
+    ) -> bool:
+        """Probe for an imported event without calculating reconciled costs."""
+        query = db.query(literal_column("1")).filter(
+            ApiUsage.action_type == self.IMPORTED_USAGE_ACTION_TYPE,
+            ApiUsage.account_id == account_id,
+            ApiUsage.timestamp >= start_date,
+            ApiUsage.timestamp < end_date,
+        )
+        if runtime_principal_id:
+            query = query.filter(ApiUsage.runtime_principal_id == runtime_principal_id)
+        return query.first() is not None
+
     def get_imported_usage_summary(
         self,
         db: Session,

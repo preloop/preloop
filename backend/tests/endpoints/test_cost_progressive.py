@@ -623,3 +623,36 @@ def test_full_window_cost_attribution(
         row["agent_id"]: row["request_count"] for row in rows if row["agent_id"]
     } == {str(agents[0].id): 1, str(agents[1].id): 251}
     assert [row["flow_id"] for row in rows if row["flow_id"]] == [str(flow.id)]
+
+
+def test_headline_probes_imported_usage_in_effective_window(
+    client: Any, db_session: Any, test_user: Any
+) -> None:
+    """Only import-bearing periods and principals should trigger the card."""
+    now = datetime.now(UTC)
+    crud_api_usage.log_imported_usage_event(
+        db_session,
+        account_id=str(test_user.account_id),
+        timestamp=now,
+        model_alias="example",
+        source="example",
+        runtime_principal_id="owner",
+        total_tokens=10,
+    )
+    for principal, end, expected in [
+        ("owner", now + timedelta(hours=1), True),
+        ("other", now + timedelta(hours=1), False),
+        ("owner", now, False),
+    ]:
+        response = client.get(
+            "/api/v1/cost/summary",
+            params={
+                "projection": "headline",
+                "runtime_principal_id": principal,
+                "start_date": (now - timedelta(hours=1)).isoformat(),
+                "end_date": end.isoformat(),
+            },
+        )
+        assert response.status_code == 200
+        assert response.json()["has_imported_usage"] is expected
+        assert response.json()["imported_usage"] is None
