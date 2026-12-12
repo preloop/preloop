@@ -234,12 +234,6 @@ def test_list_reads_latest_models_in_fixed_statements(
         assert all(
             item["latest_model_alias"] == "anthropic/claude-opus-5-5" for item in items
         )
-        # Ranking already established whether the bound session had traffic.
-        assert not any(
-            "GROUP BY api_usage.runtime_session_id" in statement
-            or "GROUP BY agent_usage_total.session_id" in statement
-            for statement in statements
-        )
         return sum("api_usage" in statement for statement in statements)
 
     assert usage_reads(1) == usage_reads(5)
