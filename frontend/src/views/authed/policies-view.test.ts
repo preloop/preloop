@@ -693,6 +693,17 @@ describe('PoliciesView', () => {
     )) as PoliciesView;
 
     await waitUntil(() => !(element as any)._loading, 'still loading');
+    expect(element.shadowRoot!.querySelector('.policy-files-container')).to.be
+      .null;
+    expect(
+      fetchStub
+        .getCalls()
+        .some((call) => String(call.args[0]).includes('/policies/versions'))
+    ).to.be.false;
+    element
+      .shadowRoot!.querySelector<HTMLElement>('sl-tab[panel="files"]')!
+      .click();
+    await waitUntil(() => (element as any)._versionsLoaded);
     // Force a few extra render cycles; an unfixed component would refetch here.
     for (let i = 0; i < 3; i++) {
       (element as any).requestUpdate();
@@ -703,7 +714,7 @@ describe('PoliciesView', () => {
     const versionCalls = fetchStub
       .getCalls()
       .filter((c) => String(c.args[0]).includes('/api/v1/policies/versions'));
-    expect(versionCalls.length).to.be.lessThan(2);
+    expect(versionCalls.length).to.equal(1);
     expect((element as any)._versionsLoaded).to.be.true;
   });
 
@@ -1090,9 +1101,15 @@ describe('PoliciesView', () => {
     search.dispatchEvent(new CustomEvent('sl-input'));
     await element.updateComplete;
     expect(root.querySelector('[data-rule-id="record_0"]')).to.exist;
+    expect(root.querySelector('.rule-results')?.textContent).to.contain(
+      'All servers · 143 of 143 rules'
+    );
     search.value = 'absent';
     search.dispatchEvent(new CustomEvent('sl-input'));
     await element.updateComplete;
+    expect(root.querySelector('.rule-results')?.textContent).to.contain(
+      'All servers · 0 of 143 rules'
+    );
     expect(root.querySelector('table-state')?.getAttribute('heading')).to.equal(
       'No matching rules'
     );
@@ -2670,6 +2687,8 @@ describe('PoliciesView', () => {
     expect(view._yamlDraft).to.include(
       'default_approval_workflow: Standard Approval'
     );
+    view._activeTab = 'rules';
+    await element.updateComplete;
     expect(
       element.shadowRoot?.querySelector(
         'sl-select[label="Default approval workflow"]'
