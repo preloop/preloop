@@ -477,6 +477,7 @@ type leasedJobOutcome struct {
 	profile                 string
 	logBuffer               *runnerLogBuffer
 	result                  map[string]any
+	agentResult             map[string]any
 	exitCode                int
 	executionID             string
 	status                  string
@@ -554,6 +555,9 @@ func writeJobOutcome(conn *websocket.Conn, outcome leasedJobOutcome) error {
 	if outcome.hostExec {
 		message["completion_protocol"] = hostExecCompletionProtocol
 		message["host_exec_profile"] = outcome.profile
+		if outcome.status == "SUCCEEDED" && outcome.agentResult != nil {
+			message["agent_result"] = outcome.agentResult
+		}
 	} else {
 		message["launch_version"] = runnerLaunchVersion
 		message["completion_protocol"] = "docker_v1"

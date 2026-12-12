@@ -15,28 +15,21 @@ const (
 	hostAgentSummaryBytes   = 1024
 )
 
-// hostAgentResultFailure reads the result.json the agent itself wrote (the
-// flow prompt asks for one) in the execution directory or a checkout root,
-// during the CLI run, and returns the agent's summary when it reports failure. The CLI's own
-// turn events only say the turn finished; an agent that finished its turn
-// to report "I could not do the work" must not end SUCCEEDED.
-func hostAgentResultFailure(workspace string, checkout *hostExecCheckout, prior hostAgentResultSnapshot) (string, bool) {
+func selectHostAgentResult(workspace string, checkout *hostExecCheckout, prior hostAgentResultSnapshot) map[string]any {
+	var first map[string]any
 	for _, path := range hostAgentResultPaths(workspace, checkout) {
 		doc, ok := readHostAgentResult(path, prior[path])
 		if !ok {
 			continue
 		}
-		if !hostAgentResultFailed(doc) {
-			continue
+		if hostAgentResultFailed(doc) {
+			return doc
 		}
-		for _, key := range []string{"summary", "reason", "error", "message"} {
-			if text, _ := doc[key].(string); strings.TrimSpace(text) != "" {
-				return truncateUTF8(strings.TrimSpace(text), hostAgentSummaryBytes), true
-			}
+		if first == nil {
+			first = doc
 		}
-		return "", true
 	}
-	return "", false
+	return first
 }
 
 // hostAgentResultSnapshot records each candidate result.json present before
@@ -115,22 +108,55 @@ func hostAgentResultFailed(doc map[string]any) bool {
 	return strings.ToLower(strings.TrimSpace(verdict)) == "error"
 }
 
-// applyHostAgentResultFile turns a successful outcome into FAILED, carrying
-// the agent's own summary, when the agent's result.json reports failure.
+func maskHostAgentValue(value any, mask func(string) string) any {
+	switch item := value.(type) {
+	case string:
+		return mask(item)
+	case []any:
+		for index, child := range item {
+			item[index] = maskHostAgentValue(child, mask)
+		}
+	case map[string]any:
+		for key, child := range item {
+			if mask(key) != key {
+				delete(item, key)
+				continue
+			}
+			item[key] = maskHostAgentValue(child, mask)
+		}
+	}
+	return value
+}
+
 func applyHostAgentResultFile(outcome *leasedJobOutcome, workspace string, checkout *hostExecCheckout, prior hostAgentResultSnapshot) {
 	if outcome.status != "SUCCEEDED" {
 		return
 	}
-	summary, failed := hostAgentResultFailure(workspace, checkout, prior)
-	if !failed {
+	doc := selectHostAgentResult(workspace, checkout, prior)
+	if doc == nil {
+		return
+	}
+	if !hostAgentResultFailed(doc) {
+		if outcome.logBuffer != nil {
+			maskHostAgentValue(doc, runnerCredentialMasker(outcome.logBuffer.secrets))
+		}
+		if encoded, err := json.Marshal(doc); err == nil && len(encoded) <= runnerResultLimit {
+			outcome.agentResult = doc
+		}
 		return
 	}
 	outcome.status = "FAILED"
 	// Same wording as the control plane's hosted message, so the failure
 	// is classified agent_reported_failure on both paths.
 	outcome.errMsg = "Agent reported an explicit failure in result.json."
-	if summary != "" {
-		outcome.errMsg += " " + summary
+	for _, key := range []string{"summary", "reason", "error", "message"} {
+		if text, _ := doc[key].(string); strings.TrimSpace(text) != "" {
+			if outcome.logBuffer != nil {
+				text = maskRunnerCredentials(text, outcome.logBuffer.secrets)
+			}
+			outcome.errMsg += " " + truncateUTF8(strings.TrimSpace(text), hostAgentSummaryBytes)
+			break
+		}
 	}
 	if outcome.result != nil {
 		outcome.result["status"] = "failure"
