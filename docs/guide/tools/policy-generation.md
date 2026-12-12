@@ -115,8 +115,16 @@ preloop agents starter-policy github --apply --dry-run # validate only
    Approval Workflow: the console and email.") with **Add Slack** when the
    workflow does not post to Slack. The exact rule and the YAML are under
    **Exact rule and YAML** (**Download** saves the file)
-6. Click **Save**. The rule applies to the next call, and the confirmation
+6. Check the target, scope and action. An approval workflow with no conditions
+   asks for approval on every call to that tool. Confirm unrestricted scope
+   only if you intend it. Otherwise revise the prompt and generate a new draft.
+7. Click **Save**. The rule applies to the next call, and the confirmation
    repeats where approvals go
+
+To write a rule manually from **Tools**, open an editable built-in or MCP
+tool and choose **Add in Policies (new tab)**. The tool is preselected and
+your original tab keeps its filters. Choose **Only matching calls** to limit
+the rule by a condition, or **Every call** to cover the tool unconditionally.
 
 While the model works the box shows its steps ("Reading Stripe's tools and
 current rules", "Writing the rule", "Checking it against example calls");

@@ -47,6 +47,87 @@ import {
   type WorkflowLike,
 } from '../utils/approval-destinations';
 
+interface DraftTool {
+  name: string;
+  source?: string;
+  server_id?: string;
+  enabled?: boolean;
+  conditions?: unknown[];
+  approval_workflow?: string;
+}
+
+function readDraft(text: string) {
+  const document = parseDocument(text);
+  if (document.errors.length)
+    throw new Error('Cannot review invalid policy YAML.');
+  const policy = document.toJS();
+  const models: ModelIORule[] = Array.isArray(policy?.model_io)
+    ? policy.model_io
+    : [];
+  const tools: DraftTool[] = Array.isArray(policy?.tools) ? policy.tools : [];
+  return {
+    models: models.filter(
+      (rule) =>
+        Array.isArray(rule?.conditions) &&
+        rule.conditions.every((c) => typeof c?.expression === 'string')
+    ),
+    tools: tools.filter(
+      (tool) =>
+        tool?.approval_workflow &&
+        tool.enabled !== false &&
+        !tool.conditions?.length
+    ),
+  };
+}
+
+// A workflow without conditions applies to every call. The generation API
+// describes it in prose but can leave the structured rules list empty.
+function withWorkflowRules(
+  changes: PolicyToolChange[],
+  before: DraftTool[],
+  after: DraftTool[]
+) {
+  const result = [...changes];
+  for (const tool of after) {
+    const source = tool.source || 'builtin';
+    if (
+      before.some(
+        (old) =>
+          old.name === tool.name &&
+          (old.source || 'builtin') === source &&
+          old.server_id === tool.server_id &&
+          old.approval_workflow === tool.approval_workflow
+      )
+    )
+      continue;
+    const index = result.findIndex(
+      (c) =>
+        c.tool === tool.name &&
+        (c.server || 'builtin') === source &&
+        !c.rules.length
+    );
+    const change = result[index] || {
+      tool: tool.name,
+      server: source,
+      server_label: source,
+      sentences: [],
+    };
+    result[index < 0 ? result.length : index] = {
+      ...change,
+      rules: [
+        {
+          expression: 'true',
+          action: 'require_approval',
+          approval_workflow: tool.approval_workflow,
+          new: true,
+          summary: change.sentences[change.sentences.length - 1] || '',
+        },
+      ],
+    };
+  }
+  return result;
+}
+
 @customElement('policy-generate-dialog')
 export class PolicyGenerateDialog extends LitElement {
   @property({ type: Boolean }) open = false;
@@ -943,26 +1024,21 @@ export class PolicyGenerateDialog extends LitElement {
           'The draft tried to match the contents of the code. Choose whether every call should require approval or every call should be allowed.';
         return;
       }
-      this._generatedYaml = result.yaml;
-      this._changes = result.changes || [];
       const current = await this._loadCurrentYaml();
-      const readModels = (text: string): ModelIORule[] => {
-        const models = parseDocument(text).toJS()?.model_io;
-        if (!Array.isArray(models)) return [];
-        return models.filter(
-          (rule) =>
-            Array.isArray(rule?.conditions) &&
-            rule.conditions.every(
-              (c: ModelIORule['conditions'][number]) =>
-                typeof c?.expression === 'string'
-            )
-        );
-      };
-      const prior = readModels(current);
-      this._modelChanges = readModels(result.yaml).filter(
-        (rule) =>
-          !prior.some((old) => JSON.stringify(old) === JSON.stringify(rule))
+      const prior = readDraft(current);
+      const draft = readDraft(result.yaml);
+      this._changes = withWorkflowRules(
+        result.changes || [],
+        prior.tools,
+        draft.tools
       );
+      this._modelChanges = draft.models.filter(
+        (rule) =>
+          !prior.models.some(
+            (old) => JSON.stringify(old) === JSON.stringify(rule)
+          )
+      );
+      this._generatedYaml = result.yaml;
       this._unchanged = yamlDocumentsEqual(current, result.yaml);
       this._unifiedDiff = this._unchanged
         ? ''

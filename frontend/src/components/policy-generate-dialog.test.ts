@@ -288,6 +288,39 @@ describe('PolicyGenerateDialog', () => {
     expect(save.disabled).to.be.false;
   });
 
+  it('requires confirmation for a new workflow without explicit conditions', async () => {
+    const draft = {
+      tools: [{ name: 'pay', source: 'Billing', approval_workflow: 'Finance' }],
+    };
+    stubGenerate(JSON.stringify(draft));
+    const el = await fixture<PolicyGenerateDialog>(
+      html`<policy-generate-dialog .open=${true}></policy-generate-dialog>`
+    );
+    (el as any)._prompt = 'Require approval for payments';
+    await (el as any)._generate();
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    expect(
+      root.querySelector('[data-testid=generated-scope]')?.textContent
+    ).to.include(
+      'Require approval for every call to pay on Billing using Finance'
+    );
+    const save = root.querySelector<any>(
+      '.footer-actions sl-button[variant=primary]'
+    )!;
+    expect(save.disabled).to.be.true;
+    const checkbox = root.querySelector<any>('[data-testid=confirm-every]')!;
+    checkbox.checked = true;
+    checkbox.dispatchEvent(new CustomEvent('sl-change'));
+    await el.updateComplete;
+    expect(save.disabled).to.be.false;
+
+    el.currentYaml = JSON.stringify({ ...draft, metadata: { name: 'older' } });
+    await (el as any)._generate();
+    await el.updateComplete;
+    expect(root.querySelector('[data-testid=confirm-every]')).not.to.exist;
+  });
+
   it('Save applies the proposal in one step and reports policy-saved', async () => {
     const yamlContent = 'version: "1.0"';
     let uploaded = '';

@@ -220,6 +220,28 @@ describe('PoliciesView classifier detector', () => {
     });
   });
 
+  it('explains mandatory classifier rewriting beside the unchecked option', async () => {
+    const element = await mountWithDialog();
+    (element as any)._patchModelIOForm({
+      target: 'model.request',
+      action: 'redact',
+      detectClassifier: true,
+      classifierName: 'program_secrets',
+      redactUpstream: false,
+    });
+    await element.updateComplete;
+    const control = element.shadowRoot!.querySelector<any>(
+      '[data-testid="redact-upstream"]'
+    )!;
+    expect(control.checked).to.be.false;
+    expect(control.nextElementSibling.textContent).to.include(
+      'Required for classifier redaction'
+    );
+    expect(control.nextElementSibling.textContent).not.to.include(
+      'Only stored copies'
+    );
+  });
+
   it('spaces the rewrite-upstream checkbox below the target radio group', async () => {
     // protects=the form's vertical rhythm (DESIGN.md 8px base unit);
     // fails_when=the checkbox sits flush under the radio group;

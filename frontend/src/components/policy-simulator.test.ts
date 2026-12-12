@@ -10,6 +10,25 @@ describe('policy simulator', () => {
     localStorage.removeItem('accessToken');
   });
 
+  it('cannot present a classifier fallback as a sample decision', async () => {
+    const fetch = sinon.stub(window, 'fetch');
+    const rule = {
+      target: 'model.request',
+      id: 'classifier',
+      detectors: { classifier: { name: 'sample' } },
+      conditions: [{ action: 'deny', expression: 'classifier.flagged' }],
+    };
+    const el = await fixture<PolicySimulator>(
+      html`<policy-simulator .draftModel=${rule}></policy-simulator>`
+    );
+    expect(el.textContent).to.contain(
+      'Samples are unavailable for classifier rules'
+    );
+    expect(el.querySelector('sl-button')).not.to.exist;
+    await (el as any)._simulate();
+    expect(fetch.called).to.be.false;
+  });
+
   it('tests a model response in isolation and clears the result on a changed sample', async () => {
     const fetch = sinon
       .stub(window, 'fetch')

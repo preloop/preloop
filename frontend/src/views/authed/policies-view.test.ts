@@ -990,6 +990,32 @@ describe('PoliciesView', () => {
       expect(element.shadowRoot!.textContent).to.not.match(/\bEnabled\b/);
     });
 
+    it('filters model rules using the Redact decision option', async () => {
+      const element = await mountRules();
+      const view = element as any;
+      view._modelIORules = [
+        ...view._modelIORules,
+        {
+          id: 'mask',
+          target: 'model.request',
+          enabled: true,
+          conditions: [{ expression: 'true', action: 'redact' }],
+        },
+      ];
+      const filter = element.shadowRoot!.querySelector<any>(
+        '[data-testid="rule-decision"]'
+      )!;
+      expect(filter.querySelector('sl-option[value=redact]')).to.exist;
+      filter.value = 'redact';
+      filter.dispatchEvent(new Event('sl-change'));
+      await element.updateComplete;
+      expect(
+        Array.from(
+          element.shadowRoot!.querySelectorAll('.access-rule-card')
+        ).map((row) => row.getAttribute('data-rule-id'))
+      ).to.deep.equal(['mask']);
+    });
+
     it('filters rules by text and by decision, 25 to a page', async () => {
       const element = await mountRules();
       expect((element as any)._rulePageSize).to.equal(25);

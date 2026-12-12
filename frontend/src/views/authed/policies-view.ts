@@ -3196,7 +3196,7 @@ export class PoliciesView extends LitElement {
             this._rulePage = 0;
           }}
         >
-          ${['allow', 'deny', 'require_approval', 'notify'].map(
+          ${['allow', 'deny', 'require_approval', 'notify', 'redact'].map(
             (action) =>
               html`<sl-option value=${action}
                 >${ruleActionLabel(action)}</sl-option
@@ -3593,7 +3593,8 @@ export class PoliciesView extends LitElement {
       if (form.detectClassifier && !form.classifierName)
         return 'Pick the classifier this rule runs, or turn the Classifier detector off.';
       if (
-        form.action === 'redact' &&
+        (form.action === 'redact' ||
+          form.extraConditions.some((c) => c.action === 'redact')) &&
         form.detectClassifier &&
         !form.redactUpstream
       )
@@ -3864,8 +3865,11 @@ export class PoliciesView extends LitElement {
                               provider</sl-checkbox
                             >
                             <p class="model-io-hint">
-                              When off, the provider gets the original prompt.
-                              Only stored copies are redacted.
+                              ${
+                                form.detectClassifier
+                                  ? 'Required for classifier redaction. Preloop replaces whole flagged segments before sending the request to the provider.'
+                                  : 'When off, the provider gets the original prompt. Only stored copies are redacted.'
+                              }
                             </p>`
                         : nothing
                     }

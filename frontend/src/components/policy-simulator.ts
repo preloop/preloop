@@ -130,10 +130,21 @@ export class PolicySimulator extends LitElement {
     }
   }
 
+  // The evaluation endpoint has no classifier runtime. A timeout fallback
+  // would look like a real decision on the sample.
+  private get _usesClassifier() {
+    return (
+      this.draftModel?.detectors?.classifier ||
+      this.draftModel?.conditions.some((c) =>
+        /\bclassifier\s*\./.test(c.expression)
+      )
+    );
+  }
+
   private async _simulate() {
     if (this._busy) return;
     await this.updateComplete;
-    if (this._busy) return;
+    if (this._busy || this._usesClassifier) return;
     const snapshot = this._policySnapshot;
     this._busy = true;
     this._error = '';
@@ -211,6 +222,11 @@ export class PolicySimulator extends LitElement {
   }
 
   render() {
+    if (this._usesClassifier)
+      return html`<p class="model-io-hint">
+        Samples are unavailable for classifier rules. The simulator cannot run a
+        classifier.
+      </p>`;
     if (this.draftModel)
       return html`<section aria-label="Test this model rule">
         <p class="model-io-hint">
