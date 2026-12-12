@@ -6,6 +6,7 @@ import {
 } from '../utils/terminal-location';
 import './session-resume-info';
 import { formatCount, formatCountExact } from '../utils/count-format';
+import { measureSession } from '../utils/session-timing';
 import { randomUuid } from '../utils/random-uuid';
 import {
   formatRelativeTime,
@@ -438,6 +439,7 @@ export class PreloopSessionObserver extends LitElement {
   private loadedActivity: Record<string, RuntimeSessionActivityItem[]> = {};
   /** Latest activity re-read; an older answer that lands late is dropped. */
   private activityReadSeq = 0;
+  private loadingTurnId: string | null = null;
 
   /**
    * Approval rows per session, scoped by `runtime_session_id`.
@@ -1827,9 +1829,14 @@ export class PreloopSessionObserver extends LitElement {
 
   private async selectSession(
     sessionId: string,
-    options: { force?: boolean; userInitiated?: boolean } = {}
+    options: { force?: boolean; userInitiated?: boolean; turnId?: string } = {}
   ): Promise<void> {
-    if (sessionId === this.activeSessionId && !options.force) {
+    const started = performance.now();
+    if (
+      sessionId === this.activeSessionId &&
+      !options.force &&
+      !options.turnId
+    ) {
       // Re-clicking the already-active session still expresses "inspect this"
       // intent, so it may collapse the list even though nothing reloads.
       if (options.userInitiated) {
@@ -1846,7 +1853,7 @@ export class PreloopSessionObserver extends LitElement {
     }
     this.pinnedSessionError = null;
     if (options.userInitiated) {
-      this.focusTurnId = null;
+      this.focusTurnId = options.turnId ?? null;
       this.focusArtifactId = null;
       ++this.pinnedSessionRequest;
       this.pinnedSessionPending = null;
@@ -1880,7 +1887,7 @@ export class PreloopSessionObserver extends LitElement {
     );
     const session = this.activeSession;
     if (!session || !session.canLoadEvents) return;
-    if (!options.force && this.loadedEvents[sessionId]) {
+    if (!options.force && !options.turnId && this.loadedEvents[sessionId]) {
       return;
     }
     this.loadingSessionId = sessionId;
@@ -1891,6 +1898,7 @@ export class PreloopSessionObserver extends LitElement {
     // A search landing must report an unavailable target; an unfocused
     // replay can still render gateway events when the activity read fails.
     const focusRequested = this.focusTurnId;
+    this.loadingTurnId = focusRequested;
     if (focusRequested) this.followLive = false;
     const readSeq = ++this.activityReadSeq;
     try {
@@ -1954,6 +1962,9 @@ export class PreloopSessionObserver extends LitElement {
       };
       this.rememberActivityPage(sessionId, activity);
       void this.loadArtifacts(sessionId);
+      if (activity.items?.length || events.logs?.length) {
+        void this.measureReaderReady(readSeq, started);
+      }
     } catch (error) {
       if (
         readSeq !== this.activityReadSeq ||
@@ -1968,6 +1979,29 @@ export class PreloopSessionObserver extends LitElement {
     } finally {
       if (readSeq === this.activityReadSeq) this.loadingSessionId = null;
     }
+  }
+
+  private async measureReaderReady(
+    sequence: number,
+    started: number
+  ): Promise<void> {
+    await this.updateComplete;
+    const host = this.timelineHost as LitElement | null;
+    if (!host) return;
+    await host.updateComplete;
+    if (
+      sequence === this.activityReadSeq &&
+      host.isConnected &&
+      host === this.timelineHost
+    )
+      measureSession('reader', started, {
+        scope:
+          this.scope === 'managed_agent'
+            ? 'agent'
+            : this.scope === 'account'
+              ? 'account'
+              : 'scoped',
+      });
   }
 
   private sortEventsDescending(events: FlowGatewayEvent[]): FlowGatewayEvent[] {
@@ -2866,9 +2900,10 @@ export class PreloopSessionObserver extends LitElement {
    */
   private async openFromList(
     sessionId: string,
-    artifactKind: ArtifactKindGroup | null
+    artifactKind: ArtifactKindGroup | null,
+    turnId?: string
   ): Promise<void> {
-    await this.selectSession(sessionId, { userInitiated: true });
+    await this.selectSession(sessionId, { userInitiated: true, turnId });
     if (artifactKind) this.setArtifactKindFilter(artifactKind);
   }
 
@@ -3076,6 +3111,8 @@ export class PreloopSessionObserver extends LitElement {
       changed.has('focusTurnId') &&
       this.focusTurnId &&
       this.activeSessionId &&
+      (this.loadingSessionId !== this.activeSessionId ||
+        this.loadingTurnId !== this.focusTurnId) &&
       this.loadedActivity[this.activeSessionId]
     ) {
       // Another note linked in a session already on screen: the activity
@@ -4301,11 +4338,10 @@ export class PreloopSessionObserver extends LitElement {
                       }
                       @session-selected=${(event: CustomEvent) => {
                         event.stopPropagation();
-                        if (event.detail.turnId)
-                          this.focusTurnId = event.detail.turnId;
                         this.openFromList(
                           event.detail.sessionId,
-                          event.detail.artifactKind ?? null
+                          event.detail.artifactKind ?? null,
+                          event.detail.turnId
                         );
                       }}
                     ></session-list-panel>

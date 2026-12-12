@@ -105,6 +105,89 @@ describe('PreloopSessionObserver', () => {
     ).to.equal('true');
   });
 
+  it('loads the matched turn when changing sessions from agent search', async () => {
+    const el = await fixture<PreloopSessionObserver>(
+      html`<preloop-session-observer
+        layout="full"
+        scope="managed_agent"
+        scopeId="agent"
+        .selectedSessionId=${session.id}
+        .sessions=${[session, { ...session, id: 'other' }]}
+      ></preloop-session-observer>`
+    );
+    await waitUntil(() => !!(el as any).loadedEvents[session.id]);
+    const panel = el.shadowRoot!.querySelector('session-list-panel')!;
+    panel.dispatchEvent(
+      new CustomEvent('session-selected', {
+        detail: { sessionId: 'other', turnId: 'specific-match' },
+      })
+    );
+    await waitUntil(() => !!(el as any).loadedEvents.other);
+    expect(el.focusTurnId).to.equal('specific-match');
+    const requests = fetchStub
+      .getCalls()
+      .filter((call) => String(call.args[0]).includes('/other/activity?'));
+    expect(requests).to.have.length(1);
+    expect(
+      new URL(String(requests[0].args[0]), location.origin).searchParams.get(
+        'around'
+      )
+    ).to.equal('specific-match');
+  });
+
+  it('reads a match once on the loaded session and allows a newer match to supersede it', async () => {
+    const el = await fixture<PreloopSessionObserver>(
+      html`<preloop-session-observer
+        layout="full"
+        scope="managed_agent"
+        scopeId="agent"
+        .selectedSessionId=${session.id}
+        .sessions=${[session]}
+      ></preloop-session-observer>`
+    );
+    await waitUntil(
+      () =>
+        !!(el as any).loadedEvents[session.id] &&
+        !!(el as any).loadedActivity[session.id] &&
+        !(el as any).loadingSessionId
+    );
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fetchStub
+      .withArgs(sinon.match(/around=first-match/))
+      .callsFake(async () => {
+        await gate;
+        return Response.json({ items: [] });
+      });
+    const select = (turnId: string) =>
+      el.shadowRoot!.querySelector('session-list-panel')!.dispatchEvent(
+        new CustomEvent('session-selected', {
+          detail: { sessionId: session.id, turnId },
+        })
+      );
+    const reads = () =>
+      fetchStub
+        .getCalls()
+        .map((call) => String(call.args[0]))
+        .filter((url) => url.includes('/activity?') && url.includes('around='))
+        .map((url) => new URL(url, location.origin).searchParams.get('around'));
+    try {
+      select('first-match');
+      await el.updateComplete;
+      await waitUntil(() => reads().length > 0);
+      expect(reads()).to.deep.equal(['first-match']);
+      select('next-match');
+      await el.updateComplete;
+      await waitUntil(() => !(el as any).loadingSessionId);
+      expect(reads()).to.deep.equal(['first-match', 'next-match']);
+      expect(el.focusTurnId).to.equal('next-match');
+    } finally {
+      release();
+    }
+  });
+
   it('clears a previous turn focus before selecting a different session', async () => {
     const element = await fixture<PreloopSessionObserver>(
       html`<preloop-session-observer
