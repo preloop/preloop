@@ -1565,6 +1565,8 @@ class PolicyApplier:
                 }
             if "blocking_wait_seconds" in item.model_fields_set or existing is None:
                 data["blocking_wait_seconds"] = item.blocking_wait_seconds
+            if "close_on_decline" in item.model_fields_set or existing is None:
+                data["close_on_decline"] = item.close_on_decline
             # Older policy files leave an existing opt-in alone.
             data["timeout_decision"] = (
                 item.timeout_decision
@@ -2144,6 +2146,7 @@ def export_current_policy(
             description=policy.description,
             blocking_wait_seconds=getattr(policy, "blocking_wait_seconds", 100),
             timeout_seconds=policy.timeout_seconds,
+            close_on_decline=policy.close_on_decline,
             timeout_decision=policy.timeout_decision or "decline",
             require_reason=policy.require_reason,
             is_default=policy.is_default,

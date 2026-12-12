@@ -145,6 +145,7 @@ class CatalogServer(BaseModel):
     description: str
     url: str
     transport: str = "http-streaming"
+    code_mode: bool = False
     auth_type: str = "oauth"
     suggested_prefix: Optional[str] = None
     prefix_note: Optional[str] = None

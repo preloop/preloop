@@ -622,6 +622,7 @@
   "POST /api/v1/issues/{issue_id}/lifecycle/ready": "deny",
   "POST /api/v1/issues/{issue_id}/lifecycle/refine": "deny",
   "POST /api/v1/mcp-servers": "deny",
+  "POST /api/v1/mcp-servers/probe-auth": "deny",
   "POST /api/v1/mcp-servers/{server_id}/oauth/authorize-token": "deny",
   "POST /api/v1/mcp-servers/{server_id}/oauth/disconnect": "deny",
   "POST /api/v1/mcp-servers/{server_id}/rule-suggestions": "deny",

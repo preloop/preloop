@@ -8,6 +8,7 @@ import {
   getTools,
   getToolsSummary,
   getMCPServers,
+  getMcpServerCatalogEntry,
   getMCPServer,
   deleteMCPServer,
   scanMCPServer,
@@ -41,6 +42,7 @@ import {
 } from '../../utils/pending-rule-suggestions';
 import type { SavedSuggestedRule } from '../../api';
 import '../../components/server-rule-suggestions';
+import '../../components/code-rule-presets';
 import '../../components/tools-editor-component';
 import '../../components/mcp-setup-dialog';
 import '../../components/tool-sets-panel';
@@ -262,6 +264,7 @@ export class ToolsView extends LitElement {
     server?: Pick<MCPServer, 'id' | 'name'>;
   } | null = null;
   @state() private mcpDefault: McpDefault | null = null;
+  @state() private codeModeServerId: string | null = null;
   @state() private accessServer: MCPServer | null = null;
   @state() private accessSaving = false;
   @state() private accessError = '';
@@ -1116,6 +1119,18 @@ export class ToolsView extends LitElement {
   private _chooseAccess(server: MCPServer) {
     this.accessError = '';
     this.accessServer = server;
+    this.codeModeServerId = null;
+    if (
+      server.status === 'active' &&
+      this._getServerTools(server.id).some((tool) => tool.free_form_code)
+    ) {
+      void getMcpServerCatalogEntry(server.id)
+        .then((entry) => {
+          if (entry?.code_mode && this.accessServer === server)
+            this.codeModeServerId = server.id;
+        })
+        .catch(() => undefined);
+    }
   }
 
   private _enabledServerTools(serverId: string): ToolWithRules[] {
@@ -1190,6 +1205,24 @@ export class ToolsView extends LitElement {
         else this.accessServer = null;
       }}
     >
+      ${
+        this.codeModeServerId === server.id && !failed
+          ? enabled
+              .filter((tool) => tool.free_form_code)
+              .map(
+                (tool) =>
+                  html` <code-rule-presets
+                    .serverId=${server.id}
+                    .toolName=${tool.name}
+                    @code-rules-added=${(event: CustomEvent) => {
+                      this.accessServer = null;
+                      if (this._reportSavedRules(event.detail.results, server))
+                        void this.loadData();
+                    }}
+                  ></code-rule-presets>`
+              )
+          : nothing
+      }
       <p>
         ${
           failed

@@ -2876,6 +2876,8 @@ export interface ApprovalRequest {
       approvers a Deny or a dismissed question can be one vote of many, so
       the request stays pending for the others but no longer waits on this
       user. */
+  decline_count?: number;
+  remaining_approver?: string | null;
   my_decision?: 'approved' | 'declined' | null;
   external_url?: string | null;
   external_reference?: string | null;

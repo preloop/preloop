@@ -58,6 +58,10 @@ describe('ApprovalWorkflowDialog', () => {
     ).map((option) => option.getAttribute('value'));
 
     expect(options).to.include('standard');
+    expect((el as any)._closeOnDecline).to.be.true;
+    expect(el.shadowRoot!.textContent).to.include(
+      'One decline closes the request'
+    );
     expect(options).to.include('slack');
     expect(options).to.include('mattermost');
     expect(options).to.include('teams');
@@ -87,6 +91,7 @@ describe('ApprovalWorkflowDialog', () => {
     // synonym for in-UI human approval) must be coerced to "standard" or
     // the type field renders blank.
     expect((el as any)._approvalType).to.equal('standard');
+    expect((el as any)._closeOnDecline).to.be.false;
   });
 
   it('binds the approver notify field to user and team ids', async () => {

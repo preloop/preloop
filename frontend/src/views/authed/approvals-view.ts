@@ -35,6 +35,7 @@ import '../../components/repository-chip';
 import {
   APPROVAL_REQUESTS_PAGE_LIMIT,
   approvalStatusLabel,
+  pendingDeclineMessage,
   approvalStatusVariant,
   callerStoppedWaiting,
   decisionOutcome,
@@ -1583,10 +1584,7 @@ export class ApprovalsView extends AuthedElement {
     this.confirming = true;
     const confirmed = await confirmDialog({
       title: 'Deny this request?',
-      message: `${request.tool_name} will not run.`,
-      detail: `${approvalRequesterName(
-        request
-      )} is told no and continues without it.`,
+      message: `Record your decline for ${request.tool_name}?`,
       confirmLabel: 'Deny',
       variant: 'danger',
     });
@@ -1597,7 +1595,12 @@ export class ApprovalsView extends AuthedElement {
     try {
       const updated = await declineRequest(request.id);
       this.applyResolution(request.id, decisionOutcome('declined', updated));
-      showToast(`Denied ${request.tool_name}.`, 'neutral');
+      showToast(
+        updated?.status === 'pending'
+          ? pendingDeclineMessage(updated)
+          : `Denied ${request.tool_name}.`,
+        'neutral'
+      );
     } catch (error: any) {
       showToast(error?.message || 'Failed to deny the request', 'danger');
       console.error('Failed to deny request:', error);
@@ -2308,7 +2311,12 @@ export class ApprovalsView extends AuthedElement {
                 variant=${this.getStatusVariant(request.status)}
               >
                 <sl-icon name=${this.getStatusIcon(request.status)}></sl-icon>
-                ${approvalStatusLabel(request.status)}
+                ${
+                  request.status === 'pending' &&
+                  request.my_decision === 'declined'
+                    ? 'Decline recorded'
+                    : approvalStatusLabel(request.status)
+                }
               </sl-badge>
               <sl-badge pill class="tag-chip" variant="neutral">
                 <sl-icon name="cpu"></sl-icon>

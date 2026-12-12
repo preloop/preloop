@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from preloop.services.policy.loader import (
     PolicyApplier,
     compute_policy_diff,
+    export_current_policy,
     export_policy_to_json,
     export_policy_to_yaml,
     load_policy_from_string,
@@ -506,6 +507,49 @@ tools:
         assert not applied.errors
         db_session.refresh(workflow)
         assert workflow.blocking_wait_seconds == expected
+
+    @pytest.mark.parametrize(
+        ("name", "setting", "expected"),
+        [
+            ("my-workflow", "", False),
+            ("my-workflow", "close_on_decline: true", True),
+            ("new-workflow", "", True),
+            ("new-workflow", "close_on_decline: false", False),
+        ],
+    )
+    def test_workflow_decline_rule_import_and_export(
+        self,
+        db_session: Session,
+        test_user: Any,
+        existing_objects: tuple,
+        name: str,
+        setting: str,
+        expected: bool,
+    ) -> None:
+        """Import old and new policies, then read the persisted rule through export."""
+        from preloop.models.crud import crud_approval_workflow
+
+        _, legacy = existing_objects
+        legacy.workflow_config = {}
+        db_session.flush()
+        policy, result = load_policy_from_string(
+            'version: "1.0"\nmetadata: {name: test}\napproval_workflows:\n'
+            f"  - name: {name}\n    {setting}\n"
+        )
+        assert result.is_valid and policy is not None
+        account = str(test_user.account_id)
+        applied = PolicyApplier(db_session, account, actor_id=test_user.id).apply(
+            policy
+        )
+        assert applied.success, applied.errors
+        stored = crud_approval_workflow.get_by_name(db_session, account, name)
+        assert stored is not None and stored.close_on_decline is expected
+        exported = export_current_policy(db_session, account, include_mcp_servers=False)
+        document = yaml.safe_load(export_policy_to_yaml(exported))
+        rule = next(
+            row for row in document["approval_workflows"] if row["name"] == name
+        )
+        assert rule["close_on_decline"] is expected
 
     def test_existing_workflow_only(self, db_session, test_user, existing_objects):
         policy, result = load_policy_from_string(self._yaml("builtin", "my-workflow"))

@@ -516,7 +516,10 @@ def _for_caller(
     """
     from preloop.services.approval_review import policy_review
 
+    from preloop.services.approval_outcome import decline_count
+
     item = ApprovalRequestResponse.model_validate(row)
+    item.decline_count = decline_count(row)
     if review := policy_review(row):
         item.summary = review.question
     votes = getattr(row, "responses", None) or []
@@ -589,6 +592,10 @@ def get_approval_request(
         current_user,
         has_vote_event=approval_request.id in voted_ids,
     )
+    if item.status == "pending" and item.my_decision == "declined":
+        from preloop.services.approval_outcome import remaining_approver_label
+
+        item.remaining_approver = remaining_approver_label(db, approval_request)
     item.chat_delivery_status = crud_approval_request.chat_delivery_states(
         db, current_user.account_id, [approval_request.id]
     ).get(approval_request.id)
@@ -1104,7 +1111,14 @@ async def decline_request(
         # handler already holds (the sync request session would block the
         # event loop), then convert while the write session is still open to
         # avoid DetachedInstanceError during response serialization.
-        return _for_caller(await attributed_async(async_db, updated), current_user)
+        item = _for_caller(await attributed_async(async_db, updated), current_user)
+        if item.status == "pending" and item.my_decision == "declined":
+            from preloop.services.approval_outcome import remaining_approver_label
+
+            item.remaining_approver = await run_db_off_loop(
+                lambda: remaining_approver_label(db, updated)
+            )
+        return item
 
 
 @router.post(
