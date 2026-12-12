@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Streamed replies from runner-routed local models no longer pay a full
+  runner round trip per SSE line. The runner keeps up to 32 frames in flight,
+  the server batches them to the gateway and blank separators are dropped:
+  with a 36 ms link to the runner, a 40-chunk reply went from 3.6 s to 0.12 s
+  (#2760). Older runners and servers keep the one-frame protocol.
+
+### Added
+
+- Usage rows for runner models record per-hop latency in
+  `meta_data.runner_timings` (gateway dispatch, relay authorization, upstream
+  headers, first byte and end, round trips).
+
 ## [1.1.0-rc.13] - 2026-12-09
 
 ### Security

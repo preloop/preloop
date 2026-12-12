@@ -1,6 +1,7 @@
 """Security and transport contracts for runner-bound models."""
 
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock
 from uuid import uuid4
 
@@ -80,6 +81,17 @@ def test_crud_revalidates_partial_endpoint_changes(
         )
 
 
+def _activate(connection: Any, request_id: str) -> None:
+    """Register an in-flight request the way an authorized start does."""
+    import time
+    from preloop.services.runner_model_proxy import ActiveRequest
+
+    now = time.monotonic()
+    connection.active[request_id] = ActiveRequest(
+        deadline=now + 60, last_frame=now, last_data=now, idle=60, silent=60
+    )
+
+
 @pytest.mark.asyncio
 async def test_socket_responses_are_scoped_and_disconnect_is_immediate() -> None:
     import asyncio
@@ -103,6 +115,7 @@ async def test_response_frame_limit() -> None:
     )
 
     connection = RunnerModelConnection(MagicMock(), str(uuid4()), str(uuid4()))
+    _activate(connection, "request-1")
     future = asyncio.get_running_loop().create_future()
     connection.pending["request-1"] = future
     connection.response(
@@ -319,6 +332,7 @@ async def test_malformed_runner_frames_fail_closed(fields: dict[str, object]) ->
     from preloop.services.runner_model_proxy import RunnerModelConnection
 
     connection = RunnerModelConnection(MagicMock(), str(uuid4()), str(uuid4()))
+    _activate(connection, "request-1")
     future = asyncio.get_running_loop().create_future()
     connection.pending["request-1"] = future
     connection.response({"request_id": "request-1", **fields})

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -42,7 +43,15 @@ type runnerModelRequest struct {
 	BaseURL   string               `json:"base_url"`
 	Body      json.RawMessage      `json:"body"`
 	Timeouts  *runnerModelTimeouts `json:"timeouts,omitempty"`
+	// Window is how many frames the server buffers before it needs pull
+	// credit. An older server omits it, which keeps one frame in flight.
+	Window int `json:"window,omitempty"`
+	// Credit is how many buffered frames a `next` releases (0 means 1).
+	Credit int `json:"credit,omitempty"`
 }
+
+// The server's buffer bound; a larger advertised window is clamped to it.
+const runnerModelMaxWindow = 32
 
 type runnerModelTimeouts struct {
 	IdleSeconds   float64 `json:"idle_seconds"`
@@ -103,7 +112,8 @@ func runnerLocalHTTPClient(timeout time.Duration) *http.Client {
 type runnerModelCall struct {
 	cancel       context.CancelFunc
 	silentCancel func()
-	next         chan struct{}
+	// One token per frame the runner may send beyond the one in flight.
+	next chan struct{}
 }
 
 type runnerModelProxy struct {
@@ -128,9 +138,18 @@ func newRunnerModelProxy(allowed []runnerLocalModel) *runnerModelProxy {
 }
 
 func (p *runnerModelProxy) emit(ctx context.Context, requestID string, status int, data string, done bool, errorCode string) {
+	p.emitTimed(ctx, requestID, status, data, done, errorCode, nil)
+}
+
+// emitTimed attaches upstream hop timings (ms since the start arrived) so the
+// gateway can record where a runner-routed request spent its time.
+func (p *runnerModelProxy) emitTimed(ctx context.Context, requestID string, status int, data string, done bool, errorCode string, timings map[string]float64) {
 	frame := map[string]any{"type": "model_response", "request_id": requestID, "status": status, "data": data, "done": done}
 	if errorCode != "" {
 		frame["error"] = errorCode
+	}
+	if len(timings) > 0 {
+		frame["timings"] = timings
 	}
 	select {
 	case p.frames <- frame:
@@ -150,10 +169,7 @@ func (p *runnerModelProxy) handle(request runnerModelRequest) {
 	}
 	if request.Operation == "next" {
 		if call != nil {
-			select {
-			case call.next <- struct{}{}:
-			default:
-			}
+			grantRunnerModelCredit(call.next, max(1, request.Credit))
 		}
 		return
 	}
@@ -171,7 +187,9 @@ func (p *runnerModelProxy) handle(request runnerModelRequest) {
 	ctx, deadlineCancel := context.WithTimeout(p.ctx, total)
 	ctx, cancelCause := context.WithCancelCause(ctx)
 	cancel := func() { cancelCause(context.Canceled); deadlineCancel() }
-	call = &runnerModelCall{cancel: cancel, silentCancel: func() { cancelCause(errRunnerModelSilent) }, next: make(chan struct{}, 1)}
+	call = &runnerModelCall{cancel: cancel, silentCancel: func() { cancelCause(errRunnerModelSilent) }, next: make(chan struct{}, runnerModelMaxWindow)}
+	// The first frame is free, so a window of w grants w-1 more up front.
+	grantRunnerModelCredit(call.next, min(request.Window, runnerModelMaxWindow)-1)
 	p.calls[request.RequestID] = call
 	go func() {
 		defer func() { cancel(); p.mu.Lock(); delete(p.calls, request.RequestID); p.mu.Unlock() }()
@@ -179,7 +197,20 @@ func (p *runnerModelProxy) handle(request runnerModelRequest) {
 	}()
 }
 
+// Credits beyond the channel's capacity are dropped, never blocking the reader.
+func grantRunnerModelCredit(next chan struct{}, n int) {
+	for ; n > 0; n-- {
+		select {
+		case next <- struct{}{}:
+		default:
+			return
+		}
+	}
+}
+
 func (p *runnerModelProxy) forward(ctx context.Context, call *runnerModelCall, request runnerModelRequest) {
+	received := time.Now()
+	since := func(t time.Time) float64 { return math.Round(float64(t.Sub(received).Microseconds())/100) / 10 }
 	approved, ok := p.allowed[request.ModelID]
 	base, err := normalizeRunnerModelURL(request.BaseURL)
 	var body struct {
@@ -254,7 +285,13 @@ func (p *runnerModelProxy) forward(ctx context.Context, call *runnerModelCall, r
 	}
 	defer response.Body.Close()
 	activity.Store(true)
+	timings := map[string]float64{"upstream_headers_ms": since(time.Now())}
 	reader := &runnerModelReader{reader: response.Body, timeout: silent, cancel: call.silentCancel, activity: &activity}
+	firstByte := func() {
+		if !reader.firstByte.IsZero() {
+			timings["upstream_first_byte_ms"] = since(reader.firstByte)
+		}
+	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		p.emit(ctx, request.RequestID, response.StatusCode, "", true, "runner_upstream_error")
 		return
@@ -265,12 +302,14 @@ func (p *runnerModelProxy) forward(ctx context.Context, call *runnerModelCall, r
 			emitError(502, "runner_response_limit")
 			return
 		}
-		p.emit(ctx, request.RequestID, response.StatusCode, string(data), true, "")
+		firstByte()
+		timings["upstream_end_ms"] = since(time.Now())
+		p.emitTimed(ctx, request.RequestID, response.StatusCode, string(data), true, "", timings)
 		return
 	}
 	scanner := bufio.NewScanner(io.LimitReader(reader, runnerModelResponseLimit+1))
 	scanner.Buffer(make([]byte, 4096), runnerModelFrameLimit)
-	total := 0
+	total, sent := 0, 0
 	for {
 		if !scanner.Scan() {
 			code := ""
@@ -286,8 +325,22 @@ func (p *runnerModelProxy) forward(ctx context.Context, call *runnerModelCall, r
 			p.emit(ctx, request.RequestID, 502, "", true, "runner_response_limit")
 			return
 		}
+		if strings.TrimSpace(line) == "" {
+			// SSE event separators carry nothing the gateway parses, and
+			// each frame costs pull credit.
+			continue
+		}
 		done := strings.TrimSpace(line) == "data: [DONE]"
-		p.emit(ctx, request.RequestID, response.StatusCode, line, done, "")
+		var frameTimings map[string]float64
+		if sent == 0 || done {
+			firstByte()
+			if done {
+				timings["upstream_end_ms"] = since(time.Now())
+			}
+			frameTimings = maps.Clone(timings)
+		}
+		p.emitTimed(ctx, request.RequestID, response.StatusCode, line, done, "", frameTimings)
+		sent++
 		if done {
 			return
 		}
@@ -302,10 +355,11 @@ func (p *runnerModelProxy) forward(ctx context.Context, call *runnerModelCall, r
 // Each timer covers only a blocking upstream read. Time spent waiting for
 // consumer pull credit is covered by the total deadline instead.
 type runnerModelReader struct {
-	reader   io.Reader
-	timeout  time.Duration
-	cancel   func()
-	activity *atomic.Bool
+	firstByte time.Time
+	reader    io.Reader
+	timeout   time.Duration
+	cancel    func()
+	activity  *atomic.Bool
 }
 
 func (r *runnerModelReader) Read(data []byte) (int, error) {
@@ -313,6 +367,9 @@ func (r *runnerModelReader) Read(data []byte) (int, error) {
 	n, err := r.reader.Read(data)
 	timer.Stop()
 	if n > 0 {
+		if r.firstByte.IsZero() {
+			r.firstByte = time.Now()
+		}
 		r.activity.Store(true)
 	}
 	return n, err

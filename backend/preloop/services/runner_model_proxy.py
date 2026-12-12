@@ -7,7 +7,9 @@ import json
 import hmac
 import threading
 import time
-from dataclasses import dataclass
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlsplit
@@ -26,6 +28,40 @@ MAX_REQUEST_BYTES = 1024 * 1024
 MAX_FRAME_BYTES = 64 * 1024
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 MAX_ACTIVE_REQUESTS = 4
+# Frames a windowed runner may send before the gateway drains them. One frame
+# in flight made every SSE line cost a full runner round trip (#2760).
+MODEL_WINDOW_FRAMES = 32
+# A batched reply stays well under the default 1 MiB NATS payload.
+MAX_BATCH_BYTES = 512 * 1024
+# Runner-side hop timings (milliseconds since the runner received the start).
+RUNNER_TIMING_KEYS = (
+    "upstream_headers_ms",
+    "upstream_first_byte_ms",
+    "upstream_end_ms",
+)
+
+
+def sanitize_runner_timings(value: Any) -> dict[str, float]:
+    """Keep only known, finite, non-negative runner timing fields.
+
+    Args:
+        value: The ``timings`` object a runner attached to a frame.
+
+    Returns:
+        Allowlisted timings rounded to 0.1 ms; empty for anything malformed.
+    """
+    if not isinstance(value, dict):
+        return {}
+    timings: dict[str, float] = {}
+    for key in RUNNER_TIMING_KEYS:
+        item = value.get(key)
+        if (
+            type(item) in (int, float)
+            and item == item  # NaN
+            and 0 <= item < 86_400_000
+        ):
+            timings[key] = round(float(item), 1)
+    return timings
 
 
 def timeout_message(kind: str, seconds: float) -> str:
@@ -113,6 +149,12 @@ class ActiveRequest:
     idle: float
     silent: float
     expiry: asyncio.TimerHandle | None = None
+    # Runner frames received but not yet handed to the gateway, in order.
+    queue: deque[dict[str, Any]] = field(default_factory=deque)
+    # Relay hop timings, reported once with the first reply.
+    relay: dict[str, float] | None = None
+    # Set when the request is torn down; outranks any frame still queued.
+    terminal: dict[str, Any] | None = None
 
 
 def normalize_local_base_url(value: str) -> str:
@@ -252,8 +294,14 @@ class RunnerModelConnection:
                     "silent_seconds": state.silent,
                     "total_seconds": total,
                 }
+                authorize_started = time.monotonic()
                 if not await asyncio.to_thread(self._authorized, raw):
                     raise ValueError("unregistered model")
+                state.relay = {
+                    "relay_authorize_ms": round(
+                        (time.monotonic() - authorize_started) * 1000, 1
+                    )
+                }
             elif operation != "next" or request_id not in self.active:
                 raise ValueError("unknown request")
             future = asyncio.get_running_loop().create_future()
@@ -263,12 +311,21 @@ class RunnerModelConnection:
                 await self._abort(request_id, "total")
                 await message.respond(json.dumps(self._timeout_reply("total")).encode())
                 return
-            # Consumer back-pressure is charged to total, not model silence.
-            state.last_frame = state.last_data = time.monotonic()
+            if not state.queue:
+                # Consumer back-pressure is charged to total, not model silence.
+                state.last_frame = state.last_data = time.monotonic()
             if operation == "start":
                 raw["timeouts"]["total_seconds"] = state.deadline - time.monotonic()
-            await self.websocket.send_json(raw)
-            while not future.done():
+                # Only this relay may widen the window: it is the side that
+                # buffers. An older relay forwards the gateway's frame as is,
+                # and its runner then keeps one frame in flight.
+                raw["window"] = MODEL_WINDOW_FRAMES
+                await self.websocket.send_json(raw)
+                if state.relay is not None:
+                    state.relay["relay_dispatch_ms"] = round(
+                        (time.monotonic() - now) * 1000, 1
+                    )
+            while not state.queue and not future.done():
                 now = time.monotonic()
                 kind, deadline = min(
                     (
@@ -286,9 +343,33 @@ class RunnerModelConnection:
                 except TimeoutError:
                     # A keepalive may have moved the idle deadline while waiting.
                     continue
-            reply = future.result()
-            if reply.get("done") or reply.get("error"):
+            terminal = state.terminal or (future.result() if future.done() else None)
+            if terminal is not None or not state.queue:
+                # A deadline, disconnect or protocol failure outranks any
+                # data still queued: the request is already being torn down.
+                reply = terminal or {"done": True}
                 await self._abort(request_id)
+                await message.respond(json.dumps(reply).encode())
+                return
+            frames = self._drain(state, batch=raw.get("batch") is True)
+            final = frames[-1].get("done") or frames[-1].get("error")
+            if state.relay is not None:
+                frames[0]["relay_timings"] = state.relay
+                state.relay = None
+            if final:
+                await self._abort(request_id)
+            else:
+                # One credit per drained frame keeps at most a window queued
+                # here; a one-frame runner sees the same single `next`.
+                await self.websocket.send_json(
+                    {
+                        "type": "model_request",
+                        "operation": "next",
+                        "request_id": request_id,
+                        "credit": len(frames),
+                    }
+                )
+            reply = {"frames": frames} if raw.get("batch") is True else frames[0]
             await message.respond(json.dumps(reply).encode())
         except asyncio.CancelledError:
             await self._abort(request_id)
@@ -327,11 +408,15 @@ class RunnerModelConnection:
     async def _abort(self, request_id: str, kind: str | None = None) -> None:
         """Release a slot, wake a pending RPC and stop the host's local request."""
         state = self.active.pop(request_id, None)
-        if state is not None and state.expiry is not None:
-            state.expiry.cancel()
+        reply = self._timeout_reply(kind) if kind else {"done": True}
+        if state is not None:
+            if state.expiry is not None:
+                state.expiry.cancel()
+            if state.terminal is None:
+                state.terminal = reply
         future = self.pending.get(request_id)
         if future is not None and not future.done():
-            future.set_result(self._timeout_reply(kind) if kind else {"done": True})
+            future.set_result(reply)
         if state is not None:
             try:
                 await asyncio.wait_for(
@@ -380,10 +465,50 @@ class RunnerModelConnection:
             )
         return False
 
+    @staticmethod
+    def _drain(state: ActiveRequest, *, batch: bool) -> list[dict[str, Any]]:
+        """Pop queued frames for one reply, oldest first, within the byte cap.
+
+        Args:
+            state: The request whose queue is non-empty.
+            batch: Whether the gateway accepts several frames per reply; an
+                older gateway reads exactly one.
+
+        Returns:
+            At least one frame; a terminal frame is always the last one.
+        """
+        frames = [state.queue.popleft()]
+        size = len(json.dumps(frames[0]))
+        while (
+            batch
+            and state.queue
+            and not (frames[-1].get("done") or frames[-1].get("error"))
+        ):
+            size += len(json.dumps(state.queue[0]))
+            if size > MAX_BATCH_BYTES:
+                break
+            frames.append(state.queue.popleft())
+        return frames
+
+    def _fail(self, request_id: str, reply: dict[str, Any]) -> None:
+        """Replace whatever is queued with a terminal protocol failure."""
+        state = self.active.get(request_id)
+        if state is not None:
+            state.queue.clear()
+        future = self.pending.get(request_id)
+        if future is not None and not future.done():
+            future.set_result(reply)
+        elif state is not None:
+            state.queue.append(reply)
+
     def response(self, raw: dict[str, Any]) -> None:
-        """Accept a reply only on the socket that owns its pending request."""
-        future = self.pending.get(str(raw.get("request_id")))
-        if future is None or future.done():
+        """Accept a reply only on the socket that owns its active request."""
+        request_id = str(raw.get("request_id"))
+        state = self.active.get(request_id)
+        if state is None or (
+            state.queue
+            and (state.queue[-1].get("done") or state.queue[-1].get("error"))
+        ):
             return
         if (
             type(raw.get("status", 200)) is not int
@@ -401,21 +526,32 @@ class RunnerModelConnection:
                 and (not isinstance(raw["error"], str) or len(raw["error"]) > 128)
             )
         ):
-            future.set_result(
-                {"status": 502, "error": "runner_proxy_error", "done": True}
+            self._fail(
+                request_id, {"status": 502, "error": "runner_proxy_error", "done": True}
             )
         elif len(json.dumps(raw).encode()) > MAX_FRAME_BYTES + 2048:
-            future.set_result(
-                {"status": 502, "error": "runner_frame_too_large", "done": True}
+            self._fail(
+                request_id,
+                {"status": 502, "error": "runner_frame_too_large", "done": True},
+            )
+        elif not raw.get("keepalive") and len(state.queue) >= MODEL_WINDOW_FRAMES:
+            # More frames than credits granted: the runner broke the window.
+            self._fail(
+                request_id, {"status": 502, "error": "runner_proxy_error", "done": True}
             )
         else:
-            state = self.active.get(str(raw.get("request_id")))
-            if state is not None:
-                state.last_frame = time.monotonic()
-                if raw.get("model_activity") or raw.get("data"):
-                    state.last_data = state.last_frame
-            if not raw.get("keepalive"):
-                future.set_result(raw)
+            state.last_frame = time.monotonic()
+            if raw.get("model_activity") or raw.get("data"):
+                state.last_data = state.last_frame
+            if raw.get("keepalive"):
+                return
+            timings = sanitize_runner_timings(raw.pop("timings", None))
+            if timings:
+                raw["timings"] = timings
+            state.queue.append(raw)
+            future = self.pending.get(request_id)
+            if future is not None and not future.done():
+                future.set_result(None)
 
     async def close(self) -> None:
         """Fail RPCs and cancel authorizations before closing the subscription."""
@@ -450,7 +586,12 @@ class RunnerModelStream:
     """Synchronous gateway iterator with a private NATS I/O event loop."""
 
     def __init__(
-        self, model: Any, body: dict[str, Any], *, total_seconds: float | None = None
+        self,
+        model: Any,
+        body: dict[str, Any],
+        *,
+        total_seconds: float | None = None,
+        on_timings: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.total_seconds = min(
             settings.runner_model_total_seconds,
@@ -488,6 +629,14 @@ class RunnerModelStream:
         self.total_bytes = 0
         self.closed = False
         self.first = True
+        # Frames from a batched reply not yet handed to the caller.
+        self.buffer: deque[dict[str, Any]] = deque()
+        self.on_timings = on_timings
+        self.timings: dict[str, Any] = {"round_trips": 0, "frames": 0}
+
+    def _mark(self, key: str) -> None:
+        """Record a gateway hop once, in ms since this transport was created."""
+        self.timings.setdefault(key, round((time.monotonic() - self.started) * 1000, 1))
 
     async def _rpc(self, frame: dict[str, Any]) -> dict[str, Any]:
         if self.nc is None:
@@ -497,6 +646,7 @@ class RunnerModelStream:
                 max_reconnect_attempts=0,
                 allow_reconnect=False,
             )
+            self._mark("nats_connected_ms")
         reply = await self.nc.request(
             self.subject,
             json.dumps(frame).encode(),
@@ -506,7 +656,21 @@ class RunnerModelStream:
         return json.loads(reply.data)
 
     def read(self) -> dict[str, Any]:
-        """Pull one bounded frame, mapping broker failures to gateway errors."""
+        """Return one frame, pulling a batch from the relay when none is buffered.
+
+        Returns:
+            The next runner frame, in order.
+
+        Raises:
+            ModelGatewayAPIError: The transport, relay or runner failed, or a
+                deadline or size limit was exceeded.
+        """
+        if not self.buffer:
+            self._pull()
+        return self._check(self.buffer.popleft())
+
+    def _pull(self) -> None:
+        """Pull the next batch, mapping broker failures to gateway errors."""
         remaining = self.total_seconds - (time.monotonic() - self.started)
         if remaining <= 0:
             self.close()
@@ -523,6 +687,8 @@ class RunnerModelStream:
                 "type": "model_request",
                 "operation": "next",
                 "request_id": self.request_id,
+                # An older relay ignores this and returns a single frame.
+                "batch": True,
             }
         )
         if self.first:
@@ -545,6 +711,25 @@ class RunnerModelStream:
                 code="runner_offline",
                 message="Runner is offline or unavailable",
             ) from exc
+        self.timings["round_trips"] += 1
+        self._mark("first_reply_ms")
+        frames = reply.get("frames") if isinstance(reply, dict) else None
+        if not isinstance(frames, list) or not frames:
+            frames = [reply]
+        for item in frames:
+            if not isinstance(item, dict):
+                item = {"status": 502, "error": "runner_proxy_error", "done": True}
+            relay = item.pop("relay_timings", None)
+            if isinstance(relay, dict):
+                for key in ("relay_authorize_ms", "relay_dispatch_ms"):
+                    if type(relay.get(key)) in (int, float):
+                        self.timings[key] = relay[key]
+            self.timings.update(sanitize_runner_timings(item.pop("timings", None)))
+            self.buffer.append(item)
+
+    def _check(self, reply: dict[str, Any]) -> dict[str, Any]:
+        """Enforce the response limit and map a runner error frame."""
+        self.timings["frames"] += 1
         self.total_bytes += len(json.dumps(reply).encode())
         if self.total_bytes > MAX_RESPONSE_BYTES:
             self.close()
@@ -621,6 +806,13 @@ class RunnerModelStream:
         if self.closed:
             return
         self.closed = True
+        self.buffer.clear()
+        if self.on_timings is not None and self.timings["round_trips"]:
+            self._mark("transport_total_ms")
+            try:
+                self.on_timings(dict(self.timings))
+            except Exception:
+                pass  # Observability never fails the model call.
         if not self.thread_started:
             self.loop.close()
             return
@@ -657,9 +849,23 @@ def runner_completion(
     *,
     stream: bool,
     total_seconds: float | None = None,
+    on_timings: Callable[[dict[str, Any]], None] | None = None,
 ) -> Any:
-    """Dispatch only chat completion provider I/O through the runner tunnel."""
-    tunnel = RunnerModelStream(model, body, total_seconds=total_seconds)
+    """Dispatch only chat completion provider I/O through the runner tunnel.
+
+    Args:
+        model: The runner-bound model row.
+        body: The OpenAI chat completion body to send upstream.
+        stream: Whether to return a lazy chunk iterator.
+        total_seconds: Optional cap below the configured total deadline.
+        on_timings: Called once with per-hop timings when the call ends.
+
+    Returns:
+        A ``ModelResponse``, or a ``RunnerModelStream`` when streaming.
+    """
+    tunnel = RunnerModelStream(
+        model, body, total_seconds=total_seconds, on_timings=on_timings
+    )
     if stream:
         return tunnel
     try:
