@@ -14,6 +14,7 @@ import {
 } from '../lazy-routes';
 import { loadCapabilities, NO_CAPABILITIES } from '../capabilities';
 import { consoleRouteLoaders } from './console-route-loaders';
+import { publicRouteLoaders } from './public-route-loaders';
 import { routeLoadingRenderer } from './route-loading';
 import { getBrandConfig, isSaaS, isSelfHosted } from '../brand-config';
 import {
@@ -25,17 +26,6 @@ import { enrollmentOnly } from '../services/mfa';
 import '../views/public/landing-view';
 import './static-view-wrapper';
 import '../views/public/login-view';
-import '../views/public/register-view';
-import '../views/public/forgot-password-view';
-import '../views/public/reset-password-view';
-import '../views/public/verify-email-view';
-import '../views/public/request-demo-view';
-import '../views/public/delete-account-view';
-import '../views/public/delete-account-confirm-view';
-import '../views/public/whatis-mcp-view';
-import '../views/public/pricing-view';
-import '../views/public/welcome-view';
-import '../views/public/not-found-view';
 import '../views/public/static-view';
 import './app-header';
 import './app-footer';
@@ -198,6 +188,7 @@ export class LitApp extends LitElement {
           } catch (error) {
             // If we can't check, allow registration (fail open)
           }
+          await publicRouteLoaders['register-view']();
           return commands.component('register-view');
         },
       },
@@ -223,12 +214,13 @@ export class LitApp extends LitElement {
       ...this.contentMarkdownRoutes(),
       {
         path: '/pricing',
-        action: (_context, commands) => {
+        action: async (_context, commands) => {
           if (isSelfHosted()) return commands.redirect('/login');
           const existing = this.reuseSsrStaticWrapper('/pricing');
           if (existing) {
             return existing;
           }
+          await publicRouteLoaders['public-pricing-view']();
           return commands.component('public-pricing-view');
         },
       },
@@ -634,10 +626,10 @@ export class LitApp extends LitElement {
       // any real route would swallow it.
       { path: '(.*)', component: 'not-found-view' },
     ];
-    const table = withLazyRoutes(
-      withWeeklyReportRoutes(routes),
-      consoleRouteLoaders
-    );
+    const table = withLazyRoutes(withWeeklyReportRoutes(routes), {
+      ...publicRouteLoaders,
+      ...consoleRouteLoaders,
+    });
     this.installRoutes(table);
   }
 

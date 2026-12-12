@@ -5,6 +5,7 @@ import { CapabilityRouteGate } from '../lazy-routes';
 
 import type { LitApp } from './lit-app';
 import { consoleRouteLoaders } from './console-route-loaders';
+import { publicRouteLoaders } from './public-route-loaders';
 import './lit-app';
 
 // Tag names rather than the element classes: a failing assertion on a class
@@ -108,6 +109,31 @@ describe('LitApp routing', () => {
         'flow-execution-view',
       ])
     ).to.deep.equal([]);
+  });
+
+  it('keeps rarely visited public pages out of the entry bundle', async () => {
+    // What a cold `/`, a prerendered page or the self-hosted `/login`
+    // redirect paints first stays eager.
+    expect(
+      definedElements([
+        'landing-view',
+        'login-view',
+        'static-view',
+        'static-view-wrapper',
+      ])
+    ).to.have.length(4);
+    // Everything else arrives with its route, so a console deep link never
+    // downloads it.
+    expect(definedElements(Object.keys(publicRouteLoaders))).to.deep.equal([]);
+
+    const el = await fixture<HTMLElement>(html`<lit-app></lit-app>`);
+    Router.go('/forgot-password');
+    await waitUntil(
+      () =>
+        el.shadowRoot?.querySelector('forgot-password-view')?.shadowRoot
+          ?.childElementCount,
+      'Expected /forgot-password to load its chunk and render'
+    );
   });
 
   // Runs before any test that mounts the console: those leave lazy console
