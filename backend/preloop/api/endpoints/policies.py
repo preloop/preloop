@@ -500,6 +500,24 @@ async def validate_policy(
                 )
             )
 
+        if check_server_references and policy.tool_sets:
+            servers = crud_mcp_server.get_all_by_account(db, account_id=str(account.id))
+            names = {s.name for s in servers} | {
+                s.name for s in policy.mcp_servers or []
+            }
+            for idx, tool_set in enumerate(policy.tool_sets or []):
+                for section in ("members", "rules"):
+                    for i, ref in enumerate(getattr(tool_set, section)):
+                        if ref.server is not None and ref.server not in names:
+                            missing_server_seen = True
+                            result.errors.append(
+                                PolicyValidationError(
+                                    path=f"$.tool_sets[{idx}].{section}[{i}].server",
+                                    message=f"Unknown server '{ref.server}' in gateway '{tool_set.slug}'",
+                                    value=ref.server,
+                                )
+                            )
+
         for idx, tool in enumerate(policy.tools or []):
             source_lower = tool.source.lower()
             if (
@@ -1729,6 +1747,7 @@ async def rollback_to_version(
     diff, success, error = service.rollback_to_snapshot(
         version_id,
         preview_only=request.preview_only,
+        actor_id=current_user.id,
     )
 
     if error and not diff:

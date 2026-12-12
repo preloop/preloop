@@ -30,7 +30,7 @@ Apache 2.0. Self-host it with Docker Compose or Helm, or start on [Preloop Cloud
 
 - **See every agent.** One command finds the agents already on a machine and routes them through Preloop. Each session becomes one timeline of tool calls, model calls, policy decisions, approvals and spend.
 - **Know what they cost, and cap it.** An OpenAI-, Anthropic- and Gemini-compatible gateway attributes every model call to an agent, session, API key or flow. Budgets warn at a soft limit and stop at a hard one.
-- **Choose which tools an agent sees.** Group servers and individual tools under a named MCP endpoint. Bind a key or signed-in client to enforce its tool limit. [Tool sets](docs/guide/tools/tool-sets.md)
+- **Choose which tools an agent sees.** Group servers and individual tools under a named MCP endpoint. Add read-only or per-tool rules and assign the gateway to a member, team, agent, key or signed-in client. [Gateways](docs/guide/tools/tool-sets.md)
 - **Set what agents may do.** Allow, deny or hold any tool call. Rules are YAML with CEL conditions that read the arguments, not only the tool name. They cover MCP tools and, for agents with hooks, built-in tools such as `Bash` and `Edit`.
 - **Decide from wherever you are.** A held call reaches you on your phone, watch, Slack, Mattermost, Teams, email, a webhook or the CLI, with its arguments and the rule that stopped it.
 - **Put agents to work.** Flows start an agent when an issue, pull request, webhook, schedule or CI job fires. The work comes back as a pull request you review, and every step is governed and on the same timeline.

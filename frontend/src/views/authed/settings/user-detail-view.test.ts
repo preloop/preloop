@@ -578,9 +578,7 @@ describe('user-detail-view', () => {
     it(`keeps the page when ${key} fails, and Retry reloads it`, async () => {
       fetchStub = stubFetch({ fail: [key] });
       const el = await mount();
-      await waitUntil(() =>
-        root(el).querySelector(`[data-testid="error-${key}"]`)
-      );
+      await settled(el);
       expect(
         root(el).querySelector(`[data-testid="error-${key}"]`)!.textContent
       ).to.contain('could not be loaded');

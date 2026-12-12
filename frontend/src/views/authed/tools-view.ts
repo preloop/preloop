@@ -109,7 +109,7 @@ import type {
   ToolsEditorAgent,
 } from '../../components/tools-editor-component';
 
-type ToolsTab = 'mcp' | 'native' | 'workflows' | 'sets';
+type ToolsTab = 'mcp' | 'native' | 'workflows';
 
 interface ToolsFilters {
   query: string;
@@ -187,12 +187,7 @@ const EMPTY_NATIVE_FILTERS: NativeFilters = {
 };
 
 function isToolsTab(value: string | null | undefined): value is ToolsTab {
-  return (
-    value === 'mcp' ||
-    value === 'native' ||
-    value === 'workflows' ||
-    value === 'sets'
-  );
+  return value === 'mcp' || value === 'native' || value === 'workflows';
 }
 
 function selectValue(event: Event): string {
@@ -238,6 +233,7 @@ export class ToolsView extends LitElement {
   @state() private currentUser: { id?: string } | null = null;
   @state() private showSetupDialog = false;
   @state() private features: { [key: string]: boolean | string[] } = {};
+  @state() private gatewaySlug = '';
   @state() private activeTab: ToolsTab = 'mcp';
   @state() private viewMode: ListViewMode = loadViewMode(VIEW_MODE_KEY);
   @state() private filters: ToolsFilters = { ...EMPTY_FILTERS };
@@ -3176,12 +3172,6 @@ export class ToolsView extends LitElement {
           ?active=${this.activeTab === 'workflows'}
           >Approval workflows</sl-tab
         >
-        <sl-tab slot="nav" panel="sets" ?active=${this.activeTab === 'sets'}
-          >Tool sets</sl-tab
-        >
-        <sl-tab-panel name="sets" ?active=${this.activeTab === 'sets'}>
-          ${this.activeTab === 'sets' ? html`<tool-sets-panel .tools=${this.tools} .servers=${this.mcpServers}></tool-sets-panel>` : nothing}
-        </sl-tab-panel>
         <sl-tab-panel
           name="workflows"
           ?active=${this.activeTab === 'workflows'}
@@ -3382,6 +3372,17 @@ export class ToolsView extends LitElement {
                 </sl-alert>`
               : ''
           }
+          ${
+            !this.detailId
+              ? html`<tool-sets-panel
+                  .tools=${this.tools}
+                  .servers=${this.mcpServers}
+                  @gateway-changed=${(e: CustomEvent<string>) => {
+                    this.gatewaySlug = e.detail;
+                  }}
+                ></tool-sets-panel>`
+              : nothing
+          }
           <div
             role="status"
             aria-live="polite"
@@ -3402,9 +3403,12 @@ export class ToolsView extends LitElement {
                       This server is unavailable. Return to All tools to see the
                       servers you can access.
                     </p>`
-                : this._renderTabs()
+                : this.gatewaySlug
+                  ? nothing
+                  : this._renderTabs()
           }
           <mcp-setup-dialog
+            .setSlug=${this.gatewaySlug}
             ?open=${this.showSetupDialog}
             @close=${() => (this.showSetupDialog = false)}
           ></mcp-setup-dialog>

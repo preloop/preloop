@@ -495,7 +495,7 @@ async def require_approval(
                     if not allowed:
                         return (
                             False,
-                            "Access denied: tool outside the current tool set (tool_set_denied)",
+                            "Access denied: tool outside the current gateway (tool_set_denied)",
                         )
             if halt_scope in scopes:
                 return False, "Access denied: the account kill switch is active"
@@ -612,7 +612,12 @@ async def require_approval(
 
                 # If no config exists, this is a standalone approval request
                 # Create a tool config for tracking purposes and persist it
-                if not config:
+                set_only_builtin = (
+                    tool_source == "builtin"
+                    and rule_context
+                    and rule_context.get("source") == "tool_set"
+                )
+                if not config and not set_only_builtin:
                     logger.warning(
                         f"No tool configuration found for {tool_name} ({tool_source}), "
                         "creating config for approval tracking"
@@ -632,7 +637,8 @@ async def require_approval(
                         # Approval tracking must not turn a default into a tool rule.
                         approval_workflow_id=None
                         if rule_context
-                        and rule_context.get("source") == "unknown_tools_default"
+                        and rule_context.get("source")
+                        in {"tool_set", "unknown_tools_default"}
                         else workflow_id,
                         mcp_server_id=mcp_server_id,
                         upstream_name=upstream_name,
@@ -824,6 +830,21 @@ async def require_approval(
             original_call_only = original_call_only or keeps_original_call(
                 tool_name, rule_context
             )
+            from preloop.services.dynamic_fastmcp_http import get_current_user_context
+
+            from preloop.models.crud.tool_sets import ToolSurface
+
+            gateway_caller = get_current_user_context()
+            surface = getattr(gateway_caller, "tool_surface", None)
+            if isinstance(surface, ToolSurface):
+                # The polling tool can execute a previously approved operation.
+                # If this gateway would block or gate it, finish the held call inline.
+                poll_action, _, _ = surface.decision(None, "get_approval_status")
+                original_call_only = original_call_only or poll_action != "allow"
+                rule_context = {
+                    **(rule_context or {}),
+                    "tool_set_caller": gateway_caller.set_approval_caller(),
+                }
             workflow_async_enabled = not original_call_only and bool(
                 getattr(workflow, "async_approval_enabled", False)
             )
@@ -862,7 +883,7 @@ async def require_approval(
                     approval_request = await approval_service.create_and_notify(
                         request_id=waiting_request_id,
                         account_id=account_id,
-                        tool_configuration_id=config.id,
+                        tool_configuration_id=config.id if config else None,
                         approval_workflow=workflow,
                         tool_name=tool_name,
                         tool_args=arguments,

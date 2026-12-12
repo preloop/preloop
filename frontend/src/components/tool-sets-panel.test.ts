@@ -5,7 +5,7 @@ import './tool-sets-panel';
 import { ToolSetBinding } from './tool-set-binding';
 import './tool-set-binding';
 
-describe('Tool set membership', () => {
+describe('Gateway membership', () => {
   afterEach(() => {
     sinon.restore();
     localStorage.removeItem('accessToken');
@@ -13,9 +13,14 @@ describe('Tool set membership', () => {
   it('searches and saves the upstream identity of the last of 450 tools', async () => {
     localStorage.setItem('accessToken', 'test');
     let body: Record<string, unknown> | undefined;
+    let saved: Record<string, unknown> | undefined;
     sinon.stub(window, 'fetch').callsFake(async (_url, init) => {
-      if (init?.method === 'POST') body = JSON.parse(init.body as string);
-      return new Response(JSON.stringify([]));
+      if (init?.method === 'POST' || init?.method === 'PUT') {
+        body = JSON.parse(init.body as string);
+        saved = { ...body, id: 'support-id', bound_callers: [] };
+        return new Response(JSON.stringify(saved));
+      }
+      return new Response(JSON.stringify(saved ? [saved] : []));
     });
     const tools = Array.from({ length: 450 }, (_, i) => ({
       name: 'desk_lookup_' + i,
@@ -29,9 +34,14 @@ describe('Tool set membership', () => {
     );
     const root = el.shadowRoot!;
     await waitUntil(
-      () => root.textContent?.includes('Bind its API key') ?? false
+      () =>
+        root.textContent?.includes('Default is your account endpoint') ?? false
     );
-    root.querySelector<HTMLElement>('header sl-button')!.click();
+    const switcher = root.querySelector<HTMLSelectElement>(
+      'select[aria-label="Gateway"]'
+    )!;
+    switcher.value = '+';
+    switcher.dispatchEvent(new Event('change'));
     await el.updateComplete;
     const input = (label: string, value: string) => {
       const elem = root.querySelector<HTMLInputElement>(
@@ -40,22 +50,101 @@ describe('Tool set membership', () => {
       elem.value = value;
       elem.dispatchEvent(new Event('sl-input'));
     };
-    expect(root.querySelectorAll('.choices input')).to.have.length(40);
     input('Name', 'Support');
     await el.updateComplete;
+    root
+      .querySelector('form')!
+      .dispatchEvent(new Event('submit', { cancelable: true }));
+    await waitUntil(() => root.querySelector('section.catalogue') !== null);
+    expect(root.querySelectorAll('.choices input')).to.have.length(40);
     input('Search servers and tools', 'lookup_449');
     await el.updateComplete;
     const check = root.querySelector<HTMLInputElement>('.choices input')!;
     check.click();
     await el.updateComplete;
+    const rule = root.querySelector<HTMLSelectElement>('.choice select')!;
+    rule.value = 'deny';
+    rule.dispatchEvent(new Event('change'));
+    const readonly = Array.from(
+      root.querySelectorAll<HTMLElement & { checked: boolean }>('sl-checkbox')
+    ).find((c) => c.textContent?.includes('Read-only'))!;
+    readonly.checked = true;
+    readonly.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
     root
       .querySelector('form')!
       .dispatchEvent(new Event('submit', { cancelable: true }));
-    await waitUntil(() => Boolean(body));
+    await waitUntil(() => body?.read_only === true);
     expect(body!.slug).to.equal('support');
+    expect(body!.read_only).to.be.true;
+    expect(body!.rules).to.deep.equal([
+      {
+        mcp_server_id: 'example-server',
+        tool_name: 'lookup_449',
+        decision: 'deny',
+      },
+    ]);
     expect(body!.members).to.deep.equal([
       { mcp_server_id: 'example-server', tool_name: 'lookup_449' },
     ]);
+  });
+  it('shows inherited rules and excludes one tool from a whole server in place', async () => {
+    localStorage.setItem('accessToken', 'test');
+    const gateway = {
+      id: 's',
+      slug: 'support',
+      name: 'Support',
+      enabled: true,
+      members: [{ mcp_server_id: 'desk', tool_name: null }],
+      rules: [],
+      bound_callers: [],
+    };
+    sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => new Response(JSON.stringify([gateway])));
+    const tools = [
+      {
+        name: 'desk_reply',
+        source_id: 'desk',
+        source: 'mcp',
+        upstream_name: 'reply',
+        source_name: 'Desk',
+        is_enabled: true,
+        access_rules: [
+          {
+            action: 'require_approval',
+            is_enabled: true,
+            description: 'Review replies',
+            condition_expression: 'true',
+          },
+        ],
+      },
+    ];
+    const el = await fixture<ToolSetsPanel>(
+      html`<tool-sets-panel
+        .tools=${tools}
+        .servers=${[{ id: 'desk', name: 'Desk' }]}
+      ></tool-sets-panel>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('option[value="s"]'));
+    const switcher = root.querySelector<HTMLSelectElement>(
+      'select[aria-label="Gateway"]'
+    )!;
+    switcher.value = 's';
+    switcher.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+    expect(root.querySelector('sl-dialog[open]')).to.equal(null);
+    const row = Array.from(root.querySelectorAll('.choice')).find((c) =>
+      c.textContent?.includes('desk_reply')
+    )!;
+    expect(row.textContent).to.contain('Review replies');
+    const include = row.querySelector('input')!;
+    expect(include.checked).to.equal(true);
+    include.click();
+    await el.updateComplete;
+    expect(include.checked).to.equal(false);
+    expect(row.querySelector('select')!.value).to.equal('deny');
   });
   it('keeps the existing binding visible when an update fails', async () => {
     localStorage.setItem('accessToken', 'test');

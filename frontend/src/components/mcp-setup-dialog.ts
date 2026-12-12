@@ -233,7 +233,7 @@ export class MCPSetupDialog extends LitElement {
     const url =
       origin +
       '/mcp/v1' +
-      (this.setSlug ? '/sets/' + encodeURIComponent(this.setSlug) : '');
+      (this.setSlug ? '/gateways/' + encodeURIComponent(this.setSlug) : '');
     const signIn = mcpSignInSetup(client, origin, this.scope, url);
     const connector = client === 'Claude Desktop / Claude web';
     const agentName =
@@ -351,7 +351,7 @@ export class MCPSetupDialog extends LitElement {
                       html`<section>
                         <h3>${client.client_name || 'MCP client'}</h3>
                         <label
-                          >Tool set
+                          >Gateway
                           <tool-set-binding
                             .sets=${this.sets}
                             .value=${client.tool_set_id || ''}

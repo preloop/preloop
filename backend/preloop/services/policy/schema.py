@@ -1531,6 +1531,55 @@ class DefaultsDefinition(BaseModel):
     model_config = ConfigDict(use_enum_values=True)
 
 
+class PolicySetMember(BaseModel):
+    """Portable server and upstream tool names, with no credential data."""
+
+    server: str | None = Field(default=None, min_length=1)
+    tool_name: str | None = Field(default=None, min_length=1, max_length=255)
+
+    @model_validator(mode="after")
+    def check_identity(self) -> "PolicySetMember":
+        """Require a concrete builtin for a member without a server."""
+        if self.server is None:
+            from preloop.api.endpoints.tools import BUILTIN_TOOLS
+
+            if self.tool_name not in {tool["name"] for tool in BUILTIN_TOOLS}:
+                raise ValueError("Select a server or a built-in tool")
+        return self
+
+
+class PolicySetRule(PolicySetMember):
+    """Set-local decision attached to an exact tool name."""
+
+    tool_name: str = Field(min_length=1, max_length=255)
+    decision: Literal["allow", "deny", "require_approval"]
+
+
+class PolicyToolSet(BaseModel):
+    """A portable set, upserted by slug while retaining existing assignments."""
+
+    name: str = Field(min_length=1, max_length=100)
+    slug: str = Field(max_length=80, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+    description: str = Field(default="", max_length=4000)
+    enabled: bool = True
+    include_builtins: bool = True
+    read_only: bool = False
+    members: list[PolicySetMember] = Field(default_factory=list)
+    rules: list[PolicySetRule] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def unique_rules(self) -> "PolicyToolSet":
+        """Reject ambiguous decisions before import."""
+        if len({(r.server, r.tool_name) for r in self.rules}) != len(self.rules):
+            raise ValueError("Duplicate tool set rule")
+        # Selection and decision precedence are independent of YAML list order.
+        self.members.sort(
+            key=lambda member: (member.server or "", member.tool_name or "")
+        )
+        self.rules.sort(key=lambda rule: (rule.server or "", rule.tool_name))
+        return self
+
+
 class PolicyDocument(BaseModel):
     """Complete policy document schema.
 
@@ -1571,6 +1620,7 @@ class PolicyDocument(BaseModel):
     sensitive_data: Optional[SensitiveDataConfig] = Field(
         None, description="Sensitive data detectors shared by model and tool rules"
     )
+    tool_sets: list[PolicyToolSet] | None = None
     resource_shares: list[ResourceShareDefinition] | None = None
     access_rules: list[AccessRuleDefinition] | None = None
     access_rule_mode: dict[Action, Mode] | None = None
@@ -1611,6 +1661,9 @@ class PolicyDocument(BaseModel):
         they are resolved by the account-aware check in ``PolicyApplier`` and
         the ``/policies/validate`` endpoint.
         """
+        slugs = [item.slug for item in self.tool_sets or []]
+        if len(set(slugs)) != len(slugs):
+            raise ValueError("Duplicate tool set slug")
         mcp_server_names: set[str] = set()
         for server in self.mcp_servers or []:
             if server.name in mcp_server_names:

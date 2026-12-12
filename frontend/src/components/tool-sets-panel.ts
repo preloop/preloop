@@ -2,13 +2,18 @@ import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
   toolSetRequest,
+  GatewayRequestError,
   type SetInput,
   type SetMember,
   type ToolSet,
+  type SetRule,
+  type Caller,
+  bindingPath,
 } from '../services/tool-sets';
+import { ruleActionLabel } from '../utils/rule-actions';
+import type { ToolSummary } from '../api';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import { confirmDialog } from './confirm-dialog';
-import './mcp-setup-dialog';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -17,6 +22,7 @@ import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
 interface Choice extends SetMember {
   label: string;
   group: string;
+  tool?: CatalogueTool;
 }
 interface CatalogueTool {
   name: string;
@@ -26,6 +32,9 @@ interface CatalogueTool {
   source_name?: string;
   missing_tool?: boolean;
   is_enabled?: boolean;
+  read_only_hint?: boolean;
+  access_rules?: ToolSummary['access_rules'];
+  approval_workflow_id?: string | null;
 }
 
 function sameMember(a: SetMember, b: SetMember) {
@@ -43,7 +52,14 @@ export class ToolSetsPanel extends LitElement {
   @state() private page = 0;
   @state() private busy = false;
   @state() private error = '';
-  @state() private connect = '';
+  @state() private selected: ToolSet | null = null;
+  @state() private creating = false;
+  @state() private showIntroduction = false;
+  @state() private dirty = false;
+  @state() private assigning: ToolSet | null = null;
+  @state() private callers: Caller[] = [];
+  @state() private callerSearch = '';
+
   static styles = [
     consoleDialogStyles,
     css`
@@ -96,6 +112,19 @@ export class ToolSetsPanel extends LitElement {
         overflow: auto;
         border-block: 1px solid var(--console-hairline);
       }
+      .choice {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+      }
+      .choice label {
+        flex: 1;
+      }
+      select {
+        font: inherit;
+        background: var(--sl-input-background-color);
+        color: var(--sl-input-color);
+      }
       .choices label {
         display: flex;
         align-items: center;
@@ -106,10 +135,57 @@ export class ToolSetsPanel extends LitElement {
       .choices small {
         margin-inline-start: auto;
       }
+      header {
+        flex-wrap: wrap;
+        padding-block: 0.5rem;
+      }
+      header label {
+        display: flex;
+        align-items: center;
+        gap: 0.6rem;
+        font-weight: 600;
+      }
+      header select,
+      .choice select {
+        border: 1px solid var(--sl-input-border-color);
+        padding: 0.45rem 0.65rem;
+        border-radius: 4px;
+      }
+      .catalogue {
+        display: grid;
+        gap: 0.75rem;
+      }
+      .catalogue .choices {
+        height: auto;
+        max-height: 34rem;
+      }
+      .choice {
+        padding: 0.25rem 0.4rem;
+        border-bottom: 1px solid var(--console-hairline);
+        flex-wrap: wrap;
+      }
+      .choice label {
+        min-width: 12rem;
+        overflow-wrap: anywhere;
+      }
+      .choice .inherited {
+        flex-basis: 100%;
+        margin-left: 1.65rem;
+      }
       [role='alert'] {
         color: var(--sl-color-danger-600);
       }
+      .about-gateways {
+        display: none;
+      }
       @media (max-width: 640px) {
+        .about-gateways {
+          display: inline-block;
+        }
+        .introduction:not(.expanded) {
+          display: none;
+        }
+
         .list {
           overflow-x: auto;
         }
@@ -127,12 +203,14 @@ export class ToolSetsPanel extends LitElement {
     try {
       this.sets = await toolSetRequest<ToolSet[]>();
     } catch (error) {
+      if (error instanceof GatewayRequestError && error.status === 403) return;
       this.error = (error as Error).message;
     }
   }
   private edit(set?: ToolSet) {
     this.error = '';
     this.editing = set?.id || '';
+    this.dirty = false;
     this.query = '';
     this.page = 0;
     this.draft = set
@@ -142,24 +220,61 @@ export class ToolSetsPanel extends LitElement {
           slug: '',
           description: '',
           enabled: true,
-          include_builtins: true,
+          include_builtins: false,
           members: [],
         };
   }
   private change(patch: Partial<SetInput>) {
-    if (this.draft) this.draft = { ...this.draft, ...patch };
+    if (this.draft) {
+      this.draft = { ...this.draft, ...patch };
+      this.dirty = true;
+    }
   }
+  private selectGateway(gateway: ToolSet | null) {
+    this.selected = gateway;
+    this.creating = false;
+    if (gateway) this.edit(gateway);
+    else {
+      this.draft = null;
+      this.dirty = false;
+    }
+    this.dispatchEvent(
+      new CustomEvent('gateway-changed', { detail: gateway?.slug || '' })
+    );
+  }
+
+  private async switchGateway(event: Event) {
+    const select = event.target as HTMLSelectElement;
+    const value = select.value;
+    select.value = this.selected?.id ?? '';
+    if (
+      this.dirty &&
+      !(await confirmDialog({
+        title: 'Discard unsaved changes?',
+        message: 'Your gateway has unsaved changes.',
+        confirmLabel: 'Discard changes',
+      }))
+    )
+      return;
+    if (value === '+') {
+      this.edit();
+      this.creating = true;
+    } else {
+      this.selectGateway(this.sets?.find((set) => set.id === value) ?? null);
+    }
+  }
+
   private async save() {
     if (!this.draft || this.busy) return;
     this.busy = true;
     this.error = '';
     try {
-      await toolSetRequest(
+      const saved = await toolSetRequest<ToolSet>(
         this.editing ? '/' + this.editing : '',
         this.editing ? 'PUT' : 'POST',
         this.draft
       );
-      this.draft = null;
+      this.selectGateway(saved);
       await this.load();
     } catch (error) {
       this.error = (error as Error).message;
@@ -170,7 +285,7 @@ export class ToolSetsPanel extends LitElement {
   private async deleteSet(set: ToolSet) {
     if (
       !(await confirmDialog({
-        title: 'Delete tool set?',
+        title: 'Delete gateway?',
         message: `Remove ${set.name} and its endpoint?`,
         confirmLabel: 'Delete',
         variant: 'danger',
@@ -179,16 +294,118 @@ export class ToolSetsPanel extends LitElement {
       return;
     try {
       await toolSetRequest('/' + set.id, 'DELETE');
+      this.selectGateway(null);
       this.error = '';
       await this.load();
     } catch (error) {
       this.error = (error as Error).message;
     }
   }
+  private async openAssignments(set: ToolSet) {
+    this.assigning = set;
+    this.callerSearch = '';
+    this.callers = [];
+    this.error = '';
+    try {
+      this.callers = await toolSetRequest<Caller[]>('/callers', 'GET');
+    } catch (error) {
+      this.error = (error as Error).message;
+    }
+  }
+
+  private async assign(caller: Caller) {
+    if (!this.assigning || this.busy) return;
+    this.error = '';
+    const id =
+      caller.tool_set_id === this.assigning.id ? null : this.assigning.id;
+    this.busy = true;
+    try {
+      await toolSetRequest(bindingPath(caller), 'PUT', { tool_set_id: id });
+      this.callers = this.callers.map((c) =>
+        c === caller ? { ...c, tool_set_id: id } : c
+      );
+      await this.load();
+    } catch (error) {
+      this.error = (error as Error).message;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private assignmentDialog() {
+    const set = this.assigning;
+    if (!set) return nothing;
+    const kinds = {
+      users: 'Member',
+      teams: 'Team',
+      agents: 'Agent',
+      keys: 'API key',
+      clients: 'Sign-in client',
+    };
+    const visible = this.callers.filter((c) =>
+      (c.name + ' ' + kinds[c.kind])
+        .toLowerCase()
+        .includes(this.callerSearch.toLowerCase())
+    );
+    return html`<sl-dialog
+      open
+      label="Who uses this gateway"
+      @sl-request-close=${() => (this.assigning = null)}
+    >
+      <p>
+        Assignments to ${set.name} limit calls on every MCP endpoint. When
+        several gateways apply, callers need access in each one.
+      </p>
+      <sl-input
+        label="Find a caller"
+        @sl-input=${(e: Event) => (this.callerSearch = (e.target as HTMLInputElement).value)}
+      ></sl-input>
+      <table>
+        <thead>
+          <tr>
+            <th>Caller</th>
+            <th>Assigned gateway</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${visible.map(
+            (c) =>
+              html`<tr>
+                <td>${c.name}<small>${kinds[c.kind]}</small></td>
+                <td>
+                  ${this.sets?.find((s) => s.id === c.tool_set_id)?.name ?? 'None'}
+                </td>
+                <td>
+                  <sl-button
+                    size="small"
+                    ?disabled=${this.busy}
+                    @click=${() => this.assign(c)}
+                    >${c.tool_set_id === set.id ? 'Remove' : c.tool_set_id ? 'Reassign' : 'Assign'}</sl-button
+                  >
+                </td>
+              </tr>`
+          )}
+        </tbody>
+      </table>
+      ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+    </sl-dialog>`;
+  }
+
   private toolCount(set: ToolSet): number {
     if (!set.enabled) return 0;
     return this.tools.filter((tool) => {
       if (tool.missing_tool || !tool.is_enabled) return false;
+      if (set.read_only && !tool.read_only_hint) return false;
+      if (
+        set.rules?.some(
+          (r) =>
+            r.decision === 'deny' &&
+            r.mcp_server_id === (tool.source_id ?? null) &&
+            r.tool_name === (tool.upstream_name ?? tool.name)
+        )
+      )
+        return false;
       if (tool.source === 'builtin') {
         return (
           set.include_builtins ||
@@ -208,38 +425,158 @@ export class ToolSetsPanel extends LitElement {
     }).length;
   }
   private choices(): Choice[] {
-    const choices: Choice[] = this.servers.map((server) => ({
-      label: server.name,
-      group: 'Whole server',
-      mcp_server_id: server.id,
-      tool_name: null,
-    }));
+    const groups = new Map<string, Choice[]>();
+    const builtins: Choice[] = [];
     for (const tool of this.tools) {
-      if (tool.source === 'builtin')
-        choices.push({
+      if (tool.source === 'builtin') {
+        builtins.push({
+          tool,
           label: tool.name,
           group: 'Built-in',
           mcp_server_id: null,
           tool_name: tool.name,
         });
-      if (
+      } else if (
         tool.source === 'mcp' &&
         tool.source_id &&
         tool.upstream_name &&
         !tool.missing_tool
-      )
-        choices.push({
+      ) {
+        const rows = groups.get(tool.source_id) ?? [];
+        rows.push({
+          tool,
           label: tool.name,
           group: tool.source_name || '',
           mcp_server_id: tool.source_id,
           tool_name: tool.upstream_name,
         });
+        groups.set(tool.source_id, rows);
+      }
     }
+    const choices: Choice[] = [];
+    for (const server of this.servers) {
+      choices.push(
+        {
+          label: server.name,
+          group: 'Whole server',
+          mcp_server_id: server.id,
+          tool_name: null,
+        },
+        ...(groups.get(server.id) ?? [])
+      );
+      groups.delete(server.id);
+    }
+    for (const rows of groups.values()) choices.push(...rows);
+    choices.push(...builtins);
     const query = this.query.trim().toLowerCase();
     return choices.filter((row) =>
       (row.label + ' ' + row.group).toLowerCase().includes(query)
     );
   }
+  private choice(row: Choice, draft: SetInput) {
+    const identity = {
+      mcp_server_id: row.mcp_server_id,
+      tool_name: row.tool_name,
+    };
+    const selected = draft.members.some((m) => sameMember(m, row));
+    const included =
+      selected ||
+      (row.mcp_server_id === null
+        ? draft.include_builtins
+        : draft.members.some(
+            (m) => m.mcp_server_id === row.mcp_server_id && m.tool_name === null
+          ));
+    const rules = draft.rules ?? [];
+    const current = rules.find((r) => sameMember(r, row));
+    const blocked =
+      !!row.tool &&
+      (row.tool.is_enabled === false ||
+        (draft.read_only && row.tool.read_only_hint !== true));
+    const whole =
+      row.tool_name !== null &&
+      (row.mcp_server_id === null
+        ? draft.include_builtins
+        : draft.members.some(
+            (m) => m.mcp_server_id === row.mcp_server_id && !m.tool_name
+          ));
+    const inherited =
+      row.tool?.access_rules
+        ?.filter((rule) => rule.is_enabled)
+        .map((rule) =>
+          [
+            ruleActionLabel(rule.action),
+            rule.condition_expression,
+            rule.description,
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        ) ?? [];
+    if (row.tool?.approval_workflow_id) inherited.push('Approval workflow');
+    return html`<div class="choice">
+      <label
+        ><input
+          type="checkbox"
+          .checked=${!!included && !blocked && current?.decision !== 'deny'}
+          ?disabled=${blocked || this.busy}
+          @change=${(e: Event) => {
+            const on = (e.target as HTMLInputElement).checked;
+            const members = draft.members.filter((m) =>
+              row.tool_name === null
+                ? m.mcp_server_id !== row.mcp_server_id
+                : !sameMember(m, row)
+            );
+            if (on && !whole) members.push(identity);
+            const nextRules = rules.filter((r) => !sameMember(r, row));
+            if (!on && whole)
+              nextRules.push({
+                ...identity,
+                tool_name: row.tool_name!,
+                decision: 'deny',
+              });
+            if (on && current && current.decision !== 'deny')
+              nextRules.push(current);
+            this.change({ members, rules: nextRules });
+          }}
+        />${row.label}<small
+          >${row.group}${blocked ? (row.tool?.is_enabled === false ? ' · Disabled in Default' : ' · Read-only gateway excludes this tool') : ''}</small
+        ></label
+      >
+      ${
+        row.tool_name && !blocked && (included || current)
+          ? html`<select
+              aria-label=${'Decision for ' + row.label}
+              @change=${(e: Event) => {
+                const value = (e.target as HTMLSelectElement).value as
+                  SetRule['decision'] | '';
+                this.change({
+                  rules: [
+                    ...rules.filter((r) => !sameMember(r, row)),
+                    ...(value ? [{ ...identity, decision: value }] : []),
+                  ],
+                });
+              }}
+            >
+              ${[
+                ['', 'Inherit from Default'],
+                ['allow', 'Allow within gateway'],
+                ['deny', 'Deny'],
+                ['require_approval', 'Require approval'],
+              ].map(
+                ([value, label]) =>
+                  html`<option
+                    value=${value}
+                    ?selected=${value === (current?.decision ?? '')}
+                  >
+                    ${label}
+                  </option>`
+              )}
+            </select>`
+          : nothing
+      }
+      ${row.tool ? html`<small class="inherited">Inherited from Default · ${inherited.length ? inherited.join(' / ') : 'Account defaults'}</small>` : nothing}
+    </div>`;
+  }
+
   private editor() {
     const draft = this.draft;
     if (!draft) return nothing;
@@ -248,36 +585,47 @@ export class ToolSetsPanel extends LitElement {
     const text = (event: Event) => (event.target as HTMLInputElement).value;
     const checked = (event: Event) =>
       (event.target as HTMLInputElement).checked;
-    return html`<sl-dialog
-      open
-      label=${this.editing ? 'Edit tool set' : 'Create tool set'}
-      @sl-request-close=${(e: Event) => {
-        if (this.busy) e.preventDefault();
-        else this.draft = null;
+    const content = html` <form
+      @submit=${(e: Event) => {
+        e.preventDefault();
+        void this.save();
       }}
     >
-      <form
-        @submit=${(e: Event) => {
-          e.preventDefault();
-          void this.save();
-        }}
-      >
-        <sl-input
-          label="Name"
-          required
-          maxlength="100"
-          .value=${draft.name}
-          @sl-input=${(e: Event) => {
-            const name = text(e);
-            this.change({
-              name,
-              ...(!this.editing &&
-              (!draft.slug || draft.slug === this.slug(draft.name))
-                ? { slug: this.slug(name) }
-                : {}),
-            });
-          }}
-        ></sl-input>
+      ${
+        this.creating
+          ? html`
+              <sl-input
+                label="Name"
+                required
+                maxlength="100"
+                .value=${draft.name}
+                @sl-input=${(e: Event) => {
+                  const name = text(e);
+                  this.change({
+                    name,
+                    ...(!this.editing &&
+                    (!draft.slug || draft.slug === this.slug(draft.name))
+                      ? { slug: this.slug(name) }
+                      : {}),
+                  });
+                }}
+              ></sl-input>
+            `
+          : nothing
+      }
+      <details>
+        <summary>Gateway settings</summary>
+        ${
+          !this.creating
+            ? html`<sl-input
+                label="Name"
+                required
+                maxlength="100"
+                .value=${draft.name}
+                @sl-input=${(e: Event) => this.change({ name: text(e) })}
+              ></sl-input>`
+            : nothing
+        }
         <sl-input
           label="Endpoint slug"
           required
@@ -294,54 +642,86 @@ export class ToolSetsPanel extends LitElement {
         <sl-checkbox
           .checked=${draft.enabled}
           @sl-change=${(e: Event) => this.change({ enabled: checked(e) })}
-          >Enable this set</sl-checkbox
+          >Enable this gateway</sl-checkbox
         >
         <sl-checkbox
           .checked=${draft.include_builtins}
           @sl-change=${(e: Event) => this.change({ include_builtins: checked(e) })}
           >Include all enabled built-in tools</sl-checkbox
         >
-        <sl-input
-          label="Search servers and tools"
-          clearable
-          .value=${this.query}
-          @sl-input=${(e: Event) => {
-            this.query = text(e);
-            this.page = 0;
+      </details>
+      <sl-checkbox
+        .checked=${draft.read_only ?? false}
+        @sl-change=${(e: Event) => this.change({ read_only: checked(e) })}
+      >
+        Read-only · require a server read-only hint
+      </sl-checkbox>
+      ${
+        this.creating
+          ? html`<div class="choices">
+              ${this.servers.map((server) => this.choice({ label: server.name, group: 'Whole server', mcp_server_id: server.id, tool_name: null }, draft))}
+              ${!this.servers.length ? html`<p>No MCP servers connected yet.</p>` : nothing}
+            </div>`
+          : html`
+              <sl-input
+                label="Search servers and tools"
+                clearable
+                .value=${this.query}
+                @sl-input=${(e: Event) => {
+                  this.query = text(e);
+                  this.page = 0;
+                }}
+              ></sl-input>
+              <div class="choices">
+                ${choices.slice(offset, offset + 40).map((row) => this.choice(row, draft))}
+              </div>
+              <div class="pager">
+                <span aria-live="polite"
+                  >${choices.length ? offset + 1 : 0}–${Math.min(offset + 40, choices.length)}
+                  of ${choices.length}</span
+                >
+                <div>
+                  <sl-button
+                    size="small"
+                    ?disabled=${!this.page}
+                    @click=${() => this.page--}
+                    >Previous</sl-button
+                  ><sl-button
+                    size="small"
+                    ?disabled=${offset + 40 >= choices.length}
+                    @click=${() => this.page++}
+                    >Next</sl-button
+                  >
+                </div>
+              </div>
+            `
+      }
+      ${this.error ? html`<div role="alert">${this.error}</div>` : nothing}
+      <footer>
+        <sl-button
+          type="submit"
+          variant="primary"
+          ?loading=${this.busy}
+          ?disabled=${!this.dirty || !draft.slug || !draft.name.trim()}
+          >${this.creating ? 'Create gateway' : 'Save changes'}</sl-button
+        >
+        ${this.creating ? html`<sl-button ?disabled=${this.busy} @click=${() => this.selectGateway(this.selected)}>Cancel</sl-button>` : nothing}
+      </footer>
+    </form>`;
+    return this.creating
+      ? html`<sl-dialog
+          open
+          label="New gateway"
+          @sl-request-close=${(e: Event) => {
+            if (this.busy) e.preventDefault();
+            else this.selectGateway(this.selected);
           }}
-        ></sl-input>
-        <div class="choices">
-          ${choices.slice(offset, offset + 40).map((row) => html`<label><input type="checkbox" .checked=${draft.members.some((m) => sameMember(m, row))} @change=${(e: Event) => this.change({ members: checked(e) ? [...draft.members, { mcp_server_id: row.mcp_server_id, tool_name: row.tool_name }] : draft.members.filter((m) => !sameMember(m, row)) })} />${row.label}<small>${row.group}</small></label>`)}
-        </div>
-        <div class="pager">
-          <span aria-live="polite"
-            >${choices.length ? offset + 1 : 0}–${Math.min(offset + 40, choices.length)}
-            of ${choices.length}</span
-          >
-          <div>
-            <sl-button
-              size="small"
-              ?disabled=${!this.page}
-              @click=${() => this.page--}
-              >Previous</sl-button
-            ><sl-button
-              size="small"
-              ?disabled=${offset + 40 >= choices.length}
-              @click=${() => this.page++}
-              >Next</sl-button
-            >
-          </div>
-        </div>
-        ${this.error ? html`<div role="alert">${this.error}</div>` : nothing}
-        <footer>
-          <sl-button type="submit" variant="primary" ?loading=${this.busy}
-            >Save set</sl-button
-          ><sl-button ?disabled=${this.busy} @click=${() => (this.draft = null)}
-            >Cancel</sl-button
-          >
-        </footer>
-      </form></sl-dialog
-    >`;
+        >
+          ${content}</sl-dialog
+        >`
+      : html`<section class="catalogue" aria-label="Gateway tools and rules">
+          ${content}
+        </section>`;
   }
   private slug(name: string) {
     return name
@@ -350,72 +730,64 @@ export class ToolSetsPanel extends LitElement {
       .replace(/^-|-$/g, '');
   }
   render() {
+    const selected = this.selected;
     return html`<header>
-        <h2>Tool sets</h2>
-        <sl-button size="small" variant="primary" @click=${() => this.edit()}
-          >Create tool set</sl-button
+        <label
+          >Gateway<select
+            aria-label="Gateway"
+            ?disabled=${this.busy || !this.sets}
+            @change=${this.switchGateway}
+          >
+            <option value="" ?selected=${!selected}>Default</option>
+            ${this.sets?.map((set) => html`<option value=${set.id} ?selected=${set.id === selected?.id}>${set.name}</option>`)}
+            <option value="+">+ New gateway</option>
+          </select></label
         >
-      </header>
-      ${this.error && !this.draft ? html`<p role="alert">${this.error}</p>` : nothing}
-      ${
-        this.sets?.length
-          ? html`<div class="list">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Whole servers</th>
-                    <th>Enabled tools</th>
-                    <th>Bound callers</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${this.sets.map(
-                    (set) =>
-                      html`<tr>
-                        <td>
-                          ${set.name}<small
-                            >${set.enabled ? set.description : 'Disabled'}</small
-                          >
-                        </td>
-                        <td>
-                          ${set.members.filter((m) => m.tool_name === null).length}
-                        </td>
-                        <td>${this.toolCount(set)}</td>
-                        <td title=${set.bound_callers.join(', ')}>
-                          ${set.bound_callers.length}
-                        </td>
-                        <td>
-                          <div class="actions">
-                            <sl-button
-                              size="small"
-                              @click=${() => (this.connect = set.slug)}
-                              >Connect an agent</sl-button
-                            ><sl-button
-                              size="small"
-                              @click=${() => this.edit(set)}
-                              >Edit</sl-button
-                            ><sl-button
-                              size="small"
-                              @click=${() => this.deleteSet(set)}
-                              >Delete</sl-button
-                            >
-                          </div>
-                        </td>
-                      </tr>`
-                  )}
-                </tbody>
-              </table>
-            </div>`
-          : this.sets
-            ? html`<p>
-                Connect an agent to a set’s endpoint to show just the tools it
-                needs. Bind its API key or signed-in client to enforce that
-                limit on every endpoint.
-              </p>`
+        <sl-button
+          class="about-gateways"
+          size="small"
+          aria-controls="gateway-introduction"
+          aria-expanded=${this.showIntroduction}
+          @click=${() => (this.showIntroduction = !this.showIntroduction)}
+          >About gateways</sl-button
+        >
+        ${
+          selected
+            ? html`<div class="actions">
+                <sl-button
+                  size="small"
+                  @click=${() => this.openAssignments(selected)}
+                  >Who uses this gateway</sl-button
+                >
+                <sl-button size="small" @click=${() => this.deleteSet(selected)}
+                  >Delete gateway</sl-button
+                >
+              </div>`
             : nothing
+        }
+      </header>
+      <div
+        id="gateway-introduction"
+        class="introduction ${this.showIntroduction ? 'expanded' : ''}"
+      >
+        <p>
+          A gateway groups tools from selected servers and can add its own
+          rules. A support gateway can read issues and reply. An investigation
+          gateway can read issues and search other servers while blocking
+          writes. Only an assignment is a hard limit.
+        </p>
+        ${!this.sets?.length && this.sets ? html`<p>Default is your account endpoint. Choose <strong>+ New gateway</strong> to give a group its own tools and rules.</p>` : nothing}
+      </div>
+      ${this.error && !this.draft && !this.assigning ? html`<p role="alert">${this.error}</p>` : nothing}
+      ${
+        selected && !this.creating
+          ? html`<h2>${selected.name}</h2>
+              <p>
+                ${this.toolCount(selected)} enabled tools ·
+                ${selected.enabled ? 'Enabled' : 'Disabled'}
+              </p>`
+          : nothing
       }
-      ${this.editor()}${this.connect ? html`<mcp-setup-dialog open .setSlug=${this.connect} @close=${() => (this.connect = '')}></mcp-setup-dialog>` : nothing}`;
+      ${this.editor()}${this.assignmentDialog()}`;
   }
 }

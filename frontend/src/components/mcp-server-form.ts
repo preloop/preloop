@@ -69,6 +69,7 @@ export class MCPServerForm extends LitElement {
   @state()
   private errorMessage = '';
 
+  @state() private accountName = 'this account';
   @state() private oauthClientId = '';
   @state() private oauthClientSecret = '';
   @state() private oauthIssuer = '';
@@ -175,6 +176,12 @@ export class MCPServerForm extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
+    void api
+      .getAccountDetails()
+      .then((account) => {
+        this.accountName = account.organization_name || 'this account';
+      })
+      .catch(() => undefined);
     if (!this.server) {
       void this._api
         .getMcpServerCatalog()
@@ -272,6 +279,15 @@ export class MCPServerForm extends LitElement {
                     `
                   : this._renderFields()
               }`
+        }
+        ${
+          !choosing && this.authType !== 'none'
+            ? html`<p class="help-text">
+                Shared with everyone in
+                ${this.server?.owner_name || this.accountName}. Members with
+                access use this server’s saved connection.
+              </p>`
+            : ''
         }
         ${
           this.errorMessage

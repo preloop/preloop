@@ -540,6 +540,7 @@ export class UserManagementView extends LitElement {
               >${user.full_name || user.username || 'Identity unavailable'}</a
             >
           </div>
+          ${user.tool_set_name ? html`<small>Gateway · ${user.tool_set_name}</small>` : nothing}
           ${
             user.identity_status === 'quarantined'
               ? html`<p class="identity-note">

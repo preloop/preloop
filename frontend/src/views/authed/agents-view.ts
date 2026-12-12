@@ -3480,6 +3480,7 @@ export class AgentsView extends LitElement {
     `;
     return html`
       <div class="identity-badges">
+        ${agent.tool_set_name ? html`<span>Gateway · ${agent.tool_set_name}</span>` : nothing}
         ${
           status.tooltip
             ? html`<sl-tooltip content=${status.tooltip}
@@ -3837,9 +3838,12 @@ export class AgentsView extends LitElement {
         isFlow: false,
         name: agent.display_name,
         hostname: this.defaultNameHostname(agent),
-        kindLabel: this.getSourceLabel(
-          agent.agent_kind || agent.session_source_type
-        ),
+        kindLabel: [
+          this.getSourceLabel(agent.agent_kind || agent.session_source_type),
+          agent.tool_set_name && `Gateway · ${agent.tool_set_name}`,
+        ]
+          .filter(Boolean)
+          .join(' · '),
         kind: agent.agent_kind || agent.session_source_type,
         detailUrl: `/console/agents/${encodeURIComponent(agent.id)}`,
         statusLabel: chip.label,
@@ -5140,20 +5144,24 @@ export class AgentsView extends LitElement {
         >
           ${
             this.showDeployDialog
-              ? html`<preloop-agent-deployer
+              ? html`<preloop-deploy-wizard
+                  initial-path="deploy"
                   .aiModels=${this.aiModels}
+                  modelsFromHost
                   .computeFeatureEnabled=${this.computeFeatureEnabled}
                   .edition=${this.edition}
                   .isAdmin=${this.isAdmin}
-                  hide-back-button
-                  @deploy-agent-success=${(e: CustomEvent) => {
-                    this.handleDeployAgentSuccess(e);
+                  @deploy-flow-success=${() => {
                     this.showDeployDialog = false;
+                    void this.loadAgents();
                   }}
-                  @deploy-cancel=${() => {
+                  @deploy-agent-success=${this.handleDeployAgentSuccess}
+                  @deploy-wizard-done=${() => {
                     this.showDeployDialog = false;
+                    void this.loadAgents();
                   }}
-                ></preloop-agent-deployer>`
+                  @deploy-cancel=${() => (this.showDeployDialog = false)}
+                ></preloop-deploy-wizard>`
               : nothing
           }
         </sl-dialog>

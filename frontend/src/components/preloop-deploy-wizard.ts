@@ -1,3 +1,8 @@
+import {
+  toolSetRequest,
+  type Caller,
+  type ToolSet,
+} from '../services/tool-sets';
 import { cliInstallCommand } from '../utils/cli-install';
 import type { Edition } from '../api';
 import { LitElement, html, nothing, unsafeCSS } from 'lit';
@@ -140,6 +145,35 @@ export class PreloopDeployWizard extends LitElement {
   @state()
   private customSelectedModelIds: string[] = [];
 
+  @state() private canAssignGateway = false;
+  @state() private customOwners: Caller[] = [];
+  @state() private customSets: ToolSet[] = [];
+  @state() private customOwner = '';
+  @state() private customSet = '';
+  @state() private customChoicesError = '';
+  private customPreviousPath: 'govern' | 'deploy' = 'govern';
+
+  private async loadCustomChoices(): Promise<void> {
+    this.customChoicesError = '';
+    try {
+      const [callers, sets] = await Promise.all([
+        toolSetRequest<Caller[]>('/callers', 'GET'),
+        toolSetRequest<ToolSet[]>(),
+      ]);
+      this.customOwners = callers.filter((caller) => caller.kind === 'users');
+      this.customSets = sets;
+    } catch (error) {
+      this.customChoicesError = (error as Error).message;
+    }
+  }
+
+  private enterCustomPath(): void {
+    this.customPreviousPath =
+      this.onboardingPath === 'deploy' ? 'deploy' : 'govern';
+    this.resetCustomState();
+    this.onboardingPath = 'custom';
+  }
+
   // Populated after a successful register + mint. The token is shown ONCE.
   @state()
   private customAgentId: string | null = null;
@@ -193,6 +227,11 @@ export class PreloopDeployWizard extends LitElement {
     // not offered to anyone the settings page would refuse.
     void getUserProfile()
       .then((user) => {
+        this.canAssignGateway = !!(
+          user.is_account_owner ||
+          user.is_superuser ||
+          user.permissions?.includes('manage_account')
+        );
         this.canConnectClaudeOrg = hasPermission(
           user.permissions,
           'manage_account'
@@ -247,6 +286,15 @@ export class PreloopDeployWizard extends LitElement {
         this.resetCustomState();
       }
     }
+    if (
+      (changedProperties.has('onboardingPath') ||
+        changedProperties.has('canAssignGateway') ||
+        changedProperties.has('isAdmin')) &&
+      this.onboardingPath === 'custom' &&
+      (this.canAssignGateway || this.isAdmin)
+    ) {
+      void this.loadCustomChoices();
+    }
     // Poll for CLI-onboarded agents only while the CLI command screen is
     // showing (same lifecycle as the custom-path first-data poll).
     if (changedProperties.has('onboardingPath')) {
@@ -282,12 +330,14 @@ export class PreloopDeployWizard extends LitElement {
     );
   }
 
-  private handleAgentDeployCancel() {
+  private handleAgentDeployCancel(e: Event) {
+    e.stopPropagation();
     this.deploySubStep = 'type';
     this.requestUpdate();
   }
 
   private handleAgentDeploySuccess(e: CustomEvent) {
+    e.stopPropagation();
     this.dispatchEvent(
       new CustomEvent('deploy-agent-success', {
         bubbles: true,
@@ -335,7 +385,7 @@ export class PreloopDeployWizard extends LitElement {
       if (this.customSubStep === 'name') {
         // First substep -> back to the govern sub-choice (the custom path is
         // reached from there, not directly from the top-level choose screen).
-        this.onboardingPath = 'govern';
+        this.onboardingPath = this.customPreviousPath;
       } else if (this.customSubStep === 'models') {
         // Model selection -> back to the name form.
         this.customSubStep = 'name';
@@ -364,6 +414,8 @@ export class PreloopDeployWizard extends LitElement {
     this.cancelFirstDataPolling();
     this.customSubStep = 'name';
     this.customDisplayName = '';
+    this.customOwner = '';
+    this.customSet = '';
     this.customDescription = '';
     this.customTagsInput = '';
     this.customBusy = false;
@@ -474,10 +526,6 @@ export class PreloopDeployWizard extends LitElement {
     const selectedModels = enabledModels.filter((m) =>
       this.customSelectedModelIds.includes(m.id)
     );
-    if (enabledModels.length > 0 && selectedModels.length === 0) {
-      this.customError = 'Select at least one model this agent may use.';
-      return;
-    }
 
     this.customBusy = true;
     this.customError = '';
@@ -489,6 +537,8 @@ export class PreloopDeployWizard extends LitElement {
       // 1. Register the agent: POST /api/v1/agents
       const agent = await createManagedAgent({
         display_name: displayName,
+        ...(this.customOwner ? { owner_user_id: this.customOwner } : {}),
+        ...(this.customSet ? { tool_set_id: this.customSet } : {}),
         ...(description ? { description } : {}),
       });
       createdAgentId = agent.id;
@@ -532,7 +582,7 @@ export class PreloopDeployWizard extends LitElement {
       // mcp:read/mcp:write authorize gateway model traffic. gateway:invoke is
       // rejected at mint time (HTTP 400).
       const result = await createManagedAgentCredential(agent.id, {
-        name: `${displayName} gateway credential`,
+        name: `${displayName} credential`,
         scopes: ['mcp:read', 'mcp:write'],
       });
       this.customCredentialToken = result.token;
@@ -1032,12 +1082,8 @@ agent.invoke(
           ${this.renderOptionCard(
             'plug',
             'Connect a custom agent',
-            "Onboard an existing agent (LangGraph, custom SDK) the CLI can't discover.",
-            () => {
-              this.resetCustomState();
-              this.onboardingPath = 'custom';
-              this.requestUpdate();
-            }
+            'Give a framework agent an MCP credential and choose its gateway.',
+            () => this.enterCustomPath()
           )}
           ${
             this.canConnectClaudeOrg
@@ -1165,9 +1211,7 @@ agent.invoke(
     return html`
       ${this.renderStepHeader(
         'Name the agent',
-        `Register an existing agent (LangGraph, custom SDK) the CLI cannot
-         discover. Preloop mints a gateway credential so the agent can route
-         model traffic through the control plane.`
+        'The agent uses its own credential. Its name appears in audit records and approval requests.'
       )}
 
       <div class="wizard-form">
@@ -1185,6 +1229,29 @@ agent.invoke(
           }}
         ></sl-input>
 
+        ${this.customChoicesError ? html`<p role="alert">Could not load owners and gateways. <sl-button size="small" @click=${this.loadCustomChoices}>Retry</sl-button></p>` : nothing}
+        ${
+          this.canAssignGateway || this.isAdmin
+            ? html` <sl-select
+                  label="Owner"
+                  .value=${this.customOwner}
+                  placeholder="Current member"
+                  clearable
+                  @sl-change=${(event: Event) => (this.customOwner = (event.target as HTMLSelectElement).value)}
+                >
+                  ${this.customOwners.map((owner) => html`<sl-option value=${owner.id}>${owner.name}</sl-option>`)}
+                </sl-select>
+                <sl-select
+                  label="Gateway"
+                  .value=${this.customSet}
+                  placeholder="No direct assignment"
+                  clearable
+                  @sl-change=${(event: Event) => (this.customSet = (event.target as HTMLSelectElement).value)}
+                >
+                  ${this.customSets.map((set) => html`<sl-option value=${set.id}>${set.name}</sl-option>`)}
+                </sl-select>`
+            : nothing
+        }
         <sl-textarea
           label="Description"
           name="description"
@@ -1224,26 +1291,15 @@ agent.invoke(
     `;
   }
 
-  // NOTE: Available-tools selection is intentionally NOT part of this flow.
-  // The reusable `tools-editor-component` operates on tools already DISCOVERED
-  // from MCP/HTTP servers and built-ins, and persists governance via separate
-  // per-subject endpoints; it has no notion of "define this new agent's tool
-  // surface" and no register-time persistence path. Wiring it here would require
-  // new backend endpoints (out of scope for this task: account.py must not
-  // change). Tool selection is therefore deferred pending a dedicated backend
-  // endpoint. Tags + models ship now.
   private renderCustomModelState() {
     const enabledModels = this.gatewayEnabledModels();
     const hasModels = enabledModels.length > 0;
-    const canRegister =
-      !this.customBusy &&
-      (!hasModels || this.customSelectedModelIds.length > 0);
+    const canRegister = !this.customBusy;
 
     return html`
       ${this.renderStepHeader(
         'Choose allowed models',
-        `Pick the models this agent may use through the Preloop gateway. The
-         first one becomes the default the example snippet routes to.`
+        'Leave models empty for an MCP client. Select models if the agent also uses the model gateway.'
       )}
 
       <div class="wizard-form">
@@ -1346,7 +1402,8 @@ agent.invoke(
             ? selected.map((model) => model.name).join(', ')
             : 'None selected'
         )}
-        ${row('Credential', 'One gateway credential, shown once')}
+        ${this.customSet ? row('Gateway', this.customSets.find((set) => set.id === this.customSet)?.name || '') : nothing}
+        ${row('Credential', 'One managed agent credential, shown once')}
       </div>
     `;
   }
@@ -1354,13 +1411,19 @@ agent.invoke(
   private renderCustomResultState() {
     const baseUrl = this.buildGatewayBaseUrl();
     const token = this.customCredentialToken || '';
+    const assigned = this.customSets.find(
+      (gateway) => gateway.id === this.customSet
+    );
+    const mcpUrl =
+      window.location.origin +
+      '/mcp/v1' +
+      (assigned ? '/gateways/' + encodeURIComponent(assigned.slug) : '');
     const snippet = this.buildCustomSnippet(baseUrl, token);
 
     return html`
       ${this.renderStepHeader(
         'Your agent is connected',
-        `Point your agent at the Preloop gateway with the base URL and
-         credential below, then route its model traffic through it.`
+        'Configure your MCP client with the URL and authorization header below.'
       )}
 
       <div class="notice warning">
@@ -1372,25 +1435,39 @@ agent.invoke(
       </div>
 
       <div class="command-steps">
-        ${this.renderCommandStep(
-          'Gateway base URL (OpenAI-compatible)',
-          baseUrl
-        )}
-        ${this.renderCommandStep('Gateway credential (api_key)', token)}
-
+        ${this.renderCommandStep('MCP URL', mcpUrl)}
         <div class="command-step">
-          <div class="command-label">
-            <span
-              >Example: LangGraph + OpenAI SDK with a per-run session id</span
-            >
-          </div>
+          <div class="command-label">Authorization header</div>
           <div class="command-row">
-            <pre class="command-code command-snippet">${snippet}</pre>
-            <sl-copy-button .value=${snippet}></sl-copy-button>
+            <code>Authorization: Bearer ••••••••</code>
+            <sl-copy-button
+              .value=${'Authorization: Bearer ' + token}
+              copy-label="Copy authorization header"
+            ></sl-copy-button>
           </div>
         </div>
+        <details>
+          <summary>Model gateway connection</summary>
+          ${this.renderCommandStep(
+            'Gateway base URL (OpenAI-compatible)',
+            baseUrl
+          )}
+          ${this.renderCommandStep('Gateway credential (api_key)', token)}
 
-        ${this.renderCustomConnStatus()}
+          <div class="command-step">
+            <div class="command-label">
+              <span
+                >Example: LangGraph + OpenAI SDK with a per-run session id</span
+              >
+            </div>
+            <div class="command-row">
+              <pre class="command-code command-snippet">${snippet}</pre>
+              <sl-copy-button .value=${snippet}></sl-copy-button>
+            </div>
+          </div>
+
+          ${this.renderCustomConnStatus()}
+        </details>
       </div>
 
       ${this.renderActions(
@@ -1515,6 +1592,12 @@ agent.invoke(
         )}
 
         <div class="wizard-card-grid">
+          ${this.renderOptionCard(
+            'plug',
+            'Connect a custom agent',
+            'Give a framework agent an MCP credential and choose its gateway.',
+            () => this.enterCustomPath()
+          )}
           ${this.renderOptionCard(
             'server',
             'Deploy Persistent Agent',

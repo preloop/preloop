@@ -60,7 +60,9 @@ class MCPPathRewriteMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
-        selected = re.fullmatch(r"/mcp(?:/v1)?/sets/([a-z0-9]+(?:-[a-z0-9]+)*)/?", path)
+        selected = re.fullmatch(
+            r"/mcp(?:/v1)?/(?:sets|gateways)/([a-z0-9]+(?:-[a-z0-9]+)*)/?", path
+        )
         if scope["type"] == "http" and (path == "/mcp" or selected):
             scope = dict(scope)
             if selected:

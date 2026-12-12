@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -15,7 +16,7 @@ from preloop.models import models
 from preloop.models.crud import tool_sets
 from preloop.models.db.session import get_db_session
 
-router = APIRouter(prefix="/tool-sets", tags=["Tool sets"])
+router = APIRouter(prefix="/tool-sets", tags=["Gateways"])
 
 
 class Member(BaseModel):
@@ -35,6 +36,13 @@ class Member(BaseModel):
         return self
 
 
+class SetRule(Member):
+    """Match one exact upstream tool before account-wide rules."""
+
+    tool_name: str = Field(min_length=1, max_length=255)
+    decision: Literal["allow", "deny", "require_approval"]
+
+
 class SetInput(BaseModel):
     """Full replacement form, committed in one transaction."""
 
@@ -46,6 +54,15 @@ class SetInput(BaseModel):
     enabled: bool = True
     include_builtins: bool = True
     members: list[Member] = Field(default_factory=list)
+    read_only: bool = False
+    rules: list[SetRule] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def unique_rules(self) -> "SetInput":
+        """Reject conflicting decisions for the same dispatch identity."""
+        if len({(r.mcp_server_id, r.tool_name) for r in self.rules}) != len(self.rules):
+            raise ValueError("Duplicate gateway rule")
+        return self
 
 
 class SetView(SetInput):
@@ -94,6 +111,8 @@ def _view(row: models.ToolSet, callers: list[str]) -> SetView:
         description=row.description,
         enabled=row.enabled,
         include_builtins=row.include_builtins,
+        read_only=row.read_only,
+        rules=[SetRule.model_validate(r) for r in row.rules],
         members=[Member.model_validate(m) for m in row.members],
         bound_callers=callers,
     )
@@ -121,7 +140,8 @@ def _save(
             user.account_id,
             user.id,
             set_id,
-            **payload.model_dump(exclude={"members"}),
+            **payload.model_dump(exclude={"members", "rules"}),
+            rules={(r.mcp_server_id, r.tool_name): r.decision for r in payload.rules},
             members={(m.mcp_server_id, m.tool_name) for m in payload.members},
         )
     return _view(row, tool_sets.bound_callers(db, user.account_id).get(row.id, []))
@@ -185,5 +205,42 @@ def bind_client(
     with _translate_errors(db):
         tool_sets.bind_client(
             db, user.account_id, user_id, client_id, payload.tool_set_id
+        )
+    return Response(status_code=204)
+
+
+class AssignmentChoice(BaseModel):
+    """Safe display name and direct set assignment of a caller."""
+
+    kind: Literal["users", "teams", "agents", "keys", "clients"]
+    id: str
+    name: str
+    user_id: UUID | None = None
+    tool_set_id: UUID | None = None
+
+
+@router.get("/callers")
+def list_callers(
+    user: models.User = Depends(admin), db: Session = Depends(get_db_session)
+) -> list[AssignmentChoice]:
+    """List assignment choices within one account."""
+    return [
+        AssignmentChoice(**row)
+        for row in tool_sets.assignment_choices(db, user.account_id)
+    ]
+
+
+@router.put("/principals/{kind}/{subject_id}", status_code=204)
+def bind_principal(
+    kind: tool_sets.PrincipalKind,
+    subject_id: UUID,
+    payload: Binding,
+    user: models.User = Depends(admin),
+    db: Session = Depends(get_db_session),
+) -> Response:
+    """Assign a member, team or managed agent to a tool set."""
+    with _translate_errors(db):
+        tool_sets.bind_principal(
+            db, user.account_id, kind, subject_id, payload.tool_set_id
         )
     return Response(status_code=204)

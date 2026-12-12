@@ -2532,6 +2532,14 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                             str(approval_request.tool_name), hook_origin
                         )
 
+                    elif "tool_set_caller" in scope_context and (
+                        scope_context["tool_set_caller"]
+                        != user_context.set_approval_caller()
+                    ):
+                        response["tool_execution_error"] = (
+                            "Only the original gateway caller can execute this approval."
+                        )
+
                     # Another request is already executing this tool
                     elif isinstance(cached, dict) and cached.get("_executing"):
                         response["status"] = "executing"

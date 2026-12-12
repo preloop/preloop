@@ -227,7 +227,7 @@ def _authenticate_with_api_key(
             403,
             detail={
                 "code": "tool_set_denied",
-                "message": "Use the governed MCP endpoint with a tool-set key",
+                "message": "Use the governed MCP endpoint with a gateway-bound key",
             },
         )
     if is_read_only_review_api_key(api_key) and not allow_read_only_review:

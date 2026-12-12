@@ -1,3 +1,5 @@
+import './tool-set-binding';
+import { toolSetRequest, type ToolSet } from '../services/tool-sets';
 import {
   LitElement,
   css,
@@ -49,6 +51,7 @@ export class AgentCredentialsCard extends LitElement {
   @state() private createError = '';
   @state() private busy = false;
   @state() private revokingId = '';
+  @state() private sets: ToolSet[] | null = null;
   private generation = 0;
   private resolveCreate:
     ((result: ManagedAgentCredentialCreateResult | null) => void) | null = null;
@@ -160,6 +163,7 @@ export class AgentCredentialsCard extends LitElement {
     this.loading = true;
     this.error = '';
     this.credentials = [];
+    this.sets = null;
     this.revokingId = '';
     this.canView = false;
     this.canManage = false;
@@ -173,7 +177,15 @@ export class AgentCredentialsCard extends LitElement {
       this.canView = hasPermission(profile.permissions, 'view_agents');
       this.canManage = hasPermission(profile.permissions, 'manage_agents');
       if (!this.canView) return;
-      const credentials = await listManagedAgentCredentials(this.agentId);
+      const [credentials, sets] = await Promise.all([
+        listManagedAgentCredentials(this.agentId),
+        profile.is_account_owner ||
+        profile.permissions?.includes('manage_account') ||
+        profile.is_superuser
+          ? toolSetRequest<ToolSet[]>().catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      if (generation === this.generation) this.sets = sets;
       if (generation === this.generation) this.credentials = credentials;
     } catch (error) {
       if (generation === this.generation)
@@ -332,6 +344,7 @@ export class AgentCredentialsCard extends LitElement {
                           <thead>
                             <tr>
                               <th>Name</th>
+                              <th>Gateway</th>
                               <th>Prefix</th>
                               <th>Created</th>
                               <th>Last used</th>
@@ -345,6 +358,9 @@ export class AgentCredentialsCard extends LitElement {
                               (credential) =>
                                 html`<tr>
                                   <td data-label="Name">${credential.name}</td>
+                                  <td data-label="Gateway">
+                                    ${this.sets && credential.api_key_id ? html`<tool-set-binding .sets=${this.sets} .value=${credential.tool_set_id || ''} .path=${'/keys/' + credential.api_key_id}></tool-set-binding>` : credential.tool_set_name || 'No direct assignment'}
+                                  </td>
                                   <td data-label="Prefix">
                                     <code
                                       >${credential.key_prefix || 'Unavailable'}</code

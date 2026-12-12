@@ -1186,8 +1186,8 @@ def _annotations(
 
 
 #: MCP tool annotations for every builtin tool, keyed by tool name. These are
-#: hints for clients (and catalog reviewers); policy enforcement never relies
-#: on them. Proxied tools keep their upstream annotations instead.
+#: used by clients and the read-only tool set shortcut. Proxied tools keep
+#: their upstream annotations.
 BUILTIN_TOOL_ANNOTATIONS: Dict[str, Dict[str, Any]] = {
     "search_audit_log": _annotations(
         "Search audit log", read_only=True, open_world=False

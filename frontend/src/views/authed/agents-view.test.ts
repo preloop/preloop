@@ -535,7 +535,13 @@ describe('AgentsView', () => {
     ).to.have.length(1);
     (el as any).showDeployDialog = true;
     await el.updateComplete;
-    expect(el.shadowRoot!.querySelector('preloop-agent-deployer')).to.exist;
+    const wizard = el.shadowRoot!.querySelector('preloop-deploy-wizard')!;
+    await wizard.updateComplete;
+    const persistent = Array.from(
+      wizard.shadowRoot!.querySelectorAll('button')
+    ).find((button) => button.textContent?.includes('Deploy Persistent Agent'));
+    expect(wizard.shadowRoot!.textContent).to.include('Connect a custom agent');
+    persistent!.click();
     await waitUntil(() =>
       fetchStub
         .getCalls()
