@@ -1,5 +1,6 @@
 import '../../components/flow-conversation-list';
 import { stripBillingHeader } from '../../utils/session-subject';
+import { measureSession } from '../../utils/session-timing';
 import { randomUuid } from '../../utils/random-uuid';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { formatRelativeTime, parseUTCDate } from '../../utils/date';
@@ -1282,6 +1283,7 @@ export class RuntimeSessionsView extends LitElement {
   }
 
   private async loadSessions(isSoftRefresh = false) {
+    const started = performance.now();
     const seq = ++this.loadSequence;
     this.lastListLoadAt = Date.now();
     this.listLoadInFlight = true;
@@ -1347,6 +1349,8 @@ export class RuntimeSessionsView extends LitElement {
       if (seq === this.loadSequence) {
         this.loading = false;
         this.listLoadInFlight = false;
+        if (!isSoftRefresh && this.sessions?.items.length && !this.isSearching)
+          void this.measureListReady(seq, started);
       }
     }
   }
@@ -1856,7 +1860,28 @@ export class RuntimeSessionsView extends LitElement {
     await observer?.focusDetail();
   }
 
+  private async measureListReady(seq: number, started: number) {
+    await this.updateComplete;
+    const observer = this.renderRoot.querySelector<LitElement>(
+      'preloop-session-observer'
+    );
+    await observer?.updateComplete;
+    const panel =
+      observer?.shadowRoot?.querySelector<LitElement>('session-list-panel');
+    await panel?.updateComplete;
+    if (
+      seq === this.loadSequence &&
+      panel?.isConnected &&
+      panel.shadowRoot?.querySelector('.session-select')?.getClientRects()
+        .length
+    )
+      measureSession('first-row', started, { scope: 'account' });
+  }
+
+  private resultOrigin: HTMLElement | null = null;
+
   private backToList(): void {
+    const started = performance.now();
     this.selectedSessionId = null;
     this.focusTurnId = null;
     this.focusArtifactId = null;
@@ -1867,11 +1892,16 @@ export class RuntimeSessionsView extends LitElement {
       );
       const panel = observer?.shadowRoot?.querySelector('session-list-panel');
       const target = this.isSearching
-        ? this.renderRoot.querySelector<HTMLElement>('.snippet')
+        ? this.resultOrigin?.isConnected
+          ? this.resultOrigin
+          : this.renderRoot.querySelector<HTMLElement>(
+              '.snippet, .session-item-title a'
+            )
         : panel?.shadowRoot?.querySelector<HTMLElement>(
             '.session-select[tabindex="0"]'
           );
       target?.focus();
+      if (target) measureSession('back', started, { scope: 'account' });
     });
   }
 
@@ -1965,6 +1995,7 @@ export class RuntimeSessionsView extends LitElement {
     )
       return;
     event.preventDefault();
+    this.resultOrigin = event.currentTarget as HTMLElement;
     this.selectedSessionId = id;
     this.focusTurnId = null;
     this.focusArtifactId = null;
@@ -1996,6 +2027,7 @@ export class RuntimeSessionsView extends LitElement {
       return;
     }
     event.preventDefault();
+    this.resultOrigin = event.currentTarget as HTMLElement;
     this.openSnippet(result, snippet);
   }
 

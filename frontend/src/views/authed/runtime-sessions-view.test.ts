@@ -3192,7 +3192,9 @@ describe('RuntimeSessionsView', () => {
       const searchList =
         element.shadowRoot!.querySelector<HTMLElement>('.search-list')!;
       expect(getComputedStyle(searchList).display).to.not.equal('none');
-      element.shadowRoot!.querySelector<HTMLAnchorElement>('.snippet')!.click();
+      const origin =
+        element.shadowRoot!.querySelectorAll<HTMLAnchorElement>('.snippet')[1];
+      origin.click();
       await element.updateComplete;
       const observer = observerOf(element);
       await observer.updateComplete;
@@ -3203,6 +3205,15 @@ describe('RuntimeSessionsView', () => {
       observer.shadowRoot.querySelector('.back-to-list').click();
       await element.updateComplete;
       expect(getComputedStyle(searchList).display).to.not.equal('none');
+      await waitUntil(() => element.shadowRoot!.activeElement === origin);
+      const timing = performance
+        .getEntriesByName('preloop.sessions.find')
+        .at(-1) as PerformanceMeasure;
+      expect(timing.detail).to.deep.equal({
+        scope: 'account',
+        status: 200,
+        count: 1,
+      });
       expect((element as any).searchQuery).to.equal('rollout plan');
       expect(element.shadowRoot!.querySelectorAll('.snippet')).to.have.length(
         2

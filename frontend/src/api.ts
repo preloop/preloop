@@ -1,3 +1,4 @@
+import { measureSession } from './utils/session-timing';
 import type { RunnerDiscoveryStatus } from './utils/discovery-freshness';
 import {
   readOverviewInput,
@@ -2794,6 +2795,7 @@ export async function getAccountRuntimeSessions(
 export async function findRuntimeSessions(
   params: RuntimeSessionListParams = {}
 ): Promise<AccountRuntimeSessionListResponse> {
+  const started = performance.now();
   const body = Object.fromEntries(
     new URLSearchParams(buildRuntimeSessionListQuery(params))
   );
@@ -2811,8 +2813,18 @@ export async function findRuntimeSessions(
       body: JSON.stringify(body),
     }
   );
-  if (!response.ok) throw new Error('Failed to find sessions');
-  return response.json();
+  let result: AccountRuntimeSessionListResponse | undefined;
+  try {
+    if (!response.ok) throw new Error('Failed to find sessions');
+    result = (await response.json()) as AccountRuntimeSessionListResponse;
+    return result;
+  } finally {
+    measureSession('find', started, {
+      scope: params.agent ? 'agent' : params.sessionIds ? 'scoped' : 'account',
+      status: response.status,
+      count: result?.items?.length,
+    });
+  }
 }
 
 export interface SessionSearchParams {
