@@ -8,6 +8,52 @@ describe('flow proposal review', () => {
     localStorage.removeItem('accessToken');
   });
 
+  it('explains console access without offering a retry on 403', async () => {
+    localStorage.setItem('accessToken', 'example-session');
+    sinon.stub(window, 'fetch').resolves(new Response(null, { status: 403 }));
+    const view = await fixture(
+      html`<flow-proposals-view></flow-proposals-view>`
+    );
+    const root = view.shadowRoot!;
+    await waitUntil(() => root.querySelector('[role=alert]'));
+    const alert = root.querySelector('[role=alert]')!;
+    expect(alert.textContent).to.contain('view_flows');
+    expect(alert.textContent).to.contain('edit_flows');
+    expect(alert.querySelector('a')?.getAttribute('href')).to.equal(
+      '/console/flows'
+    );
+    expect(root.querySelector('button, select')).to.equal(null);
+  });
+
+  it('offers no retry or empty result for a missing endpoint', async () => {
+    localStorage.setItem('accessToken', 'example-session');
+    sinon.stub(window, 'fetch').resolves(new Response(null, { status: 404 }));
+    const view = await fixture(
+      html`<flow-proposals-view></flow-proposals-view>`
+    );
+    const root = view.shadowRoot!;
+    await waitUntil(() => root.querySelector('[role=alert]'));
+    expect(root.querySelector('button')).to.equal(null);
+    expect(root.textContent).not.to.contain('No pending proposals.');
+  });
+
+  it('retries temporary failures and clears the alert on success', async () => {
+    localStorage.setItem('accessToken', 'example-session');
+    const fetch = sinon.stub(window, 'fetch');
+    fetch.onFirstCall().resolves(new Response(null, { status: 503 }));
+    fetch
+      .onSecondCall()
+      .resolves(Response.json({ proposals: [], next_after: null }));
+    const view = await fixture(
+      html`<flow-proposals-view></flow-proposals-view>`
+    );
+    const root = view.shadowRoot!;
+    await waitUntil(() => root.querySelector('[role=alert] button'));
+    root.querySelector<HTMLButtonElement>('[role=alert] button')!.click();
+    await waitUntil(() => root.textContent?.includes('No pending proposals.'));
+    expect(root.querySelector('[role=alert]')).to.equal(null);
+  });
+
   it('renders target content as text and binds acceptance to its digest', async () => {
     localStorage.setItem('accessToken', 'example-session');
     const proposed = '<strong>Untrusted target text</strong>';

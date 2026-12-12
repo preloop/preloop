@@ -58,6 +58,8 @@ export class FlowProposalsView extends LitElement {
   @state() private saving = '';
   @state() private message = '';
   @state() private error = '';
+  @state() private loadFailure: 'denied' | 'temporary' | 'unavailable' | null =
+    null;
   private generation = 0;
 
   connectedCallback(): void {
@@ -68,6 +70,7 @@ export class FlowProposalsView extends LitElement {
   private async load(after?: string): Promise<void> {
     const generation = ++this.generation;
     this.loading = true;
+    this.loadFailure = null;
     this.error = '';
     if (!after) {
       this.proposals = [];
@@ -78,13 +81,29 @@ export class FlowProposalsView extends LitElement {
       if (this.filter) query.set('status', this.filter);
       if (after) query.set('after', after);
       const response = await fetchWithAuth(url + '?' + query);
-      if (!response.ok) throw new Error('Could not load proposals.');
+      if (generation !== this.generation) return;
+      if (!response.ok) {
+        const { status } = response;
+        if (status === 403) {
+          this.loadFailure = 'denied';
+          this.proposals = [];
+          this.next = null;
+        } else {
+          this.loadFailure = [408, 429, 500, 502, 503, 504].includes(status)
+            ? 'temporary'
+            : 'unavailable';
+        }
+        return;
+      }
       const page = await response.json();
       if (generation !== this.generation) return;
       this.proposals = [...this.proposals, ...page.proposals];
       this.next = page.next_after;
     } catch (error) {
-      if (generation === this.generation) this.error = (error as Error).message;
+      if (generation === this.generation) {
+        this.loadFailure =
+          error instanceof TypeError ? 'temporary' : 'unavailable';
+      }
     } finally {
       if (generation === this.generation) this.loading = false;
     }
@@ -111,6 +130,11 @@ export class FlowProposalsView extends LitElement {
           body: JSON.stringify({ decision, note }),
         }
       );
+      if (response.status === 403) {
+        this.error =
+          'Sign in to the console with permission to edit flows (edit_flows) to accept or reject a proposal.';
+        return;
+      }
       const result = await response.json();
       if (!response.ok) {
         if (response.status === 409) await this.load();
@@ -205,6 +229,27 @@ export class FlowProposalsView extends LitElement {
   }
 
   render() {
+    if (this.loadFailure === 'denied') {
+      return html`<view-header
+          headerText="Flow proposals"
+          width="extra-wide"
+        ></view-header>
+        <main>
+          <article role="alert">
+            <h2>Access required</h2>
+            <p>
+              To view proposals, sign in to the console with permission to view
+              flows (view_flows).
+            </p>
+            <p>
+              Ask an account owner for a role with this permission. Accepting or
+              rejecting proposals also requires permission to edit flows
+              (edit_flows).
+            </p>
+            <a href="/console/flows">Back to flows</a>
+          </article>
+        </main>`;
+    }
     return html`<view-header headerText="Flow proposals" width="extra-wide">
         <a slot="main-column" href="/console/flows"
           >Back to flows</a
@@ -225,16 +270,24 @@ export class FlowProposalsView extends LitElement {
           </select></label
         >
         <p role="status">${this.message}</p>
-        ${this.error ? html`<p role="alert">${this.error} <button @click=${() => this.load()}>Reload</button></p>` : nothing}
+        ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+        ${
+          this.loadFailure
+            ? html`<p role="alert">
+                Could not load proposals.
+                ${this.loadFailure === 'temporary' ? html`<button @click=${() => this.load(this.next ?? undefined)}>Retry</button>` : nothing}
+              </p>`
+            : nothing
+        }
         ${this.proposals.map((p) => this.review(p))}
         ${
           this.loading
             ? html`<p>Loading proposals…</p>`
-            : !this.error && !this.proposals.length
+            : !this.loadFailure && !this.error && !this.proposals.length
               ? html`<p>No ${this.filter} proposals.</p>`
               : nothing
         }
-        ${this.next ? html`<button ?disabled=${this.loading} @click=${() => this.load(this.next!)}>Load more</button>` : nothing}
+        ${this.next && !this.loadFailure ? html`<button ?disabled=${this.loading} @click=${() => this.load(this.next!)}>Load more</button>` : nothing}
       </main>`;
   }
 
@@ -333,7 +386,12 @@ export class FlowProposalsView extends LitElement {
     a {
       color: var(--sl-color-primary-700);
     }
-    [role='alert'] {
+    article[role='alert'] {
+      max-width: 40rem;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+    p[role='alert'] {
       color: var(--sl-color-danger-700);
     }
     @media (max-width: 640px) {

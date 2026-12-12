@@ -18,6 +18,7 @@ import { PermissionError } from '../../permissions';
 import { triggerFlowExecution } from '../../api';
 import { formatRelativeTime, parseUTCDate } from '../../utils/date';
 import {
+  collectionFailed,
   denominators,
   flagLabel,
   periodLabel,
@@ -136,6 +137,17 @@ export class DeliveryReportView extends LitElement {
       .notice {
         margin: 0 0 16px;
         color: var(--console-meta-color);
+      }
+      .notice[role='status'] {
+        background: var(--console-surface);
+        padding: 1rem;
+        border-radius: var(--sl-border-radius-large);
+        overflow-wrap: anywhere;
+      }
+      .notice strong {
+        display: block;
+        color: var(--sl-color-neutral-900);
+        margin-bottom: 0.75rem;
       }
       section {
         background: var(--console-surface);
@@ -1125,6 +1137,35 @@ export class DeliveryReportView extends LitElement {
     </section>`;
   }
 
+  private renderResults(detail: DeliveryReportDetail) {
+    return html`
+      ${this.renderStrip(detail)}
+      ${
+        detail.report.reviewer_week
+          ? html`<sl-button
+              size="small"
+              data-testid="reviewer-week"
+              ?loading=${this.downloadingAssessment}
+              @click=${this.downloadReviewerWeek}
+            >
+              Download weekly reviewer assessment</sl-button
+            >`
+          : nothing
+      }
+      ${this.assessmentError ? html`<span role="alert">${this.assessmentError}</span>` : nothing}
+      ${
+        detail.report.summary?.assessments_skipped_for_budget
+          ? html`<p class="notice" data-testid="budget-notice">
+              Assessments were skipped for budget; this report is deterministic.
+            </p>`
+          : nothing
+      }
+      ${this.renderNeedsYou(detail)} ${this.renderShipped(detail)}
+      ${this.renderClosed(detail)} ${this.renderOpenItems(detail)}
+      ${this.renderDelta(detail)} ${this.renderSpend(detail)}
+    `;
+  }
+
   render() {
     if (this.permissionError) {
       return html`<view-header
@@ -1153,8 +1194,7 @@ export class DeliveryReportView extends LitElement {
     }
     const projects = detail.projects.join(', ');
     const title = `Delivery report · ${periodLabel(detail.window)}${projects ? ` · ${projects}` : ''}`;
-    const failed =
-      detail.status === 'FAILED' || detail.report.status === 'error';
+    const failed = collectionFailed(detail);
     return html`
       <view-header headerText=${title} width="wide">
         <a slot="top" class="back" href="/console/delivery-reports"
@@ -1164,7 +1204,7 @@ export class DeliveryReportView extends LitElement {
           >${detail.flow_name ?? 'Delivery Report'} ·
           ${runLabel(detail.window, detail.started_at)} ·
           ${this.time(detail.started_at)}
-          ${failed ? this.chip('neutral', detail.status) : nothing}</span
+          ${failed ? this.chip('neutral', 'FAILED') : nothing}</span
         >
         <div slot="meta" class="header-actions">
           ${
@@ -1207,36 +1247,17 @@ export class DeliveryReportView extends LitElement {
       </view-header>
       <div class="column-layout wide">
         <div class="main-column">
-          ${this.renderStrip(detail)}
           ${
-            detail.report.reviewer_week
-              ? html`<sl-button
-                  size="small"
-                  data-testid="reviewer-week"
-                  ?loading=${this.downloadingAssessment}
-                  @click=${this.downloadReviewerWeek}
-                >
-                  Download weekly reviewer assessment</sl-button
-                >`
-              : nothing
+            failed
+              ? html`<div class="notice" role="status">
+                  <strong>Unavailable · Collection failed</strong>
+                  ${detail.report.reason ? html`<p>${detail.report.reason}</p>` : nothing}
+                  <a href="/console/flows/executions/${detail.id}"
+                    >View collection failure</a
+                  >
+                </div>`
+              : this.renderResults(detail)
           }
-          ${this.assessmentError ? html`<span role="alert">${this.assessmentError}</span>` : nothing}
-          ${
-            detail.report.summary?.assessments_skipped_for_budget
-              ? html`<p class="notice" data-testid="budget-notice">
-                  Assessments were skipped for budget; this report is
-                  deterministic.
-                </p>`
-              : nothing
-          }
-          ${
-            failed && detail.report.reason
-              ? html`<p class="notice">${detail.report.reason}</p>`
-              : nothing
-          }
-          ${this.renderNeedsYou(detail)} ${this.renderShipped(detail)}
-          ${this.renderClosed(detail)} ${this.renderOpenItems(detail)}
-          ${this.renderDelta(detail)} ${this.renderSpend(detail)}
         </div>
       </div>
     `;

@@ -7,10 +7,22 @@
  * never danger and never counted as a failure.
  */
 import type {
+  DeliveryReportDetail,
+  DeliveryReportRow,
   PurposeVerdict,
   Ratio,
   ReportSummary,
 } from '../delivery-reports-api';
+
+export function collectionFailed(
+  row: DeliveryReportRow | DeliveryReportDetail
+): boolean {
+  return (
+    row.status === 'FAILED' ||
+    row.report_status === 'error' ||
+    ('report' in row && row.report.status === 'error')
+  );
+}
 
 export interface VerdictChip {
   variant: 'success' | 'warning' | 'neutral';

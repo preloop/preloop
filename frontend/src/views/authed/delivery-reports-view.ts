@@ -9,7 +9,11 @@ import {
 import { PermissionError } from '../../permissions';
 import { formatRelativeTime, parseUTCDate } from '../../utils/date';
 import { formatUsd } from '../../utils/money';
-import { periodLabel, runLabel } from '../../utils/delivery-report';
+import {
+  collectionFailed,
+  periodLabel,
+  runLabel,
+} from '../../utils/delivery-report';
 import '../../components/view-header';
 import '../../components/permission-denied';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -331,10 +335,14 @@ export class DeliveryReportsView extends LitElement {
                 <td>
                   ${row.projects.join(', ') || html`<span class="meta">—</span>`}
                 </td>
-                <td class="num">${row.shipped}</td>
-                <td class="num">${row.closed_unverified}</td>
-                <td class="num">${row.proposals}</td>
-                <td class="num">${spendLabel(row.cost_usd)}</td>
+                ${
+                  collectionFailed(row)
+                    ? html`<td colspan="4">${this.renderFailure(row)}</td>`
+                    : html`<td class="num">${row.shipped}</td>
+                        <td class="num">${row.closed_unverified}</td>
+                        <td class="num">${row.proposals}</td>
+                        <td class="num">${spendLabel(row.cost_usd)}</td>`
+                }
                 <td>${this.renderTime(row.started_at)}</td>
               </tr>`
           )}
@@ -343,11 +351,18 @@ export class DeliveryReportsView extends LitElement {
     </div>`;
   }
 
+  private renderFailure(row: DeliveryReportRow) {
+    return html`<span class="failure"
+      >Unavailable ·
+      <a href="/console/delivery-reports/${row.id}">View collection failure</a>
+    </span>`;
+  }
+
   private renderStatus(row: DeliveryReportRow) {
-    if (row.status === 'SUCCEEDED') return nothing;
-    const failed = row.status === 'FAILED' || row.report_status === 'error';
+    const failed = collectionFailed(row);
+    if (!failed && row.status === 'SUCCEEDED') return nothing;
     return html`<sl-badge pill variant=${failed ? 'danger' : 'neutral'}
-      >${row.status}</sl-badge
+      >${failed ? 'FAILED' : row.status}</sl-badge
     >`;
   }
 
@@ -361,9 +376,14 @@ export class DeliveryReportsView extends LitElement {
             >
             ${this.renderStatus(row)}
             <div class="facts">
-              ${periodLabel(row.window)} · ${row.shipped} shipped ·
-              ${row.closed_unverified} unverified closes · ${row.proposals}
-              proposals · ${spendLabel(row.cost_usd)}
+              ${periodLabel(row.window)} ·
+              ${
+                collectionFailed(row)
+                  ? this.renderFailure(row)
+                  : html`${row.shipped} shipped · ${row.closed_unverified}
+                    unverified closes · ${row.proposals} proposals ·
+                    ${spendLabel(row.cost_usd)}`
+              }
             </div>
           </li>`
       )}
