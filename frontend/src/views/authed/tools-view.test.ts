@@ -338,6 +338,32 @@ describe('ToolsView (approvals + conditions)', () => {
     }
   });
 
+  it('reserves the summary and rows without replacing the tabs on first load', async () => {
+    let release!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    fetchStub.withArgs('/api/v1/tools/summary').returns(pending);
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const root = el.shadowRoot!;
+    const tabs = root.querySelector('sl-tab-group');
+    try {
+      expect(root.querySelector('.tools-placeholder .summary-placeholder')).to
+        .exist;
+      expect(
+        root.querySelectorAll('.tools-placeholder sl-skeleton')
+      ).to.have.length(9);
+      expect(root.querySelector('.tool-count')?.textContent).to.equal('…');
+    } finally {
+      release(
+        new Response('[]', { headers: { 'Content-Type': 'application/json' } })
+      );
+    }
+    await waitUntil(() => !(el as any).loading);
+    expect(root.querySelector('sl-tab-group')).to.equal(tabs);
+    expect(root.querySelector('.tools-placeholder')).to.equal(null);
+  });
+
   it('opens a workflow link when the router reuses the mounted tools view', async () => {
     history.replaceState({}, '', '/console/tools?tab=mcp');
     const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);

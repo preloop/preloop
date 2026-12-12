@@ -2,7 +2,7 @@ import { expect } from '@open-wc/testing';
 import consoleStyles from './console-styles.css?inline';
 
 /**
- * The console has six type sizes (DESIGN.md, Console > Type scale). Section
+ * The console has a shared type scale (DESIGN.md, Console > Type scale). Section
  * headings that a view leaves unstyled fall back to the browser defaults
  * (1.5em, 1.17em, 0.83em of whatever they sit in), which is how 21px,
  * 17.55px and 11.62px titles reached the settings and cost pages. The
@@ -28,12 +28,21 @@ describe('console heading scale', () => {
   const sizeOf = (el: Element | null) =>
     getComputedStyle(el as Element).fontSize;
 
-  it('puts unstyled h2, h3 and h4 on the 15px card-title size', () => {
+  it('distinguishes page sections from card headings', () => {
+    const root = render('<section><h2>Session settings</h2></section>');
+    const title = getComputedStyle(root.querySelector('h2')!);
+    expect(title.fontSize).to.equal('18px');
+    expect(title.lineHeight).to.equal('24px');
+    expect(title.fontWeight).to.equal('600');
+  });
+
+  it('puts card h2, h3 and h4 on the 15px card-title size', () => {
     const root = render(
       '<sl-card><h2 slot="header">Audit integrity</h2></sl-card>' +
+        '<sl-card><div slot="header"><h2>Credentials</h2></div></sl-card>' +
         '<section><h3>Verify offline</h3><h4>Limits</h4></section>'
     );
-    for (const tag of ['h2', 'h3', 'h4']) {
+    for (const tag of ['h2', 'div[slot="header"] h2', 'h3', 'h4']) {
       expect(sizeOf(root.querySelector(tag)), tag).to.equal('15px');
       expect(getComputedStyle(root.querySelector(tag)!).fontWeight).to.equal(
         '600'

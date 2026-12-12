@@ -276,6 +276,28 @@ describe('usage-card', () => {
       const line = svg.querySelector('.sparkline-line')!;
       const dashed = svg.querySelector('.sparkline-projection-line')!;
       const marker = svg.querySelector('.sparkline-now')!;
+      expect(line.getAttribute('stroke-width')).to.equal('2');
+      expect(dashed.getAttribute('stroke-width')).to.equal('2');
+      expect(text(element, '.period-marker')).to.equal('Today');
+      const control =
+        element.shadowRoot!.querySelector<HTMLInputElement>(
+          '.period-plot input'
+        )!;
+      control.focus();
+      expect(control.getAttribute('aria-valuetext')).to.contain('Actual');
+      control.value = control.max;
+      control.dispatchEvent(new Event('input'));
+      await element.updateComplete;
+      const readout = element.shadowRoot!.querySelector('output')!;
+      expect(getComputedStyle(readout).display).to.equal('block');
+      expect(readout.textContent).to.contain('Forecast');
+      const markerAtEnd =
+        element.shadowRoot!.querySelector<HTMLElement>('.inspection-marker')!;
+      expect(markerAtEnd.style.left).to.equal('100%');
+      expect(getComputedStyle(markerAtEnd).display).to.equal('block');
+      expect(readout.textContent).to.equal(
+        control.getAttribute('aria-valuetext')
+      );
       // Real SVG elements, not HTML elements that happen to be named polyline.
       expect(line).to.be.instanceOf(SVGPolylineElement);
       expect(dashed).to.be.instanceOf(SVGPolylineElement);

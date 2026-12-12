@@ -10,6 +10,10 @@
    ===================================================================== */
 :host {
     --console-text-h1: 1.625rem; /* 26px */
+    --console-text-section: 1.125rem;
+    --console-text-prose: 0.9375rem;
+    --console-prose-leading: 1.4375rem;
+    --console-reading-width: 68ch;
     --console-text-card-title: 0.9375rem; /* 15px */
     --console-text-body: 0.875rem; /* 14px */
     --console-text-meta: 0.8125rem; /* 13px */
@@ -75,7 +79,7 @@ sl-icon-button:focus-visible,
 sl-badge:focus-visible,
 .row:focus-visible,
 .item-card:focus-visible {
-    outline: 2px solid var(--sl-color-primary-500);
+    outline: 2px solid var(--console-action, var(--sl-color-primary-500));
     outline-offset: 2px;
     border-radius: var(--sl-border-radius-small);
 }
@@ -179,11 +183,40 @@ sl-badge:focus-visible,
     margin: 0;
 }
 
+/* Keep card titles compact and give page sections their own heading. */
+h2:where(:not([slot='header'], [slot='header'] *)) {
+    font-size: var(--console-text-section);
+    font-weight: 600;
+    line-height: 1.5rem;
+}
+
+:where(sl-input, sl-select, sl-textarea, sl-radio-group)::part(form-control-label) {
+    font-size: var(--console-text-body);
+    font-weight: 500;
+    line-height: 1.25rem;
+    margin-bottom: 0.375rem;
+}
+
+:where(sl-input, sl-select, sl-textarea, sl-radio-group, sl-checkbox, sl-switch)::part(form-control-help-text) {
+    color: var(--console-help-color);
+    font-size: var(--console-text-body);
+    line-height: 1.25rem;
+    max-inline-size: var(--console-reading-width);
+    overflow-wrap: anywhere;
+}
+
+/* Scope these two palette steps to filled primary buttons. Shoelace uses
+   the 500 step for hover and 600 for both resting and pressed states. */
+sl-button[variant='primary']:not([outline]) {
+    --sl-color-primary-500: var(--console-action-hover);
+    --sl-color-primary-600: var(--console-action);
+}
+
 /* Section headings sit on the scale even when a view leaves them unstyled.
    Browser defaults (1.5em, 1.17em, 0.83em of the parent) put 21px, 17.55px
    and 11.62px titles on the settings and cost pages. Element selectors, so
    any class rule or a view's own later `h3 {}` still wins. */
-h2,
+h2:where([slot='header'], [slot='header'] *),
 h3,
 h4 {
     font-size: var(--console-text-card-title);

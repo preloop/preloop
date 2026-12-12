@@ -39,6 +39,10 @@
 
     /* 13px gray on gray is unreadable in dark; light can afford 500. */
     --console-meta-color: var(--sl-color-neutral-500);
+    --console-help-color: var(--sl-color-neutral-600);
+    --console-action: var(--sl-color-primary-700);
+    --console-action-hover: var(--sl-color-primary-800);
+    --console-chart: var(--sl-color-primary-700);
     --console-body-color: var(--sl-color-neutral-900);
     --console-flow-icon-filter: none;
     /* primary-600 measured 3.9:1 on the page and 4.1:1 on a card, under the
@@ -87,6 +91,10 @@
        so meta text in every dialog and dropdown missed AA. neutral-700
        clears 4.5 on all three rungs and still sits well below body text. */
     --console-meta-color: var(--sl-color-neutral-700);
+    --console-help-color: var(--sl-color-neutral-700);
+    --console-action: var(--sl-color-primary-600);
+    --console-action-hover: var(--sl-color-primary-700);
+    --console-chart: var(--sl-color-primary-500);
     --console-body-color: var(--sl-color-neutral-900);
     --console-flow-icon-filter: invert(0.8) hue-rotate(180deg);
     /* The scale is inverted here too: primary-400 is a dim blue in dark and

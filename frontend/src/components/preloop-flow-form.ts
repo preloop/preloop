@@ -427,6 +427,13 @@ export class PreloopFlowForm extends LitElement {
         gap: var(--sl-spacing-large);
       }
 
+      /* The form gap separates top-level groups. Only nested cards and
+         disclosures need their own vertical margins. */
+      form > sl-card,
+      form > sl-details {
+        margin-block: 0;
+      }
+
       sl-input,
       sl-textarea,
       sl-select {

@@ -45,7 +45,7 @@ export const sparklineStyles = css`
     color: var(--console-meta-color);
     display: flex;
     flex-wrap: wrap;
-    font-size: 0.75rem;
+    font-size: 0.8125rem;
     gap: var(--sl-spacing-x-small);
     margin-top: var(--sl-spacing-2x-small);
     font-variant-numeric: tabular-nums;
@@ -67,12 +67,11 @@ export const sparklineStyles = css`
     height: 0;
     vertical-align: middle;
     width: 16px;
-    border-top: 2px solid var(--sl-color-primary-500);
+    border-top: 2px solid var(--console-chart, var(--sl-color-primary-500));
   }
 
   .legend-swatch.dashed {
     border-top-style: dashed;
-    border-top-color: var(--sl-color-primary-400);
   }
 
   .legend-swatch.limit {
@@ -146,7 +145,7 @@ export function renderSparklineSvg(
           <rect
             width="0.6"
             height="4"
-            fill="var(--sl-color-primary-500)"
+            fill="var(--console-chart, var(--sl-color-primary-500))"
             opacity="0.35"
           ></rect>
         </pattern>
