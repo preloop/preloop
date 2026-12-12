@@ -510,9 +510,19 @@ func registerDiscoveredRunnerModels(found []runnerLocalModel, out io.Writer, ali
 		for _, existing := range state.LocalModels {
 			if existing.BaseURL == model.BaseURL && existing.Model == model.Model {
 				already = true
+				model.ID = existing.ID
 			}
 		}
 		if already {
+			if aliasOverride == "" {
+				continue
+			}
+			// An earlier registration keeps its row; only its alias changes.
+			if err := setRunnerModelAlias(client, model.ID, aliasOverride); err != nil {
+				failures = append(failures, fmt.Errorf("%s: %w", model.Model, err))
+				continue
+			}
+			fmt.Fprintf(out, "Renamed %s to %s\n", model.Model, aliasOverride)
 			continue
 		}
 		var response struct {
@@ -543,6 +553,33 @@ func registerDiscoveredRunnerModels(found []runnerLocalModel, out io.Writer, ali
 	}
 	fmt.Fprintln(out, "Reconnect the runner to load saved local model registrations.")
 	return errors.Join(failures...)
+}
+
+// setRunnerModelAlias changes the gateway alias of a registered model. The
+// update replaces meta_data, so the stored metadata is read and merged first.
+func setRunnerModelAlias(client *api.Client, modelID, alias string) error {
+	if modelID == "" {
+		return fmt.Errorf("registration has no model ID; register it again")
+	}
+	var current struct {
+		MetaData map[string]any `json:"meta_data"`
+	}
+	path := api.RESTPrefix + "/ai-models/" + url.PathEscape(modelID)
+	if err := client.Get(path, &current); err != nil {
+		return err
+	}
+	meta := current.MetaData
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	gateway, _ := meta["gateway"].(map[string]any)
+	if gateway == nil {
+		gateway = map[string]any{}
+	}
+	gateway["enabled"] = true
+	gateway["model_alias"] = alias
+	meta["gateway"] = gateway
+	return client.Put(path, map[string]any{"meta_data": meta}, nil)
 }
 
 // The caller supplies terminal detection so setup's TTY override is preserved.

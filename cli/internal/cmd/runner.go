@@ -297,16 +297,7 @@ func runRunnerFg(cmd *cobra.Command, args []string) error {
 	if once.registersEphemeral() {
 		labels = ephemeralRunnerLabels(labels, hostname, os.Getpid())
 	}
-	if name == "" && !once.registersEphemeral() {
-		// A name chosen with setup --name or `runner rename` survives
-		// restarts of a service that runs plain `runner fg`.
-		if saved, err := readRunnerState(); err == nil && saved.Name != "" {
-			name = saved.Name
-		}
-	}
-	if name == "" {
-		name = hostname
-	}
+	name = resolveRunnerName(name, once.registersEphemeral(), hostname)
 	concurrency := resolveRunnerConcurrency(requested)
 
 	client, err := api.NewClient(FlagToken, FlagURL)

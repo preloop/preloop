@@ -167,31 +167,28 @@ func runRunnerSetup(cmd *cobra.Command, args []string) error {
 	}
 	consent, _ := cmd.Flags().GetString("flow-execution-consent")
 	yes, _ := cmd.Flags().GetBool("yes")
+	tty := loginTerminal()
+	setup := func() error {
+		return performRunnerSetup(runnerSetupRequest{
+			Out:      out,
+			In:       cmd.InOrStdin(),
+			Consent:  consent,
+			Yes:      yes,
+			Policy:   fetchRunnerPolicy(),
+			Instance: cfg.APIURL,
+			TTY:      &tty,
+			Env: runnerSetupEnv{
+				OnDemand: true,
+				Force:    true,
+			},
+		})
+	}
 	if cmd.Flags().Changed("name") {
 		raw, _ := cmd.Flags().GetString("name")
-		name, err := validateRunnerName(raw)
-		if err != nil {
-			return err
-		}
-		// The service runs plain `runner fg`, which registers this name.
-		if err := saveRunnerName(name); err != nil {
-			return err
-		}
+		return applySetupName(out, raw, runnerServiceInstalled,
+			func() error { return runnerServiceControl("restart") }, setup)
 	}
-	tty := loginTerminal()
-	return performRunnerSetup(runnerSetupRequest{
-		Out:      out,
-		In:       cmd.InOrStdin(),
-		Consent:  consent,
-		Yes:      yes,
-		Policy:   fetchRunnerPolicy(),
-		Instance: cfg.APIURL,
-		TTY:      &tty,
-		Env: runnerSetupEnv{
-			OnDemand: true,
-			Force:    true,
-		},
-	})
+	return setup()
 }
 
 // offerRunnerAfterLogin runs the post-login runner step. It never returns

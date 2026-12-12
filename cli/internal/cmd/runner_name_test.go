@@ -111,7 +111,7 @@ func TestRunnerRename(t *testing.T) {
 	if err := renameRunner(&out, "laptop", func() bool { return false }, restart); err != nil {
 		t.Fatal(err)
 	}
-	if restarted != 1 || !strings.Contains(out.String(), "next time the runner connects") {
+	if restarted != 1 || !strings.Contains(out.String(), "next time the runner starts") {
 		t.Fatalf("foreground rename restarted a service: %d %q", restarted, out.String())
 	}
 
@@ -128,5 +128,106 @@ func TestRunnerRename(t *testing.T) {
 		if err := renameRunner(io.Discard, bad, func() bool { return false }, restart); err == nil {
 			t.Fatalf("accepted %q", bad)
 		}
+	}
+}
+
+func TestRunnerModelAliasRenamesAnExistingRegistration(t *testing.T) {
+	t.Setenv("PRELOOP_RUNNER_STATE_DIR", t.TempDir())
+	model := runnerLocalModel{ID: "registration-1", BaseURL: "http://localhost:8080/v1", Model: "classifier"}
+	if err := writeRunnerState(&runnerState{ID: "example-runner", LocalModels: []runnerLocalModel{model}}); err != nil {
+		t.Fatal(err)
+	}
+	oldToken, oldURL := FlagToken, FlagURL
+	t.Cleanup(func() { FlagToken, FlagURL = oldToken, oldURL })
+	FlagToken = "example-token"
+	var put map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/ai-models/registration-1" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+		switch r.Method {
+		case http.MethodGet:
+			fmt.Fprint(w, `{"meta_data":{"pricing":{"tier":"local"},"gateway":{"enabled":true,"model_alias":"runner-old/classifier"}}}`)
+		case http.MethodPut:
+			json.NewDecoder(r.Body).Decode(&put)
+			fmt.Fprint(w, `{}`)
+		case http.MethodPost:
+			t.Error("re-registered an existing model")
+		}
+	}))
+	defer server.Close()
+	FlagURL = server.URL
+	var out bytes.Buffer
+	found := []runnerLocalModel{{BaseURL: model.BaseURL, Model: model.Model}}
+	if err := registerDiscoveredRunnerModels(found, &out, "local-classifier"); err != nil {
+		t.Fatal(err)
+	}
+	meta, _ := put["meta_data"].(map[string]any)
+	gateway, _ := meta["gateway"].(map[string]any)
+	if gateway["model_alias"] != "local-classifier" || meta["pricing"] == nil {
+		t.Fatalf("alias not merged into stored metadata: %v", put)
+	}
+	if !strings.Contains(out.String(), "Renamed classifier to local-classifier") {
+		t.Fatalf("output %q", out.String())
+	}
+}
+
+func TestResolveRunnerName(t *testing.T) {
+	t.Setenv("PRELOOP_RUNNER_STATE_DIR", t.TempDir())
+	if got := resolveRunnerName("", false, "host-1"); got != "host-1" {
+		t.Fatalf("no saved name: %q", got)
+	}
+	if err := saveRunnerName("build-box"); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveRunnerName("", false, "host-1"); got != "build-box" {
+		t.Fatalf("saved name ignored: %q", got)
+	}
+	if got := resolveRunnerName("explicit", false, "host-1"); got != "explicit" {
+		t.Fatalf("flag ignored: %q", got)
+	}
+	if got := resolveRunnerName("", true, "host-1"); got != "host-1" {
+		t.Fatalf("ephemeral runner adopted the saved name: %q", got)
+	}
+}
+
+func TestSetupNameSavesBeforeInstallOrRenamesInstalledService(t *testing.T) {
+	t.Setenv("PRELOOP_RUNNER_STATE_DIR", t.TempDir())
+	installed, restarted := false, 0
+	var nameAtInstall string
+	install := func() error {
+		state, _ := readRunnerState()
+		nameAtInstall = state.Name
+		installed = true
+		return nil
+	}
+	restart := func() error { restarted++; return nil }
+	var out bytes.Buffer
+	if err := applySetupName(&out, "build-box", func() bool { return installed }, restart, install); err != nil {
+		t.Fatal(err)
+	}
+	if nameAtInstall != "build-box" || restarted != 0 || out.Len() != 0 {
+		t.Fatalf("install saw %q, restarted %d, output %q", nameAtInstall, restarted, out.String())
+	}
+	// Already installed: setup would leave the service alone, so rename it.
+	if err := applySetupName(&out, "desk", func() bool { return true }, restart, func() error {
+		t.Error("reinstalled an installed service")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if state, _ := readRunnerState(); state.Name != "desk" || restarted != 1 {
+		t.Fatalf("state %+v, restarted %d", state, restarted)
+	}
+	// Declined or forbidden install: the saved name is reported.
+	out.Reset()
+	if err := applySetupName(&out, "laptop", func() bool { return false }, restart, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `Saved runner name "laptop"`) {
+		t.Fatalf("output %q", out.String())
+	}
+	if err := applySetupName(&out, " ", func() bool { return false }, restart, install); err == nil {
+		t.Fatal("accepted an empty name")
 	}
 }
