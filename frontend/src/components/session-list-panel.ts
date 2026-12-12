@@ -1,5 +1,11 @@
 import { terminalLocation, terminalPlace } from '../utils/terminal-location';
-import { formatRelativeTime, parseUTCDate } from '../utils/date';
+import { cleanSessionSubject } from '../utils/session-subject';
+import type { RuntimeSessionSummary } from '../types';
+import {
+  formatLocalDateTime,
+  formatRelativeTime,
+  parseUTCDate,
+} from '../utils/date';
 import { terminalSessionChip } from '../utils/terminal-location';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -65,6 +71,7 @@ export class SessionListPanel extends LitElement {
   @property({ type: String })
   emptyText = '';
 
+  @property({ type: Boolean }) metadataOnly = false;
   @property({ type: Boolean }) agentScoped = false;
   @property({ attribute: false }) matchingTurns: Record<string, string> = {};
   @property({ attribute: false }) snippets: Record<string, string> = {};
@@ -72,6 +79,16 @@ export class SessionListPanel extends LitElement {
   @state() private expanded = new Set<string>();
 
   private get treeRows() {
+    if (this.metadataOnly) {
+      // Preserve the server's sort order, including independently ranked children.
+      return this.sessions.map((session) => ({
+        session,
+        depth: 0,
+        children: 0,
+        runningChildren: 0,
+        expanded: false,
+      }));
+    }
     return sessionTree(
       this.sessions,
       this.expanded,
@@ -154,6 +171,38 @@ export class SessionListPanel extends LitElement {
         width: 100%;
       }
 
+      .session-summary {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) repeat(2, minmax(160px, 18%));
+        align-items: center;
+        gap: var(--sl-spacing-medium);
+        min-height: 48px;
+        padding-block: var(--sl-spacing-small);
+      }
+
+      .description {
+        overflow: hidden;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        margin-block-start: 4px;
+      }
+
+      .session-summary time {
+        display: block;
+        color: var(--sl-color-neutral-900);
+      }
+
+      @media (max-width: 720px) {
+        .session-summary {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: var(--sl-spacing-x-small);
+        }
+        .subject {
+          grid-column: 1 / -1;
+        }
+      }
+
       .session-select:focus-visible {
         border-radius: var(--sl-border-radius-small);
         outline: 2px solid var(--sl-color-primary-500);
@@ -189,7 +238,7 @@ export class SessionListPanel extends LitElement {
         text-overflow: ellipsis;
       }
 
-      .session-select .meta {
+      .session-select > .meta {
         display: flex;
         gap: 4px;
         line-height: 20px;
@@ -604,6 +653,7 @@ export class SessionListPanel extends LitElement {
     url.pathname = '/console/runtime-sessions';
     url.searchParams.set('sessionId', id);
     url.searchParams.delete('spawn_id');
+    if (this.metadataOnly) url.searchParams.delete('replay');
     if (this.matchingTurns[id])
       url.searchParams.set('turn', this.matchingTurns[id]);
     else url.searchParams.delete('turn');
@@ -634,6 +684,27 @@ export class SessionListPanel extends LitElement {
     this.renderRoot
       .querySelectorAll<HTMLAnchorElement>('.session-select')
       [target]?.focus();
+  }
+
+  private renderMetadata(session: ObservedSession) {
+    const row = session.raw as RuntimeSessionSummary;
+    const description = [row.summary, session.firstPrompt]
+      .map((value) => cleanSessionSubject(value))
+      .find((value) => value && value !== session.title);
+    const time = (value: string | null) =>
+      value
+        ? html`<time datetime=${value} title=${formatLocalDateTime(value)}
+            >${formatLocalDateTime(value)}</time
+          >`
+        : 'Unknown';
+    return html`<div class="session-summary">
+      <div class="subject">
+        <div class="title" title=${session.title}>${session.title}</div>
+        ${description ? html`<div class="description meta">${description}</div>` : nothing}
+      </div>
+      <div class="meta">Started ${time(session.startedAt)}</div>
+      <div class="meta">Last activity ${time(session.lastActivityAt)}</div>
+    </div>`;
   }
 
   render() {
@@ -690,72 +761,76 @@ export class SessionListPanel extends LitElement {
                   this.selectSession(session);
                 }}
               >
-                <div class="title-row">
-                  <div class="title" title=${session.title}>
-                    ${session.title}
-                  </div>
-                  <sl-badge
-                    class="chip"
-                    variant=${this.getVariant(session)}
-                    title=${this.getChip(session).title}
-                    pill
-                  >
-                    ${this.getLabel(session)}
-                  </sl-badge>
-                </div>
-                <!-- One line of context: what ran it and when. The full
+                ${
+                  this.metadataOnly
+                    ? this.renderMetadata(session)
+                    : html`<div class="title-row">
+                          <div class="title" title=${session.title}>
+                            ${session.title}
+                          </div>
+                          <sl-badge
+                            class="chip"
+                            variant=${this.getVariant(session)}
+                            title=${this.getChip(session).title}
+                            pill
+                          >
+                            ${this.getLabel(session)}
+                          </sl-badge>
+                        </div>
+                        <!-- One line of context: what ran it and when. The full
                      text is the tooltip when the row truncates it. -->
-                <div class="meta" title=${this.metaLine(session, true)}>
-                  ${this.contextLabel(session) ? html`<span class="subtitle">${this.contextLabel(session)} · </span>` : nothing}<span
-                    style="flex:none"
-                    >${this.formatShortDate(session.lastActivityAt)}</span
-                  >
-                </div>
-                <div class="metric-row">
-                  ${
-                    this.hasMeasuredRequests(session)
-                      ? html`<div
-                          class="metric"
-                          title="${formatCountExact(session.totalRequests)} requests"
-                        >
-                          ${formatCount(session.totalRequests)} requests
-                        </div>`
-                      : nothing
-                  }
-                  <!-- Tokens before cost: the split says whether a session is
+                        <div class="meta" title=${this.metaLine(session, true)}>
+                          ${this.contextLabel(session) ? html`<span class="subtitle">${this.contextLabel(session)} · </span>` : nothing}<span
+                            style="flex:none"
+                            >${this.formatShortDate(session.lastActivityAt)}</span
+                          >
+                        </div>
+                        <div class="metric-row">
+                          ${
+                            this.hasMeasuredRequests(session)
+                              ? html`<div
+                                  class="metric"
+                                  title="${formatCountExact(session.totalRequests)} requests"
+                                >
+                                  ${formatCount(session.totalRequests)} requests
+                                </div>`
+                              : nothing
+                          }
+                          <!-- Tokens before cost: the split says whether a session is
                      expensive because it reads a lot or writes a lot. The
                      cache rate is in the figures' tooltip, so the row stays
                      one line in the list column. No tokens recorded drops
                      the segment instead of leaving an empty slot. -->
-                  ${
-                    totalTokensOf(session.tokenUsage) > 0
-                      ? html`<div class="metric tokens">
-                          ${this.hasMeasuredRequests(session) ? '·' : nothing}
-                          <token-figures
-                            hide-cache
-                            .usage=${session.tokenUsage}
-                          ></token-figures>
-                        </div>`
-                      : nothing
-                  }
-                  ${
-                    (session.raw as Record<string, unknown>)?.cost_is_known !==
-                    false
-                      ? html`<div class="metric cost">
-                          ${this.hasMeasuredRequests(session) || totalTokensOf(session.tokenUsage) > 0 ? '·' : nothing}
-                          ${formatCost(session.estimatedCost)} est.
-                        </div>`
-                      : nothing
-                  }
-                </div>
-                ${this.renderWasteBadge(session)}
-                ${this.renderNoteIndicator(session)}
+                          ${
+                            totalTokensOf(session.tokenUsage) > 0
+                              ? html`<div class="metric tokens">
+                                  ${this.hasMeasuredRequests(session) ? '·' : nothing}
+                                  <token-figures
+                                    hide-cache
+                                    .usage=${session.tokenUsage}
+                                  ></token-figures>
+                                </div>`
+                              : nothing
+                          }
+                          ${
+                            (session.raw as Record<string, unknown>)
+                              ?.cost_is_known !== false
+                              ? html`<div class="metric cost">
+                                  ${this.hasMeasuredRequests(session) || totalTokensOf(session.tokenUsage) > 0 ? '·' : nothing}
+                                  ${formatCost(session.estimatedCost)} est.
+                                </div>`
+                              : nothing
+                          }
+                        </div>
+                        ${this.renderWasteBadge(session)}
+                        ${this.renderNoteIndicator(session)}`
+                }
               </a>
               ${
                 session.parentSessionId
                   ? html` <div class="meta session-lineage">
-                      Subsession${session.subagentRole || session.spawnLabel ? html` · ${session.subagentRole || session.spawnLabel}` : nothing}
-                      · Parent
+                      ${this.metadataOnly ? nothing : html`Subsession${session.subagentRole || session.spawnLabel ? html` · ${session.subagentRole || session.spawnLabel}` : nothing} ·`}
+                      Parent
                       <a
                         data-parent-session
                         href=${this.sessionHref(session.parentSessionId)}
@@ -765,6 +840,7 @@ export class SessionListPanel extends LitElement {
                   : nothing
               }
               ${
+                !this.metadataOnly &&
                 this.activeSessionId === session.id &&
                 (session.firstPrompt || session.cwd || session.latestModelAlias)
                   ? html`<details class="meta">
@@ -788,8 +864,8 @@ export class SessionListPanel extends LitElement {
                     </button>`
                   : nothing
               }
-              ${session.agentId ? html`<button type="button" data-session-talk @click=${() => openTalkWindow({ id: session.agentId!, display_name: session.agentName || undefined }, session.id, { sourceContext: 'sessions-list' })}>Talk</button>` : nothing}
-              ${this.renderArtifactCell(session)}
+              ${!this.metadataOnly && session.agentId ? html`<button type="button" data-session-talk @click=${() => openTalkWindow({ id: session.agentId!, display_name: session.agentName || undefined }, session.id, { sourceContext: 'sessions-list' })}>Talk</button>` : nothing}
+              ${this.metadataOnly ? nothing : this.renderArtifactCell(session)}
             </div>
           `
         )}

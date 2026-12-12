@@ -199,13 +199,6 @@ export class RuntimeSessionsView extends LitElement {
   @state()
   private sessions: AccountRuntimeSessionListResponse | null = null;
 
-  /** The session the location named, kept until the list first loads. */
-  private linkedSessionId: string | null = null;
-
-  /** A linked session that is not on the current list page. */
-  @state()
-  private pinnedSession: RuntimeSessionSummary | null = null;
-
   /** Runners offered by the "New session" dialog; loaded when it opens. */
   @state()
   private sessionRunners: RunnerRecord[] = [];
@@ -332,6 +325,8 @@ export class RuntimeSessionsView extends LitElement {
   private initialized = false;
   private unsubscribeRealtime?: () => void;
   private refreshTimer: number | null = null;
+  private refreshAfterReading = false;
+  private focusWhenLoaded = false;
   /** When the list was last requested, for the live refresh interval. */
   private lastListLoadAt = 0;
   @state() private listLoadInFlight = false;
@@ -444,34 +439,18 @@ export class RuntimeSessionsView extends LitElement {
         display: flex;
         visibility: hidden;
       }
-      .search-layout {
-        display: grid;
-        grid-template-columns: minmax(280px, 360px) minmax(0, 1fr);
-        gap: var(--sl-spacing-large);
-        align-items: start;
-      }
       .search-list {
         min-width: 0;
-        max-height: calc(100dvh - 120px);
-        overflow: auto;
       }
-      .search-layout preloop-session-observer {
-        min-width: 0;
+      .sessions-page.has-detail .list-chrome,
+      .sessions-page.has-detail .search-list {
+        display: none;
       }
-      @media (max-width: 950px) {
-        .search-layout {
-          display: block;
-        }
-        .search-list {
-          max-height: none;
-        }
-        .sessions-page.has-detail .list-chrome,
-        .sessions-page.has-detail .search-list {
-          display: none;
-        }
-        .sessions-page.has-detail .page {
-          gap: 0;
-        }
+      .sessions-page.has-detail .page {
+        gap: 0;
+      }
+      .sessions-page.has-detail .dashboard {
+        max-width: none;
       }
 
       .layout {
@@ -1001,8 +980,14 @@ export class RuntimeSessionsView extends LitElement {
       // Read the location before the first load: a shared link carries the
       // query and the turn it was found in, not only the session.
       this.readLocation();
+      const needsOptimizationFlag =
+        new URLSearchParams(location.search).get('replay') === 'optimize';
       void this.loadFeatureFlags();
-      void this.loadSessions();
+      // A direct link only needs the observer's authorized detail lookup.
+      // Defer the collection until Back, even for an off-page session.
+      if (this.selectedSessionId && !this.isSearching)
+        this.loading = needsOptimizationFlag;
+      else void this.loadSessions();
       if (this.isSearching) {
         void this.loadSearchResults();
       }
@@ -1043,7 +1028,6 @@ export class RuntimeSessionsView extends LitElement {
     this.selectedSessionId = params.get('sessionId');
     this.spawnId = params.get('spawn_id');
     this.linkedWorkerSession = this.selectedSessionId;
-    this.linkedSessionId = this.selectedSessionId;
     this.searchQuery =
       params.get('q') ??
       takeSessionSearch(params.get('searchRef')) ??
@@ -1094,16 +1078,29 @@ export class RuntimeSessionsView extends LitElement {
       return;
     this.previousMatches = [];
     const previousQuery = this.searchQuery;
+    const previousFilters = JSON.stringify(this.buildListParams());
+    const wasReading = !!this.selectedSessionId;
     this.readLocation();
+    const changedFilters =
+      previousFilters !== JSON.stringify(this.buildListParams());
     this.cancelSearchDebounce();
+    const returning = wasReading && !this.selectedSessionId;
     if (!this.isSearching) {
       this.clearSearchResults();
-      // Keep the list that is already on screen; a hard reload would blank
-      // the observer for the length of the round trip.
-      void this.loadSessions(this.sessions !== null);
+      if (
+        changedFilters ||
+        (!this.selectedSessionId && !this.sessions && !this.listLoadInFlight)
+      )
+        void this.loadSessions(this.sessions !== null);
+      if (returning) this.resumeList(true);
       return;
     }
-    if (this.searchQuery !== previousQuery || !this.searchResults) {
+    if (returning) this.resumeList(true);
+    if (
+      changedFilters ||
+      this.searchQuery !== previousQuery ||
+      !this.foundSessions
+    ) {
       void this.loadSearchResults();
     }
   }
@@ -1206,7 +1203,9 @@ export class RuntimeSessionsView extends LitElement {
   private scheduleRefresh(): void {
     // Live traffic refreshes the list, not a search: re-running a ranked query
     // on every gateway event would reshuffle results under the reader.
-    if (this.isSearching) {
+    if (this.isSearching) return;
+    if (this.selectedSessionId) {
+      this.refreshAfterReading = true;
       return;
     }
     // One pending refresh absorbs every event until it fires. On a busy
@@ -1222,6 +1221,11 @@ export class RuntimeSessionsView extends LitElement {
     );
     this.refreshTimer = window.setTimeout(() => {
       this.refreshTimer = null;
+      if (this.isSearching) return;
+      if (this.selectedSessionId) {
+        this.refreshAfterReading = true;
+        return;
+      }
       if (this.listLoadInFlight) {
         // The list is already on its way; ask again once it lands.
         this.scheduleRefresh();
@@ -1389,6 +1393,11 @@ export class RuntimeSessionsView extends LitElement {
       this.featureFlags = features.features || {};
     } catch {
       this.featureFlags = {};
+    } finally {
+      // Only a direct optimize link waits for its capability check. Otherwise
+      // the observer would discard the requested mode as unavailable.
+      if (this.selectedSessionId && !this.isSearching && !this.listLoadInFlight)
+        this.loading = false;
     }
     try {
       // Passive premium hint only (title upsell); 402s remain the real gate.
@@ -1420,6 +1429,7 @@ export class RuntimeSessionsView extends LitElement {
   private async loadSessions(isSoftRefresh = false) {
     const started = performance.now();
     const seq = ++this.loadSequence;
+    this.refreshAfterReading = false;
     this.lastListLoadAt = Date.now();
     this.listLoadInFlight = true;
     if (!isSoftRefresh) {
@@ -1433,44 +1443,6 @@ export class RuntimeSessionsView extends LitElement {
       this.sessions = result;
       this.nextListOffset = result.items.length;
       this.moreError = null;
-      if (
-        // In search mode the selection belongs to the results, which are not
-        // this page of the list; the list must not steal it back.
-        !this.isSearching &&
-        (!this.selectedSessionId ||
-          !this.sessions.items.some(
-            (item) => item.id === this.selectedSessionId
-          ))
-      ) {
-        // A linked session that is not on this page (the page is 20 rows)
-        // is pinned above the list instead of being swapped for the newest.
-        // Only a session the location named. A live refresh keeps the pin:
-        // the linked id is cleared after the first load, but the pinned row
-        // still names the selection. A filter change drops the pin
-        // (`dropPin()`), so the selection then belongs to the new list.
-        const linked =
-          this.linkedSessionId ??
-          (this.pinnedSession?.id === this.selectedSessionId
-            ? this.selectedSessionId
-            : null);
-        const pinned =
-          linked && linked === this.selectedSessionId
-            ? await this.loadPinnedSession(linked)
-            : null;
-        if (seq !== this.loadSequence) return;
-        this.linkedSessionId = null;
-        if (!pinned) {
-          this.selectedSessionId = window.matchMedia('(max-width: 950px)')
-            .matches
-            ? null
-            : (this.sessions.items[0]?.id ?? null);
-          this.syncUrl();
-        }
-      }
-      this.linkedSessionId = null;
-      // Paint the session list immediately. Detail/activity/events are owned by
-      // <preloop-session-observer> and load after selection, do not block the
-      // list on getAccountRuntimeSessionDetail.
     } catch (error) {
       if (seq !== this.loadSequence) return;
       console.error('Failed to load sessions:', error);
@@ -1484,34 +1456,19 @@ export class RuntimeSessionsView extends LitElement {
       if (seq === this.loadSequence) {
         this.loading = false;
         this.listLoadInFlight = false;
+        if (this.focusWhenLoaded) {
+          this.focusWhenLoaded = false;
+          if (!this.selectedSessionId && !this.isSearching && this.isConnected)
+            void this.restoreListFocus();
+        }
         if (!isSoftRefresh && this.sessions?.items.length && !this.isSearching)
           void this.measureListReady(seq, started);
       }
     }
   }
 
-  /**
-   * The list row of a linked session, read from its detail, or null when it
-   * cannot be read (gone, outside the plan's history window). Kept in
-   * `pinnedSession` so the observer can open it; the count and the list page
-   * are left as the server stated them.
-   */
-  private async loadPinnedSession(
-    sessionId: string
-  ): Promise<RuntimeSessionSummary | null> {
-    if (this.pinnedSession?.id === sessionId) return this.pinnedSession;
-    try {
-      const detail = await getAccountRuntimeSessionDetail(sessionId);
-      this.pinnedSession = detail.session ?? null;
-    } catch {
-      this.pinnedSession = null;
-    }
-    return this.pinnedSession;
-  }
-
-  /** Rows for the observer: the pinned linked session first, then the page. */
   private observerSessions(): RuntimeSessionSummary[] {
-    const items = [
+    return [
       ...new Map(
         [
           ...(this.sessions?.items ?? []),
@@ -1520,15 +1477,6 @@ export class RuntimeSessionsView extends LitElement {
         ].map((row) => [row.id, row])
       ).values(),
     ];
-    const pinned = this.pinnedSession;
-    if (
-      !pinned ||
-      pinned.id !== this.selectedSessionId ||
-      items.some((item) => item.id === pinned.id)
-    ) {
-      return items;
-    }
-    return [pinned, ...items];
   }
 
   /**
@@ -1702,6 +1650,7 @@ export class RuntimeSessionsView extends LitElement {
       url.searchParams.set('sessionId', this.selectedSessionId);
     } else {
       url.searchParams.delete('sessionId');
+      url.searchParams.delete('replay');
     }
     const query = this.searchQuery.trim();
     url.searchParams.delete('q');
@@ -1866,16 +1815,9 @@ export class RuntimeSessionsView extends LitElement {
     ).value;
   }
 
-  /** A filter change re-scopes the list: a linked session is no longer pinned. */
-  private dropPin(): void {
-    this.pinnedSession = null;
-    this.linkedSessionId = null;
-  }
-
   private async applyFilters() {
     this.previousMatches = [];
     this.cancelSearchDebounce();
-    this.dropPin();
     await this.runQuery();
     if (this.isSearching) {
       // The filters bound the list as well, so it stays in step for the
@@ -1886,7 +1828,6 @@ export class RuntimeSessionsView extends LitElement {
 
   private async clearFilters() {
     this.cancelSearchDebounce();
-    this.dropPin();
     this.selectedRange = 'last-30';
     this.applyPresetDates('last-30');
     this.searchQuery = '';
@@ -1995,11 +1936,7 @@ export class RuntimeSessionsView extends LitElement {
     )
       return;
     event.preventDefault();
-    if (
-      window.matchMedia('(max-width: 950px)').matches &&
-      this.selectedSessionId
-    )
-      this.backToList();
+    if (this.selectedSessionId) this.backToList(false);
     void this.updateComplete.then(() => {
       const toolbar = this.renderRoot.querySelector('list-toolbar');
       (
@@ -2034,19 +1971,66 @@ export class RuntimeSessionsView extends LitElement {
       measureSession('first-row', started, { scope: 'account' });
   }
 
+  private listScroll?: () => void;
+
+  protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    if (
+      changed.has('selectedSessionId') &&
+      !changed.get('selectedSessionId') &&
+      this.selectedSessionId
+    ) {
+      // The shell scrolls independently of the observer's list on desktop.
+      const positions: [Element, number][] = [];
+      let node: Element | null = this;
+      while (node) {
+        if (node.scrollTop) positions.push([node, node.scrollTop]);
+        node =
+          node.parentElement ?? (node.getRootNode() as ShadowRoot).host ?? null;
+      }
+      const sidebar = this.renderRoot
+        .querySelector('preloop-session-observer')
+        ?.shadowRoot?.querySelector('.sidebar');
+      if (sidebar) positions.push([sidebar, sidebar.scrollTop]);
+      this.listScroll = () => {
+        for (const [element, top] of positions) element.scrollTop = top;
+      };
+    }
+  }
+
   private resultOrigin: HTMLElement | null = null;
 
-  private backToList(): void {
-    const started = performance.now();
+  private backToList(restoreFocus = true): void {
     this.selectedSessionId = null;
     this.focusTurnId = null;
     this.focusArtifactId = null;
     this.syncUrl({ push: true });
-    void this.updateComplete.then(() => {
+    if (!this.sessions && !this.isSearching && !this.listLoadInFlight)
+      void this.loadSessions();
+    this.resumeList(restoreFocus);
+  }
+
+  private resumeList(restoreFocus: boolean): void {
+    if (this.refreshAfterReading && !this.isSearching) {
+      this.refreshAfterReading = false;
+      this.scheduleRefresh();
+    }
+    // A cold Back has no observer until the first page finishes loading.
+    // Slash deliberately sends focus to search instead.
+    this.focusWhenLoaded = restoreFocus && this.loading && !this.isSearching;
+    if (restoreFocus && !this.focusWhenLoaded) void this.restoreListFocus();
+  }
+
+  private restoreListFocus(): Promise<void> {
+    const started = performance.now();
+    return this.updateComplete.then(async () => {
       const observer = this.renderRoot.querySelector(
         'preloop-session-observer'
       );
+      await (observer as LitElement | null)?.updateComplete;
+      if (this.selectedSessionId) return;
       const panel = observer?.shadowRoot?.querySelector('session-list-panel');
+      await (panel as LitElement | null)?.updateComplete;
+      if (this.selectedSessionId || !this.isConnected) return;
       const target = this.isSearching
         ? this.resultOrigin?.isConnected
           ? this.resultOrigin
@@ -2056,15 +2040,20 @@ export class RuntimeSessionsView extends LitElement {
         : panel?.shadowRoot?.querySelector<HTMLElement>(
             '.session-select[tabindex="0"]'
           );
-      target?.focus();
+      if (target) target.focus({ preventScroll: true });
+      else
+        this.renderRoot
+          .querySelector<HTMLElement>('list-toolbar')
+          ?.shadowRoot?.querySelector<HTMLElement>('sl-input')
+          ?.focus();
+      this.listScroll?.();
       if (target) measureSession('back', started, { scope: 'account' });
     });
   }
 
   private selectSession(sessionId: string): void {
     if (sessionId === this.selectedSessionId) {
-      // The observer echoes its own auto selection back. That is not the
-      // operator choosing another session, so a focused turn survives it.
+      // Preserve the focused turn when the observer echoes the selected ID.
       return;
     }
     this.selectedSessionId = sessionId;
@@ -3161,10 +3150,10 @@ export class RuntimeSessionsView extends LitElement {
         hideListSearch
         .autoSelect=${false}
         .hideSidebar=${this.isSearching}
-        .mobileListDetail=${true}
+        .listDetail=${true}
         .serverOrdered=${true}
-        .mobileDetail=${!!this.selectedSessionId}
-        @session-list-back=${this.backToList}
+        .showDetail=${!!this.selectedSessionId}
+        @session-list-back=${() => this.backToList()}
         @session-detail-requested=${() => {
           if (this.selectedSessionId) void this.focusSelectedDetail();
         }}

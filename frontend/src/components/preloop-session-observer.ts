@@ -38,6 +38,7 @@ import {
   applyRuntimeSessionOptimization,
   createBudgetPolicy,
   getAccountAgent,
+  getRuntimeSessionControl,
   getAccountRuntimeSessionActivityTimeline,
   listRuntimeSessionArtifacts,
   getAccountRuntimeSessionDetail,
@@ -106,6 +107,9 @@ import './session-chat-view';
 import './runner-session-controls';
 import type { RunnerSessionControls } from './runner-session-controls';
 import './talk-button';
+import { getAgentControlState } from '../utils/agent-control';
+import { hasPermission } from '../permissions';
+import { talkRoutePath } from '../utils/talk-window';
 import './session-list-panel';
 import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
 import consoleStyles from '../styles/console-styles.css?inline';
@@ -261,11 +265,8 @@ export class PreloopSessionObserver extends LitElement {
   hideListSearch = false;
 
   /**
-   * Open the first session when the list arrives. The Sessions page is a
-   * list with its detail, so it does. A page where the sessions are one
-   * card among others (the model detail page) turns it off: opening one
-   * there read a whole session's replay nobody asked for and made the page
-   * many screens tall (#1586).
+   * Embedded observers can open the first session automatically. The
+   * account browser waits for an explicit selection.
    */
   @property({ type: Boolean })
   autoSelect = true;
@@ -277,13 +278,13 @@ export class PreloopSessionObserver extends LitElement {
   @property({ type: Boolean })
   serverOrdered = false;
 
-  /** Let a host with list/detail routes choose a single pane on phones. */
+  /** Let a host with list/detail routes choose a single pane at any width. */
   @property({ type: Boolean })
-  mobileListDetail = false;
+  listDetail = false;
 
-  /** The page's URL selects the detail pane on a narrow viewport. */
+  /** The page's URL selects the detail pane. */
   @property({ type: Boolean })
-  mobileDetail = false;
+  showDetail = false;
 
   @property({ type: String })
   defaultReplayMode: SessionReplayMode = 'timeline';
@@ -1226,6 +1227,23 @@ export class PreloopSessionObserver extends LitElement {
         }
       }
 
+      .observer.list-detail {
+        grid-template-columns: minmax(0, 1fr);
+        transition: none;
+      }
+
+      .observer.list-detail:not(.show-detail) > .content,
+      .observer.list-detail:not(.show-detail) > .desktop-split,
+      .observer.list-detail.show-detail > .sidebar {
+        display: none;
+      }
+      .list-detail .back-to-list {
+        display: inline-flex;
+        align-self: flex-start;
+        min-height: 44px;
+        align-items: center;
+      }
+
       @media (max-width: 950px) {
         .list-divider {
           display: none;
@@ -1233,20 +1251,9 @@ export class PreloopSessionObserver extends LitElement {
         .observer.with-sidebar {
           grid-template-columns: minmax(0, 1fr);
         }
-        .observer.mobile-list-detail:not(.mobile-detail) > .content,
-        .observer.mobile-list-detail:not(.mobile-detail) > .desktop-split,
-        .observer.mobile-list-detail.mobile-detail > .sidebar {
-          display: none;
-        }
         .observer.full-layout {
           height: auto !important;
           min-height: 0;
-        }
-        .mobile-list-detail .back-to-list {
-          display: inline-flex;
-          align-self: flex-start;
-          min-height: 44px;
-          align-items: center;
         }
         .full-layout .sidebar,
         .full-layout .content {
@@ -1296,6 +1303,7 @@ export class PreloopSessionObserver extends LitElement {
     this.finderFailed = false;
     ++this.pinnedSessionRequest;
     this.pinnedSessionPending = null;
+    this.clearSessionControl();
     this.clearDesktopRecheck();
     // Reconnecting looks the endpoint up afresh.
     this.desktopLookupKey = null;
@@ -1322,6 +1330,10 @@ export class PreloopSessionObserver extends LitElement {
       this.pinnedSessionError = null;
       this.failedPinnedSessionId = null;
       if (this.selectedSessionId === null) this.activeSessionId = null;
+      if (this.listDetail) {
+        this.requestsView = false;
+        this.replayMode = this.replayModeFromUrl() ?? this.defaultReplayMode;
+      }
     }
     if (changed.has('scopeId') && changed.get('scopeId') !== undefined) {
       this.finderSequence++;
@@ -1411,12 +1423,18 @@ export class PreloopSessionObserver extends LitElement {
     this.unsubscribeRealtimeState = unifiedWebSocketManager.onStateChange(
       (state) => {
         this.realtimeState = state;
+        if (this.listDetail) {
+          this.clearSessionControl();
+          if (state === ConnectionState.CONNECTED)
+            void this.checkSessionControl();
+        }
       }
     );
     // Read the state that is already true, not just the transitions after
     // subscribing: a socket that connected before this view mounted would
     // otherwise read as `unknown` until its next reconnect.
     this.realtimeState = unifiedWebSocketManager.getState();
+    if (this.listDetail && this.hasUpdated) void this.checkSessionControl();
     void unifiedWebSocketManager.connect();
   }
 
@@ -1707,6 +1725,7 @@ export class PreloopSessionObserver extends LitElement {
       requestAnimationFrame(() => {
         if (
           !this.isConnected ||
+          (this.listDetail && !this.selectedSessionId) ||
           (this.selectedSessionId !== null &&
             this.selectedSessionId !== nextActive)
         )
@@ -3097,7 +3116,80 @@ export class PreloopSessionObserver extends LitElement {
     window.history.replaceState(window.history.state, '', url.toString());
   }
 
+  @state() private controlTarget: {
+    sessionId: string;
+    agentId: string;
+  } | null = null;
+  private controlLookup = 0;
+  private controlKey = '';
+
+  private clearSessionControl(): void {
+    this.controlLookup++;
+    this.controlKey = '';
+    this.controlTarget = null;
+  }
+
+  private async checkSessionControl(): Promise<void> {
+    const session = this.activeSession;
+    const key = session
+      ? JSON.stringify([
+          session.id,
+          session.agentId,
+          session.sourceType,
+          session.endedAt,
+          session.status,
+        ])
+      : '';
+    if (this.controlKey === key) return;
+    this.clearSessionControl();
+    this.controlKey = key;
+    const lookup = this.controlLookup;
+    if (
+      !session?.agentId ||
+      !/^[a-zA-Z0-9_-]+$/.test(session.agentId) ||
+      session.sourceType === 'runner_session' ||
+      !session.canLoadEvents ||
+      this.isSessionEnded(session)
+    )
+      return;
+    const agentId = session.agentId;
+    try {
+      const profile = await getUserProfile();
+      if (
+        !profile ||
+        !hasPermission(profile.permissions, 'control_managed_agent') ||
+        lookup !== this.controlLookup ||
+        !this.isConnected
+      )
+        return;
+      const [control, { agent }] = await Promise.all([
+        getRuntimeSessionControl(session.id),
+        getAccountAgent(agentId, { include: [], lightweight: true }),
+      ]);
+      if (
+        lookup !== this.controlLookup ||
+        !this.isConnected ||
+        control.mode !== 'command' ||
+        control.delivery_preview?.state === 'unavailable' ||
+        control.delivery === 'note' ||
+        control.runtime_session_id !== session.id ||
+        control.managed_agent_id !== agentId ||
+        agent.id !== agentId ||
+        !getAgentControlState(agent).online
+      )
+        return;
+      this.controlTarget = { sessionId: session.id, agentId };
+    } catch {
+      // Unavailable control metadata leaves the replay read-only.
+    }
+  }
+
   updated(changed: Map<string | number | symbol, unknown>): void {
+    if (
+      this.listDetail &&
+      (changed.has('activeSessionId') || changed.has('observedSessions'))
+    )
+      void this.checkSessionControl();
     if (changed.has('activeSessionId') || changed.has('features')) {
       void this.refreshDesktopEndpoint();
     }
@@ -3484,7 +3576,7 @@ export class PreloopSessionObserver extends LitElement {
 
   private listHref(): string {
     const url = new URL(window.location.href);
-    for (const key of ['sessionId', 'turn', 'artifact'])
+    for (const key of ['sessionId', 'turn', 'artifact', 'replay', 'spawn_id'])
       url.searchParams.delete(key);
     return `${url.pathname}${url.search}`;
   }
@@ -3497,7 +3589,11 @@ export class PreloopSessionObserver extends LitElement {
     const target =
       heading ?? this.renderRoot.querySelector<HTMLElement>('#session-detail');
     target?.focus({ preventScroll: true });
-    target?.scrollIntoView({ block: 'start' });
+    if (this.listDetail) {
+      this.scrollIntoView({ block: 'start' });
+      const content = this.renderRoot.querySelector('.content');
+      if (content) content.scrollTop = 0;
+    } else target?.scrollIntoView({ block: 'start' });
   }
 
   @state() private listWidth = 360;
@@ -3844,6 +3940,27 @@ export class PreloopSessionObserver extends LitElement {
    * the same conversation rather than on whatever is newest.
    */
   private renderTalkButton() {
+    if (this.listDetail) {
+      const session = this.activeSession;
+      if (
+        !session?.agentId ||
+        this.isSessionEnded(session) ||
+        session.id !== this.selectedSessionId ||
+        this.controlTarget?.sessionId !== session.id ||
+        this.controlTarget.agentId !== session.agentId
+      )
+        return nothing;
+      // The session-bound Talk composer owns takeover and rechecks delivery
+      // before sending. Reading or opening a session never takes control.
+      return html`<sl-button
+        size="small"
+        variant="primary"
+        data-session-takeover
+        href=${talkRoutePath(session.agentId, session.id, { sourceContext: 'runtime-sessions' })}
+      >
+        Take over
+      </sl-button>`;
+    }
     if (!this.talkAgent) return nothing;
     const session = this.activeSession;
     return html`<talk-button
@@ -3909,7 +4026,7 @@ export class PreloopSessionObserver extends LitElement {
           void this.scrollToArtifact(event.detail.artifactId)}
       >
         ${
-          this.mobileListDetail
+          this.listDetail
             ? html`<a
                 class="back-to-list"
                 href=${this.listHref()}
@@ -4203,7 +4320,7 @@ export class PreloopSessionObserver extends LitElement {
         : `observer with-sidebar${animClosed ? ' sidebar-anim-closed' : ''}`;
     return html`
       ${
-        this.activeSession && (!this.mobileListDetail || this.mobileDetail)
+        this.activeSession && (!this.listDetail || this.showDetail)
           ? html`<a
               class="skip-detail"
               href="#session-detail"
@@ -4222,7 +4339,7 @@ export class PreloopSessionObserver extends LitElement {
           : nothing
       }
       <div
-        class=${`${observerClass}${this.layout === 'full' ? ' full-layout' : ''}${this.mobileListDetail ? ' mobile-list-detail' : ''}${this.mobileDetail ? ' mobile-detail' : ''}`}
+        class=${`${observerClass}${this.layout === 'full' ? ' full-layout' : ''}${this.listDetail ? ' list-detail' : ''}${this.showDetail ? ' show-detail' : ''}`}
         style="--list-width: ${this.listWidth}px; ${
           this.layout === 'full'
             ? // A window-high master/detail panel: the list and the session
@@ -4324,6 +4441,7 @@ export class PreloopSessionObserver extends LitElement {
                       .snippets=${this.foundSnippets}
                       .matchingTurns=${this.foundTurns}
                       .matchedIds=${this.searchQuery ? (this.foundSessions?.map((row) => row.id) ?? []) : []}
+                      .metadataOnly=${this.listDetail}
                       .agentScoped=${this.scope === 'managed_agent'}
                       .sessions=${this.filteredSessions}
                       .activeSessionId=${this.activeSessionId}
@@ -4347,7 +4465,7 @@ export class PreloopSessionObserver extends LitElement {
                     ></session-list-panel>
                     <slot name="list-footer"></slot>
                   </div>
-                  ${this.sidebarAnimating ? nothing : this.renderListDivider()}
+                  ${this.listDetail || this.sidebarAnimating ? nothing : this.renderListDivider()}
                 `
         }
         ${
