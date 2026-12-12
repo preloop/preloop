@@ -7,6 +7,7 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
+import httpx
 import pytest
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -25,12 +26,18 @@ from preloop.models.crud import (
 )
 from preloop.schemas.issue_lifecycle import Criterion, ReadinessContract
 from preloop.services.flow_trigger_service import FlowTriggerService
+from preloop.services.flow_orchestrator import FlowExecutionOrchestrator
+from preloop.services.issue_cost_rollup import parse_trigger_subject
 from preloop.services.issue_lifecycle import IssueLifecycleService
 from preloop.services.issue_lifecycle_provider import GitHubLifecycleProvider
 from preloop.services.issue_lifecycle_runtime import (
+    build_lifecycle_service,
     lifecycle_execution_finished,
     sweep_deferred_merge_audits,
 )
+from preloop.sync.event_normalizer import normalize_event_type
+from preloop.sync.trackers.bitbucket import BitbucketTracker
+from preloop.sync.trackers.jira import JiraTracker
 
 SHA = "a" * 40
 OTHER_SHA = "b" * 40
@@ -1745,6 +1752,368 @@ def audit_assessments(service: IssueLifecycleService) -> list[models.Assessment]
     return crud_assessment.newest_per_revision(
         service.db, account_id=service.account_id, issue_id=service.issue.id
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "verified",
+        "missing",
+        "denied",
+        "pending",
+        "wrong_sha",
+        "failed",
+        "wrong_check",
+        "ambiguous",
+        "text_only",
+        "wrong_repo",
+        "wrong_uuid",
+        "open",
+        "reopened",
+        "relinked",
+        "gap",
+        "unrelated_success",
+        "wrong_host",
+        "wrong_tracker",
+        "data_center",
+        "missing_hash",
+        "overwritten",
+        "status_retry",
+        "removed_status",
+        "retry",
+    ],
+)
+async def test_jira_bitbucket_completion_replay(
+    rig: tuple, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Replay normalized deliveries with independent live reads and no agent."""
+    original, _, _, flow = rig
+    db, account, issue = original.db, original.account_id, original.issue
+    project = crud_issue_lifecycle.get_project(
+        db, project_id=issue.project_id, account_id=account
+    )
+    tracker = crud_tracker.get_by_id_and_account(
+        db, id=str(issue.tracker_id), account_id=str(account)
+    )
+    crud_tracker.update(db, db_obj=tracker, obj_in={"tracker_type": "jira"})
+    crud_issue.update(db, db_obj=issue, obj_in={"key": "APP-12"})
+    host = crud_tracker.create(
+        db,
+        obj_in={
+            "name": "Code",
+            "tracker_type": "bitbucket",
+            "account_id": account,
+            "api_key": "local-only",
+        },
+    )
+    org = crud_organization.create(
+        db, obj_in={"name": "Workspace", "identifier": "example", "tracker_id": host.id}
+    )
+    repo_id = str(uuid4())
+    repo = crud_project.create(
+        db,
+        obj_in={
+            "name": "project",
+            "identifier": repo_id,
+            "slug": REPO,
+            "organization_id": org.id,
+        },
+    )
+    crud_project.update(
+        db,
+        db_obj=project,
+        obj_in={
+            "slug": "APP",
+            "identifier": "10000",
+            "settings": {
+                **project.settings,
+                "repository_bindings": [
+                    {"tracker_id": str(host.id), "repository": REPO}
+                ],
+            },
+        },
+    )
+    CRUDBase(models.Flow).update(
+        db,
+        db_obj=flow,
+        obj_in={
+            "git_clone_config": {"enabled": True},
+            "trigger_project_ids": [str(project.id)],
+        },
+    )
+    raw: dict[str, Any] = {
+        "id": "1001",
+        "key": "APP-12",
+        "fields": {
+            "project": {"key": "APP", "id": "10000"},
+            "summary": "Save preferences",
+            "description": "Retain theme across restarts",
+            "status": {"statusCategory": {"key": "done"}},
+        },
+    }
+    url = f"https://bitbucket.org/{REPO}/pull-requests/42"
+    links = [{"id": 44, "object": {"url": url}}]
+    if case == "text_only":
+        links.clear()
+    if case == "ambiguous":
+        links.append({"id": 45, "object": {"url": url[:-2] + "43"}})
+    destination = {"uuid": "{" + repo_id + "}", "full_name": REPO}
+    pr: dict[str, Any] = {
+        "type": "pullrequest",
+        "id": 42,
+        "title": "APP-12 save theme",
+        "links": {"html": {"href": url}},
+        "state": "MERGED",
+        "destination": {"repository": destination},
+        "source": {"commit": {"hash": OTHER_SHA}},
+        "merge_commit": {"hash": SHA},
+    }
+    merged = deepcopy({"repository": destination, "pullrequest": pr})
+    merge_type = normalize_event_type("bitbucket", "pullrequest:fulfilled", merged)
+    assert merge_type == "pull_request_merged"
+    subject = parse_trigger_subject(
+        {"source": "bitbucket", "type": merge_type, "payload": merged}
+    )
+    assert subject and subject.repo_path == REPO and subject.url == url
+    if links:
+        links[0]["object"] = {"url": subject.url}
+    if case == "wrong_host":
+        links[0]["object"] = {"url": url.replace("bitbucket.org", "example.com")}
+    if case == "missing_hash":
+        pr["merge_commit"] = None
+    if case == "wrong_repo":
+        destination["full_name"] = "other/project"
+    if case == "wrong_uuid":
+        destination["uuid"] = str(uuid4())
+    if case == "open":
+        pr["state"] = "OPEN"
+    if case == "reopened":
+        raw["fields"]["status"]["statusCategory"]["key"] = "new"
+    jira = Mock(
+        spec=JiraTracker,
+        tracker_type="jira",
+        tracker_id=str(tracker.id),
+        jira_url="https://example.atlassian.net",
+    )
+    jira._site_is_atlassian_cloud.return_value = case != "data_center"
+    jira._adf_to_plain_text = JiraTracker._adf_to_plain_text
+    link_outage = case == "retry"
+    status_outage = False
+    missing = case == "missing"
+
+    async def read(method: str, endpoint: str, **kwargs: Any) -> Any:
+        assert method == "GET" and kwargs["api_version"] == "3"
+        if link_outage and endpoint.endswith("remotelink"):
+            raise httpx.ReadTimeout("sensitive")
+        return {"issue/APP-12": raw, "issue/1001/remotelink": links}[endpoint]
+
+    jira._make_request.side_effect = read
+    status = {
+        "key": "restart-theme",
+        "state": "FAILED" if case == "failed" else "SUCCESSFUL",
+        "commit": {"hash": SHA},
+    }
+    if case == "pending":
+        status["state"] = "INPROGRESS"
+    if case == "unrelated_success":
+        status["key"] = "lint"
+    if case == "wrong_sha":
+        status["commit"] = {"hash": OTHER_SHA}
+    requests = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET" and request.url.host == "api.bitbucket.org"
+        requests.append(request.url.path)
+        if request.url.path == f"/2.0/repositories/{REPO}/pullrequests/42":
+            return httpx.Response(200, json=pr)
+        assert request.url.path == f"/2.0/repositories/{REPO}/commit/{SHA}/statuses"
+        if status_outage:
+            raise httpx.ReadTimeout("sensitive")
+        if case == "denied":
+            return httpx.Response(403, json={"error": {"message": "sensitive"}})
+        return httpx.Response(200, json={"values": [] if missing else [status]})
+
+    code = BitbucketTracker(
+        str(host.id),
+        "local-only",
+        {"workspace": "example", "repo_full_name": REPO},
+        transport=httpx.MockTransport(respond),
+    )
+
+    async def client(
+        org_id: Any, project_id: Any, session: Session, actor: models.User
+    ) -> Any:
+        assert actor.account_id == account
+        return {project.id: jira, repo.id: code}[project_id]
+
+    monkeypatch.setattr(
+        "preloop.services.issue_lifecycle_runtime.get_tracker_client", client
+    )
+    if case == "data_center":
+        with pytest.raises(ValueError, match="lifecycle_provider_unsupported"):
+            await build_lifecycle_service(db, issue_id=issue.id, account_id=account)
+        return
+    service = await build_lifecycle_service(db, issue_id=issue.id, account_id=account)
+    assert service.number == "APP-12"
+    snapshot = await service.provider.issue(service.number)
+    contract = ReadinessContract(
+        issue_revision=snapshot.revision,
+        criteria=[
+            Criterion(
+                id="persist",
+                outcome="The saved theme survives restart",
+                verification="check:restart-theme",
+            )
+        ],
+    )
+    duplicate = contract.model_copy(update={"criteria": contract.criteria * 2})
+    if case == "verified":
+        for invalid in (
+            {"deployment_required": True},
+            {"verification": "manual"},
+            {"verification": "check:"},
+        ):
+            unsupported = contract.criteria[0].model_copy(update=invalid)
+            with pytest.raises(ValueError, match="jira_requires_verifiable_criteria"):
+                await service.refine(
+                    contract.model_copy(update={"criteria": [unsupported]})
+                )
+    with pytest.raises(ValueError, match="jira_requires_unique_acceptance_criteria"):
+        await service.refine(duplicate)
+    assert not (await service.refine(contract))["blockers"]
+    with pytest.raises(ValueError, match="readiness_transition_not_authorized"):
+        await service.ready(snapshot.revision)
+    payload = {
+        "webhookEvent": "jira:issue_updated",
+        "issue": raw,
+        "changelog": {
+            "items": [{"field": "status", "fromString": "Review", "toString": "Done"}]
+        },
+    }
+    event = {
+        "source": "jira",
+        "tracker_id": str(tracker.id),
+        "type": normalize_event_type("jira", "jira:issue_updated", payload),
+        "project_id": str(project.id),
+        "payload": payload,
+    }
+    assert event["type"] == "issue_status_changed"
+    ticket = parse_trigger_subject(event)
+    assert ticket and ticket.issue_key == service.number
+    if case == "wrong_tracker":
+        event["tracker_id"] = str(uuid4())
+    monkeypatch.setattr(
+        "preloop.services.issue_lifecycle_runtime.dispatch_lifecycle_execution",
+        AsyncMock(),
+    )
+    trigger = FlowTriggerService(db)
+
+    async def replay() -> Any:
+        return await trigger._start_flow_execution(flow, event, None)
+
+    if case == "retry":
+        with pytest.raises(ValueError, match="merge_authority_unavailable"):
+            await service.schedule_audit(flow, AsyncMock())
+        assert service._get("merge_audit", SHA) is None
+        link_outage = False
+    execution = await replay()
+    if case in {
+        "ambiguous",
+        "text_only",
+        "wrong_repo",
+        "wrong_uuid",
+        "open",
+        "reopened",
+        "wrong_host",
+        "wrong_tracker",
+        "missing_hash",
+    }:
+        assert execution is None and not audit_assessments(service)
+        return
+    if case in {"missing", "denied", "pending", "wrong_sha"}:
+        assert execution is None
+        row = service._get("merge_audit", SHA)
+        assert row and row.state == "waiting_for_checks"
+        started = datetime.now(timezone.utc) - timedelta(minutes=31)
+        crud_issue_lifecycle.put(
+            db,
+            account_id=account,
+            issue_id=issue.id,
+            kind="merge_audit",
+            revision=SHA,
+            state="waiting_for_checks",
+            data={**row.data, "check_wait": {"started_at": started.isoformat()}},
+        )
+        execution = await replay()
+    assert (await replay()).id == execution.id
+    assert execution.trigger_event_details["payload"]["sha"] == SHA
+    assert f"/2.0/repositories/{REPO}/commit/{SHA}/statuses" in requests
+    orchestrator = FlowExecutionOrchestrator(
+        db=db,
+        flow_id=str(flow.id),
+        trigger_event_data=execution.trigger_event_details,
+        nats_client=AsyncMock(),
+    )
+    orchestrator.flow = flow
+    orchestrator._apply_repository_binding()
+    assert (
+        orchestrator._effective_git_clone_config()["repositories"][0]["pin_sha"] == SHA
+    )
+    assert await orchestrator._get_tracker_client_for_status() is None
+    result = audit_result(contract, "gap" if case == "gap" else "complete")
+    result["criteria"][0]["runtime"] = [
+        "check:lint"
+        if case in {"wrong_check", "unrelated_success"}
+        else "check:restart-theme"
+    ]
+    if case == "relinked":
+        links.clear()
+    if case == "overwritten":
+        status["state"] = "FAILED"
+    if case == "removed_status":
+        missing = True
+    execution = crud_flow_execution.update(
+        db,
+        db_obj=execution,
+        obj_in=FlowExecutionUpdate(status="SUCCEEDED", result=result),
+    )
+    if case in {"retry", "status_retry"}:
+        link_outage = case == "retry"
+        status_outage = case == "status_retry"
+        db.commit()
+        reason = (
+            "merge_evidence_unavailable"
+            if status_outage
+            else "merge_authority_unavailable"
+        )
+        with pytest.raises(ValueError, match=reason):
+            await service.finish_audit(execution)
+        assert service._get("merge_audit", SHA).state == "queued"
+        assert not audit_assessments(service)
+        link_outage = False
+        status_outage = False
+    await lifecycle_execution_finished(db, execution, flow)
+    await lifecycle_execution_finished(db, execution, flow)
+    (assessment,) = audit_assessments(service)
+    assert assessment.flow_execution_id == execution.id
+    assert assessment.purpose_verdict == (
+        "covered" if case in {"verified", "retry", "status_retry"} else "unverified"
+    )
+    if case == "overwritten":
+        runtime = assessment.evidence["runtime"]
+        assert runtime["checks"][0]["conclusion"] == "SUCCESSFUL"
+        assert runtime["completion"]["checks"][0]["conclusion"] == "FAILED"
+    assert "sensitive" not in str(assessment.evidence)
+    assert assessment.evidence["runtime"]["repository_uuid"] == repo_id
+    assert assessment.evidence["comment_url"] is None
+    if case == "gap":
+        assert assessment.evidence["audit_verdict"] == "gap"
+        assert service._get("merge_audit", SHA).data["follow_ups"] == {}
+    from preloop.services.delivery_report import merge_audit_record
+
+    assert merge_audit_record(execution) is None
+    assert await replay() is None
 
 
 @pytest.mark.asyncio

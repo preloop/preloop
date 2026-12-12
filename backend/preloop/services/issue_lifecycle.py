@@ -23,6 +23,7 @@ from preloop.schemas.issue_lifecycle import (
     ReadinessContract,
 )
 from preloop.services.model_routing import prepare_execution_routing
+from preloop.services.jira_bitbucket_audit import JiraBitbucketAudit
 from preloop.services.issue_lifecycle_provider import (
     LifecycleProvider,
     publication_budget,
@@ -148,13 +149,17 @@ class IssueLifecycleService:
         *,
         account_id: UUID,
         issue: models.Issue,
-        provider: LifecycleProvider,
+        provider: LifecycleProvider | JiraBitbucketAudit,
         capabilities: EnvironmentCapabilities,
         policy: dict[str, Any],
     ) -> None:
         self.db, self.account_id, self.issue = db, account_id, issue
         self.provider, self.capabilities, self.policy = provider, capabilities, policy
-        self.number = int(issue.key.rsplit("#", 1)[-1])
+        self.number: int | str = (
+            issue.key
+            if isinstance(provider, JiraBitbucketAudit)
+            else int(issue.key.rsplit("#", 1)[-1])
+        )
 
     def _get(self, kind: str, revision: str) -> models.IssueLifecycle | None:
         return crud_issue_lifecycle.get(
@@ -203,6 +208,19 @@ class IssueLifecycleService:
             return data
 
     async def _blockers(self, contract: ReadinessContract) -> list[str]:
+        if isinstance(self.provider, JiraBitbucketAudit):
+            ids = [item.id for item in contract.criteria]
+            if not ids or len(ids) != len(set(ids)):
+                raise ValueError("jira_requires_unique_acceptance_criteria")
+            if not all(self.provider.supports(item) for item in contract.criteria):
+                raise ValueError("jira_requires_verifiable_criteria")
+            if (
+                contract.dependencies
+                or contract.blocking_decisions
+                or contract.conflicts
+            ):
+                raise ValueError("jira_requires_resolved_acceptance_criteria")
+            return []
         missing = [
             name
             for name in (
@@ -254,7 +272,10 @@ class IssueLifecycleService:
         immediately before the effect and this controller checks again after it;
         concurrent edits are recorded for reconciliation, never silently adopted.
         """
-        if self.policy.get("ready_enabled") is not True:
+        if (
+            isinstance(self.provider, JiraBitbucketAudit)
+            or self.policy.get("ready_enabled") is not True
+        ):
             raise ValueError("readiness_transition_not_authorized")
         async with crud_issue_lifecycle.locked(self.db, self.account_id, self.issue.id):
             existing = self._get("pickup", "once")
@@ -347,7 +368,7 @@ class IssueLifecycleService:
             pending = self._get("pickup", "once")
             if pending.state != "label_pending" or pending.data != data:
                 return {"state": pending.state, **pending.data}
-            await self.provider.add_ready_label(self.number, label, revision)
+            await self.provider.add_ready_label(int(self.number), label, revision)
             after = await self.provider.issue(self.number)
             state = "ready" if after.revision == revision else "needs_reconciliation"
             self._put("pickup", "once", state, data)
@@ -363,6 +384,8 @@ class IssueLifecycleService:
         from preloop.services.flow_trigger_service import FlowDispatchError
         from preloop.services.issue_triage_controller import applicable_triage_packet
 
+        if isinstance(self.provider, JiraBitbucketAudit):
+            raise ValueError("jira_lifecycle_read_only")
         async with crud_issue_lifecycle.locked(self.db, self.account_id, self.issue.id):
             row = self._get("pickup", "once")
             current = await self.provider.issue(self.number)
@@ -467,12 +490,13 @@ class IssueLifecycleService:
             raise ValueError("invalid_audit_flow")
         git = flow.git_clone_config or {}
         repos = git.get("repositories") or []
-        if (
-            not git.get("enabled")
-            or git.get("create_pull_request")
-            or len(repos) != 1
-            or str(repos[0].get("project_id")) != str(self.issue.project_id)
-        ):
+        if isinstance(self.provider, JiraBitbucketAudit):
+            exact = not repos and flow.is_enabled and not flow.notifications
+        else:
+            exact = len(repos) == 1 and str(repos[0].get("project_id")) == str(
+                self.issue.project_id
+            )
+        if not git.get("enabled") or git.get("create_pull_request") or not exact:
             raise ValueError(
                 "audit_requires_exact_project_checkout_without_publication"
             )
@@ -496,7 +520,11 @@ class IssueLifecycleService:
                     ):
                         return None
             current = await self.provider.issue(self.number)
-            links = await self.provider.merged_links(self.number)
+            links = (
+                await self.provider.merged_links(self.number)
+                if current.state == "closed"
+                else []
+            )
             if current.state != "closed" or not links:
                 if expected_merge_sha:
                     self._supersede_deferred_audit(expected_merge_sha)
@@ -507,6 +535,13 @@ class IssueLifecycleService:
                 return None
             row = self._get("merge_audit", merge.sha)
             if row and row.state == "published":
+                return None
+            if (
+                row
+                and isinstance(self.provider, JiraBitbucketAudit)
+                and not self.provider.matches(row.data, current, merge)
+            ):
+                self._supersede_deferred_audit(merge.sha)
                 return None
             execution: models.FlowExecution | None
             if row and row.execution_id:
@@ -597,21 +632,37 @@ class IssueLifecycleService:
             }
         else:
             data = dict(row.data)
+        cloud = isinstance(self.provider, JiraBitbucketAudit)
+        if isinstance(self.provider, JiraBitbucketAudit):
+            data.update(
+                issue_key=self.number,
+                repository_uuid=str(self.provider.repository_id),
+                bound_project_id=self.provider.bound_project_id,
+                repository=self.provider.repository,
+                provider="jira_bitbucket",
+            )
         checks = polled or await self.provider.check_evidence(merge.sha)
         if self._defer_until_checks(merge.sha, data, checks):
             return None
-        bundle = await self.provider.runtime_evidence(merge.sha)
-        if self._defer_until_checks(merge.sha, data, bundle):
-            return None
+        bundle = checks
+        if not isinstance(self.provider, JiraBitbucketAudit):
+            bundle = await self.provider.runtime_evidence(merge.sha)
+            if self._defer_until_checks(merge.sha, data, bundle):
+                return None
         data["runtime_evidence"] = bundle
         row = self._put("merge_audit", merge.sha, "queued", data)
         event = {
-            "source": str(self.issue.tracker_id),
+            "source": "jira" if cloud else str(self.issue.tracker_id),
+            **({"tracker_id": str(self.issue.tracker_id)} if cloud else {}),
             "type": "issue_closed",
             "project_id": str(self.issue.project_id),
             "payload": {
                 "sha": merge.sha,
-                "repository": {"full_name": self.issue.key.rsplit("#", 1)[0]},
+                "repository": {
+                    "full_name": data.get(
+                        "repository", self.issue.key.rsplit("#", 1)[0]
+                    )
+                },
                 "lifecycle": {"issue_id": str(self.issue.id), **row.data},
             },
         }
@@ -687,6 +738,8 @@ class IssueLifecycleService:
         authenticated CD/operator caller records the actual deployed revision
         and its deployment evidence; closing an issue cannot call this method.
         """
+        if isinstance(self.provider, JiraBitbucketAudit):
+            raise ValueError("jira_lifecycle_read_only")
         target_policy = (self.policy.get("deployment_targets") or {}).get(target)
         if (
             not target_policy
@@ -803,9 +856,12 @@ class IssueLifecycleService:
                     },
                 }
                 marker = f"<!-- preloop-{kind}:{self.account_id}:{self.issue.id}:{operation} -->"
-                data["comment_url"] = await self.provider.upsert_comment(
-                    self.number, marker, self._audit_comment(data, execution.id)
-                )
+                if not isinstance(self.provider, JiraBitbucketAudit):
+                    data["comment_url"] = await self.provider.upsert_comment(
+                        int(self.number),
+                        marker,
+                        self._audit_comment(data, execution.id),
+                    )
                 self._put(kind, operation, "published", data)
                 self._record_assessment(data, execution, contract)
                 return data
@@ -820,7 +876,14 @@ class IssueLifecycleService:
             evidence = {item.criterion_id: item for item in result.criteria}
             if len(evidence) != len(result.criteria) or set(evidence) != set(criteria):
                 raise ValueError("audit_acceptance_coverage_mismatch")
-            supplied = runtime_evidence_ids(row.data.get("runtime_evidence"))
+            runtime = row.data.get("runtime_evidence")
+            supplied = runtime_evidence_ids(runtime)
+            current = await self.provider.issue(self.number)
+            if isinstance(self.provider, JiraBitbucketAudit):
+                runtime = await self.provider.verify_criteria(
+                    row.data, current, criteria, evidence
+                )
+                result.follow_ups = []
             verdicts = [
                 checked_criterion(
                     item, criteria[key], kind=kind, supplied=supplied
@@ -834,11 +897,13 @@ class IssueLifecycleService:
                 if not criteria or "unknown" in verdicts
                 else "complete"
             )
-            current = await self.provider.issue(self.number)
             if current.revision != row.data["issue_revision"]:
                 verdict = "unknown"
             follow_ups = dict(row.data.get("follow_ups", {}))
-            if self.policy.get("create_follow_ups") is True:
+            if (
+                not isinstance(self.provider, JiraBitbucketAudit)
+                and self.policy.get("create_follow_ups") is True
+            ):
                 for item in result.follow_ups:
                     if (
                         item.criterion_id not in evidence
@@ -859,7 +924,7 @@ class IssueLifecycleService:
                     )
                     body += "\n\nThis follow-up requires a separate readiness review before implementation."
                     follow_ups[key] = await self.provider.ensure_follow_up(
-                        self.number, marker, item.title, body
+                        int(self.number), marker, item.title, body
                     )
             deployment = [
                 criterion.id
@@ -869,6 +934,7 @@ class IssueLifecycleService:
             data = {
                 **row.data,
                 "verdict": verdict,
+                "runtime_evidence": runtime,
                 "evidence": result.model_dump(),
                 "follow_ups": follow_ups,
                 "deployment_verification": {
@@ -883,9 +949,10 @@ class IssueLifecycleService:
             marker = (
                 f"<!-- preloop-{kind}:{self.account_id}:{self.issue.id}:{operation} -->"
             )
-            data["comment_url"] = await self.provider.upsert_comment(
-                self.number, marker, body
-            )
+            if not isinstance(self.provider, JiraBitbucketAudit):
+                data["comment_url"] = await self.provider.upsert_comment(
+                    int(self.number), marker, body
+                )
             self._put(kind, operation, "published", data)
             self._record_assessment(data, execution, contract)
             return data

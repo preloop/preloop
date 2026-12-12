@@ -73,7 +73,7 @@ async def publication_budget() -> AsyncIterator[None]:
 class IssueSnapshot:
     """A scope revision excludes labels/comments changed by automation."""
 
-    number: int
+    number: int | str
     title: str
     body: str
     state: str
@@ -100,10 +100,10 @@ class MergeLink:
 class LifecycleProvider(Protocol):
     """Implementations must re-read authority and use additive label updates."""
 
-    async def issue(self, number: int) -> IssueSnapshot:
+    async def issue(self, number: int | str) -> IssueSnapshot:
         """Return the current issue snapshot."""
 
-    async def merged_links(self, number: int) -> list[MergeLink]:
+    async def merged_links(self, number: int | str) -> list[MergeLink]:
         """Return merge links attached to the issue."""
 
     async def require_ready_label(self, label: str) -> None:
@@ -189,8 +189,10 @@ class GitHubLifecycleProvider:
     ) -> list[dict[str, Any]]:
         return [row async for row in self._rows(endpoint, params)]
 
-    async def issue(self, number: int) -> IssueSnapshot:
+    async def issue(self, number: int | str) -> IssueSnapshot:
         """Read authoritative scope and preserve project-owned label names."""
+        if not isinstance(number, int):
+            raise ValueError("invalid_github_issue_number")
         raw = await self._request("GET", f"{self.root}/issues/{number}")
         if raw.get("pull_request"):
             raise ValueError("lifecycle_target_is_pull_request")
@@ -203,7 +205,7 @@ class GitHubLifecycleProvider:
             tuple(label["name"] for label in raw.get("labels", [])),
         )
 
-    async def merged_links(self, number: int) -> list[MergeLink]:
+    async def merged_links(self, number: int | str) -> list[MergeLink]:
         """Require a closing commit tied to a provider-linked merged PR.
 
         A completed/manual close with no closing commit never qualifies.
