@@ -307,3 +307,30 @@ def test_new_and_existing_workflow_decline_settings(
         db_session, db_obj=workflow, obj_in={"close_on_decline": True}
     )
     assert workflow.close_on_decline and workflow.workflow_config["stages"] == []
+
+
+@pytest.mark.parametrize("status", ["approved", "declined"])
+def test_uncollected_human_items_before_pagination(
+    client: TestClient, db_session: Session, test_user: models.User, status: str
+) -> None:
+    """Irrelevant newer requests cannot hide older answers or inflate totals."""
+    rows = [
+        _pending_with_vote(db_session, test_user.account_id, test_user.id, status)
+        for _ in range(5)
+    ]
+    now = datetime.now(UTC).replace(tzinfo=None)
+    for index, row in enumerate(rows):
+        row.requested_at = now - timedelta(minutes=index)
+        row.status = status
+        row.item_kind = (None, "act", "decide", "provide", "act")[index]
+    rows[1].picked_up_at = now
+    db_session.flush()
+
+    url = "/api/v1/approval-requests"
+    params = {"status": status, "uncollected_human_items": "true", "limit": 2}
+    page = client.get(url, params=params)
+    assert page.status_code == 200, page.text
+    assert [r["id"] for r in page.json()] == [str(r.id) for r in rows[2:4]]
+    assert page.headers["X-Total-Count"] == "3"
+    everything = client.get(url, params={"status": status})
+    assert {str(r.id) for r in rows} <= {r["id"] for r in everything.json()}

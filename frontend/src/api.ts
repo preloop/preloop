@@ -8847,11 +8847,14 @@ export async function listApprovalRequests(params?: {
   runtime_session_id?: string;
   /** Leave out requests the signed-in user already voted on. */
   awaiting_me?: boolean;
+  uncollected_human_items?: boolean;
   limit?: number;
   skip?: number;
 }): Promise<any[]> {
   const queryParams = new URLSearchParams();
   if (params?.status) queryParams.append('status', params.status);
+  if (params?.uncollected_human_items)
+    queryParams.append('uncollected_human_items', 'true');
   if (params?.awaiting_me) queryParams.append('awaiting_me', 'true');
   if (params?.execution_id)
     queryParams.append('execution_id', params.execution_id);
