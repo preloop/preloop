@@ -783,9 +783,56 @@ export class PreloopSessionObserver extends LitElement {
       }
 
       .observer.with-sidebar {
-        grid-template-columns: minmax(280px, 360px) minmax(0, 1fr);
+        position: relative;
+        grid-template-columns: minmax(280px, var(--list-width, 360px)) minmax(
+            0,
+            1fr
+          );
       }
-
+      .list-divider {
+        position: absolute;
+        inset-block: 0;
+        left: var(--list-width, 360px);
+        width: var(--sl-spacing-large, 24px);
+        touch-action: none;
+        cursor: col-resize;
+        display: grid;
+        place-items: center;
+        z-index: 1;
+      }
+      .list-divider::before {
+        content: '';
+        height: 48px;
+        width: 4px;
+        border-radius: 2px;
+        background: var(--sl-color-neutral-400);
+      }
+      .list-divider:is(:hover, :focus-visible)::before {
+        background: var(--console-link-color);
+      }
+      .observer.with-sidebar:has(.list-divider:active) {
+        transition: none;
+      }
+      [data-session-family] {
+        margin-top: var(--sl-spacing-small);
+        font-size: var(--console-text-body, 14px);
+        line-height: 1.5;
+        overflow-wrap: anywhere;
+      }
+      [data-session-family] summary,
+      .analysis-tools summary {
+        color: var(--console-link-color);
+        cursor: pointer;
+      }
+      [data-session-family] a {
+        color: var(--console-link-color);
+      }
+      .analysis-tools {
+        font-size: var(--console-text-body, 14px);
+      }
+      .analysis-tools[open] summary {
+        margin-bottom: var(--sl-spacing-x-small);
+      }
       /* Live desktop (#870): the viewer sits beside the timeline so model
          turns, tool calls and the screen can be read together. */
       .desktop-split {
@@ -1124,6 +1171,9 @@ export class PreloopSessionObserver extends LitElement {
       }
 
       @media (max-width: 950px) {
+        .list-divider {
+          display: none;
+        }
         .observer.with-sidebar {
           grid-template-columns: minmax(0, 1fr);
         }
@@ -2876,6 +2926,31 @@ export class PreloopSessionObserver extends LitElement {
       : null;
   }
 
+  private renderModes(
+    tabs: PreloopSessionObserver['replayModeTabs'],
+    label: string
+  ) {
+    return html` <sl-button-group label=${label}>
+      ${tabs.map(
+        (tab) => html`
+          <sl-button
+            size="small"
+            aria-pressed=${String(this.replayMode === tab.mode && !this.requestsView)}
+            variant=${this.replayMode === tab.mode ? 'primary' : 'default'}
+            @click=${() => this.setReplayMode(tab.mode)}
+          >
+            ${
+              tab.icon
+                ? html`<sl-icon slot="prefix" name=${tab.icon}></sl-icon>`
+                : nothing
+            }
+            ${tab.label}
+          </sl-button>
+        `
+      )}
+    </sl-button-group>`;
+  }
+
   private get replayModeTabs(): Array<{
     mode: SessionReplayMode;
     label: string;
@@ -3329,6 +3404,95 @@ export class PreloopSessionObserver extends LitElement {
     target?.scrollIntoView({ block: 'start' });
   }
 
+  @state() private listWidth = 360;
+
+  private resizeList(event: KeyboardEvent): void {
+    const next: Record<string, number> = {
+      ArrowLeft: this.listWidth - 10,
+      ArrowRight: this.listWidth + 10,
+      Home: 340,
+      End: 440,
+    };
+    if (!Number.isFinite(next[event.key])) return;
+    event.preventDefault();
+    this.listWidth = Math.max(340, Math.min(440, next[event.key]));
+  }
+
+  private renderListDivider() {
+    return html`<div
+      class="list-divider"
+      role="separator"
+      aria-label="Session list width"
+      aria-orientation="vertical"
+      aria-valuemin="340"
+      aria-valuemax="440"
+      aria-valuenow=${this.listWidth}
+      tabindex="0"
+      @keydown=${this.resizeList}
+      @pointerdown=${(event: PointerEvent) => {
+        if (event.button === 0)
+          (event.currentTarget as HTMLElement).setPointerCapture(
+            event.pointerId
+          );
+      }}
+      @pointermove=${(event: PointerEvent) => {
+        const divider = event.currentTarget as HTMLElement;
+        if (!divider.hasPointerCapture(event.pointerId)) return;
+        const x =
+          event.clientX -
+          divider.parentElement!.getBoundingClientRect().left -
+          divider.offsetWidth / 2;
+        this.listWidth = Math.max(340, Math.min(440, Math.round(x)));
+      }}
+    ></div>`;
+  }
+
+  private renderFamily(session: ObservedSession) {
+    const parentId = session.parentSessionId;
+    const rows = this.observedSessions.filter(
+      (row) =>
+        row.id !== session.id &&
+        row.id !== parentId &&
+        (row.parentSessionId === session.id ||
+          (parentId && row.parentSessionId === parentId))
+    );
+    if (!parentId && !rows.length) return nothing;
+    const parent = parentId
+      ? this.observedSessions.find((row) => row.id === parentId)
+      : null;
+    const role = session.subagentRole || session.spawnLabel;
+    return html`<details data-session-family>
+      <summary>Related sessions (${rows.length + (parentId ? 1 : 0)})</summary>
+      <nav aria-label="Related sessions">
+        ${
+          parentId
+            ? html`<div data-session-lineage>
+                Subagent${role ? ` · ${role}` : ''}
+                <a
+                  data-parent-session
+                  href=${`/console/runtime-sessions?sessionId=${encodeURIComponent(parentId)}`}
+                >
+                  Parent: ${parent?.title || parentId.slice(0, 8)}</a
+                >
+              </div>`
+            : nothing
+        }
+        ${rows.map(
+          (row) =>
+            html`<div>
+              <a
+                href=${`/console/runtime-sessions?sessionId=${encodeURIComponent(row.id)}`}
+              >
+                ${row.parentSessionId === session.id ? 'Subagent' : 'Sibling'}:
+                ${row.title || row.id.slice(0, 8)}</a
+              >
+              ${row.subagentRole ? ` · ${row.subagentRole}` : nothing}
+            </div>`
+        )}
+      </nav>
+    </details>`;
+  }
+
   private renderSessionHeader(): ReturnType<typeof html> | typeof nothing {
     const session = this.activeSession;
     if (!session) return nothing;
@@ -3365,47 +3529,7 @@ export class PreloopSessionObserver extends LitElement {
           ></sl-copy-button>
         </span>
       </div>
-      ${
-        session.parentSessionId
-          ? html`<div class="session-identity" data-session-lineage>
-              <span
-                >Subagent${session.subagentRole || session.spawnLabel ? html` · ${session.subagentRole || session.spawnLabel}` : nothing}</span
-              >
-              <a
-                data-parent-session
-                href=${`/console/runtime-sessions?sessionId=${encodeURIComponent(session.parentSessionId)}`}
-              >
-                Parent:
-                ${this.observedSessions.find((row) => row.id === session.parentSessionId)?.title || session.parentSessionId.slice(0, 8)}
-              </a>
-            </div>`
-          : nothing
-      }
-      <details class="session-identity" data-session-family>
-        <summary>Related sessions</summary>
-        <nav aria-label="Related sessions">
-          ${this.observedSessions
-            .filter(
-              (row) =>
-                row.id !== session.id &&
-                (row.id === session.parentSessionId ||
-                  row.parentSessionId === session.id ||
-                  (session.parentSessionId &&
-                    row.parentSessionId === session.parentSessionId))
-            )
-            .map(
-              (row) =>
-                html`<div>
-                  <a
-                    href=${`/console/runtime-sessions?sessionId=${encodeURIComponent(row.id)}`}
-                  >
-                    ${row.id === session.parentSessionId ? 'Parent' : row.parentSessionId === session.id ? 'Subagent' : 'Sibling'}:
-                    ${row.title} </a
-                  >${row.subagentRole ? ` · ${row.subagentRole}` : nothing}
-                </div>`
-            )}
-        </nav>
-      </details>
+      ${this.renderFamily(session)}
       ${
         this.sessionRowHasLedger(session)
           ? html`<dl class="session-facts">
@@ -3497,29 +3621,13 @@ export class PreloopSessionObserver extends LitElement {
           ${
             this.enabledFeatures.replayModes
               ? html`
-                  <sl-button-group>
-                    ${this.replayModeTabs.map(
-                      (tab) => html`
-                        <sl-button
-                          size="small"
-                          variant=${
-                            this.replayMode === tab.mode ? 'primary' : 'default'
-                          }
-                          @click=${() => this.setReplayMode(tab.mode)}
-                        >
-                          ${
-                            tab.icon
-                              ? html`<sl-icon
-                                  slot="prefix"
-                                  name=${tab.icon}
-                                ></sl-icon>`
-                              : nothing
-                          }
-                          ${tab.label}
-                        </sl-button>
-                      `
-                    )}
-                  </sl-button-group>
+                  ${this.renderModes(this.replayModeTabs.slice(0, 2), 'Session view')}
+                  <details class="analysis-tools">
+                    <summary>
+                      ${this.replayModeTabs.slice(2).find((tab) => tab.mode === this.replayMode)?.label || 'Analysis'}
+                    </summary>
+                    ${this.renderModes(this.replayModeTabs.slice(2), 'Analysis')}
+                  </details>
                 `
               : nothing
           }
@@ -4017,14 +4125,14 @@ export class PreloopSessionObserver extends LitElement {
       }
       <div
         class=${`${observerClass}${this.layout === 'full' ? ' full-layout' : ''}${this.mobileListDetail ? ' mobile-list-detail' : ''}${this.mobileDetail ? ' mobile-detail' : ''}`}
-        style=${
+        style="--list-width: ${this.listWidth}px; ${
           this.layout === 'full'
             ? // A window-high master/detail panel: the list and the session
               // scroll inside it, so a long transcript no longer makes the
               // page 15+ viewports long (#1585).
               `height: max(${FULL_LAYOUT_MIN_HEIGHT_PX}px, calc(100dvh - ${FULL_LAYOUT_CHROME_PX}px));`
             : 'min-height: 520px;'
-        }
+        }"
       >
         ${
           this.hideSidebar
@@ -4128,6 +4236,7 @@ export class PreloopSessionObserver extends LitElement {
                     ></session-list-panel>
                     <slot name="list-footer"></slot>
                   </div>
+                  ${this.sidebarAnimating ? nothing : this.renderListDivider()}
                 `
         }
         ${

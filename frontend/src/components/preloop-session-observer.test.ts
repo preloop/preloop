@@ -918,6 +918,35 @@ describe('PreloopSessionObserver', () => {
     }
   });
 
+  it('offers bounded keyboard resizing and keeps analysis separate', async () => {
+    const el = await fixture<PreloopSessionObserver>(
+      html`<preloop-session-observer
+        layout="full"
+        .sessions=${[session]}
+      ></preloop-session-observer>`
+    );
+    const root = el.shadowRoot!;
+    const bar = root.querySelector<HTMLElement>('[role="separator"]')!;
+    for (const [key, value] of [
+      ['ArrowRight', '370'],
+      ['Home', '340'],
+      ['ArrowLeft', '340'],
+      ['End', '440'],
+      ['ArrowRight', '440'],
+    ]) {
+      bar.dispatchEvent(new KeyboardEvent('keydown', { key }));
+      await el.updateComplete;
+      expect(bar.getAttribute('aria-valuenow')).to.equal(value);
+    }
+    expect(root.querySelector('[data-session-family]')).not.to.exist;
+    expect(root.querySelector('.analysis-tools')!.textContent).to.contain(
+      'Replay'
+    );
+    expect(root.querySelector('.analysis-tools')!.textContent).not.to.contain(
+      'Conversation'
+    );
+  });
+
   it('shows parent, siblings and children as direct related-session links', async () => {
     const el = await fixture<PreloopSessionObserver>(
       html`<preloop-session-observer
@@ -949,6 +978,9 @@ describe('PreloopSessionObserver', () => {
       Boolean(el.shadowRoot!.querySelector('[data-session-family]'))
     );
     const nav = el.shadowRoot!.querySelector('[data-session-family]')!;
+    expect(
+      el.shadowRoot!.querySelectorAll('a[href$="sessionId=parent"]')
+    ).to.have.length(1);
     expect(nav.textContent).to.contain('Parent:');
     expect(nav.textContent).to.contain('Sibling:');
     expect(nav.textContent).to.contain('Subagent:');
