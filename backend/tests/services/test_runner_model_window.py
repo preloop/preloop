@@ -384,7 +384,7 @@ async def test_batch_stops_at_the_byte_cap(monkeypatch: pytest.MonkeyPatch) -> N
     start = await _start(connection, send)
     connection.response({"request_id": "one", "data": "data: 0"})
     await start
-    for index in range(1, 6):
+    for _ in range(5):
         connection.response({"request_id": "one", "data": "data: " + "x" * 100})
     message = _message("next", batch=True)
     await connection._request(message)
