@@ -250,8 +250,10 @@ func runSessionsTree(cmd *cobra.Command, args []string) error {
 func runSessionsComplete(cmd *cobra.Command, _ []string) error {
 	target := mustFlagString(cmd, "session")
 	ticket := os.Getenv(spawnTicketEnvVar)
-	if target == "" && ticket == "" {
-		return fmt.Errorf("run inside a supervised worker or pass --session")
+	if target == "" && strings.TrimSpace(ticket) == "" {
+		return fmt.Errorf("no outcome recorded: this shell is missing %s. "+
+			"Ask the parent to run `preloop sessions tree --json` and verify the result and exact spawn_id by parent and task, never alias alone. "+
+			"Only if unambiguous, the parent can run `preloop sessions complete --session <spawn_id> --state <state>` with the original summary, question and PR flags", spawnTicketEnvVar)
 	}
 	var cred permissionHookCredential
 	var root string
@@ -393,7 +395,7 @@ func init() {
 	tree.Flags().Bool("attention", false, "Show only subsessions needing attention and their parents")
 	complete := &cobra.Command{Use: "complete", Short: "Declare the current worker's outcome", Args: cobra.NoArgs, RunE: runSessionsComplete}
 	complete.Flags().String("state", "", "clean, needs_owner, or failed")
-	complete.Flags().String("session", "", "Declare an outcome for a named child session")
+	complete.Flags().String("session", "", "Parent or operator: exact spawn ID (preferred) or child session ID (latest spawn)")
 	complete.Flags().String("summary", "", "Outcome summary")
 	complete.Flags().String("summary-file", "", "Read the summary from a file")
 	complete.Flags().String("question", "", "Decision needed from the owner")
