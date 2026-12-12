@@ -1,4 +1,5 @@
 import { expect, fixture, html, oneEvent, waitUntil } from '@open-wc/testing';
+import { setViewport } from '@web/test-runner-commands';
 import './inventory-card.ts';
 import { INVENTORY_TAB_STORAGE_KEY } from './inventory-card';
 import {
@@ -836,9 +837,7 @@ describe('inventory-card', () => {
     // Nothing spills past the card.
     expect(table.getBoundingClientRect().width).to.be.at.most(628 + 1);
     const tokens = table.querySelector('td[data-label="Tokens"]')!;
-    expect(getComputedStyle(tokens).display).to.equal('none');
-    el.shadowRoot!.querySelector<HTMLButtonElement>('.token-toggle')!.click();
-    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('.token-toggle')).to.not.exist;
     expect(getComputedStyle(tokens).display).to.equal('table-cell');
     expect(
       getComputedStyle(table.querySelector('td.identity-cell')!).position
@@ -875,7 +874,7 @@ describe('inventory-card', () => {
     }
   });
 
-  it('opens a labelled category menu on the remembered inventory on narrow cards', async () => {
+  it('opens a phone tab strip on the remembered tab with room on both sides', async () => {
     localStorage.setItem(INVENTORY_TAB_STORAGE_KEY, 'devices');
     const wrapper = await fixture<HTMLDivElement>(
       html`<div style="width: 320px"></div>`
@@ -894,19 +893,45 @@ describe('inventory-card', () => {
     });
     wrapper.appendChild(el);
     await el.updateComplete;
-    const select = el.shadowRoot!.querySelector<HTMLSelectElement>(
-      'select[aria-label="Inventory category"]'
+    const group = el.shadowRoot!.querySelector(
+      'sl-tab-group'
+    ) as HTMLElement & {
+      updateComplete: Promise<unknown>;
+    };
+    await group.updateComplete;
+    // No scroll buttons: they clipped the previous tab into a "< 28" fragment.
+    expect(group.hasAttribute('no-scroll-controls')).to.be.true;
+    const nav = group.shadowRoot!.querySelector(
+      '.tab-group__nav'
+    ) as HTMLElement;
+    const active = el.shadowRoot!.querySelector(
+      'sl-tab[panel="devices"]'
+    ) as HTMLElement;
+    await waitUntil(() => nav.scrollLeft > 0, 'strip scrolls to the tab');
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const navBox = nav.getBoundingClientRect();
+    const tabBox = active.getBoundingClientRect();
+    expect(tabBox.right).to.be.at.most(navBox.right);
+    expect(tabBox.left - navBox.left).to.be.at.least(16);
+    const agents = el.shadowRoot!.querySelector<HTMLElement>(
+      'sl-tab[panel="agents"]'
     )!;
-    expect(select.offsetWidth).to.be.greaterThan(0);
-    expect(select.value).to.equal('devices');
-    expect(
-      getComputedStyle(el.shadowRoot!.querySelector('sl-tab-group')!).display
-    ).to.equal('none');
-    select.value = 'agents';
-    select.dispatchEvent(new Event('change'));
+    agents.click();
     await el.updateComplete;
     expect(localStorage.getItem(INVENTORY_TAB_STORAGE_KEY)).to.equal('agents');
     expect(el.shadowRoot!.querySelector('.agent-table')).to.exist;
+  });
+
+  it('shows the configured Agents token total in a phone summary without a toggle', async () => {
+    await setViewport({ width: 390, height: 844 });
+    try {
+      const el = await card();
+      expect(el.shadowRoot!.querySelector('.token-toggle')).to.not.exist;
+      const tokens = el.shadowRoot!.querySelector('td[data-label="Tokens"]')!;
+      expect(getComputedStyle(tokens).display).to.equal('block');
+    } finally {
+      await setViewport({ width: 800, height: 600 });
+    }
   });
 
   it('has no Map view: the fleet map lives on its own page', async () => {
