@@ -23,7 +23,7 @@ export class ExtensionContentSetting extends LitElement {
   @property({ attribute: false }) saver = updateExtensionContentSettings;
   @property({ attribute: false }) accessLoader = canManageExtensionContent;
   @property({ attribute: false }) confirm = confirmDialog;
-  @state() private settings: ExtensionContentSettings | null = null;
+  @state() private settings?: ExtensionContentSettings | null;
   @state() private canManage = false;
   @state() private saving = false;
   @state() private error = '';
@@ -57,6 +57,7 @@ export class ExtensionContentSetting extends LitElement {
   }
 
   private async load(): Promise<void> {
+    this.settings = undefined;
     try {
       const [settings, canManage] = await Promise.all([
         this.loader(),
@@ -107,30 +108,45 @@ export class ExtensionContentSetting extends LitElement {
     }
   }
 
-  render(): TemplateResult | typeof nothing {
+  private renderSettings(settings: ExtensionContentSettings): TemplateResult {
+    return html`
+      <sl-switch
+        class="collect"
+        ?checked=${settings.collect_enabled}
+        ?disabled=${this.saving || !this.canManage}
+        @sl-change=${this.toggle}
+        >Collect extension content for review</sl-switch
+      >
+      <p class="meta">
+        When on, devices that run discovery reporting upload the text of skills,
+        commands, hook commands and plugin files so an approver can read what
+        they approve. Text is redacted on the device first, stored encrypted,
+        readable by people who can approve extensions, and deleted
+        ${settings.retention_days} days after the last report. Redaction reduces
+        the chance that a secret is stored; it is not a guarantee.
+        ${settings.collect_enabled ? `${settings.stored_contents} content(s) stored.` : 'Off: devices send no content and nothing is stored.'}
+        ${this.canManage ? '' : 'Only an account admin can change this.'}
+      </p>
+      ${this.error ? html`<p class="meta" role="alert">${this.error}</p>` : nothing}
+    `;
+  }
+
+  render(): TemplateResult {
     const settings = this.settings;
-    if (!settings) return nothing;
     return html`
       <section class="card" aria-labelledby="extension-content-heading">
         <h2 id="extension-content-heading">Extension content</h2>
-        <sl-switch
-          class="collect"
-          ?checked=${settings.collect_enabled}
-          ?disabled=${this.saving || !this.canManage}
-          @sl-change=${this.toggle}
-          >Collect extension content for review</sl-switch
-        >
-        <p class="meta">
-          When on, devices that run discovery reporting upload the text of
-          skills, commands, hook commands and plugin files so an approver can
-          read what they approve. Text is redacted on the device first, stored
-          encrypted, readable by people who can approve extensions, and deleted
-          ${settings.retention_days} days after the last report. Redaction
-          reduces the chance that a secret is stored; it is not a guarantee.
-          ${settings.collect_enabled ? `${settings.stored_contents} content(s) stored.` : 'Off: devices send no content and nothing is stored.'}
-          ${this.canManage ? '' : 'Only an account admin can change this.'}
-        </p>
-        ${this.error ? html`<p class="meta" role="alert">${this.error}</p>` : nothing}
+        ${
+          settings
+            ? this.renderSettings(settings)
+            : html`<p class="meta" role="status">
+                ${
+                  settings === undefined
+                    ? 'Loading extension content settings…'
+                    : 'Extension content settings are unavailable.'
+                }
+              </p>`
+        }
       </section>
     `;
   }
