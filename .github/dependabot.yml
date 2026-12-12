@@ -200,14 +200,21 @@ updates:
       - /runtime-plugins/hermes-preloop
       - /runtime-plugins/nanobot-preloop
       - /runtime-plugins/skyvern-preloop
+    # These manifests have no lockfiles, so update dependency floors directly.
+    versioning-strategy: increase
     schedule:
       interval: weekly
       day: monday
       time: "06:00"
       timezone: Europe/Athens
     ignore:
-      # The adapter verifies the exact SDK version in the plugin metadata.
+      # Routine SDK bumps need coordinated adapter and metadata changes.
+      # Semver filters leave security-update PRs enabled.
       - dependency-name: nanobot-ai
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"
       # The Browser Use adapter tests cover the supported SDK range.
       - dependency-name: browser-use
         versions: [">=0.8"]
