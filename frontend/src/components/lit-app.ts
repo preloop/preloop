@@ -461,6 +461,7 @@ export class LitApp extends LitElement {
           },
           { path: '/sessions', component: 'agent-sessions-view' },
           { path: '/runtime-sessions', component: 'runtime-sessions-view' },
+          { path: '/worker-results', component: 'worker-results-view' },
           {
             path: '/runtime-sessions/:sessionId',
             action: (context, commands) =>

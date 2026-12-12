@@ -29,6 +29,7 @@ import '@shoelace-style/shoelace/dist/components/option/option.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import '../../components/view-header.ts';
+import './worker-results-view';
 import '../../components/legal-hold-control';
 import '../../components/json-tree.ts';
 import '../../components/list-toolbar.ts';
@@ -344,6 +345,8 @@ export class RuntimeSessionsView extends LitElement {
   private searchController?: AbortController;
   private searchSequence = 0;
   private appliedLocationSearch = '';
+  @state() private spawnId: string | null = null;
+  private linkedWorkerSession: string | null = null;
   private appliedQuery = '';
   private previousMatches: Array<Record<string, unknown>> = [];
 
@@ -990,6 +993,8 @@ export class RuntimeSessionsView extends LitElement {
     this.appliedLocationSearch = window.location.search;
     const params = new URLSearchParams(window.location.search);
     this.selectedSessionId = params.get('sessionId');
+    this.spawnId = params.get('spawn_id');
+    this.linkedWorkerSession = this.selectedSessionId;
     this.linkedSessionId = this.selectedSessionId;
     this.searchQuery =
       params.get('q') ??
@@ -1641,6 +1646,10 @@ export class RuntimeSessionsView extends LitElement {
    */
   private syncUrl(options: { push?: boolean } = {}) {
     const url = new URL(window.location.href);
+    if (url.searchParams.get('sessionId') !== this.selectedSessionId) {
+      this.spawnId = null;
+      url.searchParams.delete('spawn_id');
+    }
     if (this.selectedSessionId) {
       url.searchParams.set('sessionId', this.selectedSessionId);
     } else {
@@ -2069,6 +2078,7 @@ export class RuntimeSessionsView extends LitElement {
   ): string {
     const url = new URL(window.location.href);
     url.searchParams.set('sessionId', result.runtime_session_id);
+    url.searchParams.delete('spawn_id');
     const turn = this.snippetTurnId(snippet);
     if (turn) url.searchParams.set('turn', turn);
     else url.searchParams.delete('turn');
@@ -2079,6 +2089,7 @@ export class RuntimeSessionsView extends LitElement {
   private searchSessionHref(id: string): string {
     const url = new URL(window.location.href);
     url.searchParams.set('sessionId', id);
+    url.searchParams.delete('spawn_id');
     url.searchParams.delete('turn');
     url.searchParams.delete('artifact');
     return `${url.pathname}${url.search}`;
@@ -3661,6 +3672,9 @@ export class RuntimeSessionsView extends LitElement {
 
   render() {
     const filters = this.extraFilters;
+    const supervision = this.sessions?.items.find(
+      (row) => row.id === this.selectedSessionId
+    )?.supervision_state;
     return html`
       <div
         class="sessions-page ${this.selectedSessionId && (!this.isSearching || this.selectedSearchSessionVisible) ? 'has-detail' : ''}"
@@ -3672,6 +3686,9 @@ export class RuntimeSessionsView extends LitElement {
           width="extra-wide"
         >
           <div slot="main-column" class="session-actions">
+            <sl-button size="small" href="/console/worker-results"
+              >Worker results</sl-button
+            >
             <sl-button size="small" href="/console/sessions"
               >Resume conversations</sl-button
             >
@@ -3708,6 +3725,19 @@ export class RuntimeSessionsView extends LitElement {
         <div class="dashboard extra-wide">
           <div class="main-column">
             <div class="page">
+              ${
+                this.selectedSessionId &&
+                (supervision ||
+                  this.linkedWorkerSession === this.selectedSessionId ||
+                  this.isSearching) &&
+                (!this.isSearching || this.selectedSearchSessionVisible)
+                  ? html`<worker-results-view
+                      .sessionId=${this.selectedSessionId}
+                      .spawnId=${this.spawnId}
+                      .supervision=${supervision}
+                    ></worker-results-view>`
+                  : nothing
+              }
               <list-toolbar
                 class="list-chrome"
                 searchPlaceholder="Search sessions"

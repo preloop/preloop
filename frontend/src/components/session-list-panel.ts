@@ -603,6 +603,7 @@ export class SessionListPanel extends LitElement {
     const url = new URL(window.location.href);
     url.pathname = '/console/runtime-sessions';
     url.searchParams.set('sessionId', id);
+    url.searchParams.delete('spawn_id');
     if (this.matchingTurns[id])
       url.searchParams.set('turn', this.matchingTurns[id]);
     else url.searchParams.delete('turn');
