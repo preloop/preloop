@@ -1347,6 +1347,11 @@ describe('AgentsView', () => {
       'Onboard existing agent',
       'Deploy new agent',
     ]);
+
+    // A refresh can see the new registration before the one-time key arrives.
+    agentItems = [makeAgent('new-agent', 'New agent', 'custom')];
+    await (el as any).loadAgents();
+    expect((el as any).showOnboardingDialog).to.equal(true);
   });
 
   it('says how many agents exist beyond the first page and loads more', async () => {

@@ -6,6 +6,12 @@
  * decides which steps apply, which are done and in what order, and the
  * `<next-steps-card>` draws them.
  */
+import {
+  canResumeSetup,
+  needsAgentSetup,
+  setupUrl,
+  type SetupAgent,
+} from './agent-setup';
 import { hasPermission, type UserPermissions } from '../permissions';
 import {
   agentsOverBudget,
@@ -28,7 +34,7 @@ export interface GuideInputs {
   /** The declared intent; the server's `null` maps to `'govern'`. */
   intent: GuideIntent;
   permissions: UserPermissions;
-  managedAgents: { onboarding_state?: string | null }[];
+  managedAgents: SetupAgent[];
   totalAgentsCount: number;
   hasFlows: boolean;
   budgetPolicies: BudgetPolicyLike[];
@@ -111,13 +117,11 @@ function plural(n: number, one: string, many: string): string {
 }
 
 function connected(i: GuideInputs): number {
-  return i.managedAgents.filter((a) => a.onboarding_state !== 'incomplete')
-    .length;
+  return i.managedAgents.filter((a) => !needsAgentSetup(a)).length;
 }
 
 function incomplete(i: GuideInputs): number {
-  return i.managedAgents.filter((a) => a.onboarding_state === 'incomplete')
-    .length;
+  return i.managedAgents.filter(canResumeSetup).length;
 }
 
 function overBudget(i: GuideInputs): number {
@@ -213,10 +217,25 @@ export const GUIDE_STEPS: readonly GuideStepDef[] = [
     precondition: (i) => incomplete(i) > 0,
     done: (i) => incomplete(i) === 0,
     label: (i) =>
-      `Connect ${plural(incomplete(i), 'registered agent', 'registered agents')}`,
-    reason: () => 'Registered, but no request has arrived yet.',
-    fingerprint: (i) => String(incomplete(i)),
-    target: () => ({ href: '/console/agents' }),
+      `Resume setup for ${plural(incomplete(i), 'agent', 'agents')}`,
+    reason: () => 'Check configuration and verify the connection.',
+    fingerprint: (i) =>
+      shortHash(
+        i.managedAgents
+          .filter(canResumeSetup)
+          .map((a) => a.id ?? '?')
+          .sort()
+          .join(',')
+      ),
+    target: (i) => {
+      const agents = i.managedAgents.filter(canResumeSetup);
+      return {
+        href:
+          agents.length === 1 && agents[0].id
+            ? setupUrl(agents[0].id)
+            : '/console/agents',
+      };
+    },
   },
   {
     id: 'fix-flow-failing',

@@ -55,6 +55,7 @@ describe('PreloopDeployWizard custom agent path', () => {
     token?: string;
     failRegister?: boolean;
     failMint?: boolean;
+    onMint?: () => void;
     failBindings?: boolean;
     failTags?: boolean;
     // Number of GET /agents/{id} polls that return total_requests=0 before the
@@ -111,6 +112,7 @@ describe('PreloopDeployWizard custom agent path', () => {
           /\/api\/v1\/agents\/[^/]+\/credentials$/.test(url) &&
           method === 'POST'
         ) {
+          opts?.onMint?.();
           if (opts?.failMint) {
             return new Response(JSON.stringify({ detail: 'Mint failed' }), {
               status: 400,
@@ -130,6 +132,20 @@ describe('PreloopDeployWizard custom agent path', () => {
           );
         }
 
+        if (url.includes('/runtime-sessions/s1/interactions')) {
+          return new Response(
+            JSON.stringify({
+              items: [
+                {
+                  api_usage_id: 'call1',
+                  runtime_session_id: 's1',
+                  timestamp: '2026-01-01T00:00:00Z',
+                  outcome: 'success',
+                },
+              ],
+            })
+          );
+        }
         // First-data poll: GET /agents/{id}.
         if (/\/api\/v1\/agents\/[^/?]+(\?|$)/.test(url) && method === 'GET') {
           pollCount += 1;
@@ -144,11 +160,11 @@ describe('PreloopDeployWizard custom agent path', () => {
                 total_requests: totalRequests,
                 last_seen_at: '2026-01-01T00:00:00Z',
               },
-              aggregate: {},
+              aggregate: { total_requests: totalRequests },
               usage_by_model: [],
               activity_by_server: [],
               activity_by_tool: [],
-              sessions: [],
+              sessions: active ? [{ id: 's1' }] : [],
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } }
           );
@@ -230,7 +246,7 @@ describe('PreloopDeployWizard custom agent path', () => {
   }
 
   // The custom-agent path now lives behind the "Govern Existing Agents"
-  // sub-choice. Click into govern, then the "Connect a custom agent" card.
+  // sub-choice. Click into govern, then the "In my own application" card.
   async function goToGovern(el: PreloopDeployWizard): Promise<void> {
     const governCard = findCardByText(el, 'Govern Existing Agents');
     expect(governCard, 'govern card should exist').to.exist;
@@ -242,7 +258,7 @@ describe('PreloopDeployWizard custom agent path', () => {
     el: PreloopDeployWizard
   ): Promise<HTMLElement | undefined> {
     await goToGovern(el);
-    return findCardByText(el, 'Connect a custom agent');
+    return findCardByText(el, 'In my own application');
   }
 
   it('choose screen shows two cards: govern existing and deploy new', async () => {
@@ -255,7 +271,7 @@ describe('PreloopDeployWizard custom agent path', () => {
     expect(findCardByText(el, 'Govern Existing Agents')).to.exist;
     expect(findCardByText(el, 'Deploy New Agents')).to.exist;
     // The custom-agent card is no longer a top-level choice.
-    expect(findCardByText(el, 'Connect a custom agent')).to.not.exist;
+    expect(findCardByText(el, 'In my own application')).to.not.exist;
   });
 
   it('govern sub-choice offers CLI autodiscovery and connect-custom, routing correctly', async () => {
@@ -263,8 +279,8 @@ describe('PreloopDeployWizard custom agent path', () => {
     await goToGovern(el);
     expect((el as any).onboardingPath).to.equal('govern');
 
-    const cliCard = findCardByText(el, 'Autodiscover via CLI');
-    const customCard = findCardByText(el, 'Connect a custom agent');
+    const cliCard = findCardByText(el, 'On this computer');
+    const customCard = findCardByText(el, 'In my own application');
     expect(cliCard, 'cli card').to.exist;
     expect(customCard, 'custom card').to.exist;
 
@@ -287,7 +303,7 @@ describe('PreloopDeployWizard custom agent path', () => {
           ></preloop-deploy-wizard>`
         );
       const first = await mount();
-      findCardByText(first, 'Autodiscover via CLI')!.click();
+      findCardByText(first, 'On this computer')!.click();
       await first.updateComplete;
       expect(
         new URL(window.location.href).searchParams.get('onboard')
@@ -314,7 +330,7 @@ describe('PreloopDeployWizard custom agent path', () => {
     const card = await findCustomCard(el);
     expect(card, 'custom card should exist').to.exist;
     expect(card!.textContent).to.contain(
-      'Onboard an existing agent (LangGraph, custom SDK) the CLI'
+      'Set the gateway URL and a private key in your server or SDK.'
     );
 
     card!.click();
@@ -354,8 +370,8 @@ describe('PreloopDeployWizard custom agent path', () => {
     )) as PreloopDeployWizard;
     await governEl.updateComplete;
     expect((governEl as any).onboardingPath).to.equal('govern');
-    expect(findCardByText(governEl, 'Autodiscover via CLI')).to.exist;
-    expect(findCardByText(governEl, 'Connect a custom agent')).to.exist;
+    expect(findCardByText(governEl, 'On this computer')).to.exist;
+    expect(findCardByText(governEl, 'In my own application')).to.exist;
   });
 
   async function governAs(permissions: string[]) {
@@ -386,7 +402,7 @@ describe('PreloopDeployWizard custom agent path', () => {
 
   it('offers account admins the Claude Team path that needs no install', async () => {
     const el = await governAs(['manage_account']);
-    const card = findCardByText(el, 'Claude Team or Enterprise, no install');
+    const card = findCardByText(el, 'Managed Claude workspace');
     expect(card).to.exist;
     expect(card!.closest('[data-option="claude-org"]')).to.exist;
     const cancelled = new Promise((resolve) =>
@@ -407,22 +423,21 @@ describe('PreloopDeployWizard custom agent path', () => {
 
   it('does not offer the Claude Team path to members who cannot use it', async () => {
     const el = await governAs(['view_agents']);
-    expect(findCardByText(el, 'Claude Team or Enterprise, no install')).to.not
-      .exist;
+    expect(findCardByText(el, 'Managed Claude workspace')).to.not.exist;
     invalidateUserProfileCache();
   });
 
   it('back from cli/custom returns to the govern sub-choice', async () => {
     const el = await createWizard();
     await goToGovern(el);
-    findCardByText(el, 'Autodiscover via CLI')!.click();
+    findCardByText(el, 'On this computer')!.click();
     await el.updateComplete;
     expect((el as any).onboardingPath).to.equal('cli');
     (el as any).handleBack();
     await el.updateComplete;
     expect((el as any).onboardingPath).to.equal('govern');
 
-    findCardByText(el, 'Connect a custom agent')!.click();
+    findCardByText(el, 'In my own application')!.click();
     await el.updateComplete;
     expect((el as any).onboardingPath).to.equal('custom');
     (el as any).handleBack();
@@ -440,7 +455,7 @@ describe('PreloopDeployWizard custom agent path', () => {
     expect(findCardByText(el, 'Deploy New Agents')).to.exist;
   });
 
-  it('happy path: registers, mints credential, and shows snippet with token', async () => {
+  it('happy path: registers, mints credential, and keeps the key separate from the example', async () => {
     stubApi({ agentId: 'agent-xyz', token: 'pl_gw_TESTTOKEN' });
     const el = await createWizard();
     (await findCustomCard(el))!.click();
@@ -483,7 +498,7 @@ describe('PreloopDeployWizard custom agent path', () => {
     expect((el as any).customSubStep).to.equal('result');
 
     await waitUntil(() =>
-      el.shadowRoot?.textContent?.includes('Your agent is connected')
+      el.shadowRoot?.textContent?.includes('Agent registered')
     );
 
     // Token is rendered in a copy button.
@@ -492,6 +507,32 @@ describe('PreloopDeployWizard custom agent path', () => {
     ) as Array<HTMLElement & { value: string }>;
     const tokenButton = copyButtons.find((b) => b.value === 'pl_gw_TESTTOKEN');
     expect(tokenButton, 'token copy button').to.exist;
+    expect(el.shadowRoot?.textContent).not.to.contain('pl_gw_TESTTOKEN');
+    expect(
+      copyButtons.filter((b) => b.value.includes('pl_gw_TESTTOKEN'))
+    ).to.have.length(1);
+    expect(el.shadowRoot?.textContent).to.contain('PRELOOP_GATEWAY_KEY');
+    el.remove();
+    expect((el as any).customCredentialToken).to.equal(null);
+    expect(tokenButton!.value).to.equal('');
+  });
+
+  it('revokes an unpresented key if the wizard closes mid-mint', async () => {
+    const el = await createWizard();
+    stubApi({ onMint: () => el.remove() });
+    (await findCustomCard(el))!.click();
+    await el.updateComplete;
+    (el as any).customDisplayName = 'Application';
+    await (el as any).handleCustomRegister();
+    expect((el as any).customCredentialToken).to.equal(null);
+    expect((el as any).customPolling).to.equal(false);
+    const deletes = fetchStub
+      .getCalls()
+      .filter((c) => c.args[1]?.method === 'DELETE');
+    expect(deletes).to.have.length(1);
+    expect(String(deletes[0].args[0])).to.include(
+      '/agents/agent-123/credentials/cred-1'
+    );
   });
 
   it('base_url is built from window.location.origin and carried on a copy button', async () => {
@@ -748,10 +789,8 @@ describe('PreloopDeployWizard custom agent path', () => {
     // Snippet uses the primary alias.
     expect((el as any).customSubStep).to.equal('result');
     expect((el as any).customModelAlias).to.equal('openai/gpt-4o');
-    const snippet = (el as any).buildCustomSnippet(
-      'http://x/openai/v1',
-      'pl_gw_TOK'
-    );
+    const snippet =
+      el.shadowRoot?.querySelector('.command-snippet')?.textContent;
     expect(snippet).to.contain('model="openai/gpt-4o"');
 
     (el as any).cancelFirstDataPolling();
@@ -838,7 +877,7 @@ describe('PreloopDeployWizard custom agent path', () => {
     (el as any).cancelFirstDataPolling();
   });
 
-  it('waits for first data, then on detected activity shows success and dispatches done', async () => {
+  it('waits for first data, then shows the captured call until dismissed', async () => {
     stubApi({
       agentId: 'agent-xyz',
       pollsUntilActive: 1,
@@ -870,11 +909,25 @@ describe('PreloopDeployWizard custom agent path', () => {
     );
     await el.updateComplete;
     expect((el as any).customConnRequestCount).to.equal(2);
-    expect(el.shadowRoot?.textContent).to.contain('Agent connected');
+    expect(el.shadowRoot?.textContent).to.contain('First call seen');
+    const reads = fetchStub
+      .getCalls()
+      .map((c) => String(c.args[0]))
+      .filter((url) => url.includes('/agents/agent-xyz?'));
+    expect(
+      new URL(reads[0], window.location.origin).searchParams.get('include')
+    ).to.equal('aggregate');
+    expect(el.shadowRoot?.querySelector('[data-key]')).to.equal(null);
 
-    // After the success delay it auto-dismisses via deploy-wizard-done.
-    await waitUntil(() => doneFired, 'should auto-dismiss', { timeout: 6000 });
-    expect(doneFired).to.equal(true);
+    await waitUntil(
+      () => !!el.shadowRoot?.querySelector('a[href*="sessionId"]')
+    );
+    const link = el.shadowRoot?.querySelector('a[href*="sessionId"]');
+    expect(link?.getAttribute('href')).to.equal(
+      '/console/runtime-sessions?sessionId=s1&turn=call1'
+    );
+    expect(link?.textContent).to.contain('Succeeded');
+    expect(doneFired).to.equal(false);
     expect((el as any).customCredentialToken).to.equal(null);
   });
 
@@ -904,6 +957,13 @@ describe('PreloopDeployWizard custom agent path', () => {
     );
     expect((el as any).customConnState).to.equal('waiting');
 
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('.conn-waiting sl-spinner')).not.to
+      .exist;
+    const retry = el.shadowRoot?.querySelector<HTMLElement>('[data-retry]');
+    expect(retry).to.exist;
+    retry!.click();
+    expect((el as any).customPolling).to.equal(true);
     // Manual Done still works as a fallback.
     const doneButton = Array.from(
       el.shadowRoot?.querySelectorAll('sl-button') || []
@@ -999,16 +1059,14 @@ describe('PreloopDeployWizard CLI path polling', () => {
     const el = await createCliWizard();
     expect((el as any).cliPollingActive).to.equal(true);
     const text = (el.shadowRoot?.textContent || '').replace(/\s+/g, ' ');
-    expect(text).to.contain(
-      'Waiting for the CLI. Onboarded agents appear here automatically.'
-    );
+    expect(text).to.contain('Watching for new registrations…');
     // The baseline snapshot fetch fires immediately.
     await waitUntil(() => listCallCount >= 1, 'baseline fetch', {
       timeout: 3000,
     });
   });
 
-  it('flips to "✓ <agent> connected" as CLI-onboarded agents land', async () => {
+  it('shows the registration as CLI-onboarded agents land', async () => {
     stubAgentsList({
       arrivals: [agentSummary('a1', 'Claude Code')],
       arriveOnCall: 2,
@@ -1022,11 +1080,11 @@ describe('PreloopDeployWizard CLI path polling', () => {
     );
     await el.updateComplete;
 
-    const text = el.shadowRoot?.textContent || '';
-    expect(text).to.contain('✓ Claude Code connected');
-    expect(text).to.contain('View it on the Agents page');
+    const text = (el.shadowRoot?.textContent || '').replace(/\s+/g, ' ');
+    expect(text).to.contain('Registered · Claude Code');
+    expect(text).to.contain('Model traffic is optional');
     const link = el.shadowRoot?.querySelector('a.cli-connected-link');
-    expect(link?.getAttribute('href')).to.equal('/console/agents');
+    expect(link?.getAttribute('href')).to.equal('/console/agents/a1');
     // The next step after an agent connects is a tool to govern.
     const next = el.shadowRoot?.querySelector('a.cli-next-link');
     expect(next?.textContent?.trim()).to.equal('Connect a tool');
@@ -1050,9 +1108,9 @@ describe('PreloopDeployWizard CLI path polling', () => {
     );
     await el.updateComplete;
 
-    const text = el.shadowRoot?.textContent || '';
-    expect(text).to.contain('✓ Codex CLI connected');
-    expect(text).to.not.contain('✓ Existing Agent connected');
+    const text = (el.shadowRoot?.textContent || '').replace(/\s+/g, ' ');
+    expect(text).to.contain('Registered · Codex CLI');
+    expect(text).to.not.contain('Registered · Existing Agent');
   });
 
   it('stops polling when navigating away from the CLI screen', async () => {
@@ -1085,9 +1143,12 @@ describe('PreloopDeployWizard CLI path polling', () => {
     );
     await el.updateComplete;
 
-    const text = el.shadowRoot?.textContent || '';
-    expect(text).to.contain('✓ Claude Code connected');
-    expect(text).to.not.contain('Waiting for the CLI');
+    const text = (el.shadowRoot?.textContent || '').replace(/\s+/g, ' ');
+    expect(text).to.contain('Registered · Claude Code');
+    expect(text).to.not.contain('Watching for new registrations');
+    el.shadowRoot!.querySelector<HTMLElement>('[data-retry]')!.click();
+    expect((el as any).cliPollingActive).to.equal(true);
+    expect((el as any).cliConnectedAgents).to.have.length(1);
   });
 
   it('sets an absolute hard stop beyond the initial soft deadline', async () => {
@@ -1219,7 +1280,7 @@ describe('PreloopDeployWizard step progress and phone layout', () => {
     expect(stepText(el)).to.equal('Step 2');
     expect(rail(el)).to.equal(null);
 
-    cardByText(el, 'Autodiscover via CLI')!.click();
+    cardByText(el, 'On this computer')!.click();
     await el.updateComplete;
     expect(stepText(el)).to.contain('Step 3 of 3');
     expect(rail(el)!.children.length).to.equal(3);
@@ -1232,7 +1293,7 @@ describe('PreloopDeployWizard step progress and phone layout', () => {
     const el = await mountNarrow('govern');
     expect(stepText(el)).to.equal('Step 1');
 
-    cardByText(el, 'Connect a custom agent')!.click();
+    cardByText(el, 'In my own application')!.click();
     await el.updateComplete;
     expect(stepText(el)).to.contain('Step 2 of 4');
     expect(rail(el)!.querySelectorAll('.done').length).to.equal(2);
@@ -1246,7 +1307,7 @@ describe('PreloopDeployWizard step progress and phone layout', () => {
 
   it('gives each step one primary action with Back as text beside it', async () => {
     const el = await mountNarrow('govern');
-    cardByText(el, 'Connect a custom agent')!.click();
+    cardByText(el, 'In my own application')!.click();
     await el.updateComplete;
 
     const actions = el.shadowRoot?.querySelector(
@@ -1263,7 +1324,7 @@ describe('PreloopDeployWizard step progress and phone layout', () => {
 
   it('states what is about to be registered before minting a credential', async () => {
     const el = await mountNarrow('govern');
-    cardByText(el, 'Connect a custom agent')!.click();
+    cardByText(el, 'In my own application')!.click();
     await el.updateComplete;
     (el as any).customDisplayName = 'Support triage agent';
     (el as any).customTagsInput = 'env=prod';
