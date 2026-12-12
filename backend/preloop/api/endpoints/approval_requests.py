@@ -828,7 +828,7 @@ def list_approval_requests(
     ] = None,
     uncollected_human_items: Annotated[
         bool,
-        Query(description="Only human items without a pickup acknowledgement"),
+        Query(description="Only answered human items awaiting later delivery"),
     ] = False,
     awaiting_me: Annotated[
         bool,
@@ -858,7 +858,7 @@ def list_approval_requests(
             (agent conversation)
         tool_name: Filter by tool name
         q: Text search
-        uncollected_human_items: Only human items without a pickup acknowledgement.
+        uncollected_human_items: Only answered human items awaiting later delivery.
         awaiting_me: Leave out requests the caller already voted on
         limit: Maximum number of results
         skip: Number of results to skip
