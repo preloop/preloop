@@ -191,6 +191,17 @@ describe('Governance findings', () => {
     ).to.equal(finding.user_id);
   });
 
+  it('clears only the section when showing all findings', async () => {
+    const saved = { preloopInAppDepth: 2, weeklyFilters: { severity: 'high' } };
+    history.replaceState(saved, '', '/console/governance?section=tool_hygiene');
+    const el = await mount();
+    el.shadowRoot!.querySelector<HTMLAnchorElement>(
+      '[data-section] a'
+    )!.click();
+    expect(location.search).not.to.contain('section');
+    expect(history.state).to.deep.equal(saved);
+  });
+
   it('keeps audit evidence gated by audit access', async () => {
     const el = await mount('finding-1');
     Object.assign(el, { permissions: ['view_policies'] });

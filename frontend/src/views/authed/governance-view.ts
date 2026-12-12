@@ -1344,7 +1344,7 @@ export class GovernanceView extends LitElement {
                                 event.preventDefault();
                                 this.section = '';
                                 history.replaceState(
-                                  null,
+                                  history.state,
                                   '',
                                   `/console/governance${this.runId ? `?run_id=${encodeURIComponent(this.runId)}` : ''}`
                                 );
