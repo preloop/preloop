@@ -911,10 +911,8 @@ def _publication_reason(
     return reason
 
 
-def _completion_result(
-    message: Mapping[str, Any], key: str = "result"
-) -> Optional[Dict[str, Any]]:
-    result = message.get(key)
+def _completion_result(message: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    result = message.get("result")
     if not isinstance(result, dict):
         return None
     try:
@@ -966,9 +964,29 @@ def _host_agent_document(message: Mapping[str, Any]) -> dict[str, Any] | None:
     from preloop.services.flow_result_schema import PLATFORM_RESULT_KEYS
     from preloop.services.native_result import NATIVE_CANDIDATES_KEY
 
-    document = sanitize_captured_result(_completion_result(message, "agent_result"))
+    raw = message.get("agent_result")
+    if not isinstance(raw, dict):
+        return None
+    try:
+        encoded = json.dumps(raw, ensure_ascii=False, separators=(",", ":")).encode()
+    except (TypeError, ValueError, RecursionError):
+        return None
+    if len(encoded) > HOST_EXEC_MAX_RESULT_BYTES:
+        return None
+    document = sanitize_captured_result(raw)
     if document is not None:
-        for key in PLATFORM_RESULT_KEYS | {NATIVE_CANDIDATES_KEY}:
+        for key in PLATFORM_RESULT_KEYS | {
+            NATIVE_CANDIDATES_KEY,
+            "pr_url",
+            "pr_source_branch",
+            "published_prs",
+            "published_prs_truncated",
+            "native_resume",
+            "continuation",
+            "decisions",
+            "decisions_truncated",
+            "brief",
+        }:
             document.pop(key, None)
     return document
 
@@ -1027,7 +1045,11 @@ def finalize_runner_completion(
 
             document = _host_agent_document(message)
             if document is None:
-                status, error = "FAILED", "Invalid host execution agent result"
+                status = "FAILED"
+                error = (
+                    "Invalid host execution agent result: expected a JSON object "
+                    f"of at most {HOST_EXEC_MAX_RESULT_BYTES} bytes"
+                )
             else:
                 if _result_artifact_confirmation(document) == "failure":
                     status = "FAILED"

@@ -133,11 +133,16 @@ func applyHostAgentResultFile(outcome *leasedJobOutcome, workspace string, check
 		return
 	}
 	doc := selectHostAgentResult(workspace, checkout, prior)
+	if doc == nil {
+		return
+	}
 	if !hostAgentResultFailed(doc) {
-		if doc != nil && outcome.logBuffer != nil {
+		if outcome.logBuffer != nil {
 			maskHostAgentValue(doc, runnerCredentialMasker(outcome.logBuffer.secrets))
 		}
-		outcome.agentResult = doc
+		if encoded, err := json.Marshal(doc); err == nil && len(encoded) <= runnerResultLimit {
+			outcome.agentResult = doc
+		}
 		return
 	}
 	outcome.status = "FAILED"
@@ -146,6 +151,9 @@ func applyHostAgentResultFile(outcome *leasedJobOutcome, workspace string, check
 	outcome.errMsg = "Agent reported an explicit failure in result.json."
 	for _, key := range []string{"summary", "reason", "error", "message"} {
 		if text, _ := doc[key].(string); strings.TrimSpace(text) != "" {
+			if outcome.logBuffer != nil {
+				text = maskRunnerCredentials(text, outcome.logBuffer.secrets)
+			}
 			outcome.errMsg += " " + truncateUTF8(strings.TrimSpace(text), hostAgentSummaryBytes)
 			break
 		}

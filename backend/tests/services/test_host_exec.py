@@ -500,9 +500,12 @@ def test_host_agent_document_preserves_authored_status_and_failure() -> None:
 
 def test_host_agent_document_respects_completion_limit() -> None:
     message = _copilot_completion({"status": "success", "harness": "copilot_cli"})
+    message["agent_result"] = {"text": "é" * (HOST_EXEC_MAX_RESULT_BYTES // 3)}
+    assert finalize_runner_completion(message, _COPILOT_LEASE)[0] == "SUCCEEDED"
     message["agent_result"] = {"text": "a" * HOST_EXEC_MAX_RESULT_BYTES}
-    status, _, stored = finalize_runner_completion(message, _COPILOT_LEASE)
+    status, error, stored = finalize_runner_completion(message, _COPILOT_LEASE)
     assert status == "FAILED"
+    assert error and str(HOST_EXEC_MAX_RESULT_BYTES) in error
     assert stored and "text" not in stored
 
 

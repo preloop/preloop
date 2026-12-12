@@ -59,6 +59,23 @@ func TestHostAgentResultMasksRunnerCredentials(t *testing.T) {
 	}
 }
 
+func TestHostAgentResultBoundsTransportButStillChecksFailures(t *testing.T) {
+	workspace := t.TempDir()
+	large := strings.Repeat("a", runnerResultLimit)
+	writeAgentResult(t, workspace, `{"text":"`+large+`"}`)
+	outcome := succeededOutcome()
+	applyHostAgentResultFile(&outcome, workspace, nil, nil)
+	if outcome.agentResult != nil || outcome.status != "SUCCEEDED" {
+		t.Fatal("oversized document changed completion")
+	}
+	writeAgentResult(t, workspace, `{"status":"failed","reason":"synthetic-token expired","text":"`+large+`"}`)
+	outcome.logBuffer = &runnerLogBuffer{secrets: []string{"synthetic-token"}}
+	applyHostAgentResultFile(&outcome, workspace, nil, nil)
+	if outcome.status != "FAILED" || !strings.HasSuffix(outcome.errMsg, "[REDACTED] expired") {
+		t.Fatal("expected a masked failure summary")
+	}
+}
+
 func TestHostAgentResultIgnoresUntouchedRepositoryFile(t *testing.T) {
 	// A result.json committed to the repository lands milliseconds before
 	// the CLI starts; the snapshot, not a clock cutoff, excludes it.
