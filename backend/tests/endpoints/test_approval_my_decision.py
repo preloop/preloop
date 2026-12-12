@@ -17,7 +17,12 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.models import models
-from preloop.models.crud import crud_approval_event, crud_approval_workflow, crud_user
+from preloop.models.crud import (
+    crud_approval_event,
+    crud_approval_request,
+    crud_approval_workflow,
+    crud_user,
+)
 from preloop.models.models.approval_request import ApprovalRequest
 from preloop.models.models.tool_configuration import ToolConfiguration
 from preloop.models.schemas.tool_configuration import ApprovalWorkflowCreate
@@ -324,6 +329,10 @@ def test_uncollected_human_items_before_pagination(
         row.status = status
         row.item_kind = (None, "act", "decide", "provide", "act")[index]
     rows[1].picked_up_at = now
+    rows[1].dialog_shown = True
+    rows[2].dialog_shown = False
+    rows[3].rule_context = {"caller_stopped_at": now.isoformat()}
+    rows[4].defaulted_at = now
     db_session.flush()
 
     url = "/api/v1/approval-requests"
@@ -334,3 +343,43 @@ def test_uncollected_human_items_before_pagination(
     assert page.headers["X-Total-Count"] == "3"
     everything = client.get(url, params={"status": status})
     assert {str(r.id) for r in rows} <= {r["id"] for r in everything.json()}
+
+
+def test_in_band_history_cannot_displace_a_resume_answer(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """More than a page of in-band or recorded answers never needs pickup."""
+    owed = _pending_with_vote(
+        db_session, test_user.account_id, test_user.id, "approved"
+    )
+    owed.status = "approved"
+    owed.item_kind = "decide"
+    owed.tool_args = {"continuation": {"mode": "resume"}}
+    now = datetime.now(UTC).replace(tzinfo=None)
+    owed.requested_at = now - timedelta(hours=1)
+    crud_approval_request.create_many(
+        db_session,
+        rows=[
+            {
+                "account_id": test_user.account_id,
+                "tool_configuration_id": owed.tool_configuration_id,
+                "approval_workflow_id": owed.approval_workflow_id,
+                "tool_name": "ask_user",
+                "tool_args": {"continuation": {"mode": mode}},
+                "item_kind": "decide",
+                "status": "approved",
+                "requested_at": now,
+                "expires_at": now + timedelta(hours=1),
+                "approval_token": f"token-{uuid4().hex}",
+            }
+            for mode in ["waiting"] * 101 + ["record"]
+        ],
+    )
+    db_session.flush()
+    page = client.get(
+        "/api/v1/approval-requests",
+        params={"status": "approved", "uncollected_human_items": "true", "limit": 100},
+    )
+    assert page.status_code == 200, page.text
+    assert [r["id"] for r in page.json()] == [str(owed.id)]
+    assert page.headers["X-Total-Count"] == "1"
