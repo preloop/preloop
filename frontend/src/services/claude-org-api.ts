@@ -129,6 +129,12 @@ export interface ClaudeOrgDevicePage {
   offset: number;
   limit: number;
   bootstrap_counts: Record<string, number>;
+  capacity?: {
+    active: number;
+    limit: number;
+    unidentified: number;
+    unidentified_limit: number;
+  };
 }
 
 /** A refused request, with the HTTP status so the view can tell 403 apart. */

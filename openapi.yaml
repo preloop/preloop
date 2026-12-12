@@ -47005,6 +47005,28 @@ components:
       - state
       title: ClaudeOrgDeviceBootstrapStatus
       description: A bootstrap state the device reports.
+    ClaudeOrgDeviceCapacity:
+      properties:
+        active:
+          type: integer
+          title: Active
+        limit:
+          type: integer
+          title: Limit
+        unidentified:
+          type: integer
+          title: Unidentified
+        unidentified_limit:
+          type: integer
+          title: Unidentified Limit
+      type: object
+      required:
+      - active
+      - limit
+      - unidentified
+      - unidentified_limit
+      title: ClaudeOrgDeviceCapacity
+      description: Connection-wide active devices and the subset without seat email.
     ClaudeOrgDeviceClaim:
       properties:
         org:
@@ -47114,6 +47136,8 @@ components:
             $ref: '#/components/schemas/ClaudeOrgDeviceRead'
           type: array
           title: Items
+        capacity:
+          $ref: '#/components/schemas/ClaudeOrgDeviceCapacity'
         total:
           type: integer
           title: Total
@@ -47131,6 +47155,7 @@ components:
       type: object
       required:
       - items
+      - capacity
       - total
       - limit
       - offset

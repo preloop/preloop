@@ -119,6 +119,12 @@ describe('Claude organization settings', () => {
             offset: 0,
             limit: 25,
             bootstrap_counts: {},
+            capacity: {
+              active: devices.length,
+              limit: 10,
+              unidentified: devices.length ? 1 : 0,
+              unidentified_limit: 1,
+            },
           });
         if (method === 'POST' && /\/(devices|enrollment-key)\//.test(path)) {
           block = { ...block, revision: 'updated' };
@@ -329,6 +335,16 @@ describe('Claude organization settings', () => {
     expect((await view()).shadowRoot!.querySelector('[data-stale]')).to.exist;
   });
 
+  it('shows capacity before the first claim', async () => {
+    composerFixture();
+    const shadow = (await view()).shadowRoot!;
+    const summary = shadow.querySelector(
+      '[data-device-capacity]'
+    )!.textContent!;
+    expect(summary).to.include('Active devices: 0 of 10');
+    expect(summary).not.to.include('must report');
+  });
+
   // protects=device identity, coverage, reasons and stale reports; fails_when=a reported state is hidden; no_claim=real device bootstrap.
   it('renders device coverage, identity and fleet links', async () => {
     composerFixture();
@@ -354,6 +370,13 @@ describe('Claude organization settings', () => {
     }));
     const shadow = (await view()).shadowRoot!;
     const text = shadow.querySelector('[data-devices]')!.textContent!;
+    const summary = shadow.querySelector(
+      '[data-device-capacity]'
+    )!.textContent!;
+    expect(summary.replace(/\s+/g, ' ')).to.include(
+      'Without seat email: 1 of 1'
+    );
+    expect(summary).to.include('New devices must report a seat email.');
     for (const word of [
       'Plugin + agent',
       'Opted out',

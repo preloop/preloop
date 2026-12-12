@@ -107,6 +107,22 @@ class CRUDClaudeOrgDevice(CRUDBase[ClaudeOrgDevice]):
             query = query.with_for_update()
         return db.execute(query).scalar_one_or_none()
 
+    def capacity_counts(
+        self, db: Session, *, account_id: Any, connection_id: Any
+    ) -> tuple[int, int]:
+        """Return active and email-less active counts in one snapshot."""
+        active, unidentified = db.execute(
+            select(
+                func.count(),
+                func.count().filter(ClaudeOrgDevice.seat_email.is_(None)),
+            ).where(
+                ClaudeOrgDevice.account_id == account_id,
+                ClaudeOrgDevice.connection_id == connection_id,
+                ClaudeOrgDevice.bootstrap_state.not_in(_RETIRED),
+            )
+        ).one()
+        return int(active), int(unidentified)
+
     def count_active(
         self,
         db: Session,
