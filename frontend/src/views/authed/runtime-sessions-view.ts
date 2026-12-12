@@ -2387,7 +2387,7 @@ export class RuntimeSessionsView extends LitElement {
         .value=${share.href}
         copy-label="Copy link including search text"
         success-label="Search link copied"
-        ><span slot="copy"
+        ><span slot="copy-icon"
           >Copy link including search text</span
         ></sl-copy-button
       >
@@ -2736,7 +2736,7 @@ export class RuntimeSessionsView extends LitElement {
       <p role="status">
         ${matches.length} title matches in ${loaded.length} loaded sessions.
       </p>
-      ${matches.map((row) => html`<p><a href=${this.loadedSessionHref(row.id)}>${row.title} ↗</a></p>`)}
+      ${matches.map((row) => html`<p><a href=${this.loadedSessionHref(row.id)} @click=${(event: MouseEvent) => this.openSearchSession(event, row.id)}>${row.title} ↗</a></p>`)}
     </div>`;
   }
 
@@ -2750,7 +2750,7 @@ export class RuntimeSessionsView extends LitElement {
     if (!this.previousMatches.length) return nothing;
     return html`<details open data-previous-matches>
       <summary>Previous results</summary>
-      ${this.previousMatches.map((row) => html`<p><a href=${this.loadedSessionHref(String(row.id))}>${row.title || row.id}</a></p>`)}
+      ${this.previousMatches.map((row) => html`<p><a href=${this.loadedSessionHref(String(row.id))} @click=${(event: MouseEvent) => this.openSearchSession(event, String(row.id))}>${row.title || row.id}</a></p>`)}
     </details>`;
   }
 

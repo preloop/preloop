@@ -1,3 +1,4 @@
+import { sessionSearchPath } from '../../utils/session-search-context';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
@@ -1883,6 +1884,28 @@ describe('RuntimeSessionsView', () => {
       ).to.equal(null);
     });
 
+    for (const source of ['handoff', 'shared link']) {
+      it(`opens a ${source} and cleans the address bar`, async () => {
+        const path =
+          source === 'handoff'
+            ? sessionSearchPath('rollout plan')
+            : '/console/runtime-sessions?q=rollout+plan';
+        history.replaceState({}, '', path);
+        const el = await fixture<RuntimeSessionsView>(
+          html`<runtime-sessions-view></runtime-sessions-view>`
+        );
+        await waitUntil(() => searchCalls().length > 0);
+        expect(
+          JSON.parse(String((searchCalls()[0].args[1] as RequestInit).body))
+            .query
+        ).to.equal('rollout plan');
+        for (const key of ['q', 'searchRef'])
+          expect(new URLSearchParams(location.search).has(key)).to.equal(false);
+        expect(history.state.sessionQuery).to.equal('rollout plan');
+        expect((el as any).searchQuery).to.equal('rollout plan');
+      });
+    }
+
     it('keeps the selected transcript and previous results through a failed query', async () => {
       const el = await renderedSearch();
       snippetButtons(el)[1].click();
@@ -1899,7 +1922,17 @@ describe('RuntimeSessionsView', () => {
         () => !!root.querySelector('[data-testid="search-error"]')
       );
       expect(root.querySelector('preloop-session-observer')).to.equal(reader);
-      expect(root.querySelector('[data-previous-matches] a')).to.exist;
+      const previous = root.querySelector<HTMLAnchorElement>(
+        '[data-previous-matches] a'
+      )!;
+      expect(previous.href).not.to.contain('q=');
+      previous.click();
+      await el.updateComplete;
+      expect(history.state.sessionQuery).to.equal('something else');
+      expect(new URLSearchParams(location.search).get('sessionId')).to.equal(
+        'runtime-session-2'
+      );
+      expect(new URLSearchParams(location.search).has('turn')).to.be.false;
       expect(window.location.search).not.to.contain('something');
     });
 
@@ -2178,6 +2211,12 @@ describe('RuntimeSessionsView', () => {
       const share = element.shadowRoot!.querySelector(
         '[data-share-search]'
       ) as HTMLInputElement;
+      const slot = share.shadowRoot!.querySelector<HTMLSlotElement>(
+        'button slot[name="copy-icon"]'
+      )!;
+      expect(slot.assignedElements()[0].textContent!.trim()).to.equal(
+        'Copy link including search text'
+      );
       expect(new URL(share.value).searchParams.get('q')).to.equal(
         'rollout plan'
       );
