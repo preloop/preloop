@@ -85,6 +85,12 @@ async def render_prompt(
             "Analyze 4",
             False,
         ),
+        (
+            {"matrix": [{}]},
+            "Analyze {{trigger_event.payload}}",
+            "Analyze {{trigger_event.payload}}",
+            False,
+        ),
     ],
 )
 async def test_manual_trigger_payload_shape(
@@ -170,5 +176,5 @@ async def test_manual_trigger_payload_shape(
             if key != "matrix":
                 assert event[key] == value
         prompt = await render_prompt(db, flow, dispatch, nats)
-        assert "{{" not in prompt
         assert expected in prompt
+        assert ("{{" in prompt) == ("{{" in expected)

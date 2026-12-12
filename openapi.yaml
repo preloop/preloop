@@ -26693,7 +26693,9 @@ paths:
         \ the event root. The reserved key\n``matrix``, when present, must be a list\
         \ of up to 25\n``{\"agent_type\"?, \"ai_model_id\"?}`` objects and the trigger\
         \ fans out to\none execution per entry, all sharing a ``batch_id`` (an empty\
-        \ object runs\nthe flow defaults). Without ``matrix`` the behaviour is unchanged.\n\
+        \ object runs\nthe flow defaults). An event containing only ``matrix`` starts\
+        \ a batch\nwithout prompt inputs, like a manual trigger without a body. Supply\n\
+        ``payload`` alongside ``matrix`` for a prompt that reads payload inputs.\n\
         \n**Either credential** may send ``If-Match`` with the flow's ETag. The\n\
         execution is then created only while the flow is still at that\nconfiguration\
         \ revision (checked under a share lock in the transaction\nthat inserts it);\

@@ -4194,7 +4194,9 @@ async def trigger_flow_execution(
     ``matrix``, when present, must be a list of up to 25
     ``{"agent_type"?, "ai_model_id"?}`` objects and the trigger fans out to
     one execution per entry, all sharing a ``batch_id`` (an empty object runs
-    the flow defaults). Without ``matrix`` the behaviour is unchanged.
+    the flow defaults). An event containing only ``matrix`` starts a batch
+    without prompt inputs, like a manual trigger without a body. Supply
+    ``payload`` alongside ``matrix`` for a prompt that reads payload inputs.
 
     **Either credential** may send ``If-Match`` with the flow's ETag. The
     execution is then created only while the flow is still at that
