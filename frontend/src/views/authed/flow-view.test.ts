@@ -1593,7 +1593,9 @@ describe('FlowView load failure', () => {
             id: 'flow-1',
             name: 'Nightly sweep',
             agent_type: 'codex',
-            trigger_event_source: 'webhook',
+            trigger_event_source: 'tracker-1',
+            trigger_organization_id: 'org-1',
+            trigger_project_ids: ['project-1'],
             allowed_mcp_servers: [],
             allowed_mcp_tools: [],
           });
@@ -1602,6 +1604,10 @@ describe('FlowView load failure', () => {
         if (failing.has(path)) {
           return json({ detail: 'Unavailable' }, 503);
         }
+        if (path === '/api/v1/projects')
+          return json([{ id: 'project-1', organization_id: 'org-1' }]);
+        if (path === '/api/v1/organizations')
+          return json({ items: [{ id: 'org-1', tracker_id: 'tracker-1' }] });
         if (path === '/api/v1/trackers') {
           return json([{ id: 'tracker-1', name: 'Example tracker' }]);
         }
@@ -1614,6 +1620,9 @@ describe('FlowView load failure', () => {
       const view = el as any;
       await waitUntil(() => view.flowReady && !view._loadingReferenceData);
       await el.updateComplete;
+      expect(
+        requested.filter((url) => url.includes('/projects?'))
+      ).to.deep.equal(['/api/v1/projects?organization_id=org-1&limit=1000']);
       const warning = () =>
         el.shadowRoot!.querySelector('[data-reference-data-warning]');
       expect(warning()?.textContent).to.include(

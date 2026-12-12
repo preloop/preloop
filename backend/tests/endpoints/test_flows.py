@@ -4219,3 +4219,75 @@ def test_existing_tracker_type_trigger_has_config_warning(
         and str(tracker.id) in warning["message"]
         for warning in warnings
     )
+
+
+@pytest.mark.asyncio
+async def test_read_preset_summaries(
+    mock_account: Account, mocker: MockerFixture
+) -> None:
+    """Expose picker metadata without prompt, tool settings or clone paths."""
+    crud = mocker.patch.object(flows, "crud_flow")
+    row = MagicMock(
+        id=uuid.uuid4(),
+        account_id=None,
+        source_preset_id=None,
+        description="Review changes",
+        icon="gear",
+        prompt_template="Do a review",
+        trigger_event_source=None,
+        trigger_event_types=["issue_opened"],
+        allowed_mcp_tools=[{"name": "search_artifacts", "settings": {"limit": 5}}],
+        git_clone_config={
+            "enabled": True,
+            "repositories": [{"clone_path": "/workspace"}],
+            "create_pull_request": None,
+        },
+    )
+    row.name = "Review"
+    crud.get_presets_for_account.return_value = [row]
+    result = await maybe_await(
+        flows.read_preset_summaries(db=MagicMock(), current_user=mock_account)
+    )
+    summary = result[0].model_dump()
+    assert "prompt_template" not in summary
+    assert summary["allowed_mcp_tools"] == ["search_artifacts"]
+    assert summary["git_clone_config"] == {
+        "enabled": True,
+        "create_pull_request": False,
+    }
+    crud.get_presets_for_account.assert_called_once_with(
+        mocker.ANY, account_id=mock_account.account_id, summary=True
+    )
+
+
+@pytest.mark.asyncio
+async def test_read_preset_visibility(
+    mock_account: Account, mocker: MockerFixture
+) -> None:
+    """Global and own presets are selectable. Other flows stay private."""
+    crud = mocker.patch.object(flows, "crud_flow")
+    row = MagicMock(id=uuid.uuid4(), is_preset=True)
+    crud.get.return_value = row
+    for account_id in (None, mock_account.account_id):
+        row.account_id = account_id
+        assert (
+            await maybe_await(
+                flows.read_preset(
+                    preset_id=row.id, db=MagicMock(), current_user=mock_account
+                )
+            )
+            is row
+        )
+    for account_id, is_preset in (
+        (uuid.uuid4(), True),
+        (mock_account.account_id, False),
+    ):
+        row.account_id = account_id
+        row.is_preset = is_preset
+        with pytest.raises(HTTPException) as exc:
+            await maybe_await(
+                flows.read_preset(
+                    preset_id=row.id, db=MagicMock(), current_user=mock_account
+                )
+            )
+        assert exc.value.status_code == 404

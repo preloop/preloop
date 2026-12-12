@@ -1149,9 +1149,15 @@ def read_presets(
     ``POST /flows/run-preset`` takes, so scripted callers do not have to
     match on a display name that can be renamed.
     """
+    presets = crud_flow.get_presets_for_account(db, account_id=current_user.account_id)
+    _annotate_presets(presets)
+    return presets
+
+
+def _annotate_presets(presets: list[models.Flow]) -> None:
+    """Attach catalog identity and persistent compatibility to visible presets."""
     from preloop.flow_presets import PRESET_SLUGS_BY_NAME, supports_persistent_for_slug
 
-    presets = crud_flow.get_presets_for_account(db, account_id=current_user.account_id)
     by_id = {}
     for preset in presets:
         preset_id = getattr(preset, "id", None)
@@ -1172,7 +1178,93 @@ def read_presets(
             else:
                 slug = PRESET_SLUGS_BY_NAME.get(getattr(preset, "name", None) or "")
         preset.supports_persistent = supports_persistent_for_slug(slug)
-    return presets
+
+
+class PresetGitSummary(BaseModel):
+    """Only badges shown by the picker."""
+
+    enabled: bool = False
+    create_pull_request: bool = False
+
+
+class FlowPresetSummary(BaseModel):
+    """Picker metadata without prompts, tool settings or repository details."""
+
+    id: uuid.UUID
+    name: str | None
+    description: str | None
+    icon: str | None
+    account_id: uuid.UUID | None
+    source_preset_id: uuid.UUID | None
+    slug: str | None
+    supports_persistent: bool
+    trigger_event_source: str | None
+    trigger_event_types: list[str] | None
+    allowed_mcp_tools: list[str]
+    git_clone_config: PresetGitSummary | None
+
+
+@router.get("/flows/presets/summary")
+@require_permission("view_flows")
+def read_preset_summaries(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> list[FlowPresetSummary]:
+    """List visible presets for the console picker."""
+    presets = crud_flow.get_presets_for_account(
+        db, account_id=current_user.account_id, summary=True
+    )
+    _annotate_presets(presets)
+    return [
+        FlowPresetSummary(
+            id=row.id,
+            name=row.name,
+            description=row.description,
+            icon=row.icon,
+            account_id=row.account_id,
+            source_preset_id=row.source_preset_id,
+            slug=getattr(row, "slug", None),
+            supports_persistent=row.supports_persistent,
+            trigger_event_source=row.trigger_event_source,
+            trigger_event_types=row.trigger_event_types,
+            allowed_mcp_tools=[
+                str(tool.get("name") or tool.get("tool_name") or "")
+                if isinstance(tool, dict)
+                else str(tool)
+                for tool in row.allowed_mcp_tools or []
+            ],
+            git_clone_config=PresetGitSummary(
+                enabled=bool(row.git_clone_config.get("enabled")),
+                create_pull_request=bool(
+                    row.git_clone_config.get("create_pull_request")
+                ),
+            )
+            if row.git_clone_config
+            else None,
+        )
+        for row in presets
+    ]
+
+
+@router.get("/flows/presets/{preset_id}", response_model=schemas.FlowResponse)
+@require_permission("view_flows")
+def read_preset(
+    preset_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> models.Flow:
+    """Read one global or account preset for editing a new flow."""
+    preset = crud_flow.get(db=db, id=preset_id)
+    if (
+        not preset
+        or not preset.is_preset
+        or (
+            preset.account_id is not None
+            and str(preset.account_id) != str(current_user.account_id)
+        )
+    ):
+        raise HTTPException(status_code=404, detail="Preset not found")
+    return preset
 
 
 def _resolve_clone_model_binding(

@@ -2748,7 +2748,10 @@ export async function getFlowCiHealth(
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/flows/${encodeURIComponent(flowId)}/ci-health?days=${days}`
   );
-  if (response.status === 404) return null;
+  if (response.status === 404) {
+    const body = await response.json();
+    if (body?.detail === 'No CI health data for this flow') return null;
+  }
   if (!response.ok) {
     throw new Error('Failed to fetch CI health');
   }
@@ -6101,6 +6104,36 @@ function extractValidationMessage(errorData: any): string {
       .join('; ');
   }
   return 'Invalid schedule configuration';
+}
+
+/** Older servers expose only the full catalog. */
+export async function getFlowPresetSummaries(): Promise<any[]> {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX + '/flows/presets/summary'
+  );
+  if (response.status === 404) return getFlowPresets();
+  if (!response.ok) throw new Error('Failed to fetch preset summaries');
+  const rows = await response.json();
+  if (!Array.isArray(rows)) throw new Error('Invalid preset catalog');
+  return rows.map(withSafeIcon);
+}
+
+export async function getFlowPreset(id: string): Promise<any> {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX + '/flows/presets/' + encodeURIComponent(id)
+  );
+  if (!response.ok) throw new Error('Failed to fetch preset');
+  const preset = await response.json();
+  if (preset?.id !== id) throw new Error('Invalid preset');
+  return withSafeIcon(preset);
+}
+
+export async function getFlowRepositoryProject(id: string): Promise<Project> {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX + '/projects/' + encodeURIComponent(id)
+  );
+  if (!response.ok) throw new Error('Failed to fetch repository project');
+  return response.json();
 }
 
 export async function getFlowPresets(): Promise<any[]> {

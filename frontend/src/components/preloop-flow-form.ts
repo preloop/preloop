@@ -1,3 +1,4 @@
+import { FlowScope } from '../utils/flow-scope';
 import '../table/table-pagination';
 import {
   LitElement,
@@ -23,7 +24,8 @@ import {
   uniqueFlowsById,
   listOrganizations,
   listProjects,
-  getFlowPresets,
+  getFlowPresetSummaries,
+  getFlowPreset,
   getUserProfile,
   updateRunnerConsent,
   type HarnessOption,
@@ -702,6 +704,8 @@ export class PreloopFlowForm extends LitElement {
     this.requestUpdate();
   }
 
+  @property({ attribute: false }) loadFlows = getAllFlowSummaries;
+
   /**
    * The account's agents when the host page has already read them (the
    * page reads the same list first). Null means the form asks itself.
@@ -824,11 +828,20 @@ export class PreloopFlowForm extends LitElement {
   @state()
   private customEventType = '';
 
-  @state()
-  private isPollingOrganizations = false;
-
-  @state()
-  private isPollingProjects = false;
+  @state() private orgStatus = 'ready';
+  @state() private projectStatus = 'ready';
+  @state() private catalogFailed = false;
+  @state() private failedPreset = '';
+  @state() private loadingPreset = false;
+  private presetGeneration = 0;
+  private readonly orgScope = new FlowScope<Organization>((rows, status) => {
+    this.organizations = rows;
+    this.orgStatus = status;
+  });
+  private readonly projectScope = new FlowScope<Project>((rows, status) => {
+    this.projects = rows;
+    this.projectStatus = status;
+  });
 
   @state()
   private presets: any[] = [];
@@ -893,10 +906,6 @@ export class PreloopFlowForm extends LitElement {
   @state()
   private isAddingAIModel = false;
 
-  private orgPollingInterval?: number;
-  private projectPollingInterval?: number;
-  private lastSyncedTriggerKey?: string;
-
   /**
    * The trigger as it was saved, keyed by flow id, so submit can tell a
    * trigger the user edited from one they never touched.
@@ -942,7 +951,7 @@ export class PreloopFlowForm extends LitElement {
       if (flowId && this.savedTrigger?.flowId !== flowId) {
         this.savedTrigger = { flowId, fingerprint: this.triggerFingerprint() };
       }
-      void this.syncTriggerStateFromFlow();
+      if (!this._loadingReferenceData) void this.syncTriggerStateFromFlow();
     }
   }
 
@@ -994,8 +1003,18 @@ export class PreloopFlowForm extends LitElement {
       'github-oauth-starting',
       this.handleGithubOauthStarting
     );
-    if (this.orgPollingInterval) clearInterval(this.orgPollingInterval);
-    if (this.projectPollingInterval) clearInterval(this.projectPollingInterval);
+    this.orgScope.stop();
+    this.projectScope.stop();
+    this.presetGeneration++;
+  }
+
+  private async loadCatalog(): Promise<void> {
+    this.catalogFailed = false;
+    try {
+      this.presets = await getFlowPresetSummaries();
+    } catch {
+      this.catalogFailed = true;
+    }
   }
 
   async loadReferenceData() {
@@ -1066,7 +1085,6 @@ export class PreloopFlowForm extends LitElement {
         tools,
         servers,
         agentsRes,
-        presets,
         runners,
         account,
         flowsResult,
@@ -1082,10 +1100,9 @@ export class PreloopFlowForm extends LitElement {
         this.prefetchedAgents
           ? Promise.resolve({ items: this.prefetchedAgents })
           : getAccountAgents({ limit: 100 }).catch(() => ({ items: [] })),
-        getFlowPresets().catch(() => []),
         getRunners().catch(() => []),
         getAccountOrganization().catch(() => null),
-        getAllFlowSummaries()
+        this.loadFlows()
           .then((result) => ({ ok: true as const, ...result }))
           .catch((error: unknown) => {
             console.error(
@@ -1096,6 +1113,9 @@ export class PreloopFlowForm extends LitElement {
           }),
         getFlowHarnessOptions().catch(() => [] as HarnessOption[]),
         getUserProfile().catch(() => null),
+        !this.flow.id || this.flow.source_preset_id
+          ? this.loadCatalog()
+          : undefined,
       ]);
 
       if (flowsResult.ok) {
@@ -1113,7 +1133,7 @@ export class PreloopFlowForm extends LitElement {
       this.availableTools = tools;
       this.mcpServers = servers;
       this.longRunningAgents = agentsRes.items || [];
-      this.presets = presets;
+      if (!this.isConnected) return;
       this.runners = runners;
       this.harnessOptions = harnessOptions;
       this.currentUserId = profile?.id ?? null;
@@ -1132,19 +1152,9 @@ export class PreloopFlowForm extends LitElement {
       // Check if preset_id URL parameter is present
       const urlParams = new URLSearchParams(window.location.search);
       const presetId = urlParams.get('preset_id');
-      if (presetId) {
-        const preset = this.presets.find((p) => p.id === presetId);
-        if (preset) {
-          await this.selectPreset(preset);
-          this.pickerSelectedId = preset.id;
-          this.pickerCollapsed = true;
-        } else {
-          this.pickerSelectedId = presetId;
-          this.pickerCollapsed = false;
-          this.capturePresetSnapshot();
-        }
-      } else {
-        this.capturePresetSnapshot();
+      this.capturePresetSnapshot();
+      if (presetId && !this.flow.id && !restoredFromOAuth) {
+        await this.applyPresetSelection(presetId);
       }
 
       // Check if agent_id URL parameter is present
@@ -1196,7 +1206,7 @@ export class PreloopFlowForm extends LitElement {
       }
 
       // Determine trigger type and load tracker scope data
-      await this.syncTriggerStateFromFlow(true);
+      await this.syncTriggerStateFromFlow();
 
       if (this.flowExecutionPath === 'persistent') {
         if (!this.targetAgentId && this.longRunningAgents.length > 0) {
@@ -1272,16 +1282,8 @@ export class PreloopFlowForm extends LitElement {
     `;
   }
 
-  private async syncTriggerStateFromFlow(force = false) {
-    const flowId = this.flow?.id;
+  private async syncTriggerStateFromFlow() {
     const source = this.flow?.trigger_event_source;
-    const orgId = this.flow?.trigger_organization_id;
-    const syncKey = `${flowId ?? 'new'}:${source ?? ''}:${orgId ?? ''}:${this.trackers.length}`;
-
-    if (!force && syncKey === this.lastSyncedTriggerKey) {
-      return;
-    }
-
     if (source === 'webhook') {
       this.triggerType = 'webhook';
     } else if (source === 'schedule') {
@@ -1294,38 +1296,49 @@ export class PreloopFlowForm extends LitElement {
       this.triggerType = 'webhook';
     }
 
-    if (this.triggerType === 'tracker' && source) {
-      const allOrgs = await listOrganizations().catch(() => []);
-      this.organizations = allOrgs.filter(
-        (org: any) => org.tracker_id === source
-      );
+    const tracker = this.triggerType === 'tracker' ? source : undefined;
+    await Promise.all([
+      this.loadOrganizations(tracker),
+      this.loadProjects(
+        tracker ? this.flow.trigger_organization_id : undefined
+      ),
+    ]);
+  }
 
-      if (this.organizations.length === 0) {
-        this.startPollingOrganizations(source);
-      } else if (this.orgPollingInterval) {
-        clearInterval(this.orgPollingInterval);
-        this.isPollingOrganizations = false;
-      }
+  private loadOrganizations(tracker?: string) {
+    return this.orgScope.load(tracker, async (id) =>
+      (await listOrganizations()).filter((org) => org.tracker_id === id)
+    );
+  }
 
-      if (this.flow.trigger_organization_id) {
-        const allProjs = await listProjects().catch(() => []);
-        this.projects = allProjs;
+  private loadProjects(org?: string) {
+    return this.projectScope.load(org, async (organizationId) =>
+      (await listProjects({ organizationId })).filter(
+        (row) => row.organization_id === organizationId
+      )
+    );
+  }
 
-        const orgProjects = allProjs.filter(
-          (project: any) =>
-            project.organization_id === this.flow.trigger_organization_id
-        );
-        if (orgProjects.length === 0) {
-          this.startPollingProjects(this.flow.trigger_organization_id);
-        } else if (this.projectPollingInterval) {
-          clearInterval(this.projectPollingInterval);
-          this.isPollingProjects = false;
-        }
-      }
-    }
-
-    this.lastSyncedTriggerKey = syncKey;
-    this.requestUpdate();
+  private renderScopeStatus(kind: 'Organizations' | 'Projects') {
+    const orgs = kind === 'Organizations';
+    const status = orgs ? this.orgStatus : this.projectStatus;
+    if (status === 'ready') return nothing;
+    if (status === 'loading')
+      return html`<small role="status"
+        >Waiting for ${kind.toLowerCase()} to sync…</small
+      >`;
+    return html`<div role="status">
+      ${status === 'failed' ? kind + ' could not be loaded.' : 'No ' + kind.toLowerCase() + ' found.'}
+      <sl-button
+        size="small"
+        variant="text"
+        @click=${() => {
+          (orgs ? this.orgScope : this.projectScope).stop();
+          void this.syncTriggerStateFromFlow();
+        }}
+        >Try again</sl-button
+      >
+    </div>`;
   }
 
   private updateModelSelectionForAgent() {
@@ -1446,6 +1459,7 @@ export class PreloopFlowForm extends LitElement {
       this.flow.trigger_event_source = undefined;
       this.flow.trigger_event_types = undefined;
     }
+    void this.syncTriggerStateFromFlow();
     this.requestUpdate();
   }
 
@@ -1459,14 +1473,7 @@ export class PreloopFlowForm extends LitElement {
     this.flow.trigger_organization_id = undefined;
     this.flow.trigger_project_ids = undefined;
 
-    const allOrgs = await listOrganizations().catch(() => []);
-    this.organizations = allOrgs.filter(
-      (org: any) => org.tracker_id === trackerId
-    );
-
-    if (this.organizations.length === 0) {
-      this.startPollingOrganizations(trackerId);
-    }
+    await this.syncTriggerStateFromFlow();
     this.requestUpdate();
   }
 
@@ -1475,44 +1482,8 @@ export class PreloopFlowForm extends LitElement {
     this.flow.trigger_organization_id = orgId;
     this.flow.trigger_project_ids = undefined;
 
-    const allProjs = await listProjects().catch(() => []);
-    this.projects = allProjs;
-
-    const orgProjects = allProjs.filter(
-      (p: any) => p.organization_id === orgId
-    );
-    if (orgProjects.length === 0) {
-      this.startPollingProjects(orgId);
-    }
+    await this.loadProjects(orgId);
     this.requestUpdate();
-  }
-
-  private startPollingOrganizations(trackerId: string) {
-    if (this.orgPollingInterval) clearInterval(this.orgPollingInterval);
-    this.isPollingOrganizations = true;
-    this.orgPollingInterval = window.setInterval(async () => {
-      const allOrgs = await listOrganizations().catch(() => []);
-      const orgs = allOrgs.filter((org: any) => org.tracker_id === trackerId);
-      if (orgs.length > 0) {
-        this.organizations = orgs;
-        this.isPollingOrganizations = false;
-        clearInterval(this.orgPollingInterval);
-      }
-    }, 2000);
-  }
-
-  private startPollingProjects(orgId: string) {
-    if (this.projectPollingInterval) clearInterval(this.projectPollingInterval);
-    this.isPollingProjects = true;
-    this.projectPollingInterval = window.setInterval(async () => {
-      const allProjs = await listProjects().catch(() => []);
-      const projs = allProjs.filter((p: any) => p.organization_id === orgId);
-      if (projs.length > 0) {
-        this.projects = allProjs;
-        this.isPollingProjects = false;
-        clearInterval(this.projectPollingInterval);
-      }
-    }, 2000);
   }
 
   private getEventOptions() {
@@ -2067,7 +2038,7 @@ export class PreloopFlowForm extends LitElement {
     e.preventDefault();
     // A second click while the parent is still saving must not create a
     // second flow.
-    if (this.isSaving) {
+    if (this.isSaving || this.loadingPreset) {
       return;
     }
     this.formError = null;
@@ -4010,16 +3981,7 @@ export class PreloopFlowForm extends LitElement {
 
     if (this.triggerType === 'tracker' && this.trackers.length > 0) {
       const newestTracker = this.trackers[this.trackers.length - 1];
-      this.flow.trigger_event_source = newestTracker.id;
-
-      const allOrganizations = await listOrganizations().catch(() => []);
-      this.organizations = allOrganizations.filter(
-        (org: any) => org.tracker_id === newestTracker.id
-      );
-
-      if (this.organizations.length === 0) {
-        this.startPollingOrganizations(newestTracker.id);
-      }
+      await this.handleTrackerChange({ target: { value: newestTracker.id } });
     }
     this.requestUpdate();
   }
@@ -4158,15 +4120,32 @@ export class PreloopFlowForm extends LitElement {
   }
 
   private handlePickerSelect(event: CustomEvent<{ presetId: string }>) {
-    const presetId = event.detail?.presetId;
+    this.requestPreset(event.detail?.presetId);
+  }
+
+  private async retryPreset(): Promise<void> {
+    const id = this.failedPreset;
+    if (this.catalogFailed || !this.presets.some((row) => row.id === id)) {
+      await this.loadCatalog();
+    }
+    if (!this.catalogFailed && id && id === this.failedPreset)
+      this.requestPreset(id);
+  }
+
+  private requestPreset(presetId: string): void {
     if (!presetId) {
       return;
     }
     if (presetId === this.pickerSelectedId) {
+      this.presetGeneration++;
+      this.loadingPreset = false;
+      this.failedPreset = '';
       this.pickerCollapsed = true;
       return;
     }
     if (this.hasPresetEdits()) {
+      this.presetGeneration++;
+      this.loadingPreset = false;
       this.pendingPresetId = presetId;
       this.replaceEditsOpen = true;
       return;
@@ -4232,17 +4211,42 @@ export class PreloopFlowForm extends LitElement {
   }
 
   private async applyPresetSelection(presetId: string) {
+    const generation = ++this.presetGeneration;
+    this.failedPreset = '';
+    this.loadingPreset = false;
     if (presetId === BLANK_PRESET_ID) {
       this.selectBlankFlow();
+      await this.syncTriggerStateFromFlow();
     } else {
-      const preset = this.presets.find((item) => item.id === presetId);
-      if (!preset) {
+      const summary = this.presets.find((item) => item.id === presetId);
+      if (!summary) {
+        this.failedPreset = presetId;
         return;
       }
-      await this.selectPreset(preset);
+      const before = this.formFingerprint();
+      this.loadingPreset = true;
+      try {
+        // A legacy server returns full rows, including prompt_template.
+        const preset =
+          'prompt_template' in summary
+            ? summary
+            : await getFlowPreset(presetId);
+        if (generation !== this.presetGeneration) return;
+        if (before !== this.formFingerprint()) {
+          this.pendingPresetId = presetId;
+          this.replaceEditsOpen = true;
+          return;
+        }
+        await this.selectPreset(preset);
+      } catch {
+        if (generation === this.presetGeneration) this.failedPreset = presetId;
+        return;
+      } finally {
+        if (generation === this.presetGeneration) this.loadingPreset = false;
+      }
     }
-    await this.syncTriggerStateFromFlow(true);
     await this.updateComplete;
+    if (generation !== this.presetGeneration) return;
     this.markSaved();
     this.pickerSelectedId = presetId;
     this.pickerCollapsed = true;
@@ -4310,8 +4314,10 @@ export class PreloopFlowForm extends LitElement {
     this.syncRoutingRulesFromConfig(preset.agent_config);
     this.syncLabelRulesFromConfig(preset.agent_config);
     this.sourcePresetId = preset.id;
+    const generation = this.presetGeneration;
     await this._autoPopulatePresetFields();
-    await this.syncTriggerStateFromFlow(true);
+    if (generation !== this.presetGeneration || !this.isConnected) return;
+    await this.syncTriggerStateFromFlow();
     await this.updateComplete;
     this.capturePresetSnapshot();
     this.markSaved();
@@ -4326,27 +4332,23 @@ export class PreloopFlowForm extends LitElement {
       const tracker = this.trackers[this.trackers.length - 1];
       this.flow.trigger_event_source = tracker.id;
 
-      const allOrganizations = await listOrganizations().catch(() => []);
-      this.organizations = allOrganizations.filter(
-        (org: any) => org.tracker_id === tracker.id
-      );
-
-      if (this.organizations.length > 0) {
-        const org = this.organizations[0];
+      const generation = this.presetGeneration;
+      await this.loadOrganizations(tracker.id);
+      if (generation !== this.presetGeneration || !this.isConnected) return;
+      if (this.flow.trigger_event_source !== tracker.id) return;
+      const org = this.organizations[0];
+      if (org && !this.flow.trigger_organization_id) {
         this.flow.trigger_organization_id = org.id;
-
-        const allProjects = await listProjects().catch(() => []);
-        this.projects = allProjects;
-        const orgProjects = allProjects.filter(
-          (proj: any) => proj.organization_id === org.id
-        );
-        if (orgProjects.length > 0) {
-          this.flow.trigger_project_ids = orgProjects.map(
-            (proj: any) => proj.id
+        await this.loadProjects(org.id);
+        if (generation !== this.presetGeneration || !this.isConnected) return;
+        if (
+          this.projects.length &&
+          this.flow.trigger_organization_id === org.id
+        ) {
+          this.flow.trigger_project_ids = this.projects.map(
+            (project) => project.id
           );
         }
-      } else {
-        this.startPollingOrganizations(tracker.id);
       }
     }
 
@@ -5368,6 +5370,19 @@ export class PreloopFlowForm extends LitElement {
       >
         ${this.renderReferenceListsWarning()}
         ${
+          this.catalogFailed || this.failedPreset
+            ? html`<sl-alert open variant="warning">
+                ${this.catalogFailed ? 'Could not load presets.' : 'Could not load this preset.'}
+                <sl-button
+                  size="small"
+                  variant="text"
+                  @click=${this.retryPreset}
+                  >Try again</sl-button
+                >
+              </sl-alert>`
+            : nothing
+        }
+        ${
           this.sourcePresetId && this.flow.is_enabled === false
             ? html`<sl-alert
                 variant="primary"
@@ -5382,6 +5397,7 @@ export class PreloopFlowForm extends LitElement {
         ${
           !this.flow.id
             ? html`
+                ${this.loadingPreset ? html`<p role="status">Loading preset…</p>` : nothing}
                 <preloop-flow-preset-picker
                   .presets=${this.presets}
                   .pageSize=${5}
@@ -5558,7 +5574,7 @@ export class PreloopFlowForm extends LitElement {
                         .value=${this.flow.trigger_organization_id || ''}
                         @sl-change=${this.handleOrganizationChange}
                         ?disabled=${
-                          this.isPollingOrganizations ||
+                          this.orgStatus === 'loading' ||
                           !this.flow.trigger_event_source
                         }
                       >
@@ -5570,6 +5586,7 @@ export class PreloopFlowForm extends LitElement {
                         )}
                       </sl-select>
 
+                      ${this.renderScopeStatus('Organizations')}
                       <sl-select
                         label="Projects (optional)"
                         help-text=${projectScopeHelp}
@@ -5598,6 +5615,7 @@ export class PreloopFlowForm extends LitElement {
                         )}
                       </sl-select>
 
+                      ${this.renderScopeStatus('Projects')}
                       <sl-select
                         label="Events"
                         data-field="events"
@@ -6308,7 +6326,12 @@ export class PreloopFlowForm extends LitElement {
           >
             Cancel
           </sl-button>
-          <sl-button type="submit" variant="primary" ?loading=${this.isSaving}>
+          <sl-button
+            type="submit"
+            variant="primary"
+            ?disabled=${this.loadingPreset}
+            ?loading=${this.isSaving}
+          >
             ${this.flow.id ? 'Save changes' : 'Create flow'}
           </sl-button>
         </div>

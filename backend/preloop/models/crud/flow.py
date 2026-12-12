@@ -609,6 +609,8 @@ class CRUDFlow(CRUDBase[models.Flow]):
         account_id: Union[str, UUID],
         skip: int = 0,
         limit: int = 100,
+        *,
+        summary: bool = False,
     ) -> List[models.Flow]:
         """
         Retrieve flow presets available to an account.
@@ -625,6 +627,21 @@ class CRUDFlow(CRUDBase[models.Flow]):
                 cast(self.model.account_id, String) == account_id_str,
             ),
         )
+        if summary:
+            query = query.options(
+                load_only(
+                    self.model.id,
+                    self.model.name,
+                    self.model.description,
+                    self.model.icon,
+                    self.model.account_id,
+                    self.model.source_preset_id,
+                    self.model.trigger_event_source,
+                    self.model.trigger_event_types,
+                    self.model.allowed_mcp_tools,
+                    self.model.git_clone_config,
+                )
+            )
         return query.offset(skip).limit(limit).all()
 
     def get_by_name_and_account(

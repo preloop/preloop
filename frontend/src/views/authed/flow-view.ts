@@ -34,9 +34,11 @@ import {
   getAIModels,
   listOrganizations,
   listProjects,
+  getFlowRepositoryProject,
   getAllTools,
   getMCPServers,
   getAccountAgents,
+  getAllFlowSummaries,
   previewFlowSchedule,
 } from '../../api';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
@@ -125,13 +127,37 @@ const REFERENCE_LIST_LABELS: Record<ReferenceList, string> = {
   projects: 'projects',
 };
 
-const REFERENCE_LIST_FETCHERS: Record<ReferenceList, () => Promise<any[]>> = {
+const REFERENCE_LIST_FETCHERS: Record<
+  ReferenceList,
+  (flow: Flow) => Promise<any[]>
+> = {
   trackers: () => getTrackers(),
   models: () => getAIModels(),
   tools: () => getAllTools(),
   mcpServers: () => getMCPServers(),
   organizations: () => listOrganizations(),
-  projects: () => listProjects(),
+  projects: async (flow) => {
+    const organizationId = flow.trigger_organization_id;
+    const projects =
+      organizationId && flow.trigger_project_ids?.length
+        ? await listProjects({ organizationId })
+        : [];
+    // Checkout repositories can belong to a different organization.
+    const extra = new Set<string>();
+    for (const repo of flow.git_clone_config?.repositories ?? []) {
+      if (
+        !repo.repository_url &&
+        repo.project_id &&
+        !projects.some((project) => project.id === repo.project_id)
+      ) {
+        extra.add(repo.project_id);
+      }
+    }
+    return [
+      ...projects,
+      ...(await Promise.all([...extra].map(getFlowRepositoryProject))),
+    ];
+  },
 };
 
 /** "Trackers", "Trackers and projects", "Trackers, models and projects". */
@@ -201,7 +227,7 @@ export class FlowView extends LitElement {
     this.isEditing = nextIsEditing;
 
     if (this.initialized && changed) {
-      void this.loadFlowData(new URLSearchParams(nextSearch));
+      void this.loadFlowData();
     }
   }
 
@@ -494,12 +520,6 @@ export class FlowView extends LitElement {
   private scheduleNextRuns: string[] = [];
 
   @state()
-  private isPollingOrganizations = false;
-
-  @state()
-  private isPollingProjects = false;
-
-  @state()
   private showTestRunModal = false;
 
   @state() private showConversationStart = false;
@@ -520,21 +540,12 @@ export class FlowView extends LitElement {
   @state()
   private testRunPlaceholders: Record<string, string> = {};
 
-  private organizationPollingInterval?: number;
-  private projectPollingInterval?: number;
   private unsubscribe?: () => void;
 
   disconnectedCallback() {
     super.disconnectedCallback();
     this.newWebhookSecret = null;
     ++this.flowLoadGeneration;
-    // Clean up polling intervals
-    if (this.organizationPollingInterval) {
-      clearInterval(this.organizationPollingInterval);
-    }
-    if (this.projectPollingInterval) {
-      clearInterval(this.projectPollingInterval);
-    }
     // Disconnect from WebSocket
     this.unsubscribe?.();
   }
@@ -562,13 +573,20 @@ export class FlowView extends LitElement {
       const urlParams = new URLSearchParams(window.location.search);
       this.isEditing = urlParams.get('edit') === 'true';
       this._routeSearch = window.location.search || '';
-      await this.loadFlowData(urlParams);
+      await this.loadFlowData();
     }
   }
 
   private flowLoadGeneration = 0;
 
-  private async loadFlowData(urlParams: URLSearchParams) {
+  // The callable picker and review grant need the same paged inventory.
+  // Limit reuse to one editor mount, including reloads of the same flow.
+  private editorFlows?: ReturnType<typeof getAllFlowSummaries>;
+  private readonly loadEditorFlows = () =>
+    (this.editorFlows ??= getAllFlowSummaries());
+
+  private async loadFlowData() {
+    this.editorFlows = undefined;
     const generation = ++this.flowLoadGeneration;
     this.newWebhookSecret = null;
     this.agentsLoaded = false;
@@ -578,7 +596,11 @@ export class FlowView extends LitElement {
     this.governanceOpened = false;
     this._formInstanceId += 1;
 
-    const presetId = urlParams.get('preset_id');
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    this.projects = [];
+    this.organizations = [];
+    this.recentExecutions = [];
 
     if (this.flowId) {
       this.isNew = false;
@@ -607,71 +629,59 @@ export class FlowView extends LitElement {
             ? 'schedule'
             : 'tracker';
 
-      void this.loadScheduleNextRuns();
-
-      void getFlowExecutions({ flowId: this.flowId, limit: 10 })
-        .then((executions) => {
-          if (generation !== this.flowLoadGeneration) return;
-          this.recentExecutions = executions
-            .sort(
-              (a: any, b: any) =>
-                parseUTCDate(b.start_time).getTime() -
-                parseUTCDate(a.start_time).getTime()
-            )
-            .slice(0, 10);
-        })
-        .catch((error) =>
-          console.error('Failed to load recent flow executions:', error)
-        );
-      void this.loadExecutionConversations(generation);
-
-      this._loadingReferenceData = true;
-      try {
-        // Tools and MCP servers only feed the editor.
-        if (!this.isEditing) {
-          this.availableTools = [];
-          this.mcpServers = [];
-        }
-        const failed = await this.loadReferenceLists(
-          REFERENCE_LISTS.filter(
-            (list) =>
-              this.isEditing || (list !== 'tools' && list !== 'mcpServers')
-          ),
-          generation
-        );
-        if (generation !== this.flowLoadGeneration) return;
-        this.referenceListsFailed = failed;
-      } finally {
-        this._loadingReferenceData = false;
-      }
-
-      if (this.triggerType === 'tracker' && this.flow.trigger_event_source) {
-        const trackerOrgs = (this.organizations || []).filter(
-          (org: any) => org.tracker_id === this.flow.trigger_event_source
-        );
-        if (trackerOrgs.length === 0 && this.flow.trigger_organization_id) {
-          this.startPollingOrganizations(this.flow.trigger_event_source);
-        }
-
-        if (this.flow.trigger_organization_id) {
-          const orgProjects = (this.projects || []).filter(
-            (proj: any) =>
-              proj.organization_id === this.flow.trigger_organization_id
+      if (!this.isEditing) {
+        void this.loadScheduleNextRuns();
+        void getFlowExecutions({ flowId: this.flowId, limit: 10 })
+          .then((executions) => {
+            if (generation !== this.flowLoadGeneration) return;
+            this.recentExecutions = executions
+              .sort(
+                (a: any, b: any) =>
+                  parseUTCDate(b.start_time).getTime() -
+                  parseUTCDate(a.start_time).getTime()
+              )
+              .slice(0, 10);
+          })
+          .catch((error) =>
+            console.error('Failed to load recent flow executions:', error)
           );
-          if (
-            orgProjects.length === 0 &&
-            this.flow.trigger_project_ids?.length
-          ) {
-            this.startPollingProjects(this.flow.trigger_organization_id);
-          }
+        void this.loadExecutionConversations(generation);
+
+        this._loadingReferenceData = true;
+        try {
+          const failed = await this.loadReferenceLists(
+            REFERENCE_LISTS.filter((list) => {
+              if (list === 'models') return Boolean(flow.ai_model_id);
+              if (list === 'organizations')
+                return Boolean(flow.trigger_organization_id);
+              if (list === 'projects')
+                return Boolean(
+                  flow.trigger_project_ids?.length ||
+                  flow.git_clone_config?.repositories?.some(
+                    (repo) => repo.project_id && !repo.repository_url
+                  )
+                );
+              if (list === 'trackers')
+                return (
+                  this.triggerType === 'tracker' ||
+                  Boolean(flow.git_clone_config?.repositories?.length)
+                );
+              return false;
+            }),
+            generation
+          );
+          if (generation !== this.flowLoadGeneration) return;
+          this.referenceListsFailed = failed;
+        } finally {
+          this._loadingReferenceData = false;
         }
+
+        this.connectToFlowUpdates();
       }
 
       if (!this.flow.allowed_mcp_servers?.includes('preloop-mcp')) {
         this.flow.allowed_mcp_servers = ['preloop-mcp'];
       }
-
-      this.connectToFlowUpdates();
     } else {
       this.isNew = true;
       this.flow = {
@@ -703,10 +713,6 @@ export class FlowView extends LitElement {
       console.error('Failed to load long-running agents', e);
     } finally {
       if (generation === this.flowLoadGeneration) this.flowReady = true;
-    }
-
-    if (presetId) {
-      // preset handling remains in preloop-flow-form loadReferenceData
     }
   }
 
@@ -996,9 +1002,23 @@ export class FlowView extends LitElement {
     await Promise.all(
       lists.map(async (list) => {
         try {
-          const items = await REFERENCE_LIST_FETCHERS[list]();
+          const items = await REFERENCE_LIST_FETCHERS[list](this.flow);
           if (generation === this.flowLoadGeneration) {
             this.assignReferenceList(list, items);
+            // Empty sync results are recoverable without a background poll.
+            if (
+              list === 'organizations' &&
+              this.flow.trigger_organization_id &&
+              !items.some((org) => org.id === this.flow.trigger_organization_id)
+            )
+              failed.add(list);
+            if (
+              list === 'projects' &&
+              this.flow.trigger_project_ids?.some(
+                (id) => !items.some((project) => project.id === id)
+              )
+            )
+              failed.add(list);
           }
         } catch (error) {
           console.error(
@@ -1058,7 +1078,7 @@ export class FlowView extends LitElement {
 
   /** Reloads the flow and its reference data after a failed load. */
   private retryLoad = () => {
-    void this.loadFlowData(new URLSearchParams(window.location.search));
+    void this.loadFlowData();
   };
 
   /** The page shown when the flow itself could not be loaded. */
@@ -1215,7 +1235,14 @@ export class FlowView extends LitElement {
         )}
         ?inheritsFromAgent=${this.flowRunsAsAgent()}
       ></flow-governance-card>
-      ${this.canEditFlows ? html`<flow-review-grant .flowId=${this.flowId}></flow-review-grant>` : nothing}`;
+      ${
+        this.canEditFlows
+          ? html`<flow-review-grant
+              .flowId=${this.flowId}
+              .loadFlows=${this.isEditing ? this.loadEditorFlows : getAllFlowSummaries}
+            ></flow-review-grant>`
+          : nothing
+      }`;
   }
 
   /** Employee flows run as a managed agent, whose settings fill gaps. */
@@ -1343,8 +1370,6 @@ export class FlowView extends LitElement {
               : nothing
           }
           ${this.renderFailingSince()}
-          <!-- Only flows that run the ci_health_report collector have a CI
-               health ledger; for every other flow the card stays hidden. -->
           <flow-ci-health-card
             .flowId=${this.flowId || ''}
           ></flow-ci-health-card>
@@ -2395,6 +2420,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
       () => html`
         <preloop-flow-form
           .flow=${this.flow}
+          .loadFlows=${this.loadEditorFlows}
           .prefetchedAgents=${this.agentsLoaded ? this.longRunningAgents : null}
           @flow-submit=${(e: CustomEvent) => {
             // Hand the save back so the form's button stays busy until the
@@ -2402,8 +2428,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
             const save = this.saveFlowFromForm(e);
             e.detail.waitUntil?.(save);
           }}
-          @flow-reload=${() =>
-            this.loadFlowData(new URLSearchParams(window.location.search))}
+          @flow-reload=${() => this.loadFlowData()}
           @flow-cancel=${() =>
             Router.go(
               this.isNew ? '/console/flows' : `/console/flows/${this.flowId}`
@@ -2540,104 +2565,6 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
       window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
     }
   }
-  startPollingOrganizations(trackerId: string) {
-    // Stop any existing polling
-    if (this.organizationPollingInterval) {
-      clearInterval(this.organizationPollingInterval);
-    }
-
-    this.isPollingOrganizations = true;
-    this.organizationPollingInterval = window.setInterval(async () => {
-      const allOrganizations = await listOrganizations();
-      const orgs = allOrganizations.filter(
-        (org: any) => org.tracker_id === trackerId
-      );
-
-      if (orgs.length > 0) {
-        this.organizations = orgs;
-        this.isPollingOrganizations = false;
-        if (this.organizationPollingInterval) {
-          clearInterval(this.organizationPollingInterval);
-          this.organizationPollingInterval = undefined;
-        }
-        this.requestUpdate();
-      }
-    }, 2000);
-  }
-
-  startPollingProjects(orgId: string) {
-    // Stop any existing polling
-    if (this.projectPollingInterval) {
-      clearInterval(this.projectPollingInterval);
-    }
-
-    this.isPollingProjects = true;
-    this.projectPollingInterval = window.setInterval(async () => {
-      const allProjects = await listProjects();
-      const orgProjects = allProjects.filter(
-        (proj: any) => proj.organization_id === orgId
-      );
-
-      if (orgProjects.length > 0) {
-        // Store all projects for git clone project selection
-        this.projects = allProjects;
-        this.isPollingProjects = false;
-        if (this.projectPollingInterval) {
-          clearInterval(this.projectPollingInterval);
-          this.projectPollingInterval = undefined;
-        }
-        this.requestUpdate();
-      }
-    }, 2000);
-  }
-
-  async handleTrackerChange(e: any) {
-    const trackerId = e.target.value;
-
-    // Handle special options
-    if (trackerId === 'add_new') {
-      // Navigate to trackers page - user can then click "Add tracker"
-      window.location.href = '/console/trackers';
-      return;
-    }
-
-    // Normal tracker selected
-    this.flow.trigger_event_source = trackerId;
-    this.flow.trigger_event_types = undefined; // Reset event types when tracker changes
-    this.flow.trigger_organization_id = undefined;
-    this.flow.trigger_project_ids = undefined;
-
-    const allOrganizations = await listOrganizations();
-    this.organizations = allOrganizations.filter(
-      (org: any) => org.tracker_id === trackerId
-    );
-
-    // Start polling if no organizations yet
-    if (this.organizations.length === 0) {
-      this.startPollingOrganizations(trackerId);
-    }
-
-    this.requestUpdate();
-  }
-
-  async handleOrganizationChange(e: any) {
-    const orgId = e.target.value;
-    this.flow.trigger_organization_id = orgId;
-    this.flow.trigger_project_ids = undefined;
-
-    // Load all projects (needed for git clone project selection)
-    const allProjects = await listProjects();
-    this.projects = allProjects;
-
-    // Start polling if no projects for this org yet
-    const orgProjects = allProjects.filter(
-      (proj: any) => proj.organization_id === orgId
-    );
-    if (orgProjects.length === 0) {
-      this.startPollingProjects(orgId);
-    }
-  }
-
   @state()
   private customEventType = '';
 
@@ -2913,135 +2840,6 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
           can then use it to trigger this flow from external services.
         </p>
       </div>
-    `;
-  }
-
-  private openAddTrackerDialog(): void {
-    Router.go('/console/trackers');
-  }
-
-  renderTrackerTriggerFields() {
-    // If no trackers, show add tracker button
-    if (this.trackers.length === 0) {
-      return html`
-        <div style="text-align: center; padding: var(--sl-spacing-2x-large);">
-          <p
-            style="margin-bottom: var(--sl-spacing-medium); color: var(--sl-color-neutral-600);"
-          >
-            You don't have any trackers configured yet.
-          </p>
-          <sl-button variant="primary" @click=${this.openAddTrackerDialog}>
-            <sl-icon slot="prefix" name="plus-lg"></sl-icon>
-            Add tracker
-          </sl-button>
-        </div>
-      `;
-    }
-
-    return html`
-      <div class="form-grid">
-        <sl-select
-          label="Tracker"
-          .value=${this.flow.trigger_event_source || ''}
-          @sl-change=${this.handleTrackerChange}
-        >
-          ${this.trackers.map(
-            (tracker) =>
-              html`<sl-option value=${tracker.id}>${tracker.name}</sl-option>`
-          )}
-        </sl-select>
-        <sl-select
-          label="Organization"
-          .value=${this.flow.trigger_organization_id || ''}
-          @sl-change=${this.handleOrganizationChange}
-          ?disabled=${
-            this.isPollingOrganizations || !this.flow.trigger_event_source
-          }
-        >
-          ${
-            this.isPollingOrganizations
-              ? html`<sl-option value="">
-                  <sl-spinner style="font-size: 1rem;"></sl-spinner>
-                  Loading organizations…
-                </sl-option>`
-              : this.organizations.length === 0 &&
-                  this.flow.trigger_organization_id
-                ? html`<sl-option value=${this.flow.trigger_organization_id}>
-                    ${this.flow.trigger_organization_id} (syncing...)
-                  </sl-option>`
-                : this.organizations.map(
-                    (org) =>
-                      html`<sl-option value=${org.id}>${org.name}</sl-option>`
-                  )
-          }
-        </sl-select>
-        <sl-select
-          label="Projects"
-          multiple
-          clearable
-          .value=${this.flow.trigger_project_ids || []}
-          @sl-change=${(e: any) => {
-            const values = Array.from(e.target.value || []) as string[];
-            this.flow.trigger_project_ids =
-              values.length > 0 ? values : undefined;
-            this.requestUpdate();
-          }}
-          ?disabled=${
-            this.isPollingProjects || !this.flow.trigger_organization_id
-          }
-          help-text="Select one or more projects, or leave empty for all projects in the organization"
-        >
-          ${
-            this.isPollingProjects
-              ? html`<sl-option value="">
-                  <sl-spinner style="font-size: 1rem;"></sl-spinner>
-                  Loading projects…
-                </sl-option>`
-              : (() => {
-                  // Filter projects by selected organization for trigger
-                  const orgProjects = this.projects.filter(
-                    (proj: any) =>
-                      proj.organization_id === this.flow.trigger_organization_id
-                  );
-                  return orgProjects.map(
-                    (proj: any) =>
-                      html`<sl-option value=${proj.id}>${proj.name}</sl-option>`
-                  );
-                })()
-          }
-        </sl-select>
-        <sl-select
-          label="Events"
-          multiple
-          .value=${this.flow.trigger_event_types || []}
-          @sl-change=${(e: any) => {
-            const values = Array.from(e.target.value || []) as string[];
-            this.flow.trigger_event_types =
-              values.length > 0 ? values : undefined;
-            this.requestUpdate();
-          }}
-          help-text="Select one or more events to trigger this flow"
-        >
-          ${this.getEventOptions().map(
-            (event) =>
-              html`<sl-option value=${event.value}>${event.name}</sl-option>`
-          )}
-          <sl-option value="other">Other</sl-option>
-        </sl-select>
-        ${
-          this.flow.trigger_event_types?.includes('other')
-            ? html`
-                <sl-input
-                  label="Custom Event"
-                  .value=${this.customEventType}
-                  @sl-input=${(e: any) => (this.customEventType = e.target.value)}
-                ></sl-input>
-              `
-            : ''
-        }
-      </div>
-
-      ${this.flow.trigger_event_source ? this.renderEventFilters() : ''}
     `;
   }
 
