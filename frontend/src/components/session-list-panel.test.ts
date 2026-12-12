@@ -587,7 +587,14 @@ describe('session selection tree', () => {
     ]);
     const root = panel.shadowRoot!;
     expect(root.textContent).to.contain('1 running');
-    expect(root.textContent).to.contain('Import the orchard catalog');
+    expect(root.textContent).not.to.contain('Import the orchard catalog');
+    panel.activeSessionId = 'parent';
+    panel.agentScoped = true;
+    await panel.updateComplete;
+    expect(root.querySelector('.subtitle')!.textContent).to.contain('catalog');
+    expect(root.querySelector('details')!.textContent).to.contain(
+      'Import the orchard catalog'
+    );
     expect(root.querySelectorAll('.session-select').length).to.equal(1);
     (root.querySelector('button[aria-expanded]') as HTMLElement).click();
     await panel.updateComplete;

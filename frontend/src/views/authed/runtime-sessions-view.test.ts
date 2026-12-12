@@ -1200,10 +1200,23 @@ describe('RuntimeSessionsView', () => {
   });
 
   it('shows only applied chips and loads conversations for the flow source', async () => {
+    const conversations = fetchStub.withArgs(
+      '/api/v1/flow-conversations?offset=0',
+      sinon.match.any
+    );
+    conversations.callsFake(
+      async () =>
+        new Response(
+          JSON.stringify([
+            { id: 'thread', state: 'waiting', flow_name: 'Review' },
+          ])
+        )
+    );
     const element = await fixture<RuntimeSessionsView>(
       html`<runtime-sessions-view></runtime-sessions-view>`
     );
     const root = element.shadowRoot!;
+    expect(conversations.called).to.be.false;
     expect(root.querySelector('flow-conversation-list')).not.to.exist;
     const view = element as any;
     await waitUntil(() => !view.loading);
@@ -1211,7 +1224,15 @@ describe('RuntimeSessionsView', () => {
     view.status = 'ended';
     view.sessionSourceType = 'flow_execution';
     await element.updateComplete;
-    expect(root.querySelector('flow-conversation-list')).to.exist;
+    await waitUntil(
+      () =>
+        !!root
+          .querySelector('flow-conversation-list')
+          ?.shadowRoot?.querySelector(
+            'a[href="/console/flow-conversations/thread/talk"]'
+          )
+    );
+    expect(conversations.calledOnce).to.be.true;
     expect(root.querySelectorAll('.filter-chip')).to.have.length(2);
     expect(
       root.querySelector('[data-testid="toggle-filters"]')!.textContent
@@ -1225,6 +1246,24 @@ describe('RuntimeSessionsView', () => {
     expect(view.status).to.equal('ended');
     expect(root.querySelector('flow-conversation-list')).not.to.exist;
     expect(root.querySelectorAll('.filter-chip')).to.have.length(1);
+  });
+
+  it('names the sort and exposes Clear filters when only ordering changed', async () => {
+    const element = await fixture<RuntimeSessionsView>(
+      html`<runtime-sessions-view></runtime-sessions-view>`
+    );
+    const view = element as any;
+    await waitUntil(() => !view.loading);
+    view.sort = 'requests';
+    await element.updateComplete;
+    const root = element.shadowRoot!;
+    expect(root.querySelector('.filter-chip')!.textContent).to.contain(
+      'Sort · Requests'
+    );
+    expect(root.querySelector('.filter-actions')!.hasAttribute('hidden')).to.be
+      .false;
+    await view.clearFilters();
+    expect(view.sort).to.equal('last_activity');
   });
 
   it('keeps filter widths and positions stable when Clear filters appears', async () => {

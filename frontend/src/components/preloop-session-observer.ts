@@ -4106,6 +4106,7 @@ export class PreloopSessionObserver extends LitElement {
                       .snippets=${this.foundSnippets}
                       .matchingTurns=${this.foundTurns}
                       .matchedIds=${this.searchQuery ? (this.foundSessions?.map((row) => row.id) ?? []) : []}
+                      .agentScoped=${this.scope === 'managed_agent'}
                       .sessions=${this.filteredSessions}
                       .activeSessionId=${this.activeSessionId}
                       .emptyText=${

@@ -360,6 +360,19 @@ export class RuntimeSessionsView extends LitElement {
          rules reach the selects and the Apply/Reset pair. They share one
          row with the search at 1440 instead of claiming 180px each and
          wrapping (#1689). */
+      .session-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      @media (max-width: 720px) {
+        .session-actions sl-button {
+          --sl-input-height-small: 44px;
+        }
+      }
+      .search-options[hidden] {
+        display: none;
+      }
       .search-options {
         display: flex;
         flex-wrap: wrap;
@@ -2223,7 +2236,12 @@ export class RuntimeSessionsView extends LitElement {
       });
     if (this.sort !== 'last_activity')
       active.push({
-        label: 'Sort · ' + this.sort + (this.isSearching ? ' (paused)' : ''),
+        label:
+          'Sort · ' +
+          { started: 'Started', cost: 'Cost', requests: 'Requests' }[
+            this.sort
+          ] +
+          (this.isSearching ? ' (paused)' : ''),
         clear: () => {
           this.sort = 'last_activity';
         },
@@ -2233,6 +2251,7 @@ export class RuntimeSessionsView extends LitElement {
 
   private hasActiveFilters(): boolean {
     return (
+      this.sort !== 'last_activity' ||
       this.selectedRange !== 'last-30' ||
       this.searchQuery !== '' ||
       this.sessionSourceType !== 'all' ||
@@ -3505,17 +3524,18 @@ export class RuntimeSessionsView extends LitElement {
           description="Search agent activity or replay a session."
           width="extra-wide"
         >
-          <sl-button slot="main-column" size="small" href="/console/sessions"
-            >Resume conversations</sl-button
-          >
-          <sl-button
-            slot="main-column"
-            class="new-runner-session"
-            size="small"
-            variant="primary"
-            @click=${() => void this.openNewSession()}
-            >New session</sl-button
-          >
+          <div slot="main-column" class="session-actions">
+            <sl-button size="small" href="/console/sessions"
+              >Resume conversations</sl-button
+            >
+            <sl-button
+              class="new-runner-session"
+              size="small"
+              variant="primary"
+              @click=${() => void this.openNewSession()}
+              >New session</sl-button
+            >
+          </div>
         </view-header>
 
         ${
@@ -3683,7 +3703,10 @@ export class RuntimeSessionsView extends LitElement {
                   >${this.sessionCountLabel}</span
                 >
               </list-toolbar>
-              <div class="list-chrome search-options">
+              <div
+                class="list-chrome search-options"
+                ?hidden=${!this.filtersOpen && !this.embeddingSettingsOpen && filters.length === 0}
+              >
                 ${filters.map(
                   ({ label, clear }) =>
                     html`<button
@@ -3699,21 +3722,21 @@ export class RuntimeSessionsView extends LitElement {
                     </button>`
                 )}
                 ${this.renderEmbeddingSettings()}
+                ${
+                  this.isPremium
+                    ? nothing
+                    : html`
+                        <button
+                          type="button"
+                          class="titles-upsell-hint list-chrome"
+                          @click=${this.openTitlesUpgrade}
+                        >
+                          Unlock AI titles for these sessions
+                        </button>
+                      `
+                }
               </div>
               ${this.sessionSourceType === 'flow_execution' ? html`<flow-conversation-list class="list-chrome"></flow-conversation-list>` : nothing}
-              ${
-                this.isPremium
-                  ? nothing
-                  : html`
-                      <button
-                        type="button"
-                        class="titles-upsell-hint list-chrome"
-                        @click=${this.openTitlesUpgrade}
-                      >
-                        Unlock AI titles for these sessions
-                      </button>
-                    `
-              }
               ${
                 this.error && this.sessions
                   ? html`
