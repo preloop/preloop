@@ -117,11 +117,12 @@ export class ConsoleHeader extends LitElement {
   private runnerNoticesEnabled = false;
   private runnerNoticeGeneration = 0;
   private pollingRunnerNotices = false;
+  private runnerNoticesForbidden = false;
   @state() private notificationPage = 0;
   private static readonly NOTICE_PAGE_SIZE = 10;
   private async refreshRunnerNotices(): Promise<void> {
     if (!this.runnerNoticesEnabled || !this.isConnected) return;
-    if (this.pollingRunnerNotices) return;
+    if (this.pollingRunnerNotices || this.runnerNoticesForbidden) return;
     this.pollingRunnerNotices = true;
     const generation = this.runnerNoticeGeneration;
     // Keep an answered menu steady during the 15-second background poll.
@@ -138,9 +139,12 @@ export class ConsoleHeader extends LitElement {
         ...this._userNotifications,
       ].slice(0, 100);
       this.noticesCheck = 'ready';
-    } catch {
-      if (this.isConnected && generation === this.runnerNoticeGeneration)
-        this.noticesCheck = 'failed';
+    } catch (error) {
+      if (!this.isConnected || generation !== this.runnerNoticeGeneration)
+        return;
+      this.runnerNoticesForbidden =
+        error instanceof api.ApiError && error.status === 403;
+      this.noticesCheck = this.runnerNoticesForbidden ? 'ready' : 'failed';
     } finally {
       if (generation === this.runnerNoticeGeneration)
         this.pollingRunnerNotices = false;
@@ -152,6 +156,7 @@ export class ConsoleHeader extends LitElement {
     this._user = null;
     this.runnerNoticeGeneration += 1;
     this.pollingRunnerNotices = false;
+    this.runnerNoticesForbidden = false;
     this._userNotifications = [];
     this.notificationPage = 0;
     if (this.runnerNoticesEnabled) this.noticesCheck = 'checking';
@@ -574,7 +579,9 @@ export class ConsoleHeader extends LitElement {
   `;
 
   private loadNoticeFeatures(): void {
+    this.runnerNoticesForbidden = false;
     this.noticesCheck = 'checking';
+    this.runnerNoticesEnabled = false;
     void api
       .getFeatures()
       .then((features) => {
@@ -737,6 +744,11 @@ export class ConsoleHeader extends LitElement {
       this.runsCheck = 'ready';
     } catch (error) {
       if (request !== this.runsRequest) return;
+      if (error instanceof api.ApiError && error.status === 403) {
+        this._runningExecutions = [];
+        this.runsCheck = 'ready';
+        return;
+      }
       this.runsCheck = 'failed';
       console.error('Failed to load running executions:', error);
     }
@@ -771,6 +783,14 @@ export class ConsoleHeader extends LitElement {
       if (this.pendingApprovalsRefreshTimer === undefined)
         this.approvalsCheck = 'ready';
     } catch (error) {
+      // A member without approval access has no list to check. A 401 can
+      // follow a transient token refresh failure and remains retryable.
+      if (error instanceof api.ApiError && error.status === 403) {
+        this._pendingApprovals = [];
+        this._pendingApprovalsLoaded = true;
+        this.approvalsCheck = 'ready';
+        return;
+      }
       this.approvalsCheck = 'failed';
       console.error('Failed to load pending approvals:', error);
     } finally {
@@ -1725,7 +1745,9 @@ export class ConsoleHeader extends LitElement {
     const checks = {
       approvals: this.approvalsCheck,
       'active runs': this.runsCheck,
-      'runner notifications': this.noticesCheck,
+      [this.runnerNoticesEnabled
+        ? 'runner notifications'
+        : 'notification settings']: this.noticesCheck,
     };
     const failed = Object.entries(checks)
       .filter(([, state]) => state === 'failed')
