@@ -12,7 +12,7 @@ license = { text = "Apache-2.0" }
 authors = [{ name = "Preloop" }]
 dependencies = [
   "aiohttp>=3.9",
-  "PyYAML>=6.0",
+  "PyYAML>=6.0.4",
   "preloop>=0.9.3",
 ]
 keywords = [
