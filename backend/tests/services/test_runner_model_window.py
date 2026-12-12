@@ -334,3 +334,80 @@ def test_gateway_records_runner_timings_with_dispatch_hop(
     # The next request starts with nothing recorded.
     service._begin_request_accounting()
     assert service._runner_timings is None
+
+
+@pytest.mark.asyncio
+async def test_scheduled_expiry_outranks_a_frame_landing_in_the_same_tick(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connection, send = _connection(monkeypatch)
+    start = await _start(connection, send)
+    connection.response({"request_id": "one", "data": "data: 1"})
+    await start
+    message = _message("next", batch=True)
+    pull = asyncio.create_task(connection._request(message))
+    await asyncio.sleep(0)
+    # The loop's expiry timer fires, then a frame wakes the blocked pull
+    # before the abort task has run.
+    connection._schedule_expiry("one")
+    connection.response({"request_id": "one", "data": "data: late"})
+    await pull
+    reply = _reply(message)
+    assert reply["error"] == "runner_proxy_timeout"
+    assert reply["timeout"] == "total"
+    assert not connection.active
+    await connection.close()
+
+
+@pytest.mark.asyncio
+async def test_disconnect_outranks_a_queued_frame(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connection, send = _connection(monkeypatch)
+    start = await _start(connection, send)
+    connection.response({"request_id": "one", "data": "data: 1"})
+    await start
+    message = _message("next", batch=True)
+    pull = asyncio.create_task(connection._request(message))
+    await asyncio.sleep(0)
+    connection.response({"request_id": "one", "data": "data: queued"})
+    await connection.close()
+    await pull
+    replies = [json.loads(call.args[0]) for call in message.respond.call_args_list]
+    assert replies and all(reply["error"] == "runner_offline" for reply in replies)
+
+
+@pytest.mark.asyncio
+async def test_batch_stops_at_the_byte_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(proxy, "MAX_BATCH_BYTES", 300)
+    connection, send = _connection(monkeypatch)
+    start = await _start(connection, send)
+    connection.response({"request_id": "one", "data": "data: 0"})
+    await start
+    for index in range(1, 6):
+        connection.response({"request_id": "one", "data": "data: " + "x" * 100})
+    message = _message("next", batch=True)
+    await connection._request(message)
+    frames = _reply(message)["frames"]
+    assert 1 < len(frames) < 5
+    assert len(json.dumps(frames)) <= 300 + 200
+    assert _sent(send)[-1]["credit"] == len(frames)
+    await connection.close()
+
+
+def test_window_overflow_reaches_the_client_as_its_own_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from preloop.services.model_gateway_errors import ModelGatewayAPIError
+
+    stream = proxy.RunnerModelStream(_model(), {"model": "example", "stream": True})
+    monkeypatch.setattr(
+        stream,
+        "_rpc",
+        AsyncMock(
+            return_value={"status": 502, "error": "runner_proxy_error", "done": True}
+        ),
+    )
+    with pytest.raises(ModelGatewayAPIError) as error:
+        next(stream)
+    assert error.value.code == "runner_proxy_error"

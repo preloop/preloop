@@ -188,7 +188,7 @@ def runner_model_subject(account_id: str, runner_id: str) -> str:
 
 
 class RunnerModelConnection:
-    """Bridge one socket to internal NATS RPC with one frame in flight per call."""
+    """Bridge one socket to internal NATS RPC, buffering a bounded frame window."""
 
     def __init__(
         self,
@@ -558,6 +558,11 @@ class RunnerModelConnection:
         if self.closed:
             return
         self.closed = True
+        offline = {"status": 503, "error": "runner_offline", "done": True}
+        for state in self.active.values():
+            # A pull already woken by a queued frame must not send it now.
+            if state.terminal is None:
+                state.terminal = offline
         for task in self.tasks:
             task.cancel()
         for future in self.pending.values():
@@ -747,6 +752,7 @@ class RunnerModelStream:
                 "runner_offline",
                 "runner_busy",
                 "runner_model_not_allowed",
+                "runner_proxy_error",
                 "runner_proxy_timeout",
                 "runner_frame_too_large",
                 "runner_response_limit",
