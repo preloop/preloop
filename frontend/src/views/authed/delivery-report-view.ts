@@ -19,6 +19,7 @@ import { triggerFlowExecution } from '../../api';
 import { formatRelativeTime, parseUTCDate } from '../../utils/date';
 import {
   collectionFailed,
+  failureLabel,
   denominators,
   flagLabel,
   periodLabel,
@@ -1204,7 +1205,7 @@ export class DeliveryReportView extends LitElement {
           >${detail.flow_name ?? 'Delivery Report'} ·
           ${runLabel(detail.window, detail.started_at)} ·
           ${this.time(detail.started_at)}
-          ${failed ? this.chip('neutral', 'FAILED') : nothing}</span
+          ${failed ? this.chip('neutral', failureLabel(detail)) : nothing}</span
         >
         <div slot="meta" class="header-actions">
           ${

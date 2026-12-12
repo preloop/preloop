@@ -18,10 +18,14 @@ export function collectionFailed(
   row: DeliveryReportRow | DeliveryReportDetail
 ): boolean {
   return (
-    row.status === 'FAILED' ||
+    ['FAILED', 'TIMEOUT', 'TIMED_OUT'].includes(row.status) ||
     row.report_status === 'error' ||
     ('report' in row && row.report.status === 'error')
   );
+}
+
+export function failureLabel(row: DeliveryReportRow): string {
+  return row.status === 'SUCCEEDED' ? 'FAILED' : row.status;
 }
 
 export interface VerdictChip {

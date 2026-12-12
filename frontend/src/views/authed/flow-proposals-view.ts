@@ -88,6 +88,13 @@ export class FlowProposalsView extends LitElement {
           this.loadFailure = 'denied';
           this.proposals = [];
           this.next = null;
+        } else if (status === 401) {
+          // A transient refresh failure returns the original 401. Leave
+          // explicit challenges and gateway errors to fetchWithAuth.
+          const body = await response.json().catch(() => null);
+          if (generation !== this.generation) return;
+          this.loadFailure =
+            body?.detail?.code || body?.error ? 'unavailable' : 'temporary';
         } else {
           this.loadFailure = [408, 429, 500, 502, 503, 504].includes(status)
             ? 'temporary'

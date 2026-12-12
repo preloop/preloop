@@ -106,6 +106,17 @@ describe('delivery-report-view', () => {
     expect(root.querySelector('.summary-strip, section')).to.equal(null);
   });
 
+  it('keeps timeout status and links the execution without a reason', async () => {
+    payload.status = 'TIMED_OUT';
+    const el = await fixture(
+      html`<delivery-report-view reportId="run-1"></delivery-report-view>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.querySelector('.notice a'));
+    expect(root.textContent).to.contain('TIMED_OUT');
+    expect(root.querySelector('.summary-strip, section')).to.equal(null);
+  });
+
   it('preserves zero counts after successful collection', async () => {
     payload.report = { status: 'success', summary: { shipped: 0, closed: 0 } };
     const root = (await mount()).shadowRoot!;
@@ -610,6 +621,7 @@ describe('delivery-reports-view', () => {
         row('failed', { ...zeros, status: 'FAILED' }),
         row('error', { ...zeros, report_status: 'error' }),
         row('success', zeros),
+        row('timeout', { ...zeros, status: 'TIMEOUT' }),
       ];
       fetchStub.callsFake(() =>
         Promise.resolve(json({ items, total: items.length }))
@@ -625,6 +637,8 @@ describe('delivery-reports-view', () => {
           rows[index].querySelector('.failure a')?.getAttribute('href')
         ).to.equal(`/console/delivery-reports/${id}`);
       }
+      expect(rows[3].textContent).to.contain('TIMEOUT');
+      expect(rows[3].textContent).to.contain('Unavailable');
       expect(rows[2].textContent).to.contain('$0.00');
       expect(rows[2].textContent).not.to.contain('Unavailable');
     });

@@ -6,6 +6,7 @@ describe('flow proposal review', () => {
   afterEach(() => {
     sinon.restore();
     localStorage.removeItem('accessToken');
+    localStorage.removeItem('refreshToken');
   });
 
   it('explains console access without offering a retry on 403', async () => {
@@ -35,6 +36,73 @@ describe('flow proposal review', () => {
     await waitUntil(() => root.querySelector('[role=alert]'));
     expect(root.querySelector('button')).to.equal(null);
     expect(root.textContent).not.to.contain('No pending proposals.');
+  });
+
+  it('allows retry after a transient refresh failure', async () => {
+    localStorage.setItem('accessToken', 'example-session');
+    localStorage.setItem('refreshToken', 'example-refresh');
+    sinon.stub(console, 'error');
+    const fetch = sinon.stub(window, 'fetch');
+    fetch.onFirstCall().resolves(new Response(null, { status: 401 }));
+    fetch.onSecondCall().resolves(new Response(null, { status: 429 }));
+    const view = await fixture(
+      html`<flow-proposals-view></flow-proposals-view>`
+    );
+    await waitUntil(() =>
+      view.shadowRoot!.querySelector('[role=alert] button')
+    );
+    expect(fetch.calledTwice).to.equal(true);
+    expect(localStorage.getItem('accessToken')).to.equal('example-session');
+  });
+
+  it('does not retry a refused challenge', async () => {
+    localStorage.setItem('accessToken', 'example-session');
+    sinon
+      .stub(window, 'fetch')
+      .resolves(
+        Response.json({ detail: { code: 'challenge_locked' } }, { status: 401 })
+      );
+    const view = await fixture(
+      html`<flow-proposals-view></flow-proposals-view>`
+    );
+    const root = view.shadowRoot!;
+    await waitUntil(() => root.querySelector('[role=alert]'));
+    expect(root.querySelector('button')).to.equal(null);
+  });
+
+  it('keeps the form usable after a decision is forbidden', async () => {
+    localStorage.setItem('accessToken', 'example-session');
+    const fetch = sinon.stub(window, 'fetch');
+    fetch.onFirstCall().resolves(
+      Response.json({
+        proposals: [
+          {
+            digest: 'example',
+            status: 'pending',
+            flow_name: 'Build report',
+            document: { diff: [], evidence: {} },
+          },
+        ],
+        next_after: null,
+      })
+    );
+    fetch.onSecondCall().resolves(new Response(null, { status: 403 }));
+    const view = await fixture(
+      html`<flow-proposals-view></flow-proposals-view>`
+    );
+    const root = view.shadowRoot!;
+    await waitUntil(() => root.querySelector('textarea'));
+    root.querySelector('textarea')!.value = 'Check build results.';
+    root.querySelector<HTMLButtonElement>('button[value="accept"]')!.click();
+    await waitUntil(() => root.querySelector('[role=alert]'));
+    expect(root.querySelector('[role=alert]')!.textContent).to.contain(
+      'edit_flows'
+    );
+    expect(root.querySelector('[role=alert] button')).to.equal(null);
+    expect(root.querySelectorAll('form button:enabled')).to.have.length(2);
+    expect(root.querySelector('textarea')!.value).to.equal(
+      'Check build results.'
+    );
   });
 
   it('retries temporary failures and clears the alert on success', async () => {

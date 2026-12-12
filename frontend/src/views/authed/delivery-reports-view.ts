@@ -11,6 +11,7 @@ import { formatRelativeTime, parseUTCDate } from '../../utils/date';
 import { formatUsd } from '../../utils/money';
 import {
   collectionFailed,
+  failureLabel,
   periodLabel,
   runLabel,
 } from '../../utils/delivery-report';
@@ -362,7 +363,7 @@ export class DeliveryReportsView extends LitElement {
     const failed = collectionFailed(row);
     if (!failed && row.status === 'SUCCEEDED') return nothing;
     return html`<sl-badge pill variant=${failed ? 'danger' : 'neutral'}
-      >${failed ? 'FAILED' : row.status}</sl-badge
+      >${failureLabel(row)}</sl-badge
     >`;
   }
 
