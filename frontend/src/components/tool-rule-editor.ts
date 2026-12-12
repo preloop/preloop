@@ -52,6 +52,8 @@ const TOOL_RULE_ACTIONS: ReadonlyArray<{
 ];
 
 export interface RuleFormData {
+  before_approval_rule_id?: string;
+  before_rule_action?: AccessRule['action'];
   action: 'allow' | 'deny' | 'require_approval';
   condition_expression: string | null;
   condition_type: 'simple' | 'cel';

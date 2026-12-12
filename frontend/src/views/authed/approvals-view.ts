@@ -1,3 +1,4 @@
+import '../../components/approval-call-rule';
 import { approvalRuleHref } from '../../utils/approval-question';
 import { testedArguments } from '../../utils/rule-words';
 import { approvalDecisionCause } from '../../utils/approvals';
@@ -2316,12 +2317,10 @@ export class ApprovalsView extends AuthedElement {
               </sl-badge>
               ${
                 ruleHref
-                  ? html` <a
-                      href=${ruleHref}
-                      @click=${(event: Event) => event.stopPropagation()}
-                    >
-                      Create a rule from this call
-                    </a>`
+                  ? html` <approval-call-rule
+                      .requestId=${request.id}
+                      .href=${ruleHref}
+                    ></approval-call-rule>`
                   : nothing
               }
               <repository-chip .toolArgs=${request.tool_args}></repository-chip>

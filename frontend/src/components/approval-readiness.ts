@@ -2,6 +2,7 @@ import { LitElement, css, html, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { fetchWithAuth } from '../api';
 import { REST_API_PREFIX } from '../api-path';
+import { formatCallDuration } from '../utils/duration';
 import { formatLocalDateTime } from '../utils/date';
 
 interface Readiness {
@@ -20,6 +21,7 @@ interface Readiness {
 /** Shared routing facts beside native mode controls and pending requests. */
 @customElement('approval-readiness')
 export class ApprovalReadiness extends LitElement {
+  @property({ type: Boolean }) routingSummary = false;
   @property({ type: Boolean }) compact = false;
   @property({ type: Boolean }) workflowPreview = false;
   @property() agentId = '';
@@ -139,6 +141,25 @@ export class ApprovalReadiness extends LitElement {
         This workflow is no longer available. Refresh the rules to see its
         current assignment.
       </p>`;
+    if (this.routingSummary) {
+      const deciders = data.deciders?.join(', ') || 'No eligible approvers';
+      let people = deciders;
+      if (data.external) people = 'External approval service';
+      else if (data.ai_fallback) {
+        people =
+          data.ai_fallback === 'escalate'
+            ? `AI reviewer, then ${deciders}`
+            : 'AI reviewer';
+      }
+      return html`<p>
+        <strong>${people}</strong> ·
+        ${
+          data.timeout_seconds
+            ? formatCallDuration(data.timeout_seconds * 1000) + ' to respond'
+            : 'No time limit reported'
+        }
+      </p>`;
+    }
     const details = html`
       ${data.issues?.map((issue) => html`<p class="issue" role="status">${issue}</p>`)}
       <p>

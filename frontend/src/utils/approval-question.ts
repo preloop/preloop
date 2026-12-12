@@ -87,6 +87,21 @@ function hookRuleTargetIssue(request: ApprovalRequest): string | null {
   return null;
 }
 
+/** Whether retained arguments can be used to draft and check a rule. */
+export function hasOriginalArguments(
+  args: Record<string, unknown> | null | undefined
+): boolean {
+  if (
+    !args ||
+    args._preloop_reference === true ||
+    '_preloop_sealed_args' in args ||
+    '_preloop_policy_held_args' in args
+  )
+    return false;
+  const stored = JSON.stringify(args);
+  return !stored.includes('[REDACTED:') && !stored.includes('***REDACTED***');
+}
+
 /** Link only calls whose stored payload contains the original arguments. */
 export function approvalRuleHref(request: ApprovalRequest): string | null {
   if (
@@ -100,16 +115,8 @@ export function approvalRuleHref(request: ApprovalRequest): string | null {
     request.rule_context?.reference_only ||
     request.rule_context?.tool_args_redacted ||
     request.rule_context?.has_held_content ||
-    !request.tool_args ||
-    request.tool_args._preloop_reference === true ||
-    '_preloop_sealed_args' in request.tool_args ||
-    '_preloop_policy_held_args' in request.tool_args
+    !hasOriginalArguments(request.tool_args)
   )
-    return null;
-  // Older records predate the storage flag. Their redaction tokens can
-  // occur inside a longer string, including inside nested argument values.
-  const stored = JSON.stringify(request.tool_args);
-  if (stored.includes('[REDACTED:') || stored.includes('***REDACTED***'))
     return null;
   return `/console/policies?from_approval=${encodeURIComponent(request.id)}`;
 }

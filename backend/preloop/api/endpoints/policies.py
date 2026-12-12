@@ -1932,6 +1932,7 @@ class PolicyRuleChange(BaseModel):
     """One rule of a tool a proposal adds or edits."""
 
     expression: str
+    condition_words: str = Field("", description="Condition alone, in words")
     action: str
     approval_workflow: Optional[str] = None
     new: bool = Field(..., description="True when the current policy lacks it")
