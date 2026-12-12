@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
 authors = [{ name = "Preloop" }]
 # Talks to the Skyvern REST API v1 (/api/v1/tasks/...) directly; no SDK.
-dependencies = ["httpx>=0.27,<1"]
+dependencies = ["httpx>=0.29.0,<1"]
 keywords = ["preloop", "skyvern", "browser-agents", "observability", "timeline"]
 
 [project.urls]
