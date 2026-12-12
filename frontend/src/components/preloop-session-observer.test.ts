@@ -938,6 +938,38 @@ describe('PreloopSessionObserver', () => {
       await el.updateComplete;
       expect(bar.getAttribute('aria-valuenow')).to.equal(value);
     }
+    const grid = bar.parentElement!;
+    expect(grid.style.getPropertyValue('--list-width').trim()).to.equal(
+      '440px'
+    );
+    const capture = sinon.stub(bar, 'setPointerCapture');
+    sinon.stub(bar, 'hasPointerCapture').returns(true);
+    bar.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 7 }));
+    expect(capture.calledOnceWith(7)).to.be.true;
+    for (const [x, width] of [
+      [100, 340],
+      [385, 385],
+      [600, 440],
+    ]) {
+      const clientX =
+        grid.getBoundingClientRect().left + bar.offsetWidth / 2 + x;
+      bar.dispatchEvent(
+        new PointerEvent('pointermove', { pointerId: 7, clientX })
+      );
+      await el.updateComplete;
+      expect(grid.style.getPropertyValue('--list-width').trim()).to.equal(
+        width + 'px'
+      );
+    }
+    bar.dispatchEvent(new PointerEvent('pointerup', { pointerId: 7 }));
+    const modes = root.querySelectorAll<HTMLButtonElement>(
+      '.session-modes button'
+    );
+    expect(modes[1].getAttribute('aria-pressed')).to.equal('true');
+    modes[0].click();
+    await el.updateComplete;
+    expect(modes[0].getAttribute('aria-pressed')).to.equal('true');
+    expect(modes[1].getAttribute('aria-pressed')).to.equal('false');
     expect(root.querySelector('[data-session-family]')).not.to.exist;
     expect(root.querySelector('.analysis-tools')!.textContent).to.contain(
       'Replay'
@@ -981,6 +1013,9 @@ describe('PreloopSessionObserver', () => {
     expect(
       el.shadowRoot!.querySelectorAll('a[href$="sessionId=parent"]')
     ).to.have.length(1);
+    expect(nav.querySelector('summary')!.textContent).to.contain(
+      'Parent: Parent task'
+    );
     expect(nav.textContent).to.contain('Parent:');
     expect(nav.textContent).to.contain('Sibling:');
     expect(nav.textContent).to.contain('Subagent:');
@@ -1118,7 +1153,9 @@ describe('PreloopSessionObserver', () => {
       }
     );
     const replayButton = Array.from(
-      el.shadowRoot?.querySelectorAll('sl-button') || []
+      el.shadowRoot?.querySelectorAll<HTMLElement>(
+        'sl-button, .session-modes button'
+      ) || []
     ).find((button) => button.textContent?.trim() === 'Replay');
     expect(replayButton).to.exist;
     replayButton!.click();
@@ -1141,7 +1178,9 @@ describe('PreloopSessionObserver', () => {
       timeout: 3000,
     });
     const replayButton = Array.from(
-      el.shadowRoot?.querySelectorAll('sl-button') || []
+      el.shadowRoot?.querySelectorAll<HTMLElement>(
+        'sl-button, .session-modes button'
+      ) || []
     ).find((button) => button.textContent?.trim() === 'Replay');
     expect(replayButton).to.exist;
     replayButton!.click();
@@ -1229,7 +1268,9 @@ describe('PreloopSessionObserver', () => {
     );
 
     const requestsButton = Array.from(
-      el.shadowRoot?.querySelectorAll('sl-button') || []
+      el.shadowRoot?.querySelectorAll<HTMLElement>(
+        'sl-button, .session-modes button'
+      ) || []
     ).find((button) => button.textContent?.trim().startsWith('Usage log'));
     expect(requestsButton).to.exist;
     requestsButton!.click();
@@ -1778,9 +1819,11 @@ describe('PreloopSessionObserver', () => {
         { timeout: 3000 }
       );
       const findTab = (label: string) =>
-        Array.from(el.shadowRoot?.querySelectorAll('sl-button') || []).find(
-          (button) => button.textContent?.trim() === label
-        );
+        Array.from(
+          el.shadowRoot?.querySelectorAll<HTMLElement>(
+            'sl-button, .session-modes button'
+          ) || []
+        ).find((button) => button.textContent?.trim() === label);
 
       findTab('Replay')!.click();
       await el.updateComplete;
@@ -1969,7 +2012,9 @@ describe('PreloopSessionObserver', () => {
         { timeout: 3000 }
       );
       const labels = Array.from(
-        el.shadowRoot?.querySelectorAll('sl-button') || []
+        el.shadowRoot?.querySelectorAll<HTMLElement>(
+          'sl-button, .session-modes button'
+        ) || []
       ).map((button) => button.textContent?.trim());
       expect(labels).to.include('Conversation');
       expect(labels).to.not.include('Chat');

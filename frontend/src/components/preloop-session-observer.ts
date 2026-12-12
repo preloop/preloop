@@ -139,6 +139,11 @@ type EventPageState = {
 
 /** Smallest height of the full-layout panel (the Sessions page). */
 const FULL_LAYOUT_MIN_HEIGHT_PX = 560;
+const MIN_LIST_WIDTH_PX = 340;
+const MAX_LIST_WIDTH_PX = 440;
+const LIST_WIDTH_STEP_PX = 10;
+const clampListWidth = (width: number) =>
+  Math.max(MIN_LIST_WIDTH_PX, Math.min(MAX_LIST_WIDTH_PX, Math.round(width)));
 /** App header plus the page padding above and below the panel. */
 const FULL_LAYOUT_CHROME_PX = 120;
 const EVENT_PAGE_SIZE = 25;
@@ -1018,6 +1023,44 @@ export class PreloopSessionObserver extends LitElement {
        * 1440, and space-between would strand the leftover buttons at opposite
        * ends of the second line.
        */
+      .session-modes {
+        display: inline-flex;
+        flex-wrap: wrap;
+        gap: 2px;
+      }
+      .session-modes button {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-height: 32px;
+        padding: 4px 10px;
+        border: 1px solid var(--sl-color-neutral-300);
+        border-radius: var(--sl-border-radius-small);
+        color: var(--sl-color-neutral-800);
+        background: var(--sl-color-neutral-0);
+        font: inherit;
+        font-size: var(--console-text-meta, 13px);
+        cursor: pointer;
+      }
+      .session-modes button:hover {
+        border-color: var(--console-link-color);
+      }
+      .session-modes button:focus-visible {
+        outline: 2px solid var(--console-link-color);
+        outline-offset: 2px;
+      }
+      .session-modes button[aria-pressed='true'] {
+        color: var(--console-link-color);
+        background: var(--console-selected-tint);
+        border-color: currentColor;
+        font-weight: 600;
+      }
+      @media (max-width: 720px) {
+        .session-modes button,
+        .analysis-tools summary {
+          min-height: 44px;
+        }
+      }
       .mode-row {
         justify-content: flex-end;
       }
@@ -2930,25 +2973,21 @@ export class PreloopSessionObserver extends LitElement {
     tabs: PreloopSessionObserver['replayModeTabs'],
     label: string
   ) {
-    return html` <sl-button-group label=${label}>
+    return html`<div class="session-modes" role="group" aria-label=${label}>
       ${tabs.map(
-        (tab) => html`
-          <sl-button
-            size="small"
+        (tab) =>
+          html`<button
+            type="button"
             aria-pressed=${String(this.replayMode === tab.mode && !this.requestsView)}
-            variant=${this.replayMode === tab.mode ? 'primary' : 'default'}
-            @click=${() => this.setReplayMode(tab.mode)}
+            @click=${() => {
+              this.requestsView = false;
+              this.setReplayMode(tab.mode);
+            }}
           >
-            ${
-              tab.icon
-                ? html`<sl-icon slot="prefix" name=${tab.icon}></sl-icon>`
-                : nothing
-            }
-            ${tab.label}
-          </sl-button>
-        `
+            ${tab.icon ? html`<sl-icon aria-hidden="true" name=${tab.icon}></sl-icon>` : nothing}${tab.label}
+          </button>`
       )}
-    </sl-button-group>`;
+    </div>`;
   }
 
   private get replayModeTabs(): Array<{
@@ -3408,14 +3447,14 @@ export class PreloopSessionObserver extends LitElement {
 
   private resizeList(event: KeyboardEvent): void {
     const next: Record<string, number> = {
-      ArrowLeft: this.listWidth - 10,
-      ArrowRight: this.listWidth + 10,
-      Home: 340,
-      End: 440,
+      ArrowLeft: this.listWidth - LIST_WIDTH_STEP_PX,
+      ArrowRight: this.listWidth + LIST_WIDTH_STEP_PX,
+      Home: MIN_LIST_WIDTH_PX,
+      End: MAX_LIST_WIDTH_PX,
     };
     if (!Number.isFinite(next[event.key])) return;
     event.preventDefault();
-    this.listWidth = Math.max(340, Math.min(440, next[event.key]));
+    this.listWidth = clampListWidth(next[event.key]);
   }
 
   private renderListDivider() {
@@ -3424,8 +3463,8 @@ export class PreloopSessionObserver extends LitElement {
       role="separator"
       aria-label="Session list width"
       aria-orientation="vertical"
-      aria-valuemin="340"
-      aria-valuemax="440"
+      aria-valuemin=${MIN_LIST_WIDTH_PX}
+      aria-valuemax=${MAX_LIST_WIDTH_PX}
       aria-valuenow=${this.listWidth}
       tabindex="0"
       @keydown=${this.resizeList}
@@ -3442,7 +3481,7 @@ export class PreloopSessionObserver extends LitElement {
           event.clientX -
           divider.parentElement!.getBoundingClientRect().left -
           divider.offsetWidth / 2;
-        this.listWidth = Math.max(340, Math.min(440, Math.round(x)));
+        this.listWidth = clampListWidth(x);
       }}
     ></div>`;
   }
@@ -3462,12 +3501,14 @@ export class PreloopSessionObserver extends LitElement {
       : null;
     const role = session.subagentRole || session.spawnLabel;
     return html`<details data-session-family>
-      <summary>Related sessions (${rows.length + (parentId ? 1 : 0)})</summary>
+      <summary>
+        ${parentId ? html`<span data-session-lineage>Subagent${role ? ` · ${role}` : ''} · Parent: ${parent?.title || parentId.slice(0, 8)}</span> · ` : nothing}
+        Related sessions (${rows.length + (parentId ? 1 : 0)})
+      </summary>
       <nav aria-label="Related sessions">
         ${
           parentId
-            ? html`<div data-session-lineage>
-                Subagent${role ? ` · ${role}` : ''}
+            ? html`<div>
                 <a
                   data-parent-session
                   href=${`/console/runtime-sessions?sessionId=${encodeURIComponent(parentId)}`}
