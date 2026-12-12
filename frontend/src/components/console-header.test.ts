@@ -123,10 +123,8 @@ describe('console-header user menu trigger', () => {
 });
 
 /**
- * The bell's empty state. "No notifications" over an amber strip saying
- * "2 need attention" is two true sentences that read as a contradiction, so
- * the empty state names what is empty and repeats the attention counts the
- * Overview or the Attention page published.
+ * Only unread notification rows put a red number on the bell.
+ * Published findings and live approval counts belong on the Attention link.
  */
 describe('console-header notification button', () => {
   let restoreFetch: () => void;
@@ -173,21 +171,16 @@ describe('console-header notification button', () => {
   });
 
   it('keeps the badge on the corner of the smaller button', async () => {
-    // A pending approval is what puts a count on the bell.
-    restoreFetch();
-    restoreFetch = stubFetch(() => [
+    el['_userNotifications'] = [
       {
-        id: 'ar-1',
-        tool_name: 'write_file',
-        tool_args: {},
-        status: 'pending',
-        requested_at: new Date().toISOString(),
-        expires_at: new Date(Date.now() + 600_000).toISOString(),
-        execution_id: 'exec-1',
+        id: 'notice',
+        type: 'system',
+        title: 'Update',
+        message: '',
+        created_at: new Date().toISOString(),
+        read: false,
       },
-    ]);
-    el = await fixture<ConsoleHeader>(html`<console-header></console-header>`);
-    await el.updateComplete;
+    ];
     await waitUntil(
       () => !!el.shadowRoot?.querySelector('.notification-badge'),
       'badge never appeared'
@@ -234,11 +227,101 @@ describe('console-header bell empty state', () => {
     );
   }
 
+  it('omits unavailable approvals and runs for a restricted member without offering retry', async () => {
+    invalidateApiCaches();
+    const respond = window.fetch;
+    const restricted: string[] = [];
+    window.fetch = async (input, init) => {
+      const url = new URL(String(input), location.origin);
+      if (url.pathname.endsWith('/features'))
+        return Response.json({ features: { runner_sharing: true } });
+      if (
+        url.pathname.endsWith('/runner-notices') ||
+        url.pathname.endsWith('/approval-requests') ||
+        url.pathname.endsWith('/flows/executions')
+      ) {
+        restricted.push(url.pathname);
+        return new Response('{}', { status: 403 });
+      }
+      return respond(input, init);
+    };
+    const el = await fixture<ConsoleHeader>(
+      html`<console-header></console-header>`
+    );
+    await waitUntil(() => !!el.shadowRoot!.querySelector('.empty-state'));
+    await el['refreshRunnerNotices']();
+    expect(restricted).to.have.members([
+      '/api/v1/runner-notices',
+      '/api/v1/approval-requests',
+      '/api/v1/flows/executions',
+    ]);
+    expect(dropdownText(el)).not.to.contain('Retry');
+    expect(el.shadowRoot!.querySelector('[role=alert]')).not.to.exist;
+  });
+
+  it('names a failed settings check before runner sharing is known', async () => {
+    invalidateApiCaches();
+    const respond = window.fetch;
+    let settings = 0;
+    let notices = 0;
+    window.fetch = async (input, init) => {
+      if (String(input).includes('/features') && ++settings === 1)
+        return new Response('{}', { status: 503 });
+      if (String(input).includes('/runner-notices')) notices++;
+      return respond(input, init);
+    };
+    const el = await fixture<ConsoleHeader>(
+      html`<console-header></console-header>`
+    );
+    await waitUntil(() => !!el.shadowRoot!.querySelector('[role=alert]'));
+    expect(dropdownText(el)).to.contain(
+      'Could not check notification settings'
+    );
+    expect(dropdownText(el)).not.to.contain('runner notifications');
+    el.shadowRoot!.querySelector<HTMLElement>(
+      '[role=alert] sl-button'
+    )!.click();
+    await waitUntil(() => !!el.shadowRoot!.querySelector('.empty-state'));
+    expect(settings).to.equal(2);
+    expect(notices).to.equal(0);
+  });
+
+  it('keeps the bell honest during a delayed check and retries only the failed source', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let runs = 0;
+    let approvals = 0;
+    const respond = window.fetch;
+    window.fetch = async (input, init) => {
+      if (String(input).includes('/flows/executions')) runs++;
+      if (String(input).includes('/approval-requests') && ++approvals === 1) {
+        await gate;
+        return new Response('{}', { status: 500 });
+      }
+      return respond(input, init);
+    };
+    const el = await fixture<ConsoleHeader>(
+      html`<console-header></console-header>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => approvals === 1 && runs === 1);
+    expect(dropdownText(el)).to.contain('Checking notifications');
+    expect(root.querySelector('.empty-state')).not.to.exist;
+    release();
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(dropdownText(el)).to.contain('Could not check approvals');
+    expect(root.querySelector('.empty-state')).not.to.exist;
+    root.querySelector<HTMLElement>('[role=alert] sl-button')!.click();
+    await waitUntil(() => !!root.querySelector('.empty-state'));
+    expect(approvals).to.equal(2);
+    expect(runs).to.equal(1);
+  });
+
   it('says what is empty when nothing needs attention', async () => {
     const el = await fixture<ConsoleHeader>(
       html`<console-header></console-header>`
     );
-    await el.updateComplete;
+    await waitUntil(() => !!el.shadowRoot!.querySelector('.empty-state'));
 
     const text = dropdownText(el);
     expect(text).to.contain('No new notifications');
@@ -274,18 +357,15 @@ describe('console-header bell empty state', () => {
     const el = await fixture<ConsoleHeader>(
       html`<console-header></console-header>`
     );
-    await el.updateComplete;
+    await waitUntil(() => !!el.shadowRoot!.querySelector('.empty-state'));
 
-    expect(dropdownText(el)).to.contain(
-      '2 items need attention: 1 flow, 1 pricing'
-    );
-    expect(dropdownText(el)).to.contain(
-      "Needs attention tracks items separately from this session's notifications."
-    );
-    expect(dropdownText(el)).not.to.contain('Open findings');
+    expect(
+      el.shadowRoot!.querySelector('.attention-link')?.getAttribute('title')
+    ).to.equal('2 items need attention: 1 flow, 1 pricing question');
+    expect(dropdownText(el)).not.to.contain('2 items need attention');
   });
 
-  it('explains why durable extension findings can coexist with an empty session feed', async () => {
+  it('links durable findings separately from an empty session feed', async () => {
     publishAttentionSummary([
       {
         id: 'extension:finding-1',
@@ -302,30 +382,28 @@ describe('console-header bell empty state', () => {
     const el = await fixture<ConsoleHeader>(
       html`<console-header></console-header>`
     );
-    await el.updateComplete;
+    await waitUntil(() => !!el.shadowRoot!.querySelector('.empty-state'));
     const text = dropdownText(el);
     expect(text).to.contain('No new notifications this session');
-    expect(text).to.contain(
-      "Needs attention tracks items separately from this session's notifications."
-    );
-    expect(text).to.contain('1 item needs attention: 1 extension');
     expect(
-      el.shadowRoot!.querySelector('.notification-badge')?.textContent?.trim()
+      el.shadowRoot!.querySelector('.attention-count')?.textContent?.trim()
     ).to.equal('1');
-    expect(el.shadowRoot!.querySelector('a[href="/console/attention"]')).to
-      .exist;
+    expect(el.shadowRoot!.querySelector('.notification-badge')).not.to.exist;
+    expect(
+      el.shadowRoot!.querySelector('.attention-link[href="/console/attention"]')
+    ).to.exist;
   });
 
   it('follows a summary published while the header is on screen', async () => {
     const el = await fixture<ConsoleHeader>(
       html`<console-header></console-header>`
     );
-    await el.updateComplete;
+    await waitUntil(() => !!el.shadowRoot!.querySelector('.empty-state'));
 
     publishAttentionSummary([
       {
         id: 'approval:approval-1',
-        kind: 'approval',
+        kind: 'flow',
         severity: 'critical',
         title: 'read_file',
         detail: 'waiting on you',
@@ -337,7 +415,9 @@ describe('console-header bell empty state', () => {
     ]);
     await el.updateComplete;
 
-    expect(dropdownText(el)).to.contain('1 item needs attention: 1 approval');
+    expect(
+      el.shadowRoot!.querySelector('.attention-link')?.getAttribute('title')
+    ).to.equal('1 item needs attention: 1 flow');
   });
 });
 
@@ -470,7 +550,7 @@ describe('console-header bell approvals', () => {
 
   function badge(el: ConsoleHeader): string | undefined {
     return el
-      .shadowRoot!.querySelector('.notification-badge')
+      .shadowRoot!.querySelector('.attention-count')
       ?.textContent?.trim();
   }
 
@@ -846,7 +926,7 @@ describe('console-header bell approvals', () => {
     expect(el.shadowRoot!.querySelectorAll('.approval-item').length).to.equal(
       1
     );
-    expect(el.shadowRoot!.querySelector('.notification-badge')).to.exist;
+    expect(el.shadowRoot!.querySelector('.attention-count')).to.exist;
 
     // Nothing arrives when an approval times out, so the only thing between a
     // dead request and the badge is the filter on read.
@@ -860,7 +940,7 @@ describe('console-header bell approvals', () => {
     expect(el.shadowRoot!.querySelectorAll('.approval-item').length).to.equal(
       0
     );
-    expect(el.shadowRoot!.querySelector('.notification-badge')).to.not.exist;
+    expect(el.shadowRoot!.querySelector('.attention-count')).to.not.exist;
   });
 
   it('links "View all" to the approvals page with a real href', async () => {
@@ -1157,7 +1237,7 @@ describe('console-header approval deadlines', () => {
 
   function badge(): string | undefined {
     return el
-      .shadowRoot!.querySelector('.notification-badge')
+      .shadowRoot!.querySelector('.attention-count')
       ?.textContent?.trim();
   }
 
@@ -1323,6 +1403,23 @@ describe('console-header approval deadlines', () => {
     expect(approvalReads).to.equal(1);
   });
 
+  it('opens promptly during socket startup and cancels the fallback', async () => {
+    sinon
+      .stub(unifiedWebSocketManager, 'getState')
+      .returns(ConnectionState.CONNECTING);
+    el = await fixture<ConsoleHeader>(html`<console-header></console-header>`);
+    const dropdown = el
+      .shadowRoot!.querySelector('.notification-button')!
+      .closest('sl-dropdown')!;
+    expect(approvalReads).to.equal(0);
+    dropdown.dispatchEvent(new CustomEvent('sl-show'));
+    dropdown.dispatchEvent(new CustomEvent('sl-show'));
+    await clock.tickAsync(1);
+    await flushApprovalReads(1);
+    await clock.tickAsync(INITIAL_LIVE_COUNTS_FALLBACK_MS);
+    expect(approvalReads).to.equal(1);
+  });
+
   it('falls back to a direct read when the socket never connects', async () => {
     sinon
       .stub(unifiedWebSocketManager, 'getState')
@@ -1425,6 +1522,10 @@ describe('console-header in-flight executions', () => {
     // /console/flow-executions was never a route; it fell through to the
     // full-page 404 outside the console chrome.
     expect(link.getAttribute('href')).to.equal('/console/flows/executions');
+    expect(el.shadowRoot!.querySelectorAll('.execution-item').length).to.equal(
+      10
+    );
+    expect(el.shadowRoot!.querySelector('.notification-badge')).not.to.exist;
   });
 
   it('opens a running execution from the keyboard', async () => {
@@ -1553,6 +1654,45 @@ describe('console-header system notifications', () => {
     expect(urls.some((url) => url.includes('notification'))).to.equal(false);
   });
 
+  it('keeps runner polling quiet, preserves rows on failure and avoids overlapping polls', async () => {
+    const el = await fixture<ConsoleHeader>(
+      html`<console-header></console-header>`
+    );
+    await waitUntil(() => !!el.shadowRoot!.querySelector('.empty-state'));
+    systemListeners[0]({
+      type: 'role_changed',
+      id: 'local',
+      title: 'Role updated',
+    });
+    el['runnerNoticesEnabled'] = true;
+    const respond = window.fetch;
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    window.fetch = async (input, init) => {
+      if (String(input).includes('/runner-notices')) {
+        calls++;
+        await gate;
+        return new Response('{}', { status: 500 });
+      }
+      return respond(input, init);
+    };
+    const first = el['refreshRunnerNotices']();
+    const second = el['refreshRunnerNotices']();
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('.bell-status')).not.to.exist;
+    release();
+    await Promise.all([first, second]);
+    await el.updateComplete;
+    expect(calls).to.equal(1);
+    expect(el.shadowRoot!.textContent).to.contain(
+      'Could not check runner notifications'
+    );
+    expect(
+      el.shadowRoot!.querySelector('.notification-item')?.textContent
+    ).to.contain('Role updated');
+  });
+
   it('loads owner runner notices into the bell and deduplicates refreshes', async () => {
     const el = await fixture<ConsoleHeader>(
       html`<console-header></console-header>`
@@ -1585,6 +1725,42 @@ describe('console-header system notifications', () => {
     } finally {
       window.fetch = previous;
     }
+  });
+
+  it('makes every counted notification reachable beyond five and decrements on read', async () => {
+    const el = await fixture<ConsoleHeader>(
+      html`<console-header></console-header>`
+    );
+    for (let i = 0; i < 27; i++) {
+      systemListeners[0]({
+        type: 'role_changed',
+        id: String(i),
+        title: 'Updated',
+      });
+    }
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    const badge = () =>
+      root.querySelector('.notification-badge')?.textContent?.trim();
+    expect(badge()).to.equal('27');
+    expect(root.querySelectorAll('.notification-item').length).to.equal(10);
+    const older = root.querySelector<HTMLElement>(
+      '.notice-pages sl-button:last-child'
+    )!;
+    older.click();
+    await el.updateComplete;
+    older.click();
+    await el.updateComplete;
+    const rows = root.querySelectorAll<HTMLElement>(
+      '.notification-item.unread'
+    );
+    expect(rows.length).to.equal(7);
+    rows[6].click();
+    await el.updateComplete;
+    expect(badge()).to.equal('26');
+    expect(root.querySelectorAll('.notification-item.unread').length).to.equal(
+      6
+    );
   });
 
   it('adds an unread notification for an account event without logging it', async () => {
