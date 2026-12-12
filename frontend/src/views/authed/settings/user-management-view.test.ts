@@ -122,6 +122,39 @@ describe('UserManagementView', () => {
     document.querySelectorAll('sl-alert').forEach((alert) => alert.remove());
   });
 
+  it('leads with users and shows grant guidance below the inventory for managers', async () => {
+    fetchStub = createFetchStub({
+      users: [sampleUser],
+      advancedRoles: true,
+      permissions: ['manage_users', 'view_users'],
+    });
+    const el = await fixture<UserManagementView>(
+      html`<user-management-view></user-management-view>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.querySelector('.artifact-policy summary'));
+    expect(
+      root.querySelector('.table-card ~ .artifact-policy details:not([open])')
+    ).to.exist;
+    expect(root.querySelector('tbody tr')).to.exist;
+    expect(
+      root.querySelector('a[href="/console/settings/invitations?tab=accepted"]')
+    ).to.exist;
+  });
+
+  it('keeps management guidance hidden from a viewer', async () => {
+    fetchStub = createFetchStub({
+      users: [sampleUser],
+      advancedRoles: true,
+      permissions: ['view_users'],
+    });
+    const el = await fixture<UserManagementView>(
+      html`<user-management-view></user-management-view>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('tbody tr'));
+    expect(el.shadowRoot!.querySelector('.artifact-policy')).to.equal(null);
+  });
+
   it('shows the not-available message when feature is disabled', async () => {
     fetchStub = createFetchStub({ featureEnabled: false });
     const element = (await fixture(
@@ -758,6 +791,11 @@ describe('UserManagementView subaccount access', () => {
     expect(listed.map((li) => li.getAttribute('data-id'))).to.eql(['grant-1']);
     expect(listed[0].textContent).to.contain('North');
 
+    const preview = dialog.shadowRoot!.querySelector('.scope-preview')!;
+    expect(preview.textContent).to.contain(
+      'All current and future subaccounts'
+    );
+    expect(preview.textContent).to.contain('North');
     const grant = [...dialog.shadowRoot!.querySelectorAll('sl-button')].find(
       (b) => b.textContent?.trim() === 'Grant access'
     ) as HTMLElement;
