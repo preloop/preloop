@@ -1,3 +1,4 @@
+import '@shoelace-style/shoelace/dist/components/visually-hidden/visually-hidden.js';
 import { historyStateForNavigation } from '../../utils/in-app-history';
 import {
   customDates,
@@ -1578,7 +1579,7 @@ export class ApiUsageView extends LitElement {
             <div class="breakdown-secondary">
               ${model.provider_name || 'Unknown provider'}
             </div>
-            ${model.model_alias ? html`<sl-button size="small" @click=${() => this.setScope({ ...this.scope, model: model.model_alias!, provider: model.provider_name ?? undefined })}>Captured requests</sl-button>` : nothing}
+            ${model.model_alias ? html`<sl-button size="small" @click=${() => this.setScope({ ...this.scope, model: model.model_alias!, provider: model.provider_name ?? undefined })}>Captured requests<sl-visually-hidden> for ${model.model_alias}${model.provider_name ? ' · ' + model.provider_name : ''}</sl-visually-hidden></sl-button>` : nothing}
           </div>`,
       },
       {

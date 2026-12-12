@@ -623,6 +623,12 @@ describe('ApiUsageView', () => {
 
     const content = element.shadowRoot?.textContent || '';
 
+    const names = Array.from(
+      element.shadowRoot!.querySelectorAll('sl-button sl-visually-hidden'),
+      (node) => node.textContent?.trim()
+    );
+    expect(names).to.include('for openai/gpt-5 · OpenAI');
+    expect(new Set(names).size).to.equal(2);
     expect(content).to.contain('Requests · 30d');
     expect(content).to.contain('42');
     expect(content).to.contain('$3.46');

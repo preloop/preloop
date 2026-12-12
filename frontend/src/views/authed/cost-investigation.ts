@@ -11,12 +11,15 @@ export type RequestScope = {
   flow?: string;
 };
 
+const SCOPE_KEYS = ['model', 'provider', 'agent', 'flow'] as const;
+
 export function requestScope(): RequestScope {
   const params = new URLSearchParams(location.search);
   return Object.fromEntries(
-    ['model', 'provider', 'agent', 'flow']
-      .filter((key) => params.get(key))
-      .map((key) => [key, params.get(key)])
+    SCOPE_KEYS.filter((key) => params.get(key)).map((key) => [
+      key,
+      params.get(key),
+    ])
   );
 }
 
@@ -26,7 +29,11 @@ export function investigationClock(): Date {
   const now = ceilToMinute();
   if (!value || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:00\.000Z$/.test(value)) return now;
   const date = new Date(value);
-  return date <= now && date.getUTCFullYear() >= 1970 ? date : now;
+  return date <= now &&
+    date.getUTCFullYear() >= 1970 &&
+    date.toISOString() === value
+    ? date
+    : now;
 }
 
 /** Carry only supported filters. Never put captured text or a search in a link. */
@@ -50,8 +57,10 @@ export function investigationHref(
     params.set('as_of', clock.toISOString());
   }
   if (tab) params.set('tab', tab);
-  for (const [key, value] of Object.entries(scope))
+  for (const key of SCOPE_KEYS) {
+    const value = scope[key];
     if (value) params.set(key, value);
+  }
   return '/console/cost/' + view + '?' + params;
 }
 

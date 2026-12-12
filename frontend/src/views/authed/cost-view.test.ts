@@ -427,6 +427,15 @@ describe('CostView', () => {
           token_usage: summary.token_usage,
           excerpt: 'excluded',
         },
+        ...['a', 'b'].map((id) => ({
+          key: 'principal:' + JSON.stringify(['runtime', id]),
+          name: 'Worker',
+          agent_id: null,
+          flow_id: null,
+          request_count: 1,
+          estimated_cost: 1,
+          token_usage: summary.token_usage,
+        })),
       ],
     };
     const el = await fixture<CostView>(html`<cost-view></cost-view>`);
@@ -439,6 +448,13 @@ describe('CostView', () => {
         '[data-export-attribution]'
       )!.click();
       const report = JSON.parse(await (blob.firstCall.args[0] as Blob).text());
+      expect(
+        report.attribution.map((row: { key: string }) => row.key)
+      ).to.deep.equal([
+        'agent:1',
+        'principal:["runtime","a"]',
+        'principal:["runtime","b"]',
+      ]);
       expect(report.attribution[0].estimated_cost_usd).to.equal(3);
       expect(report.attribution[0]).not.to.have.property('excerpt');
       expect(report).not.to.have.property('budget');

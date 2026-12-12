@@ -3903,6 +3903,7 @@ export class CostView extends AuthedElement {
       period_start: this.currentPeriod.startDate,
       period_end: this.currentPeriod.endDate,
       attribution: rows.map((row) => ({
+        key: row.key,
         name: row.name,
         agent_id: row.agent_id,
         flow_id: row.flow_id,
