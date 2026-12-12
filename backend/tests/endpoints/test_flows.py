@@ -4267,6 +4267,11 @@ async def test_read_preset_visibility(
     """Global and own presets are selectable. Other flows stay private."""
     crud = mocker.patch.object(flows, "crud_flow")
     row = MagicMock(id=uuid.uuid4(), is_preset=True)
+    row.name = "SBOM Verify"
+    row.source_preset_id = None
+    supports = mocker.patch(
+        "preloop.flow_presets.supports_persistent_for_slug", return_value=True
+    )
     crud.get.return_value = row
     for account_id in (None, mock_account.account_id):
         row.account_id = account_id
@@ -4278,6 +4283,10 @@ async def test_read_preset_visibility(
             )
             is row
         )
+        assert row.supports_persistent is True
+        supports.assert_called_with("sbom-verify")
+        if account_id is None:
+            assert row.slug == "sbom-verify"
     for account_id, is_preset in (
         (uuid.uuid4(), True),
         (mock_account.account_id, False),
@@ -4291,3 +4300,31 @@ async def test_read_preset_visibility(
                 )
             )
         assert exc.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_read_preset_renamed_copy(
+    mock_account: Account, mocker: MockerFixture
+) -> None:
+    """A renamed copy inherits compatibility without gaining a catalog slug."""
+    crud = mocker.patch.object(flows, "crud_flow")
+    source = MagicMock(id=uuid.uuid4(), is_preset=True, account_id=None)
+    source.name = "SBOM Verify"
+    copy = MagicMock(
+        id=uuid.uuid4(),
+        is_preset=True,
+        account_id=mock_account.account_id,
+        source_preset_id=source.id,
+        slug=None,
+    )
+    copy.name = "Custom scan"
+    crud.get.side_effect = [copy, source]
+    mocker.patch(
+        "preloop.flow_presets.supports_persistent_for_slug",
+        side_effect=lambda slug: slug == "sbom-verify",
+    )
+    result = await maybe_await(
+        flows.read_preset(preset_id=copy.id, db=MagicMock(), current_user=mock_account)
+    )
+    assert result.supports_persistent is True
+    assert result.slug is None

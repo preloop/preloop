@@ -35,8 +35,6 @@ import {
   listOrganizations,
   listProjects,
   getFlowRepositoryProject,
-  getAllTools,
-  getMCPServers,
   getAccountAgents,
   getAllFlowSummaries,
   previewFlowSchedule,
@@ -83,11 +81,6 @@ import type { ResourceAction } from '../../components/resource-actions.ts';
 import { actionsFor } from '../../actions';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import consoleStyles from '../../styles/console-styles.css?inline';
-import {
-  getTrackerEventOptions,
-  trackerHasIssuePriority,
-  trackerHasMilestones,
-} from '../../constants/tracker-event-types';
 import type { Flow } from '../../types';
 import { consoleDialogStyles } from '../../styles/console-dialog';
 import '../../components/capability-extension';
@@ -110,8 +103,6 @@ import '../../components/view-header';
 const REFERENCE_LISTS = [
   'trackers',
   'models',
-  'tools',
-  'mcpServers',
   'organizations',
   'projects',
 ] as const;
@@ -121,8 +112,6 @@ type ReferenceList = (typeof REFERENCE_LISTS)[number];
 const REFERENCE_LIST_LABELS: Record<ReferenceList, string> = {
   trackers: 'trackers',
   models: 'models',
-  tools: 'tools',
-  mcpServers: 'MCP servers',
   organizations: 'organizations',
   projects: 'projects',
 };
@@ -133,8 +122,6 @@ const REFERENCE_LIST_FETCHERS: Record<
 > = {
   trackers: () => getTrackers(),
   models: () => getAIModels(),
-  tools: () => getAllTools(),
-  mcpServers: () => getMCPServers(),
   organizations: () => listOrganizations(),
   projects: async (flow) => {
     const organizationId = flow.trigger_organization_id;
@@ -153,10 +140,13 @@ const REFERENCE_LIST_FETCHERS: Record<
         extra.add(repo.project_id);
       }
     }
-    return [
-      ...projects,
-      ...(await Promise.all([...extra].map(getFlowRepositoryProject))),
-    ];
+    const lookups = await Promise.allSettled(
+      [...extra].map(getFlowRepositoryProject)
+    );
+    for (const result of lookups) {
+      if (result.status === 'fulfilled') projects.push(result.value);
+    }
+    return projects;
   },
 };
 
@@ -486,12 +476,6 @@ export class FlowView extends LitElement {
 
   @state()
   private models: any[] = [];
-
-  @state()
-  private mcpServers: any[] = [];
-
-  @state()
-  private availableTools: any[] = [];
 
   @state()
   private organizations: any[] = [];
@@ -1014,9 +998,15 @@ export class FlowView extends LitElement {
               failed.add(list);
             if (
               list === 'projects' &&
-              this.flow.trigger_project_ids?.some(
+              (this.flow.trigger_project_ids?.some(
                 (id) => !items.some((project) => project.id === id)
-              )
+              ) ||
+                this.flow.git_clone_config?.repositories?.some(
+                  (repo) =>
+                    repo.project_id &&
+                    !repo.repository_url &&
+                    !items.some((project) => project.id === repo.project_id)
+                ))
             )
               failed.add(list);
           }
@@ -1039,12 +1029,6 @@ export class FlowView extends LitElement {
         break;
       case 'models':
         this.models = items;
-        break;
-      case 'tools':
-        this.availableTools = items;
-        break;
-      case 'mcpServers':
-        this.mcpServers = items;
         break;
       case 'organizations':
         this.organizations = items;
@@ -2565,191 +2549,6 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
       window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
     }
   }
-  @state()
-  private customEventType = '';
-
-  @state()
-  private filtersExpanded = false;
-
-  getEventOptions() {
-    const tracker = this.trackers.find(
-      (t) => t.id === this.flow.trigger_event_source
-    );
-    if (!tracker) return [];
-    return getTrackerEventOptions(tracker.tracker_type);
-  }
-
-  handleEventChange(e: any) {
-    const values = Array.from(e.target.value || []) as string[];
-    this.flow.trigger_event_types = values.length > 0 ? values : undefined;
-    if (!values.includes('other')) {
-      this.customEventType = '';
-    }
-    this.requestUpdate();
-  }
-
-  getDefaultSelectedTools(): { server_name: string; tool_name: string }[] {
-    return [];
-  }
-
-  renderToolSelection() {
-    if (this._loadingReferenceData || this.availableTools.length === 0) {
-      return html`
-        <div
-          style="display: flex; align-items: center; gap: var(--sl-spacing-small); padding: var(--sl-spacing-medium); color: var(--console-meta-color);"
-        >
-          <sl-spinner style="font-size: 1rem;"></sl-spinner>
-          Loading tools…
-        </div>
-      `;
-    }
-
-    // Group tools by source
-    const builtinTools = this.availableTools.filter(
-      (tool) => tool.source === 'builtin'
-    );
-    const supportedBuiltinTools = builtinTools.filter(
-      (tool) => tool.is_supported !== false
-    );
-    const mcpTools = this.availableTools.filter(
-      (tool) => tool.source === 'mcp'
-    );
-
-    return html`
-      <div>
-        ${
-          builtinTools.length > 0
-            ? html`
-                <div style="margin-bottom: 1.5rem;">
-                  <h4
-                    style="margin-bottom: 0.75rem; font-size: var(--console-text-body); color: var(--sl-color-neutral-700); font-weight: 600;"
-                  >
-                    Built-in tools
-                  </h4>
-                  <div
-                    style="display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 0.75rem;"
-                  >
-                    ${supportedBuiltinTools.map(
-                      (tool) => html`
-                        <sl-checkbox
-                          .checked=${this.isToolSelected(
-                            'preloop-mcp',
-                            tool.name
-                          )}
-                          @sl-change=${(e: any) =>
-                            this.handleToolToggle(
-                              'preloop-mcp',
-                              tool.name,
-                              e.target.checked
-                            )}
-                          ?disabled=${
-                            !tool.is_enabled || tool.is_supported === false
-                          }
-                        >
-                          ${tool.name}
-                          ${
-                            !tool.is_enabled
-                              ? html`<sl-badge variant="neutral" size="small"
-                                  >Disabled</sl-badge
-                                >`
-                              : ''
-                          }
-                        </sl-checkbox>
-                      `
-                    )}
-                  </div>
-                </div>
-              `
-            : ''
-        }
-        ${
-          mcpTools.length > 0
-            ? html`
-                <div>
-                  <h4
-                    style="margin-bottom: 0.75rem; font-size: var(--console-text-body); color: var(--sl-color-neutral-700); font-weight: 600;"
-                  >
-                    MCP server tools
-                  </h4>
-                  <div
-                    style="display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 0.75rem;"
-                  >
-                    ${mcpTools.map(
-                      (tool) => html`
-                        <sl-checkbox
-                          .checked=${this.isToolSelected(
-                            'preloop-mcp',
-                            tool.name
-                          )}
-                          @sl-change=${(e: any) =>
-                            this.handleToolToggle(
-                              'preloop-mcp',
-                              tool.name,
-                              e.target.checked
-                            )}
-                          ?disabled=${
-                            !tool.is_enabled || tool.is_supported === false
-                          }
-                        >
-                          ${tool.name}
-                          <sl-badge class="chip" variant="neutral" pill
-                            >${tool.source_name}</sl-badge
-                          >
-                          ${
-                            tool.is_supported === false
-                              ? html`<sl-badge variant="warning" size="small"
-                                  >Unsupported</sl-badge
-                                >`
-                              : ''
-                          }
-                          ${
-                            !tool.is_enabled
-                              ? html`<sl-badge variant="neutral" size="small"
-                                  >Disabled</sl-badge
-                                >`
-                              : ''
-                          }
-                        </sl-checkbox>
-                      `
-                    )}
-                  </div>
-                </div>
-              `
-            : ''
-        }
-      </div>
-    `;
-  }
-
-  isToolSelected(serverName: string, toolName: string): boolean {
-    if (!this.flow.allowed_mcp_tools) return false;
-    return this.flow.allowed_mcp_tools.some(
-      (tool) => tool.server_name === serverName && tool.tool_name === toolName
-    );
-  }
-
-  handleToolToggle(serverName: string, toolName: string, checked: boolean) {
-    if (!this.flow.allowed_mcp_tools) {
-      this.flow.allowed_mcp_tools = [];
-    }
-
-    if (checked) {
-      // Add tool
-      this.flow.allowed_mcp_tools.push({
-        server_name: serverName,
-        tool_name: toolName,
-      });
-    } else {
-      // Remove tool
-      this.flow.allowed_mcp_tools = this.flow.allowed_mcp_tools.filter(
-        (tool) =>
-          !(tool.server_name === serverName && tool.tool_name === toolName)
-      );
-    }
-
-    this.requestUpdate();
-  }
-
   getModelName(modelId: string): string {
     const model = this.models.find((m: any) => m.id === modelId);
     return model?.name || modelId;
@@ -2839,436 +2638,6 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
           After saving, rotate the webhook secret to get a URL shown once. You
           can then use it to trigger this flow from external services.
         </p>
-      </div>
-    `;
-  }
-
-  renderEventFilters() {
-    if (!this.flow.trigger_config) {
-      this.flow.trigger_config = {};
-    }
-
-    const tracker = this.trackers.find(
-      (t) => t.id === this.flow.trigger_event_source
-    );
-    if (!tracker) return '';
-
-    // Check if any filters are defined
-    const hasFilters =
-      this.flow.trigger_config &&
-      Object.keys(this.flow.trigger_config).length > 0;
-
-    // Show filters if expanded or if any filter is already defined
-    const showFilters = this.filtersExpanded || hasFilters;
-
-    // Determine if this is a PR/MR event
-    const eventTypes = this.flow.trigger_event_types || [];
-    const isMREvent = eventTypes.some(
-      (et) => et?.includes('merge_request') || et?.includes('pull_request')
-    );
-
-    return html`
-      <div style="margin-top: 1.5rem;">
-        <div
-          style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem;"
-        >
-          <label style="font-weight: 500;">
-            Event Filters (Optional)
-            <span style="font-weight: 400; color: var(--sl-color-neutral-600);">
-              - Only trigger when conditions match
-            </span>
-          </label>
-          ${
-            !showFilters
-              ? html`
-                  <sl-button
-                    size="small"
-                    @click=${() => (this.filtersExpanded = true)}
-                  >
-                    <sl-icon slot="prefix" name="plus-circle"></sl-icon>
-                    Add Filters
-                  </sl-button>
-                `
-              : html`
-                  <sl-button
-                    size="small"
-                    variant="text"
-                    @click=${() => (this.filtersExpanded = false)}
-                  >
-                    <sl-icon slot="prefix" name="dash-circle"></sl-icon>
-                    Hide Filters
-                  </sl-button>
-                `
-          }
-        </div>
-
-        ${
-          showFilters
-            ? html`
-                <div class="form-grid">
-                  <!-- Author/Creator filter -->
-                  <sl-input
-                    label="Created By (username)"
-                    placeholder="e.g., octocat, admin@example.com"
-                    .value=${this.flow.trigger_config?.author || ''}
-                    @sl-input=${(e: any) => {
-                      if (!this.flow.trigger_config)
-                        this.flow.trigger_config = {};
-                      const value = e.target.value.trim();
-                      if (value) {
-                        this.flow.trigger_config.author = value;
-                      } else {
-                        delete this.flow.trigger_config.author;
-                      }
-                      this.requestUpdate();
-                    }}
-                    help-text="Filter by who created the issue/PR"
-                  ></sl-input>
-
-                  <!-- Assignee filter -->
-                  <sl-input
-                    label="Assigned To (username)"
-                    placeholder="e.g., john_doe"
-                    .value=${this.flow.trigger_config?.assignee || ''}
-                    @sl-input=${(e: any) => {
-                      if (!this.flow.trigger_config)
-                        this.flow.trigger_config = {};
-                      const value = e.target.value.trim();
-                      if (value) {
-                        this.flow.trigger_config.assignee = value;
-                      } else {
-                        delete this.flow.trigger_config.assignee;
-                      }
-                      this.requestUpdate();
-                    }}
-                    help-text="Filter by assignee (matches if any assignee matches)"
-                  ></sl-input>
-
-                  <!-- Reviewer filter (PR/MR only) -->
-                  ${
-                    isMREvent
-                      ? html`
-                          <sl-input
-                            label="${
-                              tracker.tracker_type === 'gitlab'
-                                ? 'Reviewer (username)'
-                                : 'Requested Reviewer (username)'
-                            }"
-                            placeholder="e.g., jane_smith"
-                            .value=${this.flow.trigger_config?.reviewer || ''}
-                            @sl-input=${(e: any) => {
-                              if (!this.flow.trigger_config)
-                                this.flow.trigger_config = {};
-                              const value = e.target.value.trim();
-                              if (value) {
-                                this.flow.trigger_config.reviewer = value;
-                              } else {
-                                delete this.flow.trigger_config.reviewer;
-                              }
-                              this.requestUpdate();
-                            }}
-                            help-text="Filter by reviewer (matches if any reviewer matches)"
-                          ></sl-input>
-                        `
-                      : ''
-                  }
-
-                  <!-- Labels filter -->
-                  <sl-input
-                    label="Labels (comma-separated)"
-                    placeholder="e.g., bug, critical, backend"
-                    .value=${
-                      (
-                        this.flow.trigger_config?.labels as string[] | undefined
-                      )?.join(', ') || ''
-                    }
-                    @sl-input=${(e: any) => {
-                      if (!this.flow.trigger_config)
-                        this.flow.trigger_config = {};
-                      const value = e.target.value.trim();
-                      if (value) {
-                        this.flow.trigger_config.labels = value
-                          .split(',')
-                          .map((l: string) => l.trim())
-                          .filter((l: string) => l.length > 0);
-                      } else {
-                        delete this.flow.trigger_config.labels;
-                      }
-                      this.requestUpdate();
-                    }}
-                    help-text="Filter by labels (triggers if ANY label matches)"
-                  ></sl-input>
-
-                  <!-- All-of labels filter (route by tag, e.g. complexity) -->
-                  <sl-input
-                    label="Issue must also carry all of these labels"
-                    placeholder="e.g. complexity:low"
-                    .value=${
-                      (
-                        this.flow.trigger_config?.labels_all as
-                          string[] | undefined
-                      )?.join(', ') || ''
-                    }
-                    @sl-input=${(e: any) => {
-                      if (!this.flow.trigger_config)
-                        this.flow.trigger_config = {};
-                      const value = e.target.value.trim();
-                      if (value) {
-                        this.flow.trigger_config.labels_all = value
-                          .split(',')
-                          .map((l: string) => l.trim())
-                          .filter((l: string) => l.length > 0);
-                      } else {
-                        delete this.flow.trigger_config.labels_all;
-                      }
-                      this.requestUpdate();
-                    }}
-                    help-text="Comma-separated. Every label must be on the issue (checked after the change), in addition to the filter above"
-                  ></sl-input>
-
-                  <!-- Milestone filter (GitHub/GitLab only) -->
-                  ${
-                    trackerHasMilestones(tracker.tracker_type)
-                      ? html`
-                          <sl-input
-                            label="Milestone"
-                            placeholder="e.g., v1.0, Sprint 10"
-                            .value=${this.flow.trigger_config?.milestone || ''}
-                            @sl-input=${(e: any) => {
-                              if (!this.flow.trigger_config)
-                                this.flow.trigger_config = {};
-                              const value = e.target.value.trim();
-                              if (value) {
-                                this.flow.trigger_config.milestone = value;
-                              } else {
-                                delete this.flow.trigger_config.milestone;
-                              }
-                              this.requestUpdate();
-                            }}
-                            help-text="Filter by milestone name"
-                          ></sl-input>
-                        `
-                      : ''
-                  }
-
-                  <!-- Priority filter (Jira, Azure Boards) -->
-                  ${
-                    trackerHasIssuePriority(tracker.tracker_type)
-                      ? html`
-                          <sl-select
-                            label="Priority"
-                            .value=${this.flow.trigger_config?.priority || ''}
-                            @sl-change=${(e: any) => {
-                              if (!this.flow.trigger_config)
-                                this.flow.trigger_config = {};
-                              const value = e.target.value;
-                              if (value) {
-                                this.flow.trigger_config.priority = value;
-                              } else {
-                                delete this.flow.trigger_config.priority;
-                              }
-                              this.requestUpdate();
-                            }}
-                            clearable
-                          >
-                            <sl-option value="">Any Priority</sl-option>
-                            <sl-option value="Highest">Highest</sl-option>
-                            <sl-option value="High">High</sl-option>
-                            <sl-option value="Medium">Medium</sl-option>
-                            <sl-option value="Low">Low</sl-option>
-                            <sl-option value="Lowest">Lowest</sl-option>
-                          </sl-select>
-
-                          <sl-input
-                            label="Issue Type"
-                            placeholder="e.g., Task, Bug, Story"
-                            .value=${this.flow.trigger_config?.issue_type || ''}
-                            @sl-input=${(e: any) => {
-                              if (!this.flow.trigger_config)
-                                this.flow.trigger_config = {};
-                              const value = e.target.value.trim();
-                              if (value) {
-                                this.flow.trigger_config.issue_type = value;
-                              } else {
-                                delete this.flow.trigger_config.issue_type;
-                              }
-                              this.requestUpdate();
-                            }}
-                            help-text="Filter by Jira issue type"
-                          ></sl-input>
-                        `
-                      : ''
-                  }
-
-                  <!-- Merge Request / Pull Request State Filters -->
-                  ${
-                    isMREvent && tracker.tracker_type !== 'jira'
-                      ? html`
-                          <sl-checkbox
-                            ?checked=${this.flow.trigger_config?.merged === true}
-                            @sl-change=${(e: any) => {
-                              if (!this.flow.trigger_config)
-                                this.flow.trigger_config = {};
-                              if (e.target.checked) {
-                                this.flow.trigger_config.merged = true;
-                              } else {
-                                delete this.flow.trigger_config.merged;
-                              }
-                              this.requestUpdate();
-                            }}
-                          >
-                            Only when
-                            ${
-                              tracker.tracker_type === 'gitlab'
-                                ? 'Merge Request'
-                                : 'Pull Request'
-                            }
-                            is merged
-                          </sl-checkbox>
-
-                          <sl-checkbox
-                            ?checked=${this.flow.trigger_config?.draft === false}
-                            @sl-change=${(e: any) => {
-                              if (!this.flow.trigger_config)
-                                this.flow.trigger_config = {};
-                              if (e.target.checked) {
-                                this.flow.trigger_config.draft = false;
-                              } else {
-                                delete this.flow.trigger_config.draft;
-                              }
-                              this.requestUpdate();
-                            }}
-                          >
-                            Only when marked as ready (not draft)
-                          </sl-checkbox>
-
-                          ${
-                            tracker.tracker_type === 'gitlab'
-                              ? html`
-                                  <sl-checkbox
-                                    ?checked=${
-                                      this.flow.trigger_config
-                                        ?.detailed_merge_status === 'approved'
-                                    }
-                                    @sl-change=${(e: any) => {
-                                      if (!this.flow.trigger_config)
-                                        this.flow.trigger_config = {};
-                                      if (e.target.checked) {
-                                        this.flow.trigger_config.detailed_merge_status =
-                                          'approved';
-                                      } else {
-                                        delete this.flow.trigger_config
-                                          .detailed_merge_status;
-                                      }
-                                      this.requestUpdate();
-                                    }}
-                                  >
-                                    Only when approved
-                                  </sl-checkbox>
-
-                                  <sl-select
-                                    label="Merge Status"
-                                    .value=${this.flow.trigger_config?.state || ''}
-                                    @sl-change=${(e: any) => {
-                                      if (!this.flow.trigger_config)
-                                        this.flow.trigger_config = {};
-                                      const value = e.target.value;
-                                      if (value) {
-                                        this.flow.trigger_config.state = value;
-                                      } else {
-                                        delete this.flow.trigger_config.state;
-                                      }
-                                      this.requestUpdate();
-                                    }}
-                                    clearable
-                                    help-text="Filter by merge request state"
-                                  >
-                                    <sl-option value="">Any State</sl-option>
-                                    <sl-option value="opened">Opened</sl-option>
-                                    <sl-option value="closed">Closed</sl-option>
-                                    <sl-option value="merged">Merged</sl-option>
-                                  </sl-select>
-                                `
-                              : tracker.tracker_type === 'github'
-                                ? html`
-                                    <sl-select
-                                      label="Pull Request State"
-                                      .value=${this.flow.trigger_config?.state || ''}
-                                      @sl-change=${(e: any) => {
-                                        if (!this.flow.trigger_config)
-                                          this.flow.trigger_config = {};
-                                        const value = e.target.value;
-                                        if (value) {
-                                          this.flow.trigger_config.state =
-                                            value;
-                                        } else {
-                                          delete this.flow.trigger_config.state;
-                                        }
-                                        this.requestUpdate();
-                                      }}
-                                      clearable
-                                      help-text="Filter by pull request state"
-                                    >
-                                      <sl-option value="">Any State</sl-option>
-                                      <sl-option value="open">Open</sl-option>
-                                      <sl-option value="closed"
-                                        >Closed</sl-option
-                                      >
-                                    </sl-select>
-
-                                    <sl-select
-                                      label="Mergeable State"
-                                      .value=${
-                                        this.flow.trigger_config
-                                          ?.mergeable_state || ''
-                                      }
-                                      @sl-change=${(e: any) => {
-                                        if (!this.flow.trigger_config)
-                                          this.flow.trigger_config = {};
-                                        const value = e.target.value;
-                                        if (value) {
-                                          this.flow.trigger_config.mergeable_state =
-                                            value;
-                                        } else {
-                                          delete this.flow.trigger_config
-                                            .mergeable_state;
-                                        }
-                                        this.requestUpdate();
-                                      }}
-                                      clearable
-                                      help-text="Filter by whether PR can be merged"
-                                    >
-                                      <sl-option value="">Any</sl-option>
-                                      <sl-option value="clean"
-                                        >Clean (can merge)</sl-option
-                                      >
-                                      <sl-option value="unstable"
-                                        >Unstable (tests failing)</sl-option
-                                      >
-                                      <sl-option value="dirty"
-                                        >Dirty (merge conflict)</sl-option
-                                      >
-                                      <sl-option value="blocked"
-                                        >Blocked</sl-option
-                                      >
-                                    </sl-select>
-                                  `
-                                : ''
-                          }
-                        `
-                      : ''
-                  }
-                </div>
-
-                <sl-alert variant="primary" open style="margin-top: 1rem;">
-                  <sl-icon slot="icon" name="info-circle"></sl-icon>
-                  <strong>How filters work:</strong> Leave empty to match all
-                  events. When multiple filters are set, ALL conditions must
-                  match for the flow to trigger.
-                </sl-alert>
-              `
-            : ''
-        }
       </div>
     `;
   }

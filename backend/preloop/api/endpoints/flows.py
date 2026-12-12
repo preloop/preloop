@@ -1264,6 +1264,12 @@ def read_preset(
         )
     ):
         raise HTTPException(status_code=404, detail="Preset not found")
+    visible = [preset]
+    if preset.account_id is not None and preset.source_preset_id:
+        source = crud_flow.get(db=db, id=preset.source_preset_id)
+        if source and source.is_preset and source.account_id is None:
+            visible.append(source)
+    _annotate_presets(visible)
     return preset
 
 

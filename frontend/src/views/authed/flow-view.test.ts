@@ -14,8 +14,8 @@ describe('FlowView reference list names', () => {
       'Trackers and projects'
     );
     expect(
-      referenceListsSentence(['models', 'mcpServers', 'organizations'])
-    ).to.equal('Models, MCP servers and organizations');
+      referenceListsSentence(['models', 'projects', 'organizations'])
+    ).to.equal('Models, projects and organizations');
   });
 });
 
@@ -1255,53 +1255,6 @@ describe('FlowView governance card', () => {
   });
 });
 
-describe('FlowView all-of labels filter', () => {
-  it('round-trips labels_all through trigger_config', async () => {
-    const { render } = await import('lit');
-    const element = document.createElement('flow-view') as any;
-    element.trackers = [
-      { id: 'tracker-1', name: 'GitHub', tracker_type: 'github' },
-    ];
-    element.flow = {
-      trigger_event_source: 'tracker-1',
-      trigger_event_types: ['issue_labeled'],
-      trigger_config: {
-        labels: ['agent-ready'],
-        labels_all: ['complexity:low'],
-      },
-    };
-    element.requestUpdate = () => {};
-    const host = document.createElement('div');
-    document.body.appendChild(host);
-    try {
-      render(element.renderEventFilters(), host);
-      const input = [...host.querySelectorAll('sl-input')].find(
-        (el: any) =>
-          el.getAttribute('label') ===
-          'Issue must also carry all of these labels'
-      ) as any;
-      expect(input).to.exist;
-      await input.updateComplete;
-      expect(input.value).to.equal('complexity:low');
-
-      input.value = ' complexity:medium, risk:low ';
-      input.dispatchEvent(new CustomEvent('sl-input'));
-      expect(element.flow.trigger_config).to.deep.equal({
-        labels: ['agent-ready'],
-        labels_all: ['complexity:medium', 'risk:low'],
-      });
-
-      input.value = '';
-      input.dispatchEvent(new CustomEvent('sl-input'));
-      expect(element.flow.trigger_config).to.deep.equal({
-        labels: ['agent-ready'],
-      });
-    } finally {
-      host.remove();
-    }
-  });
-});
-
 describe('FlowView webhook URL', () => {
   let element: any;
   let fetchStub: sinon.SinonStub;
@@ -1568,6 +1521,42 @@ describe('FlowView load failure', () => {
       );
     } finally {
       element.remove();
+    }
+  });
+
+  it('retains trigger and repository names when one checkout project is missing', async () => {
+    localStorage.setItem('accessToken', 'test-token');
+    const fetch = sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const path = String(input).split('?')[0];
+      if (path === '/api/v1/projects/missing')
+        return new Response('{}', { status: 404 });
+      if (path === '/api/v1/projects/extra')
+        return new Response(JSON.stringify({ id: 'extra', name: 'Other' }));
+      if (path === '/api/v1/projects')
+        return new Response(
+          JSON.stringify([{ id: 'trigger', name: 'Widgets' }])
+        );
+      return new Response('[]');
+    });
+    try {
+      const element = document.createElement('flow-view') as any;
+      element.flow = {
+        trigger_organization_id: 'one',
+        trigger_project_ids: ['trigger'],
+        git_clone_config: {
+          repositories: [{ project_id: 'missing' }, { project_id: 'extra' }],
+        },
+      };
+      const failed = await element.loadReferenceLists(
+        ['projects'],
+        element.flowLoadGeneration
+      );
+      expect(failed).to.deep.equal(['projects']);
+      expect(element.getProjectName('trigger')).to.equal('Widgets');
+      expect(element.getProjectName('extra')).to.equal('Other');
+      expect(element.getProjectName('missing')).to.equal('missing');
+    } finally {
+      fetch.restore();
     }
   });
 
