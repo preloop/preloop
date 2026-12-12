@@ -89,6 +89,37 @@ def resume_checkpoint(db: Session, row: models.FlowConversation) -> dict[str, An
     return session
 
 
+def _failure_notice(error: str) -> str:
+    """Describe driver failures without echoing adjacent log or transcript text."""
+    marker = "PRELOOP_CONVERSATION_FAILED "
+    if error.startswith(marker):
+        reason = error.splitlines()[0].removeprefix(marker)
+        match reason:
+            case "RuntimeError: OpenCode event stream disconnected":
+                detail = "OpenCode lost its event stream before the turn finished."
+            case "RuntimeError: OpenCode did not finish the conversation turn":
+                detail = "OpenCode did not finish the conversation turn."
+            case (
+                "RuntimeError: OpenCode server exited during startup"
+                | "RuntimeError: OpenCode server did not become ready"
+            ):
+                detail = "The OpenCode server failed to start."
+            case (
+                "RuntimeError: The saved OpenCode session could not be restored"
+                | "RuntimeError: The restored OpenCode session identity does not match"
+            ):
+                detail = "OpenCode could not restore the saved session."
+            case _:
+                detail = "The conversation runtime failed."
+        return f"{detail} Start a new conversation."
+    if any(word in error.lower() for word in ("resume", "checkpoint")):
+        return (
+            "The saved session could not be resumed. Start a new conversation; "
+            "no fresh session was started."
+        )
+    return "The execution stopped or hit a limit. Start a new conversation."
+
+
 def reconcile(db: Session, row: models.FlowConversation) -> None:
     """Recover visible terminal state even after a worker or browser disconnect."""
     if row.state == "failed" and row.stop_reason == "dispatch_failed":
@@ -115,24 +146,12 @@ def reconcile(db: Session, row: models.FlowConversation) -> None:
             notice="You ended this conversation. Start a new conversation to continue.",
         )
     elif execution.status != "SUCCEEDED":
-        if any(
-            word in str(execution.error_message or "").lower()
-            for word in ("resume", "checkpoint")
-        ):
-            crud.save(
-                db,
-                row,
-                state="failed",
-                idle_deadline=None,
-                notice="The saved session could not be resumed. Start a new conversation; no fresh session was started.",
-            )
-            return
         crud.save(
             db,
             row,
             state="failed",
             idle_deadline=None,
-            notice="The execution stopped or hit a limit. Start a new conversation.",
+            notice=_failure_notice(str(execution.error_message or "")),
         )
     elif row.stop_reason == "limit":
         crud.save(db, row, state="failed", idle_deadline=None)

@@ -4,6 +4,7 @@ import json
 import queue
 import subprocess
 from io import BytesIO, StringIO
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -98,6 +99,50 @@ def test_streams_only_current_assistant_text_and_deduplicates_snapshot() -> None
         )
     )
     assert text.text == "Amber"
+
+
+@pytest.mark.parametrize("xdg", [True, False])
+def test_plugin_install_is_scoped_to_opencode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, xdg: bool
+) -> None:
+    """Use only the cold plugin directory, never the checkout or npm environment."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("npm_config_audit", raising=False)
+    config = tmp_path / ".config"
+    if xdg:
+        config = tmp_path / "settings"
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    driver.prepare_plugin_install()
+    npmrc = config / "opencode" / ".npmrc"
+    assert npmrc.read_text() == "audit=false\n"
+    assert not (workspace / ".npmrc").exists()
+    assert not (tmp_path / ".npmrc").exists()
+    assert "npm_config_audit" not in child_environment()
+    npmrc.write_text("audit=true\n")
+    driver.prepare_plugin_install()
+    assert npmrc.read_text() == "audit=true\n"
+
+
+def test_startup_error_exposes_only_driver_diagnostics(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Report a known startup failure but never arbitrary transport details."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(driver.sys, "argv", ["driver", "fixture", "prompt", ""])
+    with patch.object(driver.subprocess, "Popen") as launch:
+        launch.return_value.poll.return_value = 1
+        assert driver.main() == 1
+        assert capsys.readouterr().out == (
+            "PRELOOP_CONVERSATION_FAILED RuntimeError: "
+            "OpenCode server exited during startup\n"
+        )
+        launch.side_effect = RuntimeError("private transport detail")
+        assert driver.main() == 1
+        assert capsys.readouterr().out == "PRELOOP_CONVERSATION_FAILED RuntimeError\n"
 
 
 def test_sse_disconnect_is_visible() -> None:

@@ -8,6 +8,7 @@ server. Control-plane messages and answers use an execution-scoped capability.
 from __future__ import annotations
 
 import json
+import os
 import queue
 import subprocess
 import sys
@@ -35,6 +36,26 @@ else:  # Standalone copy inside the hosted container.
         drain,
         request,
     )
+
+
+class OpenCodeRuntimeError(RuntimeError):
+    """Driver-authored diagnostics only, never provider or transport output."""
+
+
+def prepare_plugin_install() -> None:
+    """Keep the embedded npm audit off the live server's event loop.
+
+    OpenCode 1.18.29 installs its plugin in the config directory on cold
+    start. Scope this to that install, not npm commands in the checkout.
+    """
+    config_home = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+    directory = Path(config_home) / "opencode"
+    directory.mkdir(parents=True, exist_ok=True)
+    try:
+        with (directory / ".npmrc").open("x") as npmrc:
+            npmrc.write("audit=false\n")
+    except FileExistsError:
+        return
 
 
 def read_events(stream: Any, events: queue.Queue[dict[str, Any] | None]) -> None:
@@ -118,7 +139,7 @@ def run_turn(
     lines: queue.Queue[str | None] = queue.Queue()
     while not events.empty():
         if events.get_nowait() is None:
-            raise RuntimeError("OpenCode event stream disconnected")
+            raise OpenCodeRuntimeError("OpenCode event stream disconnected")
     streamed = TurnText(session_id)
     final_parts: dict[str, str] = {}
     with subprocess.Popen(
@@ -143,7 +164,7 @@ def run_turn(
                 event = events.get_nowait()
                 if event is None:
                     process.terminate()
-                    raise RuntimeError("OpenCode event stream disconnected")
+                    raise OpenCodeRuntimeError("OpenCode event stream disconnected")
                 streamed.accept(event)
             answer = streamed.text or "\n".join(final_parts.values())
             if time.monotonic() - last_poll >= 1:
@@ -209,7 +230,7 @@ def run_turn(
         }
     )
     if failed:
-        raise RuntimeError("OpenCode did not finish the conversation turn")
+        raise OpenCodeRuntimeError("OpenCode did not finish the conversation turn")
     print("PRELOOP_AGENT_SESSION opencode " + session_id, flush=True)
     return session_id
 
@@ -219,32 +240,34 @@ def main() -> int:
     model, prompt_path, session_id = sys.argv[1:]
     # The port is loopback-only within an isolated container, never published.
     server_url = "http://127.0.0.1:4096"
-    server = subprocess.Popen(
-        ["opencode", "serve", "--hostname", "127.0.0.1", "--port", "4096"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        env=child_environment(),
-    )
+    server = None
     try:
+        prepare_plugin_install()
+        server = subprocess.Popen(
+            ["opencode", "serve", "--hostname", "127.0.0.1", "--port", "4096"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=child_environment(),
+        )
         for _ in range(120):
             if server.poll() is not None:
-                raise RuntimeError("OpenCode server exited during startup")
+                raise OpenCodeRuntimeError("OpenCode server exited during startup")
             try:
                 request(server_url + "/global/health")
                 break
             except OSError:
                 time.sleep(0.25)
         else:
-            raise RuntimeError("OpenCode server did not become ready")
+            raise OpenCodeRuntimeError("OpenCode server did not become ready")
         if session_id:
             try:
                 restored = request(server_url + f"/session/{session_id}")
             except OSError as exc:
-                raise RuntimeError(
+                raise OpenCodeRuntimeError(
                     "The saved OpenCode session could not be restored"
                 ) from exc
             if restored.get("id") != session_id:
-                raise RuntimeError(
+                raise OpenCodeRuntimeError(
                     "The restored OpenCode session identity does not match"
                 )
         else:
@@ -263,17 +286,21 @@ def main() -> int:
         ConversationRuntime(control).run(Path(prompt_path).read_text(), submit)
         print("FLOW_EXECUTION_SUCCESS", flush=True)
         return 0
+    except OpenCodeRuntimeError as exc:
+        print(f"PRELOOP_CONVERSATION_FAILED RuntimeError: {exc}", flush=True)
+        return 1
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         # Exception type only: urllib exceptions can contain transport details.
         print("PRELOOP_CONVERSATION_FAILED " + type(exc).__name__, flush=True)
         return 1
     finally:
-        server.terminate()
-        try:
-            server.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            server.kill()
-            server.wait()
+        if server is not None:
+            server.terminate()
+            try:
+                server.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait()
 
 
 if __name__ == "__main__":
