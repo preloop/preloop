@@ -827,6 +827,7 @@ def _page_viewable_flows(
     Returns:
         The requested page of visible flows, in creation order.
     """
+    projection: dict[str, Any] = {"lookup": lookup} if lookup else {}
     if get_authorizer() is None:
         # Nothing is hidden per row, so page and count in SQL.
         response.headers["X-Total-Count"] = str(
@@ -842,7 +843,7 @@ def _page_viewable_flows(
                 limit=max(limit, 0),
                 include_shared=True,
                 lightweight=lightweight,
-                lookup=lookup,
+                **projection,
             )
         )
     visible = filter_viewable(
@@ -856,7 +857,7 @@ def _page_viewable_flows(
             limit=None,
             include_shared=True,
             lightweight=lightweight,
-            lookup=lookup,
+            **projection,
         ),
     )
     response.headers["X-Total-Count"] = str(len(visible))
