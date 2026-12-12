@@ -4357,6 +4357,7 @@ async def trigger_flow_execution(
                     account_id=current_user.account_id, db=db, user=current_user
                 ),
                 expected_revision=expected_revision,
+                validate_manual_payload=chat_origin is None,
             )
         except FlowRevisionMismatchError as exc:
             raise precondition_failed(exc.current_revision) from None
@@ -4366,7 +4367,11 @@ async def trigger_flow_execution(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ModelCredentialsRejectedError as exc:
             raise HTTPException(409, exc.to_detail()) from exc
-        except (ModelRoutingError, RunnerCapabilityError) as exc:
+        except (
+            ManualTriggerPayloadError,
+            ModelRoutingError,
+            RunnerCapabilityError,
+        ) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except FlowHaltActiveError:
             raise _halted_response()

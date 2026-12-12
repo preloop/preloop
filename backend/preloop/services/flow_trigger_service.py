@@ -544,6 +544,38 @@ class ManualTriggerPayloadError(ValueError):
     """A manual trigger body is missing the payload its prompt reads."""
 
 
+def _validate_manual_trigger_payload(
+    prompt_template: str,
+    event_data: Optional[Dict[str, Any]],
+    *,
+    has_precheck_document: bool = False,
+) -> None:
+    """Require a payload when a submitted event's prompt reads payload inputs.
+
+    Args:
+        prompt_template: The flow's prompt template.
+        event_data: The original event fields supplied by the caller.
+        has_precheck_document: Whether a pre-check supplied ``payload.precheck``.
+
+    Raises:
+        ManualTriggerPayloadError: A placeholder requires the caller's payload.
+    """
+    if not event_data or "payload" in event_data:
+        return
+    for placeholder in parse_placeholders(prompt_template):
+        path = placeholder.name.split(".")
+        if path[:2] != ["trigger_event", "payload"]:
+            continue
+        if has_precheck_document and path[2:3] == ["precheck"]:
+            continue
+        raise ManualTriggerPayloadError(
+            "The flow prompt reads trigger_event.payload, but the trigger "
+            "event has no top-level 'payload' field. Put prompt inputs "
+            'under "payload", for example {"payload":{"lookback_days":4}}. '
+            "Keep trigger controls at the top level."
+        )
+
+
 class FlowDispatchError(Exception):
     """A flow execution row was durably committed, but the subsequent
     dispatch (NATS acquisition / worker hand-off) failed.
@@ -3798,21 +3830,11 @@ class FlowTriggerService:
                     trigger_details, outcome.document
                 )
 
-        if (
-            validate_manual_payload
-            and trigger_event_data
-            and "payload" not in trigger_details
-            and any(
-                item.name == "trigger_event.payload"
-                or item.name.startswith("trigger_event.payload.")
-                for item in parse_placeholders(flow.prompt_template)
-            )
-        ):
-            raise ManualTriggerPayloadError(
-                "The flow prompt reads trigger_event.payload, but the trigger "
-                "event has no top-level 'payload' field. Put prompt inputs "
-                'under "payload", for example {"payload":{"lookback_days":4}}. '
-                "Keep trigger controls at the top level."
+        if validate_manual_payload:
+            _validate_manual_trigger_payload(
+                flow.prompt_template,
+                trigger_event_data,
+                has_precheck_document="payload" in trigger_details,
             )
 
         from preloop.services.flow_orchestrator import _make_json_serializable
@@ -4017,6 +4039,8 @@ class FlowTriggerService:
         triggered_by: Optional[str] = None,
         authorization_context: AuthorizationContext | None = None,
         expected_revision: Optional[RevisionCondition] = None,
+        *,
+        validate_manual_payload: bool = False,
     ) -> Dict[str, Any]:
         """Fan a single trigger out to one execution per matrix entry.
 
@@ -4035,6 +4059,8 @@ class FlowTriggerService:
             authorization_context: Caller identity for run authorization.
             expected_revision: The caller's ``If-Match``; as for
                 :meth:`trigger_flow`, every cell or none is created.
+            validate_manual_payload: Check for missing prompt inputs on a
+                direct manual trigger with event fields beyond the matrix control.
 
         Returns:
             Dict with batch_id, flow_id and per-cell execution references.
@@ -4042,6 +4068,7 @@ class FlowTriggerService:
         Raises:
             FlowRevisionMismatchError: ``expected_revision`` does not hold;
                 no execution was created.
+            ManualTriggerPayloadError: The prompt reads a missing payload.
             ValueError: If the flow does not exist or the matrix is empty or
                 exceeds MATRIX_MAX_ENTRIES. (Entry contents are validated at
                 the API layer, where account scoping is known.)
@@ -4079,6 +4106,9 @@ class FlowTriggerService:
                 f"Flow '{flow.name}' ({flow.id}) not started: the account "
                 "kill switch currently halts new flow executions"
             )
+
+        if validate_manual_payload:
+            _validate_manual_trigger_payload(flow.prompt_template, trigger_event_data)
 
         from preloop.services.flow_orchestrator import _make_json_serializable
 
