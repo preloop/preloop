@@ -813,6 +813,8 @@ preloop herdr enable|disable [--observe] [--prompt]
 preloop herdr status [--json]
 ```
 
+For [an existing custom Codex registration](integrations/agent-control-runtime-adapters.md#an-existing-custom-codex-profile), set `CODEX_HOME` to the profile's absolute path and run `preloop agents control enable "Codex CLI" --agent-id "$AGENT_ID" --credential-file "$CREDENTIAL_FILE"`. Supply the agent UUID and the absolute path to its private approval credential. Only one Codex sidecar service can run per OS user. Set the same `CODEX_HOME` for `sidecar enable` when refreshing the service.
+
 See [Codex CLI](codex-cli.md), [Cursor CLI](cursor-cli.md), [Spawning workers](spawning-workers.md) and [herdr](herdr.md).
 
 ## Version and updates

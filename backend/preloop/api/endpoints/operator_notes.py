@@ -232,15 +232,19 @@ def _create_note(
         from preloop.services.agent_control_dispatch import (
             resolve_session_control_mode,
             resume_command,
+            native_control_session,
+            session_managed_agent,
         )
 
         session = crud_runtime_session.get_account_session(
             db, account_id=account_id, runtime_session_id=runtime_session_id
         )
-        if session is not None and session.session_source_type in {
-            "claude_code",
-            "codex",
-        }:
+        custom_agent = (
+            session_managed_agent(db, account_id=account_id, session=session)
+            if session is not None and session.session_source_type == "custom"
+            else None
+        )
+        if session is not None and native_control_session(custom_agent, session):
             decision = resolve_session_control_mode(
                 db, account_id=account_id, session=session
             )
@@ -277,7 +281,7 @@ def _create_note(
                     {
                         "code": "session_unavailable",
                         "message": decision.reason,
-                        "resume_command": resume_command(session),
+                        "resume_command": resume_command(session, decision.agent),
                     },
                 )
 
