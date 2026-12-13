@@ -263,6 +263,48 @@ describe('IssuesView', () => {
     expect(el.shadowRoot?.textContent).to.contain('No AI model');
   });
 
+  it('pauses hidden verdicts, resumes within the total cap and stops on removal', async () => {
+    const ms = IssuesView.verdictPollMs;
+    const max = IssuesView.verdictMaxPolls;
+    IssuesView.verdictPollMs = 5;
+    IssuesView.verdictMaxPolls = 2;
+    let hidden = true;
+    const visibility = sinon.stub(document, 'hidden').get(() => hidden);
+    try {
+      fetchStub = stubFetch({
+        projects: [{ id: 'p1-xxxx', name: 'Project', key: 'P1' }],
+        duplicates: [makePair(1)],
+        verdictHandler: () =>
+          new Response(JSON.stringify({ items: [{ state: 'pending' }] })),
+      });
+      const el = await fixture<IssuesView>(html`<issues-view></issues-view>`);
+      const state = () =>
+        (el as unknown as { _verdicts: Record<string, { state: string }> })
+          ._verdicts['i1a-i1b']?.state;
+      await waitUntil(() => state() === 'checking', 'waiting for visibility');
+      await tick(30);
+      expect(verdictCalls(fetchStub)).to.have.length(0);
+      hidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+      await waitUntil(() => state() === 'timeout', 'total limit');
+      expect(verdictCalls(fetchStub)).to.have.length(2);
+      hidden = true;
+      el.shadowRoot!.querySelector<HTMLElement>(
+        '#verdict-i1a-i1b sl-button'
+      )!.click();
+      await waitUntil(() => state() === 'checking', 'retry waiting');
+      el.remove();
+      hidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+      await tick(30);
+      expect(verdictCalls(fetchStub)).to.have.length(2);
+    } finally {
+      visibility.restore();
+      IssuesView.verdictPollMs = ms;
+      IssuesView.verdictMaxPolls = max;
+    }
+  });
+
   it('keeps polling while verdicts arrive, then gives up after a stall', async () => {
     const saved = {
       ms: IssuesView.verdictPollMs,

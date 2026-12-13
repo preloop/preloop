@@ -106,6 +106,27 @@ describe('TrackersView', () => {
     window.history.replaceState({}, '', window.location.pathname);
   });
 
+  it('keeps failures visible and folds only long diagnostics', async () => {
+    const message = 'Verify the callback address. '.repeat(8);
+    Object.assign(element, {
+      jiraError: message,
+      githubError: 'Access denied',
+    });
+    await element.updateComplete;
+    const root = element.shadowRoot!;
+    expect(root.textContent).to.contain('Access denied');
+    expect(root.querySelectorAll('details')).to.have.length(1);
+    const alert = root.querySelector('.jira-connect-error')!;
+    expect(alert.querySelector('strong')?.textContent).to.contain(
+      'Jira Connection Failed'
+    );
+    const details = alert.querySelector('details')!;
+    expect(details.open).to.be.false;
+    details.querySelector('summary')!.click();
+    expect(details.open).to.be.true;
+    expect(details.textContent).to.contain(message);
+  });
+
   it('renders the view with header', async () => {
     await element.updateComplete;
 
