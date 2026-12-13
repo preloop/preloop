@@ -768,7 +768,9 @@ class CRUDFlow(CRUDBase[models.Flow]):
         for row in rows:
             if getattr(row, "is_preset", False):
                 continue
-            config = row.trigger_config if isinstance(row.trigger_config, dict) else {}
+            config: dict[str, Any] = (
+                row.trigger_config if isinstance(row.trigger_config, dict) else {}
+            )
             block = config.get("flow_execution")
             if isinstance(block, dict) and str(block.get("upstream_flow_id")) == wanted:
                 subscribers.append(row)

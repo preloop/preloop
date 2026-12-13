@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Flows can be triggered by another flow's result (#1417): a "Flow result"
+  trigger starts a flow when a chosen upstream flow of the same account
+  succeeds or fails, optionally only when one field of its schema-validated
+  result matches a condition. The chained run receives the result as its
+  payload and is a child of the upstream run, under the same depth, cycle and
+  tree budget rules as `run_flow`.
 - Usage rows for runner models record per-hop latency in
   `meta_data.runner_timings` (gateway dispatch, relay authorization, upstream
   headers, first byte and end, round trips).

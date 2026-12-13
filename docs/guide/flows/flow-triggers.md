@@ -16,6 +16,8 @@ Flows can be triggered by:
 3. **GitLab Events**: MR, issue, pipeline events
 4. **Jira Events**: issue and comment events
 5. **Schedules**: an interval, a daily or weekly time, or a cron expression
+6. **Flow results**: another flow of the same account finishing, optionally
+   only when a field of its result matches a condition
 
 A tracker-triggered flow can subscribe to multiple event types at once (`trigger_event_types` is an array), for example, both `issue_opened` and `issue_updated`.
 
@@ -391,6 +393,127 @@ check on the same repository share one fetch. The reader only sends `GET`
 requests and GraphQL queries, and stops when fewer than 200 requests of the
 credential's rate limit remain. `PRELOOP_FLOW_PRECHECK_ENABLED=false` ignores
 every stored pre-check, so every tick runs as before.
+
+---
+
+## Flow Result Triggers
+
+A flow can start when another flow of the same account (the *upstream*)
+finishes. The usual case is a cheap classifier flow with no tools that
+writes a typed result, and a more capable flow that runs only when that
+result asks for it. The classifier needs no `run_flow` tool and no
+`callable_flows` entry: the subscription you save on the downstream flow is
+what authorises the chain.
+
+### Configuration
+
+In the console, open the downstream flow, choose **Flow result** as the
+trigger, pick the upstream flow, tick when it should run (**Succeeded**,
+**Failed** or both) and optionally add one result field condition.
+
+Through the API:
+
+```json
+{
+  "trigger_event_source": "flow_execution",
+  "trigger_config": {
+    "flow_execution": {
+      "upstream_flow": "Issue classifier",
+      "on_status": ["succeeded"],
+      "match": {"path": "verdict", "op": "eq", "value": "escalate"}
+    }
+  }
+}
+```
+
+- `upstream_flow` takes a flow id, a flow name or a preset slug and is
+  resolved inside your account. The server stores the resolved
+  `upstream_flow_id` and returns that instead; `trigger_event_types` is set to
+  `["flow_execution_finished"]`.
+- `on_status` is required: a non-empty subset of `succeeded` and `failed`.
+- `match` is optional and needs a result schema with validation on for the
+  upstream flow (see [Structured results](creating-flows.md)).
+
+A save is refused (HTTP 422, naming the field) when the block is missing,
+when the block is sent under another trigger source, when the upstream does
+not resolve in your account, when a flow names itself, when `on_status` is
+empty or holds another value, when `match` is malformed or the upstream has
+no enforced result schema, and when the downstream is an issue triage flow
+or a read-only review flow (neither can be started by another run). To move a
+chained flow to another trigger, send a `trigger_config` without the
+`flow_execution` block.
+
+### Result field conditions
+
+`path` is a dotted path into the upstream result (`verdict`,
+`labels.0`, `scores.risk`). `value` is compared with `op`:
+
+| `op` | Starts when the field |
+| --- | --- |
+| `eq` | equals `value` |
+| `ne` | is present and differs from `value` |
+| `in` | equals one of `value` (a list of 1 to 50 scalars) |
+| `gt`, `gte`, `lt`, `lte` | is a number greater, greater or equal, less, less or equal than `value` (a number) |
+
+Equality is JSON equality without coercion: `true` does not equal `"true"`,
+and `1` equals `1.0`. The ordering operators never match a string or a
+boolean. A missing field is a mismatch for every operator, including `ne`,
+and a field that holds `null` counts as missing, so a condition on `null`
+never matches. A condition is only evaluated when the upstream's result
+passed its schema; anything else is a mismatch.
+
+### What the downstream run receives
+
+The chained run's trigger event:
+
+```json
+{
+  "source": "flow_execution",
+  "type": "flow_execution_finished",
+  "payload": {"verdict": "escalate", "confidence": 0.93},
+  "upstream": {
+    "execution_id": "0b0e7c1a-0000-4000-8000-000000000002",
+    "flow_id": "6f1c2d3e-0000-4000-8000-000000000001",
+    "flow_name": "Issue classifier",
+    "status": "SUCCEEDED",
+    "failure_category": null,
+    "result_schema_valid": true
+  }
+}
+```
+
+`payload` is the upstream's result document without platform metadata keys
+(`{}` when it wrote none). Model or harness overrides in it, such as
+`ai_model_id`, are removed: an upstream result cannot choose the
+downstream's model. In the prompt, use `{{trigger_event.payload.verdict}}` or
+`{{trigger_event.upstream.execution_id}}`.
+
+String fields of an upstream result are text a model wrote. Constrain them
+with `enum` in the upstream schema, and prefer referencing the whole
+`{{trigger_event.payload}}` object, which is delivered in the data block
+rather than as instructions.
+
+### When it does not start
+
+- The upstream ended STOPPED, TIMEOUT or cancelled, or with a status you did
+  not tick, or the condition did not match. Nothing is recorded, so a
+  classifier that usually answers "no" does not fill its timeline.
+- The downstream flow is disabled.
+- A delegation rule declined it: the run would exceed the maximum depth
+  (`depth_exceeded`), the downstream already runs above it in the same tree
+  (`cycle_detected`), the tree cannot afford the default child ceiling
+  (`budget_exceeded`), or the upstream run was a restricted CI run
+  (`restricted_ci`). See [Delegation](flow-delegation.md#chained-triggers).
+- The account kill switch halts flows (`flows_halted`).
+
+Each start and each refusal adds a `chain_trigger` entry to the upstream
+execution's log with the downstream flow, `started` or `refused`, and the
+reason. The chained run appears under the upstream run in the execution tree.
+
+!!! note "No pre-check on a chained start"
+    The downstream flow's own [pre-check](#pre-check-skip-a-tick-when-there-is-nothing-to-do)
+    does not run when another flow's result starts it, the same as for a
+    `run_flow` child. The result field condition is the gate for chained runs.
 
 ---
 

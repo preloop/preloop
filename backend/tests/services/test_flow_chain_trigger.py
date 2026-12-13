@@ -505,3 +505,291 @@ async def test_one_refused_subscriber_does_not_stop_the_next(db_session, test_us
     assert sorted(o["outcome"] for o in outcomes) == ["refused", "started"]
     children = _children(db_session, execution)
     assert [str(child.flow_id) for child in children] == [str(ordered[1].id)]
+
+
+# --- outcome rows, caps and routing (read back from the database) ----------
+
+
+def _chain_rows(db_session, execution):
+    """The ``chain_trigger`` log rows stored on one upstream execution."""
+    from preloop.models.crud import crud_flow_execution_log
+
+    return crud_flow_execution_log.list_by_type(
+        db_session, execution_id=execution.id, log_type="chain_trigger"
+    )
+
+
+@pytestmark_async
+async def test_a_mismatch_writes_no_chain_trigger_row(db_session, test_user):
+    """protects=a status or condition mismatch leaves no chain_trigger row on
+    the upstream, while a start leaves exactly one; fails_when=a classifier
+    that answers "no" adds a log row to every run; no_claim=dispatch is
+    mocked; the validation outcome is set by the fixture."""
+    account_id = test_user.account_id
+    upstream = _flow(db_session, name="Classifier", account_id=account_id)
+    upstream.result_schema = SCHEMA
+    db_session.flush()
+    _flow(
+        db_session,
+        name="Worker",
+        account_id=account_id,
+        upstream=upstream,
+        match={"path": "verdict", "op": "eq", "value": "escalate"},
+    )
+    for result, valid in (
+        ({"verdict": "ignore"}, True),
+        ({"other": 1}, True),
+        ({"verdict": "escalate"}, False),
+    ):
+        execution = _execution(db_session, upstream, result=result, valid=valid)
+        await _fire(db_session, execution, upstream)
+        assert _chain_rows(db_session, execution) == []
+    failed = _execution(db_session, upstream, status="FAILED")
+    await _fire(db_session, failed, upstream, "FAILED")
+    assert _chain_rows(db_session, failed) == []
+
+    hit = _execution(db_session, upstream, result={"verdict": "escalate"}, valid=True)
+    await _fire(db_session, hit, upstream)
+    (row,) = _chain_rows(db_session, hit)
+    (child,) = _children(db_session, hit)
+    assert row.metadata_["outcome"] == "started"
+    assert row.metadata_["execution_id"] == str(child.id)
+
+
+@pytestmark_async
+async def test_the_cycle_refusal_is_stored_on_the_upstream_run(db_session, test_user):
+    """protects=A to B to A stores one chain_trigger row with refused and
+    cycle_detected on B's execution; fails_when=the refusal is only returned
+    and never reaches the timeline; no_claim=dispatch is mocked and B's run is
+    finished by the test."""
+    account_id = test_user.account_id
+    flow_a = _flow(db_session, name="A", account_id=account_id)
+    flow_b = _flow(db_session, name="B", account_id=account_id, upstream=flow_a)
+    flow_a.trigger_event_source = "flow_execution"
+    flow_a.trigger_config = {
+        "flow_execution": {
+            "upstream_flow_id": str(flow_b.id),
+            "on_status": ["succeeded"],
+        }
+    }
+    db_session.flush()
+    run_a = _execution(db_session, flow_a)
+    await _fire(db_session, run_a, flow_a)
+    (run_b,) = _children(db_session, run_a)
+    run_b.status = "SUCCEEDED"
+    db_session.flush()
+
+    await _fire(db_session, run_b, flow_b)
+
+    rows = _chain_rows(db_session, run_b)
+    assert [(r.metadata_["outcome"], r.metadata_["reason"]) for r in rows] == [
+        ("refused", "cycle_detected")
+    ]
+    assert rows[0].metadata_["downstream_flow_id"] == str(flow_a.id)
+    assert _children(db_session, run_b) == []
+
+
+@pytestmark_async
+async def test_an_upstream_at_the_depth_cap_starts_nothing(
+    db_session, test_user, monkeypatch
+):
+    """protects=with max depth 2 an upstream at depth 2 records depth_exceeded
+    and one at depth 1 starts a child at depth 2; fails_when=a chain runs past
+    the shared delegation cap; no_claim=the depth is set on the fixture rows,
+    not built by real delegation; dispatch is mocked."""
+    from preloop.config import settings
+
+    monkeypatch.setattr(settings, "flow_delegation_max_depth", 2)
+    account_id = test_user.account_id
+    root_flow = _flow(db_session, name="Root", account_id=account_id)
+    upstream = _flow(db_session, name="Classifier", account_id=account_id)
+    _flow(db_session, name="Worker", account_id=account_id, upstream=upstream)
+    root = _execution(db_session, root_flow)
+
+    def at_depth(depth):
+        execution = _execution(db_session, upstream)
+        execution.parent_execution_id = root.id
+        execution.root_execution_id = root.id
+        execution.delegation_depth = depth
+        db_session.flush()
+        return execution
+
+    deep = at_depth(2)
+    await _fire(db_session, deep, upstream)
+    assert _children(db_session, deep) == []
+    assert [r.metadata_["reason"] for r in _chain_rows(db_session, deep)] == [
+        "depth_exceeded"
+    ]
+
+    shallow = at_depth(1)
+    await _fire(db_session, shallow, upstream)
+    (child,) = _children(db_session, shallow)
+    assert child.delegation_depth == 2
+    assert str(child.root_execution_id) == str(root.id)
+
+
+@pytestmark_async
+async def test_the_tree_budget_refuses_and_a_zero_tree_cap_admits(
+    db_session, test_user, monkeypatch
+):
+    """protects=a tree whose remaining allowance is below the default child
+    ceiling records budget_exceeded and starts nothing, and with
+    flow_delegation_max_tree_usd 0 the same tree starts the child;
+    fails_when=a chained run is admitted past the tree budget, or the 0 "no
+    ceiling" setting still refuses; no_claim=spend is the stored
+    estimated_cost of the fixture row, not metered usage; dispatch is mocked."""
+    from preloop.config import settings
+
+    monkeypatch.setattr(settings, "flow_delegation_max_tree_usd", 5.0)
+    monkeypatch.setattr(settings, "flow_delegation_default_child_usd", 2.0)
+    account_id = test_user.account_id
+    upstream = _flow(db_session, name="Classifier", account_id=account_id)
+    _flow(db_session, name="Worker", account_id=account_id, upstream=upstream)
+    execution = _execution(db_session, upstream)
+    execution.estimated_cost = 4.0
+    db_session.flush()
+
+    await _fire(db_session, execution, upstream)
+    assert _children(db_session, execution) == []
+    assert [r.metadata_["reason"] for r in _chain_rows(db_session, execution)] == [
+        "budget_exceeded"
+    ]
+
+    monkeypatch.setattr(settings, "flow_delegation_max_tree_usd", 0)
+    outcomes = await _fire(db_session, execution, upstream)
+    assert [o["outcome"] for o in outcomes] == ["started"]
+    assert len(_children(db_session, execution)) == 1
+
+
+@pytestmark_async
+async def test_a_replay_after_the_budget_filled_records_nothing(
+    db_session, test_user, monkeypatch
+):
+    """protects=a second hook call for a run whose child already started is a
+    silent no-op even when that child's reservation now fills the tree;
+    fails_when=the replay records a spurious budget_exceeded refusal or a
+    second child; no_claim=dispatch is mocked."""
+    from preloop.config import settings
+
+    monkeypatch.setattr(settings, "flow_delegation_max_tree_usd", 3.0)
+    monkeypatch.setattr(settings, "flow_delegation_default_child_usd", 2.0)
+    account_id = test_user.account_id
+    upstream = _flow(db_session, name="Classifier", account_id=account_id)
+    _flow(db_session, name="Worker", account_id=account_id, upstream=upstream)
+    execution = _execution(db_session, upstream)
+
+    first = await _fire(db_session, execution, upstream)
+    again = await _fire(db_session, execution, upstream)
+
+    assert [o["outcome"] for o in first] == ["started"]
+    assert again == []
+    assert len(_children(db_session, execution)) == 1
+    assert len(_chain_rows(db_session, execution)) == 1
+
+
+@pytestmark_async
+async def test_a_ci_upstream_run_starts_nothing_end_to_end(db_session, test_user):
+    """protects=an upstream execution inserted with CI attribution starts no
+    chained run and stores restricted_ci on its timeline; fails_when=a
+    restricted CI run fans out into a second execution; no_claim=the CI
+    binding is a synthetic snapshot written at insert, not one accepted by
+    the CI review route; dispatch is mocked."""
+    from preloop.models import models
+    from preloop.models.crud.base import CRUDBase
+
+    account_id = test_user.account_id
+    upstream = _flow(db_session, name="Classifier", account_id=account_id)
+    _flow(db_session, name="Worker", account_id=account_id, upstream=upstream)
+    execution = CRUDBase(models.FlowExecution).create(
+        db_session,
+        obj_in={
+            "flow_id": upstream.id,
+            "status": "SUCCEEDED",
+            "ci_review_binding": {"synthetic": True},
+        },
+    )
+
+    outcomes = await _fire(db_session, execution, upstream)
+
+    assert [(o["outcome"], o["reason"]) for o in outcomes] == [
+        ("refused", "restricted_ci")
+    ]
+    assert _children(db_session, execution) == []
+    assert [r.metadata_["reason"] for r in _chain_rows(db_session, execution)] == [
+        "restricted_ci"
+    ]
+
+
+@pytestmark_async
+async def test_a_routing_override_in_the_result_does_not_route_the_child(
+    db_session, test_user
+):
+    """protects=ai_model_id and a _matrix harness override inside the upstream
+    result reach neither the child's payload nor its routing record;
+    fails_when=an upstream result chooses the downstream's model or harness;
+    no_claim=dispatch is mocked, so no runner reads the routing record."""
+    account_id = test_user.account_id
+    upstream = _flow(db_session, name="Classifier", account_id=account_id)
+    _flow(db_session, name="Worker", account_id=account_id, upstream=upstream)
+    planted = str(uuid.uuid4())
+    execution = _execution(
+        db_session,
+        upstream,
+        result={
+            "verdict": "x",
+            "ai_model_id": planted,
+            "_matrix": {"agent_type": "planted-harness", "ai_model_id": planted},
+        },
+    )
+
+    await _fire(db_session, execution, upstream)
+
+    (child,) = _children(db_session, execution)
+    details = child.trigger_event_details
+    assert "ai_model_id" not in details["payload"]
+    assert "_matrix" not in details["payload"]
+    assert "_matrix" not in details
+    assert planted not in str(details.get("_model_routing"))
+    assert "planted-harness" not in str(details)
+
+
+def test_a_triage_or_read_only_downstream_is_refused(db_session, test_user):
+    """protects=a triage flow and a read-only review flow cannot subscribe,
+    since trigger_flow would refuse either with a parent; fails_when=a
+    subscription that can never fire is stored; no_claim=the HTTP 422 mapping
+    is covered in the endpoint tests."""
+    from types import SimpleNamespace
+
+    account_id = test_user.account_id
+    _flow(db_session, name="Classifier", account_id=account_id)
+    config = {
+        "flow_execution": {"upstream_flow": "Classifier", "on_status": ["succeeded"]}
+    }
+    triage = SimpleNamespace(
+        name="Issue triage",
+        is_preset=False,
+        source_preset_id=None,
+        git_clone_config=None,
+    )
+    read_only = SimpleNamespace(
+        name="Reviewer",
+        is_preset=False,
+        source_preset_id=None,
+        git_clone_config={"enabled": True, "publication_mode": "read_only"},
+    )
+    from preloop.services.issue_triage_controller import TRIAGE_NAME
+    from preloop.services.read_only_review import read_only_review
+
+    triage.name = TRIAGE_NAME
+    assert read_only_review(read_only.git_clone_config)
+    for downstream, word in ((triage, "triage"), (read_only, "read-only")):
+        with pytest.raises(ChainTriggerConfigError) as raised:
+            validate_flow_execution_trigger(
+                db_session,
+                trigger_event_source="flow_execution",
+                trigger_config=config,
+                account_id=account_id,
+                flow_id=None,
+                flow=downstream,
+            )
+        assert word in str(raised.value)

@@ -714,6 +714,19 @@ by `FLOW_DELEGATION_MAX_DEPTH`, `FLOW_DELEGATION_MAX_CHILDREN` and
 `FLOW_DELEGATION_MAX_TREE_USD`. See
 [Flow delegation](../guide/flows/flow-delegation.md).
 
+A flow can also be started by another flow's result: a flow whose
+`trigger_event_source` is `flow_execution` stores
+`trigger_config.flow_execution` (`upstream_flow_id`, `on_status`, optional
+`match`). `FlowExecutionOrchestrator._notify_terminal` calls
+`services/flow_chain_trigger.chain_execution_finished` after the finished
+webhook; it loads the enabled subscribers of the same account, applies the
+status and the field condition (only on a schema-valid result), then the
+delegation depth, cycle, tree budget and restricted CI rules, and starts each
+subscriber through `trigger_flow` as a child of the upstream run. Starts and
+refusals are `chain_trigger` rows on the upstream's log; a mismatch writes
+nothing. The downstream pre-check is not evaluated on a chained start. See
+[Flow triggers](../guide/flows/flow-triggers.md#flow-result-triggers).
+
 ## Agent launch payload (custom images and runners)
 
 Linux caps one `execve` string (a single argv element or a single

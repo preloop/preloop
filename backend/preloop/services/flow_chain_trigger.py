@@ -509,6 +509,13 @@ async def _fire_one(
             logger.info("Chained flow %s: condition did not match", subscriber.id)
             return None
 
+    # A replayed hook for a run that already started this subscriber is a
+    # no-op, checked before the rules so the replay cannot record a refusal
+    # (the first child's reservation may now leave too little budget). The
+    # check after the budget rule, under the tree lock, closes the race.
+    if _already_started(db, execution, flow, subscriber, status):
+        logger.info("Chained flow %s: already started", subscriber.id)
+        return None
     reason = _refusal(db, execution, flow, subscriber)
     if reason is not None:
         return _record_outcome(
