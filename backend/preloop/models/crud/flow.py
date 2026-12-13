@@ -731,6 +731,49 @@ class CRUDFlow(CRUDBase[models.Flow]):
             .first()
         )
 
+    def get_flow_execution_subscribers(
+        self,
+        db: Session,
+        *,
+        account_id: Union[str, UUID],
+        upstream_flow_id: Union[str, UUID],
+    ) -> List[models.Flow]:
+        """Enabled flows of one account chained on ``upstream_flow_id`` (#1417).
+
+        The upstream id lives inside the ``trigger_config`` JSON, so the
+        account's ``flow_execution`` flows are read and filtered in Python;
+        that set is small. Ordered by id so the firing order is stable.
+
+        Args:
+            db: Database session.
+            account_id: Account that owns the upstream flow. A flow of another
+                account that stores the same upstream id is never returned.
+            upstream_flow_id: Flow whose execution just finished.
+
+        Returns:
+            The subscribed flows, possibly empty.
+        """
+        rows = (
+            db.query(self.model)
+            .filter(
+                cast(self.model.account_id, String) == str(account_id),
+                self.model.trigger_event_source == "flow_execution",
+                self.model.is_enabled.is_(True),
+            )
+            .order_by(self.model.id)
+            .all()
+        )
+        wanted = str(upstream_flow_id)
+        subscribers: List[models.Flow] = []
+        for row in rows:
+            if getattr(row, "is_preset", False):
+                continue
+            config = row.trigger_config if isinstance(row.trigger_config, dict) else {}
+            block = config.get("flow_execution")
+            if isinstance(block, dict) and str(block.get("upstream_flow_id")) == wanted:
+                subscribers.append(row)
+        return subscribers
+
     def get_by_trigger(
         self,
         db: Session,
