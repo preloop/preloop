@@ -15,19 +15,22 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .flow_precheck import (
     MAX_PRECHECK_CHECKS,
+    CiQueueCheck,
     DefaultBranchCiCheck,
     OpenPullRequestsCheck,
 )
 
 #: Most rules one policy may hold.
 MAX_GOVERNOR_RULES = MAX_PRECHECK_CHECKS
+#: Escalation period of a policy that does not set one (decision 3 of #2542).
+DEFAULT_ESCALATE_HOURS = 6
 #: Upper bound of ``escalate_after_hours``: one year.
 MAX_ESCALATE_HOURS = 24 * 365
 
 #: Check types usable as rules. ``failed_ci_runs`` and ``issues`` describe
 #: work to do, not capacity, so they are refused.
 GovernorRule = Annotated[
-    Union[OpenPullRequestsCheck, DefaultBranchCiCheck],
+    Union[OpenPullRequestsCheck, DefaultBranchCiCheck, CiQueueCheck],
     Field(discriminator="type"),
 ]
 
@@ -35,6 +38,7 @@ GovernorRule = Annotated[
 _REFUSED_FIELDS = {
     "open_pull_requests": ("repositories", "needs_any", "idle_hours", "exclude"),
     "default_branch_ci": ("repositories", "skip_if_own_fix_open"),
+    "ci_queue": ("repositories",),
 }
 
 
@@ -48,7 +52,7 @@ class FlowGovernorPolicyDocument(BaseModel):
         description="Off means no flow is held, whatever its pre-check says.",
     )
     escalate_after_hours: Optional[int] = Field(
-        default=None,
+        default=DEFAULT_ESCALATE_HOURS,
         ge=1,
         le=MAX_ESCALATE_HOURS,
         description=(

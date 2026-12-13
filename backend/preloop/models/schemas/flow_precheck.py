@@ -243,8 +243,51 @@ class IssuesCheck(_CheckBase):
     )
 
 
+#: Upper bound of ``ci_queue.max_queued``: one page of the runs API.
+MAX_CI_QUEUE_COUNT = 100
+#: Upper bound of ``ci_queue.max_oldest_minutes``: one week.
+MAX_CI_QUEUE_MINUTES = 7 * 24 * 60
+
+
+class CiQueueCheck(_CheckBase):
+    """Queued CI runs: too many of them, or the oldest waiting too long (#2542)."""
+
+    type: Literal["ci_queue"]
+    max_queued: Optional[int] = Field(
+        default=None,
+        ge=1,
+        le=MAX_CI_QUEUE_COUNT,
+        description="Match when at least this many runs are queued.",
+    )
+    max_oldest_minutes: Optional[int] = Field(
+        default=None,
+        ge=1,
+        le=MAX_CI_QUEUE_MINUTES,
+        description="Match when the oldest queued run has waited this long.",
+    )
+    workflows: NameList = Field(
+        default_factory=list,
+        description="Only these workflow names; empty means all.",
+    )
+
+    @model_validator(mode="after")
+    def _one_threshold(self) -> CiQueueCheck:
+        """Require a threshold; ``min_count`` has no meaning here."""
+        if self.max_queued is None and self.max_oldest_minutes is None:
+            raise ValueError("ci_queue needs max_queued or max_oldest_minutes")
+        if "min_count" in self.model_fields_set:
+            raise ValueError("ci_queue does not take min_count; use max_queued instead")
+        return self
+
+
 PrecheckCheck = Annotated[
-    Union[OpenPullRequestsCheck, DefaultBranchCiCheck, FailedCiRunsCheck, IssuesCheck],
+    Union[
+        OpenPullRequestsCheck,
+        DefaultBranchCiCheck,
+        FailedCiRunsCheck,
+        IssuesCheck,
+        CiQueueCheck,
+    ],
     Field(discriminator="type"),
 ]
 

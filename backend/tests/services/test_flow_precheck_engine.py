@@ -79,8 +79,11 @@ class FakeReader:
         issues: Sequence[IssueState] = (),
         error: Optional[PrecheckError] = None,
         delay: float = 0.0,
+        queued: Sequence[Any] = (),
+        queued_truncated: bool = False,
     ) -> None:
         self.prs, self.branch, self.runs, self.issues = prs, branch, runs, issues
+        self.queued, self.queued_truncated = queued, queued_truncated
         self.fixes = fixes
         self.error, self.delay = error, delay
         self.calls: List[Dict[str, Any]] = []
@@ -130,6 +133,10 @@ class FakeReader:
         unassigned: bool,
     ) -> ReadPage:
         return await self._answer(ReadPage(items=tuple(self.issues)), kind="issues")
+
+    async def list_queued_ci_runs(self, repository: str) -> ReadPage:
+        page = ReadPage(items=tuple(self.queued), truncated=self.queued_truncated)
+        return await self._answer(page, kind="queued")
 
 
 def green_branch() -> BranchCheckState:

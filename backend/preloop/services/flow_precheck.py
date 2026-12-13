@@ -166,6 +166,10 @@ class CheckResult:
     truncated: bool
     summary: str
     blocked_by: Optional[Dict[str, Any]] = None
+    #: What a governor hold reports as measured against which threshold, when
+    #: the check knows better than its count (``ci_queue`` by age).
+    measured: Any = None
+    threshold: Any = None
 
     def as_document(self, check_type: str) -> Dict[str, Any]:
         """The check's entry in the decision document."""
@@ -598,6 +602,23 @@ class GovernorPolicy:
     revision: int
 
 
+def governor_policy_from_document(
+    document: FlowGovernorPolicyDocument, revision: int = 0
+) -> Optional[GovernorPolicy]:
+    """The rules of an unsaved draft policy, or None when it holds nothing.
+
+    Args:
+        document: A validated policy document.
+        revision: Revision reported in a hold; 0 for a draft.
+
+    Returns:
+        The policy, or None when it is disabled or has no rules.
+    """
+    if not document.enabled or not document.rules:
+        return None
+    return GovernorPolicy(rules=list(document.rules), revision=revision)
+
+
 def _load_governor_policy(db: Session, account_id: Any) -> Optional[GovernorPolicy]:
     """The account's governor policy, or None when it holds nothing.
 
@@ -656,9 +677,12 @@ def _hold_document(
         (str(item["repository"]) for item in result.items if item.get("repository")),
         repositories[0].slug if len(repositories) == 1 else None,
     )
-    if isinstance(rule, OpenPullRequestsCheck):
-        measured: Any = result.count
-        threshold: Any = rule.min_count
+    if result.measured is not None:
+        measured: Any = result.measured
+        threshold: Any = result.threshold
+    elif isinstance(rule, OpenPullRequestsCheck):
+        measured = result.count
+        threshold = rule.min_count
     else:
         measured = getattr(rule, "state", result.count)
         threshold = None
@@ -673,6 +697,7 @@ def _hold_document(
 
 
 def _hold_summary(rule: Any, result: CheckResult, hold: Mapping[str, Any]) -> str:
+    """One line for the held execution, e.g. "Held by cap: 8 open pull requests, cap 6"."""
     if isinstance(rule, OpenPullRequestsCheck):
         detail = f"{hold['measured']} open pull requests, cap {hold['threshold']}"
     else:
@@ -689,6 +714,8 @@ async def evaluate_precheck(
     precheck: Any = None,
     reader_factory: Optional[ReaderFactory] = None,
     now: Optional[datetime] = None,
+    governor_policy: Optional[FlowGovernorPolicyDocument] = None,
+    governor_only: bool = False,
 ) -> Optional[PrecheckOutcome]:
     """Evaluate the flow's pre-check for one trigger.
 
@@ -704,6 +731,10 @@ async def evaluate_precheck(
         reader_factory: Builds a reader for a tracker; defaults to
             :func:`~preloop.services.flow_precheck_reader.build_reader`.
         now: Clock override for tests.
+        governor_policy: A draft governor policy to evaluate instead of the
+            account's stored one (dry run of ``/flow-governor/evaluate``).
+        governor_only: Evaluate only the governor stage; the flow's own
+            checks are not read. A flow that is not held then runs.
 
     Returns:
         None when no pre-check applies (none configured, the feature is
@@ -753,7 +784,15 @@ async def evaluate_precheck(
                     flow,
                     needs_active=_needs_active_executions(parsed),
                 ),
-                _load_governor_policy(db, flow.account_id) if governed else None,
+                (
+                    None
+                    if not governed
+                    else (
+                        governor_policy_from_document(governor_policy)
+                        if governor_policy is not None
+                        else _load_governor_policy(db, flow.account_id)
+                    )
+                ),
             )
         )
         rule_plans = [
@@ -761,7 +800,8 @@ async def evaluate_precheck(
             for rule in (policy.rules if policy else [])
         ]
         plans = [
-            (check, repositories_for_check(check, available)) for check in parsed.checks
+            (check, repositories_for_check(check, available))
+            for check in ([] if governor_only else parsed.checks)
         ]
     except PrecheckConfigError as exc:
         return _config_failure(moment, str(exc))

@@ -263,6 +263,18 @@ class FailedRun:
 
 
 @dataclass(frozen=True)
+class QueuedRun:
+    """A workflow run waiting for a runner (#2542)."""
+
+    repository: str
+    id: int
+    url: str
+    workflow: str
+    branch: Optional[str]
+    created_at: Optional[datetime]
+
+
+@dataclass(frozen=True)
 class IssueState:
     """What the pre-check needs to know about one open issue."""
 
@@ -286,7 +298,7 @@ class ReadPage:
 
 
 class PrecheckTrackerReader(Protocol):
-    """The four read-only questions a pre-check asks a tracker."""
+    """The read-only questions a pre-check asks a tracker."""
 
     async def list_open_pull_requests_with_state(
         self,
@@ -329,6 +341,10 @@ class PrecheckTrackerReader(Protocol):
         unassigned: bool,
     ) -> ReadPage:
         """Open issues, not pull requests, oldest first."""
+        ...
+
+    async def list_queued_ci_runs(self, repository: str) -> ReadPage:
+        """Queued workflow runs, oldest first; one page of at most 100."""
         ...
 
 
@@ -842,6 +858,48 @@ class GitHubPrecheckReader:
                 default_branch_and_pull_requests,
             ),
             load,
+        )
+        return page
+
+    async def list_queued_ci_runs(self, repository: str) -> ReadPage:
+        """Queued workflow runs of ``repository``, oldest first (#2542).
+
+        One page of ``FAILED_RUNS_SCAN`` runs; ``truncated`` is set when the
+        tracker reports more. The workflow filter is applied by the check,
+        so every governed flow on the repository shares this one read.
+        """
+        self._split(repository)
+
+        async def load() -> ReadPage:
+            body = await self._get(
+                f"/repos/{repository}/actions/runs",
+                {"status": "queued", "per_page": FAILED_RUNS_SCAN},
+                what=f"queued workflow runs of {repository}",
+            )
+            runs = (body or {}).get("workflow_runs") or []
+            total = (body or {}).get("total_count")
+            truncated = isinstance(total, int) and total > len(runs)
+            items = [
+                QueuedRun(
+                    repository=repository,
+                    id=int(run["id"]),
+                    url=str(run.get("html_url") or ""),
+                    workflow=str(run.get("name") or ""),
+                    branch=run.get("head_branch"),
+                    created_at=_parse_time(run.get("created_at")),
+                )
+                for run in runs
+                if isinstance(run, dict) and run.get("id") is not None
+            ]
+            items.sort(
+                key=lambda run: (
+                    run.created_at or datetime.max.replace(tzinfo=timezone.utc)
+                )
+            )
+            return ReadPage(items=tuple(items), truncated=truncated)
+
+        page: ReadPage = await self._cached(
+            self._cache_key("queued_runs", repository), load
         )
         return page
 

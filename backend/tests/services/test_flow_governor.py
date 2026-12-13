@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from preloop.models.schemas.flow_governor import FlowGovernorPolicyDocument
 from preloop.services import flow_precheck as engine
 from preloop.services.flow_precheck import GovernorPolicy, PrecheckConfigError
-from preloop.services.flow_precheck_reader import PrecheckError
+from preloop.services.flow_precheck_reader import PrecheckError, QueuedRun
 
 from .test_flow_precheck_engine import (  # noqa: F401 - fixtures
     NOW,
@@ -39,6 +39,27 @@ BOT_CAP = {
     "min_count": 6,
 }
 OBEY = {"governor": "obey", "checks": []}
+CI_BACKLOG = {
+    "id": "ci_backlog",
+    "type": "ci_queue",
+    "max_queued": 20,
+    "max_oldest_minutes": 30,
+}
+
+
+def queued(count: int, *, oldest_minutes: int = 5, workflow: str = "tests") -> List:
+    """``count`` queued runs, the oldest waiting ``oldest_minutes``."""
+    return [
+        QueuedRun(
+            repository=REPO,
+            id=n,
+            url=f"https://github.example.com/{REPO}/actions/runs/{n}",
+            workflow=workflow,
+            branch="main",
+            created_at=NOW - timedelta(minutes=oldest_minutes - n + 1),
+        )
+        for n in range(1, count + 1)
+    ]
 
 
 def policy(*rules: Dict[str, Any], revision: int = 4) -> GovernorPolicy:
@@ -61,7 +82,14 @@ class TestPolicySchema:
         parsed = FlowGovernorPolicyDocument.model_validate({})
         assert parsed.enabled is False
         assert parsed.rules == []
-        assert parsed.escalate_after_hours is None
+        # Decision 3 of #2542: six hours unless the policy turns it off.
+        assert parsed.escalate_after_hours == 6
+        assert (
+            FlowGovernorPolicyDocument.model_validate(
+                {"escalate_after_hours": None}
+            ).escalate_after_hours
+            is None
+        )
 
     def test_rules_round_trip_as_stored(self) -> None:
         parsed = FlowGovernorPolicyDocument.model_validate(
@@ -271,3 +299,113 @@ class TestLoadPolicy:
         )
         with pytest.raises(PrecheckConfigError):
             engine._load_governor_policy(None, "account-1")  # type: ignore[arg-type]
+
+
+class TestCiQueue:
+    """The ``ci_queue`` check (#2542), as a flow check and as a rule."""
+
+    def test_needs_a_threshold_and_refuses_min_count(self) -> None:
+        from preloop.models.schemas.flow_precheck import FlowPrecheck
+
+        with pytest.raises(ValidationError, match="max_queued or max_oldest"):
+            FlowPrecheck.model_validate({"checks": [{"id": "q", "type": "ci_queue"}]})
+        with pytest.raises(ValidationError, match="min_count"):
+            FlowPrecheck.model_validate(
+                {
+                    "checks": [
+                        {"id": "q", "type": "ci_queue", "max_queued": 3, "min_count": 2}
+                    ]
+                }
+            )
+
+    def test_is_an_allowed_rule_without_repositories(self) -> None:
+        FlowGovernorPolicyDocument.model_validate({"rules": [CI_BACKLOG]})
+        with pytest.raises(ValidationError, match="repositories"):
+            FlowGovernorPolicyDocument.model_validate(
+                {"rules": [{**CI_BACKLOG, "repositories": [REPO]}]}
+            )
+
+    async def test_count_threshold_holds(self, facts) -> None:
+        facts["policy"] = policy(CI_BACKLOG)
+        outcome = await run(OBEY, FakeReader(queued=queued(20)))
+        assert outcome.reason == engine.SKIP_HELD
+        hold = outcome.document["governor"]
+        assert (hold["rule_type"], hold["measured"], hold["threshold"]) == (
+            "ci_queue",
+            20,
+            20,
+        )
+        assert outcome.summary.startswith("Held by ci_backlog: 20 queued CI runs")
+
+    async def test_age_threshold_holds(self, facts) -> None:
+        facts["policy"] = policy(CI_BACKLOG)
+        outcome = await run(OBEY, FakeReader(queued=queued(2, oldest_minutes=45)))
+        hold = outcome.document["governor"]
+        assert (hold["measured"], hold["threshold"]) == (45, 30)
+
+    async def test_below_both_thresholds_passes(self, facts) -> None:
+        facts["policy"] = policy(CI_BACKLOG)
+        outcome = await run(OBEY, FakeReader(queued=queued(19, oldest_minutes=29)))
+        assert outcome.action == "run"
+        assert outcome.document["governor_rules"]["ci_backlog"]["count"] == 19
+
+    async def test_workflow_filter_and_truncation(self, facts) -> None:
+        check = {
+            "id": "q",
+            "type": "ci_queue",
+            "max_queued": 2,
+            "workflows": ["Lint"],
+            "max_items": 1,
+        }
+        runs = queued(3) + queued(5, workflow="lint")
+        outcome = await run({"checks": [check]}, FakeReader(queued=runs))
+        entry = outcome.document["checks"]["q"]
+        assert entry["count"] == 5
+        assert entry["matched"] is True
+        assert entry["truncated"] is True
+        assert len(entry["items"]) == 1
+        assert entry["items"][0]["url"].startswith("https://github.example.com/")
+
+    async def test_empty_queue_does_not_match(self, facts) -> None:
+        check = {"id": "q", "type": "ci_queue", "max_oldest_minutes": 1}
+        outcome = await run({"checks": [check]}, FakeReader())
+        assert outcome.action == "skip"
+        assert outcome.document["checks"]["q"]["summary"] == "No queued CI runs"
+
+
+class TestDryRunOverrides:
+    """``governor_policy`` and ``governor_only`` for ``/flow-governor/evaluate``."""
+
+    async def _evaluate(self, reader: FakeReader, **kwargs: Any) -> Any:
+        from .test_flow_precheck_engine import flow_with
+
+        async def factory(tracker: Any, budget: Any) -> FakeReader:
+            return reader
+
+        return await engine.evaluate_precheck(
+            None,  # type: ignore[arg-type]
+            flow_with({**OBEY, "checks": [{"id": "x", "type": "issues"}]}),
+            {"payload": {}},
+            trigger_kind="dry_run",
+            reader_factory=factory,
+            now=NOW,
+            **kwargs,
+        )
+
+    async def test_a_draft_replaces_the_stored_policy(self, facts) -> None:
+        draft = FlowGovernorPolicyDocument.model_validate(
+            {"enabled": True, "rules": [MAIN_RED]}
+        )
+        outcome = await self._evaluate(
+            FakeReader(branch=red_branch()), governor_policy=draft
+        )
+        assert outcome.reason == engine.SKIP_HELD
+        assert outcome.document["governor"]["policy_revision"] == 0
+        assert facts["policy_loads"] == 0
+
+    async def test_governor_only_reads_no_flow_check(self, facts) -> None:
+        facts["policy"] = policy(MAIN_RED)
+        reader = FakeReader(branch=green_branch())
+        outcome = await self._evaluate(reader, governor_only=True)
+        assert outcome.action == "run"
+        assert [call["kind"] for call in reader.calls] == ["branch"]
