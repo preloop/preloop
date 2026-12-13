@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -191,14 +192,15 @@ type hookDecision struct {
 // permissionHookCredential is the small per-agent file written at onboarding
 // time so the hook can authenticate without re-deriving the durable token.
 type permissionHookCredential struct {
-	BaseURL          string   `json:"base_url"`
-	Token            string   `json:"token"`
-	Source           string   `json:"source"`
-	RuntimePrincipal string   `json:"runtime_principal,omitempty"`
-	ConfigPath       string   `json:"config_path,omitempty"`
-	TimeoutSeconds   int      `json:"timeout_seconds,omitempty"`
-	PolicyPaths      []string `json:"policy_paths,omitempty"`
-	WorkspaceRoot    string   `json:"workspace_root,omitempty"`
+	BaseURL                    string   `json:"base_url"`
+	Token                      string   `json:"token"`
+	Source                     string   `json:"source"`
+	RuntimePrincipal           string   `json:"runtime_principal,omitempty"`
+	ConfigPath                 string   `json:"config_path,omitempty"`
+	TimeoutSeconds             int      `json:"timeout_seconds,omitempty"`
+	TLSHandshakeTimeoutSeconds *int     `json:"tls_handshake_timeout_seconds,omitempty"`
+	PolicyPaths                []string `json:"policy_paths,omitempty"`
+	WorkspaceRoot              string   `json:"workspace_root,omitempty"`
 	// SafeReadAutoAllow gates the built-in read-only shell command allowlist
 	// (isSafeReadShellCommand) that auto-allows would-ask calls like "ls" or
 	// "git status". Written by onboarding; a missing field means enabled so
@@ -249,12 +251,14 @@ func init() {
 		"",
 		"agent source: claude_code, codex_cli, cursor, copilot_cli, or devin_cli",
 	)
+	agentsPermissionHookCmd.Flags().String("tls-handshake-timeout", "", "per-attempt TLS duration (e.g. 15s), overriding the credential setting")
+	agentsPermissionHookCmd.Flags().String("credential-file", "", "use only this absolute path to a private permission_hook.json for this source")
 	agentsPermissionHookCmd.Flags().Bool("require-flow-credential", false, "require execution-scoped flow credentials and fail closed")
 	agentsPermissionHookCmd.Flags().String("hook-event", "", "Codex event: PreToolUse or PermissionRequest (default PermissionRequest)")
 	agentsPermissionHookCmd.Flags().Bool(
 		"fail-open",
 		false,
-		"allow only transport/timeouts or HTTP 5xx failures; never authentication, invalid responses, or returned denies",
+		"allow eligible transport failures or HTTP 5xx only, never timeouts, authentication failures, invalid responses, denials or pinned profiles",
 	)
 }
 
@@ -278,7 +282,29 @@ func runAgentsPermissionHook(cmd *cobra.Command, args []string) error {
 	// Codex and Claude Code refresh their subscription logins on their own.
 	// Reconcile the local bundle with Preloop's copy before deciding. A sync
 	// error is logged once and does not change this decision or the stamp.
-	subscriptionNotice := maybeSyncSubscriptionOAuthFromHook(source, false)
+	var route permissionRoute
+	var routeErr error
+	var subscriptionNotice string
+	if cmd.Flags().Changed("credential-file") {
+		route, routeErr = pinnedPermissionRoute(mustFlagString(cmd, "credential-file"), source)
+		failOpen = false
+	} else {
+		subscriptionNotice = maybeSyncSubscriptionOAuthFromHook(source, false)
+	}
+	if routeErr == nil && cmd.Flags().Changed("tls-handshake-timeout") {
+		value, err := time.ParseDuration(mustFlagString(cmd, "tls-handshake-timeout"))
+		if err != nil || value <= 0 {
+			routeErr = errors.New("--tls-handshake-timeout requires a positive duration such as 15s")
+		} else {
+			route.tlsTimeout = value
+		}
+	}
+	decide := func(raw []byte) hookDecision {
+		if routeErr != nil {
+			return failureDecision(source, false, routeErr.Error())
+		}
+		return route.resolvePermissionDecision(source, raw, failOpen)
+	}
 	// The event is needed to route an operator note: Cursor serves all three
 	// of its hooks from one command, so only the payload names the event.
 	var eventRaw []byte
@@ -306,7 +332,9 @@ func runAgentsPermissionHook(cmd *cobra.Command, args []string) error {
 				decision.OperatorNote = strings.TrimSpace(decision.OperatorNote + "\n\n" + block)
 			}
 		}
-		decision = applyOperatorNoteDelivery(decision, source, event, eventRaw)
+		if routeErr == nil {
+			decision = route.applyOperatorNoteDelivery(decision, source, event, eventRaw)
+		}
 		var writeErr error
 		if source == permissionSourceCodexCLI && hookEvent == "PreToolUse" {
 			writeErr = writeCodexPreToolUseDecision(cmd.OutOrStdout(), decision)
@@ -314,7 +342,7 @@ func runAgentsPermissionHook(cmd *cobra.Command, args []string) error {
 			writeErr = writeHookDecision(cmd.OutOrStdout(), source, decision)
 		}
 		if writeErr == nil && decision.OperatorNote != "" {
-			sendNoteReceipt(source, hookEventSessionID(eventRaw), decision.OperatorNote, "")
+			route.sendNoteReceipt(source, hookEventSessionID(eventRaw), decision.OperatorNote, "")
 		}
 		return writeErr
 	}
@@ -330,7 +358,7 @@ func runAgentsPermissionHook(cmd *cobra.Command, args []string) error {
 			if name == "" {
 				return nil
 			}
-			return writePromptExpansionDecision(cmd.OutOrStdout(), resolvePermissionDecision(source, raw, failOpen))
+			return writePromptExpansionDecision(cmd.OutOrStdout(), decide(raw))
 		}
 	}
 	if source == permissionSourceCodexCLI {
@@ -354,7 +382,7 @@ func runAgentsPermissionHook(cmd *cobra.Command, args []string) error {
 		}
 		eventRaw = raw
 	}
-	return writeDecision(resolvePermissionDecision(source, raw, failOpen))
+	return writeDecision(decide(raw))
 }
 
 func mustFlagString(cmd *cobra.Command, name string) string {
@@ -405,6 +433,10 @@ func envTruthy(value string) bool {
 // it returns the configured safe default (deny, or allow when --fail-open),
 // except that local deny remains terminal without a network request.
 func resolvePermissionDecision(source string, raw []byte, failOpen bool) hookDecision {
+	return (permissionRoute{}).resolvePermissionDecision(source, raw, failOpen)
+}
+
+func (route permissionRoute) resolvePermissionDecision(source string, raw []byte, failOpen bool) hookDecision {
 	if os.Getenv("PRELOOP_FLOW_CREDENTIAL_REQUIRED") == "1" {
 		failOpen = false
 	}
@@ -420,13 +452,14 @@ func resolvePermissionDecision(source string, raw []byte, failOpen bool) hookDec
 		}
 	}
 
-	// A local pause defers to the agent's own permission handling without
-	// calling Preloop, so an unavailable approval service does not block work.
-	if decision, paused := pausedPermissionDecision(source); paused {
-		return decision
+	// Ambient pauses, spawn registration and subscription sync belong to
+	// the default enrollment. They must not affect a separate profile.
+	if route.pinned == nil {
+		if decision, paused := pausedPermissionDecision(source); paused {
+			return decision
+		}
+		registerSpawnFromPermissionHook(source, raw)
 	}
-
-	registerSpawnFromPermissionHook(source, raw)
 
 	// Cursor's preToolUse fires for every tool, including Shell and MCP tools
 	// that beforeShellExecution / beforeMCPExecution already gate. Answer the
@@ -445,7 +478,7 @@ func resolvePermissionDecision(source string, raw []byte, failOpen bool) hookDec
 		return failureDecision(source, false, "hook event did not identify a tool")
 	}
 
-	cred, err := resolvePermissionHookCredential(source)
+	cred, err := route.credential(source)
 	if err != nil || strings.TrimSpace(cred.Token) == "" {
 		if os.Getenv("PRELOOP_FLOW_CREDENTIAL_REQUIRED") == "1" {
 			return failureDecision(source, false, "Execution-scoped flow credential is unavailable")
@@ -484,13 +517,21 @@ func resolvePermissionDecision(source string, raw []byte, failOpen bool) hookDec
 	}
 	req.ApprovalRequestID = newApprovalRequestID()
 	deadline := permissionHookDeadline(cred)
-	stopNotice := startApprovalWaitNotice(baseURL, req, deadline)
-	resp, err := callPermissionCheck(baseURL, cred.Token, req, deadline)
-	stopNotice()
-	if err != nil && isPermissionCheckDeadline(err) && req.ApprovalRequestID != "" {
+	if route.tlsTimeout == 0 && cred.TLSHandshakeTimeoutSeconds != nil {
+		seconds := *cred.TLSHandshakeTimeoutSeconds
+		if !validTLSSeconds(seconds) {
+			return failureDecision(source, false, "invalid tls_handshake_timeout_seconds in permission hook credential")
+		}
+		route.tlsTimeout = time.Duration(seconds) * time.Second
+	}
+	resp, err := callPermissionCheckWithTLS(baseURL, cred.Token, req, deadline, route.tlsTimeout)
+	if err != nil && errors.Is(err, errPermissionWaitExpired) && req.ApprovalRequestID != "" {
 		return hookDeadlineDecision(baseURL, cred.Token, req.ApprovalRequestID, deadline)
 	}
 	if err != nil {
+		if route.pinned != nil {
+			return failureDecision(source, false, fmt.Sprintf("permission check failed for --credential-file: %v", err))
+		}
 		var unavailable *permissionCheckUnavailableError
 		return clientFallbackDecision(req, source, failOpen && errors.As(err, &unavailable), fmt.Sprintf(
 			"could not reach Preloop at %s: %v. %s",
@@ -603,16 +644,6 @@ func newApprovalRequestID() string {
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
-}
-
-// isPermissionCheckDeadline reports whether the call ended on the hook's own
-// deadline, as opposed to a transport failure.
-func isPermissionCheckDeadline(err error) bool {
-	if errors.Is(err, context.DeadlineExceeded) {
-		return true
-	}
-	var networkError net.Error
-	return errors.As(err, &networkError) && networkError.Timeout()
 }
 
 // permissionHookDeadline is the hook's own wait deadline; tests shorten it.
@@ -1094,27 +1125,54 @@ func callPermissionCheck(
 	req permissionCheckRequest,
 	timeout time.Duration,
 ) (permissionCheckResponse, error) {
+	return callPermissionCheckWithTLS(baseURL, token, req, timeout, 0)
+}
+
+func callPermissionCheckWithTLS(baseURL, token string, req permissionCheckRequest, timeout, tlsTimeout time.Duration) (permissionCheckResponse, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return permissionCheckResponse{}, fmt.Errorf("failed to encode request: %w", err)
 	}
-	url := strings.TrimRight(baseURL, "/") + permissionCheckPath
-	httpReq, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
-	if err != nil {
-		return permissionCheckResponse{}, fmt.Errorf("failed to create request: %w", err)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "application/json")
-	version.SetClientIdentityHeaders(httpReq.Header)
-	httpReq.Header.Set("Authorization", "Bearer "+token)
-
 	if timeout <= 0 {
 		timeout = permissionCheckTimeoutFor(permissionHookCredential{})
 	}
-	client := &http.Client{Timeout: timeout}
-	resp, err := client.Do(httpReq)
-	if err != nil {
-		return permissionCheckResponse{}, fmt.Errorf("request failed: %w", permissionTransportError(err))
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	// A 307/308 redirect could otherwise replay the submitted POST.
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if tlsTimeout > 0 {
+		base, ok := http.DefaultTransport.(*http.Transport)
+		if !ok {
+			return permissionCheckResponse{}, errors.New("cannot configure permission hook TLS transport")
+		}
+		transport := base.Clone()
+		transport.TLSHandshakeTimeout = tlsTimeout
+		client.Transport = transport
+		defer transport.CloseIdleConnections()
+	}
+	endpoint := strings.TrimRight(baseURL, "/") + permissionCheckPath
+	var resp *http.Response
+	for attempt := 1; ; attempt++ {
+		var phase permissionAttempt
+		trace := phase.trace(func() func() { return startApprovalWaitNotice(baseURL, req, time.Until(deadline)) })
+		httpReq, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), http.MethodPost, endpoint, bytes.NewReader(body))
+		if err != nil {
+			return permissionCheckResponse{}, fmt.Errorf("failed to create request: %w", err)
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		httpReq.Header.Set("Accept", "application/json")
+		version.SetClientIdentityHeaders(httpReq.Header)
+		httpReq.Header.Set("Authorization", "Bearer "+token)
+		resp, err = client.Do(httpReq)
+		retry, err := phase.finish(ctx, attempt, err)
+		if retry && attempt == 1 {
+			continue
+		}
+		if err != nil {
+			return permissionCheckResponse{}, fmt.Errorf("request failed: %w", err)
+		}
+		break
 	}
 	defer resp.Body.Close() //nolint:errcheck
 

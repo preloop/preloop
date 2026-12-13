@@ -220,3 +220,143 @@ async def test_stop_pending_queue_never_interrupts_agent(setup: Any) -> None:
         assert await executor.is_stopped(reference)
     dispatch.assert_not_called()
     assert executor._consent_queue_context is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "approved",
+        "changed_prompt",
+        "changed_attempt",
+        "wrong_key",
+        "revoked",
+        "declined",
+        "stop",
+    ],
+)
+async def test_consent_handoff_keeps_authorized_dispatch_only(
+    db_session: Any, test_user: Any, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    """A fresh monitor can deliver the original approved command exactly once."""
+    from datetime import UTC, datetime
+
+    from preloop.models import crud
+    from preloop.models.schemas.flow_execution import FlowExecutionCreate
+    from tests.models.crud.test_flow_execution_agent_control import _make_flow
+
+    account_id = test_user.account_id
+    flow = _make_flow(db_session, account_id)
+    agent = crud.crud_managed_agent.upsert_external_agent(
+        db_session,
+        account_id=account_id,
+        session_source_type="codex",
+        session_source_id=str(uuid4()),
+        agent_kind="codex",
+        display_name="Example",
+    )
+    agent.owner_user_id = test_user.id
+    agent.others_may_start_sessions = "ask_me"
+    agent.control_last_heartbeat_at = datetime.now(UTC)
+    prompt = "Review the original change"
+    execution = crud.crud_flow_execution.create(
+        db_session,
+        obj_in=FlowExecutionCreate(
+            flow_id=flow.id, status="STARTING", resolved_input_prompt=prompt
+        ),
+    )
+    crud.crud_flow_execution.record_runtime_attempt(
+        db_session, execution_id=execution.id, attempt_id=uuid4()
+    )
+    config = {"target_agent_id": str(agent.id), "limits": {"max_turns": 5}}
+    saved = {"version": 1, "execution_id": str(execution.id), "agent_config": config}
+    crud.crud_flow_execution.admit_runtime_start(
+        db_session, execution_id=execution.id, monitor_config=saved
+    )
+    monkeypatch.setattr(module, "agent_has_control_config", lambda *a, **kw: True)
+    decision = SimpleNamespace(status="pending", approval_id=uuid4(), created=False)
+    monkeypatch.setattr(
+        "preloop.services.owner_consent.check_owner_consent", lambda *a, **kw: decision
+    )
+    consume = MagicMock(return_value=True)
+    monkeypatch.setattr("preloop.models.crud.owner_consent.consume", consume)
+    send = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        "preloop.api.endpoints.agent_control.agent_control_manager.send_to_agent", send
+    )
+
+    def monitor() -> module.AgentControlExecutor:
+        return module.AgentControlExecutor(
+            "codex",
+            config,
+            db=db_session,
+            account_id=account_id,
+            flow=flow,
+            execution=execution,
+        )
+
+    context = {
+        "execution_id": str(execution.id),
+        "flow_id": str(flow.id),
+        "prompt": prompt,
+        "trigger_event_data": {
+            "employee": {"managed_agent_id": str(agent.id), "task_key": "example"}
+        },
+        "model_gateway_token": "synthetic-temporary-key",
+        "model_gateway_enabled": True,
+        "model_gateway_model_alias": "example",
+        "model_gateway_url": "https://example.com",
+        "unrelated": "do-not-transfer",
+    }
+    reference = await monitor().start(context)
+    db_session.commit()
+    assert reference.startswith("control-consent:")
+    assert module._CONSENT_INTENT in execution.monitor_config
+    for secret in (prompt, context["model_gateway_token"], context["unrelated"]):
+        assert secret not in repr(execution.monitor_config)
+    successor = monitor()
+    assert await successor.get_status(reference) == AgentStatus.PENDING
+    send.assert_not_awaited()
+    consume.assert_not_called()
+    if outcome == "stop":
+        await successor.stop(reference)
+    else:
+        if outcome == "wrong_key":
+            monkeypatch.setattr(
+                module,
+                "decrypt_value",
+                MagicMock(side_effect=ValueError("different key")),
+            )
+        if outcome == "revoked":
+            agent.lifecycle_state = "suspended"
+            db_session.commit()
+        if outcome == "changed_prompt":
+            crud.crud_flow_execution.update(
+                db_session, execution, {"resolved_input_prompt": "different prompt"}
+            )
+        if outcome == "changed_attempt":
+            crud.crud_flow_execution.record_runtime_attempt(
+                db_session, execution_id=execution.id, attempt_id=uuid4()
+            )
+        decision.status = "declined" if outcome == "declined" else "approved"
+        status = await successor.get_status(reference)
+        if outcome == "approved":
+            assert status == AgentStatus.STARTING
+            assert await monitor().get_status(reference) == AgentStatus.RUNNING
+            consume.assert_called_once()
+            send.assert_awaited_once()
+            payload = send.await_args.kwargs["envelope"].payload
+            assert payload["text"] == prompt
+            assert (
+                payload["metadata"]["gateway"]["api_key"]
+                == context["model_gateway_token"]
+            )
+            assert payload["metadata"]["run_limits"]["max_turns"] == 5
+            assert context["unrelated"] not in repr(payload)
+        else:
+            assert status == AgentStatus.FAILED
+    if outcome != "approved":
+        send.assert_not_awaited()
+        consume.assert_not_called()
+    db_session.commit()
+    assert execution.monitor_config == saved

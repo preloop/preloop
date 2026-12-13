@@ -41,6 +41,7 @@ def sidecar_features(db: Session, agent: Any) -> dict[str, Any]:
             if isinstance(validation.get("talk_owned_count"), int)
             else owned_count,
             "owned_session_ids": validation.get("talk_owned_session_ids"),
+            "daemon_thread_ids": validation.get("talk_daemon_thread_ids"),
             "capabilities": validation.get("talk_capabilities", {})
             if isinstance(validation.get("talk_capabilities"), dict)
             else {},

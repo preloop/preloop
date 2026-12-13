@@ -249,6 +249,7 @@ def _create_note(
             if (
                 decision.mode == "command"
                 and not decision.queued
+                and not decision.daemon_thread_id
                 and decision.agent is not None
             ):
                 return _resume_note_target(
@@ -265,7 +266,7 @@ def _create_note(
             # ``session_owner_unknown`` only means nothing confirmed the run
             # recently. A note needs no owner: it waits for the run's next hook
             # or expires, so a quiet worker can still be steered.
-            if decision.reason_code not in {
+            if not decision.daemon_thread_id and decision.reason_code not in {
                 "session_owner_unknown",
                 "terminal_session",
                 "turn_in_progress",
