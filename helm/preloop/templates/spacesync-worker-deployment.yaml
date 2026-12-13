@@ -1,6 +1,6 @@
 {{- range .Values.worker.pools }}
 {{- $flow := eq .name "flow-execution" }}
-{{- $drain := max (int $.Values.flowExecution.drainSeconds) (add (int ($.Values.flowExecution.maxWaitSeconds | default 3600)) 60) }}
+{{- $drain := max 1 (int $.Values.flowExecution.drainSeconds) }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

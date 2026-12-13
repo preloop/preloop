@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from nats.aio.client import Client
 
 from preloop.agents.docker_lifecycle import retire_successful_agent
+from preloop.services.flow_handoff import wait_for_poll
 from preloop.models import models, schemas
 from preloop.models.crud import (
     crud_account,
@@ -9696,7 +9697,8 @@ class FlowExecutionOrchestrator:
             },
         )
 
-        interrupted = False
+        interrupted: asyncio.CancelledError | None = None
+        timeout_stopped = False
         try:
             # Start listening for user commands
             await self._listen_for_commands()
@@ -9779,7 +9781,7 @@ class FlowExecutionOrchestrator:
                         )
                     if not already_terminal:
                         self._end_read_transaction()
-                        await asyncio.sleep(poll_interval)
+                        await wait_for_poll(poll_interval, session_reference)
                         deadline.credit_sleep(poll_interval)
                         continue
 
@@ -9819,7 +9821,7 @@ class FlowExecutionOrchestrator:
                             is not True
                         ):
                             self._end_read_transaction()
-                            await asyncio.sleep(poll_interval)
+                            await wait_for_poll(poll_interval, session_reference)
                             deadline.credit_sleep(poll_interval)
                             continue
                         await self._publish_update("user_stopped", {"elapsed": elapsed})
@@ -9898,7 +9900,7 @@ class FlowExecutionOrchestrator:
 
                         # Continue polling for transient errors
                         self._end_read_transaction()
-                        await asyncio.sleep(poll_interval)
+                        await wait_for_poll(poll_interval, session_reference)
                         deadline.credit_sleep(poll_interval)
                         continue
 
@@ -10342,7 +10344,7 @@ class FlowExecutionOrchestrator:
 
                 # Wait before next poll, outside any transaction.
                 self._end_read_transaction()
-                await asyncio.sleep(poll_interval)
+                await wait_for_poll(poll_interval, session_reference)
                 deadline.credit_sleep(poll_interval)
 
             # Timeout reached
@@ -10421,6 +10423,7 @@ class FlowExecutionOrchestrator:
                 )
             finally:
                 await agent_executor.stop(session_reference)
+                timeout_stopped = True
 
             # The limit can fire after the agent already answered (a container
             # that outlives its agent, or a final answer that lands just
@@ -10463,8 +10466,8 @@ class FlowExecutionOrchestrator:
             self._explain_model_call_timeout(timeout_result, timeout_budget, elapsed)
             return timeout_result
 
-        except asyncio.CancelledError:
-            interrupted = True
+        except asyncio.CancelledError as exc:
+            interrupted = exc
             raise
         except Exception as e:
             error_message = _monitoring_error_message(e)
@@ -10494,12 +10497,23 @@ class FlowExecutionOrchestrator:
             # A handoff leaves the runtime and its work with the next
             # monitor. Do not remove isolated jobs or publish partial evidence.
             owner = asyncio.current_task()
-            if interrupted and self._log_streaming_task:
-                self._log_streaming_task.cancel()
-                await asyncio.gather(self._log_streaming_task, return_exceptions=True)
-            await self._cleanup_monitoring()
-            if interrupted or (owner is not None and owner.cancelling()):
-                raise asyncio.CancelledError
+            try:
+                if interrupted and self._log_streaming_task:
+                    self._log_streaming_task.cancel()
+                    await asyncio.gather(
+                        self._log_streaming_task, return_exceptions=True
+                    )
+                await self._cleanup_monitoring()
+                if interrupted is not None:
+                    raise interrupted
+                if owner is not None and owner.cancelling():
+                    raise asyncio.CancelledError
+            except asyncio.CancelledError:
+                # A completed timeout stop leaves no live runtime to hand off.
+                # Otherwise cleanup could delete a running job's dependencies.
+                if timeout_stopped:
+                    await self._cleanup_agent_executor(agent_executor)
+                raise
             # Closing clients is not proof that sandbox writers are gone.
             # Evidence/checkpoints have already been captured above.
             self._publication_runtime_stopped = False
@@ -10522,13 +10536,17 @@ class FlowExecutionOrchestrator:
                     f"Error during agent removal: {type(cleanup_error).__name__}"
                 )
             finally:
-                try:
-                    await agent_executor.cleanup()
-                except Exception as cleanup_error:
-                    self._publication_runtime_stopped = False
-                    logger.warning(
-                        f"Error during agent cleanup: {type(cleanup_error).__name__}"
-                    )
+                await self._cleanup_agent_executor(agent_executor)
+
+    async def _cleanup_agent_executor(self, agent_executor: Any) -> None:
+        """Release executor resources without masking the monitor outcome."""
+        try:
+            await agent_executor.cleanup()
+        except Exception as cleanup_error:
+            self._publication_runtime_stopped = False
+            logger.warning(
+                "Error during agent cleanup: %s", type(cleanup_error).__name__
+            )
 
     def _create_execution_log(self) -> None:
         """Create an initial record in FlowExecutions.
