@@ -227,4 +227,35 @@ describe('flow-precheck-editor', () => {
       'Save the flow to evaluate it.'
     );
   });
+
+  it('maps "Obey the account governor" to precheck.governor', async () => {
+    const { el, changes } = await mount(stored());
+    const toggle = q<HTMLInputElement>(el, 'sl-switch[data-field="governor"]');
+    expect(toggle.checked).to.equal(false);
+    expect(q(el, '[data-governor-note]').textContent).to.contain(
+      'repair flows'
+    );
+    // One check and exempt: the last check cannot be removed.
+    expect(q<HTMLButtonElement>(el, '[data-remove-check]').disabled).to.be.true;
+
+    toggle.checked = true;
+    toggle.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    expect(changes[changes.length - 1]!.governor).to.equal('obey');
+
+    // Obeying, a pre-check may hold no checks at all.
+    expect(q<HTMLButtonElement>(el, '[data-remove-check]').disabled).to.be
+      .false;
+    q(el, '[data-remove-check]').click();
+    await el.updateComplete;
+    const last = changes[changes.length - 1]!;
+    expect(last.checks).to.eql([]);
+    expect(last.governor).to.equal('obey');
+
+    const again = q<HTMLInputElement>(el, 'sl-switch[data-field="governor"]');
+    again.checked = false;
+    again.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    expect(changes[changes.length - 1]!.governor).to.equal('exempt');
+  });
 });

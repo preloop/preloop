@@ -11,6 +11,7 @@ import '@shoelace-style/shoelace/dist/components/radio-group/radio-group.js';
 import '@shoelace-style/shoelace/dist/components/radio/radio.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
+import '@shoelace-style/shoelace/dist/components/switch/switch.js';
 import './flow-precheck-decision';
 
 import { evaluateFlowPrecheck } from '../api';
@@ -172,6 +173,12 @@ export class FlowPrecheckEditor extends LitElement {
       }
       .result {
         margin-top: var(--sl-spacing-medium);
+      }
+      .governor {
+        margin: var(--sl-spacing-medium) 0;
+      }
+      .governor .hint {
+        margin: var(--sl-spacing-2x-small) 0 0;
       }
     `,
   ];
@@ -569,7 +576,9 @@ export class FlowPrecheckEditor extends LitElement {
           name="trash"
           label=${`Remove check ${check.id}`}
           data-remove-check
-          ?disabled=${this.value!.checks.length <= 1}
+          ?disabled=${
+            this.value!.checks.length <= 1 && this.value!.governor !== 'obey'
+          }
           @click=${() =>
             this.patch({
               checks: this.value!.checks.filter((_, i) => i !== index),
@@ -726,6 +735,23 @@ export class FlowPrecheckEditor extends LitElement {
         >Skip when the matched items are the same as the last successful
         run</sl-checkbox
       >
+      <div class="governor">
+        <sl-switch
+          data-field="governor"
+          ?checked=${precheck.governor === 'obey'}
+          @sl-change=${(event: Event) =>
+            this.patch({
+              governor: (event.target as HTMLInputElement).checked
+                ? 'obey'
+                : 'exempt',
+            })}
+          >Obey the account governor</sl-switch
+        >
+        <p class="hint" data-governor-note>
+          While a governor rule matches, this flow is held. Keep repair flows
+          (PR shepherd, CI health, review) exempt so they can clear the backlog.
+        </p>
+      </div>
       ${precheck.checks.map((check, index) => this.renderCheck(check, index))}
       <div class="actions">
         <sl-button

@@ -34,6 +34,7 @@ import {
 import { sessionBelongsToAgent } from './agent-display';
 import { isCliOnboardableAgentKind } from './agent-kinds';
 import { shellQuote } from './shell';
+import { governorHeldLine, type GovernorPolicy } from './flow-governor';
 import {
   classifierUnavailableItems,
   policyNoticeItems,
@@ -366,6 +367,14 @@ export interface AttentionInputs {
   /** A report permalink can open its resolved evidence without adding alerts. */
   focusedItemId?: string;
   extensionItems?: PreparedExtensionAttentionItem[];
+  /**
+   * The account flow governor (#2542): its active holds and after how many
+   * hours one is raised here. Null when it could not be read.
+   */
+  flowGovernor?: Pick<
+    GovernorPolicy,
+    'escalate_after_hours' | 'active_holds'
+  > | null;
   /**
    * Active dismissals. `undefined` (an older backend without the endpoint)
    * hides nothing and is not an error.
@@ -935,6 +944,48 @@ function agentItems(
     });
   }
   return items;
+}
+
+/**
+ * One item per governor hold that has lasted longer than the policy's
+ * `escalate_after_hours` (#2542). The fingerprint is the hold's start, so a
+ * dismissal lasts for this hold only: when the flow is released the item
+ * goes, and the next hold raises a new one. No escalation hours, no items.
+ */
+function governorHoldItems(
+  governor: AttentionInputs['flowGovernor'],
+  now: Date
+): AttentionItem[] {
+  const hours = governor?.escalate_after_hours;
+  if (hours === null || hours === undefined || !(hours > 0)) return [];
+  const cutoff = now.getTime() - hours * 60 * 60 * 1000;
+  return (governor?.active_holds || [])
+    .filter(
+      (hold) =>
+        Boolean(hold.flow_id && hold.held_since) &&
+        timestampOf(hold.held_since) <= cutoff
+    )
+    .map((hold) => ({
+      id: `governor-hold:${hold.flow_id}`,
+      kind: 'flow' as const,
+      severity: 'warning' as const,
+      title: hold.flow_name || 'Unnamed flow',
+      detail: joinReasons([
+        governorHeldLine({
+          governor: hold.governor || { held_by: hold.held_by },
+          since: hold.held_since,
+        }),
+        `held for ${formatRelativeTime(hold.held_since as string, now, {
+          maxRelativeDays: Infinity,
+          withSuffix: false,
+        })}`,
+      ]),
+      href: `/console/flows/${encodeURIComponent(hold.flow_id)}`,
+      at: hold.held_since as string,
+      fingerprint: hold.held_since as string,
+      dismissable: true,
+      evidence: { flowId: hold.flow_id },
+    }));
 }
 
 /**
@@ -1772,6 +1823,7 @@ export function deriveAttentionItems(inputs: AttentionInputs): AttentionResult {
     ...approvalItems(inputs.approvals || [], now),
     ...agentItems(inputs.agents || [], inputs.sessions || [], now),
     ...flowItems(inputs.executions || [], now),
+    ...governorHoldItems(inputs.flowGovernor, now),
     ...modelItems(inputs.gatewayFailures || [], now),
     ...budgetItems(inputs.budgetPolicies || []),
     ...spendOutlierItems(inputs.spendOutliers || []),

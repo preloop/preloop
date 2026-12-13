@@ -9,6 +9,13 @@
  * words for it live here once.
  */
 
+import {
+  governorDetailOf,
+  governorHeldLine,
+  governorMeasureText,
+  shortTime,
+} from './flow-governor';
+
 export const PRECHECK_CHECK_TYPES = [
   'open_pull_requests',
   'default_branch_ci',
@@ -94,6 +101,8 @@ export interface FlowPrecheck {
   on_error?: 'fail' | 'run';
   max_skip_hours?: number | null;
   skip_unchanged?: boolean;
+  /** Whether the account governor (#2542) may hold this flow. */
+  governor?: 'obey' | 'exempt';
   checks: PrecheckCheck[];
   [key: string]: unknown;
 }
@@ -133,6 +142,11 @@ export interface PrecheckDocument {
   first_skipped_at?: string;
   last_skipped_at?: string;
   disabled?: boolean;
+  /**
+   * The hold detail on a held run; the flow's "obey" / "exempt" setting on
+   * any other decision.
+   */
+  governor?: unknown;
   [key: string]: unknown;
 }
 
@@ -216,7 +230,9 @@ export function parseNameList(value: string): string[] {
 /** The first problem with a draft, in words, or null when it can be sent. */
 export function precheckDraftError(precheck: FlowPrecheck): string | null {
   const checks = precheck.checks || [];
-  if (!checks.length) return 'Add at least one check, or remove the pre-check.';
+  if (!checks.length && precheck.governor !== 'obey') {
+    return 'Add at least one check, obey the account governor, or remove the pre-check.';
+  }
   if (checks.length > MAX_PRECHECK_CHECKS) {
     return `A pre-check holds at most ${MAX_PRECHECK_CHECKS} checks.`;
   }
@@ -336,7 +352,10 @@ export function precheckDecidingRule(document: PrecheckDocument): string {
     return 'skip_unchanged: the matched items are the same as the last successful run.';
   }
   if (decision === 'skip' && document.reason === 'held') {
-    return 'Held: the run was held back by a shared limit.';
+    const detail = governorDetailOf(document.governor);
+    const rule = detail?.held_by ? `rule ${detail.held_by}` : 'its policy';
+    const measure = governorMeasureText(detail);
+    return `the account governor: ${rule} held the run${measure ? ` (${measure})` : ''}.`;
   }
   const matched = checkIds(document, true);
   const unmatched = checkIds(document, false);
@@ -353,22 +372,6 @@ export function precheckDecidingRule(document: PrecheckDocument): string {
   return '';
 }
 
-function shortTime(value: string | null | undefined): string {
-  if (!value) return '';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
-  const now = new Date();
-  const sameDay = date.toDateString() === now.toDateString();
-  return sameDay
-    ? date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
-    : date.toLocaleString(undefined, {
-        month: 'short',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-}
-
 /**
  * The folded skip row in one line: "Skipped 22 times since 08:00: nothing to
  * do". A single skip reads "Skipped: nothing to do". Empty for a row that
@@ -376,6 +379,12 @@ function shortTime(value: string | null | undefined): string {
  */
 export function precheckSkipLine(row: PrecheckListRow): string {
   if ((row.status || '').toUpperCase() !== 'SKIPPED') return '';
+  if ((row.precheck_reason || '').trim() === 'held') {
+    return governorHeldLine({
+      summary: row.precheck_summary,
+      since: row.precheck_first_skipped_at || row.start_time,
+    });
+  }
   const count = Math.max(1, Number(row.precheck_skip_count) || 1);
   const reason = precheckReasonLabel(row.precheck_reason);
   const since = shortTime(row.precheck_first_skipped_at || row.start_time);

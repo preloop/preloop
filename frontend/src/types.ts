@@ -97,6 +97,10 @@ export interface FlowScheduleState {
 
 export interface FlowExecutionStats {
   total_execs?: number;
+  /** When the account governor (#2542) began holding this flow; null if not held. */
+  held_since?: string | null;
+  /** The governor rule holding this flow; null if not held. */
+  held_by?: string | null;
   running_execs?: number;
   last_seen_at?: string | null;
   /** All-time spend. Null on a windowed `/flows/summary` read, which skips it. */
