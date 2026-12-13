@@ -1647,7 +1647,9 @@ export class ConsoleShell extends LitElement {
           ${
             this._windowMode
               ? nothing
-              : html`<console-header>
+              : html`<console-header
+                    ?overview=${this._isNavActive('/console', true)}
+                  >
                     <button
                       id="console-nav-toggle"
                       class="nav-toggle-button"

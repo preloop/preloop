@@ -124,6 +124,75 @@ describe('ConsoleShell', () => {
     invalidateApiCaches();
   });
 
+  it('gives Overview sole ownership of Attention and restores header links elsewhere', async () => {
+    const el = await fixture<ConsoleShell>(
+      html`<console-shell></console-shell>`
+    );
+    el['_currentPath'] = '/console/';
+    await el.updateComplete;
+    const header = el.shadowRoot!.querySelector('console-header')!;
+    const link = header.shadowRoot!.querySelector(
+      'a[href="/console/attention"]'
+    )!;
+    expect(getComputedStyle(link).display).to.equal('none');
+    el['_currentPath'] = '/console/agents';
+    await el.updateComplete;
+    expect(getComputedStyle(link).display).not.to.equal('none');
+  });
+
+  it('pauses advisory polls while hidden and catches up on return', async () => {
+    const clock = sinon.useFakeTimers({
+      toFake: ['setInterval', 'clearInterval'],
+    });
+    const visibility = sinon.stub(document, 'visibilityState');
+    const paths = [
+      '/runner-notices',
+      '/runner-compliance/me',
+      '/approval-bypasses/status',
+    ];
+    const reads = (): number[] =>
+      paths.map(
+        (path) =>
+          fetchStub
+            .getCalls()
+            .filter((call) => String(call.args[0]).endsWith(path)).length
+      );
+    fetchStub.callsFake(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/features'))
+        return Response.json({
+          features: { runner_sharing: true, runner_requirement_policy: true },
+        });
+      if (url.endsWith('/users/me'))
+        return Response.json({ permissions: null });
+      return Response.json([]);
+    });
+    try {
+      visibility.get(() => 'visible');
+      const el = await fixture<ConsoleShell>(
+        html`<console-shell></console-shell>`
+      );
+      await waitUntil(() => reads().every((count) => count > 0));
+      fetchStub.resetHistory();
+      visibility.get(() => 'hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      await clock.tickAsync(61000);
+      expect(reads()).to.deep.equal([0, 0, 0]);
+      visibility.get(() => 'visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+      await waitUntil(() => reads().every((count) => count > 0));
+      expect(reads()).to.deep.equal([1, 1, 1]);
+      el.remove();
+      fetchStub.resetHistory();
+      document.dispatchEvent(new Event('visibilitychange'));
+      await clock.tickAsync(61000);
+      expect(reads()).to.deep.equal([0, 0, 0]);
+    } finally {
+      visibility.restore();
+      clock.restore();
+    }
+  });
+
   describe('one scroller', () => {
     // Overview, Audit and Spend scrolled to the end lifted the whole shell
     // and left a blank band under it: the hidden status region a view

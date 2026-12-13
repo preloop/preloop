@@ -14,7 +14,7 @@ export class RunnerPolicyBanner extends LitElement {
   private generation = 0;
   private timer?: number;
   private refresh = () => {
-    void this.load();
+    if (document.visibilityState === 'visible') void this.load();
   };
   static styles = css`
     :host {
@@ -33,13 +33,15 @@ export class RunnerPolicyBanner extends LitElement {
   `;
   connectedCallback(): void {
     super.connectedCallback();
-    void this.load();
+    this.refresh();
+    document.addEventListener('visibilitychange', this.refresh);
     window.addEventListener('runner-policy-changed', this.refresh);
     this.timer = window.setInterval(this.refresh, 60000);
   }
   disconnectedCallback(): void {
     ++this.generation;
     this.status = null;
+    document.removeEventListener('visibilitychange', this.refresh);
     window.removeEventListener('runner-policy-changed', this.refresh);
     if (this.timer !== undefined) window.clearInterval(this.timer);
     super.disconnectedCallback();
