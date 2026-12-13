@@ -462,6 +462,16 @@ the hold ("Governor: held by bot_pr_cap (8, threshold 6) on acme/app") and
 each rule's result, and `preloop flow trigger` names the rule when a manual
 run is held.
 
+In the console, **Settings > Flows** has a **Governor** card: the on/off
+switch, up to eight rules (pick the type, then its fields; a pull request
+cap is pre-filled with `preloop[bot]` and 6), **Raise on Attention after
+(hours)**, and **Evaluate now**, which tries the unsaved rules against every
+governed flow and lists the ones they would hold. The card also lists the
+flows held now. Editing it needs `edit_flows`. On a flow, the **Pre-check**
+section has **Obey the account governor**; keep repair flows exempt. A held
+execution reads "Held by bot_pr_cap since 09:10 (8 open pull requests, cap
+6)", and the flow page shows the same line while the hold lasts.
+
 ---
 
 ## GitHub Events
