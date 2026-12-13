@@ -950,6 +950,8 @@ type localEnrollmentState struct {
 	ClaudeOAuthFailedExpiresMS int64 `json:"claude_oauth_failed_expires_ms,omitempty"`
 	// ClaudeOAuthWatchStartedAt limits detached native renewal watchers.
 	ClaudeOAuthWatchStartedAt string `json:"claude_oauth_watch_started_at,omitempty"`
+	ClaudeRecoveryIdentity    string `json:"claude_recovery_identity,omitempty"`
+	ClaudeRecoveryFailed      bool   `json:"claude_recovery_failed,omitempty"`
 	// ClaudeOAuthSyncModelIDs caches one model id per distinct Claude Code
 	// OAuth secret for this enrollment.
 	ClaudeOAuthSyncModelIDs []string `json:"claude_oauth_sync_model_ids,omitempty"`
@@ -3027,6 +3029,11 @@ func executeOffboard(agent AgentConfig, autoApprove bool, modelRemovalPolicy, se
 		}
 		if err := discardConfigWrites(state, state.ConfigWriteFiles); err != nil {
 			return fmt.Errorf("local settings restored; could not remove private recovery files: %w", err)
+		}
+	}
+	if local.Clean {
+		if err := removeOffboardLeftovers(agent); err != nil {
+			fmt.Printf("  Warning: some local Preloop files could not be removed: %v\n", err)
 		}
 	}
 	if local.Clean {

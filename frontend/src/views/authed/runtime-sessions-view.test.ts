@@ -1,3 +1,4 @@
+import { sessionSearchPath } from '../../utils/session-search-context';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
@@ -341,6 +342,8 @@ describe('RuntimeSessionsView', () => {
           items: [
             {
               id: 'runtime-session-1',
+              title: 'Rollout plan overview',
+              summary: 'Check the release schedule.',
               session_source_type: 'claude_code',
               session_source_id: 'workspace-42',
               session_reference: 'claude-session-42',
@@ -622,7 +625,10 @@ describe('RuntimeSessionsView', () => {
         );
       }
 
-      if (url.startsWith('/api/v1/runtime-sessions/runtime-session-2')) {
+      if (
+        url.startsWith('/api/v1/runtime-sessions/runtime-session-2') &&
+        !url.includes('/gateway-events')
+      ) {
         return new Response(
           JSON.stringify({
             period_start: '2026-02-08T00:00:00Z',
@@ -720,7 +726,9 @@ describe('RuntimeSessionsView', () => {
       }
 
       if (
-        url.startsWith('/api/v1/flows/executions/execution-1/gateway-events')
+        url.startsWith(
+          '/api/v1/runtime-sessions/runtime-session-2/gateway-events'
+        )
       ) {
         return new Response(
           JSON.stringify({
@@ -1035,38 +1043,30 @@ describe('RuntimeSessionsView', () => {
     await element.updateComplete;
 
     const content = getDeepText(element).replace(/\s+/g, ' ');
-    expect(content).to.contain('Claude Workspace');
-
-    const listCall = fetchStub
-      .getCalls()
-      .find((call) =>
-        String(call.args[0]).startsWith('/api/v1/runtime-sessions?')
-      );
-    // Parent no longer fetches detail on list load — observer owns events.
-    const detailCall = fetchStub.getCalls().find((call) => {
-      const url = String(call.args[0]);
-      return (
-        url.startsWith('/api/v1/runtime-sessions/runtime-session-1') &&
-        !url.includes('/gateway-events') &&
-        !url.includes('/activity') &&
-        !url.includes('/artifacts') &&
-        !url.includes('/requests')
-      );
-    });
-
-    expect(listCall).to.not.equal(undefined);
-    expect(detailCall).to.equal(undefined);
-
-    await waitUntil(() => {
-      const obs = element.shadowRoot?.querySelector(
-        'preloop-session-observer'
-      ) as any;
-      return (
-        obs?.activeSessionId === 'runtime-session-1' && !obs?.loadingSessionId
-      );
-    }, 'Observer did not finish loading selected session events');
-
-    expect(content).to.contain('anthropic/claude-sonnet-4');
+    expect(content).to.contain('Rollout plan overview');
+    expect(content).to.contain('Check the release schedule.');
+    expect(content).to.contain('Last activity');
+    expect(content).not.to.contain('anthropic/claude-sonnet-4');
+    const observer = element.shadowRoot!.querySelector(
+      'preloop-session-observer'
+    ) as any;
+    await observer.updateComplete;
+    expect(observer.activeSessionId).to.be.null;
+    expect(location.search).not.to.contain('sessionId=');
+    expect(observer.shadowRoot.querySelector('.list-divider')).not.to.exist;
+    const panel = observer.shadowRoot.querySelector('session-list-panel');
+    expect(panel.shadowRoot.querySelectorAll('time')).to.have.length(4);
+    expect(
+      panel.shadowRoot.querySelector(
+        '.metric-row, .artifact-kind, [data-session-talk]'
+      )
+    ).not.to.exist;
+    const urls = fetchStub.getCalls().map((call) => String(call.args[0]));
+    expect(
+      urls.filter((url) => url.startsWith('/api/v1/runtime-sessions?'))
+    ).to.have.length(1);
+    expect(urls.filter((url) => url.startsWith('/api/v1/runtime-sessions/'))).to
+      .be.empty;
   });
 
   it('coalesces a burst of live events into at most one list refresh (#1584)', async () => {
@@ -1112,7 +1112,7 @@ describe('RuntimeSessionsView', () => {
     }
   });
 
-  it('shows who noted a session, and asks for nothing extra to do it', async () => {
+  it('preserves note indicators on shared non-browser rows without another request', async () => {
     const element = (await fixture(
       html`<runtime-sessions-view></runtime-sessions-view>`
     )) as RuntimeSessionsView;
@@ -1126,6 +1126,7 @@ describe('RuntimeSessionsView', () => {
     const listPanel = element.shadowRoot
       ?.querySelector('preloop-session-observer')
       ?.shadowRoot?.querySelector('session-list-panel');
+    (listPanel as any).metadataOnly = false;
     await waitUntil(
       () =>
         Boolean(
@@ -1199,6 +1200,73 @@ describe('RuntimeSessionsView', () => {
     }
   });
 
+  it('shows only applied chips and loads conversations for the flow source', async () => {
+    const conversations = fetchStub.withArgs(
+      '/api/v1/flow-conversations?offset=0',
+      sinon.match.any
+    );
+    conversations.callsFake(
+      async () =>
+        new Response(
+          JSON.stringify([
+            { id: 'thread', state: 'waiting', flow_name: 'Review' },
+          ])
+        )
+    );
+    const element = await fixture<RuntimeSessionsView>(
+      html`<runtime-sessions-view></runtime-sessions-view>`
+    );
+    const root = element.shadowRoot!;
+    expect(conversations.called).to.be.false;
+    expect(root.querySelector('flow-conversation-list')).not.to.exist;
+    const view = element as any;
+    await waitUntil(() => !view.loading);
+    const apply = sinon.spy(view, 'applyFilters');
+    view.status = 'ended';
+    view.sessionSourceType = 'flow_execution';
+    await element.updateComplete;
+    await waitUntil(
+      () =>
+        !!root
+          .querySelector('flow-conversation-list')
+          ?.shadowRoot?.querySelector(
+            'a[href="/console/flow-conversations/thread/talk"]'
+          )
+    );
+    expect(conversations.calledOnce).to.be.true;
+    expect(root.querySelectorAll('.filter-chip')).to.have.length(2);
+    expect(
+      root.querySelector('[data-testid="toggle-filters"]')!.textContent
+    ).to.contain('(2)');
+    root
+      .querySelector<HTMLButtonElement>('[aria-label="Remove Flow execution"]')!
+      .click();
+    await apply.lastCall.returnValue;
+    await element.updateComplete;
+    expect(view.sessionSourceType).to.equal('all');
+    expect(view.status).to.equal('ended');
+    expect(root.querySelector('flow-conversation-list')).not.to.exist;
+    expect(root.querySelectorAll('.filter-chip')).to.have.length(1);
+  });
+
+  it('names the sort and exposes Clear filters when only ordering changed', async () => {
+    const element = await fixture<RuntimeSessionsView>(
+      html`<runtime-sessions-view></runtime-sessions-view>`
+    );
+    const view = element as any;
+    await waitUntil(() => !view.loading);
+    view.sort = 'requests';
+    await element.updateComplete;
+    const root = element.shadowRoot!;
+    expect(root.querySelector('.filter-chip')!.textContent).to.contain(
+      'Sort · Requests'
+    );
+    expect(root.querySelector('.filter-actions')!.hasAttribute('hidden')).to.be
+      .false;
+    await view.clearFilters();
+    expect(view.sort).to.equal('last_activity');
+  });
+
   it('keeps filter widths and positions stable when Clear filters appears', async () => {
     await loadShoelaceTokens();
     const wrapper = await fixture<HTMLElement>(
@@ -1229,6 +1297,15 @@ describe('RuntimeSessionsView', () => {
       'Has artifacts',
       'Sort',
     ]);
+    const toggle = toolbar.querySelector('[data-testid="toggle-filters"]');
+    expect(controls[1].hidden).to.be.true;
+    expect(controls[4].hidden).to.be.false;
+    toggle.click();
+    await element.updateComplete;
+    expect(controls[1].hidden).to.be.false;
+    expect(
+      element.shadowRoot!.querySelector('sl-button[href="/console/sessions"]')
+    ).to.exist;
     const before = controls.map((node) =>
       node.getBoundingClientRect().toJSON()
     );
@@ -1272,6 +1349,8 @@ describe('RuntimeSessionsView', () => {
         html`<runtime-sessions-view></runtime-sessions-view>`
       )) as RuntimeSessionsView;
       const { panel } = await listPanelOf(element);
+      // Embedded observers keep the richer artifact controls.
+      panel.metadataOnly = false;
       await waitUntil(() =>
         panel.shadowRoot!.querySelector(
           '[data-testid="session-artifacts-runtime-session-1"]'
@@ -1359,6 +1438,8 @@ describe('RuntimeSessionsView', () => {
         html`<runtime-sessions-view></runtime-sessions-view>`
       )) as RuntimeSessionsView;
       const { observer, panel } = await listPanelOf(element);
+      // Embedded observers keep the richer artifact controls.
+      panel.metadataOnly = false;
       await waitUntil(() =>
         panel.shadowRoot!.querySelector(
           '[data-testid="session-artifacts-runtime-session-1"] [data-kind="transcript"]'
@@ -1415,7 +1496,50 @@ describe('RuntimeSessionsView', () => {
     await element.updateComplete;
 
     const content = getDeepText(element).replace(/\s+/g, ' ');
-    expect(content).to.contain('openai/gpt-5');
+    expect(content).to.contain('Rollout plan reviewed.');
+  });
+
+  describe('list loading', () => {
+    it('shows an accessible row preview until the first response confirms an empty list', async () => {
+      const response = Promise.withResolvers<Response>();
+      fetchStub
+        .withArgs(
+          sinon.match(/^\/api\/v1\/runtime-sessions\?/),
+          sinon.match.any
+        )
+        .returns(response.promise);
+
+      const element = await fixture<RuntimeSessionsView>(
+        html`<runtime-sessions-view></runtime-sessions-view>`
+      );
+      const root = element.shadowRoot!;
+      const preview = root.querySelector(
+        '[data-testid="sessions-list-preview"]'
+      )!;
+      const toolbar = root.querySelector('list-toolbar');
+      expect(toolbar).to.exist;
+      expect(preview.getAttribute('aria-busy')).to.equal('true');
+      expect(preview.querySelector('[aria-hidden="true"]')).to.exist;
+      expect(preview.querySelector('sl-spinner, a, button, [tabindex]')).to.not
+        .exist;
+      expect(
+        root.querySelector('[role="status"]')?.textContent?.trim()
+      ).to.equal('Loading sessions…');
+      expect(
+        root.querySelector('.session-count')?.textContent?.trim()
+      ).to.equal('');
+      expect(root.querySelector('preloop-session-observer')).to.not.exist;
+
+      response.resolve(Response.json({ items: [], total: 0 }));
+      await waitUntil(() => root.querySelector('preloop-session-observer'));
+
+      expect(root.querySelector('[data-testid="sessions-list-preview"]')).to.not
+        .exist;
+      expect(root.querySelector('list-toolbar')).to.equal(toolbar);
+      expect(
+        root.querySelector('.session-count')?.textContent?.trim()
+      ).to.equal('0 sessions');
+    });
   });
 
   describe('collection bar', () => {
@@ -1596,7 +1720,7 @@ describe('RuntimeSessionsView', () => {
         await element.updateComplete;
 
         expect((element as any).sessions.items[0].id).to.equal('fresh-session');
-        expect((element as any).selectedSessionId).to.equal('fresh-session');
+        expect((element as any).selectedSessionId).to.equal(null);
         expect((element as any).loading).to.equal(false);
       } finally {
         for (const resolve of pending) {
@@ -1874,12 +1998,69 @@ describe('RuntimeSessionsView', () => {
     });
 
     it('does not show the detail of a selected session that did not match', async () => {
+      history.replaceState(
+        {},
+        '',
+        '/console/runtime-sessions?sessionId=runtime-session-1'
+      );
       const element = await renderedSearch();
-      // runtime-session-1 was selected from the list; only session 2 matched.
       expect((element as any).selectedSessionId).to.equal('runtime-session-1');
+      expect(snippetButtons(element)).not.to.be.empty;
       expect(
         element.shadowRoot!.querySelector('preloop-session-observer')
       ).to.equal(null);
+    });
+
+    for (const source of ['handoff', 'shared link']) {
+      it(`opens a ${source} and cleans the address bar`, async () => {
+        const path =
+          source === 'handoff'
+            ? sessionSearchPath('rollout plan')
+            : '/console/runtime-sessions?q=rollout+plan';
+        history.replaceState({}, '', path);
+        const el = await fixture<RuntimeSessionsView>(
+          html`<runtime-sessions-view></runtime-sessions-view>`
+        );
+        await waitUntil(() => searchCalls().length > 0);
+        expect(
+          JSON.parse(String((searchCalls()[0].args[1] as RequestInit).body))
+            .query
+        ).to.equal('rollout plan');
+        for (const key of ['q', 'searchRef'])
+          expect(new URLSearchParams(location.search).has(key)).to.equal(false);
+        expect(history.state.sessionQuery).to.equal('rollout plan');
+        expect((el as any).searchQuery).to.equal('rollout plan');
+      });
+    }
+
+    it('keeps the selected transcript and previous results through a failed query', async () => {
+      const el = await renderedSearch();
+      snippetButtons(el)[1].click();
+      await el.updateComplete;
+      const root = el.shadowRoot!;
+      const reader = root.querySelector('preloop-session-observer');
+      expect(reader).to.exist;
+      fetchStub
+        .withArgs(SEARCH_URL, sinon.match.any)
+        .callsFake(async () => new Response(null, { status: 500 }));
+      await typeQuery(el, 'something else');
+      expect(root.querySelector('preloop-session-observer')).to.equal(reader);
+      await waitUntil(
+        () => !!root.querySelector('[data-testid="search-error"]')
+      );
+      expect(root.querySelector('preloop-session-observer')).to.equal(reader);
+      const previous = root.querySelector<HTMLAnchorElement>(
+        '[data-previous-matches] a'
+      )!;
+      expect(previous.href).not.to.contain('q=');
+      previous.click();
+      await el.updateComplete;
+      expect(history.state.sessionQuery).to.equal('something else');
+      expect(new URLSearchParams(location.search).get('sessionId')).to.equal(
+        'runtime-session-2'
+      );
+      expect(new URLSearchParams(location.search).has('turn')).to.be.false;
+      expect(window.location.search).not.to.contain('something');
     });
 
     it('offers a friendly message and a retry when search fails', async () => {
@@ -1900,6 +2081,14 @@ describe('RuntimeSessionsView', () => {
         '[data-testid="search-error"]'
       )!;
       expect(alert.textContent).to.contain('Search is unavailable');
+      const fallback = element.shadowRoot!.querySelector<HTMLAnchorElement>(
+        '[data-testid="loaded-titles"] a'
+      )!;
+      expect(fallback.textContent).to.contain('Rollout plan overview');
+      expect(new URL(fallback.href).searchParams.has('q')).to.equal(false);
+      expect(new URL(fallback.href).searchParams.get('sessionId')).to.equal(
+        'runtime-session-1'
+      );
       fail = false;
       (
         alert.querySelector('[data-testid="search-retry"]') as HTMLElement
@@ -2144,7 +2333,23 @@ describe('RuntimeSessionsView', () => {
       const params = new URLSearchParams(window.location.search);
       expect(params.get('sessionId')).to.equal('runtime-session-2');
       expect(params.get('turn')).to.equal('tool-7');
-      expect(params.get('q')).to.equal('rollout plan');
+      expect(params.has('q')).to.be.false;
+      expect(history.state.sessionQuery).to.equal('rollout plan');
+      const share = element.shadowRoot!.querySelector(
+        '[data-share-search]'
+      ) as HTMLInputElement;
+      const slot = share.shadowRoot!.querySelector<HTMLSlotElement>(
+        'button slot[name="copy-icon"]'
+      )!;
+      expect(slot.assignedElements()[0].textContent!.trim()).to.equal(
+        'Copy link including search text'
+      );
+      expect(new URL(share.value).searchParams.get('q')).to.equal(
+        'rollout plan'
+      );
+      expect(snippetButtons(element)[1].getAttribute('href')).not.to.contain(
+        'q='
+      );
 
       const observer = element.shadowRoot!.querySelector(
         'preloop-session-observer'
@@ -2593,8 +2798,62 @@ describe('RuntimeSessionsView', () => {
       );
       expect(loadingState).to.not.equal(null);
       expect(loadingState!.textContent).to.contain('Searching session content');
+      expect(
+        element.shadowRoot!.querySelector('[data-testid="loaded-titles"] a')
+          ?.textContent
+      ).to.contain('Rollout plan overview');
       release?.(null);
     });
+
+    for (const outcome of ['a late response', 'an abort error']) {
+      it(`keeps newer results after a superseded search ends with ${outcome}`, async () => {
+        let settle!: () => void;
+        const find = fetchStub.withArgs(SEARCH_URL, sinon.match.any);
+        find.onFirstCall().callsFake(
+          () =>
+            new Promise<Response>((resolve, reject) => {
+              settle = () => {
+                if (outcome === 'an abort error')
+                  reject(new DOMException('Aborted', 'AbortError'));
+                else resolve(new Response(JSON.stringify(searchResponse())));
+              };
+            })
+        );
+        find
+          .onSecondCall()
+          .resolves(
+            new Response(
+              JSON.stringify(
+                searchResponse({ query: 'missing', total: 0, results: [] })
+              )
+            )
+          );
+        const element = await fixture<RuntimeSessionsView>(
+          html`<runtime-sessions-view></runtime-sessions-view>`
+        );
+        await waitUntil(() => !(element as any).loading);
+        const load = sinon.spy(element as any, 'loadSearchResults');
+        await typeQuery(element, 'rollout plan');
+        await waitUntil(() => find.calledOnce);
+        const signal = (find.firstCall.args[1] as RequestInit).signal;
+        expect(signal?.aborted).to.equal(false);
+        await typeQuery(element, 'missing');
+        const root = element.shadowRoot!;
+        await waitUntil(
+          () => !!root.querySelector('[data-testid="search-empty"]')
+        );
+        expect(signal?.aborted).to.equal(true);
+        settle();
+        await load.firstCall.returnValue;
+        await element.updateComplete;
+        expect(root.querySelector('[data-testid="search-error"]')).to.equal(
+          null
+        );
+        expect(root.querySelector('[data-testid="search-empty"]')).to.not.equal(
+          null
+        );
+      });
+    }
 
     it('renders an empty state when nothing matched', async () => {
       fetchStub
@@ -2723,7 +2982,7 @@ describe('RuntimeSessionsView', () => {
       const description = header.getAttribute('description') || '';
       expect(description).to.not.contain('\u2014');
       expect(description).to.contain(
-        'Everything your agents did, as it happened'
+        'Search agent activity or replay a session.'
       );
     });
   });
@@ -2840,9 +3099,14 @@ describe('RuntimeSessionsView', () => {
         '',
         `/console/runtime-sessions?sessionId=${linked}`
       );
+      let release!: () => void;
+      const deferredPage = new Promise<void>((resolve) => {
+        release = resolve;
+      });
       fetchStub.callsFake(async (input: RequestInfo | URL) => {
         const url = typeof input === 'string' ? input : input.toString();
         if (url.startsWith('/api/v1/runtime-sessions?')) {
+          await deferredPage;
           const params = new URL(url, window.location.origin).searchParams;
           return listPage(
             50,
@@ -2878,7 +3142,7 @@ describe('RuntimeSessionsView', () => {
       const observer = element.shadowRoot!.querySelector(
         'preloop-session-observer'
       ) as HTMLElement & { sessions: Array<{ id: string }> };
-      expect(observer.sessions[0].id).to.equal(linked);
+      expect(observer.sessions).to.be.empty;
       await waitUntil(() =>
         observer.shadowRoot?.querySelector('sl-copy-button')
       );
@@ -2890,28 +3154,72 @@ describe('RuntimeSessionsView', () => {
           .shadowRoot!.querySelector('#session-title')!
           .textContent?.trim()
       ).to.not.equal('');
-      // The page and its count stay what the server said.
-      expect((element as any).sessions.items).to.have.length(SESSION_PAGE_SIZE);
-      expect(countLabel(element)).to.equal('20 of 50 sessions');
-
-      // A live refresh must not swap the pinned link for the newest session.
-      await (element as any).loadSessions(true);
-      await element.updateComplete;
-      expect((element as any).selectedSessionId).to.equal(linked);
+      const urls = fetchStub.getCalls().map((call) => String(call.args[0]));
+      expect(urls.filter((url) => url.startsWith('/api/v1/runtime-sessions?')))
+        .to.be.empty;
       expect(
-        new URLSearchParams(window.location.search).get('sessionId')
-      ).to.equal(linked);
-
-      // A filter change re-scopes the list: the pin goes, the new list's
-      // first row is selected.
-      (element as any).status = 'ended';
-      await (element as any).applyFilters();
-      await element.updateComplete;
-      expect((element as any).selectedSessionId).to.equal('runtime-session-0');
-      expect(observer.sessions[0].id).to.equal('runtime-session-0');
+        urls.filter((url) => url === `/api/v1/runtime-sessions/${linked}`)
+      ).to.have.length(1);
+      observer.shadowRoot!.querySelector<HTMLElement>('.back-to-list')!.click();
+      await waitUntil(() => (element as any).listLoadInFlight);
+      expect(element.shadowRoot!.querySelector('preloop-session-observer')).not
+        .to.exist;
+      release();
+      await waitUntil(() => {
+        const panel = element
+          .shadowRoot!.querySelector('preloop-session-observer')
+          ?.shadowRoot?.querySelector('session-list-panel');
+        return panel?.shadowRoot?.activeElement?.classList.contains(
+          'session-select'
+        );
+      });
+      await waitUntil(() => !!(element as any).sessions);
+      expect(countLabel(element)).to.equal('20 of 50 sessions');
+      expect((element as any).selectedSessionId).to.equal(null);
     });
 
-    it('falls back to the newest session when a linked one cannot be read', async () => {
+    it('opens a history link through the detail API after the list failed', async () => {
+      const linked = 'linked-after-failure';
+      let listReads = 0;
+      let detailReads = 0;
+      fetchStub.callsFake(async (input: FetchInput) => {
+        const url = String(input);
+        if (url.startsWith('/api/v1/runtime-sessions?')) {
+          listReads++;
+          return Response.json({ detail: 'unavailable' }, { status: 500 });
+        }
+        if (url === `/api/v1/runtime-sessions/${linked}`) {
+          detailReads++;
+          return Response.json({ session: sessionItem(linked) });
+        }
+        return Response.json({});
+      });
+      const element = await fixture<RuntimeSessionsView>(
+        html`<runtime-sessions-view></runtime-sessions-view>`
+      );
+      const root = element.shadowRoot!;
+      const error = '[data-testid="sessions-load-error"]';
+      await waitUntil(() => !!root.querySelector(error));
+
+      history.pushState(
+        {},
+        '',
+        `/console/runtime-sessions?sessionId=${linked}`
+      );
+      window.dispatchEvent(new PopStateEvent('popstate'));
+
+      await waitUntil(
+        () =>
+          !!root
+            .querySelector('preloop-session-observer')
+            ?.shadowRoot?.querySelector('#session-title')
+      );
+      expect(root.querySelector(error)).not.to.exist;
+      expect(detailReads).to.equal(1);
+      expect(listReads).to.equal(1);
+    });
+
+    it('keeps an unreadable link explicit and offers Back instead of another session', async () => {
       window.history.replaceState(
         {},
         '',
@@ -2925,7 +3233,20 @@ describe('RuntimeSessionsView', () => {
         () => !(element as any).loading,
         'Runtime sessions view did not finish loading'
       );
-      expect((element as any).selectedSessionId).to.equal('runtime-session-0');
+      expect((element as any).selectedSessionId).to.equal('gone');
+      await waitUntil(() =>
+        getDeepText(element).includes(
+          'This session is unavailable. Use Back to sessions to choose another one.'
+        )
+      );
+      const observer = element.shadowRoot!.querySelector(
+        'preloop-session-observer'
+      )!.shadowRoot!;
+      expect(observer.querySelector('.toolbar-waiting')).not.to.exist;
+      expect(observer.querySelector('.back-to-list')).to.exist;
+      expect(getDeepText(observer)).not.to.contain(
+        'Select a session to follow'
+      );
     });
 
     it('keeps the loaded rows when loading more fails', async () => {
@@ -3192,7 +3513,9 @@ describe('RuntimeSessionsView', () => {
       const searchList =
         element.shadowRoot!.querySelector<HTMLElement>('.search-list')!;
       expect(getComputedStyle(searchList).display).to.not.equal('none');
-      element.shadowRoot!.querySelector<HTMLAnchorElement>('.snippet')!.click();
+      const origin =
+        element.shadowRoot!.querySelectorAll<HTMLAnchorElement>('.snippet')[1];
+      origin.click();
       await element.updateComplete;
       const observer = observerOf(element);
       await observer.updateComplete;
@@ -3203,15 +3526,25 @@ describe('RuntimeSessionsView', () => {
       observer.shadowRoot.querySelector('.back-to-list').click();
       await element.updateComplete;
       expect(getComputedStyle(searchList).display).to.not.equal('none');
+      await waitUntil(() => element.shadowRoot!.activeElement === origin);
+      const timing = performance
+        .getEntriesByName('preloop.sessions.find')
+        .at(-1) as PerformanceMeasure;
+      expect(timing.detail).to.deep.equal({
+        scope: 'account',
+        status: 200,
+        count: 1,
+      });
       expect((element as any).searchQuery).to.equal('rollout plan');
       expect(element.shadowRoot!.querySelectorAll('.snippet')).to.have.length(
         2
       );
     });
 
-    it('skips the list to its named detail and focuses search with slash', async () => {
+    it('opens the named detail and returns to search with slash', async () => {
       const element = await layoutView();
       const observer = observerOf(element);
+      rowsOf(element)[0].click();
       await waitUntil(() => observer.shadowRoot.querySelector('.skip-detail'));
       observer.shadowRoot.querySelector('.skip-detail').focus();
       await sendKeys({ press: 'Enter' });
@@ -3224,16 +3557,73 @@ describe('RuntimeSessionsView', () => {
       expect(input.value).to.equal('/');
     });
 
-    it('focuses the detail when Enter activates the already selected row', async () => {
+    it('opens full-width detail when Enter activates a row', async () => {
       const element = await layoutView();
       const observer = observerOf(element);
-      await waitUntil(() => observer.activeSessionId === 'runtime-session-1');
+      expect(observer.activeSessionId).to.be.null;
       rowsOf(element)[0].focus();
       await sendKeys({ press: 'Enter' });
       await waitUntil(
         () => observer.shadowRoot.activeElement?.id === 'session-title'
       );
       expect((element as any).selectedSessionId).to.equal('runtime-session-1');
+      expect(observer.replayMode).to.equal('conversation');
+      expect(
+        getComputedStyle(observer.shadowRoot.querySelector('.sidebar')).display
+      ).to.equal('none');
+      expect(
+        observer.shadowRoot.querySelector('.content').getBoundingClientRect()
+          .width
+      ).to.be.closeTo(observer.getBoundingClientRect().width, 1);
+    });
+
+    it('coalesces changes while reading into a live refresh after Back', async () => {
+      const element = await layoutView();
+      const view = element as any;
+      const observer = observerOf(element);
+      rowsOf(element)[0].click();
+      await waitUntil(() => !!view.selectedSessionId);
+      view.lastListLoadAt = 0;
+      const refresh = sinon.spy(view, 'loadSessions');
+      for (let i = 0; i < 5; i++) view.scheduleRefresh();
+      expect(view.refreshTimer).to.be.null;
+      observer.shadowRoot.querySelector('.back-to-list').click();
+      await waitUntil(() => refresh.calledOnce);
+      expect(refresh.firstCall.args).to.deep.equal([true]);
+      expect(view.refreshAfterReading).to.be.false;
+    });
+
+    it('keeps list scroll and filters when returning from another replay mode', async () => {
+      history.replaceState(
+        {},
+        '',
+        '/console/runtime-sessions?sort=started&status=active'
+      );
+      const element = await layoutView();
+      const observer = observerOf(element);
+      const sidebar = observer.shadowRoot.querySelector('.sidebar');
+      sidebar.style.height = '60px';
+      sidebar.scrollTop = 25;
+      const top = sidebar.scrollTop;
+      expect(top).to.be.greaterThan(0);
+      rowsOf(element)[0].click();
+      await waitUntil(() => observer.activeSessionId === 'runtime-session-1');
+      observer.setReplayMode('timeline');
+      await observer.updateComplete;
+      observer.shadowRoot.querySelector('.back-to-list').click();
+      await waitUntil(
+        () => !observer.activeSessionId && sidebar.scrollTop === top
+      );
+      expect(new URLSearchParams(location.search).get('sort')).to.equal(
+        'started'
+      );
+      expect(new URLSearchParams(location.search).get('status')).to.equal(
+        'active'
+      );
+      expect(location.search).not.to.contain('replay');
+      rowsOf(element)[1].click();
+      await waitUntil(() => observer.activeSessionId === 'runtime-session-2');
+      expect(observer.replayMode).to.equal('conversation');
     });
 
     it('does not page stale rows while a replacement list is pending', async () => {

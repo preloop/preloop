@@ -623,6 +623,9 @@ func executeManagedEnrollment(agent AgentConfig, opts managedEnrollmentOptions) 
 	}
 
 	state, err := planManagedEnrollment(client, baseURL, agent, opts, input, output)
+	if !opts.DryRun && errors.Is(err, errClaudeLoginExpired) && recoverClaudeForEnrollment(output, claudeRecoveryTimeout) {
+		state, err = planManagedEnrollment(client, baseURL, agent, opts, input, output)
+	}
 	if err != nil {
 		return err
 	}
@@ -2840,11 +2843,15 @@ func printClaudeCodeOAuthOffboardNote(writer io.Writer) {
 }
 
 func resolveClaudeOAuthCredential() (*claudeOAuthCredential, string) {
+	return resolveClaudeOAuthCredentialWithContext(context.Background())
+}
+
+func resolveClaudeOAuthCredentialWithContext(ctx context.Context) (*claudeOAuthCredential, string) {
 	file, fileNote := resolveClaudeCredentialFileOAuthCredential()
 	if runtime.GOOS != "darwin" {
 		return file, fileNote
 	}
-	keychain, keychainNote := resolveClaudeKeychainOAuthCredential()
+	keychain, keychainNote := resolveClaudeKeychainOAuthCredentialWithContext(ctx)
 	if keychain == nil {
 		return file, fileNote
 	}
@@ -2906,7 +2913,11 @@ func resolveClaudeCredentialFileOAuthCredential() (*claudeOAuthCredential, strin
 }
 
 func resolveClaudeKeychainOAuthCredential() (*claudeOAuthCredential, string) {
-	if raw := readClaudeKeychainCredentialBlob(); raw != "" {
+	return resolveClaudeKeychainOAuthCredentialWithContext(context.Background())
+}
+
+func resolveClaudeKeychainOAuthCredentialWithContext(ctx context.Context) (*claudeOAuthCredential, string) {
+	if raw, _ := readClaudeKeychain(ctx); raw != "" {
 		if credential := parseClaudeOAuthCredentialBlob(
 			raw,
 			0,

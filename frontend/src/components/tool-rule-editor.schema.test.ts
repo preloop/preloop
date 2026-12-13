@@ -181,6 +181,7 @@ describe('ToolRuleEditor built from the tool schema', () => {
   it('tests the draft against the MCP server and recent real calls', async () => {
     const el = await open();
     (el as any)._simpleField = 'stripe_api_operation_id';
+    (el as any)._simpleValue = 'PostRefunds';
     await el.updateComplete;
     const simulator = el.shadowRoot!.querySelector('policy-simulator') as any;
     expect(simulator.server).to.equal('stripe');

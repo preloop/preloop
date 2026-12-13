@@ -12,6 +12,13 @@ import {
 } from '../api';
 import { showToast } from './confirm-dialog';
 import { Router } from '../router';
+import { parseDocument } from 'yaml';
+import type { ModelIORule } from '../api';
+import {
+  isEveryCall,
+  reviewModelRule,
+  reviewToolRule,
+} from '../utils/rule-review';
 import { CODE_RULE_GUIDANCE } from '../utils/rule-words';
 import {
   unifiedYamlDiff,
@@ -21,6 +28,7 @@ import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/switch/switch.js';
+import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
@@ -38,6 +46,87 @@ import {
   workflowForRule,
   type WorkflowLike,
 } from '../utils/approval-destinations';
+
+interface DraftTool {
+  name: string;
+  source?: string;
+  server_id?: string;
+  enabled?: boolean;
+  conditions?: unknown[];
+  approval_workflow?: string;
+}
+
+function readDraft(text: string) {
+  const document = parseDocument(text);
+  if (document.errors.length)
+    throw new Error('Cannot review invalid policy YAML.');
+  const policy = document.toJS();
+  const models: ModelIORule[] = Array.isArray(policy?.model_io)
+    ? policy.model_io
+    : [];
+  const tools: DraftTool[] = Array.isArray(policy?.tools) ? policy.tools : [];
+  return {
+    models: models.filter(
+      (rule) =>
+        Array.isArray(rule?.conditions) &&
+        rule.conditions.every((c) => typeof c?.expression === 'string')
+    ),
+    tools: tools.filter(
+      (tool) =>
+        tool?.approval_workflow &&
+        tool.enabled !== false &&
+        !tool.conditions?.length
+    ),
+  };
+}
+
+// A workflow without conditions applies to every call. The generation API
+// describes it in prose but can leave the structured rules list empty.
+function withWorkflowRules(
+  changes: PolicyToolChange[],
+  before: DraftTool[],
+  after: DraftTool[]
+) {
+  const result = [...changes];
+  for (const tool of after) {
+    const source = tool.source || 'builtin';
+    if (
+      before.some(
+        (old) =>
+          old.name === tool.name &&
+          (old.source || 'builtin') === source &&
+          old.server_id === tool.server_id &&
+          old.approval_workflow === tool.approval_workflow
+      )
+    )
+      continue;
+    const index = result.findIndex(
+      (c) =>
+        c.tool === tool.name &&
+        (c.server || 'builtin') === source &&
+        !c.rules.length
+    );
+    const change = result[index] || {
+      tool: tool.name,
+      server: source,
+      server_label: source,
+      sentences: [],
+    };
+    result[index < 0 ? result.length : index] = {
+      ...change,
+      rules: [
+        {
+          expression: 'true',
+          action: 'require_approval',
+          approval_workflow: tool.approval_workflow,
+          new: true,
+          summary: change.sentences[change.sentences.length - 1] || '',
+        },
+      ],
+    };
+  }
+  return result;
+}
 
 @customElement('policy-generate-dialog')
 export class PolicyGenerateDialog extends LitElement {
@@ -64,6 +153,23 @@ export class PolicyGenerateDialog extends LitElement {
   @state() private _startDate = '';
   @state() private _endDate = '';
   @state() private _changes: PolicyToolChange[] = [];
+  @state() private _modelChanges: ModelIORule[] = [];
+  @state() private _confirmEvery = false;
+
+  private get _needsScopeConfirmation() {
+    return (
+      !this._confirmEvery &&
+      (this._changes.some((c) =>
+        c.rules.some(
+          (r) => r.new && (!r.expression.trim() || isEveryCall(r.expression))
+        )
+      ) ||
+        this._modelChanges.some((r) =>
+          r.conditions.some((c) => isEveryCall(c.expression))
+        ))
+    );
+  }
+
   @state() private _problems: PolicyReferenceProblem[] = [];
   @state() private _saving = false;
   @state() private _checks: PolicyExampleCheck[] = [];
@@ -292,11 +398,21 @@ export class PolicyGenerateDialog extends LitElement {
         color: var(--sl-color-neutral-900);
       }
 
+      .scope-review,
+      .plain {
+        font-size: var(--console-text-prose, 0.9375rem);
+        line-height: var(--console-prose-leading, 1.4375rem);
+        overflow-wrap: anywhere;
+        max-width: 68ch;
+      }
+      .scope-review code {
+        display: block;
+        font-size: 0.8125rem;
+        line-height: 1.25rem;
+      }
       .plain {
         margin: 0;
         padding-left: 1.25rem;
-        font-size: var(--console-text-body, 14px);
-        line-height: 1.5;
         color: var(--sl-color-neutral-900);
       }
 
@@ -542,7 +658,45 @@ export class PolicyGenerateDialog extends LitElement {
                 <section class="result" data-testid="generate-result">
                   <h4>What this will do</h4>
                   ${this._renderPlainWords()}
+                  ${this._changes.flatMap((change) =>
+                    change.rules
+                      .filter((rule) => rule.new)
+                      .map(
+                        (rule) =>
+                          html`<p
+                            class="scope-review"
+                            data-testid="generated-scope"
+                          >
+                            ${reviewToolRule(rule.action, change.tool, change.server_label, rule.expression, rule.approval_workflow)}
+                            ${rule.expression && rule.expression.trim() !== 'true' ? html`<code>${rule.expression}</code>` : ''}
+                          </p>`
+                      )
+                  )}
+                  ${this._modelChanges.map(
+                    (rule) =>
+                      html`<div class="scope-review">
+                        <strong
+                          >${rule.id}${rule.enabled === false ? ' (disabled)' : ''}</strong
+                        >
+                        ${rule.conditions.map((condition, i) => html`<p>${reviewModelRule(rule, i)}<code>${condition.expression}</code></p>`)}
+                      </div>`
+                  )}
                   ${this._renderApprovalDestination()} ${this._renderChecks()}
+                  ${
+                    this._needsScopeConfirmation || this._confirmEvery
+                      ? html` <sl-checkbox
+                          data-testid="confirm-every"
+                          .checked=${this._confirmEvery}
+                          @sl-change=${(e: Event) => {
+                            this._confirmEvery = (
+                              e.target as HTMLInputElement
+                            ).checked;
+                          }}
+                          >I intend the unconditional rules above to apply to
+                          every call in their scope.</sl-checkbox
+                        >`
+                      : ''
+                  }
                 </section>
                 <sl-details class="yaml-changes">
                   <span slot="summary">Exact rule and YAML</span>
@@ -577,7 +731,7 @@ export class PolicyGenerateDialog extends LitElement {
                   <sl-button
                     variant="primary"
                     @click=${this._applyPolicy}
-                    ?disabled=${this._unchanged}
+                    ?disabled=${this._unchanged || this._needsScopeConfirmation}
                     ?loading=${this._loading || this._saving}
                   >
                     Save
@@ -820,6 +974,8 @@ export class PolicyGenerateDialog extends LitElement {
     this._diffSummary = '';
     this._warnings = [];
     this._changes = [];
+    this._confirmEvery = false;
+    this._modelChanges = [];
     this._problems = [];
     this._checks = [];
     this._already = null;
@@ -868,9 +1024,21 @@ export class PolicyGenerateDialog extends LitElement {
           'The draft tried to match the contents of the code. Choose whether every call should require approval or every call should be allowed.';
         return;
       }
-      this._generatedYaml = result.yaml;
-      this._changes = result.changes || [];
       const current = await this._loadCurrentYaml();
+      const prior = readDraft(current);
+      const draft = readDraft(result.yaml);
+      this._changes = withWorkflowRules(
+        result.changes || [],
+        prior.tools,
+        draft.tools
+      );
+      this._modelChanges = draft.models.filter(
+        (rule) =>
+          !prior.models.some(
+            (old) => JSON.stringify(old) === JSON.stringify(rule)
+          )
+      );
+      this._generatedYaml = result.yaml;
       this._unchanged = yamlDocumentsEqual(current, result.yaml);
       this._unifiedDiff = this._unchanged
         ? ''
@@ -908,7 +1076,14 @@ export class PolicyGenerateDialog extends LitElement {
    * The plain-words summary above is the review; there is no second diff.
    */
   private async _applyPolicy() {
-    if (!this._generatedYaml || this._saving) return;
+    if (
+      !this._generatedYaml ||
+      this._saving ||
+      this._needsScopeConfirmation ||
+      this._loading ||
+      this._unchanged
+    )
+      return;
     this._saving = true;
     this._error = '';
     try {

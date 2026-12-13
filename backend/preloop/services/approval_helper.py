@@ -495,7 +495,7 @@ async def require_approval(
                     if not allowed:
                         return (
                             False,
-                            "Access denied: tool outside the current gateway (tool_set_denied)",
+                            "Access denied: tool outside the current tool set (tool_set_denied)",
                         )
             if halt_scope in scopes:
                 return False, "Access denied: the account kill switch is active"
@@ -834,16 +834,16 @@ async def require_approval(
 
             from preloop.models.crud.tool_sets import ToolSurface
 
-            gateway_caller = get_current_user_context()
-            surface = getattr(gateway_caller, "tool_surface", None)
+            tool_set_caller = get_current_user_context()
+            surface = getattr(tool_set_caller, "tool_surface", None)
             if isinstance(surface, ToolSurface):
                 # The polling tool can execute a previously approved operation.
-                # If this gateway would block or gate it, finish the held call inline.
+                # If this tool set would block or gate it, finish the held call inline.
                 poll_action, _, _ = surface.decision(None, "get_approval_status")
                 original_call_only = original_call_only or poll_action != "allow"
                 rule_context = {
                     **(rule_context or {}),
-                    "tool_set_caller": gateway_caller.set_approval_caller(),
+                    "tool_set_caller": tool_set_caller.set_approval_caller(),
                 }
             workflow_async_enabled = not original_call_only and bool(
                 getattr(workflow, "async_approval_enabled", False)

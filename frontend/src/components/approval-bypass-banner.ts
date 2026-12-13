@@ -29,6 +29,7 @@ export class ApprovalBypassBanner extends LitElement {
   @state()
   private now = Date.now();
 
+  private generation = 0;
   private pollTimer?: number;
   private tickTimer?: number;
 
@@ -125,28 +126,40 @@ export class ApprovalBypassBanner extends LitElement {
     }
   `;
 
+  private refreshVisible = (): void => {
+    if (document.visibilityState !== 'visible') return;
+    this.now = Date.now();
+    void this.refresh();
+  };
+
   connectedCallback() {
     super.connectedCallback();
-    void this.refresh();
+    this.refreshVisible();
+    document.addEventListener('visibilitychange', this.refreshVisible);
     // Poll so a bypass opened from the phone shows up in an open console tab.
-    this.pollTimer = window.setInterval(() => void this.refresh(), 30000);
+    this.pollTimer = window.setInterval(this.refreshVisible, 30000);
     this.tickTimer = window.setInterval(() => {
-      this.now = Date.now();
+      if (this.status?.active && document.visibilityState === 'visible')
+        this.now = Date.now();
     }, 1000);
   }
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    ++this.generation;
+    document.removeEventListener('visibilitychange', this.refreshVisible);
     if (this.pollTimer) window.clearInterval(this.pollTimer);
     if (this.tickTimer) window.clearInterval(this.tickTimer);
   }
 
   /** Reload bypass status, failing silently (the banner is advisory chrome). */
   private async refresh() {
+    const generation = ++this.generation;
     try {
-      this.status = await getApprovalBypassStatus();
+      const status = await getApprovalBypassStatus();
+      if (generation === this.generation) this.status = status;
     } catch {
-      this.status = null;
+      if (generation === this.generation) this.status = null;
     }
   }
 

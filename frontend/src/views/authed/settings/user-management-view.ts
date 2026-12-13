@@ -127,6 +127,20 @@ export class UserManagementView extends LitElement {
         display: block;
       }
 
+      .user-actions {
+        display: flex;
+        align-items: center;
+        gap: var(--sl-spacing-medium);
+      }
+      .artifact-policy {
+        margin-top: var(--sl-spacing-large);
+        font-size: var(--sl-font-size-small);
+        line-height: 1.5;
+      }
+      .artifact-policy summary {
+        cursor: pointer;
+        color: var(--sl-color-primary-600);
+      }
       .dialog-error {
         margin-bottom: var(--sl-spacing-medium);
       }
@@ -540,7 +554,7 @@ export class UserManagementView extends LitElement {
               >${user.full_name || user.username || 'Identity unavailable'}</a
             >
           </div>
-          ${user.tool_set_name ? html`<small>Gateway · ${user.tool_set_name}</small>` : nothing}
+          ${user.tool_set_name ? html`<small>Tool set · ${user.tool_set_name}</small>` : nothing}
           ${
             user.identity_status === 'quarantined'
               ? html`<p class="identity-note">
@@ -704,7 +718,15 @@ export class UserManagementView extends LitElement {
 
     return html`
       <view-header headerText="Users" width="narrow">
-        <div slot="main-column">
+        <div class="user-actions" slot="main-column">
+          ${
+            this.editPermissions.allows('view_users') ||
+            this.editPermissions.allows('invite_users')
+              ? html`<a href="/console/settings/invitations?tab=accepted"
+                  >Accepted invitations</a
+                >`
+              : nothing
+          }
           <sl-tooltip
             content=${!this.editPermissions.allows('manage_users') ? 'Requires manage_users' : ''}
             ><sl-button
@@ -761,6 +783,29 @@ export class UserManagementView extends LitElement {
         this.subaccounts.length > 0
           ? html`<subaccount-access-dialog></subaccount-access-dialog>`
           : ''
+      }
+      ${
+        this.advancedRolesEnabled && this.editPermissions.allows('manage_users')
+          ? html`<section class="artifact-policy">
+              <strong>Account artifact grants</strong>
+              <div>
+                Scoped readers can only read artifacts matching the allowed
+                kinds and labels within their existing access.
+              </div>
+              <details>
+                <summary>How to configure artifact grants</summary>
+                Use the access-control plugin to assign a reader both artifact
+                kinds and exact label values. The plugin manages account
+                enablement and individual grants.
+                <a
+                  href="https://docs.preloop.ai/guide/artifacts#optional-scoped-readers"
+                  target="_blank"
+                  rel="noopener"
+                  >Scoped reader requirements</a
+                >
+              </details>
+            </section>`
+          : nothing
       }
 
       <!-- Create user modal -->

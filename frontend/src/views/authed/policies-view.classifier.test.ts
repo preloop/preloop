@@ -90,6 +90,8 @@ describe('PoliciesView classifier detector', () => {
     await waitUntil(() => !(element as any)._loading, 'still loading');
     await waitUntil(() => (element as any)._currentExportYaml, 'no export');
     (element as any).openModelIODialog();
+    (element as any)._chooseTarget('model.request');
+    (element as any)._applyPreset('block-pii-prompts');
     await element.updateComplete;
     return element;
   }
@@ -218,12 +220,37 @@ describe('PoliciesView classifier detector', () => {
     });
   });
 
+  it('explains mandatory classifier rewriting beside the unchecked option', async () => {
+    const element = await mountWithDialog();
+    (element as any)._patchModelIOForm({
+      target: 'model.request',
+      action: 'redact',
+      detectClassifier: true,
+      classifierName: 'program_secrets',
+      redactUpstream: false,
+    });
+    await element.updateComplete;
+    const control = element.shadowRoot!.querySelector<any>(
+      '[data-testid="redact-upstream"]'
+    )!;
+    expect(control.checked).to.be.false;
+    expect(control.nextElementSibling.textContent).to.include(
+      'Required for classifier redaction'
+    );
+    expect(control.nextElementSibling.textContent).not.to.include(
+      'Only stored copies'
+    );
+  });
+
   it('spaces the rewrite-upstream checkbox below the target radio group', async () => {
     // protects=the form's vertical rhythm (DESIGN.md 8px base unit);
     // fails_when=the checkbox sits flush under the radio group;
     // no_claim=pixel-exact layout (screenshots in the PR).
     const element = await mountWithDialog();
-    (element as any)._patchModelIOForm({ target: 'model.request' });
+    (element as any)._patchModelIOForm({
+      target: 'model.request',
+      action: 'redact',
+    });
     await element.updateComplete;
     const radios = element.shadowRoot!.querySelector(
       '[data-testid="rule-target"]'

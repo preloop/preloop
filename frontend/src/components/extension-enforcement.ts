@@ -297,14 +297,36 @@ export class ExtensionEnforcement extends LitElement {
     </ul>`;
   }
 
+  connectedCallback(): void {
+    super.connectedCallback();
+    document.addEventListener('visibilitychange', this.refreshOnReturn);
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    document.removeEventListener('visibilitychange', this.refreshOnReturn);
+  }
+
+  /**
+   * Re-read a loaded policy when the tab becomes visible again, so a change
+   * made elsewhere (another tab, the API) is not shown stale. Unsaved edits
+   * are kept.
+   */
+  private refreshOnReturn = (): void => {
+    if (document.visibilityState !== 'visible') return;
+    if (this.policy && !this.dirty) void this.reload();
+  };
+
+  private closedOnce = false;
   private async load(event: Event): Promise<void> {
-    if (
-      !(event.target as HTMLDetailsElement).open ||
-      this.policy ||
-      this.busy ||
-      !this.canManage
-    )
+    // The policy loads with the element; reopening the section re-reads it,
+    // since it can change outside this tab.
+    if (!(event.target as HTMLDetailsElement).open) {
+      this.closedOnce = true;
       return;
+    }
+    if (this.policy && !this.closedOnce) return;
+    if (this.dirty || this.busy || !this.canManage) return;
     await this.reload();
   }
   private async reload(): Promise<void> {

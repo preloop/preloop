@@ -232,6 +232,17 @@ A managed agent's credential is offered exactly the models that belong to it, on
 
 Subscription OAuth models (Claude Code, Codex) are additionally bound to one managed agent and never appear for any other credential, whatever the allowlist says. A request for a model that exists in the account but is outside the agent's set returns `400` `model_not_authorized`; the message says whether the model belongs to another agent's subscription or is simply not configured for this agent, and lists the models the credential can use.
 
+Codex CLI versions that support custom-provider model discovery request a
+versioned catalog through the same gateway URL used for inference. For an
+onboarded agent with a bound ChatGPT subscription, Preloop fetches that
+subscription's Codex catalog and applies the agent's model policy. With
+`model_gateway_codex_family_autoregister_enabled` enabled, a newly released
+model can appear in `/model` on Codex's next catalog fetch. The first inference
+request registers it against the existing subscription binding. With automatic
+registration disabled, the catalog lists only eligible registered models.
+Codex controls when it refreshes a previously cached catalog. Discovery works
+through the existing gateway enrollment, including agents without Remote Control.
+
 ## Budget and Allowed Models
 
 Before dispatching upstream, Preloop evaluates:

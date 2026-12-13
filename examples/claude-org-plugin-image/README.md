@@ -88,8 +88,9 @@ mount them read-only at run time:
 }
 ```
 
-Copy `url`, `org`, `enroll` and `rev` from the block on **Settings > Claude
-organization** into the plugin settings above. Recipe B uses the hooks
+Copy `url`, `org` and `rev` from the block's `pluginConfigs` on **Settings >
+Claude organization** into the plugin settings above, and `enroll` from the
+block's `env.PRELOOP_ORG_ENROLL` (the block holds the key only there). Recipe B uses the hooks
 registered by the directory plugin. The full organization block sets
 `PRELOOP_ORG_HOOKS=1` to hand those events to its own hooks, which look for
 scripts in the plugin cache or seed. Recipe B needs the marketplace inside

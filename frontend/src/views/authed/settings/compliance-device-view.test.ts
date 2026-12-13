@@ -213,6 +213,42 @@ describe('compliance-device-view', () => {
     expect(q(el, '[data-testid="not-found"]')).to.exist;
   });
 
+  it('shows the changed hash beside the extension link and keeps the verdict', async () => {
+    // protects=review context; fails_when=detail navigation drops filters; no_claim=text comparison.
+    const original = location.href;
+    try {
+      history.replaceState(
+        {},
+        '',
+        '?tab=needs-decision&kind=skill&other=unused'
+      );
+      const el = await render(
+        deps({
+          extensions: async () =>
+            ({
+              items: [
+                {
+                  ...EXT('sample', 'content_changed'),
+                  content_hash: 'sha256:current',
+                },
+              ],
+              next_cursor: null,
+            }) as never,
+        })
+      );
+      const link = q(el, '[data-testid="device-extensions"] a')!;
+      expect(link.parentElement!.textContent).to.contain('current');
+      expect(link.getAttribute('href')).to.match(
+        /sample\?tab=needs-decision&kind=skill$/
+      );
+      expect(q(el, '.back')!.getAttribute('href')).to.equal(
+        '/console/settings/compliance?tab=needs-decision&kind=skill'
+      );
+    } finally {
+      history.replaceState({}, '', original);
+    }
+  });
+
   it('sorts not allowed between needs decision and approved', () => {
     const sorted = sortDeviceExtensions([
       EXT('a', 'approved'),

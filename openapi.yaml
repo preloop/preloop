@@ -10384,7 +10384,7 @@ paths:
   /api/v1/tool-sets:
     get:
       tags:
-      - Gateways
+      - Tool sets
       summary: List Sets
       description: List the account's sets.
       operationId: list_sets_api_v1_tool_sets_get
@@ -10409,7 +10409,7 @@ paths:
       x-restricted-ci: deny
     post:
       tags:
-      - Gateways
+      - Tool sets
       summary: Create Set
       description: Create a named tool set.
       operationId: create_set_api_v1_tool_sets_post
@@ -10444,7 +10444,7 @@ paths:
   /api/v1/tool-sets/{set_id}:
     put:
       tags:
-      - Gateways
+      - Tool sets
       summary: Replace Set
       description: Replace a set's selection and endpoint settings.
       operationId: replace_set_api_v1_tool_sets__set_id__put
@@ -10486,7 +10486,7 @@ paths:
       x-restricted-ci: deny
     delete:
       tags:
-      - Gateways
+      - Tool sets
       summary: Delete Set
       description: Delete an unbound set.
       operationId: delete_set_api_v1_tool_sets__set_id__delete
@@ -10519,7 +10519,7 @@ paths:
   /api/v1/tool-sets/keys/{key_id}:
     put:
       tags:
-      - Gateways
+      - Tool sets
       summary: Bind Key
       description: Bind or unbind one account key.
       operationId: bind_key_api_v1_tool_sets_keys__key_id__put
@@ -10558,7 +10558,7 @@ paths:
   /api/v1/tool-sets/clients/{user_id}/{client_id}:
     put:
       tags:
-      - Gateways
+      - Tool sets
       summary: Bind Client
       description: Bind or unbind one account sign-in connection.
       operationId: bind_client_api_v1_tool_sets_clients__user_id___client_id__put
@@ -10603,7 +10603,7 @@ paths:
   /api/v1/tool-sets/callers:
     get:
       tags:
-      - Gateways
+      - Tool sets
       summary: List Callers
       description: List assignment choices within one account.
       operationId: list_callers_api_v1_tool_sets_callers_get
@@ -10629,7 +10629,7 @@ paths:
   /api/v1/tool-sets/principals/{kind}/{subject_id}:
     put:
       tags:
-      - Gateways
+      - Tool sets
       summary: Bind Principal
       description: Assign a member, team or managed agent to a tool set.
       operationId: bind_principal_api_v1_tool_sets_principals__kind___subject_id__put
@@ -10795,6 +10795,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MCPServerResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/mcp-servers/probe-auth:
+    post:
+      tags:
+      - MCP Servers
+      summary: Probe Auth
+      description: Check compatible OAuth metadata using the same pinned client as
+        sign-in.
+      operationId: probe_auth_api_v1_mcp_servers_probe_auth_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuthProbe'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  type: boolean
+                type: object
+                title: Response Probe Auth Api V1 Mcp Servers Probe Auth Post
         '422':
           description: Validation Error
           content:
@@ -12834,14 +12873,15 @@ paths:
         \ ``X-Total-Count`` header.\n    status: Filter by status (pending, approved,\
         \ declined, etc.)\n    execution_id: Filter by execution ID\n    runtime_session_id:\
         \ Filter by a validated runtime session ID\n        (agent conversation)\n\
-        \    tool_name: Filter by tool name\n    q: Text search\n    awaiting_me:\
-        \ Leave out requests the caller already voted on\n    limit: Maximum number\
-        \ of results\n    skip: Number of results to skip\n    current_user: Current\
-        \ authenticated user\n\nReturns:\n    List of approval requests\n\nRaises:\n\
-        \    HTTPException: 422 when ``runtime_session_id`` is not a UUID. The\n \
-        \       filter is typed rather than string-matched so a typo returns an\n\
-        \        explicit validation error instead of an empty list that reads as\n\
-        \        \"this session needs nothing\"."
+        \    tool_name: Filter by tool name\n    q: Text search\n    uncollected_human_items:\
+        \ Only answered human items awaiting later delivery.\n    awaiting_me: Leave\
+        \ out requests the caller already voted on\n    limit: Maximum number of results\n\
+        \    skip: Number of results to skip\n    current_user: Current authenticated\
+        \ user\n\nReturns:\n    List of approval requests\n\nRaises:\n    HTTPException:\
+        \ 422 when ``runtime_session_id`` is not a UUID. The\n        filter is typed\
+        \ rather than string-matched so a typo returns an\n        explicit validation\
+        \ error instead of an empty list that reads as\n        \"this session needs\
+        \ nothing\"."
       operationId: list_approval_requests_api_v1_approval_requests_get
       security:
       - bearerAuth: []
@@ -12900,6 +12940,15 @@ paths:
           title: Q
         description: Case-insensitive text match on tool, summary, agent, execution
           id, reasoning and arguments
+      - name: uncollected_human_items
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Only answered human items awaiting later delivery
+          default: false
+          title: Uncollected Human Items
+        description: Only answered human items awaiting later delivery
       - name: awaiting_me
         in: query
         required: false
@@ -20066,6 +20115,71 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/ai-models/overview/failure-counts:
+    get:
+      tags:
+      - AI Models
+      - AI Models
+      summary: Count AI Model Failures Since Acknowledgement
+      description: Return post-marker failure counts for the requested visible models.
+      operationId: get_ai_models_failure_counts_api_v1_ai_models_overview_failure_counts_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: start_date
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Start Date
+      - name: end_date
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: End Date
+      - name: failed_since
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              type: string
+          - type: 'null'
+          description: Repeatable '<ai_model_id>:<ISO-8601 timestamp>' pair.
+          title: Failed Since
+        description: Repeatable '<ai_model_id>:<ISO-8601 timestamp>' pair.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: integer
+                title: Response Get Ai Models Failure Counts Api V1 Ai Models Overview
+                  Failure Counts Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/ai-models/{model_id}:
     get:
       tags:
@@ -21862,6 +21976,21 @@ paths:
       security:
       - bearerAuth: []
       parameters:
+      - name: projection
+        in: query
+        required: false
+        schema:
+          enum:
+          - full
+          - headline
+          - comparison
+          - sections
+          - attribution
+          - subscription
+          - pricing
+          type: string
+          default: full
+          title: Projection
       - name: start_date
         in: query
         required: false
@@ -21989,7 +22118,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/CostAnalyticsSummaryResponse'
+                anyOf:
+                - $ref: '#/components/schemas/CostAnalyticsSummaryResponse'
+                - $ref: '#/components/schemas/CostComparison'
+                - $ref: '#/components/schemas/CostSections'
+                title: Response Get Cost Summary Api V1 Cost Summary Get
         '422':
           description: Validation Error
           content:
@@ -24828,6 +24961,65 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/flows/lookup:
+    get:
+      tags:
+      - Flows
+      summary: Read Flow Choices
+      description: Page visible flows with only the requested selector's binding metadata.
+      operationId: read_flow_choices_api_v1_flows_lookup_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: purpose
+        in: query
+        required: true
+        schema:
+          enum:
+          - ci
+          - chat
+          type: string
+          title: Purpose
+      - name: skip
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Skip
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 500
+          minimum: 1
+          default: 100
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/FlowChoice'
+                title: Response Read Flow Choices Api V1 Flows Lookup Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/flows/summary:
     get:
       tags:
@@ -26762,16 +26954,20 @@ paths:
         \ accept CI credentials.\n\n**Human credential**: starts a test execution\
         \ (``test_mode`` true), except\nauthenticated paired chat actions, which start\
         \ production executions.\n``_chat_origin`` is reserved for verified paired\
-        \ chat provenance. The\nbody is free-form trigger event data, except for the\
-        \ reserved key\n``matrix``: when present it must be a list of up to 25\n``{\"\
-        agent_type\"?, \"ai_model_id\"?}`` objects and the trigger fans out to\none\
-        \ execution per entry, all sharing a ``batch_id`` (an empty object runs\n\
-        the flow defaults). Without ``matrix`` the behaviour is unchanged.\n\n**Either\
-        \ credential** may send ``If-Match`` with the flow's ETag. The\nexecution\
-        \ is then created only while the flow is still at that\nconfiguration revision\
-        \ (checked under a share lock in the transaction\nthat inserts it); otherwise\
-        \ the response is 412, carries the current\nETag, and nothing is created.\
-        \ Each execution records the revision it was\ncreated with as ``flow_revision``.\n\
+        \ chat provenance. The\nbody is a trigger event object. Put inputs for ``{{trigger_event.payload}}``\n\
+        in a top-level ``payload`` field, for example\n``{\"payload\":{\"lookback_days\"\
+        :4}}``. Keep event metadata, top-level\ntemplate variables and controls at\
+        \ the event root. The reserved key\n``matrix``, when present, must be a list\
+        \ of up to 25\n``{\"agent_type\"?, \"ai_model_id\"?}`` objects and the trigger\
+        \ fans out to\none execution per entry, all sharing a ``batch_id`` (an empty\
+        \ object runs\nthe flow defaults). An event containing only ``matrix`` starts\
+        \ a batch\nwithout prompt inputs, like a manual trigger without a body. Supply\n\
+        ``payload`` alongside ``matrix`` for a prompt that reads payload inputs.\n\
+        \n**Either credential** may send ``If-Match`` with the flow's ETag. The\n\
+        execution is then created only while the flow is still at that\nconfiguration\
+        \ revision (checked under a share lock in the transaction\nthat inserts it);\
+        \ otherwise the response is 412, carries the current\nETag, and nothing is\
+        \ created. Each execution records the revision it was\ncreated with as ``flow_revision``.\n\
         \nArgs:\n    flow_id: Flow to trigger\n    trigger_event_data: ``pr_number``\
         \ and ``head_sha`` for a restricted\n        CI credential; otherwise optional\
         \ custom trigger event data for\n        testing template variables, plus\
@@ -31600,6 +31796,68 @@ paths:
           description: Credential verification unavailable
       security:
       - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/runtime-sessions/workers/results:
+    get:
+      tags:
+      - Session Supervision
+      summary: List Worker Results
+      description: List recent worker results within the caller's session visibility.
+      operationId: list_worker_results_api_v1_runtime_sessions_workers_results_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: result
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - exceptions
+            - needs_owner
+            - failed
+            - ended_without_outcome
+            - clean
+            - stopped
+            type: string
+          - type: 'null'
+          title: Result
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 20
+          title: Limit
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkerResults'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
       x-restricted-ci: deny
   /api/v1/runtime-sessions/{session_id}/tree:
     get:
@@ -39281,6 +39539,12 @@ components:
             format: date-time
           - type: 'null'
           title: Last Activity At
+        last_exchange_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Exchange At
         latest_seq:
           type: integer
           title: Latest Seq
@@ -41071,6 +41335,15 @@ components:
           anyOf:
           - $ref: '#/components/schemas/ApprovalFlowExecutionSummary'
           - type: 'null'
+        decline_count:
+          type: integer
+          title: Decline Count
+          default: 0
+        remaining_approver:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Remaining Approver
         my_decision:
           anyOf:
           - type: string
@@ -41448,6 +41721,11 @@ components:
           - type: 'null'
           title: Approval Config
           description: Generic configuration for approval mechanism
+        close_on_decline:
+          type: boolean
+          title: Close On Decline
+          description: One decline closes the request
+          default: true
         timeout_decision:
           type: string
           enum:
@@ -41643,6 +41921,11 @@ components:
           - type: 'null'
           title: Approval Config
           description: Generic configuration for approval mechanism
+        close_on_decline:
+          type: boolean
+          title: Close On Decline
+          description: One decline closes the request
+          default: true
         timeout_decision:
           type: string
           enum:
@@ -41855,6 +42138,11 @@ components:
           - type: 'null'
           title: Approval Config
           description: Generic configuration for approval mechanism
+        close_on_decline:
+          type: boolean
+          title: Close On Decline
+          description: One decline closes the request
+          default: true
         timeout_decision:
           type: string
           enum:
@@ -42604,6 +42892,17 @@ components:
       - timestamp
       title: AuditSubEventResponse
       description: Response model for a sub-event in a grouped timeline.
+    AuthProbe:
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+          title: Url
+      type: object
+      required:
+      - url
+      title: AuthProbe
+      description: Custom MCP resource to check before saving a connection.
     AuthUserCreate:
       properties:
         username:
@@ -44756,6 +45055,10 @@ components:
         auth_type:
           type: string
           title: Auth Type
+        code_mode:
+          type: boolean
+          title: Code Mode
+          default: false
         suggested_prefix:
           anyOf:
           - type: string
@@ -47121,6 +47424,28 @@ components:
       - state
       title: ClaudeOrgDeviceBootstrapStatus
       description: A bootstrap state the device reports.
+    ClaudeOrgDeviceCapacity:
+      properties:
+        active:
+          type: integer
+          title: Active
+        limit:
+          type: integer
+          title: Limit
+        unidentified:
+          type: integer
+          title: Unidentified
+        unidentified_limit:
+          type: integer
+          title: Unidentified Limit
+      type: object
+      required:
+      - active
+      - limit
+      - unidentified
+      - unidentified_limit
+      title: ClaudeOrgDeviceCapacity
+      description: Connection-wide active devices and the subset without seat email.
     ClaudeOrgDeviceClaim:
       properties:
         org:
@@ -47230,6 +47555,8 @@ components:
             $ref: '#/components/schemas/ClaudeOrgDeviceRead'
           type: array
           title: Items
+        capacity:
+          $ref: '#/components/schemas/ClaudeOrgDeviceCapacity'
         total:
           type: integer
           title: Total
@@ -47247,6 +47574,7 @@ components:
       type: object
       required:
       - items
+      - capacity
       - total
       - limit
       - offset
@@ -49383,32 +49711,13 @@ components:
           type: string
           format: date-time
           title: Period End
-        total_requests:
-          type: integer
-          title: Total Requests
-          default: 0
-        successful_requests:
-          type: integer
-          title: Successful Requests
-          default: 0
-        failed_requests:
-          type: integer
-          title: Failed Requests
-          default: 0
-        token_usage:
-          $ref: '#/components/schemas/GatewayTokenUsage'
-        estimated_cost:
-          type: number
-          title: Estimated Cost
-          default: 0.0
-        unpriced_requests:
-          type: integer
-          title: Unpriced Requests
-          default: 0
-        unpriced_tokens:
-          type: integer
-          title: Unpriced Tokens
-          default: 0
+        attribution:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/CostAttribution'
+            type: array
+          - type: 'null'
+          title: Attribution
         unpriced_models:
           items:
             $ref: '#/components/schemas/UnpricedModelUsage'
@@ -49418,8 +49727,6 @@ components:
           anyOf:
           - $ref: '#/components/schemas/PriceCatalogInfo'
           - type: 'null'
-        budget:
-          $ref: '#/components/schemas/GatewayBudgetSummary'
         requests_by_day:
           items:
             $ref: '#/components/schemas/GatewayUsageByDay'
@@ -49460,6 +49767,40 @@ components:
           anyOf:
           - $ref: '#/components/schemas/SubscriptionUsageSummary'
           - type: 'null'
+        has_imported_usage:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Has Imported Usage
+          description: Whether the headline window contains imported events.
+        total_requests:
+          type: integer
+          title: Total Requests
+          default: 0
+        successful_requests:
+          type: integer
+          title: Successful Requests
+          default: 0
+        failed_requests:
+          type: integer
+          title: Failed Requests
+          default: 0
+        token_usage:
+          $ref: '#/components/schemas/GatewayTokenUsage'
+        estimated_cost:
+          type: number
+          title: Estimated Cost
+          default: 0.0
+        unpriced_requests:
+          type: integer
+          title: Unpriced Requests
+          default: 0
+        unpriced_tokens:
+          type: integer
+          title: Unpriced Tokens
+          default: 0
+        budget:
+          $ref: '#/components/schemas/GatewayBudgetSummary'
         previous:
           anyOf:
           - $ref: '#/components/schemas/CostAnalyticsSummaryResponse'
@@ -49474,6 +49815,61 @@ components:
       - budget
       title: CostAnalyticsSummaryResponse
       description: Open-source cost overview response.
+    CostAttribution:
+      properties:
+        key:
+          type: string
+          title: Key
+        name:
+          type: string
+          title: Name
+        agent_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Agent Id
+        flow_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Id
+        request_count:
+          type: integer
+          title: Request Count
+        token_usage:
+          $ref: '#/components/schemas/GatewayTokenUsage'
+        estimated_cost:
+          type: number
+          title: Estimated Cost
+      type: object
+      required:
+      - key
+      - name
+      - request_count
+      - token_usage
+      - estimated_cost
+      title: CostAttribution
+      description: One disjoint bucket of gateway spending.
+    CostComparison:
+      properties:
+        period_start:
+          type: string
+          format: date-time
+          title: Period Start
+        period_end:
+          type: string
+          format: date-time
+          title: Period End
+        estimated_cost:
+          type: number
+          title: Estimated Cost
+      type: object
+      required:
+      - period_start
+      - period_end
+      - estimated_cost
+      title: CostComparison
+      description: Scalar spend for a history-restricted comparison period.
     CostHealthCheck:
       properties:
         key:
@@ -49513,6 +49909,78 @@ components:
       - status
       title: CostHealthResponse
       description: Account-scoped gateway accounting self-check result.
+    CostSections:
+      properties:
+        period_start:
+          type: string
+          format: date-time
+          title: Period Start
+        period_end:
+          type: string
+          format: date-time
+          title: Period End
+        attribution:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/CostAttribution'
+            type: array
+          - type: 'null'
+          title: Attribution
+        unpriced_models:
+          items:
+            $ref: '#/components/schemas/UnpricedModelUsage'
+          type: array
+          title: Unpriced Models
+        price_catalog:
+          anyOf:
+          - $ref: '#/components/schemas/PriceCatalogInfo'
+          - type: 'null'
+        requests_by_day:
+          items:
+            $ref: '#/components/schemas/GatewayUsageByDay'
+          type: array
+          title: Requests By Day
+        usage_by_model:
+          items:
+            $ref: '#/components/schemas/GatewayUsageByModel'
+          type: array
+          title: Usage By Model
+        usage_by_flow:
+          items:
+            $ref: '#/components/schemas/GatewayUsageByFlow'
+          type: array
+          title: Usage By Flow
+        usage_by_session:
+          items:
+            $ref: '#/components/schemas/GatewayUsageBySession'
+          type: array
+          title: Usage By Session
+        total_sessions:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Total Sessions
+          description: Sessions in the period when the session breakdown is paged
+            (session_limit), on the first page only.
+        usage_by_tool:
+          items:
+            $ref: '#/components/schemas/GatewayUsageByTool'
+          type: array
+          title: Usage By Tool
+        imported_usage:
+          anyOf:
+          - $ref: '#/components/schemas/ImportedUsageSummary'
+          - type: 'null'
+        subscription_usage:
+          anyOf:
+          - $ref: '#/components/schemas/SubscriptionUsageSummary'
+          - type: 'null'
+      type: object
+      required:
+      - period_start
+      - period_end
+      title: CostSections
+      description: Selected detail sections, without synthetic zero totals.
     CostTimeseriesResponse:
       properties:
         period_start:
@@ -49834,6 +50302,15 @@ components:
         truncated:
           type: boolean
           title: Truncated
+        undecided_local:
+          type: string
+          enum:
+          - allow
+          - deny
+          title: Undecided Local
+          description: Under Block, deny a call that resolves to a local skill, command
+            or subagent definition this set does not name yet.
+          default: allow
         entries:
           items:
             $ref: '#/components/schemas/DecisionEntry'
@@ -55748,6 +56225,44 @@ components:
         A separate pool from session artifacts: this is what a checkpoint or
 
         evidence capture is admitted against.'
+    FlowChoice:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          title: Name
+        chat_alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Chat Alias
+        source_preset_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Source Preset Id
+        ci_project_ids:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Ci Project Ids
+        shared:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Shared
+      type: object
+      required:
+      - id
+      - name
+      title: FlowChoice
+      description: Selector metadata only. An absent binding means the flow is ineligible.
     FlowCommitTriggerSkip:
       properties:
         timestamp:
@@ -69259,6 +69774,30 @@ components:
           type: array
           title: Login Ids
           description: Credential secret reference ids.
+        source:
+          type: string
+          enum:
+          - gateway
+          - claude_org
+          title: Source
+          description: '''gateway'' when learned from a stored login or proxied traffic;
+            ''claude_org'' when known only from devices enrolled through a Claude
+            organization connection.'
+          default: gateway
+        usage_status:
+          type: string
+          enum:
+          - routed
+          - no_usage_routed
+          title: Usage Status
+          description: '''no_usage_routed'' when the seat is known but none of its
+            usage passes through the gateway, so no quota can be read.'
+          default: routed
+        device_count:
+          type: integer
+          title: Device Count
+          description: Enrolled Claude organization devices claiming this seat.
+          default: 0
       type: object
       required:
       - id
@@ -81333,6 +81872,12 @@ components:
             format: uuid
           - type: 'null'
           title: Spawn Id
+        spawned_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Spawned At
         alias:
           anyOf:
           - type: string
@@ -83304,6 +83849,22 @@ components:
       - label
       title: WorkItemSlice
       description: One contributor dimension (agent, flow, model or user) of a group.
+    WorkerResults:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/TreeNode'
+          type: array
+          title: Items
+        has_more:
+          type: boolean
+          title: Has More
+      type: object
+      required:
+      - items
+      - has_more
+      title: WorkerResults
+      description: One bounded page of supervised invocations.
     WorkspaceSeedInput:
       properties:
         path:

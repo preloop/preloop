@@ -2467,8 +2467,10 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                 from preloop.services.approval_outcome import (
                     ApprovalOutcome,
                     read_approval_outcome,
+                    decline_count,
                 )
 
+                response["decline_count"] = decline_count(approval_request)
                 if approval_request.status != "pending":
                     outcome = await db.run_sync(
                         lambda session: read_approval_outcome(session, approval_request)
@@ -2537,7 +2539,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                         != user_context.set_approval_caller()
                     ):
                         response["tool_execution_error"] = (
-                            "Only the original gateway caller can execute this approval."
+                            "Only the original tool set caller can execute this approval."
                         )
 
                     # Another request is already executing this tool

@@ -90,7 +90,7 @@ describe('Mobile tools and execution lists', () => {
         const intro =
           panel.shadowRoot!.querySelector<HTMLElement>('.introduction')!;
         const about =
-          panel.shadowRoot!.querySelector<HTMLElement>('.about-gateways')!;
+          panel.shadowRoot!.querySelector<HTMLElement>('.about-tool-sets')!;
         expect(getComputedStyle(intro).display).to.equal('none');
         about.click();
         await panel.updateComplete;

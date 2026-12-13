@@ -928,7 +928,7 @@ class PolicyApplier:
                         self.db, UUID(self.account_id)
                     )
                 }
-                # No-op gateways in an export or snapshot require no write authority.
+                # No-op tool sets in an export or snapshot require no write authority.
                 changed = [
                     item for item in policy.tool_sets if stored.get(item.slug) != item
                 ]
@@ -1143,7 +1143,7 @@ class PolicyApplier:
                 else None
             )
             if actor is None or not tool_sets.can_manage(self.db, actor):
-                errors.append("Account administrator required to import gateways")
+                errors.append("Account administrator required to import tool sets")
             servers = crud_mcp_server.get_all_by_account(
                 self.db, account_id=self.account_id
             )
@@ -1157,7 +1157,7 @@ class PolicyApplier:
                         and reference.server not in server_names
                     ):
                         errors.append(
-                            f"Unknown server '{reference.server}' in gateway '{item.slug}'"
+                            f"Unknown server '{reference.server}' in tool set '{item.slug}'"
                         )
 
         # Get existing policies from the database
@@ -1624,6 +1624,8 @@ class PolicyApplier:
                 }
             if "blocking_wait_seconds" in item.model_fields_set or existing is None:
                 data["blocking_wait_seconds"] = item.blocking_wait_seconds
+            if "close_on_decline" in item.model_fields_set or existing is None:
+                data["close_on_decline"] = item.close_on_decline
             # Older policy files leave an existing opt-in alone.
             data["timeout_decision"] = (
                 item.timeout_decision
@@ -2203,6 +2205,7 @@ def export_current_policy(
             description=policy.description,
             blocking_wait_seconds=getattr(policy, "blocking_wait_seconds", 100),
             timeout_seconds=policy.timeout_seconds,
+            close_on_decline=policy.close_on_decline,
             timeout_decision=policy.timeout_decision or "decline",
             require_reason=policy.require_reason,
             is_default=policy.is_default,

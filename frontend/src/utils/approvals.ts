@@ -79,6 +79,17 @@ export function decisionOutcome(
   };
 }
 
+/** Explain a recorded decline while the remaining voters can still reach quorum. */
+export function pendingDeclineMessage(request: ApprovalRequest): string {
+  const expiry = request.expires_at
+    ? parseUTCDate(request.expires_at).toLocaleString()
+    : null;
+  const next = request.remaining_approver
+    ? `${request.remaining_approver} can still approve. It closes if they decline too${expiry ? ` or at ${expiry}` : ''}.`
+    : `Other approvers can still vote${expiry ? ` until ${expiry}` : ''}.`;
+  return `Your decline is recorded. ${next}`;
+}
+
 /** True once the request reached a final state (not pending). */
 export function isResolvedStatus(status: string | undefined): boolean {
   return (

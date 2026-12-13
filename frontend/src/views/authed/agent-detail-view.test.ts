@@ -626,6 +626,48 @@ describe('AgentDetailView', () => {
       expect(report!.textContent).to.include('The agent was kept.');
     });
 
+    it('resumes unverified applications without recovering or minting a key', async () => {
+      const el = await fixture<AgentDetailView>(
+        html`<agent-detail-view .agentId=${'agent-1'}></agent-detail-view>`
+      );
+      const view = el as any;
+      await waitUntil(
+        () => !view.loading && !!view.agent && !view.spendLoading
+      );
+      view.agent = {
+        ...view.agent,
+        enrolled_via: 'operator_registration',
+        onboarding_state: 'incomplete',
+        total_requests: 0,
+        last_request_at: null,
+      };
+      view.aggregate = null;
+      view.canManageAgents = true;
+      await el.updateComplete;
+      const link = el.shadowRoot!.querySelector<HTMLAnchorElement>(
+        '[data-manual-setup-link]'
+      )!;
+      expect(link.textContent).to.contain('Resume setup');
+      link.click();
+      await el.updateComplete;
+      const setup = el.shadowRoot!.querySelector('[data-sdk-setup]')!;
+      expect(setup.textContent).to.contain('PRELOOP_GATEWAY_KEY');
+      expect(setup.textContent).to.contain('openai/gpt-5');
+      expect(
+        fetchStub
+          .getCalls()
+          .some(
+            (c) =>
+              String(c.args[0]).endsWith('/credentials') &&
+              c.args[1]?.method === 'POST'
+          )
+      ).to.equal(false);
+      view.aggregate = { total_requests: 1 };
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('[data-manual-setup-link]')).not.to
+        .exist;
+    });
+
     it('loads credentials and open manual setup only inside Credentials, retaining them between tabs', async () => {
       const state = { onboarding: 'fully_onboarded', pending: false };
       serveAgent(state);
@@ -1617,6 +1659,7 @@ describe('AgentDetailView', () => {
     try {
       invalidateApiCaches();
       (el as any).onBeforeEnter({ params: { agentId: 'agent-2' } });
+      await (el as any).loadInFlight;
       await waitUntil(() => flowCalls === 2);
       releaseOld();
       await stale;
@@ -1894,13 +1937,13 @@ describe('AgentDetailView', () => {
       return element;
     }
 
-    it("reads the header alone, then only the open tab's section", async () => {
+    it('starts sessions and identity before spend and keeps closed tabs lazy', async () => {
       const element = await mount();
       await waitUntil(() => (element as any).loadedSections.has('sessions'));
       const calls = agentCalls();
-      expect(
-        calls.map((url) => url.searchParams.get('include')).sort()
-      ).to.deep.equal(['', 'aggregate', 'sessions']);
+      expect(calls.map((url) => url.searchParams.get('include'))).to.deep.equal(
+        ['sessions', '', 'aggregate']
+      );
       expect(
         calls.every((url) => url.searchParams.get('lightweight') === 'true')
       ).to.equal(true);
@@ -2075,8 +2118,15 @@ describe('AgentDetailView', () => {
           .to.not.exist;
       };
       try {
+        await waitUntil(() => (element as any).loadedSections.has('sessions'));
         await element.updateComplete;
+        expect((element as any).sessions[0].id).to.equal('runtime-session-2');
         expect(element.shadowRoot!.textContent).to.contain('Loading spend');
+        const strip = element.shadowRoot!.querySelector('.strip-spend')!;
+        expect(
+          parseFloat(getComputedStyle(strip).minBlockSize)
+        ).to.be.greaterThan(0);
+        expect(getComputedStyle(strip.parentElement!).display).to.equal('grid');
         assertUnavailable();
       } finally {
         release();

@@ -1,3 +1,5 @@
+import { Router } from '../router';
+import { takeSessionSearch } from '../utils/session-search-context';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { setViewport, sendKeys } from '@web/test-runner-commands';
@@ -101,6 +103,89 @@ describe('PreloopSessionObserver', () => {
     expect(
       new URL(url, location.origin).searchParams.get('page_by_turn')
     ).to.equal('true');
+  });
+
+  it('loads the matched turn when changing sessions from agent search', async () => {
+    const el = await fixture<PreloopSessionObserver>(
+      html`<preloop-session-observer
+        layout="full"
+        scope="managed_agent"
+        scopeId="agent"
+        .selectedSessionId=${session.id}
+        .sessions=${[session, { ...session, id: 'other' }]}
+      ></preloop-session-observer>`
+    );
+    await waitUntil(() => !!(el as any).loadedEvents[session.id]);
+    const panel = el.shadowRoot!.querySelector('session-list-panel')!;
+    panel.dispatchEvent(
+      new CustomEvent('session-selected', {
+        detail: { sessionId: 'other', turnId: 'specific-match' },
+      })
+    );
+    await waitUntil(() => !!(el as any).loadedEvents.other);
+    expect(el.focusTurnId).to.equal('specific-match');
+    const requests = fetchStub
+      .getCalls()
+      .filter((call) => String(call.args[0]).includes('/other/activity?'));
+    expect(requests).to.have.length(1);
+    expect(
+      new URL(String(requests[0].args[0]), location.origin).searchParams.get(
+        'around'
+      )
+    ).to.equal('specific-match');
+  });
+
+  it('reads a match once on the loaded session and allows a newer match to supersede it', async () => {
+    const el = await fixture<PreloopSessionObserver>(
+      html`<preloop-session-observer
+        layout="full"
+        scope="managed_agent"
+        scopeId="agent"
+        .selectedSessionId=${session.id}
+        .sessions=${[session]}
+      ></preloop-session-observer>`
+    );
+    await waitUntil(
+      () =>
+        !!(el as any).loadedEvents[session.id] &&
+        !!(el as any).loadedActivity[session.id] &&
+        !(el as any).loadingSessionId
+    );
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fetchStub
+      .withArgs(sinon.match(/around=first-match/))
+      .callsFake(async () => {
+        await gate;
+        return Response.json({ items: [] });
+      });
+    const select = (turnId: string) =>
+      el.shadowRoot!.querySelector('session-list-panel')!.dispatchEvent(
+        new CustomEvent('session-selected', {
+          detail: { sessionId: session.id, turnId },
+        })
+      );
+    const reads = () =>
+      fetchStub
+        .getCalls()
+        .map((call) => String(call.args[0]))
+        .filter((url) => url.includes('/activity?') && url.includes('around='))
+        .map((url) => new URL(url, location.origin).searchParams.get('around'));
+    try {
+      select('first-match');
+      await el.updateComplete;
+      await waitUntil(() => reads().length > 0);
+      expect(reads()).to.deep.equal(['first-match']);
+      select('next-match');
+      await el.updateComplete;
+      await waitUntil(() => !(el as any).loadingSessionId);
+      expect(reads()).to.deep.equal(['first-match', 'next-match']);
+      expect(el.focusTurnId).to.equal('next-match');
+    } finally {
+      release();
+    }
   });
 
   it('clears a previous turn focus before selecting a different session', async () => {
@@ -495,6 +580,83 @@ describe('PreloopSessionObserver', () => {
     });
     return text;
   }
+
+  it('offers retry without suggesting title matches when no sessions are loaded', async () => {
+    fetchStub
+      .withArgs('/api/v1/runtime-sessions/find', sinon.match.any)
+      .resolves(new Response(null, { status: 500 }));
+    const el = await fixture<PreloopSessionObserver>(
+      html`<preloop-session-observer
+        scope="managed_agent"
+        scopeId="agent-1"
+        .sessions=${[]}
+      ></preloop-session-observer>`
+    );
+    const root = el.shadowRoot!;
+    const input = root.querySelector(
+      'sl-input[aria-label="Search sessions"]'
+    ) as HTMLInputElement;
+    input.value = 'catalog';
+    input.dispatchEvent(new CustomEvent('sl-input'));
+    await waitUntil(() => !!root.querySelector('[data-testid="retry-find"]'));
+    const status = root.querySelector('.sidebar [role="status"]')!.textContent;
+    expect(status).to.contain('Search is unavailable');
+    expect(status).not.to.contain('Showing title matches');
+  });
+
+  it('keeps loaded title matches and offers one retry when content search fails', async () => {
+    const find = fetchStub.withArgs(
+      '/api/v1/runtime-sessions/find',
+      sinon.match.any
+    );
+    find.onFirstCall().resolves(new Response(null, { status: 500 }));
+    find.onSecondCall().resolves(new Response(JSON.stringify({ items: [] })));
+    const el = await fixture<PreloopSessionObserver>(
+      html`<preloop-session-observer
+        scope="managed_agent"
+        scopeId="agent-1"
+        .sessions=${[
+          { ...session, title: 'Catalog review' },
+          { ...session, id: 'other', title: 'Unrelated' },
+        ]}
+      ></preloop-session-observer>`
+    );
+    const root = el.shadowRoot!;
+    const input = root.querySelector(
+      'sl-input[aria-label="Search sessions"]'
+    ) as HTMLInputElement;
+    input.value = 'catalog';
+    input.dispatchEvent(new CustomEvent('sl-input'));
+    await waitUntil(() => !!root.querySelector('[data-testid="retry-find"]'));
+    const go = sinon.stub(Router, 'go').returns(true);
+    try {
+      root.querySelector<HTMLElement>('[data-search-all]')!.click();
+      const path = String(go.firstCall.args[0]);
+      expect(path).not.to.contain('catalog');
+      const handle = new URL(path, location.origin).searchParams.get(
+        'searchRef'
+      );
+      expect(takeSessionSearch(handle)).to.equal('catalog');
+      expect(takeSessionSearch(handle)).to.be.undefined;
+    } finally {
+      go.restore();
+    }
+    const panel = root.querySelector('session-list-panel')!;
+    expect(
+      panel.shadowRoot!.querySelectorAll('.session-select')
+    ).to.have.length(1);
+    expect(panel.shadowRoot!.textContent).to.contain('Catalog review');
+    expect(
+      root
+        .querySelector('.sidebar')!
+        .textContent!.match(/Search is unavailable/g)
+    ).to.have.length(1);
+    (root.querySelector('[data-testid="retry-find"]') as HTMLElement).click();
+    await waitUntil(
+      () => !!panel.shadowRoot!.textContent?.includes('No sessions matched')
+    );
+    expect(find.callCount).to.equal(2);
+  });
 
   it('resolves a pinned session beyond the first page without selecting the newest', async () => {
     const older = { ...session, id: 'older-session', agent_id: 'agent-1' };
@@ -918,6 +1080,67 @@ describe('PreloopSessionObserver', () => {
     }
   });
 
+  it('offers bounded keyboard resizing and keeps analysis separate', async () => {
+    const el = await fixture<PreloopSessionObserver>(
+      html`<preloop-session-observer
+        layout="full"
+        .sessions=${[session]}
+      ></preloop-session-observer>`
+    );
+    const root = el.shadowRoot!;
+    const bar = root.querySelector<HTMLElement>('[role="separator"]')!;
+    for (const [key, value] of [
+      ['ArrowRight', '370'],
+      ['Home', '340'],
+      ['ArrowLeft', '340'],
+      ['End', '440'],
+      ['ArrowRight', '440'],
+    ]) {
+      bar.dispatchEvent(new KeyboardEvent('keydown', { key }));
+      await el.updateComplete;
+      expect(bar.getAttribute('aria-valuenow')).to.equal(value);
+    }
+    const grid = bar.parentElement!;
+    expect(grid.style.getPropertyValue('--list-width').trim()).to.equal(
+      '440px'
+    );
+    const capture = sinon.stub(bar, 'setPointerCapture');
+    sinon.stub(bar, 'hasPointerCapture').returns(true);
+    bar.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 7 }));
+    expect(capture.calledOnceWith(7)).to.be.true;
+    for (const [x, width] of [
+      [100, 340],
+      [385, 385],
+      [600, 440],
+    ]) {
+      const clientX =
+        grid.getBoundingClientRect().left + bar.offsetWidth / 2 + x;
+      bar.dispatchEvent(
+        new PointerEvent('pointermove', { pointerId: 7, clientX })
+      );
+      await el.updateComplete;
+      expect(grid.style.getPropertyValue('--list-width').trim()).to.equal(
+        width + 'px'
+      );
+    }
+    bar.dispatchEvent(new PointerEvent('pointerup', { pointerId: 7 }));
+    const modes = root.querySelectorAll<HTMLButtonElement>(
+      '.session-modes button'
+    );
+    expect(modes[1].getAttribute('aria-pressed')).to.equal('true');
+    modes[0].click();
+    await el.updateComplete;
+    expect(modes[0].getAttribute('aria-pressed')).to.equal('true');
+    expect(modes[1].getAttribute('aria-pressed')).to.equal('false');
+    expect(root.querySelector('[data-session-family]')).not.to.exist;
+    expect(root.querySelector('.analysis-tools')!.textContent).to.contain(
+      'Replay'
+    );
+    expect(root.querySelector('.analysis-tools')!.textContent).not.to.contain(
+      'Conversation'
+    );
+  });
+
   it('shows parent, siblings and children as direct related-session links', async () => {
     const el = await fixture<PreloopSessionObserver>(
       html`<preloop-session-observer
@@ -949,6 +1172,12 @@ describe('PreloopSessionObserver', () => {
       Boolean(el.shadowRoot!.querySelector('[data-session-family]'))
     );
     const nav = el.shadowRoot!.querySelector('[data-session-family]')!;
+    expect(
+      el.shadowRoot!.querySelectorAll('a[href$="sessionId=parent"]')
+    ).to.have.length(1);
+    expect(nav.querySelector('summary')!.textContent).to.contain(
+      'Parent: Parent task'
+    );
     expect(nav.textContent).to.contain('Parent:');
     expect(nav.textContent).to.contain('Sibling:');
     expect(nav.textContent).to.contain('Subagent:');
@@ -1086,7 +1315,9 @@ describe('PreloopSessionObserver', () => {
       }
     );
     const replayButton = Array.from(
-      el.shadowRoot?.querySelectorAll('sl-button') || []
+      el.shadowRoot?.querySelectorAll<HTMLElement>(
+        'sl-button, .session-modes button'
+      ) || []
     ).find((button) => button.textContent?.trim() === 'Replay');
     expect(replayButton).to.exist;
     replayButton!.click();
@@ -1109,7 +1340,9 @@ describe('PreloopSessionObserver', () => {
       timeout: 3000,
     });
     const replayButton = Array.from(
-      el.shadowRoot?.querySelectorAll('sl-button') || []
+      el.shadowRoot?.querySelectorAll<HTMLElement>(
+        'sl-button, .session-modes button'
+      ) || []
     ).find((button) => button.textContent?.trim() === 'Replay');
     expect(replayButton).to.exist;
     replayButton!.click();
@@ -1197,7 +1430,9 @@ describe('PreloopSessionObserver', () => {
     );
 
     const requestsButton = Array.from(
-      el.shadowRoot?.querySelectorAll('sl-button') || []
+      el.shadowRoot?.querySelectorAll<HTMLElement>(
+        'sl-button, .session-modes button'
+      ) || []
     ).find((button) => button.textContent?.trim().startsWith('Usage log'));
     expect(requestsButton).to.exist;
     requestsButton!.click();
@@ -1746,9 +1981,11 @@ describe('PreloopSessionObserver', () => {
         { timeout: 3000 }
       );
       const findTab = (label: string) =>
-        Array.from(el.shadowRoot?.querySelectorAll('sl-button') || []).find(
-          (button) => button.textContent?.trim() === label
-        );
+        Array.from(
+          el.shadowRoot?.querySelectorAll<HTMLElement>(
+            'sl-button, .session-modes button'
+          ) || []
+        ).find((button) => button.textContent?.trim() === label);
 
       findTab('Replay')!.click();
       await el.updateComplete;
@@ -1937,7 +2174,9 @@ describe('PreloopSessionObserver', () => {
         { timeout: 3000 }
       );
       const labels = Array.from(
-        el.shadowRoot?.querySelectorAll('sl-button') || []
+        el.shadowRoot?.querySelectorAll<HTMLElement>(
+          'sl-button, .session-modes button'
+        ) || []
       ).map((button) => button.textContent?.trim());
       expect(labels).to.include('Conversation');
       expect(labels).to.not.include('Chat');

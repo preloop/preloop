@@ -23,14 +23,18 @@ One enrolled installation can accumulate many sessions over time while keeping o
 
 ## Where Sessions Appear
 
-![The Sessions page with the session list and an open session timeline](../../assets/screenshots/guide/sessions.png)
+![Sessions with titles, descriptions, start times, last activity and a parent link](../../assets/screenshots/guide/sessions.png)
 
 In the console you can inspect sessions from:
 
 - **Agents**: live canvas and detail views for enrolled runtimes
-- **Audit → Sessions**: account-scoped session explorer with transcript, replay, requests, and the [Optimize](../cost/session-optimization.md) tab
+- **Sessions** opens the account explorer. **Audit → Session explorer** is a shortcut to the same view. Use **Resume conversations** to continue a chat, or choose **Filters → Source type → Flow execution** to see flow conversations.
 - **Cost**: spend grouped by session, model, agent, or API key
 - **Models**: per-model usage with session-level drill-down
+
+Select a session to read its **Conversation** across the full workspace. Follow a **Parent** link to inspect the session that started a subsession. **Back to sessions** returns you to your search, filters and list position.
+
+**Take over** opens the Talk composer for the selected session. The button appears when you have permission to control the agent, its Agent Control plugin is online and the session accepts commands. Opening the composer sends nothing. The composer checks delivery again when you send a message.
 
 Operators can **end a session explicitly**. That updates runtime state, emits audit and realtime events, and refreshes managed-agent summaries.
 
@@ -115,6 +119,25 @@ links each row here.
 Flow execution detail also includes a **Gateway Events** tab for execution-scoped model-call inspection.
 
 ---
+
+## Investigate a run
+
+On an execution, **Run sessions** lists the sessions linked to that run.
+Use the session ID to distinguish conversations with the same title. Open the
+session to read the conversation, or follow its agent or artifact link. In a
+selected session, **Related activity** links back to the run when available.
+The links you see depend on your permissions.
+
+Expand **Worker** on the run to read a supervised worker's outcome. Use
+**Show full summary** for long results. Expand **Spend** to load the model
+breakdown for that session. A session can span several runs, so its estimate
+can differ from the execution total.
+
+For a failed tool call, **First failed tool** jumps to the earliest recorded
+failure in the loaded timeline and expands its evidence. Use **Show later
+entries** or **Latest entries** to continue through a long run. You can also
+open the transcript, logs or an available report. Opening a session starts
+neither a chat nor a run.
 
 ## Following live work and decisions
 

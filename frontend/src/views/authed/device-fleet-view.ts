@@ -97,6 +97,9 @@ const USER_SOURCE: Record<string, string> = {
 export const onboardCommand = (agent: FleetAgent): string =>
   `preloop agents onboard ${agent.kind}`;
 
+const offlineRunner = (runner: DeviceFleetDevice['runners'][number]): boolean =>
+  !LIVE_RUNNER_STATES.has(runner.state);
+
 const isOpen = (finding: FleetFinding): boolean => finding.state === 'open';
 
 /** The fingerprint behind a device key, when it has one. */
@@ -190,9 +193,7 @@ export function fleetCounts(page: DeviceFleetPage): {
   for (const device of page.items) {
     governed += device.agents_onboarded;
     ungoverned += device.agents_not_onboarded;
-    runnersOffline += device.runners.filter(
-      (runner) => !LIVE_RUNNER_STATES.has(runner.state)
-    ).length;
+    runnersOffline += device.runners.filter(offlineRunner).length;
     openFindings += device.findings.filter(isOpen).length;
   }
   return {
@@ -262,6 +263,7 @@ export class DeviceFleetView extends LitElement {
   @state() private tab =
     new URLSearchParams(location.search).get('tab') || 'devices';
   @state() private search = '';
+  @state() private attention = '';
   @state() private runnerState = '';
   @state() private governance = '';
   @state() private rosterState = '';
@@ -281,10 +283,7 @@ export class DeviceFleetView extends LitElement {
   @state() private saving = false;
   @state() private sortKey: SortKey = 'device';
   @state() private sortDescending = false;
-  @state() private view: FleetView = loadViewMode(VIEW_KEY, [
-    'list',
-    'canvas',
-  ]) as FleetView;
+  @state() private view: FleetView = 'list';
   @state() private map: FleetMapGraph | null = null;
   @state() private mapLoading = false;
   @state() private mapError = '';
@@ -300,8 +299,65 @@ export class DeviceFleetView extends LitElement {
   private controller?: AbortController;
   private mapController?: AbortController;
   private routeSearch = location.search;
+  private restoreList(search: string): void {
+    const params = new URLSearchParams(search);
+    const choice = (key: string, values: readonly string[]) => {
+      const value = params.get(key) ?? '';
+      return values.includes(value) ? value : '';
+    };
+    // Keep host/person searches and map scope out of copied URLs.
+    const saved = history.state?.fleetList;
+    this.search = typeof saved?.search === 'string' ? saved.search : '';
+    this.mapIncludeIdle = saved?.idle === true;
+    this.mapUsers = Array.isArray(saved?.users) ? saved.users : [];
+    this.mapUserIds = Array.isArray(saved?.userIds) ? saved.userIds : [];
+    this.runnerState = choice('runner', RUNNER_STATES);
+    this.governance = choice('agents', ['governed', 'ungoverned', 'none']);
+    this.rosterState = choice('roster', [
+      'expected',
+      'expected_missing',
+      'not_on_roster',
+    ]);
+    this.extensionFilter = choice(
+      'inventory',
+      EXTENSION_FILTERS.map(([key]) => key)
+    );
+    this.attention = choice('attention', ['offline', 'open']);
+    this.sortKey = params.get('sort') === 'last_seen' ? 'last_seen' : 'device';
+    this.sortDescending = params.get('desc') === '1';
+    this.view =
+      (choice('view', ['list', 'canvas']) as FleetView) ||
+      (loadViewMode(VIEW_KEY, ['list', 'canvas']) as FleetView);
+  }
+
+  private listHref(path = fleetHref()): string {
+    const url = new URL(path, location.origin);
+    const values = {
+      runner: this.runnerState,
+      agents: this.governance,
+      roster: this.rosterState,
+      inventory: this.extensionFilter,
+      attention: this.attention,
+      sort: this.sortKey === 'device' ? '' : this.sortKey,
+      desc: this.sortDescending ? '1' : '',
+    };
+    for (const [key, value] of Object.entries(values)) {
+      if (value) url.searchParams.set(key, value);
+      else url.searchParams.delete(key);
+    }
+    if (
+      this.view === 'canvas' ||
+      Object.values(values).some(Boolean) ||
+      new URLSearchParams(this.routeSearch).has('view')
+    )
+      url.searchParams.set('view', this.view);
+    else url.searchParams.delete('view');
+    return url.pathname + url.search + url.hash;
+  }
+
   onBeforeEnter(context: { search: string }): void {
     this.routeSearch = context.search;
+    this.restoreList(context.search);
     this.revealedExtensionsFor = '';
     this.tab = new URLSearchParams(context.search).get('tab') || 'devices';
     this.device = null;
@@ -413,6 +469,14 @@ export class DeviceFleetView extends LitElement {
         display: flex;
         flex-direction: column;
         gap: 2px;
+      }
+      a.stat {
+        color: var(--console-link-color);
+        text-decoration: none;
+      }
+      a.stat:hover,
+      a.stat:focus-visible {
+        text-decoration: underline;
       }
       .stat-number {
         font-size: var(--console-stat-value);
@@ -679,7 +743,35 @@ export class DeviceFleetView extends LitElement {
       `${Math.max(300, window.innerHeight - top - bottom)}px`
     );
   };
-  protected updated(): void {
+  protected updated(changes: Map<PropertyKey, unknown>): void {
+    if (
+      this.hasUpdated &&
+      location.pathname === fleetHref() &&
+      this.tab === 'devices' &&
+      !new URLSearchParams(location.search).has('device') &&
+      [
+        'search',
+        'mapUsers',
+        'mapIncludeIdle',
+        'runnerState',
+        'governance',
+        'rosterState',
+        'extensionFilter',
+        'attention',
+        'sortKey',
+        'sortDescending',
+        'view',
+      ].some((key) => changes.has(key))
+    ) {
+      const next = this.listHref(location.href);
+      const fleetList = {
+        search: this.search,
+        idle: this.mapIncludeIdle,
+        users: this.mapUsers,
+        userIds: this.mapUserIds,
+      };
+      history.replaceState({ ...history.state, fleetList }, '', next);
+    }
     this.scheduleSizeMap();
     this.revealLinkedExtensions();
   }
@@ -708,6 +800,7 @@ export class DeviceFleetView extends LitElement {
   }
   connectedCallback(): void {
     super.connectedCallback();
+    this.restoreList(this.routeSearch);
     this.hostObserver = new ResizeObserver(this.scheduleSizeMap);
     this.hostObserver.observe(this);
     window.addEventListener('resize', this.scheduleSizeMap);
@@ -1069,6 +1162,8 @@ export class DeviceFleetView extends LitElement {
     const query = this.search.trim().toLowerCase();
     const devices = page.items.filter(
       (device) =>
+        (this.attention !== 'offline' || device.runners.some(offlineRunner)) &&
+        (this.attention !== 'open' || device.findings.some(isOpen)) &&
         (!this.runnerState || device.runner_state === this.runnerState) &&
         (!this.rosterState || device.roster_state === this.rosterState) &&
         (!this.extensionCounts ||
@@ -1109,23 +1204,33 @@ export class DeviceFleetView extends LitElement {
 
   private renderStrip(page: DeviceFleetPage) {
     const counts = fleetCounts(page);
-    const stat = (value: number, caption: string, testId: string) =>
-      html`<div class="stat" data-testid=${testId}>
+    const stat = (
+      value: number,
+      caption: string,
+      testId: string,
+      filter = ''
+    ) =>
+      html`<a
+        href=${fleetHref() + '?view=list' + filter}
+        class="stat"
+        data-testid=${testId}
+      >
         <span class="stat-number">${value}</span
         ><span class="stat-caption">${caption}</span>
-      </div>`;
+      </a>`;
     return html`<div class="strip" role="region" aria-label="Fleet summary">
       ${stat(counts.devices, counts.devices === 1 ? 'Device' : 'Devices', 'stat-devices')}
-      ${stat(counts.governed, 'Reported onboarded', 'stat-governed')}
-      ${stat(counts.ungoverned, 'Ungoverned agents', 'stat-ungoverned')}
-      ${stat(counts.runnersOffline, 'Runners offline', 'stat-runners-offline')}
-      ${stat(counts.openFindings, 'Open findings', 'stat-findings')}
+      ${stat(counts.governed, 'Reported onboarded', 'stat-governed', '&agents=governed')}
+      ${stat(counts.ungoverned, 'Ungoverned agents', 'stat-ungoverned', '&agents=ungoverned')}
+      ${stat(counts.runnersOffline, 'Runners offline', 'stat-runners-offline', '&attention=offline')}
+      ${stat(counts.openFindings, 'Open findings', 'stat-findings', '&attention=open')}
       ${
         page.summary.has_roster
           ? stat(
               page.summary.expected_missing,
               'Expected, never seen',
-              'stat-missing'
+              'stat-missing',
+              '&roster=expected_missing'
             )
           : nothing
       }
@@ -1166,7 +1271,7 @@ export class DeviceFleetView extends LitElement {
     if (!counts?.total) return html`<span class="meta">None reported</span>`;
     const link = (filter: string, body: unknown, label: string) =>
       html`<a
-        href=${deviceExtensionsHref(device.device_key, filter)}
+        href=${this.listHref(deviceExtensionsHref(device.device_key, filter))}
         aria-label=${`${label} on ${deviceLabel(device)}`}
         >${body}</a
       >`;
@@ -1206,7 +1311,9 @@ export class DeviceFleetView extends LitElement {
     return html`<tr>
       <td data-label="Device">
         <div class="stack">
-          <a class="primary-link" href=${fleetHref(device.device_key)}
+          <a
+            class="primary-link"
+            href=${this.listHref(fleetHref(device.device_key))}
             >${deviceLabel(device)}</a
           >
           <span class="meta">${osLabel(device.os)}</span>
@@ -1279,6 +1386,7 @@ export class DeviceFleetView extends LitElement {
 
     const devices = this.filteredDevices(page);
     const filtered = Boolean(
+      this.attention ||
       this.search ||
       this.runnerState ||
       this.governance ||
@@ -1296,13 +1404,25 @@ export class DeviceFleetView extends LitElement {
             @input=${(e: Event) => (this.search = (e.target as HTMLInputElement).value)}
         /></label>
         <label
+          >Attention
+          <select
+            id="attention-filter"
+            .value=${this.attention}
+            @change=${(e: Event) => (this.attention = (e.target as HTMLSelectElement).value)}
+          >
+            <option value="">All devices</option>
+            <option value="offline">With offline runners</option>
+            <option value="open">With open findings</option>
+          </select>
+        </label>
+        <label
           >Runner
           <select
             .value=${this.runnerState}
             @change=${(e: Event) => (this.runnerState = (e.target as HTMLSelectElement).value)}
           >
             <option value="">Any state</option>
-            ${RUNNER_STATES.map((state) => html`<option value=${state}>${runnerStateChip(state).label}</option>`)}
+            ${RUNNER_STATES.map((state) => html`<option value=${state} .selected=${this.runnerState === state}>${runnerStateChip(state).label}</option>`)}
           </select></label
         >
         <label
@@ -1341,7 +1461,7 @@ export class DeviceFleetView extends LitElement {
                   @change=${(e: Event) => (this.extensionFilter = (e.target as HTMLSelectElement).value)}
                 >
                   <option value="">Any extensions</option>
-                  ${EXTENSION_FILTERS.map(([value, text]) => html`<option value=${value}>${text}</option>`)}
+                  ${EXTENSION_FILTERS.map(([value, text]) => html`<option value=${value} .selected=${this.extensionFilter === value}>${text}</option>`)}
                 </select>
               </label>`
             : nothing
@@ -1385,6 +1505,7 @@ export class DeviceFleetView extends LitElement {
                 <sl-button
                   size="small"
                   @click=${() => {
+                    this.attention = '';
                     this.search = '';
                     this.runnerState = '';
                     this.governance = '';
@@ -1842,7 +1963,8 @@ ${JSON.stringify(finding.evidence, null, 2)}</pre>
               Possibly the same machine as
               ${device.possible_same_machine_as.map(
                 (key, index) =>
-                  html`${index ? ', ' : ''}<a href=${fleetHref(key)}
+                  html`${index ? ', ' : ''}<a
+                      href=${this.listHref(fleetHref(key))}
                       >${key.slice(0, 16)}…</a
                     >`
               )}.
@@ -2140,8 +2262,8 @@ ${JSON.stringify(finding.evidence, null, 2)}</pre>
       >
         ${
           onDevice
-            ? html`<a slot="top" class="back" href=${fleetHref()}
-                >← All devices</a
+            ? html`<a slot="top" class="back" href=${this.listHref()}
+                >← Devices</a
               >`
             : nothing
         }
@@ -2162,18 +2284,18 @@ ${JSON.stringify(finding.evidence, null, 2)}</pre>
             ? nothing
             : html`<nav class="section-nav" aria-label="Device fleet sections">
                 <a
-                  href=${fleetHref()}
+                  href=${this.listHref()}
                   aria-current=${this.tab === 'devices' ? 'page' : 'false'}
                   >Devices</a
                 >${
                   this.manage
                     ? html`<a
-                          href="/console/settings/device-fleet?tab=settings"
+                          href=${this.listHref('/console/settings/device-fleet?tab=settings')}
                           aria-current=${this.tab === 'settings' ? 'page' : 'false'}
                           >Alert settings</a
                         >
                         <a
-                          href="/console/settings/device-fleet?tab=roster"
+                          href=${this.listHref('/console/settings/device-fleet?tab=roster')}
                           aria-current=${this.tab === 'roster' ? 'page' : 'false'}
                           >Roster</a
                         >`

@@ -115,7 +115,8 @@ async def test_reconcile_dispatch_survives_lifecycle_worker_exit(
         tasks.append(asyncio.create_task(background()))
         return execution
 
-    async def schedule(flow: Any, dispatch: Any) -> Any:
+    async def schedule(flow: Any, dispatch: Any, *, recover_pending: bool) -> Any:
+        assert recover_pending
         assert asyncio.get_running_loop() is not origin
         await dispatch(execution)
         return execution

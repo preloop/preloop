@@ -427,6 +427,7 @@ async def send_private_reply(
     service_url: str = "",
     conversation_id: str = "",
     receipt: dict[str, str] | None = None,
+    card: dict[str, Any] | None = None,
 ) -> str:
     """Open a verified recipient's DM and send a bounded, unmentioned reply.
 
@@ -496,7 +497,14 @@ async def send_private_reply(
             receipt.update(service_url=service_url, conversation_id=conversation_id)
         result = await teams_post(
             "/v3/conversations/" + quote(conversation_id, safe="") + "/activities",
-            {"type": "message", "textFormat": "plain", "text": text},
+            {
+                "type": "message",
+                **(
+                    {"attachments": [card], "summary": text}
+                    if card
+                    else {"textFormat": "plain", "text": text}
+                ),
+            },
         )
         return _string(result.get("id"), "Teams message ID")
     headers = {"Authorization": f"Bearer {config.bot_token}"}
@@ -585,7 +593,12 @@ async def send_private_reply(
 
 
 async def edit_private_reply(
-    config: ChatProviderConfig, address: dict[str, str], message_id: str, text: str
+    config: ChatProviderConfig,
+    address: dict[str, str],
+    message_id: str,
+    text: str,
+    *,
+    card: dict[str, Any] | None = None,
 ) -> None:
     """Replace the original bot DM using its provider-issued message address."""
     from preloop.services.chat_setup import provider_request
@@ -644,8 +657,11 @@ async def edit_private_reply(
                 json={
                     "type": "message",
                     "id": message_id,
-                    "textFormat": "plain",
-                    "text": text,
+                    **(
+                        {"attachments": [card], "summary": text}
+                        if card
+                        else {"textFormat": "plain", "text": text, "attachments": []}
+                    ),
                 },
             )
             if status == 429:

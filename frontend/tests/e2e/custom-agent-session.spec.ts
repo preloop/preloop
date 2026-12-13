@@ -1,7 +1,7 @@
 /**
  * T10 E2E: custom-agent onboarding + per-run session correctness.
  *
- * This spec walks the "Connect a custom agent" onboarding flow end to end and
+ * This spec walks the "In my own application" onboarding flow end to end and
  * proves the headline correctness property of the per-run session fix: two
  * gateway requests sharing one minted credential but carrying DIFFERENT
  * `X-Preloop-Session-Id` values produce TWO distinct runtime sessions, while
@@ -150,7 +150,7 @@ async function readCopyValueByLabel(
 }
 
 /**
- * Open the deploy wizard, take the "Connect a custom agent" path, register the
+ * Open the deploy wizard, take the "In my own application" path, register the
  * agent + mint a credential, and return the gateway base URL, minted token, and
  * copy-paste snippet read off the result screen. Also asserts the result screen
  * is internally consistent: base URL is the OpenAI-compatible gateway on THIS
@@ -188,7 +188,7 @@ async function runCustomAgentWizard(
   // The wizard renders inside shadow DOM. Playwright pierces shadow roots for
   // text/role queries, so we drive it via getByText within the wizard.
   await wizard
-    .getByText('Connect a custom agent', { exact: true })
+    .getByText('In my own application', { exact: true })
     .first()
     .click();
 
@@ -215,9 +215,9 @@ async function runCustomAgentWizard(
     .getByRole('button', { name: /Register agent .* mint credential/i })
     .click();
 
-  // Result screen: "Your agent is connected" + base URL + token + snippet.
+  // Result screen: "Agent registered" + base URL + token + snippet.
   await expect(
-    wizard.getByText('Your agent is connected')
+    wizard.getByText('Agent registered')
   ).toBeVisible({ timeout: 30_000 });
 
   // The credential is surfaced exactly once with an explicit shown-once warning.
@@ -225,12 +225,9 @@ async function runCustomAgentWizard(
 
   // Read the exact values off each labelled step's copy button (robust to
   // ordering). See renderCustomResultState() in preloop-deploy-wizard.ts.
-  // Use fully-qualified label text: the snippet body also mentions "gateway
-  // credential" in a comment, so the parenthesised form keys the credential
-  // step unambiguously.
   const baseUrl = await readCopyValueByLabel(wizard, 'Gateway base URL');
-  const token = await readCopyValueByLabel(wizard, 'Gateway credential (api_key)');
-  const snippet = await readCopyValueByLabel(wizard, 'per-run session id');
+  const token = await readCopyValueByLabel(wizard, 'Gateway credential');
+  const snippet = await readCopyValueByLabel(wizard, 'Test request');
 
   // The gateway base URL must be the OpenAI-compatible endpoint on THIS origin
   // (dev: http://localhost:5173, staging: https://staging.preloop.ai). This is
@@ -238,6 +235,8 @@ async function runCustomAgentWizard(
   const pageOrigin = await page.evaluate(() => window.location.origin);
   expect(baseUrl).toBe(`${pageOrigin}/openai/v1`);
   expect(token).toBeTruthy();
+  expect(snippet.includes(token)).toBe(false);
+  expect(snippet).toContain('PRELOOP_GATEWAY_KEY');
 
   // The copy-paste snippet must wire the exact base URL AND reference the
   // per-run session header the gateway reads, so a user pasting it gets working

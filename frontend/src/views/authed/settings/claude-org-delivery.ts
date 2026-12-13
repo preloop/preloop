@@ -61,6 +61,19 @@ export function deliveryOptions(
     <legend class="sr-only">Managed settings sections</legend>
     ${checkbox('tools', 'Tools')}
     <p class="meta">Delivers the Preloop MCP server to every seat.</p>
+    ${
+      sections.includes('tools')
+        ? html`<p class="meta" data-testid="mcp-auth-note">
+            The block registers an MCP server named <code>preloop</code>. Its
+            tools act as a Preloop user, so on first start Claude Code shows “1
+            MCP server needs authentication · run /mcp”. Each member who wants
+            Preloop tools runs <code>/mcp</code>, picks <code>preloop</code> and
+            signs in with their Preloop login. Tool governance, discovery and
+            enforcement do not depend on this sign-in and work without it. Clear
+            Tools to drop the server and the prompt.
+          </p>`
+        : nothing
+    }
     ${checkbox('routing', 'Model routing')}
     <p class="meta">
       Routes model traffic through Preloop for usage and budgets per person.
@@ -198,7 +211,8 @@ export function deliveryPreview(
     settings.composed_settings,
     (key, value) => {
       if (showKey || !value) return value;
-      if (key === 'enroll') return '••••••••';
+      // The block's one enrollment key copy (older blocks: the plugin option).
+      if (key === 'PRELOOP_ORG_ENROLL' || key === 'enroll') return '••••••••';
       if (key === 'OTEL_EXPORTER_OTLP_HEADERS')
         return 'Authorization=Bearer ••••••••';
       return value;
@@ -302,11 +316,26 @@ export function deviceTable(
   paginate: (offset: number) => void
 ) {
   if (!page) return html`<p role="status">Loading devices…</p>`;
+  const capacity = page.capacity;
+  const summary = capacity
+    ? html`<p class="meta" data-device-capacity>
+        Active devices: ${capacity.active} of ${capacity.limit} · Without seat
+        email: ${capacity.unidentified} of ${capacity.unidentified_limit}.
+        ${
+          capacity.active >= capacity.limit
+            ? 'Device limit reached. Free up capacity before adding devices.'
+            : capacity.unidentified >= capacity.unidentified_limit
+              ? 'New devices must report a seat email.'
+              : nothing
+        }
+      </p>`
+    : nothing;
   if (!page.total)
-    return html`<p class="empty-state">
-      No device has reported yet. A device appears at its next Claude Code
-      session start after the block is saved.
-    </p>`;
+    return html`${summary}
+      <p class="empty-state">
+        No device has reported yet. A device appears at its next Claude Code
+        session start after the block is saved.
+      </p>`;
   const counts = new Map<string, number>();
   for (const [state, count] of Object.entries(page.bootstrap_counts)) {
     const label = coverage[state] ?? state;
@@ -324,7 +353,8 @@ export function deviceTable(
       @click=${() => action(operation, device)}
       >${label}</sl-button
     >`;
-  return html`<div class="code-head">
+  return html`${summary}
+    <div class="code-head">
       <p class="meta">
         ${[...counts].map(([label, count]) => `${label}: ${count}`).join(' · ')}
       </p>

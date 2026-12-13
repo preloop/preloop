@@ -1252,8 +1252,8 @@ def _build_managed_agent_detail_response(
         sessions = crud_runtime_session.list_account_sessions(
             db,
             account_id=account_id,
-            runtime_principal_type=summary["session_source_type"],
-            runtime_principal_id=summary["session_source_id"],
+            # Use the scoped ranking probes for direct and legacy requests.
+            principals=[(summary["session_source_type"], summary["session_source_id"])],
             min_requests=1,
             status="all",
             limit=session_limit,
@@ -2669,7 +2669,7 @@ async def create_account_managed_agent(
             try:
                 tool_sets.locked_set(db, account.id, payload.tool_set_id)
             except LookupError as exc:
-                raise HTTPException(404, "Gateway unavailable") from exc
+                raise HTTPException(404, "Tool set unavailable") from exc
     agent = crud_managed_agent.create_custom_agent(
         db,
         account_id=account.id,
@@ -3687,7 +3687,13 @@ async def delete_account_managed_agent(
     )
     # After the audit row: an unavailable audit store must not leave an
     # unaudited removal.
+    removed_agent_id = str(agent.id)
     crud_managed_agent.remove_registry_entry(db, agent=agent, commit=False)
+    # Keys of earlier enrollments or other devices of this agent go with it;
+    # only the keys carrying the removal instruction for a local hook stay.
+    crud_api_key.delete_retired_keys_for_managed_agent(
+        db, account_id=account.id, managed_agent_id=removed_agent_id
+    )
     db.commit()
 
     emit_account_event(

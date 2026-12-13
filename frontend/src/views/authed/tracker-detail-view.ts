@@ -227,6 +227,7 @@ export class TrackerDetailView extends LitElement {
       unsafeCSS(consoleStyles),
       css`
         .tracker-header {
+          flex-wrap: wrap;
           display: flex;
           align-items: center;
           gap: var(--sl-spacing-medium);
@@ -255,6 +256,15 @@ export class TrackerDetailView extends LitElement {
 
         .managed-connection-panel {
           margin: 0 0 var(--sl-spacing-large) 0;
+        }
+
+        summary {
+          cursor: pointer;
+          font-weight: var(--sl-font-weight-semibold);
+        }
+
+        .similar-issues {
+          margin-inline-start: auto;
         }
 
         .jira-manual-webhook code {
@@ -1110,20 +1120,24 @@ export class TrackerDetailView extends LitElement {
     return html`
       <sl-alert variant="warning" open class="jira-manual-webhook">
         <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
-        <strong>Register the Jira webhook manually</strong>
-        <p>
-          This API token cannot register webhooks. In Jira, open
-          <strong>Jira admin &gt; System &gt; WebHooks</strong> and create a
-          webhook with the callback, secret and events below.
-        </p>
-        <dl class="managed-connection-facts">
-          <dt>URL</dt>
-          <dd class="jira-manual-webhook-url"><code>${manual.url}</code></dd>
-          <dt>Secret</dt>
-          ${secret}
-          <dt>Events</dt>
-          <dd class="jira-manual-webhook-events">${events}</dd>
-        </dl>
+        <strong>Register the Jira webhook manually.</strong>
+        This API token cannot register webhooks.
+        <details>
+          <summary>Webhook setup details</summary>
+          <p>
+            In Jira, open
+            <strong>Jira admin &gt; System &gt; WebHooks</strong> and create a
+            webhook with the callback, secret and events below.
+          </p>
+          <dl class="managed-connection-facts">
+            <dt>URL</dt>
+            <dd class="jira-manual-webhook-url"><code>${manual.url}</code></dd>
+            <dt>Secret</dt>
+            ${secret}
+            <dt>Events</dt>
+            <dd class="jira-manual-webhook-events">${events}</dd>
+          </dl>
+        </details>
       </sl-alert>
     `;
   }
@@ -1138,10 +1152,14 @@ export class TrackerDetailView extends LitElement {
         <sl-alert variant="warning" open class="managed-connection-panel">
           <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
           <strong>Managed Jira connections are unavailable here.</strong>
-          This tracker authenticates through a managed provider that is not
-          configured on this deployment, so it cannot refresh its credential
-          until an administrator enables the <code>jira_cloud_oauth</code>
-          capability. API token trackers are unaffected.
+          Credentials cannot refresh.
+          <details>
+            <summary>Provider configuration</summary>
+            This tracker authenticates through a managed provider that is not
+            configured on this deployment, so it cannot refresh its credential
+            until an administrator enables the <code>jira_cloud_oauth</code>
+            capability. API token trackers are unaffected.
+          </details>
         </sl-alert>
       `;
     }
@@ -1302,10 +1320,15 @@ export class TrackerDetailView extends LitElement {
         <sl-alert variant="warning" open class="managed-connection-panel">
           <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
           <strong>Managed Bitbucket connections are unavailable here.</strong>
-          This tracker authenticates through a managed provider that is not
-          configured on this deployment, so it cannot refresh its credential
-          until an administrator enables the <code>bitbucket_cloud_oauth</code>
-          capability. Pasted-token trackers are unaffected.
+          Credentials cannot refresh.
+          <details>
+            <summary>Provider configuration</summary>
+            This tracker authenticates through a managed provider that is not
+            configured on this deployment, so it cannot refresh its credential
+            until an administrator enables the
+            <code>bitbucket_cloud_oauth</code>
+            capability. Pasted-token trackers are unaffected.
+          </details>
         </sl-alert>
       `;
     }
@@ -2221,6 +2244,18 @@ export class TrackerDetailView extends LitElement {
               authorization_state: authorizationState,
             })}
             ${this._renderTokenExpiry(tracker)}
+            ${
+              hasProjects && this._features.issue_duplicates
+                ? html`<sl-button
+                    class="similar-issues"
+                    size="small"
+                    href=${this._buildIssuesUrl('')}
+                  >
+                    <sl-icon slot="prefix" name="intersect"></sl-icon>
+                    Similar issues
+                  </sl-button>`
+                : nothing
+            }
           </div>
 
           ${
@@ -2378,7 +2413,7 @@ export class TrackerDetailView extends LitElement {
           <div class="section-header">
             <h2 class="section-title">Issue analytics</h2>
             ${
-              hasProjects
+              hasProjects && !this._features.issue_duplicates
                 ? html`<sl-button
                     variant="text"
                     size="small"
@@ -2404,7 +2439,7 @@ export class TrackerDetailView extends LitElement {
                               <sl-card class="analytics-card">
                                 <div class="card-header">
                                   <sl-icon name="intersect"></sl-icon>
-                                  <h3>Similarity</h3>
+                                  <h3>Similar issues</h3>
                                 </div>
                                 <p>
                                   Find duplicate and overlapping issues across

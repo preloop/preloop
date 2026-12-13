@@ -1,5 +1,6 @@
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { setViewport } from '@web/test-runner-commands';
 
 import { invalidateApiCaches } from '../../api';
 import { PENDING_APPROVALS_EVENT } from '../../components/console-header';
@@ -12,7 +13,7 @@ import { resetPricingContentForTests } from '../../utils/pricing-content';
 // The pricing content is read once per page; each test is a fresh page.
 beforeEach(() => resetPricingContentForTests());
 
-const SIDEBAR_BREAKPOINT = 768;
+const SIDEBAR_BREAKPOINT = 950;
 
 function createMatchMediaStub(matches: boolean) {
   const listeners: Array<(e: MediaQueryListEvent) => void> = [];
@@ -121,6 +122,75 @@ describe('ConsoleShell', () => {
     sessionStorage.removeItem('preloop:attention-summary');
     delete (window as any).BRAND_CONFIG;
     invalidateApiCaches();
+  });
+
+  it('gives Overview sole ownership of Attention and restores header links elsewhere', async () => {
+    const el = await fixture<ConsoleShell>(
+      html`<console-shell></console-shell>`
+    );
+    el['_currentPath'] = '/console/';
+    await el.updateComplete;
+    const header = el.shadowRoot!.querySelector('console-header')!;
+    const link = header.shadowRoot!.querySelector(
+      'a[href="/console/attention"]'
+    )!;
+    expect(getComputedStyle(link).display).to.equal('none');
+    el['_currentPath'] = '/console/agents';
+    await el.updateComplete;
+    expect(getComputedStyle(link).display).not.to.equal('none');
+  });
+
+  it('pauses advisory polls while hidden and catches up on return', async () => {
+    const clock = sinon.useFakeTimers({
+      toFake: ['setInterval', 'clearInterval'],
+    });
+    const visibility = sinon.stub(document, 'visibilityState');
+    const paths = [
+      '/runner-notices',
+      '/runner-compliance/me',
+      '/approval-bypasses/status',
+    ];
+    const reads = (): number[] =>
+      paths.map(
+        (path) =>
+          fetchStub
+            .getCalls()
+            .filter((call) => String(call.args[0]).endsWith(path)).length
+      );
+    fetchStub.callsFake(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/features'))
+        return Response.json({
+          features: { runner_sharing: true, runner_requirement_policy: true },
+        });
+      if (url.endsWith('/users/me'))
+        return Response.json({ permissions: null });
+      return Response.json([]);
+    });
+    try {
+      visibility.get(() => 'visible');
+      const el = await fixture<ConsoleShell>(
+        html`<console-shell></console-shell>`
+      );
+      await waitUntil(() => reads().every((count) => count > 0));
+      fetchStub.resetHistory();
+      visibility.get(() => 'hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      await clock.tickAsync(61000);
+      expect(reads()).to.deep.equal([0, 0, 0]);
+      visibility.get(() => 'visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+      await waitUntil(() => reads().every((count) => count > 0));
+      expect(reads()).to.deep.equal([1, 1, 1]);
+      el.remove();
+      fetchStub.resetHistory();
+      document.dispatchEvent(new Event('visibilitychange'));
+      await clock.tickAsync(61000);
+      expect(reads()).to.deep.equal([0, 0, 0]);
+    } finally {
+      visibility.restore();
+      clock.restore();
+    }
   });
 
   describe('one scroller', () => {
@@ -376,6 +446,7 @@ describe('ConsoleShell', () => {
   });
 
   it('scrolls the sidebar menu so Settings stays reachable', async () => {
+    await setViewport({ width: 1200, height: 600 });
     const el = (await fixture(
       html`<console-shell style="height: 220px"></console-shell>`
     )) as ConsoleShell;
@@ -865,7 +936,7 @@ describe('ConsoleShell', () => {
     });
   });
 
-  it('keeps Approvals and Sessions under Audit, not top-level', async () => {
+  it('opens the explorer from Sessions and keeps an Audit shortcut', async () => {
     const el = (await fixture(
       html`<console-shell></console-shell>`
     )) as ConsoleShell;
@@ -885,7 +956,10 @@ describe('ConsoleShell', () => {
     );
     const audit = approvals?.closest('details.nav-section');
     expect(audit?.textContent).to.contain('Audit');
-    expect(sessions?.closest('details.nav-section')).to.equal(audit);
+    expect(sessions?.closest('details.nav-section')).to.equal(null);
+    expect(sessions?.textContent).to.contain('Sessions');
+    expect(audit?.querySelector('a[href="/console/runtime-sessions"]')).to
+      .exist;
     // Core audit is available even without a proprietary capability flag.
     expect(el.shadowRoot?.querySelector('a[href="/console/audit"]')).to.exist;
   });
@@ -1691,7 +1765,9 @@ describe('ConsoleShell', () => {
       window.history.replaceState({}, '', '/console/agents/agent-1/talk');
       const el = await loaded();
       const active = el.shadowRoot!.querySelector('a.sidebar-link.active');
-      expect(active?.getAttribute('href')).to.equal('/console/sessions');
+      expect(active?.getAttribute('href')).to.equal(
+        '/console/runtime-sessions'
+      );
     });
 
     it('groups Spend and Gateway traffic under a Cost section like Audit', async () => {

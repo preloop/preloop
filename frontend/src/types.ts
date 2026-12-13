@@ -2075,6 +2075,18 @@ export interface CostHealthResponse {
 }
 
 export interface CostAnalyticsSummaryResponse extends AccountGatewayUsageSummaryResponse {
+  has_imported_usage?: boolean | null;
+  attribution?:
+    | {
+        key: string;
+        name: string;
+        agent_id: string | null;
+        flow_id: string | null;
+        request_count: number;
+        token_usage: GatewayTokenUsage;
+        estimated_cost: number;
+      }[]
+    | null;
   /** Client-side: when this answer was read from the server (cache-aware). */
   fetched_at?: string;
   // Absent (null) when the window contains no imported usage.
@@ -2867,6 +2879,8 @@ export interface ApprovalRequest {
       approvers a Deny or a dismissed question can be one vote of many, so
       the request stays pending for the others but no longer waits on this
       user. */
+  decline_count?: number;
+  remaining_approver?: string | null;
   my_decision?: 'approved' | 'declined' | null;
   external_url?: string | null;
   external_reference?: string | null;

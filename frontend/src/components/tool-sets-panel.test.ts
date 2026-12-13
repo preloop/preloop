@@ -5,7 +5,7 @@ import './tool-sets-panel';
 import { ToolSetBinding } from './tool-set-binding';
 import './tool-set-binding';
 
-describe('Gateway membership', () => {
+describe('Tool set membership', () => {
   afterEach(() => {
     sinon.restore();
     localStorage.removeItem('accessToken');
@@ -35,10 +35,12 @@ describe('Gateway membership', () => {
     const root = el.shadowRoot!;
     await waitUntil(
       () =>
-        root.textContent?.includes('Default is your account endpoint') ?? false
+        root.textContent?.includes(
+          'All tools connects to your account endpoint'
+        ) ?? false
     );
     const switcher = root.querySelector<HTMLSelectElement>(
-      'select[aria-label="Gateway"]'
+      'select[aria-label="Tool set"]'
     )!;
     switcher.value = '+';
     switcher.dispatchEvent(new Event('change'));
@@ -90,7 +92,7 @@ describe('Gateway membership', () => {
   });
   it('shows inherited rules and excludes one tool from a whole server in place', async () => {
     localStorage.setItem('accessToken', 'test');
-    const gateway = {
+    const toolSet = {
       id: 's',
       slug: 'support',
       name: 'Support',
@@ -101,7 +103,7 @@ describe('Gateway membership', () => {
     };
     sinon
       .stub(window, 'fetch')
-      .callsFake(async () => new Response(JSON.stringify([gateway])));
+      .callsFake(async () => new Response(JSON.stringify([toolSet])));
     const tools = [
       {
         name: 'desk_reply',
@@ -129,11 +131,12 @@ describe('Gateway membership', () => {
     const root = el.shadowRoot!;
     await waitUntil(() => !!root.querySelector('option[value="s"]'));
     const switcher = root.querySelector<HTMLSelectElement>(
-      'select[aria-label="Gateway"]'
+      'select[aria-label="Tool set"]'
     )!;
     switcher.value = 's';
     switcher.dispatchEvent(new Event('change'));
     await el.updateComplete;
+    expect(switcher.value).to.equal('s');
     expect(root.querySelector('sl-dialog[open]')).to.equal(null);
     const row = Array.from(root.querySelectorAll('.choice')).find((c) =>
       c.textContent?.includes('desk_reply')

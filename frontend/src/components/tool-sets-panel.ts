@@ -2,7 +2,7 @@ import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
   toolSetRequest,
-  GatewayRequestError,
+  ToolSetRequestError,
   type SetInput,
   type SetMember,
   type ToolSet,
@@ -175,11 +175,14 @@ export class ToolSetsPanel extends LitElement {
       [role='alert'] {
         color: var(--sl-color-danger-600);
       }
-      .about-gateways {
+      .about-tool-sets {
         display: none;
       }
       @media (max-width: 640px) {
-        .about-gateways {
+        header {
+          padding-block: 0.25rem;
+        }
+        .about-tool-sets {
           display: inline-block;
         }
         .introduction:not(.expanded) {
@@ -203,7 +206,7 @@ export class ToolSetsPanel extends LitElement {
     try {
       this.sets = await toolSetRequest<ToolSet[]>();
     } catch (error) {
-      if (error instanceof GatewayRequestError && error.status === 403) return;
+      if (error instanceof ToolSetRequestError && error.status === 403) return;
       this.error = (error as Error).message;
     }
   }
@@ -230,20 +233,20 @@ export class ToolSetsPanel extends LitElement {
       this.dirty = true;
     }
   }
-  private selectGateway(gateway: ToolSet | null) {
-    this.selected = gateway;
+  private selectToolSet(toolSet: ToolSet | null) {
+    this.selected = toolSet;
     this.creating = false;
-    if (gateway) this.edit(gateway);
+    if (toolSet) this.edit(toolSet);
     else {
       this.draft = null;
       this.dirty = false;
     }
     this.dispatchEvent(
-      new CustomEvent('gateway-changed', { detail: gateway?.slug || '' })
+      new CustomEvent('tool-set-changed', { detail: toolSet?.slug || '' })
     );
   }
 
-  private async switchGateway(event: Event) {
+  private async switchToolSet(event: Event) {
     const select = event.target as HTMLSelectElement;
     const value = select.value;
     select.value = this.selected?.id ?? '';
@@ -251,7 +254,7 @@ export class ToolSetsPanel extends LitElement {
       this.dirty &&
       !(await confirmDialog({
         title: 'Discard unsaved changes?',
-        message: 'Your gateway has unsaved changes.',
+        message: 'Your tool set has unsaved changes.',
         confirmLabel: 'Discard changes',
       }))
     )
@@ -260,7 +263,7 @@ export class ToolSetsPanel extends LitElement {
       this.edit();
       this.creating = true;
     } else {
-      this.selectGateway(this.sets?.find((set) => set.id === value) ?? null);
+      this.selectToolSet(this.sets?.find((set) => set.id === value) ?? null);
     }
   }
 
@@ -274,7 +277,7 @@ export class ToolSetsPanel extends LitElement {
         this.editing ? 'PUT' : 'POST',
         this.draft
       );
-      this.selectGateway(saved);
+      this.selectToolSet(saved);
       await this.load();
     } catch (error) {
       this.error = (error as Error).message;
@@ -285,7 +288,7 @@ export class ToolSetsPanel extends LitElement {
   private async deleteSet(set: ToolSet) {
     if (
       !(await confirmDialog({
-        title: 'Delete gateway?',
+        title: 'Delete tool set?',
         message: `Remove ${set.name} and its endpoint?`,
         confirmLabel: 'Delete',
         variant: 'danger',
@@ -294,7 +297,7 @@ export class ToolSetsPanel extends LitElement {
       return;
     try {
       await toolSetRequest('/' + set.id, 'DELETE');
-      this.selectGateway(null);
+      this.selectToolSet(null);
       this.error = '';
       await this.load();
     } catch (error) {
@@ -349,12 +352,12 @@ export class ToolSetsPanel extends LitElement {
     );
     return html`<sl-dialog
       open
-      label="Who uses this gateway"
+      label="Who uses this tool set"
       @sl-request-close=${() => (this.assigning = null)}
     >
       <p>
         Assignments to ${set.name} limit calls on every MCP endpoint. When
-        several gateways apply, callers need access in each one.
+        several tool sets apply, callers need access in each one.
       </p>
       <sl-input
         label="Find a caller"
@@ -364,7 +367,7 @@ export class ToolSetsPanel extends LitElement {
         <thead>
           <tr>
             <th>Caller</th>
-            <th>Assigned gateway</th>
+            <th>Assigned tool set</th>
             <th>Action</th>
           </tr>
         </thead>
@@ -538,7 +541,7 @@ export class ToolSetsPanel extends LitElement {
             this.change({ members, rules: nextRules });
           }}
         />${row.label}<small
-          >${row.group}${blocked ? (row.tool?.is_enabled === false ? ' · Disabled in Default' : ' · Read-only gateway excludes this tool') : ''}</small
+          >${row.group}${blocked ? (row.tool?.is_enabled === false ? ' · Disabled in All tools' : ' · Read-only tool set excludes this tool') : ''}</small
         ></label
       >
       ${
@@ -557,15 +560,15 @@ export class ToolSetsPanel extends LitElement {
               }}
             >
               ${[
-                ['', 'Inherit from Default'],
-                ['allow', 'Allow within gateway'],
+                ['', 'Inherit from All tools'],
+                ['allow', 'Allow within tool set'],
                 ['deny', 'Deny'],
                 ['require_approval', 'Require approval'],
               ].map(
                 ([value, label]) =>
                   html`<option
                     value=${value}
-                    ?selected=${value === (current?.decision ?? '')}
+                    .selected=${value === (current?.decision ?? '')}
                   >
                     ${label}
                   </option>`
@@ -573,7 +576,7 @@ export class ToolSetsPanel extends LitElement {
             </select>`
           : nothing
       }
-      ${row.tool ? html`<small class="inherited">Inherited from Default · ${inherited.length ? inherited.join(' / ') : 'Account defaults'}</small>` : nothing}
+      ${row.tool ? html`<small class="inherited">Inherited from All tools · ${inherited.length ? inherited.join(' / ') : 'Account defaults'}</small>` : nothing}
     </div>`;
   }
 
@@ -614,7 +617,7 @@ export class ToolSetsPanel extends LitElement {
           : nothing
       }
       <details>
-        <summary>Gateway settings</summary>
+        <summary>Tool set settings</summary>
         ${
           !this.creating
             ? html`<sl-input
@@ -642,7 +645,7 @@ export class ToolSetsPanel extends LitElement {
         <sl-checkbox
           .checked=${draft.enabled}
           @sl-change=${(e: Event) => this.change({ enabled: checked(e) })}
-          >Enable this gateway</sl-checkbox
+          >Enable this tool set</sl-checkbox
         >
         <sl-checkbox
           .checked=${draft.include_builtins}
@@ -703,23 +706,23 @@ export class ToolSetsPanel extends LitElement {
           variant="primary"
           ?loading=${this.busy}
           ?disabled=${!this.dirty || !draft.slug || !draft.name.trim()}
-          >${this.creating ? 'Create gateway' : 'Save changes'}</sl-button
+          >${this.creating ? 'Create tool set' : 'Save changes'}</sl-button
         >
-        ${this.creating ? html`<sl-button ?disabled=${this.busy} @click=${() => this.selectGateway(this.selected)}>Cancel</sl-button>` : nothing}
+        ${this.creating ? html`<sl-button ?disabled=${this.busy} @click=${() => this.selectToolSet(this.selected)}>Cancel</sl-button>` : nothing}
       </footer>
     </form>`;
     return this.creating
       ? html`<sl-dialog
           open
-          label="New gateway"
+          label="New tool set"
           @sl-request-close=${(e: Event) => {
             if (this.busy) e.preventDefault();
-            else this.selectGateway(this.selected);
+            else this.selectToolSet(this.selected);
           }}
         >
           ${content}</sl-dialog
         >`
-      : html`<section class="catalogue" aria-label="Gateway tools and rules">
+      : html`<section class="catalogue" aria-label="Tool set tools and rules">
           ${content}
         </section>`;
   }
@@ -733,23 +736,24 @@ export class ToolSetsPanel extends LitElement {
     const selected = this.selected;
     return html`<header>
         <label
-          >Gateway<select
-            aria-label="Gateway"
+          >Tool set:
+          <select
+            aria-label="Tool set"
             ?disabled=${this.busy || !this.sets}
-            @change=${this.switchGateway}
+            @change=${this.switchToolSet}
           >
-            <option value="" ?selected=${!selected}>Default</option>
-            ${this.sets?.map((set) => html`<option value=${set.id} ?selected=${set.id === selected?.id}>${set.name}</option>`)}
-            <option value="+">+ New gateway</option>
+            <option value="" .selected=${!selected}>All tools</option>
+            ${this.sets?.map((set) => html`<option value=${set.id} .selected=${set.id === selected?.id}>${set.name}</option>`)}
+            <option value="+">+ New tool set</option>
           </select></label
         >
         <sl-button
-          class="about-gateways"
+          class="about-tool-sets"
           size="small"
-          aria-controls="gateway-introduction"
+          aria-controls="tool-set-introduction"
           aria-expanded=${this.showIntroduction}
           @click=${() => (this.showIntroduction = !this.showIntroduction)}
-          >About gateways</sl-button
+          >About tool sets</sl-button
         >
         ${
           selected
@@ -757,26 +761,26 @@ export class ToolSetsPanel extends LitElement {
                 <sl-button
                   size="small"
                   @click=${() => this.openAssignments(selected)}
-                  >Who uses this gateway</sl-button
+                  >Who uses this tool set</sl-button
                 >
                 <sl-button size="small" @click=${() => this.deleteSet(selected)}
-                  >Delete gateway</sl-button
+                  >Delete tool set</sl-button
                 >
               </div>`
             : nothing
         }
       </header>
       <div
-        id="gateway-introduction"
+        id="tool-set-introduction"
         class="introduction ${this.showIntroduction ? 'expanded' : ''}"
       >
         <p>
-          A gateway groups tools from selected servers and can add its own
-          rules. A support gateway can read issues and reply. An investigation
-          gateway can read issues and search other servers while blocking
+          A tool set groups tools from selected servers and can add its own
+          rules. A support tool set can read issues and reply. An investigation
+          tool set can read issues and search other servers while blocking
           writes. Only an assignment is a hard limit.
         </p>
-        ${!this.sets?.length && this.sets ? html`<p>Default is your account endpoint. Choose <strong>+ New gateway</strong> to give a group its own tools and rules.</p>` : nothing}
+        ${!this.sets?.length && this.sets ? html`<p>All tools connects to your account endpoint. Choose <strong>+ New tool set</strong> to give a group its own tools and rules.</p>` : nothing}
       </div>
       ${this.error && !this.draft && !this.assigning ? html`<p role="alert">${this.error}</p>` : nothing}
       ${

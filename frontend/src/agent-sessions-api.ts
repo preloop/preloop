@@ -17,6 +17,7 @@ export interface AgentSessionItem {
   status: AgentSessionStatus;
   live: boolean;
   last_activity_at: string | null;
+  last_exchange_at?: string | null;
   latest_seq: number;
   queued_prompts: number;
   control_online: boolean;

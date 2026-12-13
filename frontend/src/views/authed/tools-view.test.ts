@@ -79,7 +79,11 @@ describe('ToolsView (approvals + conditions)', () => {
           });
         }
 
-        if (url.endsWith('/api/v1/mcp-servers') && method === 'GET') {
+        if (
+          (url.endsWith('/api/v1/mcp-servers') ||
+            url.endsWith('/api/v1/tool-sets')) &&
+          method === 'GET'
+        ) {
           return new Response(JSON.stringify([]), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
@@ -336,6 +340,32 @@ describe('ToolsView (approvals + conditions)', () => {
     } finally {
       history.replaceState({}, '', previous);
     }
+  });
+
+  it('reserves the summary and rows without replacing the tabs on first load', async () => {
+    let release!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    fetchStub.withArgs('/api/v1/tools/summary').returns(pending);
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const root = el.shadowRoot!;
+    const tabs = root.querySelector('sl-tab-group');
+    try {
+      expect(root.querySelector('.tools-placeholder .summary-placeholder')).to
+        .exist;
+      expect(
+        root.querySelectorAll('.tools-placeholder sl-skeleton')
+      ).to.have.length(9);
+      expect(root.querySelector('.tool-count')?.textContent).to.equal('…');
+    } finally {
+      release(
+        new Response('[]', { headers: { 'Content-Type': 'application/json' } })
+      );
+    }
+    await waitUntil(() => !(el as any).loading);
+    expect(root.querySelector('sl-tab-group')).to.equal(tabs);
+    expect(root.querySelector('.tools-placeholder')).to.equal(null);
   });
 
   it('opens a workflow link when the router reuses the mounted tools view', async () => {
@@ -791,6 +821,32 @@ describe('ToolsView (approvals + conditions)', () => {
       ?.querySelector('list-toolbar [slot="count"]')
       ?.textContent?.replace(/\s+/g, ' ');
     expect(toolbarCount).to.contain('2 tools');
+  });
+
+  it('shares the first agent page per load and ignores late override names', async () => {
+    const element = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const view = element as any;
+    await waitUntil(() => view.governanceOverrideAgents.length === 1);
+    let resolve!: (value: unknown) => void;
+    const delayed = new Promise((done) => {
+      resolve = done;
+    });
+    const pending = view._loadGovernanceDefaults(delayed);
+    await waitUntil(() => view.governanceOverrideAgents.length === 0);
+    accountAgents = [{ id: 'agent-override-1', display_name: 'Current' }];
+    const requests = () =>
+      fetchStub
+        .getCalls()
+        .filter((call) => String(call.args[0]).endsWith('/agents?limit=100'));
+    expect(requests()).to.have.length(1);
+    await (element as any).loadData();
+    expect(requests()).to.have.length(2);
+
+    await waitUntil(() => view.governanceOverrideAgents[0]?.name === 'Current');
+    resolve({ items: [{ id: 'agent-override-1', display_name: 'Old' }] });
+    await pending;
+    expect(view.governanceOverrideAgents[0].name).to.equal('Current');
+    expect(view.importAgents[0].display_name).to.equal('Current');
   });
 
   it('renders the native tool approvals account-default card with override links', async () => {
@@ -1287,7 +1343,11 @@ describe('ToolsView – tabs and toolbar', () => {
             headers: { 'Content-Type': 'application/json' },
           });
         }
-        if (url.endsWith('/api/v1/mcp-servers') && method === 'GET') {
+        if (
+          (url.endsWith('/api/v1/mcp-servers') ||
+            url.endsWith('/api/v1/tool-sets')) &&
+          method === 'GET'
+        ) {
           return new Response(JSON.stringify([]), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
@@ -1674,6 +1734,11 @@ describe('ToolsView – tabs and toolbar', () => {
       (tool) => tool.name
     );
     expect(names).to.deep.equal(['alpha_search']);
+    (el as any).filters = { ...(el as any).filters, servers: ['preloop'] };
+    await el.updateComplete;
+    expect(toolbar.querySelector('[slot=count]')?.textContent).to.contain(
+      'Built-in · 1 of 2 tools'
+    );
   });
 
   it('workflow filter shows only tools whose rules use that workflow', async () => {
@@ -1757,6 +1822,11 @@ describe('ToolsView – tabs and toolbar', () => {
     expect(
       el.shadowRoot?.querySelector('sl-tab[panel="workflows"]')?.textContent
     ).to.contain('Approval workflows');
+    expect(el.shadowRoot?.querySelector('.workflows-list')).to.be.null;
+    el.shadowRoot!.querySelector<HTMLElement>(
+      'sl-tab[panel="workflows"]'
+    )!.click();
+    await waitUntil(() => !!el.shadowRoot?.querySelector('.workflows-list'));
     const menu = el.shadowRoot?.querySelector('.workflows-list');
     expect(menu).to.exist;
     const editItem = menu?.querySelector(
@@ -2626,6 +2696,9 @@ describe('ToolsView – suggested rules', () => {
             headers: { 'Content-Type': 'application/json' },
           });
         }
+        if (url.endsWith('/api/v1/tool-sets') && method === 'GET') {
+          return new Response('[]');
+        }
         if (url.endsWith('/api/v1/mcp-servers') && method === 'GET') {
           return new Response(JSON.stringify(servers), {
             status: 200,
@@ -3046,6 +3119,25 @@ describe('ToolsView – suggested rules', () => {
     expect(body.wait_seconds).to.equal(45);
   });
 
+  it('opens inspection presets after connecting a catalog code-mode server', async () => {
+    servers = [
+      {
+        ...makeServer('srv-1', '2026-02-01T00:00:00Z'),
+        connection_state: 'connected',
+      },
+    ];
+    tools = [{ ...makeTool('srv-1', 'execute'), free_form_code: true }];
+    fetchStub
+      .withArgs('/api/v1/mcp-servers/srv-1/catalog-entry')
+      .resolves(new Response(JSON.stringify({ code_mode: true })));
+    rememberRuleSuggestions('srv-1');
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => accessDialog(el)?.querySelector('code-rule-presets'));
+    const presets = accessDialog(el)!.querySelector('code-rule-presets') as any;
+    expect(presets.toolName).to.equal('execute');
+    expect(presets.serverId).to.equal('srv-1');
+  });
+
   it('keeps the OAuth choice open, including when there are no suggestions', async () => {
     servers = [
       {
@@ -3333,6 +3425,9 @@ describe('ToolsView upstream OAuth lifecycle', () => {
           { status: 200 }
         )
       );
+    fetchStub
+      .withArgs('/api/v1/tool-sets')
+      .callsFake(async () => new Response('[]'));
   });
   afterEach(() => {
     fetchStub.restore();

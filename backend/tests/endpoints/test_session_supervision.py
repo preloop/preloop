@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi import BackgroundTasks, HTTPException, Request
+from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from preloop.api.endpoints import agent_permission
@@ -16,6 +17,7 @@ from preloop.models import models
 from preloop.models.crud import (
     crud_agent_control_command,
     crud_api_key,
+    crud_managed_agent,
     crud_runtime_session,
     session_supervision,
 )
@@ -138,6 +140,72 @@ def test_claim_and_finalize_exit_with_late_outcome(
     tree = endpoint.read_tree(parent_id, Request({"type": "http"}), "parent-token")
     assert [entry.id for entry in tree] == [parent_id, child.id]
     assert tree[1].supervision_state == "completed"
+    rows = session_supervision.worker_results(
+        db_session, conductor.account_id, result="clean"
+    )
+    assert rows[0][0].runtime_session_id == child.id
+
+
+def test_worker_results(
+    db_session: Session,
+    client: TestClient,
+    parent: tuple[agent_permission.PermissionIdentity, UUID],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep repeated unregistered runs distinct and scoped before paging."""
+    conductor, parent_id = parent
+    payload = endpoint.SpawnRequest(parent_session_id=parent_id, alias="review")
+    first = endpoint.create_spawn(payload, conductor)
+    for state in ("failed", "needs_owner"):
+        session_supervision.append_outcome(
+            db_session,
+            first.id,
+            declared_by="parent",
+            state=state,
+            question="Which branch?",
+            pull_requests=[],
+        )
+    second = endpoint.create_spawn(payload, conductor)
+    endpoint._record_exit(second.id, endpoint.ExitReport(exit_code=0), conductor)
+    endpoint._finalize_exit(second.id, conductor)
+    results = session_supervision.worker_results
+    account = conductor.account_id
+    assert not results(db_session, str(uuid4()))
+    assert not results(db_session, account, owner_id=uuid4())
+    agent = crud_managed_agent.upsert_external_agent(
+        db_session,
+        account_id=account,
+        session_source_type="claude_code",
+        session_source_id="conductor",
+        agent_kind="claude_code",
+        display_name="Supervisor",
+    )
+    crud_managed_agent.update(
+        db_session, db_obj=agent, obj_in={"owner_user_id": conductor.user_id}
+    )
+    assert len(results(db_session, account, owner_id=conductor.user_id)) == 2
+    assert not results(db_session, account, result="clean")
+    assert not results(db_session, account, result="failed")
+    assert len(results(db_session, account, limit=1, offset=1)) == 1
+    missing = results(db_session, account, result="ended_without_outcome")
+    assert len(missing) == 1 and missing[0][0].id == second.id
+    decision = results(db_session, account, result="needs_owner")
+    assert len(decision) == 1 and decision[0][0].id == first.id
+    monkeypatch.setattr(
+        endpoint, "resolve_permission_identity_in_session", lambda *_: conductor
+    )
+    nodes = endpoint.read_tree(parent_id, Request({"type": "http"}), "parent-token")
+    node = next(row for row in nodes if row.spawn_id == first.id)
+    assert node.outcome and node.outcome.question == "Which branch?"
+    assert first.ticket not in node.model_dump_json()
+    path = "/api/v1/runtime-sessions/workers/results"
+    response = client.get(path, params={"result": "exceptions", "limit": 1})
+    assert response.status_code == 200
+    assert response.json()["has_more"]
+    assert first.ticket not in response.text and "ticket_hash" not in response.text
+    assert client.get(path, params={"limit": 51}).status_code == 422
+    monkeypatch.setattr(endpoint, "own_work_user_id", lambda *_: uuid4())
+    assert client.get(path).json()["items"] == []
 
 
 def test_supervised_start_retries_duplicate_source_inside_savepoint(

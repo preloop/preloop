@@ -108,6 +108,9 @@ describe('IssuesComplianceView', () => {
   it('says Not scored and offers Score when the score is missing', async () => {
     fetchStub = stubFetch({ batchResults: 'empty' });
     const el = await mount();
+    expect(el.shadowRoot?.querySelector('.score-help')?.textContent).to.contain(
+      'review one issue with AI'
+    );
     expect(el.shadowRoot?.textContent).to.contain('Not scored');
     const action = el.shadowRoot?.querySelector(
       'tbody sl-button'

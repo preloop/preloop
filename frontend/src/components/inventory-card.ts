@@ -321,6 +321,7 @@ function timeValue(value: string | null | undefined): number {
  */
 @customElement('inventory-card')
 export class InventoryCard extends LitElement {
+  @property({ type: Boolean }) refreshing = false;
   @property({ type: Array }) agentRows: InventoryAgentRow[] = [];
   @property({ type: Array }) flowRows: InventoryFlowRow[] = [];
   @property({ type: Array }) modelRows: InventoryModelRow[] = [];
@@ -380,6 +381,7 @@ export class InventoryCard extends LitElement {
   @property({ type: Boolean }) usageLoading = false;
   /** Whether the usage belongs to the range in the header. */
   @property({ type: Boolean }) usageAvailable = true;
+  @property({ type: Boolean }) flowToolUsageAvailable: boolean | null = null;
   @property({ type: Boolean }) modelUsageAvailable = true;
   /**
    * Per-tab overrides for {@link usageLoading}. The tabs do not share one
@@ -426,6 +428,11 @@ export class InventoryCard extends LitElement {
     pageSize: 0,
     columns: this.agentColumns(),
   });
+
+  // Keep the overflow arrows whenever a mouse is available, even on a
+  // narrow card or a touch device with a mouse attached.
+  private readonly finePointer = window.matchMedia('(any-pointer: fine)');
+  private onPointerChange = () => this.requestUpdate();
 
   private onResize = () => {
     const limit = window.innerHeight > TALL_VIEWPORT ? ROWS_TALL : ROWS_DEFAULT;
@@ -542,6 +549,32 @@ export class InventoryCard extends LitElement {
               #000 calc(100% - var(--sl-spacing-x-large)),
               transparent
             );
+          }
+        }
+
+        .model-tip {
+          min-width: 0;
+          max-width: 100%;
+        }
+        .model-tip .row-name {
+          display: block;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+
+        @media (min-width: 641px) {
+          .agent-table :is(th.col-name, td.identity-cell) {
+            position: sticky;
+            left: 0;
+            z-index: 1;
+            background: var(--console-surface);
+          }
+          .agent-table table {
+            min-width: 32rem;
+          }
+          .agent-table th:last-child {
+            min-width: 8rem;
           }
         }
 
@@ -842,15 +875,21 @@ export class InventoryCard extends LitElement {
            a cell (Tokens, below) used to leave its dot behind. Cells with no
            label resolve attr(data-label) to nothing and print just the dot. */
           .inventory-table
-            :is(td.num, td.secondary:not(.wide-cell))
+            :is(td.num, td.secondary:not(.wide-cell, .inventory-model))
             ~ :is(td.num, td.secondary:not(.wide-cell))::before {
             content: '· ' attr(data-label) ' ';
           }
 
-          /* Tokens are the one number a phone can do without: the request
-           count and the spend already say how much this row is doing. */
+          /* Agents keeps its configured token column in the stacked row. */
           .inventory-table td[data-label='Tokens'] {
             display: none;
+          }
+          .agent-table .inventory-table td[data-label='Tokens'] {
+            display: block;
+          }
+          .agent-table .inventory-table td.inventory-model {
+            flex-basis: 100%;
+            max-width: 100%;
           }
         }
       `,
@@ -869,6 +908,7 @@ export class InventoryCard extends LitElement {
     }
     this.onResize();
     window.addEventListener('resize', this.onResize);
+    this.finePointer.addEventListener('change', this.onPointerChange);
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
@@ -905,6 +945,7 @@ export class InventoryCard extends LitElement {
 
   disconnectedCallback(): void {
     window.removeEventListener('resize', this.onResize);
+    this.finePointer.removeEventListener('change', this.onPointerChange);
     super.disconnectedCallback();
   }
 
@@ -1145,6 +1186,11 @@ export class InventoryCard extends LitElement {
     return html`
       <div slot="header" class="card-head">
         <span class="title">Inventory</span>
+        ${
+          this.refreshing
+            ? html`<small role="status">Refreshing…</small>`
+            : nothing
+        }
         <div class="header-controls">
           <sl-select
             class="sort-select"
@@ -1190,7 +1236,7 @@ export class InventoryCard extends LitElement {
         @touchstart=${touched}
       >
         <sl-tab-group
-          no-scroll-controls
+          ?no-scroll-controls=${!this.finePointer.matches}
           @sl-tab-show=${(event: CustomEvent<{ name: string }>) => {
             const name = event.detail.name as InventoryTab;
             if ((TAB_ORDER as string[]).includes(name)) {
@@ -1259,7 +1305,9 @@ export class InventoryCard extends LitElement {
     pending = this.usageLoading,
     available = this.activeTab === 'models'
       ? this.modelUsageAvailable
-      : this.usageAvailable
+      : this.activeTab === 'flows' || this.activeTab === 'tools'
+        ? (this.flowToolUsageAvailable ?? this.usageAvailable)
+        : this.usageAvailable
   ) {
     if (pending) {
       return html`<sl-skeleton
@@ -1334,9 +1382,19 @@ export class InventoryCard extends LitElement {
         cellClass: 'secondary muted inventory-model',
         cellTitle: (row) => row.modelAlias || '',
         cell: (row) =>
-          html`<span style="white-space: normal; overflow-wrap: anywhere;"
-            >${row.modelAlias || 'No model'}</span
-          >`,
+          row.modelAlias
+            ? html`<sl-tooltip
+                class="model-tip"
+                content=${row.modelAlias}
+                hoist
+              >
+                <span
+                  tabindex="0"
+                  style="white-space: normal; overflow-wrap: anywhere;"
+                  >${row.modelAlias}</span
+                >
+              </sl-tooltip>`
+            : 'No model',
       },
       {
         id: 'requests',
@@ -1607,25 +1665,31 @@ export class InventoryCard extends LitElement {
                       (row) => html`
                         <tr>
                           <td class="identity-cell" title=${row.alias}>
-                            <span class="identity">
-                              ${
-                                row.id
-                                  ? html`<a
-                                      class="row-name"
-                                      href="/console/ai-models/${row.id}"
-                                      >${modelAliasLabel(
-                                        row.alias,
-                                        row.provider
-                                      )}</a
-                                    >`
-                                  : html`<span class="row-name"
-                                      >${modelAliasLabel(
-                                        row.alias,
-                                        row.provider
-                                      )}</span
-                                    >`
-                              }
-                            </span>
+                            <span class="identity"
+                              ><sl-tooltip
+                                class="model-tip"
+                                content=${row.alias}
+                                hoist
+                              >
+                                ${
+                                  row.id
+                                    ? html`<a
+                                        class="row-name"
+                                        href="/console/ai-models/${row.id}"
+                                        >${modelAliasLabel(
+                                          row.alias,
+                                          row.provider
+                                        )}</a
+                                      >`
+                                    : html`<span class="row-name" tabindex="0"
+                                        >${modelAliasLabel(
+                                          row.alias,
+                                          row.provider
+                                        )}</span
+                                      >`
+                                }
+                              </sl-tooltip></span
+                            >
                           </td>
                           <td class="secondary muted">
                             ${row.provider || 'Unknown'}

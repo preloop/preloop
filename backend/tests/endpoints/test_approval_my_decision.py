@@ -17,7 +17,12 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.models import models
-from preloop.models.crud import crud_approval_event, crud_approval_workflow, crud_user
+from preloop.models.crud import (
+    crud_approval_event,
+    crud_approval_request,
+    crud_approval_workflow,
+    crud_user,
+)
 from preloop.models.models.approval_request import ApprovalRequest
 from preloop.models.models.tool_configuration import ToolConfiguration
 from preloop.models.schemas.tool_configuration import ApprovalWorkflowCreate
@@ -97,6 +102,8 @@ def test_voter_sees_own_decline_and_colleague_does_not(
     row = _pending_with_vote(db_session, test_user.account_id, test_user.id, "declined")
     colleague = _colleague(db_session, test_user.account_id)
 
+    row.approval_workflow.approver_user_ids = [test_user.id, colleague.id]
+    db_session.flush()
     listed = client.get("/api/v1/approval-requests", params={"status": "pending"})
     assert listed.status_code == 200, listed.text
     mine = next(r for r in listed.json() if r["id"] == str(row.id))
@@ -104,6 +111,8 @@ def test_voter_sees_own_decline_and_colleague_does_not(
     assert mine["my_decision"] == "declined"
     detail = client.get(f"/api/v1/approval-requests/{row.id}")
     assert detail.json()["my_decision"] == "declined"
+    assert detail.json()["remaining_approver"] == "Jane Doe"
+    assert detail.json()["decline_count"] == 1
 
     app.dependency_overrides[get_current_active_user] = lambda: crud_user.get(
         db_session, id=colleague.id
@@ -144,11 +153,15 @@ def test_decline_response_reports_the_recorded_vote(
 
 
 @pytest.mark.asyncio
-async def test_one_of_two_approvers_declining_records_a_vote() -> None:
+@pytest.mark.parametrize("close", [False, True])
+async def test_one_of_two_approvers_declining_records_a_vote(close: bool) -> None:
     """Quorum 1 of 2 named approvers: a decline persists and stays pending."""
     voter, other = uuid4(), uuid4()
     workflow = MagicMock(
-        approvals_required=1, approver_user_ids=[voter, other], approver_team_ids=None
+        close_on_decline=close,
+        approvals_required=1,
+        approver_user_ids=[voter, other],
+        approver_team_ids=None,
     )
     request = MagicMock(
         id=uuid4(),
@@ -182,6 +195,11 @@ async def test_one_of_two_approvers_declining_records_a_vote() -> None:
     ):
         result = await service.decline_request(request.id, None, user_id=voter)
 
+    if close:
+        update.assert_awaited_once()
+        assert update.await_args.args[1].status == "declined"
+        assert request.responses[0]["decision"] == "declined"
+        return
     assert record_event.await_args.kwargs["detail"] == (
         "Declined by approver@example.com (1 decline(s))"
     )
@@ -271,3 +289,97 @@ def test_human_attribution_requires_recorded_decision_evidence(
     assert not crud_approval_event.request_ids_with_votes(
         db_session, account_id=uuid4(), request_ids=[row.id]
     )
+
+
+def test_new_and_existing_workflow_decline_settings(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Omitted settings on creation and on a legacy update have different defaults."""
+    workflow = crud_approval_workflow.create(
+        db_session,
+        account_id=str(test_user.account_id),
+        obj_in={"name": "Example review", "workflow_config": {"stages": []}},
+    )
+    assert workflow.close_on_decline
+    assert workflow.workflow_config["stages"] == []
+    workflow.workflow_config = {"stages": []}
+    db_session.flush()
+    crud_approval_workflow.update(
+        db_session, db_obj=workflow, obj_in={"name": "Updated"}
+    )
+    assert not workflow.close_on_decline
+    crud_approval_workflow.update(
+        db_session, db_obj=workflow, obj_in={"close_on_decline": True}
+    )
+    assert workflow.close_on_decline and workflow.workflow_config["stages"] == []
+
+
+@pytest.mark.parametrize("status", ["approved", "declined"])
+def test_uncollected_human_items_before_pagination(
+    client: TestClient, db_session: Session, test_user: models.User, status: str
+) -> None:
+    """Irrelevant newer requests cannot hide older answers or inflate totals."""
+    rows = [
+        _pending_with_vote(db_session, test_user.account_id, test_user.id, status)
+        for _ in range(5)
+    ]
+    now = datetime.now(UTC).replace(tzinfo=None)
+    for index, row in enumerate(rows):
+        row.requested_at = now - timedelta(minutes=index)
+        row.status = status
+        row.item_kind = (None, "act", "decide", "provide", "act")[index]
+    rows[1].picked_up_at = now
+    rows[1].dialog_shown = True
+    rows[2].dialog_shown = False
+    rows[3].rule_context = {"caller_stopped_at": now.isoformat()}
+    rows[4].defaulted_at = now
+    db_session.flush()
+
+    url = "/api/v1/approval-requests"
+    params = {"status": status, "uncollected_human_items": "true", "limit": 2}
+    page = client.get(url, params=params)
+    assert page.status_code == 200, page.text
+    assert [r["id"] for r in page.json()] == [str(r.id) for r in rows[2:4]]
+    assert page.headers["X-Total-Count"] == "3"
+    everything = client.get(url, params={"status": status})
+    assert {str(r.id) for r in rows} <= {r["id"] for r in everything.json()}
+
+
+def test_in_band_history_cannot_displace_a_resume_answer(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """More than a page of in-band or recorded answers never needs pickup."""
+    owed = _pending_with_vote(
+        db_session, test_user.account_id, test_user.id, "approved"
+    )
+    owed.status = "approved"
+    owed.item_kind = "decide"
+    owed.tool_args = {"continuation": {"mode": "resume"}}
+    now = datetime.now(UTC).replace(tzinfo=None)
+    owed.requested_at = now - timedelta(hours=1)
+    crud_approval_request.create_many(
+        db_session,
+        rows=[
+            {
+                "account_id": test_user.account_id,
+                "tool_configuration_id": owed.tool_configuration_id,
+                "approval_workflow_id": owed.approval_workflow_id,
+                "tool_name": "ask_user",
+                "tool_args": {"continuation": {"mode": mode}},
+                "item_kind": "decide",
+                "status": "approved",
+                "requested_at": now,
+                "expires_at": now + timedelta(hours=1),
+                "approval_token": f"token-{uuid4().hex}",
+            }
+            for mode in ["waiting"] * 101 + ["record"]
+        ],
+    )
+    db_session.flush()
+    page = client.get(
+        "/api/v1/approval-requests",
+        params={"status": "approved", "uncollected_human_items": "true", "limit": 100},
+    )
+    assert page.status_code == 200, page.text
+    assert [r["id"] for r in page.json()] == [str(owed.id)]
+    assert page.headers["X-Total-Count"] == "1"

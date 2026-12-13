@@ -246,7 +246,7 @@ async def test_dispatch_refuses_before_policy_and_replay(
     )
     assert await mcp._tool_set_refusal(caller, "desk_read", snapshot)
     caller.tool_set_unavailable = True
-    with pytest.raises(MCPError, match="Gateway unavailable"):
+    with pytest.raises(MCPError, match="Tool set unavailable"):
         await mcp.list_tools()
 
 
@@ -376,7 +376,7 @@ def test_key_and_client_wire_boundaries(
         original = names("/mcp/v1", token)
         assert "desk_read" in original and "export_policy" not in original
         assert names("/mcp/sets/support", token) == {"desk_read"}
-        assert names("/mcp/v1/gateways/support", token) == {"desk_read"}
+        assert names("/mcp/v1/sets/support", token) == {"desk_read"}
         assert rpc("/mcp/sets/absent", "tools/list", token)["error"]["code"] == -32004
         assert (
             admin_client.put(
@@ -829,8 +829,8 @@ def test_read_only_agent_identity_and_policy_roundtrip(
     ).apply(policy)
     assert applied.success, applied.errors
 
-    # Policy editors can restore a snapshot containing an unchanged gateway.
-    # An editor without gateway authority cannot change its settings.
+    # Policy editors can restore a snapshot containing an unchanged tool set.
+    # An editor without tool set authority cannot change its settings.
     with (
         patch.object(tool_sets, "can_manage", return_value=False),
         patch.object(

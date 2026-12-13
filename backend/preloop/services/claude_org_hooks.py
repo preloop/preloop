@@ -23,6 +23,13 @@ When the scripts are missing, the command tells the server why
 per ten minutes, shows the developer one line at session start, and for an
 extension call follows the connection's fail mode.
 
+The enrollment key appears once in the block, as the ``PRELOOP_ORG_ENROLL``
+variable of its ``env``. Claude Code sets that variable for every hook, so
+each command reads the key from there (and hands it to the plugin's scripts
+as ``CLAUDE_PLUGIN_OPTION_ENROLL``) instead of carrying it. Blocks pasted
+before this change carry the key inline in every command; they keep working
+because the scripts still read ``CLAUDE_PLUGIN_OPTION_ENROLL``.
+
 Each command is a polyglot like the plugin's ``hooks.json``: POSIX ``sh``
 runs the part after ``#`` and PowerShell the part before it. ``sh`` reads the
 PowerShell part as one double-quoted string, so that part never contains a
@@ -39,6 +46,8 @@ from typing import Any
 
 #: Set by the block; the plugin's own registrations step aside when present.
 ORG_HOOKS_ENV = "PRELOOP_ORG_HOOKS"
+#: The block's ``env`` variable holding the enrollment key, its one copy.
+ENROLL_ENV = "PRELOOP_ORG_ENROLL"
 #: Where the scripts are told they were started by the block.
 ORIGIN_ENV = "PRELOOP_HOOK_ORIGIN"
 MARKETPLACE = "preloop"
@@ -149,6 +158,7 @@ def _sh(
             f"CLAUDE_PLUGIN_OPTION_{key.upper()}='{value}'"
             for key, value in options.items()
         ]
+        + [f'CLAUDE_PLUGIN_OPTION_ENROLL="${{{ENROLL_ENV}:-}}"']
     )
     cache = f"cache/{MARKETPLACE}/{plugin}/*/scripts/run-hook.sh"
     run = f'exec sh "$r" {script}' + (f" {argument}" if argument else "")
@@ -173,7 +183,7 @@ def _sh(
     )
     if event in ("ConfigChange", "UserPromptSubmit"):
         return f"export {exports}; {found}exit 0"
-    url, org, enroll = options["url"], options["org"], options["enroll"]
+    url, org = options["url"], options["org"]
     body = (
         '"{\\"org\\":\\"' + org + '\\",\\"reason\\":\\"$w\\"'
         '${h:+,\\"host_ref\\":\\"$h\\"}}"'
@@ -201,7 +211,7 @@ def _sh(
         'case "$h" in *[!0-9a-f]*) h=;; esac; [ ${#h} -eq 64 ] || h=; '
         # The stamp is written only once the report is accepted, so a failed
         # POST is retried by the next session instead of waiting it out.
-        f"( curl -fsS -m 5 -X POST -H {_sh_single('Authorization: Bearer ' + enroll)} "
+        '( curl -fsS -m 5 -X POST -H "Authorization: Bearer $CLAUDE_PLUGIN_OPTION_ENROLL" '
         f"-H 'Content-Type: application/json' --data {body} "
         f"{_sh_single(url + MISSING_PATH)} >/dev/null 2>&1 "
         '&& printf %s "$n" >"$s" 2>/dev/null & ) ; fi; '
@@ -342,6 +352,7 @@ def _ps(
             f"$env:CLAUDE_PLUGIN_OPTION_{key.upper()} = '{value}'"
             for key, value in options.items()
         ]
+        + [f"$env:CLAUDE_PLUGIN_OPTION_ENROLL = $env:{ENROLL_ENV}"]
     )
     call = _ps_call(script) + (f" '{argument}'" if argument else "")
     found = (
@@ -354,7 +365,7 @@ def _ps(
     )
     if event in ("ConfigChange", "UserPromptSubmit"):
         return found + "exit 0"
-    url, org, enroll = options["url"], options["org"], options["enroll"]
+    url, org = options["url"], options["org"]
     report = (
         "$w = 'not_installed'; try { if (Test-Path -LiteralPath $p) { "
         "$t = Join-Path $p '.preloop-write-test'; [IO.File]::WriteAllText($t, ''); "
@@ -368,7 +379,8 @@ def _ps(
         f"[Environment]::UserName + ':{org}')) | ForEach-Object {{ $_.ToString('x2') }}); "
         f"$b = @{{org='{org}'; reason=$w; host_ref=$h}} | ConvertTo-Json -Compress; "
         f"try {{ Invoke-RestMethod -Method Post -Uri '{url}{MISSING_PATH}' "
-        f"-Headers @{{Authorization='Bearer {enroll}'}} -ContentType 'application/json' "
+        f"-Headers @{{Authorization=('Bearer ' + $env:{ENROLL_ENV})}} "
+        "-ContentType 'application/json' "
         "-Body $b -TimeoutSec 5 | Out-Null; "
         "try { [IO.File]::WriteAllText($s, [string]$n) } catch {} } catch {} }; "
     )
@@ -406,15 +418,19 @@ def command(
         event: Hook event name.
         script: The plugin script that handles the event.
         argument: Argument the plugin's own registration passes, or ``""``.
-        options: ``url``, ``org``, ``enroll`` and ``rev`` plugin options.
+        options: ``url``, ``org`` and ``rev`` plugin options. The enrollment
+            key is not one: the command reads it from :data:`ENROLL_ENV`.
         closed: Whether a call is denied when the plugin is missing.
 
     Returns:
         The command string.
 
     Raises:
-        UnsafeHookValueError: An option has characters a hook cannot carry.
+        UnsafeHookValueError: An option has characters a hook cannot carry,
+            or the options carry the enrollment key.
     """
+    if "enroll" in options:
+        raise UnsafeHookValueError("the enrollment key is never embedded in a hook")
     for key, value in options.items():
         _safe(value, key)
     kwargs: dict[str, Any] = {
@@ -438,7 +454,8 @@ def block_hooks(
 
     Args:
         plugin: Plugin name (``preloop`` or ``preloop-strict``).
-        options: The plugin options, ``rev`` as :data:`REV_PLACEHOLDER`.
+        options: The ``url``, ``org`` and ``rev`` plugin options, ``rev`` as
+            :data:`REV_PLACEHOLDER`.
         closed: The connection's fail mode is closed.
 
     Returns:

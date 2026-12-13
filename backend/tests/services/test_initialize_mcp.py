@@ -214,6 +214,45 @@ class TestRegisteredToolBehaviour:
         )
         other_replay.assert_not_awaited()
 
+    async def test_pending_poll_counts_private_declines(
+        self, mcp_server: DynamicFastMCP
+    ) -> None:
+        """Surface recorded votes without sending internal comments to the caller."""
+        tool = await mcp_server.get_tool("get_approval_status")
+        row = models.ApprovalRequest(
+            id=uuid4(),
+            account_id=uuid4(),
+            status="pending",
+            tool_name="example",
+            responses=[{"decision": "declined", "comment": "private example"}],
+        )
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = row
+        events = MagicMock()
+        events.scalars.return_value = []
+        db = AsyncMock()
+        db.execute.side_effect = [result, events]
+
+        @asynccontextmanager
+        async def session() -> AsyncIterator[AsyncMock]:
+            yield db
+
+        with (
+            patch(
+                "preloop.services.dynamic_fastmcp_http.get_current_user_context",
+                return_value=SimpleNamespace(account_id=str(row.account_id)),
+            ),
+            patch("preloop.models.db.session.get_async_db_session", new=session),
+            patch(
+                "preloop.services.approval_service.ApprovalService.expire_if_overdue",
+                new=AsyncMock(return_value=None),
+            ),
+        ):
+            payload = await tool.fn(request_id=str(row.id))
+        assert json.loads(payload)["status"] == "pending"
+        assert json.loads(payload)["decline_count"] == 1
+        assert "private example" not in payload
+
     async def test_approval_replay_honours_flow_tool_aliases(
         self, mcp_server: DynamicFastMCP
     ) -> None:
@@ -324,10 +363,10 @@ class TestRegisteredToolBehaviour:
         "channel,match",
         [("api_key_id", True), ("api_key_id", False), ("oauth_client_id", False)],
     )
-    async def test_gateway_approval_replay_requires_original_caller(
+    async def test_tool_set_approval_replay_requires_original_caller(
         self, mcp_server: DynamicFastMCP, channel: str, match: bool
     ) -> None:
-        """Both endpoint aliases preserve the original caller's replay authority."""
+        """The tool set endpoint preserves the original caller's replay authority."""
         from preloop.services.dynamic_mcp_server import UserContext
         from preloop.services.mcp_http import MCPPathRewriteMiddleware
 
@@ -336,11 +375,11 @@ class TestRegisteredToolBehaviour:
         setattr(caller, channel, "original")
         transport = AsyncMock()
         middleware = MCPPathRewriteMiddleware(transport)
-        for path in ("/mcp/v1/sets/support", "/mcp/v1/gateways/support"):
-            await middleware({"type": "http", "path": path}, AsyncMock(), AsyncMock())
-            caller.tool_set_slug = transport.await_args.args[0]["preloop.tool_set_slug"]
-            if path.endswith("/sets/support"):
-                original = caller.set_approval_caller()
+        await middleware(
+            {"type": "http", "path": "/mcp/v1/sets/support"}, AsyncMock(), AsyncMock()
+        )
+        caller.tool_set_slug = transport.await_args.args[0]["preloop.tool_set_slug"]
+        original = caller.set_approval_caller()
         if not match:
             setattr(caller, channel, "other")
         approval = models.ApprovalRequest(
@@ -388,7 +427,7 @@ class TestRegisteredToolBehaviour:
             replay.assert_not_awaited()
             assert (
                 response["tool_execution_error"]
-                == "Only the original gateway caller can execute this approval."
+                == "Only the original tool set caller can execute this approval."
             )
 
     async def test_approval_replay_refuses_tool_outside_flow_allow_list(

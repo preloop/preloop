@@ -25,22 +25,31 @@ The existing authenticated runner websocket carries a message pair:
 
 * `model_request`: `request_id`, `operation` (`start`, `next`, `cancel`),
   and, for start, `model_id`, `base_url`, `body` (JSON chat completion), and
-  optional `timeouts` (`idle_seconds`, `silent_seconds`, `total_seconds`).
+  optional `timeouts` (`idle_seconds`, `silent_seconds`, `total_seconds`)
+  and `window` (frames the socket owner buffers; added by that server, never
+  by the gateway). A `next` may carry `credit`, the number of frames it
+  releases (default 1).
 * `model_response`: `request_id`, `status` (HTTP status), `data` (one JSON
   completion or one SSE line), `done`, and an optional bounded `error` code.
   New runners also send `keepalive: true` frames every 10 seconds, with
   `model_activity: true` only if upstream bytes arrived since the previous
   keepalive. Timeout errors include `timeout: idle | silent | total`.
+  The first and the final frame carry optional `timings`
+  (`upstream_headers_ms`, `upstream_first_byte_ms`, `upstream_end_ms`, since
+  the runner received the start).
 
-Start performs exactly `POST {registered_base}/chat/completions`. Each `next`
-permits one more response frame. Cancel terminates the upstream HTTP request.
+Start performs exactly `POST {registered_base}/chat/completions`. The first
+response frame is free; each credit permits one more. Blank SSE separator lines
+are not forwarded. Cancel terminates the upstream HTTP request.
 No caller-controlled method, path, headers, redirects or query string is allowed.
 Request IDs are random and scoped to the authenticated websocket. A response on
 another runner or an obsolete connection cannot satisfy the request.
 
 The API process holding the websocket subscribes to a runner/account-specific
 Core NATS request subject. Gateway workers send start/next/cancel operations and
-receive one response per request. NATS is an internal trusted transport, never
+receive one response per request. A `next` with `batch: true` is answered with
+`frames`, every frame queued at the socket owner (up to 512 KiB); an older
+gateway omits it and receives one frame. NATS is an internal trusted transport, never
 exposed to CLI users. This supports separate API and gateway processes and
 multiple API workers without assuming an in-memory socket is globally visible.
 Requests are ephemeral, never queued for an offline runner or replayed on reconnect.
@@ -81,9 +90,14 @@ ends that connection's pending requests.
 
 ## Back-pressure, limits and failure modes
 
-One response frame is outstanding per request. The runner reads upstream only
-when the gateway requests the next frame, keeping buffers bounded and leaving
-heartbeats and job traffic responsive. Limits: four active requests per runner,
+A runner may have up to `window` (32) response frames outstanding per request.
+The socket owner queues them and returns one credit for every frame the gateway
+drains, so the runner reads upstream only as fast as the consumer pulls and
+buffers stay bounded. A runner that sends past its credit fails the request
+with `runner_proxy_error`. One frame in flight made every SSE line cost a full
+runner round trip; over a 36 ms link a 40-chunk reply took 3.6 s instead of
+0.12 s. An older runner ignores `window` and keeps one frame outstanding; an
+older socket owner never sends it, so a new runner does the same. Limits: four active requests per runner,
 1 MiB request JSON, 64 KiB SSE line or nonstream completion, 16 MiB total response, 5 second local connect,
 60 second runner liveness, 600 second model silence, and 3600 second overall
 lifetime by default. All three server settings are configurable; the server sends
@@ -98,6 +112,16 @@ Old peers keep their original 60/600 limits; keepalives require timeout fields
 from the server. See [long requests](../guide/runner-local-models.md#long-model-requests). Registration and
 discovery inventories are bounded. Slow or abandoned consumers are cancelled;
 transport shutdown closes upstream response bodies and releases slots.
+
+## Latency instrumentation
+
+The gateway stores per-hop timings for runner models on the usage row,
+`meta_data.runner_timings`, in milliseconds: `gateway_dispatch_ms` (request
+received to runner dispatch), then from dispatch `nats_connected_ms`,
+`first_reply_ms` and `transport_total_ms`; the socket owner's
+`relay_authorize_ms` and `relay_dispatch_ms`; the runner's upstream timings
+above; and the `round_trips` and `frames` counts. The row's `duration` is the
+gateway response time.
 
 No NATS subscriber returns `runner_offline` (503) promptly. Broker loss,
 websocket disconnect, malformed frames and missing replies fail with a bounded

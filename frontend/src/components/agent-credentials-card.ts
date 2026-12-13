@@ -344,7 +344,7 @@ export class AgentCredentialsCard extends LitElement {
                           <thead>
                             <tr>
                               <th>Name</th>
-                              <th>Gateway</th>
+                              <th>Tool set</th>
                               <th>Prefix</th>
                               <th>Created</th>
                               <th>Last used</th>
@@ -358,7 +358,7 @@ export class AgentCredentialsCard extends LitElement {
                               (credential) =>
                                 html`<tr>
                                   <td data-label="Name">${credential.name}</td>
-                                  <td data-label="Gateway">
+                                  <td data-label="Tool set">
                                     ${this.sets && credential.api_key_id ? html`<tool-set-binding .sets=${this.sets} .value=${credential.tool_set_id || ''} .path=${'/keys/' + credential.api_key_id}></tool-set-binding>` : credential.tool_set_name || 'No direct assignment'}
                                   </td>
                                   <td data-label="Prefix">

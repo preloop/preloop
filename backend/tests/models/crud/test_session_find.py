@@ -9,9 +9,10 @@ import pytest
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud import crud_audit_log
 from preloop.schemas.session_find import SessionFindRequest
 from preloop.services.session_find import find_sessions
-from preloop.services.session_search_audit import SearchActor
+from preloop.services.session_search_audit import AUDIT_ACTION, SearchActor
 from preloop.services.session_search_index import index_transcript_message
 
 
@@ -350,3 +351,70 @@ def test_content_ranking_applies_scope_before_limit(
     )
     assert [row.id for row in result.items] == [str(rows[1].id)]
     assert not result.has_more
+
+
+def test_find_large_pages_preserve_rank_and_offsets(
+    db_session: Session, create_account: Any
+) -> None:
+    """The browser can page through content beyond the ranked search limit."""
+    account = create_account()
+    now = datetime.now(UTC).replace(tzinfo=None)
+    rows = [
+        models.RuntimeSession(
+            account_id=account.id,
+            session_source_type="custom",
+            session_source_id=f"example-{index}",
+            started_at=now,
+            last_activity_at=now,
+        )
+        for index in range(102)
+    ]
+    db_session.add_all(rows)
+    db_session.flush()
+    with patch(
+        "preloop.services.session_search_index.settings.model_gateway_capture_content",
+        True,
+    ):
+        for index, row in enumerate(rows):
+            index_transcript_message(
+                db_session,
+                account_id=account.id,
+                runtime_session_id=row.id,
+                source_id=f"example-turn-{index}",
+                text="quasar",
+                role="assistant",
+                occurred_at=now,
+            )
+    db_session.flush()
+
+    def find(limit: int, offset: int) -> list[str]:
+        page = find_sessions(
+            db_session,
+            account=account,
+            payload=SessionFindRequest(query="quasar", limit=limit, offset=offset),
+            actor=SearchActor(),
+        )
+        assert page.next_offset == (
+            offset + limit if offset + limit < len(rows) else None
+        )
+        assert page.content_search["limit"] == limit
+        assert page.content_search["offset"] == offset
+        ids = [row.id for row in page.items]
+        assert ids == [
+            item["runtime_session_id"] for item in page.content_search["results"]
+        ]
+        assert set(page.matching_turns) == set(ids)
+        return ids
+
+    first = find(100, 0)
+    assert len(first) == 100
+    audits = crud_audit_log.get_by_account(
+        db_session, account_id=str(account.id), action=AUDIT_ACTION
+    )
+    assert sorted(
+        (entry.details["offset"], entry.details["limit"]) for entry in audits
+    ) == [(0, 50), (50, 50)]
+    all_ids = first + find(100, 100)
+    assert len(all_ids) == len(rows)
+    assert set(all_ids) == {str(row.id) for row in rows}
+    assert find(51, 51) == all_ids[51:]

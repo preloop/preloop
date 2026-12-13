@@ -13,6 +13,8 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -46,20 +48,18 @@ from tests.agents.test_conversation_workspace_branch import repository as reposi
 from tests.services.test_flow_conversations import thread as thread
 
 
-@pytest.mark.skipif(
+pytestmark = pytest.mark.skipif(
     os.environ.get("OPENCODE_CONVERSATION_SMOKE") != "1",
     reason="opt-in local OpenCode 1.18.29 conversation integration",
 )
-@pytest.mark.parametrize("with_repository", [True, False])
-def test_idle_stop_and_two_resumes_produce_answers(
-    db_session: Session,
-    thread: models.FlowConversation,  # noqa: F811
-    repository: tuple[Path, Path],  # noqa: F811
+
+
+@contextmanager
+def local_model(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    with_repository: bool,
-) -> None:
-    """Three runtime lifetimes preserve native history, checkout and turn count."""
+) -> Iterator[list[dict[str, Any]]]:
+    """Route the pinned server exclusively to a local model and collect its calls."""
     binary = shutil.which("opencode")
     assert binary, "Install OpenCode 1.18.29 for this integration test"
     assert (
@@ -147,9 +147,6 @@ def test_idle_stop_and_two_resumes_produce_answers(
     config["mcp"] = {}
     config["provider"]["preloop"]["options"]["apiKey"] = "local-fixture"
     monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", json.dumps(config))
-    upstream, source = repository
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
     session_marker = tmp_path / "session-id"
     monkeypatch.setattr(
         driver,
@@ -158,6 +155,97 @@ def test_idle_stop_and_two_resumes_produce_answers(
             session_marker if str(path) == "/tmp/preloop-cli-session-id" else Path(path)
         ),
     )
+    try:
+        yield primary_requests
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(timeout=5)
+
+
+def test_live_follow_up_in_cloned_repository(
+    db_session: Session,
+    thread: models.FlowConversation,  # noqa: F811
+    repository: tuple[Path, Path],  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cold server stays responsive past the event read timeout in one checkout."""
+    upstream, source = repository
+    titles = [f"Document {number:02d}" for number in range(43)]
+    for title in titles:
+        (source / f"{title}.md").write_text(f"# {title}\n" + "Example text. " * 165)
+    (source / "INDEX.md").write_text("\n".join(titles))
+    git(source, "add", ".")
+    git(source, "commit", "-m", "Add reference documents")
+    git(source, "push", "origin", "main")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    ctx = context(upstream, str(thread.execution_id))
+    clone = OpenCodeAgent({})._prepare_git_clone_command(ctx)
+    run_shell(clone, workspace, tmp_path).check_returncode()
+    assert len(list(workspace.glob("*.md"))) == 44
+    monkeypatch.chdir(workspace)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for name in ("CONFIG", "DATA", "CACHE", "STATE"):
+        monkeypatch.setenv(f"XDG_{name}_HOME", str(tmp_path / name.lower()))
+    prompt = tmp_path / "prompt.txt"
+    index = "\n".join(title + ": " + "Reference entry. " * 14 for title in titles)
+    prompt.write_text(index + "\n" + crud.messages(db_session, thread.id)[0].text)
+    monkeypatch.setenv("PRELOOP_CONVERSATION_TURN", "1")
+    monkeypatch.setattr(sys, "argv", ["driver", "preloop/fixture", str(prompt), ""])
+    crud.save(db_session, thread, max_turns=60, idle_timeout_seconds=5400)
+    started = time.monotonic()
+
+    def control(body: dict[str, Any] | None = None) -> Any:
+        """Admit the follow-up only after the first answer is durable."""
+        assert time.monotonic() - started < 90
+        if body is not None:
+            return api.runtime_update(
+                RuntimeTurnUpdate(**body), row=thread, db=db_session
+            )
+        if thread.state == "waiting":
+            assert service.admission_notice(thread) is None
+            if thread.turns == 2:
+                crud.save(db_session, thread, end_requested=True, stop_reason="ended")
+            elif time.monotonic() - started > 32:
+                crud.admit(
+                    db_session,
+                    thread,
+                    text="What word?",
+                    request_id=uuid4(),
+                    starting=False,
+                )
+        return api.runtime_poll(row=thread, db=db_session)
+
+    monkeypatch.setattr(driver, "control", control)
+    with local_model(tmp_path, monkeypatch) as requests:
+        assert driver.main() == 0
+    assert len(requests) == 2
+    assert "Remember the code word amber" in json.dumps(requests[1]["messages"])
+    assert [
+        (item.status, item.answer) for item in crud.messages(db_session, thread.id)
+    ] == [
+        ("completed", "amber; user turns=1"),
+        ("completed", "amber; user turns=2"),
+    ]
+
+
+@pytest.mark.parametrize("with_repository", [True, False])
+def test_idle_stop_and_two_resumes_produce_answers(
+    db_session: Session,
+    thread: models.FlowConversation,  # noqa: F811
+    repository: tuple[Path, Path],  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    with_repository: bool,
+) -> None:
+    """Three runtime lifetimes preserve native history, checkout and turn count."""
+    agent = OpenCodeAgent({})
+    upstream, source = repository
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    session_marker = tmp_path / "session-id"
     crud.save(db_session, thread, idle_timeout_seconds=1)
 
     started = time.monotonic()
@@ -179,7 +267,7 @@ def test_idle_stop_and_two_resumes_produce_answers(
     native_id = ""
     references = {}
     branch = head = None
-    try:
+    with local_model(tmp_path, monkeypatch) as primary_requests:
         for turn in (1, 2, 3):
             prior_id = thread.execution_id
             if turn > 1:
@@ -363,7 +451,3 @@ def test_idle_stop_and_two_resumes_produce_answers(
             primary_requests[-1]["messages"]
         )
         assert [item.turn for item in crud.messages(db_session, thread.id)] == [1, 2, 3]
-    finally:
-        server.shutdown()
-        server.server_close()
-        worker.join(timeout=5)

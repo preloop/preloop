@@ -73,6 +73,42 @@ describe('Cost progressive loading', () => {
     invalidateApiCaches();
   });
 
+  it('keeps attribution and headline available during independent detail retries', async () => {
+    const fallback = handler;
+    let fail = true;
+    handler = async (url) => {
+      const projection = url.searchParams.get('projection');
+      if (projection === 'subscription' && fail) return reply({}, 503);
+      if (projection === 'attribution')
+        return reply({
+          attribution: [
+            {
+              key: 'other',
+              name: 'Other',
+              request_count: 10,
+              estimated_cost: 42,
+              token_usage: payload.token_usage,
+            },
+          ],
+        });
+      return fallback(url);
+    };
+    const element = await fixture<CostView>(html`<cost-view></cost-view>`);
+    await waitUntil(
+      () =>
+        element['sectionStates'].subscription === 'error' &&
+        element['loadedTabs'].has('agents')
+    );
+    expect(element['buildAgentGroups']()[0].cost).to.equal(42);
+    expect(element['summary']!.estimated_cost).to.equal(42);
+    fail = false;
+    await element['loadTab']('subscription');
+    expect(element['sectionStates'].subscription).to.equal('ready');
+    expect(
+      urls.filter((u) => u.searchParams.get('projection') === 'headline')
+    ).to.have.length(1);
+  });
+
   it('renders the totals while metadata is still pending', async () => {
     const fallback = handler;
     handler = (url) => {
@@ -102,26 +138,30 @@ describe('Cost progressive loading', () => {
     await waitUntil(() => element['loadedTabs'].has('agents'));
   });
 
-  it('loads the default tab, shares session data, and defers tools until selected', async () => {
+  it('loads full attribution, deferring recent sessions and tools until selected', async () => {
     const element = await fixture<CostView>(html`<cost-view></cost-view>`);
     await waitUntil(() => element['loadedTabs'].has('agents'));
     // The spend chart reads /cost/timeseries, so the summary never asks for
     // `days`; every breakdown waits for its tab.
     const tabBreakdowns = () =>
-      urls.flatMap((u) => u.searchParams.getAll('breakdown'));
+      urls
+        .filter((u) => u.searchParams.get('projection') === 'sections')
+        .flatMap((u) => u.searchParams.getAll('breakdown'));
     expect(
       urls.filter((u) => u.searchParams.getAll('breakdown').includes('days'))
     ).to.have.length(0);
-    // Imported detail is asked only when the totals report imported events.
-    expect(tabBreakdowns()).to.deep.equal(['sessions', 'flows']);
+    expect(
+      urls.some((u) => u.searchParams.get('projection') === 'attribution')
+    ).to.equal(true);
+    expect(tabBreakdowns()).to.deep.equal([]);
     await element['handleTabShow'](
       new CustomEvent('sl-tab-show', { detail: { name: 'users' } })
     );
-    expect(tabBreakdowns()).to.deep.equal(['sessions', 'flows']);
+    expect(tabBreakdowns()).to.deep.equal(['sessions']);
     await element['handleTabShow'](
       new CustomEvent('sl-tab-show', { detail: { name: 'tools' } })
     );
-    expect(tabBreakdowns()).to.deep.equal(['sessions', 'flows', 'tools']);
+    expect(tabBreakdowns()).to.deep.equal(['sessions', 'tools']);
   });
 
   it('keeps totals visible after a breakdown failure and retries only that section', async () => {
@@ -153,9 +193,7 @@ describe('Cost progressive loading', () => {
       urls.filter((u) => u.searchParams.get('breakdown') === 'tools')
     ).to.have.length(2);
     expect(
-      urls.filter((u) =>
-        u.searchParams.getAll('breakdown').includes('sessions')
-      )
+      urls.filter((u) => u.searchParams.get('projection') === 'attribution')
     ).to.have.length(1);
   });
 
@@ -279,6 +317,11 @@ describe('Cost progressive loading', () => {
     handler = async (url) => {
       if (url.pathname.endsWith('/cost/summary')) {
         const response = await fallback(url);
+        if (url.searchParams.get('projection') === 'headline')
+          return reply({
+            ...(await response.json()),
+            has_imported_usage: true,
+          });
         return reply({
           ...(await response.json()),
           imported_usage: {
@@ -293,14 +336,13 @@ describe('Cost progressive loading', () => {
       return fallback(url);
     };
     const element = await fixture<CostView>(html`<cost-view></cost-view>`);
-    await waitUntil(() => !element['loading']);
+    await waitUntil(() => element['loadedTabs'].has('imported'));
     await element.updateComplete;
     expect(element['summary']!.estimated_cost).to.equal(42);
     expect(
       element.shadowRoot!.querySelector('[aria-label="Imported usage totals"]')!
         .textContent
     ).to.include('$7.00');
-    await waitUntil(() => element['loadedTabs'].has('imported'));
     expect(
       urls.filter(
         (url) =>
@@ -403,9 +445,9 @@ describe('Spend summary fan-out regression (#1583)', () => {
       const summaries = urls.filter((url) =>
         url.pathname.endsWith('/cost/summary')
       );
-      // Totals, comparison totals, Agents detail and imported detail: one
+      // Headline, comparison, Agents, subscription and imported detail: one
       // read each, never one per card.
-      expect(summaries).to.have.length(4);
+      expect(summaries).to.have.length(5);
       expect(
         summaries.filter((url) => url.searchParams.has('compare_start_date'))
       ).to.have.length(0);
@@ -416,10 +458,10 @@ describe('Spend summary fan-out regression (#1583)', () => {
       await element['handleTabShow'](
         new CustomEvent('sl-tab-show', { detail: { name: 'users' } })
       );
-      // Users reuses the Agents session window: no new read.
+      // Only Users needs recent sessions.
       expect(
         urls.filter((url) => url.pathname.endsWith('/cost/summary'))
-      ).to.have.length(4);
+      ).to.have.length(6);
     } finally {
       fetchStub.restore();
       localStorage.clear();

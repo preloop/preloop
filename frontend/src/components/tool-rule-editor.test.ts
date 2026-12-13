@@ -247,6 +247,13 @@ describe('ToolRuleEditor', () => {
       'sl-button[variant="primary"]'
     ) as HTMLElement;
     expect(saveBtn).to.exist;
+    expect(saveBtn.hasAttribute('disabled')).to.be.true;
+    const scope = el.shadowRoot!.querySelector<any>(
+      '[data-testid=rule-scope]'
+    )!;
+    scope.value = 'every';
+    scope.dispatchEvent(new CustomEvent('sl-change'));
+    await el.updateComplete;
     saveBtn.click();
 
     await el.updateComplete;
@@ -496,6 +503,13 @@ describe('ToolRuleEditor', () => {
     }) as EventListener);
 
     (el as any)._handleSave();
+    expect(saveDetail).to.equal(null);
+    const scope = el.shadowRoot!.querySelector<any>(
+      '[data-testid=rule-scope]'
+    )!;
+    scope.value = 'every';
+    scope.dispatchEvent(new CustomEvent('sl-change'));
+    (el as any)._handleSave();
     await el.updateComplete;
 
     expect(saveDetail).to.not.equal(null);
@@ -543,6 +557,7 @@ describe('rule save settlement', () => {
       html`<tool-rule-editor .open=${true} .features=${{}}></tool-rule-editor>`
     );
     const editor = el as any;
+    editor._scope = 'every';
     editor._description = 'Retain this input';
     let detail: any;
     let closes = 0;
@@ -583,6 +598,7 @@ describe('rule save settlement', () => {
     expect(
       el.shadowRoot!.querySelector('.code-guidance')!.textContent
     ).to.include('approval for every call');
+    (el as any)._scope = 'every';
     el.addEventListener('save-rule', (event) => {
       (event as CustomEvent).detail.reject(
         new DuplicateAccessRuleError('Rule already exists.', 'example-rule')
@@ -699,7 +715,14 @@ describe('rule save settlement', () => {
         .features=${{ policy_simulation: true }}
       ></tool-rule-editor>`
     );
+    expect(el.shadowRoot!.querySelector('policy-simulator')).to.equal(null);
+    (el as any)._simpleField = 'name';
+    (el as any)._simpleValue = 'example';
+    await el.updateComplete;
     const panel = el.shadowRoot!.querySelector('policy-simulator') as any;
+    expect(panel.draftRule.condition_expression).to.equal(
+      'args.name == "example"'
+    );
     expect(panel.toolName).to.equal('read_file');
     expect(panel.draftRule.action).to.equal('require_approval');
     expect(panel.shadowRoot).to.equal(null);

@@ -122,6 +122,7 @@ class ApprovalWorkflowBase(BaseModel):
     approval_config: Optional[Dict[str, Any]] = Field(
         None, description="Generic configuration for approval mechanism"
     )
+    close_on_decline: bool = Field(True, description="One decline closes the request")
     timeout_decision: Literal["decline", "approve"] = Field(
         "decline", description="Decision when the approval window closes unanswered"
     )

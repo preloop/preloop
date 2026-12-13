@@ -77,6 +77,37 @@ export class SubscriptionsView extends LitElement {
     consoleDialogStyles,
     unsafeCSS(consoleStyles),
     css`
+      .table-card::part(body) {
+        overflow-x: auto;
+      }
+      @media (max-width: 760px) {
+        .styled-table,
+        .styled-table tbody,
+        .styled-table tr,
+        .styled-table td,
+        .styled-table th.group-heading {
+          display: block;
+          width: auto;
+          min-width: 0;
+          white-space: normal;
+          overflow-wrap: anywhere;
+        }
+        .styled-table thead {
+          position: absolute;
+          clip-path: inset(50%);
+          width: 1px;
+          overflow: hidden;
+        }
+        .styled-table td[data-label]::before {
+          content: attr(data-label);
+          display: block;
+          color: var(--console-meta-color);
+          font-size: var(--console-text-meta);
+        }
+        .styled-table .windows {
+          min-width: 0;
+        }
+      }
       .windows {
         display: grid;
         gap: var(--sl-spacing-x-small);
@@ -286,10 +317,7 @@ export class SubscriptionsView extends LitElement {
     const tone = windowTone(window);
     const used = window.used_percent;
     const width = Math.max(0, Math.min(100, used ?? 0));
-    const showReading =
-      window.state === 'recent' ||
-      window.state === 'stale' ||
-      (window.source && window.source !== latestSource);
+    const source = window.source || latestSource;
     return html`
       <div class="window" data-window=${window.key}>
         <div class="window-line">
@@ -307,16 +335,14 @@ export class SubscriptionsView extends LitElement {
           <span style="width: ${width}%"></span>
         </div>
         ${
-          showReading && window.observed_at
+          window.observed_at
             ? html`<div
                 class="muted"
                 title=${formatAbsoluteTime(window.observed_at)}
               >
                 ${window.state === 'stale' ? 'Stale · read' : 'Read'}
                 ${formatRelativeTime(window.observed_at)}${
-                  window.source
-                    ? ` · ${SOURCE_LABELS[window.source] ?? window.source}`
-                    : ''
+                  source ? ` · ${SOURCE_LABELS[source] ?? source}` : ''
                 }
               </div>`
             : nothing
@@ -425,14 +451,40 @@ export class SubscriptionsView extends LitElement {
           : last,
       undefined
     );
+    const unrouted = seat.usage_status === 'no_usage_routed';
+    const devices = seat.device_count ?? 0;
     return html`<tr data-seat=${seat.id}>
-      <td>Provider seat</td>
-      <td><span class="muted">—</span></td>
-      <td class="owner">${this.renderSeatOwner(seat)}</td>
       <td>
-        ${windows.length ? this.renderWindows(windows, latest?.source) : html`<span class="muted">No quota reported yet.</span>`}
+        ${
+          seat.source === 'claude_org'
+            ? html`<div class="stack">
+                <span>Claude organization seat</span>
+                <span class="muted"
+                  >${`${devices} enrolled ${devices === 1 ? 'device' : 'devices'}`}</span
+                >
+              </div>`
+            : 'Provider seat'
+        }
       </td>
-      <td>${this.renderReading(latest)}</td>
+      <td data-label="Used by"><span class="muted">—</span></td>
+      <td data-label="Owner" class="owner">${this.renderSeatOwner(seat)}</td>
+      <td data-label="Quota windows">
+        ${
+          unrouted
+            ? html`<sl-badge
+                class="chip"
+                variant="neutral"
+                pill
+                data-no-usage-routed
+                title="Model routing is off for this seat, so the gateway sees none of its usage."
+                >No usage routed</sl-badge
+              >`
+            : windows.length
+              ? this.renderWindows(windows, latest?.source)
+              : html`<span class="muted">No quota reported yet.</span>`
+        }
+      </td>
+      <td data-label="Last updated">${this.renderReading(latest)}</td>
     </tr>`;
   }
 
@@ -471,20 +523,24 @@ export class SubscriptionsView extends LitElement {
             }
           </div>
         </td>
-        <td>${this.renderUsedBy(row)}</td>
+        <td data-label="Used by">${this.renderUsedBy(row)}</td>
         ${
           seat
             ? first
-              ? html`<td class="owner" rowspan=${seat.login_ids.length}>
+              ? html`<td
+                  data-label="Owner"
+                  class="owner"
+                  rowspan=${seat.login_ids.length}
+                >
                   ${this.renderSeatOwner(seat)}
                 </td>`
               : nothing
-            : html`<td class="owner">
+            : html`<td data-label="Owner" class="owner">
                 ${owners || html`<span class="muted">${quota?.last_user_name ? `Last used by ${quota.last_user_name}` : 'Unknown'}</span>`}
               </td>`
         }
-        <td>${this.renderQuota(row)}</td>
-        <td>${this.renderReading(quota)}</td>
+        <td data-label="Quota windows">${this.renderQuota(row)}</td>
+        <td data-label="Last updated">${this.renderReading(quota)}</td>
       </tr>
     `;
   }
@@ -576,13 +632,25 @@ export class SubscriptionsView extends LitElement {
 
   render() {
     return html`
-      <view-header headerText="Subscriptions"></view-header>
+      <view-header
+        headerText="Subscriptions"
+        description="Provider logins and usage limits. Manage your Preloop subscription under Plan."
+      ></view-header>
       ${this.renderMergeDialog()}
       <div class="column-layout">
         <div class="main-column">
           ${
             this.error
-              ? html`<sl-alert variant="danger" open>${this.error}</sl-alert>`
+              ? html`<sl-alert variant="danger" open role="alert">
+                  ${this.data ? 'Could not refresh provider subscriptions. Showing previous readings.' : 'Provider subscriptions unavailable.'}
+                  ${this.error}
+                  <sl-button
+                    size="small"
+                    ?loading=${this.loading}
+                    @click=${this.load}
+                    >Try again</sl-button
+                  >
+                </sl-alert>`
               : nothing
           }
           ${

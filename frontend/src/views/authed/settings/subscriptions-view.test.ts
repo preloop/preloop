@@ -1,4 +1,5 @@
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
+import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 
 import '../../../components/view-header.ts';
@@ -55,6 +56,26 @@ describe('SubscriptionsView', () => {
     fetchStub?.restore();
     localStorage.clear();
     invalidateApiCaches();
+  });
+
+  it('distinguishes unavailable subscriptions from an empty account on retry', async () => {
+    let unavailable = true;
+    fetchStub = sinon.stub(window, 'fetch').callsFake(async (input) => {
+      if (!String(input).includes('/account/subscriptions') || unavailable)
+        return json({}, 503);
+      return json({ subscriptions: [], providers: [] });
+    });
+    const el = await fixture<SubscriptionsView>(
+      html`<subscriptions-view></subscriptions-view>`
+    );
+    await waitUntil(() =>
+      text(el).includes('Provider subscriptions unavailable')
+    );
+    expect(text(el)).not.to.include('No subscription logins');
+    unavailable = false;
+    el.shadowRoot!.querySelector<HTMLElement>('sl-alert sl-button')!.click();
+    await waitUntil(() => text(el).includes('No subscription logins'));
+    expect(text(el)).not.to.include('Provider subscriptions unavailable');
   });
 
   it('shows each window with percent used and the source', async () => {
@@ -231,6 +252,30 @@ describe('SubscriptionsView', () => {
     expect(root.querySelector('td.owner')?.getAttribute('rowspan')).to.equal(
       '2'
     );
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    try {
+      await setViewport({ width: 390, height: 820 });
+      const labels = (id: string): string[] =>
+        Array.from(
+          root.querySelectorAll(`[data-subscription="${id}"] td`),
+          (cell) => getComputedStyle(cell, '::before').content
+        );
+      expect(labels('one')).to.deep.equal([
+        'none',
+        '"Used by"',
+        '"Owner"',
+        '"Quota windows"',
+        '"Last updated"',
+      ]);
+      expect(labels('three')).to.deep.equal([
+        'none',
+        '"Used by"',
+        '"Quota windows"',
+        '"Last updated"',
+      ]);
+    } finally {
+      await setViewport(viewport);
+    }
     expect(text(el)).to.contain('seat@example.com');
     expect(text(el)).to.contain('2 seats');
     expect(text(el)).to.contain('Unassigned');
@@ -375,6 +420,44 @@ describe('SubscriptionsView', () => {
     expect(text(el)).not.to.contain('No subscription logins yet');
   });
 
+  // protects: org-route seats / fails_when: an enrolled seat without traffic is hidden / no_claim: its quota.
+  it('marks a Claude organization seat with no usage routed', async () => {
+    stub({
+      subscriptions: [],
+      provider_subscriptions: [
+        {
+          id: 'claude-org:conn',
+          provider_label: 'Claude',
+          plan_label: 'Example Team',
+          seats: [
+            {
+              id: 'claude-org-device:dev',
+              email: 'jane.doe@example.com',
+              login_ids: [],
+              identity_source: 'claimed',
+              assigned_user: { id: 'u1', name: 'Jane Doe' },
+              source: 'claude_org',
+              usage_status: 'no_usage_routed',
+              device_count: 2,
+            },
+          ],
+        },
+      ],
+      providers: PROVIDERS,
+    });
+    const el = await fixture<SubscriptionsView>(
+      html`<subscriptions-view></subscriptions-view>`
+    );
+    await waitUntil(() => text(el).includes('Cursor publishes'));
+    const row = el.shadowRoot!.querySelector(
+      '[data-seat="claude-org-device:dev"]'
+    );
+    expect(row?.querySelector('[data-no-usage-routed]')).to.exist;
+    expect(row?.textContent).to.contain('2 enrolled devices');
+    expect(row?.textContent).to.contain('Jane Doe');
+    expect(row?.textContent).not.to.contain('No quota reported yet');
+  });
+
   async function renderQuotaFixture(
     windows: Record<string, unknown>[],
     idleDays: number | null = null,
@@ -410,6 +493,25 @@ describe('SubscriptionsView', () => {
     );
     return el;
   }
+
+  it('keeps current window provenance beside the meter even for the latest source', async () => {
+    const el = await renderQuotaFixture([
+      {
+        key: '5h',
+        label: '5-hour',
+        state: 'current',
+        source: 'gateway_headers',
+        used_percent: 28,
+        observed_at: new Date(Date.now() - 120000).toISOString(),
+      },
+    ]);
+    expect(
+      el.shadowRoot!.querySelector('.window')!.textContent?.replace(/\s+/g, ' ')
+    ).to.include('Read 2m ago · Gateway headers');
+    expect(
+      el.shadowRoot!.querySelector('view-header')!.getAttribute('description')
+    ).to.include('Preloop subscription under Plan');
+  });
 
   // protects: independent window freshness / fails_when: old scoped data looks current / no_claim: live source.
   it('shows when recent and stale windows were read and names their individual sources', async () => {

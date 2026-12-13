@@ -59,6 +59,7 @@ export const consoleRouteLoaders = {
   'agent-sessions-view': () => import('../views/authed/agent-sessions-view'),
   'runtime-sessions-view': () =>
     import('../views/authed/runtime-sessions-view'),
+  'worker-results-view': () => import('../views/authed/worker-results-view'),
   'artifacts-view': () => import('../views/authed/artifacts-view'),
   'delivery-reports-view': () =>
     import('../views/authed/delivery-reports-view'),

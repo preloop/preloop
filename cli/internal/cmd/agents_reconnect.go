@@ -162,6 +162,8 @@ func runAgentsReconnect(cmd *cobra.Command, args []string) error {
 		state.ClaudeOAuthSyncLastAttempt = ""
 		state.ClaudeOAuthFailedExpiresMS = 0
 		state.ClaudeOAuthWatchStartedAt = ""
+		state.ClaudeRecoveryIdentity = ""
+		state.ClaudeRecoveryFailed = false
 		state.ClaudeOAuthSyncedLocalExpiresMS = coerceEpochMillis(payload["expires"])
 		recordClaudeCredentialSource(state, source, state.ClaudeOAuthSyncedLocalExpiresMS)
 		if err := saveLocalEnrollmentState(state); err != nil {
