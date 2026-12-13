@@ -1,7 +1,7 @@
+import { Router } from '../../router';
 /**
- * Repro suite for the Policies page bug hunt (2026-09-04). Every case drives
- * the real controls (clicks, Shoelace events) instead of private methods so
- * a pass or fail says something about what a user sees.
+ * Repro suite for the Policies page bug hunt (2026-09-04). The header opens the shared editor.
+ * Dialog regressions exercise the form still used for policy edits.
  */
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
@@ -167,18 +167,26 @@ describe('Policies page repro', () => {
     localStorage.clear();
   });
 
-  it('R1 header Add rule button opens the rule dialog', async () => {
+  it('R1 header Add rule starts the shared editor at scope', async () => {
     const m = await mount();
     stub = m.stub;
-    headerButton(m.element, 'Add rule').click();
-    await m.element.updateComplete;
-    expect(ruleDialog(m.element).open).to.be.true;
+    const go = sinon.stub(Router, 'go').returns(false);
+    try {
+      headerButton(m.element, 'Add rule').click();
+      await waitUntil(() => go.called);
+      const url = new URL(String(go.firstCall.args[0]), location.origin);
+      expect(url.pathname).to.equal('/console/rule-editor');
+      expect(url.searchParams.get('step')).to.equal('scope');
+      expect(url.searchParams.has('tool')).to.equal(false);
+    } finally {
+      go.restore();
+    }
   });
 
   it('R2 Save with the default form shows the error inside the dialog', async () => {
     const m = await mount();
     stub = m.stub;
-    headerButton(m.element, 'Add rule').click();
+    (m.element as any).openModelIODialog();
     await m.element.updateComplete;
     // A fresh form requires a deliberate target. Calling
     // save still writes the message into the dialog, not the page overlay.
@@ -202,7 +210,7 @@ describe('Policies page repro', () => {
   it('R3 API 403 on Save shows the error inside the dialog', async () => {
     const m = await mount({ createStatus: 403 });
     stub = m.stub;
-    headerButton(m.element, 'Add rule').click();
+    (m.element as any).openModelIODialog();
     await m.element.updateComplete;
     (m.element as any)._chooseTarget('model.request');
     (m.element as any)._applyPreset('block-pii-prompts');
@@ -227,7 +235,7 @@ describe('Policies page repro', () => {
   it('R4 picking a second preset updates the id to match', async () => {
     const m = await mount();
     stub = m.stub;
-    headerButton(m.element, 'Add rule').click();
+    (m.element as any).openModelIODialog();
     await m.element.updateComplete;
     (m.element as any)._chooseTarget('model.request');
     (m.element as any)._applyPreset('block-pii-prompts');
@@ -300,7 +308,7 @@ describe('Policies page repro', () => {
       tools: [{ ...toolWithDenyRule, config_id: null, access_rules: [] }],
     });
     stub = m.stub;
-    headerButton(m.element, 'Add rule').click();
+    (m.element as any).openModelIODialog();
     await m.element.updateComplete;
     (m.element as any)._chooseTarget('tool');
     (m.element as any)._chooseScope('matching');

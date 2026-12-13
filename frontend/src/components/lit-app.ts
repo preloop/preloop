@@ -416,6 +416,10 @@ export class LitApp extends LitElement {
               { path: ':trackerId', component: 'tracker-detail-view' },
             ],
           },
+          {
+            path: 'rule-editor',
+            component: 'tool-rule-page',
+          },
           { path: 'tools', component: 'tools-view' },
           { path: 'policies', component: 'policies-view' },
           {

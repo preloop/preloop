@@ -1,3 +1,5 @@
+import type { ToolWithRules } from '../../components/tools-editor-component';
+import { Router } from '../../router';
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import {
   pendingRuleSuggestions,
@@ -2190,62 +2192,27 @@ describe('ToolsView – tabs and toolbar', () => {
     await nativeEditor.updateComplete;
     await bashItem!.updateComplete;
 
-    const ruleSet = bashItem!.shadowRoot?.querySelector(
-      'governance-rule-set-editor'
-    ) as LitElement & {
-      toolSchema?: { properties?: Record<string, unknown> };
-    };
-    expect(ruleSet).to.exist;
-    expect(Object.keys(ruleSet.toolSchema?.properties || {})).to.deep.equal([
+    const ladder = bashItem!.shadowRoot!.querySelector(
+      'tool-rule-ladder'
+    ) as LitElement & { tool: ToolWithRules };
+    expect(ladder).to.exist;
+    expect(Object.keys(ladder.tool.parameters || {})).to.deep.equal([
       'command',
       'description',
       'timeout',
     ]);
-
-    const addRule = [
-      ...(ruleSet.shadowRoot?.querySelectorAll('sl-button') || []),
-    ].find((button) => button.textContent?.includes('Add rule')) as
-      (HTMLElement & { click: () => void }) | undefined;
-    expect(addRule).to.exist;
-    await waitUntil(
-      () => Boolean(addRule!.shadowRoot?.querySelector('button')),
-      'Add rule button did not upgrade'
-    );
-    addRule!.click();
-    await waitUntil(
-      () =>
-        (
-          ruleSet.shadowRoot?.querySelector('tool-rule-editor') as {
-            open?: boolean;
-          } | null
-        )?.open === true,
-      'Rule editor did not open'
-    );
-    await ruleSet.updateComplete;
-
-    const ruleEditor = ruleSet.shadowRoot?.querySelector('tool-rule-editor') as
-      | (HTMLElement & {
-          open?: boolean;
-          toolSchema?: { properties?: Record<string, unknown> };
-        })
-      | null;
-    expect(ruleEditor?.open).to.equal(true);
-    expect(Object.keys(ruleEditor?.toolSchema?.properties || {})).to.include(
-      'command'
-    );
-
-    await waitUntil(() => {
-      const select = ruleEditor?.shadowRoot?.querySelector(
-        'sl-select.param-select'
-      );
-      return Boolean(select);
-    }, 'Parameter select did not render');
-    const options = [
-      ...(ruleEditor!.shadowRoot?.querySelectorAll(
-        'sl-select.param-select sl-option'
-      ) || []),
-    ].map((option) => option.getAttribute('value'));
-    expect(options).to.deep.equal(['command', 'description', 'timeout']);
+    const go = sinon.stub(Router, 'go').returns(false);
+    try {
+      ladder.shadowRoot!.querySelector<HTMLButtonElement>('.add')!.click();
+      await waitUntil(() => go.called);
+      const url = new URL(String(go.firstCall.args[0]), location.origin);
+      expect(url.pathname).to.equal('/console/rule-editor');
+      expect(url.searchParams.get('tool')).to.equal('Bash');
+      expect(url.searchParams.get('source')).to.equal('agent');
+      expect(url.searchParams.get('step')).to.equal('when');
+    } finally {
+      go.restore();
+    }
   });
 
   it('counts only enabled rules as "with rules", as the rows do (B-16)', async () => {

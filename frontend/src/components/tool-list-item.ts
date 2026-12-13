@@ -1,4 +1,5 @@
 import './tool-description';
+import './tool-rule-ladder';
 import { formatUsd, formatUsdExact } from '../utils/money';
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -658,43 +659,51 @@ export class ToolListItem extends LitElement {
               </div>`
             : ''
         }
-
-        <governance-rule-set-editor
-          .builtin=${this.tool.source === 'builtin'}
-          .globalPresets=${this.mode === 'global' && !this.readOnly}
-          .readOnly=${this.readOnly}
-          .toolName=${this.tool.name}
-          .serverName=${this.tool.source === 'mcp' ? this.tool.source_name : ''}
-          .serverId=${this.tool.source === 'mcp' ? this.tool.source_id || '' : ''}
-          .freeFormCode=${this.tool.free_form_code === true}
-          .toolSchema=${this._toolSchema()}
-          .rules=${this.accessRules}
-          .workflows=${this.policies}
-          .features=${this.features}
-          .emptyMessage=${this._emptyRulesMessage()}
-          @save-rule=${this._handleSaveRule}
-          @delete-rule=${(event: CustomEvent) => {
-            // Re-dispatched with the tool attached; letting the editor's own
-            // composed event through as well asked to delete the rule twice.
-            event.stopPropagation();
-            this._handleDeleteRule(event.detail.rule);
-          }}
-          @reorder-rules=${(event: CustomEvent) => {
-            event.stopPropagation();
-            if (this.readOnly) return;
-            this.dispatchEvent(
-              new CustomEvent('reorder-rules', {
-                detail: {
-                  tool: this.tool,
-                  reorderedRules: event.detail.reorderedRules,
-                },
-                bubbles: true,
-                composed: true,
-              })
-            );
-          }}
-          @workflow-created=${this._handleWorkflowCreated}
-        ></governance-rule-set-editor>
+        ${
+          this.mode === 'global'
+            ? html`<tool-rule-ladder
+                .tool=${{ ...this.tool, access_rules: this.accessRules }}
+                .workflows=${this.policies}
+                .readOnly=${this.readOnly}
+                .mcpDefault=${this.mcpDefault}
+                .nativeDefault=${this.accountAsksByDefault}
+              ></tool-rule-ladder>`
+            : html`<governance-rule-set-editor
+                .builtin=${this.tool.source === 'builtin'}
+                .readOnly=${this.readOnly}
+                .toolName=${this.tool.name}
+                .serverName=${this.tool.source === 'mcp' ? this.tool.source_name : ''}
+                .serverId=${this.tool.source === 'mcp' ? this.tool.source_id || '' : ''}
+                .freeFormCode=${this.tool.free_form_code === true}
+                .toolSchema=${this._toolSchema()}
+                .rules=${this.accessRules}
+                .workflows=${this.policies}
+                .features=${this.features}
+                .emptyMessage=${this._emptyRulesMessage()}
+                @save-rule=${this._handleSaveRule}
+                @delete-rule=${(event: CustomEvent) => {
+                  // Re-dispatched with the tool attached; letting the editor's own
+                  // composed event through as well asked to delete the rule twice.
+                  event.stopPropagation();
+                  this._handleDeleteRule(event.detail.rule);
+                }}
+                @reorder-rules=${(event: CustomEvent) => {
+                  event.stopPropagation();
+                  if (this.readOnly) return;
+                  this.dispatchEvent(
+                    new CustomEvent('reorder-rules', {
+                      detail: {
+                        tool: this.tool,
+                        reorderedRules: event.detail.reorderedRules,
+                      },
+                      bubbles: true,
+                      composed: true,
+                    })
+                  );
+                }}
+                @workflow-created=${this._handleWorkflowCreated}
+              ></governance-rule-set-editor>`
+        }
       </div>
     `;
   }

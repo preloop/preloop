@@ -117,13 +117,6 @@ function stubFetch(calls: Call[]) {
     });
 }
 
-function headerButton(element: PoliciesView, label: string) {
-  const buttons = Array.from(
-    element.shadowRoot!.querySelectorAll('view-header sl-button')
-  );
-  return buttons.find((b) => b.textContent?.includes(label)) as HTMLElement;
-}
-
 function ruleDialog(element: PoliciesView) {
   return element.shadowRoot!.querySelector(
     '[data-testid="rule-dialog"]'
@@ -185,7 +178,7 @@ describe('Policies page against real API shapes', () => {
       .to.be.an('array')
       .with.lengthOf(1);
 
-    headerButton(m.element, 'Add rule').click();
+    (m.element as any).openModelIODialog();
     await m.element.updateComplete;
 
     expect(ruleDialog(m.element), 'rule dialog missing').to.exist;
@@ -382,7 +375,7 @@ describe('Policies page against real API shapes', () => {
     delete (m.element as any).renderVersionsSection;
     m.element.requestUpdate();
     await m.element.updateComplete;
-    headerButton(m.element, 'Add rule').click();
+    (m.element as any).openModelIODialog();
     await m.element.updateComplete;
     expect(ruleDialog(m.element).open).to.be.true;
   });

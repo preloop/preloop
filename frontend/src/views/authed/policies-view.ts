@@ -1,3 +1,12 @@
+import {
+  MODEL_IO_PRESETS,
+  conditionTypeFor,
+} from '../../utils/model-rule-options';
+export {
+  MODEL_IO_PRESETS,
+  conditionTypeFor,
+} from '../../utils/model-rule-options';
+import { openRuleEditor } from '../../utils/rule-motion';
 import '../../components/code-rule-presets';
 import {
   comparisonExpression,
@@ -9,11 +18,7 @@ import {
   type Comparison,
   type Scope,
 } from '../../utils/rule-review';
-import { withoutApprovalMetadata } from '../../utils/approval-identity';
-import {
-  approvalRuleHref,
-  isUnmatchedHookCall,
-} from '../../utils/approval-question';
+import { Router } from '../../router';
 import {
   serverCoverage,
   type ServerCoverage,
@@ -35,7 +40,6 @@ import {
   type ToolRuleIndexRow,
   getAccountAgents,
   getMCPServers,
-  getApprovalRequest,
   getApprovalWorkflows,
   createToolConfiguration,
   getFeatures,
@@ -173,47 +177,6 @@ interface PolicyValidationError {
   message: string;
 }
 
-/**
- * Ready-made model rules. Picking one sets everything that has to agree:
- * which side of the call to match, the detectors that produce the facts, the
- * condition that reads those facts, and a suggested action.
- */
-export const MODEL_IO_PRESETS = [
-  {
-    id: 'block-pii-prompts',
-    label: 'Block PII in prompts',
-    summary: 'Scan prompts for personal data and refuse the request.',
-    target: 'model.request' as const,
-    action: 'deny' as const,
-    expression: 'pii.found == true',
-    detectPii: true,
-    detectInjection: false,
-    detectModeration: false,
-  },
-  {
-    id: 'flag-injection',
-    label: 'Flag prompt injection',
-    summary: 'Send likely injection attempts to a human instead of the model.',
-    target: 'model.request' as const,
-    action: 'require_approval' as const,
-    expression: 'injection.score > 0.7',
-    detectPii: false,
-    detectInjection: true,
-    detectModeration: false,
-  },
-  {
-    id: 'block-flagged-completions',
-    label: 'Block flagged completions',
-    summary: 'Scan what the model returns and refuse moderated content.',
-    target: 'model.response' as const,
-    action: 'deny' as const,
-    expression: 'moderation.flagged == true',
-    detectPii: false,
-    detectInjection: false,
-    detectModeration: true,
-  },
-];
-
 /** Entity types the PII detector scans when the form enables it. */
 const DEFAULT_PII_TYPES = ['email', 'phone', 'credit_card'];
 
@@ -234,30 +197,6 @@ function piiTypesFor(
     return [...pii.types];
   }
   return [...DEFAULT_PII_TYPES];
-}
-
-/** CEL when the expression uses CEL functions or operators. */
-export function conditionTypeFor(expr: string): 'cel' | 'simple' {
-  if (!expr) return 'simple';
-  const lower = expr.toLowerCase();
-  const celFunctions = [
-    'contains(',
-    'startswith(',
-    'endswith(',
-    'matches(',
-    'exists(',
-    'all(',
-    'filter(',
-    'map(',
-    'size(',
-    'type(',
-    'has(',
-    '.in(',
-    ' in ',
-  ];
-  if (celFunctions.some((fn) => lower.includes(fn))) return 'cel';
-  if (/&&|\|\||\?|\[|\{|(?<!=)!(?!=)/.test(expr)) return 'cel';
-  return 'simple';
 }
 
 /** What each detector adds to the attributes a condition can read. */
@@ -1284,74 +1223,16 @@ export class PoliciesView extends LitElement {
       // Keep the list readable, but don't open editors without a permission check.
       this._canManageTools = this._canManagePolicies = false;
     }
-    await this.loadData();
-    if (!this._error) this._openRuleLink(new URLSearchParams(location.search));
-    const id = new URLSearchParams(location.search).get('from_approval');
-    if (id && !this._error && this._canManageTools) {
-      try {
-        const request = await getApprovalRequest(id);
-        const matches = this._tools.filter(
-          (tool) =>
-            tool.name === request.tool_name &&
-            (!isUnmatchedHookCall(request) ||
-              (tool.source === 'agent' && !tool.missing_tool)) &&
-            (request.tool_configuration_id
-              ? tool.config_id === request.tool_configuration_id
-              : !request.server_name ||
-                tool.source_name === request.server_name)
-        );
-        if (matches.length !== 1 || !approvalRuleHref(request)) {
-          throw new Error(
-            'The original tool or call arguments are unavailable.'
-          );
-        }
-        const context = request.rule_context;
-        const needsAnchor =
-          context?.source === 'tool_access_rule' ||
-          context?.source === 'rule_evaluation_error';
-        const origin = needsAnchor
-          ? matches[0].access_rules?.find(
-              (rule) => rule.id === context.rule_id && rule.is_enabled
-            )
-          : undefined;
-        if (
-          needsAnchor &&
-          (!origin ||
-            (context.source === 'tool_access_rule' &&
-              origin.action !== 'require_approval'))
-        ) {
-          throw new Error('The original approval rule has changed.');
-        }
-        this.openModelIODialog();
-        this._targetChosen = true;
-        this._approvalTool = matches[0];
-        if (origin) {
-          this._approvalRulePosition = {
-            before_approval_rule_id: origin.id,
-            before_rule_action: origin.action,
-          };
-        }
-        this._argumentConditions = Object.entries(
-          withoutApprovalMetadata(request.tool_args)
-        ).map(([name, value]) => ({
-          expression: `args[${JSON.stringify(name)}] == ${JSON.stringify(value)}`,
-          selected: true,
-        }));
-        this._patchModelIOForm({
-          ruleType: 'tool',
-          toolName: toolOptionValue(matches[0]),
-          action: 'require_approval',
-          approvalWorkflow:
-            this._approvalPolicies.find(
-              (p) => p.id === request.approval_workflow_id
-            )?.name || '',
-          toolExpression: this._selectedArgumentExpression(),
-        });
-        this._scope = this._argumentConditions.length ? 'matching' : '';
-      } catch (error) {
-        this._reportError(error, 'Could not open the call as a rule');
-      }
+    const params = new URLSearchParams(location.search);
+    if (params.has('from_approval') && this._canManageTools) {
+      Router.go(
+        '/console/rule-editor?from_approval=' +
+          encodeURIComponent(params.get('from_approval')!)
+      );
+      return;
     }
+    await this.loadData();
+    if (!this._error) this._openRuleLink(params);
   }
 
   /** A query-only link in the Policies editor reuses the mounted view. */
@@ -1361,6 +1242,10 @@ export class PoliciesView extends LitElement {
   }
 
   private _openRuleLink(params: URLSearchParams): void {
+    if (params.get('defaults') === '1') {
+      void this._showPolicyTab('rules', true);
+      return;
+    }
     const ruleId = params.get('rule');
     const toolRule = ruleId
       ? this._toolAccessRules.find((rule) => rule.accessRuleId === ruleId)
@@ -1400,23 +1285,6 @@ export class PoliciesView extends LitElement {
         this._ruleDialogError =
           'The original tool is unavailable. Choose a tool and server.';
     }
-  }
-
-  private _approvalRulePosition?: {
-    before_approval_rule_id: string;
-    before_rule_action: AccessRule['action'];
-  };
-  private _approvalTool: ToolRuleIndexRow | null = null;
-  @state() private _argumentConditions: {
-    expression: string;
-    selected: boolean;
-  }[] = [];
-
-  private _selectedArgumentExpression(): string {
-    return this._argumentConditions
-      .filter((item) => item.selected)
-      .map((item) => item.expression)
-      .join(' && ');
   }
 
   private async loadData() {
@@ -1613,9 +1481,6 @@ export class PoliciesView extends LitElement {
     this._scope = '';
     this._customExpression = false;
     this._comparison = { field: '', operator: '==', value: '' };
-    this._approvalTool = null;
-    this._approvalRulePosition = undefined;
-    this._argumentConditions = [];
     this._ruleDialogError = '';
     this._editingAccessRule = null;
     if (rule && 'toolRule' in rule) {
@@ -1708,9 +1573,6 @@ export class PoliciesView extends LitElement {
     )
       this._setServerLocation(this._ruleServer);
     this._showModelIODialog = false;
-    this._argumentConditions = [];
-    this._approvalTool = null;
-    this._approvalRulePosition = undefined;
     this._editingModelIOId = null;
     this._editingAccessRule = null;
     this._ruleDialogError = '';
@@ -1994,7 +1856,6 @@ export class PoliciesView extends LitElement {
           : form.toolExpression.trim() || null,
         condition_type: this._toolConditionType(),
         is_enabled: form.enabled,
-        ...this._approvalRulePosition,
         approval_workflow_id:
           action === 'require_approval'
             ? this._approvalPolicies.find(
@@ -3510,7 +3371,6 @@ export class PoliciesView extends LitElement {
     if (
       this._editingModelIOId ||
       this._editingAccessRule ||
-      this._approvalTool ||
       this._savingModelIO
     )
       return;
@@ -3560,11 +3420,9 @@ export class PoliciesView extends LitElement {
         toolExpression:
           scope === 'every'
             ? ''
-            : this._argumentConditions.length
-              ? this._selectedArgumentExpression()
-              : this._customExpression
-                ? ''
-                : comparisonExpression(this._comparison),
+            : this._customExpression
+              ? ''
+              : comparisonExpression(this._comparison),
       });
     } else {
       this._patchModelIOForm({
@@ -3577,9 +3435,8 @@ export class PoliciesView extends LitElement {
   }
 
   private get _selectedTool() {
-    return (
-      this._approvalTool ??
-      this._tools.find((t) => toolOptionValue(t) === this._modelIOForm.toolName)
+    return this._tools.find(
+      (t) => toolOptionValue(t) === this._modelIOForm.toolName
     );
   }
 
@@ -3664,13 +3521,12 @@ export class PoliciesView extends LitElement {
       <summary>Test a sample without enforcing this rule</summary>
       ${
         f.ruleType === 'tool' && tool
-          ? html` ${this._approvalRulePosition ? html`<p>Preview appends the draft. Saving places it before the original approval rule.</p>` : nothing}
-              <policy-simulator
-                .toolName=${tool.name}
-                .server=${tool.source === 'mcp' ? tool.source_name : 'builtin'}
-                .draftRuleId=${this._editingAccessRule?.id}
-                .draftRule=${{ action: f.action, condition_expression: f.toolExpression.trim() || null, condition_type: this._toolConditionType(), is_enabled: f.enabled }}
-              ></policy-simulator>`
+          ? html` <policy-simulator
+              .toolName=${tool.name}
+              .server=${tool.source === 'mcp' ? tool.source_name : 'builtin'}
+              .draftRuleId=${this._editingAccessRule?.id}
+              .draftRule=${{ action: f.action, condition_expression: f.toolExpression.trim() || null, condition_type: this._toolConditionType(), is_enabled: f.enabled }}
+            ></policy-simulator>`
           : html`<policy-simulator
               .draftModel=${this.buildModelIORuleFromForm()}
               .policyYaml=${this._currentExportYaml}
@@ -3696,10 +3552,7 @@ export class PoliciesView extends LitElement {
     const warnings = this._modelIOFormWarnings();
     const problem = this._ruleProblem();
     const locked = Boolean(
-      this._approvalTool ||
-      this._editingAccessRule ||
-      this._editingModelIOId ||
-      this._savingModelIO
+      this._editingAccessRule || this._editingModelIOId || this._savingModelIO
     );
     const target = this._targetChosen ? (isTool ? 'tool' : form.target) : '';
     const tool = this._selectedTool;
@@ -3758,7 +3611,7 @@ export class PoliciesView extends LitElement {
                             <label>Tool</label>
                             <sl-select
                               aria-label="Policy tool"
-                              ?disabled=${Boolean(this._approvalTool || this._editingAccessRule)}
+                              ?disabled=${Boolean(this._editingAccessRule)}
                               .value=${
                                 form.toolName
                                   ? encodeURIComponent(form.toolName)
@@ -3844,12 +3697,10 @@ export class PoliciesView extends LitElement {
                             : {}),
                         })}
                     >
-                      <sl-option value="allow"
-                        >${this._approvalTool ? 'Allow next time' : 'Allow'}</sl-option
-                      >
+                      <sl-option value="allow">Allow</sl-option>
                       <sl-option value="deny">Deny</sl-option>
                       <sl-option value="require_approval"
-                        >${this._approvalTool ? 'Always ask' : 'Require approval'}</sl-option
+                        >Require approval</sl-option
                       >
                       ${
                         isTool
@@ -4118,8 +3969,7 @@ export class PoliciesView extends LitElement {
           tool?.free_form_code &&
           tool.source_id &&
           this._showModelIODialog &&
-          !this._editingAccessRule &&
-          !this._approvalTool
+          !this._editingAccessRule
             ? html`<code-rule-presets
                 .serverId=${tool.source_id}
                 .toolName=${tool.name}
@@ -4130,21 +3980,8 @@ export class PoliciesView extends LitElement {
               ></code-rule-presets>`
             : nothing
         }
-        ${this._argumentConditions.map(
-          (condition) =>
-            html` <sl-checkbox
-              .checked=${condition.selected}
-              @sl-change=${(event: Event) => {
-                condition.selected = (event.target as HTMLInputElement).checked;
-                this._patchModelIOForm({
-                  toolExpression: this._selectedArgumentExpression(),
-                });
-              }}
-              ><code>${condition.expression}</code></sl-checkbox
-            >`
-        )}
         ${
-          !this._customExpression && !this._argumentConditions.length
+          !this._customExpression
             ? html`
                 <div class="comparison">
                   <sl-input
@@ -4186,7 +4023,6 @@ export class PoliciesView extends LitElement {
             : html` <sl-textarea
                   aria-label="Policy expression"
                   label="Condition expression"
-                  ?readonly=${Boolean(this._argumentConditions.length)}
                   rows="2"
                   .value=${form.toolExpression}
                   @sl-input=${(e: any) =>
@@ -5447,7 +5283,7 @@ defaults:
                 <sl-button
                   size="small"
                   ?disabled=${this._loading || (!this._canManageTools && !this._canManagePolicies)}
-                  @click=${() => this.openModelIODialog()}
+                  @click=${(event: Event) => openRuleEditor(event.currentTarget as HTMLElement)}
                 >
                   <sl-icon slot="prefix" name="plus-lg"></sl-icon>
                   Add rule

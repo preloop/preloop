@@ -55,3 +55,34 @@ html {
     scroll-behavior: auto !important;
   }
 }
+
+/* Only the elements participating in a rule edit have transition names. */
+html.changing-rule::view-transition-group(*),
+html.changing-rule::view-transition-old(*),
+html.changing-rule::view-transition-new(*) {
+  animation-duration: 210ms;
+  animation-timing-function: ease-out;
+}
+
+/* Keep the glyphs at their original size as headings fold into short labels. */
+html.changing-rule::view-transition-old(*),
+html.changing-rule::view-transition-new(*) {
+  width: 100%;
+  height: 100%;
+  object-fit: none;
+  object-position: left center;
+  overflow: clip;
+}
+
+html.changing-rule::view-transition-old(rule-page),
+html.changing-rule::view-transition-new(rule-page) {
+  object-position: left top;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.changing-rule::view-transition-group(*),
+  html.changing-rule::view-transition-old(*),
+  html.changing-rule::view-transition-new(*) {
+    animation: none;
+  }
+}

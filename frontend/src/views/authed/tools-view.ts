@@ -26,6 +26,7 @@ import {
   saveSuggestedRules,
   type RuleAction,
   updateAccessRule,
+  reorderAccessRules,
   deleteAccessRule,
   fetchWithAuth,
   getAccountGovernanceDefaults,
@@ -1631,21 +1632,23 @@ export class ToolsView extends LitElement {
 
   private async _handleReorderRules(e: CustomEvent) {
     if (e.detail.tool && this._isSharedTool(e.detail.tool)) return;
-    const { reorderedRules } = e.detail as {
-      tool: any;
-      reorderedRules: { id: string; priority: number }[];
-    };
-
+    const { tool, previous, ordered, resolve, reject } = e.detail;
     try {
-      // Update each rule's priority
-      await Promise.all(
-        reorderedRules.map((r) =>
-          updateAccessRule(r.id, { priority: r.priority })
-        )
+      await reorderAccessRules(tool.config_id, previous, ordered);
+      this.tools = this.tools.map((item) =>
+        item.config_id !== tool.config_id
+          ? item
+          : {
+              ...item,
+              access_rules: ordered.map((id: string, priority: number) => ({
+                ...item.access_rules?.find((rule) => rule.id === id),
+                priority,
+              })),
+            }
       );
-      await this.loadData();
-    } catch (err: any) {
-      this.error = err.message || 'Failed to reorder rules';
+      resolve();
+    } catch (error) {
+      reject(error);
     }
   }
 

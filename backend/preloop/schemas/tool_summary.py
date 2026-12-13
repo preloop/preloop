@@ -14,6 +14,8 @@ class ToolSummaryResponse(BaseModel):
 
     missing_tool: bool = False
     free_form_code: bool = False
+    read_only_hint: bool | None = None
+    destructive_hint: bool | None = None
     upstream_name: str | None = None
     name: str
     description: str

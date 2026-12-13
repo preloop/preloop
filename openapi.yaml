@@ -11467,13 +11467,12 @@ paths:
       tags:
       - Tools
       summary: List Recent Tool Calls
-      description: "Return recent distinct argument sets an agent sent to a tool.\n\
-        \nThe rule editor offers these as examples for \"Test this rule\", so a rule\n\
-        can be checked against real calls before it is saved.\n\nArgs:\n    tool_name:\
-        \ The tool name agents see.\n    limit: How many distinct calls to return.\n\
-        \    account: Current user's account.\n    current_user: The signed-in user.\n\
-        \    db: Database session.\n\nReturns:\n    Newest first, one entry per distinct\
-        \ argument set."
+      description: "Return recent calls with retained arguments, newest first.\n\n\
+        Args:\n    tool_name: Tool name agents see.\n    limit: Maximum number of\
+        \ returned calls.\n    distinct: Collapse calls with identical arguments in\
+        \ the example picker.\n    account: Current user's account.\n    current_user:\
+        \ The signed-in user.\n    db: Database session.\n\nReturns:\n    Audit events\
+        \ usable as sample inputs for the policy evaluator."
       operationId: list_recent_tool_calls_api_v1_tools_recent_calls_get
       security:
       - bearerAuth: []
@@ -11495,6 +11494,15 @@ paths:
           minimum: 1
           default: 5
           title: Limit
+      - name: distinct
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Collapse identical argument sets
+          default: true
+          title: Distinct
+        description: Collapse identical argument sets
       responses:
         '200':
           description: Successful Response
@@ -12491,6 +12499,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AccessRuleConflict'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/tool-configurations/{config_id}/access-rules/order:
+    put:
+      tags:
+      - Tools
+      summary: Reorder Access Rules
+      description: Reorder a tool's access rules together or report a stale ladder.
+      operationId: reorder_access_rules_api_v1_tool_configurations__config_id__access_rules_order_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: config_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Config Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccessRuleOrder'
+      responses:
+        '204':
+          description: Successful Response
         '422':
           description: Validation Error
           content:
@@ -37311,9 +37358,12 @@ components:
           description: 'Type: ''simple'' or ''cel'''
           default: cel
         priority:
-          type: integer
+          anyOf:
+          - type: integer
+          - type: 'null'
           title: Priority
-          description: Evaluation order (lower = first)
+          description: Evaluation order (lower = first). Null appends under the configuration
+            lock.
           default: 0
         before_rule_action:
           type: string
@@ -37353,6 +37403,26 @@ components:
       - action
       title: AccessRuleCreate
       description: Schema for creating an access rule.
+    AccessRuleOrder:
+      properties:
+        previous:
+          items:
+            type: string
+            format: uuid
+          type: array
+          title: Previous
+        ordered:
+          items:
+            type: string
+            format: uuid
+          type: array
+          title: Ordered
+      type: object
+      required:
+      - previous
+      - ordered
+      title: AccessRuleOrder
+      description: The order the viewer saw, and the proposed permutation.
     AccessRuleResponse:
       properties:
         id:
@@ -43905,6 +43975,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -43940,6 +44011,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -43951,6 +44023,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -44033,6 +44106,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -44049,6 +44123,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -44059,6 +44134,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -44069,6 +44145,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -44103,6 +44180,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -52165,6 +52243,7 @@ components:
           enum:
           - simple
           - cel
+          - auto
           title: Condition Type
           default: simple
         description:
@@ -67313,7 +67392,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -67330,7 +67408,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -68134,6 +68211,18 @@ components:
             maxLength: 64
           - type: 'null'
           title: Draft Rule Id
+        tool_configuration_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Configuration Id
+        draft_before_rule_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Draft Before Rule Id
         draft_yaml:
           anyOf:
           - type: string
@@ -68201,6 +68290,14 @@ components:
           - type: string
           - type: 'null'
           title: Model Decision
+        fallback_source:
+          anyOf:
+          - type: string
+            enum:
+            - policy
+            - native
+          - type: 'null'
+          title: Fallback Source
       type: object
       required:
       - decision
@@ -70706,6 +70803,11 @@ components:
           additionalProperties: true
           type: object
           title: Arguments
+        event_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Event Id
         called_at:
           anyOf:
           - type: string
@@ -80947,6 +81049,16 @@ components:
           type: boolean
           title: Free Form Code
           default: false
+        read_only_hint:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Read Only Hint
+        destructive_hint:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Destructive Hint
         upstream_name:
           anyOf:
           - type: string
@@ -82048,7 +82160,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

@@ -7990,7 +7990,7 @@ export interface AccessRuleCreate {
   condition_type?: 'simple' | 'cel';
   before_approval_rule_id?: string;
   before_rule_action?: AccessRule['action'];
-  priority?: number;
+  priority?: number | null;
   description?: string | null;
   is_enabled?: boolean;
   approval_workflow_id?: string | null;
@@ -8004,6 +8004,29 @@ export interface AccessRuleUpdate {
   description?: string | null;
   is_enabled?: boolean;
   approval_workflow_id?: string | null;
+}
+
+/** Persist an entire reviewed tool-rule order in one transaction. */
+export async function reorderAccessRules(
+  configId: string,
+  previous: string[],
+  ordered: string[]
+): Promise<void> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/tool-configurations/${configId}/access-rules/order`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ previous, ordered }),
+    }
+  );
+  if (!response.ok)
+    throw new Error(
+      extractErrorMessage(
+        await response.json().catch(() => ({})),
+        'Could not reorder rules.'
+      )
+    );
 }
 
 export async function listAccessRules(configId: string): Promise<AccessRule[]> {
@@ -11533,6 +11556,7 @@ export async function saveSuggestedRules(
 }
 
 export interface RecentToolCall {
+  event_id?: string | null;
   arguments: Record<string, unknown>;
   called_at?: string | null;
   status?: string | null;
@@ -11540,12 +11564,19 @@ export interface RecentToolCall {
 
 /** Recent distinct calls of a tool, to test a rule against. Empty on 403. */
 export async function getRecentToolCalls(
-  toolName: string
+  toolName: string,
+  options?: { recorded: boolean }
 ): Promise<RecentToolCall[]> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/tools/recent-calls?tool_name=${encodeURIComponent(toolName)}`,
+    `${REST_API_PREFIX}/tools/recent-calls?tool_name=${encodeURIComponent(toolName)}${options?.recorded ? '&distinct=false&limit=8' : ''}`,
     { passive: true }
   );
+  if (!response.ok && options?.recorded)
+    throw new Error(
+      response.status === 403
+        ? 'You need audit access to preview recorded calls.'
+        : 'Recorded calls could not be loaded.'
+    );
   if (!response.ok) return [];
   return response.json();
 }

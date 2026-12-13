@@ -26,6 +26,7 @@ def catalogue(mocker: Any) -> tuple[Any, ...]:
             name=f"external_{i}",
             shadowed=i == 1,
             description="External tool",
+            annotations={"readOnlyHint": False, "destructiveHint": True},
             input_schema={
                 "type": "object",
                 "properties": {"query": {"type": "string", "description": "x" * 4096}},
@@ -110,6 +111,8 @@ def test_summary_preserves_policy_and_token_estimates_without_schemas(
     assert external.justification_mode == "required"
     assert external.access_rules[0]["condition_expression"] == "amount > 10"
     assert external.schema_tokens_estimate > 100
+    assert external.read_only_hint is False
+    assert external.destructive_hint is True
     prompt = next(row for row in summary if row.name == "permission_prompt")
     assert prompt.is_enabled is False
     assert prompt.enabled_for_agents == [str(agent_id)]
