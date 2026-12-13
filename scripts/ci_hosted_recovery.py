@@ -11,6 +11,13 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
+FAST_DEPENDENCIES = {
+    "Lint & Format",
+    "Backend Fast",
+    "CLI Fast",
+    "Requirements Resolve",
+    "Detect changed paths",
+}
 POLL_SECONDS = 30
 QUEUE_GRACE_SECONDS = 180
 WATCH_SECONDS = 30 * 60
@@ -261,14 +268,7 @@ def unrelated_failure(jobs: list[dict], runners: list[dict] | None) -> bool:
             == {"Require complete fast checks"}
             and any(
                 infrastructure_failure(dep, online)
-                and dep.get("name")
-                in {
-                    "Lint & Format",
-                    "Backend Fast",
-                    "CLI Fast",
-                    "Requirements Resolve",
-                    "Detect changed paths",
-                }
+                and dep.get("name") in FAST_DEPENDENCIES
                 for dep in jobs
             )
         )
@@ -320,6 +320,28 @@ def queued_aws_shards(jobs: list[dict]) -> list[dict]:
     ]
 
 
+def confirmed_runner_timeouts(
+    api: GitHub, jobs: list[dict], runners: list[dict] | None
+) -> bool:
+    """Distinguish GitHub job timeouts from operator or supersession cancels."""
+    online = online_runner_ids(runners)
+    cancelled = [job for job in jobs if job.get("conclusion") == "cancelled"]
+    if not cancelled or unrelated_failure(jobs, runners):
+        return False
+    for job in cancelled:
+        if not infrastructure_failure(job, online):
+            return False
+        annotations = api.request(f"check-runs/{int(job['id'])}/annotations")
+        if not any(
+            row.get("message", "").startswith(
+                "The job has exceeded the maximum execution time of "
+            )
+            for row in annotations
+        ):
+            return False
+    return True
+
+
 def recover(api: GitHub, run_id: int, job_id: int | None = None) -> str:
     """Watch one run, cancel only a current active run, then retry once."""
     path = f"actions/runs/{run_id}"
@@ -331,9 +353,16 @@ def recover(api: GitHub, run_id: int, job_id: int | None = None) -> str:
         attempt = run["run_attempt"]
         if attempt != 1:
             return "automatic capacity retry budget exhausted"
-        if run.get("conclusion") in {"cancelled", "success", "skipped", "neutral"}:
+        if run.get("conclusion") in {"success", "skipped", "neutral"}:
             return "run already finished or was canceled"
         jobs, runners = recovery_snapshot(api, path, attempt)
+        # GitHub can mark the entire run cancelled when a disconnected job
+        # times out. Require independent timeout evidence for every cancel.
+        if run.get("conclusion") == "cancelled" and (
+            run.get("status") != "completed"
+            or not confirmed_runner_timeouts(api, jobs, runners)
+        ):
+            return "unconfirmed cancellation; no retry"
         if job_id is not None and not any(
             job.get("id") == job_id
             and job.get("status") == "completed"
@@ -378,7 +407,10 @@ def recover(api: GitHub, run_id: int, job_id: int | None = None) -> str:
             elif not needs_recovery(latest_jobs, latest_runners, now):
                 return "capacity recovered before cancellation"
             if fresh.get("status") == "completed":
-                if fresh.get("conclusion") not in {"failure", "timed_out"}:
+                if fresh.get("conclusion") == "cancelled":
+                    if run.get("conclusion") != "cancelled":
+                        return "run canceled during recovery"
+                elif fresh.get("conclusion") not in {"failure", "timed_out"}:
                     return "run finished before recovery"
             else:
                 # GitHub only offers whole-run cancellation. Leave an active
@@ -418,6 +450,10 @@ def recover(api: GitHub, run_id: int, job_id: int | None = None) -> str:
             latest_jobs, latest_runners = recovery_snapshot(api, path, attempt)
             if unrelated_failure(latest_jobs, latest_runners):
                 return "completed failure appeared during cancellation; no retry"
+            if run.get("conclusion") == "cancelled" and not confirmed_runner_timeouts(
+                api, latest_jobs, latest_runners
+            ):
+                return "runner timeout no longer confirmed; no retry"
             api.request(f"{path}/rerun-failed-jobs", method="POST")
             return "requested one retry of failed/canceled jobs"
         if run.get("status") == "completed":

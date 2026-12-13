@@ -449,11 +449,10 @@ The picker uses the App installation token when available and the workflow
 token otherwise. GitHub's REST API exposes job labels per run, so the estimate
 reads up to 16 runs' job pages once per batch. An unavailable job page
 leaves a partial sample, and the picker allocates hosted slots from the
-demand it could observe. If the hosted demand lookup fails, it uses the
-configured allowance and can still route overflow through the fixed runner
-inventory. If that inventory also fails to load, the picker uses the shared
-queue when it has a hosted snapshot, or hosted capacity when neither
-snapshot is available. Use the organization Actions usage view during
+demand it could observe. If the hosted demand lookup fails, the picker keeps
+the configured allowance and routes all Linux jobs to hosted Ubuntu.
+Only a successful hosted snapshot enables the shared private queue.
+Use the organization Actions usage view during
 sustained queue pressure to verify the default allowance.
 
 Trusted pushes, dispatches on main and same-repository pull requests
@@ -523,7 +522,8 @@ autoscaler. A recovery first waits for cancellation, then calls
 by cancellation lose their progress. The watcher defers to the completion
 listener during active review submission. A canceled private job with a
 step still running and an offline runner can qualify on a failed run.
-A user-canceled workflow stays canceled.
+If GitHub marks the workflow canceled too, every canceled job must
+also have a GitHub Checks timeout annotation. Manual cancellations stay canceled.
 A missing `CI_RUNNER_READ_TOKEN` disables offline-runner inference.
 
 ### Backend selection and cleanup

@@ -338,6 +338,7 @@ def test_workflow_uses_trusted_code_and_overrides_cached_routes() -> None:
     assert workflow["jobs"]["recover"]["permissions"] == {
         "contents": "read",
         "actions": "write",
+        "checks": "read",
         "pull-requests": "read",
     }
     watcher = workflow["jobs"]["recover"]
@@ -720,3 +721,53 @@ def test_cancelled_job_without_clear_loss_is_not_retried(steps: list[dict]) -> N
         steps=steps,
     )
     assert not recovery.infrastructure_failure(lost, set())
+
+
+@pytest.mark.parametrize("kind", ["timeout", "manual", "mixed", "unknown", "online"])
+def test_cancelled_workflow_requires_all_offline_job_timeouts(kind: str) -> None:
+    api = FakeGitHub([run(status="completed", conclusion="cancelled")])
+    api.jobs = [
+        job(
+            id=456,
+            name="Requirements Resolve",
+            labels=["self-hosted", "preloop-ci"],
+            status="completed",
+            conclusion="cancelled",
+            runner_id=10,
+            steps=[{"status": "in_progress"}],
+        )
+    ]
+    if kind == "online":
+        api.runners = [{"id": 10, "status": "online"}]
+    if kind == "mixed":
+        api.jobs.append(job(id=457, status="completed", conclusion="cancelled"))
+    request = api.request
+
+    def annotated(path: str, **kwargs: Any) -> Any:
+        if path == "check-runs/456/annotations":
+            if kind == "unknown":
+                return []
+            message = "The job has exceeded the maximum execution time of 10m0s"
+            return [
+                {
+                    "message": "The operation was canceled."
+                    if kind == "manual"
+                    else message
+                }
+            ]
+        return request(path, **kwargs)
+
+    api.request = annotated
+    recovery.recover(api, 123)
+    assert api.mutations == (
+        ["actions/runs/123/rerun-failed-jobs"] if kind == "timeout" else []
+    )
+
+
+def test_fast_dependency_names_match_workflow() -> None:
+    jobs = load_ci_jobs()
+    assert recovery.FAST_DEPENDENCIES == {
+        jobs[name]["name"] for name in jobs["fast"]["needs"]
+    }
+    assert jobs["fast"]["name"] == "CI Fast"
+    assert jobs["fast"]["steps"][0]["name"] == "Require complete fast checks"
