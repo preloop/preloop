@@ -730,6 +730,53 @@ class AgentControlExecutor(AgentExecutor):
             self.db, execution_id=execution_id, commit=False
         ):
             raise AgentStartError("Flow execution is stopped", category="runner_error")
+
+        history_session = None
+
+        def bind_command(command_id: str, history_id: UUID | str | None) -> None:
+            nonlocal history_session
+            if history_id is None:
+                history_session = create_command_history_session(
+                    self.db, agent=agent, start_new_session=True
+                )
+                if history_session is not None:
+                    history_id = history_session.id
+            if execution_id is not None:
+                # The second admission above holds the execution row lock.
+                # A stale start must never replace a previously issued command
+                # (including the native session bound by its approval hook).
+                current = crud_flow_execution.get(
+                    self.db,
+                    id=execution_id,
+                    account_id=self._account_id(execution_context),
+                    refresh=True,
+                )
+                prior = getattr(current, "agent_session_reference", None)
+                if current is None or (
+                    isinstance(prior, str)
+                    and prior
+                    and prior != f"{_CONSENT_PREFIX}:{agent.id}:{execution_id}"
+                ):
+                    raise AgentStartError(
+                        "Flow execution unavailable or already dispatched",
+                        category="runner_error",
+                    )
+                bound = crud_flow_execution.bind_agent_control_command(
+                    self.db,
+                    execution_id=execution_id,
+                    command_id=command_id,
+                    managed_agent_id=agent.id,
+                    runtime_session_id=agent.runtime_session_id,
+                    history_session_id=history_id,
+                    session_reference=f"{_SESSION_PREFIX}:{agent.id}:{command_id}",
+                    commit=False,
+                )
+                if bound is None:
+                    raise AgentStartError(
+                        "Could not bind the flow execution to its command",
+                        category="runner_error",
+                    )
+
         try:
             dispatched = await dispatch_operator_message(
                 self.db,
@@ -738,6 +785,7 @@ class AgentControlExecutor(AgentExecutor):
                 metadata=metadata,
                 start_new_session=True,
                 source="flow_execution",
+                bind_command=bind_command,
                 input_mode="text",
                 session_mode="new",
                 require_delivery=True,
@@ -756,12 +804,6 @@ class AgentControlExecutor(AgentExecutor):
                     self.db,
                     account_id=self._account_id(execution_context),
                     runtime_session_id=str(dispatched.history_session_id),
-                )
-            else:
-                history_session = create_command_history_session(
-                    self.db,
-                    agent=agent,
-                    start_new_session=True,
                 )
             if history_session is not None:
                 crud_runtime_session_activity.log_agent_control_message(
@@ -783,23 +825,9 @@ class AgentControlExecutor(AgentExecutor):
                         "subject": dispatched.subject,
                     },
                 )
-            execution_id = self._execution_id(execution_context)
-            if execution_id is not None:
-                crud_flow_execution.bind_agent_control_command(
-                    self.db,
-                    execution_id=execution_id,
-                    command_id=dispatched.command_id,
-                    managed_agent_id=agent.id,
-                    runtime_session_id=agent.runtime_session_id,
-                    history_session_id=(
-                        history_session.id if history_session is not None else None
-                    ),
-                    session_reference=reference,
-                    commit=True,
-                )
         except Exception:
             logger.error(
-                "Failed to bind persistent flow command %s after delivery; the execution remains observable via %s",
+                "Failed to log persistent flow command %s after delivery; the execution remains observable via %s",
                 dispatched.command_id,
                 reference,
             )

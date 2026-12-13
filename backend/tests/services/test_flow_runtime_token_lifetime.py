@@ -199,8 +199,9 @@ class TestRuntimeTokenSurvivesWorkerHandoff:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("interrupt", [False, True])
     async def test_resuming_worker_retires_token_and_session(
-        self, db_session: Session, token_flow: Flow, trigger_data
+        self, db_session: Session, token_flow: Flow, trigger_data, interrupt: bool
     ):
         from preloop.services.flow_execution_runner import resume_existing_execution
 
@@ -224,7 +225,18 @@ class TestRuntimeTokenSurvivesWorkerHandoff:
                 return_value={"status": "SUCCEEDED", "output_summary": "done"},
             ),
         ):
-            await resume_existing_execution(resuming, "agent-session-ref")
+            if interrupt:
+                with (
+                    patch.object(
+                        resuming,
+                        "settle_commit_status",
+                        AsyncMock(side_effect=asyncio.CancelledError),
+                    ),
+                    pytest.raises(asyncio.CancelledError),
+                ):
+                    await resume_existing_execution(resuming, "agent-session-ref")
+            else:
+                await resume_existing_execution(resuming, "agent-session-ref")
 
         key = crud_api_key.get(db_session, id=key_id)
         assert key is not None

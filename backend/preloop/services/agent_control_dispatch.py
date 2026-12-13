@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import shlex
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -511,6 +512,7 @@ async def persist_and_deliver_command(
     consuming_account_id: Optional[Union[UUID, str]] = None,
     history_session_id: Optional[Union[UUID, str]] = None,
     hold_until_idle: bool = False,
+    bind_command: Callable[[str, UUID | str | None], None] | None = None,
 ) -> DispatchResult:
     """Persist one command then deliver it locally or via NATS.
 
@@ -523,6 +525,7 @@ async def persist_and_deliver_command(
         expires_at: Optional expiry; defaults to the configured TTL.
         require_delivery: When True, raise if neither local WS nor NATS
             accepted the envelope. When False, leave the row pending.
+        bind_command: Optional flow binding written in the command transaction.
         hold_until_idle: Persist the command as a queued prompt without
             sending it. It is released by :func:`held_prompt_is_releasable`
             once its session's turn ends or the agent reconnects.
@@ -547,18 +550,29 @@ async def persist_and_deliver_command(
         envelope = envelope.model_copy(
             update={"payload": {**envelope.payload, HOLD_UNTIL_IDLE_KEY: True}}
         )
-    crud_agent_control_command.create_command(
-        db,
-        account_id=agent.account_id,
-        managed_agent_id=agent.id,
-        runtime_session_id=history_session_id or envelope.runtime_session_id,
-        consuming_account_id=consuming_account_id,
-        command_id=envelope.message_id,
-        envelope=envelope.model_dump(mode="json"),
-        source=source,
-        created_by_user_id=created_by_user_id,
-        expires_at=command_expires_at,
-    )
+    # A flow must be resumable by command ID as soon as the pending command
+    # becomes visible, including to a reconnecting agent. Never await delivery
+    # or release the transaction between these writes.
+    try:
+        crud_agent_control_command.create_command(
+            db,
+            account_id=agent.account_id,
+            managed_agent_id=agent.id,
+            runtime_session_id=history_session_id or envelope.runtime_session_id,
+            consuming_account_id=consuming_account_id,
+            command_id=envelope.message_id,
+            envelope=envelope.model_dump(mode="json"),
+            source=source,
+            created_by_user_id=created_by_user_id,
+            expires_at=command_expires_at,
+            commit=bind_command is None,
+        )
+        if bind_command is not None:
+            bind_command(envelope.message_id, history_session_id)
+            db.commit()
+    except Exception:
+        db.rollback()
+        raise
     delivery_agent_id = str(agent.id)
     await run_db_off_loop(partial(control_connection.release_read_transaction, db))
     command_status = "pending"
@@ -643,6 +657,7 @@ async def dispatch_operator_message(
     consuming_account_id: Optional[Union[UUID, str]] = None,
     history_session_id: Optional[Union[UUID, str]] = None,
     hold_until_idle: bool = False,
+    bind_command: Callable[[str, UUID | str | None], None] | None = None,
 ) -> DispatchResult:
     """Build, persist, and deliver one ``send_message`` command.
 
@@ -663,6 +678,7 @@ async def dispatch_operator_message(
         created_by_user_id: Optional operator user id.
         require_delivery: See :func:`persist_and_deliver_command`.
         expires_at: Optional command expiry.
+        bind_command: See :func:`persist_and_deliver_command`.
         hold_until_idle: Queue the prompt until the session's turn ends.
 
     Returns:
@@ -787,6 +803,7 @@ async def dispatch_operator_message(
         consuming_account_id=consuming_account_id,
         history_session_id=history_session_id,
         hold_until_idle=hold_until_idle,
+        bind_command=bind_command,
     )
 
 

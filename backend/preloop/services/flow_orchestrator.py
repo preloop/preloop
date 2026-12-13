@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from nats.aio.client import Client
 
 from preloop.agents.docker_lifecycle import retire_successful_agent
+from preloop.services.flow_handoff import wait_for_poll
 from preloop.models import models, schemas
 from preloop.models.crud import (
     crud_account,
@@ -9696,7 +9697,7 @@ class FlowExecutionOrchestrator:
             },
         )
 
-        interrupted = False
+        interrupted: asyncio.CancelledError | None = None
         timeout_stopped = False
         try:
             # Start listening for user commands
@@ -9780,7 +9781,7 @@ class FlowExecutionOrchestrator:
                         )
                     if not already_terminal:
                         self._end_read_transaction()
-                        await asyncio.sleep(poll_interval)
+                        await wait_for_poll(poll_interval, session_reference)
                         deadline.credit_sleep(poll_interval)
                         continue
 
@@ -9820,7 +9821,7 @@ class FlowExecutionOrchestrator:
                             is not True
                         ):
                             self._end_read_transaction()
-                            await asyncio.sleep(poll_interval)
+                            await wait_for_poll(poll_interval, session_reference)
                             deadline.credit_sleep(poll_interval)
                             continue
                         await self._publish_update("user_stopped", {"elapsed": elapsed})
@@ -9899,7 +9900,7 @@ class FlowExecutionOrchestrator:
 
                         # Continue polling for transient errors
                         self._end_read_transaction()
-                        await asyncio.sleep(poll_interval)
+                        await wait_for_poll(poll_interval, session_reference)
                         deadline.credit_sleep(poll_interval)
                         continue
 
@@ -10343,7 +10344,7 @@ class FlowExecutionOrchestrator:
 
                 # Wait before next poll, outside any transaction.
                 self._end_read_transaction()
-                await asyncio.sleep(poll_interval)
+                await wait_for_poll(poll_interval, session_reference)
                 deadline.credit_sleep(poll_interval)
 
             # Timeout reached
@@ -10465,8 +10466,8 @@ class FlowExecutionOrchestrator:
             self._explain_model_call_timeout(timeout_result, timeout_budget, elapsed)
             return timeout_result
 
-        except asyncio.CancelledError:
-            interrupted = True
+        except asyncio.CancelledError as exc:
+            interrupted = exc
             raise
         except Exception as e:
             error_message = _monitoring_error_message(e)
@@ -10503,7 +10504,9 @@ class FlowExecutionOrchestrator:
                         self._log_streaming_task, return_exceptions=True
                     )
                 await self._cleanup_monitoring()
-                if interrupted or (owner is not None and owner.cancelling()):
+                if interrupted is not None:
+                    raise interrupted
+                if owner is not None and owner.cancelling():
                     raise asyncio.CancelledError
             except asyncio.CancelledError:
                 # A completed timeout stop leaves no live runtime to hand off.
