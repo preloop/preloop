@@ -170,6 +170,8 @@ class CRUDDiscoveredExtension:
                         "id_hashed",
                     ):
                         setattr(row, field, getattr(extension, field))
+                    if app.codex_managed_policy is not None:
+                        row.load_state = extension.load_state
                     row.details = (
                         extension.details.model_dump(mode="json")
                         if extension.details is not None
@@ -212,7 +214,14 @@ class CRUDDiscoveredExtension:
                     for app in apps
                 )
             }
+            managed_complete = all(
+                app.codex_managed_policy is not None
+                and not app.codex_managed_policy.incomplete
+                for app in apps
+            )
             for key, row in existing.items():
+                if row.scope == "managed" and not managed_complete:
+                    continue
                 if key not in seen and (complete or key[0] in complete_kinds):
                     row.present = False
                     row.last_observation_id = observation_id

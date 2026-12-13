@@ -343,11 +343,16 @@ class DiscoveryEvidence(SafeEvidenceModel):
                 "Complete extensions cannot include failed or partial extension scope"
             )
         for app in self.applications:
+            extensions = app.extensions or []
+            if app.codex_managed_policy is None and any(
+                ext.scope == "managed" for ext in extensions
+            ):
+                raise ValueError("Managed extensions require a Codex policy")
             if app.codex_managed_policy is not None:
                 # Schema 8: the Codex policy explains this app's load states.
                 if (
                     self.schema_version < 8
-                    or app.agent_kind not in {"codex", "codex_cli"}
+                    or app.agent_kind != "codex"
                     or app.config_scope != "user_config"
                     or app.claude_org_policy is not None
                 ):
@@ -367,6 +372,14 @@ class DiscoveryEvidence(SafeEvidenceModel):
                     raise ValueError(
                         "Claude policy requires a schema 6 Claude Code profile"
                     )
+                if any(
+                    ext.load_state is not None
+                    and ext.kind not in {"hook", "mcp_server"}
+                    for ext in extensions
+                ):
+                    raise ValueError(
+                        "Claude policy load state applies to hooks and MCP servers"
+                    )
                 if self.schema_version < 7 and app.claude_org_policy.org_plugin:
                     raise ValueError("Claude org plugin status requires schema 7")
             if self.schema_version < 4 and any(
@@ -384,6 +397,8 @@ class DiscoveryEvidence(SafeEvidenceModel):
             ):
                 raise ValueError("Extensions require schema version 3")
             if app.config_scope == "managed_config":
+                if app.agent_kind == "codex" and self.schema_version < 8:
+                    raise ValueError("Codex managed configuration requires schema 8")
                 if "managed_config" not in self.scan_scope:
                     raise ValueError("Managed configuration requires its scan scope")
                 if (

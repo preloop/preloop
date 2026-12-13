@@ -817,7 +817,7 @@ func sendOrgBootstrapReport(client runnerDiscoveryClient, salt string, content b
 	previous := discoveryNoExtensionContent
 	discoveryNoExtensionContent = previous || !content
 	defer func() { discoveryNoExtensionContent = previous }()
-	report, _, err := collectDiscoveryInventoryReport(salt, "", false)
+	report, _, err := collectDiscoveryInventoryReport(salt, "", client.client.BaseURL(), false)
 	if err != nil {
 		return err
 	}

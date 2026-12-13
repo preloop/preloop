@@ -117,9 +117,7 @@ func (r *extensionRoot) codexPlugins() {
 		Plugins map[string]struct {
 			Enabled *bool `toml:"enabled"`
 		} `toml:"plugins"`
-		Marketplaces map[string]struct {
-			Source string `toml:"source"`
-		} `toml:"marketplaces"`
+		Marketplaces map[string]codexMarketplace `toml:"marketplaces"`
 	}
 	if data := r.read(filepath.Join(".codex", "config.toml")); data != nil {
 		if toml.Unmarshal(data, &config) != nil {
@@ -160,7 +158,7 @@ func (r *extensionRoot) codexPlugins() {
 				record["source"], _ = json.Marshal(source)
 			}
 			ext := r.plugin(plugin.Name(), market.Name(), record, enabled, true)
-			if r.scan.codexPolicy.excludesPlugin(config.Marketplaces[market.Name()].Source) {
+			if r.scan.codexPolicy.excludesPlugin(config.Marketplaces[market.Name()]) {
 				ext.LoadState = excludedByOrg
 			}
 			r.scan.add(ext)

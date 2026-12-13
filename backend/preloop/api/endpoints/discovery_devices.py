@@ -19,7 +19,12 @@ from sqlalchemy.orm import Session
 from preloop.api.auth.jwt import get_current_active_user
 from preloop.api.common import get_account_for_user
 from preloop.models import models
-from preloop.models.crud import crud_account, crud_audit_log, crud_discovery_device
+from preloop.models.crud import (
+    crud_account,
+    crud_audit_log,
+    crud_discovery_device,
+    crud_discovery_observation,
+)
 from preloop.models.db.session import get_db_session
 from preloop.schemas.agent_discovery import HEX_SHA256_PATTERN
 from preloop.schemas.discovery_device import (
@@ -107,6 +112,19 @@ def list_discovery_devices(
     )
 
 
+def _device_detail(
+    db: Session, account_id: UUID, item: dict[str, Any]
+) -> DiscoveryDevice:
+    """Attach retained Codex policies only to a device's detail response."""
+    if any(agent["agent_kind"] == "codex" for agent in item["agents"]):
+        item["codex_managed_policies"] = (
+            crud_discovery_observation.latest_codex_policies(
+                db, account_id=account_id, fingerprint=item["fingerprint"]
+            )
+        )
+    return DiscoveryDevice.model_validate(item)
+
+
 @router.get("/agents/discovery-devices/{fingerprint}", response_model=DiscoveryDevice)
 @require_permission("view_agents")
 def get_discovery_device(
@@ -120,7 +138,7 @@ def get_discovery_device(
     items, _ = _directory(db, current_user, account.id, fingerprints=[fingerprint])
     if not items:
         raise HTTPException(status_code=404, detail="Device not found")
-    return DiscoveryDevice.model_validate(items[0])
+    return _device_detail(db, account.id, items[0])
 
 
 @router.put(
@@ -163,7 +181,7 @@ def set_discovery_device_label(
     except Exception as exc:
         logger.warning("Device label audit row was not written: %s", type(exc).__name__)
     items, _ = _directory(db, current_user, account.id, fingerprints=[fingerprint])
-    return DiscoveryDevice.model_validate(items[0])
+    return _device_detail(db, account.id, items[0])
 
 
 @router.delete("/agents/discovery-devices/{fingerprint}", status_code=204)

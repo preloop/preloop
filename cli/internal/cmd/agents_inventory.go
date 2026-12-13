@@ -90,9 +90,8 @@ type inventoryProbeDependencies struct {
 	ProfileOnly        bool
 	NoExtensionDetails bool
 	GOOS               string
-	// CodexPolicy overrides the managed-layer inspection for a profile home.
-	// Nil reads the allowlisted system paths through the confined reader.
-	CodexPolicy func(home string) *codexManagedPolicy
+	// CodexPaths overrides the system file locations for isolated fixtures.
+	CodexPaths func(home string) codexPolicyPaths
 	// PreloopHost is the enrolled Preloop host, or "" when not known offline.
 	PreloopHost string
 }
@@ -264,15 +263,7 @@ func collectAgentInventory(deps inventoryProbeDependencies) inventoryEnvelope {
 			scan.orgPolicy = app.ClaudeOrgPolicy
 		}
 		if id == "codex-cli" {
-			if deps.CodexPolicy != nil {
-				app.CodexManagedPolicy = deps.CodexPolicy(home)
-			} else {
-				goos := deps.GOOS
-				if goos == "" {
-					goos = runtime.GOOS
-				}
-				app.CodexManagedPolicy = inspectCodexManagedPolicy(readManagedInventoryConfig, codexManagedPolicyPaths(goos, home, filepath.Base(home)), deps.PreloopHost)
-			}
+			app.CodexManagedPolicy = deps.inspectCodexPolicy(home)
 			scan.codexPolicy = app.CodexManagedPolicy
 		}
 		var extensionErrors []string
@@ -286,7 +277,9 @@ func collectAgentInventory(deps inventoryProbeDependencies) inventoryEnvelope {
 		if app.CodexManagedPolicy != nil && app.CodexManagedPolicy.Incomplete {
 			// An unreadable or unevaluated layer never proves absence.
 			app.Completeness = "partial"
-			addProbe("managed_settings", "error", "policy_unreadable")
+			for _, code := range app.CodexManagedPolicy.errorCodes {
+				addProbe("managed_settings", "error", code)
+			}
 		}
 		if app.ClaudeOrgPolicy != nil && app.ClaudeOrgPolicy.Incomplete {
 			app.Completeness = "partial"

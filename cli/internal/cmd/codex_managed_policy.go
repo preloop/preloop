@@ -1,10 +1,8 @@
 package cmd
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -35,8 +34,11 @@ type codexManagedPolicy struct {
 	Cloud      string   `json:"cloud"`
 	Incomplete bool     `json:"incomplete,omitempty"`
 
-	effective  map[string]any
-	errorCodes []string
+	effective    map[string]any
+	defaults     map[string]any
+	managedHooks json.RawMessage
+	systemPath   string
+	errorCodes   []string
 }
 
 const (
@@ -100,6 +102,12 @@ func codexManagedPolicyPaths(goos, home, login string) codexPolicyPaths {
 			Legacy:       "/etc/codex/managed_config.toml",
 		}
 		if goos == "darwin" {
+			// macOS exposes /etc through a system symlink. Start at its fixed
+			// physical path so the confined reader follows no symlinks.
+			paths.Requirements = "/private" + paths.Requirements
+			paths.Config = "/private" + paths.Config
+			paths.Hooks = "/private" + paths.Hooks
+			paths.Legacy = "/private" + paths.Legacy
 			paths.Plists = []string{"/Library/Managed Preferences/com.openai.codex.plist"}
 			if login != "" && !strings.ContainsAny(login, `/\`) && login != "." && login != ".." {
 				paths.Plists = append(paths.Plists, filepath.Join("/Library/Managed Preferences", login, "com.openai.codex.plist"))
@@ -136,6 +144,10 @@ func (p *codexManagedPolicy) fail(code string) {
 // source only. Any other failure marks the policy incomplete.
 func (p *codexManagedPolicy) readSource(read func(string) ([]byte, error), path string) []byte {
 	if path == "" {
+		return nil
+	}
+	if !filepath.IsAbs(path) || strings.HasPrefix(filepath.VolumeName(path), `\\`) {
+		p.fail("unavailable")
 		return nil
 	}
 	data, err := read(path)
@@ -177,17 +189,42 @@ func (p *codexManagedPolicy) tomlLayer(data []byte, source string) map[string]an
 	return doc
 }
 
+// inspectCodexPolicy uses the profile's managed preferences and machine policy.
+func (deps inventoryProbeDependencies) inspectCodexPolicy(home string) *codexManagedPolicy {
+	if deps.CodexPaths != nil {
+		return inspectCodexManagedPolicy(readManagedInventoryConfig, deps.CodexPaths(home), deps.PreloopHost)
+	}
+	goos := deps.GOOS
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	return inspectCodexManagedPolicy(readManagedInventoryConfig, codexManagedPolicyPaths(goos, home, filepath.Base(home)), deps.PreloopHost)
+}
+
+func codexPreloopHost(baseURL string) string {
+	parsed, err := url.Parse(baseURL)
+	if err != nil {
+		return ""
+	}
+	return parsed.Hostname()
+}
+
 // inspectCodexManagedPolicy reads the allowlisted managed files, computes the
 // effective requirements in the documented order (system, legacy, MDM) and
 // summarizes them. enrolledHost is the Preloop host this device is enrolled
 // with, or "" when unknown. It never executes a program and never writes.
 func inspectCodexManagedPolicy(read func(string) ([]byte, error), paths codexPolicyPaths, enrolledHost string) *codexManagedPolicy {
-	p := &codexManagedPolicy{Sources: []string{}, Keys: []string{}, Blocks: []string{}, Provider: "none", Cloud: codexCloudNotInspected, effective: map[string]any{}}
+	p := &codexManagedPolicy{Sources: []string{}, Keys: []string{}, Blocks: []string{}, Provider: "none", Cloud: codexCloudNotInspected, effective: map[string]any{}, defaults: map[string]any{}, systemPath: paths.Requirements}
 	layers := []map[string]any{p.tomlSource(read, paths.Requirements, codexSourceRequirements)}
 	// System defaults are recorded as a source; they are not requirements.
-	p.tomlSource(read, paths.Config, codexSourceConfig)
+	codexMergeLayer(p.defaults, p.tomlSource(read, paths.Config, codexSourceConfig))
 	if data := p.readSource(read, paths.Hooks); data != nil {
-		if json.Valid(data) && strings.HasPrefix(strings.TrimSpace(string(data)), "{") {
+		var doc map[string]json.RawMessage
+		if json.Unmarshal(data, &doc) == nil && doc != nil {
+			p.managedHooks = doc["hooks"]
+			if p.managedHooks == nil {
+				p.managedHooks = data
+			}
 			p.Sources = append(p.Sources, codexSourceHooks)
 		} else {
 			p.fail("parse_failed")
@@ -214,7 +251,7 @@ func inspectCodexManagedPolicy(read func(string) ([]byte, error), paths codexPol
 		}
 		if encoded, ok := values["config_toml_base64"]; ok {
 			if decoded, ok := codexBase64(encoded); ok {
-				p.tomlLayer(decoded, codexSourceMDMConfig)
+				codexMergeLayer(p.defaults, p.tomlLayer(decoded, codexSourceMDMConfig))
 			} else {
 				p.fail("parse_failed")
 			}
@@ -264,63 +301,6 @@ func codexMergeLayer(dst, src map[string]any) {
 	}
 }
 
-// codexPlistStrings extracts top-level string or data values from an XML
-// property list using only the standard library. A binary property list is
-// reported as an error and never as absence: the standard library cannot
-// decode it and the collector does not run plutil or defaults.
-func codexPlistStrings(data []byte, keys ...string) (map[string]string, error) {
-	if bytes.HasPrefix(data, []byte("bplist")) {
-		return nil, errors.New("binary property list is not supported")
-	}
-	decoder := xml.NewDecoder(bytes.NewReader(data))
-	decoder.Strict = true
-	result := map[string]string{}
-	depth, key, sawDict := 0, "", false
-	for {
-		token, err := decoder.Token()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-		switch element := token.(type) {
-		case xml.StartElement:
-			depth++
-			name := element.Name.Local
-			if depth == 2 && name == "dict" {
-				sawDict = true
-			}
-			// plist > dict > (key, value)*: only top-level entries count.
-			if depth != 3 {
-				continue
-			}
-			var text string
-			if name == "key" || name == "string" || name == "data" {
-				if err := decoder.DecodeElement(&text, &element); err != nil {
-					return nil, err
-				}
-				depth--
-			}
-			switch {
-			case name == "key":
-				key = text
-			case (name == "string" || name == "data") && slices.Contains(keys, key):
-				result[key] = text
-				key = ""
-			default:
-				key = ""
-			}
-		case xml.EndElement:
-			depth--
-		}
-	}
-	if !sawDict {
-		return nil, errors.New("property list has no top-level dictionary")
-	}
-	return result, nil
-}
-
 func codexTable(doc map[string]any, key string) (map[string]any, bool) {
 	table, ok := doc[key].(map[string]any)
 	return table, ok
@@ -362,7 +342,11 @@ func (p *codexManagedPolicy) summarize(enrolledHost string) {
 	if id, ok := r["model_provider"].(string); ok && id != "" {
 		p.Blocks = append(p.Blocks, codexBlockProvider)
 		p.Provider = "other"
-		providers, _ := codexTable(r, "model_providers")
+		providers := map[string]any{}
+		defaults, _ := codexTable(p.defaults, "model_providers")
+		required, _ := codexTable(r, "model_providers")
+		codexMergeLayer(providers, defaults)
+		codexMergeLayer(providers, required)
 		if table, ok := codexTable(providers, id); ok && codexProviderIsPreloop(table, enrolledHost) {
 			p.Provider = "preloop"
 		}
@@ -376,8 +360,8 @@ func codexProviderIsPreloop(table map[string]any, enrolledHost string) bool {
 		}
 	}
 	// The header name alone identifies the route; its value is never read.
-	for _, value := range table {
-		headers, ok := value.(map[string]any)
+	for _, field := range []string{"http_headers", "env_http_headers"} {
+		headers, ok := codexTable(table, field)
 		if !ok {
 			continue
 		}
@@ -464,24 +448,28 @@ func codexMCPIdentity(entry any, server MCPDef) codexMatch {
 	if !ok {
 		return codexMatchUnknown
 	}
-	if identity, ok := codexTable(table, "identity"); ok {
-		table = identity
+	identity, ok := codexTable(table, "identity")
+	if !ok || len(identity) != 1 {
+		return codexMatchUnknown
 	}
+	table = identity
 	command, hasCommand := table["command"]
 	target, hasURL := table["url"]
 	switch {
 	case hasCommand && hasURL, !hasCommand && !hasURL:
 		return codexMatchUnknown
 	case hasCommand:
-		if server.Command == "" {
+		matched := codexCommandMatch(command, server)
+		if server.Command == "" && matched == codexMatchYes {
 			return codexMatchNo
 		}
-		return codexCommandMatch(command, server)
+		return matched
 	}
-	if server.URL == "" {
+	matched := codexValueMatch(target, server.URL)
+	if server.URL == "" && matched == codexMatchYes {
 		return codexMatchNo
 	}
-	return codexValueMatch(target, server.URL)
+	return matched
 }
 
 func codexCommandMatch(matcher any, server MCPDef) codexMatch {
@@ -507,31 +495,31 @@ func codexCommandMatch(matcher any, server MCPDef) codexMatch {
 				return codexMatchUnknown
 			}
 		}
-		// Evaluate every matcher first: an unknown form must not be hidden
-		// behind an executable or length mismatch on another device.
-		results := make([]func(string) codexMatch, len(matchers))
-		for i, arg := range matchers {
-			arg := arg
-			if codexValueMatch(arg, "") == codexMatchUnknown {
+		// Still validate matcher syntax when the command or argument count
+		// differs. An unsupported matcher makes the policy partial.
+		matched := executable == server.Command && len(matchers) == len(server.Args)
+		for i, matcher := range matchers {
+			actual := ""
+			if i < len(server.Args) {
+				actual = server.Args[i]
+			}
+			switch codexValueMatch(matcher, actual) {
+			case codexMatchUnknown:
 				return codexMatchUnknown
-			}
-			results[i] = func(actual string) codexMatch { return codexValueMatch(arg, actual) }
-		}
-		if executable != server.Command || len(matchers) != len(server.Args) {
-			return codexMatchNo
-		}
-		for i, match := range results {
-			if match(server.Args[i]) != codexMatchYes {
-				return codexMatchNo
+			case codexMatchNo:
+				matched = false
 			}
 		}
-		return codexMatchYes
+		if matched {
+			return codexMatchYes
+		}
+		return codexMatchNo
 	}
 	return codexMatchUnknown
 }
 
 // codexValueMatch evaluates a string (exact) or a single-key table matcher:
-// exact, prefix or regex. A regex must match the whole value.
+// match with value for exact/prefix and expression for regex.
 func codexValueMatch(matcher any, actual string) codexMatch {
 	result := func(ok bool) codexMatch {
 		if ok {
@@ -543,94 +531,162 @@ func codexValueMatch(matcher any, actual string) codexMatch {
 	case string:
 		return result(value == actual)
 	case map[string]any:
-		if len(value) != 1 {
+		kind, ok := value["match"].(string)
+		if !ok || len(value) != 2 {
 			return codexMatchUnknown
 		}
-		for kind, raw := range value {
-			pattern, ok := raw.(string)
-			if !ok {
+		pattern, hasValue := value["value"].(string)
+		switch kind {
+		case "exact", "prefix":
+			if !hasValue {
 				return codexMatchUnknown
 			}
-			switch kind {
-			case "exact":
+			if kind == "exact" {
 				return result(pattern == actual)
-			case "prefix":
-				return result(strings.HasPrefix(actual, pattern))
-			case "regex":
-				if len(pattern) > 1024 {
-					return codexMatchUnknown
-				}
-				compiled, err := regexp.Compile(`^(?:` + pattern + `)$`)
-				if err != nil {
-					return codexMatchUnknown
-				}
-				return result(compiled.MatchString(actual))
 			}
+			return result(strings.HasPrefix(actual, pattern))
+		case "regex":
+			expression, ok := value["expression"].(string)
+			if !ok || len(expression) > 1024 {
+				return codexMatchUnknown
+			}
+			compiled, err := regexp.Compile(`\A(?:` + expression + `)\z`)
+			if err != nil {
+				return codexMatchUnknown
+			}
+			return result(compiled.MatchString(actual))
 		}
 	}
 	return codexMatchUnknown
 }
 
-// excludesPlugin applies features.plugins and the marketplace restriction.
-// source is the plugin's marketplace source from the user configuration.
-func (p *codexManagedPolicy) excludesPlugin(source string) bool {
-	if p == nil || p.pluginsOff() {
-		// features.plugins is applied to every plugin where it is added.
-		return false
+type codexMarketplace struct {
+	Source string `toml:"source"`
+	Type   string `toml:"source_type"`
+	Ref    string `toml:"ref"`
+}
+
+// excludesPlugin applies the readable plugin and marketplace requirements.
+func (p *codexManagedPolicy) excludesPlugin(source codexMarketplace) bool {
+	if p.pluginsOff() {
+		return true
 	}
 	if !p.marketplacesRestricted() {
 		return false
 	}
-	if source == "" {
+	if source.Type == "" {
+		switch {
+		case filepath.IsAbs(source.Source):
+			source.Type = "local"
+		case codexGitRepository(source.Source) != "":
+			source.Type = "git"
+		}
+	}
+	if source.Source == "" || (source.Type != "git" && source.Type != "local") {
 		p.fail("policy_unevaluated")
 		return false
 	}
 	markets, _ := codexTable(p.effective, "marketplaces")
-	entries, ok := markets["allowed_sources"].([]any)
-	if !ok {
-		if _, present := markets["allowed_sources"]; present {
-			p.fail("policy_unevaluated")
-			return false
-		}
-		return true
+	entries, ok := codexTable(markets, "allowed_sources")
+	if !ok && markets["allowed_sources"] != nil {
+		p.fail("policy_unevaluated")
+		return false
 	}
 	unknown := false
 	for _, entry := range entries {
-		allowed := ""
-		switch value := entry.(type) {
-		case string:
-			allowed = value
-		case map[string]any:
-			for _, key := range []string{"source", "url", "repo"} {
-				if text, ok := value[key].(string); ok {
-					allowed = text
-				}
-			}
-		}
-		if allowed == "" {
-			unknown = true
-			continue
-		}
-		if codexMarketSource(allowed) == codexMarketSource(source) {
+		switch codexMarketplaceMatch(entry, source) {
+		case codexMatchYes:
 			return false
+		case codexMatchUnknown:
+			unknown = true
 		}
 	}
 	if unknown {
 		p.fail("policy_unevaluated")
-		return false
 	}
-	return true
+	return !unknown
 }
 
-// codexMarketSource normalizes a Git or path source for comparison only.
-func codexMarketSource(source string) string {
-	source = strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(source), "/"), ".git")
-	for _, prefix := range []string{"https://", "git+https://", "ssh://git@", "git@"} {
-		if strings.HasPrefix(source, prefix) {
-			return strings.ToLower(strings.Replace(strings.TrimPrefix(source, prefix), ":", "/", 1))
+func codexMarketplaceMatch(entry any, source codexMarketplace) codexMatch {
+	rule, _ := entry.(map[string]any)
+	switch rule["source"] {
+	case "git":
+		raw, _ := rule["url"].(string)
+		repository := codexGitRepository(raw)
+		ref, hasRef := rule["ref"].(string)
+		if repository == "" || (rule["ref"] != nil && !hasRef) {
+			return codexMatchUnknown
+		}
+		if source.Type != "git" || (hasRef && ref != source.Ref) {
+			return codexMatchNo
+		}
+		configured := codexGitRepository(source.Source)
+		if configured == "" {
+			return codexMatchUnknown
+		}
+		if repository == configured {
+			return codexMatchYes
+		}
+	case "local":
+		path, _ := rule["path"].(string)
+		if !filepath.IsAbs(path) {
+			return codexMatchUnknown
+		}
+		if source.Type == "local" {
+			if !filepath.IsAbs(source.Source) {
+				return codexMatchUnknown
+			}
+			if filepath.Clean(path) == filepath.Clean(source.Source) {
+				return codexMatchYes
+			}
+		}
+	case "host_pattern":
+		pattern, _ := rule["host_pattern"].(string)
+		if pattern == "" || len(pattern) > 1024 {
+			return codexMatchUnknown
+		}
+		compiled, err := regexp.Compile(`\A(?:` + pattern + `)\z`)
+		if err != nil {
+			return codexMatchUnknown
+		}
+		if source.Type == "git" {
+			host, _, ok := strings.Cut(codexGitRepository(source.Source), "/")
+			if !ok {
+				return codexMatchUnknown
+			}
+			if compiled.MatchString(host) {
+				return codexMatchYes
+			}
+		}
+	default:
+		return codexMatchUnknown
+	}
+	return codexMatchNo
+}
+
+// Compare Git repository identities without changing case in the repository path.
+func codexGitRepository(source string) string {
+	source = strings.TrimPrefix(strings.TrimSpace(source), "git+")
+	if hostPath, ok := strings.CutPrefix(source, "git@"); ok && !strings.Contains(source, "://") {
+		host, path, ok := strings.Cut(hostPath, ":")
+		if ok {
+			source = "ssh://git@" + host + "/" + path
 		}
 	}
-	return source
+	parsed, err := url.Parse(source)
+	if err != nil || parsed.Host == "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return ""
+	}
+	switch parsed.Scheme {
+	case "https", "http", "ssh", "git":
+	default:
+		return ""
+	}
+	path := strings.TrimSuffix(strings.Trim(parsed.EscapedPath(), "/"), ".git")
+	if path == "" {
+		return ""
+	}
+	return strings.ToLower(parsed.Host) + "/" + path
 }
 
 var codexBlockWords = map[string]string{

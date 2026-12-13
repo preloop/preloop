@@ -195,7 +195,7 @@ class ExtensionMetadata(BaseModel):
     )
     source_kind: SourceKind
     source_ref_hash: str | None = Field(default=None, pattern=HASH_PATTERN)
-    scope: Literal["user", "project"]
+    scope: Literal["user", "project", "managed"]
     project_ref_hash: str | None = Field(default=None, pattern=HASH_PATTERN)
     load_state: Literal["installed_but_not_loaded"] | None = None
     enabled: Literal["true", "false", "unknown"] = "unknown"
@@ -259,14 +259,10 @@ class ExtensionMetadata(BaseModel):
     @model_validator(mode="after")
     def consistent_scope(self) -> "ExtensionMetadata":
         """Do not alias projects or accept ambiguous hook aggregates."""
-        if self.load_state and self.kind not in {"hook", "mcp_server", "plugin"}:
-            raise ValueError(
-                "Policy load state applies only to hooks, MCP servers and plugins"
-            )
+        if self.scope == "managed" and self.kind not in {"hook", "mcp_server"}:
+            raise ValueError("Managed scope applies only to hooks and MCP servers")
         if (self.scope == "project") != (self.project_ref_hash is not None):
-            raise ValueError(
-                "Project scope requires a project hash; user scope forbids it"
-            )
+            raise ValueError("Only project scope requires a project hash")
         if self.content_hash_status != "ok" and self.content_hash is not None:
             raise ValueError("A bounded or unreadable extension has no content hash")
         if self.kind == "hook" and (self.event is None or self.count is None):
@@ -455,8 +451,11 @@ class DiscoveredExtensionSummary(BaseModel):
     version: str | None
     source_kind: SourceKind
     source_ref_hash: str | None
-    scope: Literal["user", "project"]
+    scope: Literal["user", "project", "managed"]
     project_ref_hash: str | None
+    load_state: Literal["installed_but_not_loaded"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     enabled: Literal["true", "false", "unknown"]
     present: bool
     first_seen_at: datetime
@@ -487,7 +486,7 @@ class ContentHashBucket(BaseModel):
     status: ContentHashStatus = "ok"
     device_count: int
     pinned: bool
-    scopes: list[Literal["user", "project"]] = Field(default_factory=list)
+    scopes: list[Literal["user", "project", "managed"]] = Field(default_factory=list)
 
 
 class ExtensionAggregate(BaseModel):

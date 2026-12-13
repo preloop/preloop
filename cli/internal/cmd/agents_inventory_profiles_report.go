@@ -147,7 +147,7 @@ func sendAllUsersInventory(w io.Writer, deviceRefs ...string) error {
 	if len(deviceRefs) > 0 {
 		deviceRef = deviceRefs[0]
 	}
-	report, scan, err := collectDiscoveryInventoryReport(salt, deviceRef, true)
+	report, scan, err := collectDiscoveryInventoryReport(salt, deviceRef, client.BaseURL(), true)
 	if err != nil {
 		return err
 	}
@@ -169,7 +169,7 @@ func sendAllUsersInventory(w io.Writer, deviceRefs ...string) error {
 // collectDiscoveryInventoryReport is the read-only collector shared by manual
 // profile reporting and scheduled runner reports. It never resolves credentials
 // or invokes the onboarding command, even when confirmation is enabled.
-func collectDiscoveryInventoryReport(salt, deviceRef string, allUsers bool, projects ...string) (discoveryReportRequest, inventoryEnvelope, error) {
+func collectDiscoveryInventoryReport(salt, deviceRef, preloopURL string, allUsers bool, projects ...string) (discoveryReportRequest, inventoryEnvelope, error) {
 	var machineID string
 	var err error
 	if allUsers {
@@ -194,6 +194,7 @@ func collectDiscoveryInventoryReport(salt, deviceRef string, allUsers bool, proj
 	if err != nil {
 		return discoveryReportRequest{}, inventoryEnvelope{}, err
 	}
+	deps.PreloopHost = codexPreloopHost(preloopURL)
 	var scan inventoryEnvelope
 	if allUsers {
 		scan = collectAllUsersInventory(deps, inventoryProfiles, salt, workstationFingerprint(salt, machineID))
@@ -228,6 +229,7 @@ func collectDiscoveryInventoryReport(salt, deviceRef string, allUsers bool, proj
 	if allUsers {
 		appendManagedConfigurationEvidence(&report, salt, inventoryProbes.GOOS, readManagedInventoryConfig)
 	}
+	appendCodexManagedConfigurationEvidence(report.Evidence, salt, scan)
 	if !allUsers {
 		report.ReplacesWorkstationID = replacedWorkstationID(machineID)
 	}

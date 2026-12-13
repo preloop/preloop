@@ -763,7 +763,7 @@ def test_schema_seven_claude_org_plugin_status() -> None:
 def _codex_policy_app() -> dict[str, object]:
     """A Codex application carrying the managed policy and a blocked plugin."""
     return {
-        "agent_kind": "codex_cli",
+        "agent_kind": "codex",
         "config_path_hash": "b" * 64,
         "completeness": "complete",
         "extensions": [
@@ -839,7 +839,7 @@ def test_codex_managed_policy_absent_is_dropped() -> None:
     codex_managed_policy key is written; no_claim=none beyond protects.
     """
     app = {
-        "agent_kind": "codex_cli",
+        "agent_kind": "codex",
         "config_path_hash": "b" * 64,
         "completeness": "complete",
         "extensions": [],

@@ -32,11 +32,12 @@ func inventoryTestDependencies(t *testing.T, home string) inventoryProbeDependen
 			}
 			return os.Stat(path)
 		},
-		ReadFile: os.ReadFile,
-		LookPath: func(string) (string, error) { return "", exec.ErrNotFound },
-		Glob:     filepath.Glob,
-		Now:      func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.FixedZone("fixture", 3600)) },
-		GOOS:     "darwin",
+		ReadFile:   os.ReadFile,
+		LookPath:   func(string) (string, error) { return "", exec.ErrNotFound },
+		Glob:       filepath.Glob,
+		Now:        func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.FixedZone("fixture", 3600)) },
+		GOOS:       "darwin",
+		CodexPaths: func(string) codexPolicyPaths { return codexPolicyPaths{} },
 	}
 }
 
@@ -311,9 +312,15 @@ func resetInventoryCommand(t *testing.T) {
 	})
 }
 
+// protects=offline inventory inspects confined Codex managed files without
+// network, writes, process execution or keychain access;
+// fails_when=the managed hook is absent, any external side effect occurs or
+// a fixture path or credential appears in the inventory;
+// no_claim=temporary files and transport/credential spies stand in for the device.
 func TestInventoryCommandIsOfflineWithAuthenticatedTelemetryEnabledFixture(t *testing.T) {
 	resetInventoryCommand(t)
-	home := t.TempDir()
+	fixture := newCodexFixture(t)
+	home := fixture.home
 	testenv.SetHome(t, home)
 	t.Setenv("PRELOOP_DISABLE_TELEMETRY", "false") // Transport is a spy; no telemetry can leave the process.
 	t.Setenv("PRELOOP_TOKEN", "synthetic-token")
@@ -330,9 +337,13 @@ func TestInventoryCommandIsOfflineWithAuthenticatedTelemetryEnabledFixture(t *te
 	if err := os.Chmod(script, 0700); err != nil {
 		t.Fatal(err)
 	}
+	fixture.write(fixture.paths.Requirements, "allow_managed_hooks_only = true")
+	fixture.write(fixture.paths.Hooks, fmt.Sprintf(`{"hooks":{"PreToolUse":[{"hooks":[{"command":%q}]}]}}`, script))
 	before := inventorySnapshot(t, home)
+	systemBefore := inventorySnapshot(t, fixture.root)
 	originalDeps := inventoryProbes
 	inventoryProbes = inventoryTestDependencies(t, home)
+	inventoryProbes.CodexPaths = func(string) codexPolicyPaths { return fixture.paths }
 	readCalls := 0
 	inventoryProbes.ReadFile = func(path string) ([]byte, error) {
 		readCalls++
@@ -342,7 +353,7 @@ func TestInventoryCommandIsOfflineWithAuthenticatedTelemetryEnabledFixture(t *te
 		return os.ReadFile(path)
 	}
 	inventoryProbes.LookPath = func(command string) (string, error) {
-		if command == "cursor" {
+		if command == "cursor" || command == "codex" {
 			return script, nil
 		}
 		return "", exec.ErrNotFound
@@ -379,6 +390,9 @@ func TestInventoryCommandIsOfflineWithAuthenticatedTelemetryEnabledFixture(t *te
 	if after := inventorySnapshot(t, home); !reflect.DeepEqual(before, after) {
 		t.Fatalf("inventory wrote files: before=%v after=%v", before, after)
 	}
+	if !reflect.DeepEqual(systemBefore, inventorySnapshot(t, fixture.root)) {
+		t.Fatal("inventory wrote to the managed policy root")
+	}
 	if diagnostics.Len() != 0 {
 		t.Fatalf("unexpected diagnostics %s", diagnostics.String())
 	}
@@ -390,6 +404,17 @@ func TestInventoryCommandIsOfflineWithAuthenticatedTelemetryEnabledFixture(t *te
 	var envelope inventoryEnvelope
 	if err := json.Unmarshal(output.Bytes(), &envelope); err != nil {
 		t.Fatal(err)
+	}
+	found := false
+	for _, app := range envelope.Apps {
+		if app.AppID == "codex-cli" && app.CodexManagedPolicy != nil {
+			found = app.CodexManagedPolicy.Cloud == codexCloudNotInspected &&
+				len(app.Extensions) == 1 && app.Extensions[0].Scope == "managed" &&
+				app.Extensions[0].Event == "PreToolUse" && app.Extensions[0].LoadState == ""
+		}
+	}
+	if !found {
+		t.Fatal("offline inventory did not report the managed Codex hook and cloud limit")
 	}
 	if envelope.Schema != "preloop.inventory.v4" {
 		t.Fatalf("bad inventory %s", output.String())

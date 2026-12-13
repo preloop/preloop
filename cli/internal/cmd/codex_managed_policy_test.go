@@ -9,6 +9,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/preloop/preloop/cli/internal/api"
 )
 
 // Every test states its card: protects / fails_when / no_claim. Fixture
@@ -121,19 +124,19 @@ func TestCodexPolicyMCPAllowlistMarksUnlistedServer(t *testing.T) {
 // protects=each documented identity form admits a matching server and blocks
 // a non-matching one, and an empty table blocks all; fails_when=a form is
 // evaluated loosely (prefix as exact, unanchored regex, unordered args);
-// no_claim=the entry shapes follow the issue text, not a live Codex run.
+// no_claim=vendor-documented matcher fixtures stand in for a live Codex run.
 func TestCodexPolicyMCPIdentityForms(t *testing.T) {
 	cases := []struct {
 		name, entry string
 		match, miss MCPDef
 	}{
 		{"string command", `identity = { command = "docs-mcp" }`, MCPDef{Command: "docs-mcp"}, MCPDef{Command: "other-mcp"}},
-		{"structured exact", `identity = { command = { executable = "npx", args = [{ exact = "-y" }, { exact = "docs-mcp" }] } }`, MCPDef{Command: "npx", Args: []string{"-y", "docs-mcp"}}, MCPDef{Command: "npx", Args: []string{"docs-mcp", "-y"}}},
-		{"structured prefix", `identity = { command = { executable = "npx", args = [{ prefix = "@example/" }] } }`, MCPDef{Command: "npx", Args: []string{"@example/docs"}}, MCPDef{Command: "npx", Args: []string{"@other/docs"}}},
-		{"structured regex", `identity = { command = { executable = "npx", args = [{ regex = "docs-v[0-9]+" }] } }`, MCPDef{Command: "npx", Args: []string{"docs-v2"}}, MCPDef{Command: "npx", Args: []string{"docs-v2-evil"}}},
+		{"structured exact", `identity = { command = { executable = "npx", args = [{ match = "exact", value = "-y" }, { match = "exact", value = "docs-mcp" }] } }`, MCPDef{Command: "npx", Args: []string{"-y", "docs-mcp"}}, MCPDef{Command: "npx", Args: []string{"docs-mcp", "-y"}}},
+		{"structured prefix", `identity = { command = { executable = "npx", args = [{ match = "prefix", value = "@example/" }] } }`, MCPDef{Command: "npx", Args: []string{"@example/docs"}}, MCPDef{Command: "npx", Args: []string{"@other/docs"}}},
+		{"structured regex", `identity = { command = { executable = "npx", args = [{ match = "regex", expression = "docs-v[0-9]+" }] } }`, MCPDef{Command: "npx", Args: []string{"docs-v2"}}, MCPDef{Command: "npx", Args: []string{"docs-v2-evil"}}},
 		{"url string", `identity = { url = "https://mcp.example.com/v1" }`, MCPDef{URL: "https://mcp.example.com/v1"}, MCPDef{URL: "https://mcp.example.com/v2"}},
-		{"url prefix", `identity = { url = { prefix = "https://mcp.example.com/" } }`, MCPDef{URL: "https://mcp.example.com/v1"}, MCPDef{URL: "https://mcp.example.net/v1"}},
-		{"url regex", `identity = { url = { regex = "https://[a-z]+\\.example\\.com/v1" } }`, MCPDef{URL: "https://mcp.example.com/v1"}, MCPDef{URL: "https://mcp.example.com.evil.test/v1"}},
+		{"url prefix", `identity = { url = { match = "prefix", value = "https://mcp.example.com/" } }`, MCPDef{URL: "https://mcp.example.com/v1"}, MCPDef{URL: "https://mcp.example.net/v1"}},
+		{"url regex", `identity = { url = { match = "regex", expression = "https://[a-z]+\\.example\\.com/v1" } }`, MCPDef{URL: "https://mcp.example.com/v1"}, MCPDef{URL: "https://mcp.example.com.evil.test/v1"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -169,76 +172,99 @@ func TestCodexPolicyMCPIdentityForms(t *testing.T) {
 	})
 }
 
-// protects=managed-hooks-only marks a user hook and spares managed scope, and
-// features.hooks=false marks every scope; fails_when=a user hook stays
-// unmarked or a managed hook is marked under hooks-only; no_claim=the project
-// and managed scopes are checked at the predicate, because the collector does
-// not yet enumerate Codex project hooks or managed-layer hooks.
+// protects=the collector marks user and project hooks under managed-only,
+// then marks all observed hook scopes under hooks-off;
+// fails_when=an expected hook is absent or has the wrong load state;
+// no_claim=synthetic hook files are inspected without running the hook.
 func TestCodexPolicyHookBlocks(t *testing.T) {
 	f := newCodexFixture(t)
-	f.user(".codex/hooks.json", `{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"/usr/local/bin/audit-fixture"}]}]}}`)
-	f.write(f.paths.Requirements, "allow_managed_hooks_only = true\n")
-	p := f.policy("")
-	if got := codexLoadStates(f.scan(p), "hook")["user:PreToolUse"]; got != excludedByOrg {
-		t.Fatalf("user hook load_state = %q", got)
-	}
-	if !p.excludesHook("user") || !p.excludesHook("project") || p.excludesHook("managed") {
-		t.Fatal("managed-hooks-only scope predicate is wrong")
-	}
-	if !slices.Contains(p.Blocks, codexBlockHooksOnly) || slices.Contains(p.Blocks, codexBlockHooksOff) {
-		t.Fatalf("blocks = %v", p.Blocks)
-	}
-	f.write(f.paths.Requirements, "[features]\nhooks = false\n")
-	p = f.policy("")
-	if got := codexLoadStates(f.scan(p), "hook")["user:PreToolUse"]; got != excludedByOrg {
-		t.Fatalf("user hook load_state with hooks off = %q", got)
-	}
-	if !p.excludesHook("user") || !p.excludesHook("project") || !p.excludesHook("managed") {
-		t.Fatal("features.hooks=false must mark every scope")
-	}
-	if !slices.Equal(p.Blocks, []string{codexBlockHooksOff}) || !slices.Equal(p.Keys, []string{"features.hooks"}) {
-		t.Fatalf("blocks=%v keys=%v", p.Blocks, p.Keys)
-	}
-	if got := codexLoadStates(f.scan(nil), "hook")["user:PreToolUse"]; got != "" {
-		t.Fatalf("no policy must not mark hooks, got %q", got)
+	const body = `{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"/usr/local/bin/audit-fixture"}]}]}}`
+	f.user(".codex/hooks.json", body)
+	project := filepath.Join(f.root, "project")
+	f.write(filepath.Join(project, ".codex", "hooks.json"), body)
+	f.write(f.paths.Hooks, body)
+	for _, test := range []struct {
+		name, requirements, block, managedState string
+	}{
+		{"managed hooks only", "allow_managed_hooks_only = true", codexBlockHooksOnly, ""},
+		{"hooks off", "[features]\nhooks = false", codexBlockHooksOff, excludedByOrg},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f.write(f.paths.Requirements, test.requirements)
+			p := f.policy("")
+			states := codexLoadStates(f.scan(p, project), "hook")
+			if len(states) != 3 || states["user:PreToolUse"] != excludedByOrg ||
+				states["project:PreToolUse"] != excludedByOrg || states["managed:PreToolUse"] != test.managedState {
+				t.Fatalf("hook states: %v", states)
+			}
+			if !slices.Equal(p.Blocks, []string{test.block}) {
+				t.Fatalf("blocks: %v", p.Blocks)
+			}
+		})
 	}
 }
 
-// protects=features.plugins=false marks every plugin, and a marketplace
-// restriction marks a source that is not listed while admitting a listed Git
-// source; fails_when=a listed source is marked or an unlisted one is not;
-// no_claim=the allowed_sources entry shape follows the issue text; an entry
-// the collector cannot read marks the policy partial instead.
+// protects=both cached plugins and their bundled entries reflect policy;
+// fails_when=features-off leaves a plugin or bundle loaded, the listed source
+// is blocked, or an unlisted source is admitted;
+// no_claim=synthetic cache entries and Git URLs, with no network fetch or load.
 func TestCodexPolicyPluginBlocks(t *testing.T) {
 	f := newCodexFixture(t)
+	for _, market := range []string{"listed", "unlisted"} {
+		path := ".codex/plugins/cache/" + market + "/" + market + "/1.0.0/"
+		f.user(path+".codex-plugin/plugin.json", `{"name":"`+market+`"}`)
+		f.user(path+"skills/review/SKILL.md", "---\nname: review\n---\nSynthetic skill")
+		f.user(path+"hooks/hooks.json", `{"hooks":{"Stop":[{"hooks":[{"command":"/opt/fixture/audit"}]}]}}`)
+	}
+	f.user(".codex/config.toml", `
+[marketplaces.listed]
+source_type = "git"
+source = "https://git.example.com/example/plugins"
+[marketplaces.unlisted]
+source_type = "git"
+source = "https://git.example.com/other/plugins"
+`)
 	f.write(f.paths.Requirements, "[features]\nplugins = false\n")
 	p := f.policy("")
-	if !p.pluginsOff() || !slices.Contains(p.Blocks, codexBlockPlugins) {
-		t.Fatalf("policy = %+v", p)
+	exts := f.scan(p)
+	if len(exts) != 6 || !slices.Contains(p.Blocks, codexBlockPlugins) {
+		t.Fatalf("expected both installed plugins and their bundled hooks and skills: %+v", exts)
 	}
-	scan := newExtensionScan(f.home, "codex-cli", "salt", false)
-	scan.codexPolicy = p
-	scan.add(inventoryExtension{Kind: "plugin", ID: "fixture", SourceKind: "marketplace", Scope: "user", Enabled: "true"})
-	if scan.extensions[0].LoadState != excludedByOrg {
-		t.Fatalf("plugin load_state = %q", scan.extensions[0].LoadState)
+	for _, ext := range exts {
+		if ext.LoadState != excludedByOrg {
+			t.Fatalf("features.plugins=false did not mark %s", ext.ID)
+		}
 	}
 
-	f.write(f.paths.Requirements, "[marketplaces]\nrestrict_to_allowed_sources = true\nallowed_sources = [\"https://git.example.com/acme/plugins.git\"]\n")
+	f.write(f.paths.Requirements, `
+[marketplaces]
+restrict_to_allowed_sources = true
+[marketplaces.allowed_sources.listed]
+source = "git"
+url = "https://git.example.com/example/plugins.git"
+`)
 	p = f.policy("")
-	if !slices.Contains(p.Blocks, codexBlockMarkets) {
-		t.Fatalf("blocks = %v", p.Blocks)
+	exts = f.scan(p)
+	if len(exts) != 6 || p.Incomplete || !slices.Contains(p.Blocks, codexBlockMarkets) {
+		t.Fatalf("marketplace policy incomplete or missing: %+v, extensions=%+v", p, exts)
 	}
-	if p.excludesPlugin("https://git.example.com/acme/plugins") {
-		t.Fatal("listed Git source was blocked")
+	for _, ext := range exts {
+		want := ""
+		if strings.HasPrefix(ext.ID, "unlisted") {
+			want = excludedByOrg
+		}
+		if ext.LoadState != want {
+			t.Fatalf("%s load_state: got %q want %q", ext.ID, ext.LoadState, want)
+		}
 	}
-	if !p.excludesPlugin("https://git.example.com/other/plugins.git") {
-		t.Fatal("unlisted source was admitted")
+	f.write(f.paths.Requirements, "allow_managed_hooks_only = true")
+	for _, ext := range f.scan(f.policy("")) {
+		if (ext.LoadState == excludedByOrg) != (ext.Kind == "hook") {
+			t.Fatalf("managed-hooks-only should block only the bundled hooks: %+v", ext)
+		}
 	}
-	if p.Incomplete {
-		t.Fatal("known sources must not mark the policy incomplete")
-	}
-	if p.excludesPlugin("") || !p.Incomplete {
-		t.Fatal("an unknown plugin source must mark the policy partial, not blocked")
+	if p.excludesPlugin(codexMarketplace{}) || !p.Incomplete {
+		t.Fatal("an unknown source must be marked partial")
 	}
 }
 
@@ -246,7 +272,7 @@ func TestCodexPolicyPluginBlocks(t *testing.T) {
 // table merge; fails_when=a lower layer wins, or a table from one layer
 // replaces the other's keys; no_claim=the cloud layer, which sits between
 // system and legacy, is not read; an XML plist stands in for the managed
-// preferences file (binary plists are refused, see the next test).
+// preferences file (binary plist decoding has its own fixture).
 func TestCodexPolicyLayerPrecedence(t *testing.T) {
 	f := newCodexFixture(t)
 	f.write(f.paths.Requirements, "allow_managed_hooks_only = true\nmodel_provider = \"system\"\n[mcp_servers.docs.identity]\ncommand = \"docs-mcp\"\n")
@@ -350,41 +376,153 @@ func TestCodexPolicyRefusals(t *testing.T) {
 	})
 }
 
-// protects=the serialized policy and local block carry fixed vocabulary only;
-// fails_when=a URL, header value, hook command, rule pattern, file path or a
-// key outside the fixed list appears; no_claim=covers the policy record, not
-// the extension list, whose redaction has its own tests.
+// protects=the full report sends the Codex safe vocabulary, managed extension
+// rows and one system context; fails_when=policy values, paths or private keys
+// leak through the wire DTO, the host is unwired or the cloud note disappears;
+// no_claim=fixture files and authenticated client stand in for live enrollment.
 func TestCodexPolicyReportCarriesNoValues(t *testing.T) {
 	f := newCodexFixture(t)
-	f.write(f.paths.Requirements, strings.Join([]string{
-		"model_provider = \"gw\"", "secret_setting = \"hunter2-fixture\"",
-		"[model_providers.gw]", "base_url = \"https://llm.example.net/v1\"",
-		"[model_providers.gw.http_headers]", "X-Fixture-Token = \"header-value-fixture\"",
-		"[mcp_servers.docs.identity]", "url = { regex = \"https://rule-pattern\\\\.example\\\\.com/.*\" }",
-		"[rules]", "prefix_rules = [\"rm-rf-fixture\"]",
-		"[hooks]", "PreToolUse = \"/opt/fixture/hook-command\"", "",
-	}, "\n"))
-	p := f.policy("")
-	data, err := json.Marshal(p)
+	f.write(f.paths.Requirements, `
+model_provider = "fixture"
+secret_setting = "private-setting"
+[mcp_servers.docs.identity]
+url = { match = "regex", expression = "https://rule-pattern[.]example[.]com/.*" }
+[rules]
+prefix_rules = ["fixture-policy-pattern"]
+`)
+	f.write(f.paths.Config, `
+[model_providers.fixture]
+base_url = "https://preloop.example.net/private-route"
+[model_providers.fixture.http_headers]
+X-Fixture-Token = "header-value-fixture"
+[mcp_servers.preloop]
+url = "https://preloop.example.net/private-mcp"
+`)
+	f.write(f.paths.Hooks, `{"hooks":{"PreToolUse":[{"hooks":[{"command":"/opt/fixture/preloop agents permission-hook --secret fixture-argument"}]}]}}`)
+	f.user(".codex/config.toml", `[mcp_servers.docs]
+url = "https://mcp.example.com/private-user-route"
+`)
+	deps := inventoryTestDependencies(t, f.home)
+	old := inventoryProbes
+	t.Cleanup(func() { inventoryProbes = old })
+	deps.CodexPaths = func(home string) codexPolicyPaths {
+		if home != f.home {
+			t.Fatalf("unexpected profile %q", home)
+		}
+		return f.paths
+	}
+	inventoryProbes = deps
+	client := api.NewClientWithToken("https://preloop.example.net:8443", "fixture")
+	report, _, err := collectDiscoveryInventoryReport("fixture-salt", "test-device", client.BaseURL(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Evidence.SchemaVersion != 8 || len(report.Evidence.Applications) != 2 || len(report.Candidates) != 1 {
+		t.Fatalf("report contexts: %+v", report.Evidence)
+	}
+	app := report.Evidence.Applications[0]
+	p := app.CodexManagedPolicy
+	system := report.Evidence.Applications[1]
+	if app.AgentKind != "codex" || p == nil || p.Provider != "preloop" || p.Incomplete || system.AgentKind != "codex" ||
+		system.ConfigScope != "managed_config" || system.ProfileRef != "" || system.Extensions != nil {
+		t.Fatalf("Codex applications: %+v", report.Evidence.Applications)
+	}
+	var managed int
+	for _, ext := range *app.Extensions {
+		if ext.Scope == "managed" {
+			managed++
+			if ext.LoadState != "" || ext.ContentHash == "" {
+				t.Fatalf("managed extension: %+v", ext)
+			}
+		}
+	}
+	if managed != 2 {
+		t.Fatalf("managed scope missing: %+v", *app.Extensions)
+	}
+	if len(reportedContentPairs(report)) != 0 {
+		t.Fatal("managed policy definitions must remain metadata-only")
+	}
+	data, err := json.Marshal(report)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var review bytes.Buffer
 	writeCodexManagedPolicy(&review, p)
-	for _, text := range []string{string(data), review.String()} {
-		for _, leak := range []string{"example.net", "example.com", "hunter2", "header-value", "rule-pattern", "rm-rf", "hook-command", "secret_setting", "X-Fixture", f.root, "/etc/codex", "prefix_rules"} {
-			if strings.Contains(text, leak) {
-				t.Fatalf("%q leaked into %s", leak, text)
+	for _, output := range []string{string(data), review.String()} {
+		for _, leak := range []string{"https://", "private-route", "private-mcp", "private-user-route", "private-setting", "header-value", "fixture-policy-pattern", "fixture-argument", "rule-pattern", "secret_setting", "X-Fixture", f.root, f.home, "/opt/fixture", "/etc/codex", "prefix_rules"} {
+			if strings.Contains(output, leak) {
+				t.Fatalf("%q leaked into report or local policy summary", leak)
 			}
 		}
 	}
-	for _, key := range p.Keys {
-		if !slices.Contains(codexPolicyKeys, key) {
-			t.Fatalf("key %q is outside the fixed list", key)
-		}
+	if !slices.Equal(p.Keys, []string{"model_provider", "mcp_servers", "rules"}) ||
+		!strings.Contains(string(data), `"cloud":"not_inspected"`) ||
+		!strings.Contains(review.String(), "Workspace (cloud) policy is not inspected on the device") {
+		t.Fatalf("policy fields: %+v, review: %s", p, review.String())
 	}
-	if !strings.Contains(string(data), `"cloud":"not_inspected"`) || !strings.Contains(review.String(), "Workspace (cloud) policy is not inspected on the device") {
-		t.Fatalf("cloud limit missing: %s\n%s", data, review.String())
+}
+
+type codexSchema7Client struct {
+	attempts int
+	stored   []byte
+}
+
+func (c *codexSchema7Client) Post(_ string, body any, response any) error {
+	c.attempts++
+	report := body.(discoveryReportRequest)
+	if report.Evidence.SchemaVersion > 7 {
+		return &api.APIError{StatusCode: 422, Body: `{"detail":[{"loc":["body","evidence","schema_version"],"input":8,"type":"literal_error"}]}`}
+	}
+	var err error
+	c.stored, err = json.Marshal(report)
+	if err == nil {
+		response.(*discoveryReportResponse).Received = len(report.Candidates)
+	}
+	return err
+}
+
+// protects=schema 7 receives the two candidates and retains Claude's org
+// policy and load state; fails_when=the compatibility retry fails, retains
+// any schema 8 Codex fields or mutates the original report;
+// no_claim=the transport is pinned to the schema 7 validation error.
+func TestCodexPolicySchema8Downgrade(t *testing.T) {
+	codex := []inventoryExtension{
+		{Kind: "plugin", ID: "review", Scope: "user", LoadState: excludedByOrg},
+		{Kind: "hook", ID: "Stop", Scope: "managed"},
+	}
+	claude := []inventoryExtension{{Kind: "hook", ID: "Stop", Scope: "user", LoadState: excludedByOrg}}
+	report := discoveryReportRequest{
+		Candidates: []discoveryReportCandidate{
+			{AgentKind: "codex", ConfigPathHash: "shared", Extensions: &codex},
+			{AgentKind: "claude_code", ConfigPathHash: "shared", Extensions: &claude},
+		},
+		Evidence: &inventoryReportEvidence{
+			SchemaVersion: 8,
+			StartedAt:     time.Unix(1, 0),
+			Applications: []inventoryReportApplication{
+				{AgentKind: "codex", ConfigPathHash: "shared", CodexManagedPolicy: &codexManagedPolicy{Cloud: codexCloudNotInspected}, Extensions: &codex},
+				{AgentKind: "claude_code", ConfigPathHash: "shared", ClaudeOrgPolicy: &claudeOrgPolicy{OrgPlugin: "present"}, Extensions: &claude},
+				{AgentKind: "codex", ConfigPathHash: "system", ConfigScope: "managed_config"},
+			},
+		},
+	}
+	client := &codexSchema7Client{}
+	var response discoveryReportResponse
+	if err := postInventoryReport(client, report, &response); err != nil {
+		t.Fatal(err)
+	}
+	got := string(client.stored)
+	if client.attempts != 2 || response.Received != 2 ||
+		!strings.Contains(got, `"schema_version":7`) ||
+		!strings.Contains(got, `"org_plugin":"present"`) ||
+		strings.Count(got, `"load_state":"installed_but_not_loaded"`) != 2 ||
+		strings.Count(got, `"id":"review"`) != 2 ||
+		strings.Contains(got, "codex_managed_policy") || strings.Contains(got, "managed_config") ||
+		strings.Contains(got, `"scope":"managed"`) {
+		t.Fatalf("old fixture stored unexpected report: %s", got)
+	}
+	if report.Evidence.Applications[0].CodexManagedPolicy == nil || len(codex) != 2 || codex[0].LoadState == "" {
+		t.Fatal("retry changed the original report")
 	}
 }
 
@@ -393,7 +531,7 @@ func TestCodexPolicyReportCarriesNoValues(t *testing.T) {
 // no_claim=does not prove the vendor still reads these paths.
 func TestCodexManagedPolicyPaths(t *testing.T) {
 	darwin := codexManagedPolicyPaths("darwin", "/Users/jane", "jane")
-	if darwin.Requirements != "/etc/codex/requirements.toml" || darwin.Legacy != "/etc/codex/managed_config.toml" || len(darwin.Plists) != 2 || darwin.Plists[1] != "/Library/Managed Preferences/jane/com.openai.codex.plist" {
+	if darwin.Requirements != "/private/etc/codex/requirements.toml" || darwin.Legacy != "/private/etc/codex/managed_config.toml" || len(darwin.Plists) != 2 || darwin.Plists[1] != "/Library/Managed Preferences/jane/com.openai.codex.plist" {
 		t.Fatalf("darwin = %+v", darwin)
 	}
 	if linux := codexManagedPolicyPaths("linux", "/home/jane", "jane"); len(linux.Plists) != 0 || linux.Hooks != "/etc/codex/hooks.json" {
@@ -406,5 +544,98 @@ func TestCodexManagedPolicyPaths(t *testing.T) {
 	windows := codexManagedPolicyPaths("windows", `C:\Users\jane`, "jane")
 	if !strings.Contains(windows.Requirements, "OpenAI") || !strings.HasSuffix(windows.Legacy, "managed_config.toml") || len(windows.Plists) != 0 {
 		t.Fatalf("windows = %+v", windows)
+	}
+}
+
+// protects=the collector reads binary system managed preferences without spawning a process;
+// fails_when=the decoded requirement is missing or the policy is partial;
+// no_claim=the fixture stands in for a macOS MDM payload.
+func TestCodexPolicyBinaryPlist(t *testing.T) {
+	f := newCodexFixture(t)
+	// Binary plist generated with Python's plistlib, including a string
+	// requirement, a data config and an unrelated nested preference.
+	data, err := base64.StdEncoding.DecodeString(
+		"YnBsaXN0MDDTAQIDBAUGXxASY29uZmlnX3RvbWxfYmFzZTY0XxAYcmVxdWlyZW1lbnRzX3RvbWxfYmFzZTY0WXVucmVsYXRlZE8QEm1vZGVsID0gJ2ZpeHR1cmUnCl8QLFlXeHNiM2RmYldGdVlXZGxaRjlvYjI5cmMxOXZibXg1SUQwZ2RISjFaUW890QcIVGxpc3SiCQoQAFdmaXh0dXJlCA8kP0lejZCVmJoAAAAAAAABAQAAAAAAAAALAAAAAAAAAAAAAAAAAAAAog==",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write(f.paths.Plists[0], string(data))
+	p := f.policy("")
+	if p.Incomplete || !p.managedHooksOnly() || !slices.Equal(p.Sources, []string{codexSourceMDMReqs, codexSourceMDMConfig}) {
+		t.Fatalf("binary policy: %+v", p)
+	}
+}
+
+// protects=the discover command renders the managed policy in text and JSON;
+// fails_when=the normal discovery path drops the policy or exposes its values;
+// no_claim=synthetic home, local policy files and a mocked discovery endpoint.
+func TestCodexPolicyDiscoverCommand(t *testing.T) {
+	codexSpec := specByName(t, "Codex CLI")
+	setupDiscoveryHome(t)
+	f := newCodexFixture(t)
+	f.user(".codex/config.toml", `model = "fixture"`)
+	f.write(f.paths.Requirements, `
+model_provider = "preloop"
+[model_providers.preloop]
+name = "Preloop"
+base_url = "https://preloop.example.com/openai/v1"
+wire_api = "responses"
+requires_openai_auth = true
+supports_websockets = false
+[model_providers.preloop.http_headers]
+X-Preloop-ChatGPT-Workspace = "fixture-private-header"
+
+[mcp_servers.preloop]
+identity = { url = "https://preloop.example.com/mcp/v1" }
+`)
+	deps := inventoryTestDependencies(t, f.home)
+	deps.CodexPaths = func(string) codexPolicyPaths { return f.paths }
+	old := inventoryProbes
+	t.Cleanup(func() { inventoryProbes = old })
+	inventoryProbes = deps
+	agentSpecs = []agentSpec{codexSpec}
+	codexKeychainPresenceProbe = func() bool { return false }
+	server, _ := newDiscoveryServer(t)
+	useDiscoveryServer(t, server.URL)
+	cmd := newDiscoverTestCmd(t, "--no-onboard-prompt")
+	out := captureStdout(t, func() error { return runAgentsDiscover(cmd, nil) })
+	note := "Workspace (cloud) policy is not inspected on the device"
+	for _, want := range []string{"Codex CLI", "Managed policy", "Routed through Preloop by policy: yes", note, "MCP allowlist"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("discover output missing %q", want)
+		}
+	}
+	jsonCmd := newDiscoverTestCmd(t, "--json")
+	var jsonOutput bytes.Buffer
+	jsonCmd.SetOut(&jsonOutput)
+	if err := runAgentsDiscover(jsonCmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{out, jsonOutput.String()} {
+		if strings.Contains(raw, "fixture-private-header") || strings.Contains(raw, "preloop.example.com") {
+			t.Fatal("local policy output contained a protected value")
+		}
+	}
+	var rows []discoveryJSON
+	if err := json.Unmarshal(jsonOutput.Bytes(), &rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].CodexManagedPolicy == nil ||
+		rows[0].CodexManagedPolicy.Provider != "preloop" ||
+		rows[0].CodexManagedPolicy.Cloud != codexCloudNotInspected {
+		t.Fatalf("unexpected safe discovery rows: %s", &jsonOutput)
+	}
+
+	// The initial command showed the same agent row with no managed policy
+	// details. Keep the equivalent synthetic CLI comparison free of paths.
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "Codex CLI") || strings.HasPrefix(line, "  Managed policy") ||
+			strings.HasPrefix(line, "    Sources:") || strings.HasPrefix(line, "    Blocks:") ||
+			strings.HasPrefix(line, "    Routed through") || strings.HasPrefix(line, "    Workspace (cloud)") {
+			if !strings.Contains(line, f.home) {
+				t.Log(line)
+			}
+		}
 	}
 }

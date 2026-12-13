@@ -76,6 +76,7 @@ func addDiscoveryExtensions(report *discoveryReportRequest, salt, home string, d
 			evidence.Profiles[0].ErrorCode = "probe_incomplete"
 		}
 	}
+	appendCodexManagedConfigurationEvidence(evidence, salt, scan)
 	report.Evidence = evidence
 	return nil
 }
@@ -204,43 +205,7 @@ func postInventoryReport(client inventoryReportClient, report discoveryReportReq
 		return err
 	}
 	if report.Evidence.SchemaVersion == 8 {
-		// A server from before the Codex managed policy: drop the policy and
-		// the load states it produced, then report at the Claude policy's
-		// schema so the rest of the inventory is still stored.
-		evidence := *report.Evidence
-		evidence.Applications = slices.Clone(evidence.Applications)
-		version := 5
-		stripped := map[string]bool{}
-		report.Candidates = slices.Clone(report.Candidates)
-		for i := range evidence.Applications {
-			app := &evidence.Applications[i]
-			version = max(version, claudeOrgPolicySchema(app.ClaudeOrgPolicy))
-			if app.CodexManagedPolicy == nil {
-				continue
-			}
-			app.CodexManagedPolicy = nil
-			stripped[app.ConfigPathHash] = true
-			if app.Extensions != nil {
-				cleared := slices.Clone(*app.Extensions)
-				for j := range cleared {
-					cleared[j].LoadState = ""
-				}
-				app.Extensions = &cleared
-			}
-		}
-		for i := range report.Candidates {
-			if !stripped[report.Candidates[i].ConfigPathHash] || report.Candidates[i].Extensions == nil {
-				continue
-			}
-			cleared := slices.Clone(*report.Candidates[i].Extensions)
-			for j := range cleared {
-				cleared[j].LoadState = ""
-			}
-			report.Candidates[i].Extensions = &cleared
-		}
-		evidence.SchemaVersion = version
-		report.Evidence = &evidence
-		return postInventoryReport(client, report, response)
+		return postInventoryReport(client, withoutCodexManagedPolicy(report), response)
 	}
 	if report.Evidence.SchemaVersion == 7 {
 		// A server from before org plugin status: keep the v6 policy summary.
@@ -456,4 +421,49 @@ func projectReportExtensions(report discoveryReportRequest, project func([]inven
 	}
 	report.Evidence = &evidence
 	return report, omitted
+}
+
+// withoutCodexManagedPolicy projects schema 8 reports onto an older schema.
+// Keep candidate and evidence lists identical and preserve Claude evidence.
+func withoutCodexManagedPolicy(report discoveryReportRequest) discoveryReportRequest {
+	evidence := *report.Evidence
+	evidence.Applications = slices.Clone(evidence.Applications)
+	evidence.SchemaVersion = 5
+	type context struct{ kind, hash string }
+	projected := map[context]*[]inventoryExtension{}
+	evidence.Applications = slices.DeleteFunc(evidence.Applications, func(app inventoryReportApplication) bool {
+		return app.AgentKind == "codex" && app.ConfigScope == "managed_config"
+	})
+	if !slices.ContainsFunc(evidence.Applications, func(app inventoryReportApplication) bool {
+		return app.ConfigScope == "managed_config"
+	}) {
+		evidence.ScanScope = slices.DeleteFunc(slices.Clone(evidence.ScanScope), func(scope string) bool { return scope == "managed_config" })
+		evidence.ScopeCompleteness = nil
+	}
+	for i := range evidence.Applications {
+		app := &evidence.Applications[i]
+		evidence.SchemaVersion = max(evidence.SchemaVersion, claudeOrgPolicySchema(app.ClaudeOrgPolicy))
+		if app.CodexManagedPolicy == nil {
+			continue
+		}
+		app.CodexManagedPolicy = nil
+		if app.Extensions != nil {
+			extensions := slices.DeleteFunc(slices.Clone(*app.Extensions), func(ext inventoryExtension) bool {
+				return ext.Scope == "managed"
+			})
+			for j := range extensions {
+				extensions[j].LoadState = ""
+			}
+			app.Extensions = &extensions
+			projected[context{app.AgentKind, app.ConfigPathHash}] = app.Extensions
+		}
+	}
+	report.Candidates = slices.Clone(report.Candidates)
+	for i, candidate := range report.Candidates {
+		if extensions, ok := projected[context{candidate.AgentKind, candidate.ConfigPathHash}]; ok {
+			report.Candidates[i].Extensions = extensions
+		}
+	}
+	report.Evidence = &evidence
+	return report
 }

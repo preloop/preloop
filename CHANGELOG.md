@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Codex CLI discovery shows readable managed policy, managed hooks and MCP
+  servers, blocked extensions, and the required provider. Device detail shows
+  these observations after a report and explains the cloud policy limit (#2858).
 - Usage rows for runner models record per-hop latency in
   `meta_data.runner_timings` (gateway dispatch, relay authorization, upstream
   headers, first byte and end, round trips).
