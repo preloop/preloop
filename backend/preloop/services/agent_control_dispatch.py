@@ -865,6 +865,8 @@ class SessionControlMode:
     kind: Optional[str] = None
     send_path: Optional[str] = None
     herdr_target: Optional[dict[str, str]] = None
+    # A shared daemon can steer a loaded TUI thread without owning its SDK session.
+    daemon_thread_id: Optional[str] = None
 
     @property
     def queued(self) -> bool:
@@ -884,6 +886,10 @@ class SessionControlMode:
                 description=self.reason or "Queued as the next prompt",
             )
         if self.mode == "command":
+            if self.daemon_thread_id:
+                return DeliveryPreview(
+                    state="delivered_now", description="Sends to the live Codex thread"
+                )
             if self.reason_code == "runner_away":
                 return DeliveryPreview(
                     state="resumes_session",
@@ -1004,6 +1010,40 @@ def native_session_id(session: Any) -> Optional[str]:
         if separator and native.startswith("ses_"):
             return native
     return source or None
+
+
+def live_codex_daemon_thread(
+    db: Session, agent: Any, session: Any, *, now: Optional[datetime] = None
+) -> Optional[str]:
+    """Return a live, connection-bound daemon target, never a resume grant."""
+    from preloop.services.agent_control_presence import control_heartbeat_is_fresh
+    from preloop.services.talk_capabilities import sidecar_features
+
+    if (
+        session.session_source_type != "codex"
+        or session.ended_at is not None
+        or getattr(session, "control_owned", None) is True
+        or (getattr(session, "terminal_location", None) or {}).get("multiplexer")
+        == "herdr"
+        or getattr(agent, "session_source_type", None) != "codex"
+        or getattr(agent, "control_session_mode", None) == "local"
+        or not getattr(agent, "control_connection_id", None)
+        or not getattr(agent, "runtime_session_id", None)
+        or str(agent.account_id) != str(session.account_id)
+        or not control_heartbeat_is_fresh(agent.control_last_heartbeat_at, now=now)
+    ):
+        return None
+    native = native_session_id(session)
+    reachable = agent.control_reachable_session_ids
+    if not native or not isinstance(reachable, list) or native not in reachable:
+        return None
+    features = sidecar_features(db, agent)
+    daemon = features.get("daemon_thread_ids")
+    if not isinstance(daemon, list) or native not in daemon:
+        return None
+    if native in (features.get("owned_session_ids") or []):
+        return None
+    return native
 
 
 def sidecar_owns_live_session(db: Session, agent: Any, session: Any) -> bool:
@@ -1235,6 +1275,16 @@ def resolve_session_control_mode(
     ):
         return SessionControlMode(
             "note", "herdr_unavailable", "The herdr pane has closed.", agent
+        )
+    daemon_thread = live_codex_daemon_thread(db, agent, session, now=now)
+    if (
+        daemon_thread
+        and agent.lifecycle_state == "active"
+        and (agent.agent_kind or agent.session_source_type) == "codex"
+        and agent_has_control_config(db, account_id=account_id, agent=agent)
+    ):
+        return SessionControlMode(
+            "command", None, None, agent, daemon_thread_id=daemon_thread
         )
     ownership_unavailable = None
     if (
