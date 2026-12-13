@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -484,10 +485,8 @@ func resolvePermissionDecision(source string, raw []byte, failOpen bool) hookDec
 	}
 	req.ApprovalRequestID = newApprovalRequestID()
 	deadline := permissionHookDeadline(cred)
-	stopNotice := startApprovalWaitNotice(baseURL, req, deadline)
 	resp, err := callPermissionCheck(baseURL, cred.Token, req, deadline)
-	stopNotice()
-	if err != nil && isPermissionCheckDeadline(err) && req.ApprovalRequestID != "" {
+	if err != nil && errors.Is(err, errPermissionWaitExpired) && req.ApprovalRequestID != "" {
 		return hookDeadlineDecision(baseURL, cred.Token, req.ApprovalRequestID, deadline)
 	}
 	if err != nil {
@@ -603,16 +602,6 @@ func newApprovalRequestID() string {
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
-}
-
-// isPermissionCheckDeadline reports whether the call ended on the hook's own
-// deadline, as opposed to a transport failure.
-func isPermissionCheckDeadline(err error) bool {
-	if errors.Is(err, context.DeadlineExceeded) {
-		return true
-	}
-	var networkError net.Error
-	return errors.As(err, &networkError) && networkError.Timeout()
 }
 
 // permissionHookDeadline is the hook's own wait deadline; tests shorten it.
@@ -1098,23 +1087,36 @@ func callPermissionCheck(
 	if err != nil {
 		return permissionCheckResponse{}, fmt.Errorf("failed to encode request: %w", err)
 	}
-	url := strings.TrimRight(baseURL, "/") + permissionCheckPath
-	httpReq, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
-	if err != nil {
-		return permissionCheckResponse{}, fmt.Errorf("failed to create request: %w", err)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "application/json")
-	version.SetClientIdentityHeaders(httpReq.Header)
-	httpReq.Header.Set("Authorization", "Bearer "+token)
-
 	if timeout <= 0 {
 		timeout = permissionCheckTimeoutFor(permissionHookCredential{})
 	}
-	client := &http.Client{Timeout: timeout}
-	resp, err := client.Do(httpReq)
-	if err != nil {
-		return permissionCheckResponse{}, fmt.Errorf("request failed: %w", permissionTransportError(err))
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	// A 307/308 redirect could otherwise replay the submitted POST.
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	endpoint := strings.TrimRight(baseURL, "/") + permissionCheckPath
+	var resp *http.Response
+	for attempt := 1; ; attempt++ {
+		var phase permissionAttempt
+		trace := phase.trace(func() func() { return startApprovalWaitNotice(baseURL, req, time.Until(deadline)) })
+		httpReq, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), http.MethodPost, endpoint, bytes.NewReader(body))
+		if err != nil {
+			return permissionCheckResponse{}, fmt.Errorf("failed to create request: %w", err)
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		httpReq.Header.Set("Accept", "application/json")
+		version.SetClientIdentityHeaders(httpReq.Header)
+		httpReq.Header.Set("Authorization", "Bearer "+token)
+		resp, err = client.Do(httpReq)
+		retry, err := phase.finish(ctx, attempt, err)
+		if retry && attempt == 1 {
+			continue
+		}
+		if err != nil {
+			return permissionCheckResponse{}, fmt.Errorf("request failed: %w", err)
+		}
+		break
 	}
 	defer resp.Body.Close() //nolint:errcheck
 

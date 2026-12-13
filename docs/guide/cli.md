@@ -300,6 +300,29 @@ servers. Reload Cursor after restoring its files.
 
 When an approval hook cannot reach Preloop, every tool call is refused, or it waits until the hook gives up. The agent cannot run a tool, so it cannot repair the hook.
 
+#### Diagnose a connection failure
+
+Check the executable in the agent's configured hook command. Onboarding can
+record an absolute path. Run that exact executable with `version` and compare
+it with `preloop version` in your shell.
+
+The CLI allows 10 seconds for a TLS handshake. If it times out before a
+connection is available to send the permission check, the CLI tries once
+more within the original request deadline. For example, a 300-second
+approval wait gives both attempts a shared 315-second HTTP budget.
+A connection timeout blocks the operation without expiring an approval.
+Increasing the approval wait does not extend the handshake timeout.
+
+To diagnose intermittent failures, set `PRELOOP_HOOK_TIMINGS=1` in the
+environment inherited by the hook. Each attempt writes phase durations
+to stderr. The fields measure DNS lookup, TCP connection, TLS handshake
+and time from sending the request to the first response byte. A dash
+means the phase was unobserved. An unfinished phase shows elapsed time
+when the attempt ended. Share only the timing lines, the UTC timestamp
+and the hook version. Remove the variable when finished.
+
+#### Temporarily pause approvals
+
 Run this in a normal terminal, outside the agent:
 
 ```bash
