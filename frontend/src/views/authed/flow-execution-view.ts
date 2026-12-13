@@ -99,6 +99,7 @@ import '../../components/execution-platform-review';
 import '../../components/flow-precheck-decision';
 import type { PrecheckDocument } from '../../utils/flow-precheck';
 import '../../components/execution-refinalize';
+import '../../components/run-investigation';
 import { hasPermission } from '../../permissions';
 import type { PlatformReviewRecord } from '../../utils/platform-review';
 import { getEvidenceStatus, type EvidenceStatus } from '../../records-api';
@@ -186,6 +187,7 @@ interface FlowExecution {
   trigger_event_details?: any;
   trigger_event_id?: string;
   agent_session_reference?: string;
+  runtime_session_id?: string | null;
   error_message?: string;
   queued_reason?: string | null;
   /**
@@ -792,6 +794,14 @@ export class FlowExecutionView extends LitElement {
         color: var(--sl-color-neutral-700);
         overflow-wrap: anywhere;
       }
+      .failure-link {
+        border: 0;
+        padding: 0;
+        background: none;
+        font: inherit;
+        cursor: pointer;
+        overflow-wrap: anywhere;
+      }
       .execution-tabs {
         margin-bottom: 16px;
       }
@@ -1261,6 +1271,9 @@ export class FlowExecutionView extends LitElement {
   @state()
   private timelineRowsShown = TIMELINE_ROWS_SHOWN;
 
+  /** Anchor an earlier window while reading evidence, even as live rows arrive. */
+  @state() private timelineEndKey?: string;
+
   /** Hook sessions and seat usage of a Copilot or Cursor host run. */
   @state()
   private hostSessions: HostExecSessionsResponse | null = null;
@@ -1416,6 +1429,7 @@ export class FlowExecutionView extends LitElement {
     this.realtimeRecoveryPending = false;
     this.nextRealtimeRecoveryAt = 0;
     this.timelineRowsShown = TIMELINE_ROWS_SHOWN;
+    this.timelineEndKey = undefined;
     this.metadataRevision++;
     this.observedAgentStart = undefined;
     window.clearTimeout(this.metadataRefreshTimer);
@@ -1497,6 +1511,7 @@ export class FlowExecutionView extends LitElement {
   private logIdentities = new Set<string>();
   private readonly LOG_WINDOW_SIZE = 1000;
   @state() private logWindowStart = 0;
+  @state() private canViewSessions = false;
   /** Whether the viewer may edit flows, which "Publish again" requires. */
   @state() private canEditFlows = false;
 
@@ -1504,6 +1519,9 @@ export class FlowExecutionView extends LitElement {
     super.connectedCallback();
     void getUserProfile()
       .then((profile) => {
+        this.canViewSessions =
+          !!profile &&
+          hasPermission(profile.permissions, 'view_runtime_sessions');
         this.canEditFlows = hasPermission(profile?.permissions, 'edit_flows');
       })
       .catch(() => {
@@ -3235,7 +3253,11 @@ export class FlowExecutionView extends LitElement {
     const url = new URL(window.location.href);
     if (url.searchParams.get('tab') !== tab) {
       url.searchParams.set('tab', tab);
-      window.history.replaceState({}, '', `${url.pathname}${url.search}`);
+      window.history.replaceState(
+        window.history.state,
+        '',
+        `${url.pathname}${url.search}${url.hash}`
+      );
     }
   }
 
@@ -3263,11 +3285,13 @@ export class FlowExecutionView extends LitElement {
   private toggleFollowLive() {
     this.followLive = !this.followLive;
     if (this.followLive) {
-      this.scrollTimelineToBottom();
+      this.jumpToLatest();
     }
   }
 
   private jumpToLatest() {
+    this.timelineEndKey = undefined;
+    this.timelineRowsShown = TIMELINE_ROWS_SHOWN;
     this.followLive = true;
     this.scrollTimelineToBottom();
   }
@@ -3558,7 +3582,11 @@ export class FlowExecutionView extends LitElement {
     if (item.kind === 'tool' && item.tool) {
       const tool = item.tool;
       return html`
-        <div class="timeline-row timeline-tool">
+        <div
+          class="timeline-row timeline-tool"
+          tabindex="-1"
+          data-tool-key=${tool.key}
+        >
           ${this.renderTimelineTime(row.timestamp)}
           <div class="timeline-body">
             <sl-details
@@ -3624,13 +3652,47 @@ export class FlowExecutionView extends LitElement {
     `;
   }
 
+  private async revealFailure(key: string): Promise<void> {
+    const rows = this.getTimelineRows();
+    const index = rows.findIndex(
+      (row) => row.kind === 'event' && row.item.tool?.key === key
+    );
+    if (index < 0) return;
+    this.timelineRowsShown = TIMELINE_ROWS_SHOWN;
+    const end = Math.max(
+      TIMELINE_ROWS_SHOWN,
+      index + Math.floor(TIMELINE_ROWS_SHOWN / 2)
+    );
+    this.timelineEndKey = end < rows.length ? rows[end - 1].key : undefined;
+    this.followLive = false;
+    this.expandedToolEntries.add(key);
+    this.activeTab = 'timeline';
+    this.rememberTab('timeline');
+    this.requestUpdate();
+    await this.updateComplete;
+    this.renderRoot
+      .querySelector<HTMLElement & { show(name: string): void }>(
+        '.execution-tabs'
+      )
+      ?.show('timeline');
+    const target = Array.from(
+      this.renderRoot.querySelectorAll<HTMLElement>('[data-tool-key]')
+    ).find((el) => el.dataset.toolKey === key);
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: 'center' });
+  }
+
   private renderTimelinePanel(running: boolean) {
     const rows = this.getTimelineRows();
     // The newest entries, oldest first. A long run is hundreds of rows, and
     // drawing all of them made the page tens of thousands of pixels tall
     // before anyone scrolled (#1586).
-    const hiddenRows = Math.max(0, rows.length - this.timelineRowsShown);
-    const visibleRows = hiddenRows > 0 ? rows.slice(hiddenRows) : rows;
+    const anchor = this.timelineEndKey
+      ? rows.findIndex((row) => row.key === this.timelineEndKey)
+      : -1;
+    const end = anchor < 0 ? rows.length : anchor + 1;
+    const hiddenRows = Math.max(0, end - this.timelineRowsShown);
+    const visibleRows = rows.slice(hiddenRows, end);
     const repeatedBilling = this.repeatedBillingKeys(visibleRows);
     // The first reads only. Status rows from the detail row can already be
     // showing, so this is a line under them, not a replacement for them.
@@ -3730,6 +3792,26 @@ export class FlowExecutionView extends LitElement {
                   (row) =>
                     this.renderTimelineRow(row, repeatedBilling.has(row.key))
                 )
+          }
+          ${
+            end < rows.length
+              ? html`<div class="load-previous">
+                  <sl-button
+                    size="small"
+                    data-testid="timeline-later"
+                    @click=${() => {
+                      const next = end + TIMELINE_ROWS_SHOWN;
+                      this.timelineEndKey =
+                        next < rows.length ? rows[next - 1].key : undefined;
+                      this.timelineRowsShown = TIMELINE_ROWS_SHOWN;
+                    }}
+                    >Show later entries</sl-button
+                  >
+                  <sl-button size="small" @click=${this.jumpToLatest}
+                    >Latest entries</sl-button
+                  >
+                </div>`
+              : nothing
           }
           ${
             timelineLoading
@@ -4290,11 +4372,15 @@ ${execution.resolved_input_prompt}</pre>
           data-testid="host-session"
           title=${types}
         >
-          <a
-            class="strip-link"
-            href="/console/runtime-sessions?query=${encodeURIComponent(id)}"
-            >${shortenIdentifier(id)}</a
-          >
+          ${
+            this.canViewSessions && session.runtime_session_id
+              ? html`<a
+                  class="strip-link"
+                  href=${'/console/runtime-sessions?sessionId=' + encodeURIComponent(session.runtime_session_id)}
+                  >${shortenIdentifier(id)}</a
+                >`
+              : shortenIdentifier(id)
+          }
           <span class="strip-note"
             >${session.source || ''} · ${session.event_count.toLocaleString()}
             hook
@@ -4314,12 +4400,13 @@ ${execution.resolved_input_prompt}</pre>
    */
   private renderSummaryStrip(execution: FlowExecution) {
     const toolEntries = this.getToolActivityEntries();
-    const failedTools = toolEntries.filter(
+    const failures = toolEntries.filter(
       (entry) =>
         entry.status === 'error' ||
         entry.status === 'failed' ||
         entry.status === 'refused'
-    ).length;
+    );
+    const firstFailure = failures[failures.length - 1];
     const toolCount = this.getTotalToolCallCount();
     const sessionReference = execution.agent_session_reference;
 
@@ -4515,8 +4602,15 @@ ${execution.resolved_input_prompt}</pre>
           <span class="strip-label">Tools</span>
           <span class="strip-value" data-testid="strip-tools">
             ${toolCount.toLocaleString()}${
-              failedTools > 0
-                ? html`<span class="strip-note">(${failedTools} failed)</span>`
+              firstFailure
+                ? html`<button
+                    type="button"
+                    class="strip-link failure-link"
+                    @click=${() => this.revealFailure(firstFailure.key)}
+                  >
+                    First failed tool · ${firstFailure.toolName}
+                    (${failures.length} failed)
+                  </button>`
                 : ''
             }
           </span>
@@ -4535,13 +4629,8 @@ ${execution.resolved_input_prompt}</pre>
           <span class="strip-value">
             ${
               sessionReference
-                ? html`<a
-                    class="strip-link"
-                    href="/console/runtime-sessions?query=${encodeURIComponent(
-                      execution.id
-                    )}"
-                    title=${sessionReference}
-                    >${shortenIdentifier(sessionReference)}</a
+                ? html`<span title=${sessionReference}
+                    >${shortenIdentifier(sessionReference)}</span
                   >`
                 : '-'
             }
@@ -4757,7 +4846,9 @@ ${execution.resolved_input_prompt}</pre>
             busy: this.isRetrying,
             onCancel: () => void this.stopExecution(),
             onRetry: () => void this.retryExecution(),
-          })}
+          }).filter(
+            (action) => action.id !== 'open-session' || this.canViewSessions
+          )}
         ></resource-actions>
         ${
           execution.native_review_recoverable && this.canEditFlows
@@ -4963,6 +5054,7 @@ ${execution.resolved_input_prompt}</pre>
               .execution=${execution}
             ></preloop-execution-continuation>
           </div>
+          ${this.canViewSessions ? html`<run-investigation .executionId=${execution.id}></run-investigation>` : nothing}
           ${this.renderPublishedPrs(execution)} ${this.renderHostSessions()}
           <!-- What this run delegated, and what that cost. Renders nothing
                for the overwhelming majority of runs, which delegate

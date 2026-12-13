@@ -322,6 +322,18 @@ is written to the audit log with the agent as the actor.
 Browser step screenshots are artifacts of kind `screenshot` too; see
 [Browser steps](browser-agents.md) for how the console shows them.
 
+### Return to a session
+
+Follow **Artifacts** from a run session row or a selected session to see
+files for that session. The URL keeps the session ID in `sessionId` when you
+switch between list and gallery or change filters. The optional `position`
+parameter keeps the session filters and reading position for the link back
+to the session. Private search text stays out of that parameter.
+
+Open a file to jump to its timeline entry, or choose **All sessions** to
+remove the session scope and return position while keeping your artifact
+filters.
+
 ## Searching across sessions
 
 `GET /api/v1/artifacts` lists the account's artifacts from every session,

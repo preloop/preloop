@@ -1396,6 +1396,7 @@ export interface GatewayUsageSearchParams extends GatewayUsageSummaryParams {
 }
 
 export interface RuntimeSessionListParams extends GatewayUsageSummaryParams {
+  flowExecutionId?: string;
   includeRelated?: boolean;
   sessionIds?: string[];
   workspaceId?: string;
@@ -1541,6 +1542,9 @@ function buildRuntimeSessionListQuery(
     queryParams.set('offset', String(params.offset));
   }
 
+  if (params.flowExecutionId) {
+    queryParams.set('flow_execution_id', params.flowExecutionId);
+  }
   if (params.includeRelated) queryParams.set('include_related', 'true');
   const queryString = queryParams.toString();
   return queryString ? `?${queryString}` : '';

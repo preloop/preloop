@@ -1768,6 +1768,13 @@ export class PreloopSessionObserver extends LitElement {
         ...normalizeObservedSessions([session, ...related_sessions]),
         ...this.observedSessions.filter((row) => row.id !== sessionId),
       ];
+      // Share the authorized pinned row with the account page without a
+      // second detail read when the linked session is outside its list.
+      if (this.scope === 'account') {
+        this.dispatchEvent(
+          new CustomEvent('pinned-session-loaded', { detail: session })
+        );
+      }
       await this.selectSession(sessionId);
     } catch {
       if (

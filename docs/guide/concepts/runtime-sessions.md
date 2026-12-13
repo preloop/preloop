@@ -120,6 +120,25 @@ Flow execution detail also includes a **Gateway Events** tab for execution-scope
 
 ---
 
+## Investigate a run
+
+On an execution, **Run sessions** lists the sessions linked to that run.
+Use the session ID to distinguish conversations with the same title. Open the
+session to read the conversation, or follow its agent or artifact link. In a
+selected session, **Related activity** links back to the run when available.
+The links you see depend on your permissions.
+
+Expand **Worker** on the run to read a supervised worker's outcome. Use
+**Show full summary** for long results. Expand **Spend** to load the model
+breakdown for that session. A session can span several runs, so its estimate
+can differ from the execution total.
+
+For a failed tool call, **First failed tool** jumps to the earliest recorded
+failure in the loaded timeline and expands its evidence. Use **Show later
+entries** or **Latest entries** to continue through a long run. You can also
+open the transcript, logs or an available report. Opening a session starts
+neither a chat nor a run.
+
 ## Following live work and decisions
 
 Talk, Conversation and Requests share a live activity line and inline approval
