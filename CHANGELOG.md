@@ -17,6 +17,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Webhook-triggered flows can require signed deliveries (#1415). Setting
+  `webhook_config.signing_secret` turns on HMAC-SHA256/512 verification of the
+  raw body, in a `timestamp` scheme compatible with Preloop's outbound event
+  webhooks or a raw `body` scheme. Failures return `401` and write a
+  `flow_webhook_rejected` audit row; a replayed delivery returns the first
+  execution with `"replayed": true`. `webhook_config.inputs` maps payload
+  paths to `{{inputs.<name>}}` prompt placeholders with defaults, and the
+  unmapped body is passed as untrusted data. Flows without these keys are
+  unchanged. See [Trigger a flow from a webhook](docs/webhook-triggers.md).
 - Usage rows for runner models record per-hop latency in
   `meta_data.runner_timings` (gateway dispatch, relay authorization, upstream
   headers, first byte and end, round trips).
