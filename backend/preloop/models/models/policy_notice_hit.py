@@ -9,7 +9,16 @@ from datetime import datetime
 from typing import Optional
 import uuid
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, Text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+)
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -120,6 +129,26 @@ class PolicyNoticeHit(Base):
         UUID(as_uuid=True),
         nullable=True,
         comment="Audit row written for the same match",
+    )
+    classifier_name: Mapped[Optional[str]] = mapped_column(
+        String(64),
+        nullable=True,
+        comment="Classifier behind the match, when the condition read one",
+    )
+    classifier_category: Mapped[Optional[str]] = mapped_column(
+        String(64),
+        nullable=True,
+        comment="Top flagged category; never scanned text",
+    )
+    classifier_latency_ms: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        nullable=True,
+        comment="Wall time of the classifier scan for this verdict",
+    )
+    classifier_cache_hit: Mapped[Optional[bool]] = mapped_column(
+        Boolean,
+        nullable=True,
+        comment="True when the flagged verdict came from the verdict cache",
     )
 
     def __repr__(self) -> str:

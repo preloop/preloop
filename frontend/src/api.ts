@@ -1733,19 +1733,42 @@ export interface PolicyNoticeRuleSummary {
   last_excerpt?: string | null;
   last_user_id?: string | null;
   last_username?: string | null;
+  /** Classifier scan time of the newest hit, when a classifier ran. */
+  last_latency_ms?: number | null;
+  last_cache_hit?: boolean | null;
+}
+
+/** Deny hits sharing one rule, classifier category and agent. */
+export interface PolicyBlockSummary {
+  rule_id: string;
+  rule_description?: string | null;
+  target: string;
+  classifier_name?: string | null;
+  category?: string | null;
+  agent_ref?: string | null;
+  count: number;
+  last_hit_id: string;
+  last_hit_at: string;
+  last_latency_ms?: number | null;
+  last_cache_hit?: boolean | null;
+  avg_latency_ms?: number | null;
 }
 
 export interface PolicyNoticeSummary {
   days: number;
   rules: PolicyNoticeRuleSummary[];
+  /** Filled only when requested with `includeBlocks`. */
+  blocks?: PolicyBlockSummary[];
 }
 
 /** Notify rule hits grouped by rule, for the Attention page. */
 export async function getPolicyNoticeSummary(
-  days = 7
+  days = 7,
+  options: { includeBlocks?: boolean } = {}
 ): Promise<PolicyNoticeSummary> {
+  const blocks = options.includeBlocks ? '&include_blocks=true' : '';
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/policies/notices/summary?days=${encodeURIComponent(String(days))}`
+    `${REST_API_PREFIX}/policies/notices/summary?days=${encodeURIComponent(String(days))}${blocks}`
   );
   if (!response.ok) {
     throw new Error('Failed to fetch policy notices');
