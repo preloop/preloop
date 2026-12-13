@@ -22,7 +22,11 @@ import type {
 } from '../types';
 import { budgetTrackStyles, renderBudgetTrack } from '../styles/budget-track';
 import { renderSparklineSvg, sparklineIds, sparklineStyles } from './sparkline';
-import { chartAxisStyles, renderTimeAxis } from './chart-axis';
+import {
+  bucketRangeLabel,
+  chartAxisStyles,
+  renderTimeAxis,
+} from './chart-axis';
 import { periodDeltaText } from '../utils/period-delta';
 import {
   isCalendarTimeRange,
@@ -160,6 +164,7 @@ export class UsageCard extends LitElement {
   @property({ attribute: false }) now: Date | null = null;
   @property({ type: Number }) toolCallsCount = 0;
 
+  @state() private inspectedBucket: number | null = null;
   @state() private unit: UsageUnit = 'tokens';
   /**
    * "Long ranges take longer" only once the wait is long enough to need
@@ -230,6 +235,53 @@ export class UsageCard extends LitElement {
         --time-range-select-width: 136px;
       }
 
+      .period-plot {
+        position: relative;
+        padding-top: 1.375rem;
+        margin-top: 0.5rem;
+        font-size: 0.8125rem;
+        color: var(--console-help-color);
+      }
+      .period-marker {
+        position: absolute;
+        top: 0;
+      }
+      .period-plot input {
+        position: absolute;
+        inset: auto 0 0;
+        margin: 0;
+        width: 100%;
+        height: 40px;
+        opacity: 0;
+        cursor: ew-resize;
+      }
+      .period-plot:focus-within .sparkline {
+        outline: 2px solid var(--console-action);
+        outline-offset: 2px;
+      }
+      .period-plot output {
+        display: none;
+        position: absolute;
+        inset: auto 0 44px;
+        padding: 0.5rem;
+        border-radius: var(--sl-border-radius-medium);
+        background: var(--console-surface-raised);
+        box-shadow: var(--console-raised-shadow);
+        color: var(--console-body-color);
+        font-variant-numeric: tabular-nums;
+      }
+      .period-plot:focus-within output,
+      .period-plot:focus-within .inspection-marker {
+        display: block;
+      }
+      .inspection-marker {
+        display: none;
+        position: absolute;
+        bottom: 0;
+        height: 40px;
+        border-left: 2px solid currentColor;
+        pointer-events: none;
+      }
       .title {
         align-items: center;
         display: flex;
@@ -404,8 +456,9 @@ export class UsageCard extends LitElement {
         gap: var(--sl-spacing-small);
       }
 
-      .footer a {
-        color: var(--sl-color-primary-600);
+      .footer a,
+      .footer sl-button[variant='text']::part(base) {
+        color: var(--console-link-color);
         font-size: var(--sl-font-size-small);
         text-decoration: none;
       }
@@ -415,7 +468,11 @@ export class UsageCard extends LitElement {
       }
 
       sl-radio-button::part(button) {
-        font-size: var(--sl-font-size-x-small);
+        font-size: 0.8125rem;
+      }
+      sl-radio-button::part(button--checked) {
+        background: var(--console-action);
+        border-color: var(--console-action);
       }
     `,
   ];
@@ -793,8 +850,8 @@ export class UsageCard extends LitElement {
           class="sparkline-line"
           points=${points.join(' ')}
           fill="none"
-          stroke="var(--sl-color-primary-500)"
-          stroke-width="1.5"
+          stroke="var(--console-chart, var(--sl-color-primary-500))"
+          stroke-width="2"
           vector-effect="non-scaling-stroke"
         ></polyline>`
     );
@@ -876,8 +933,8 @@ export class UsageCard extends LitElement {
           class="sparkline-line"
           points=${actualPoints.join(' ')}
           fill="none"
-          stroke="var(--sl-color-primary-500)"
-          stroke-width="1.5"
+          stroke="var(--console-chart, var(--sl-color-primary-500))"
+          stroke-width="2"
           vector-effect="non-scaling-stroke"
         ></polyline>
         ${
@@ -891,8 +948,8 @@ export class UsageCard extends LitElement {
                   class="sparkline-projection-line"
                   points=${projectedPoints.join(' ')}
                   fill="none"
-                  stroke="var(--sl-color-primary-400)"
-                  stroke-width="1.5"
+                  stroke="var(--console-chart, var(--sl-color-primary-500))"
+                  stroke-width="2"
                   stroke-dasharray="4 3"
                   vector-effect="non-scaling-stroke"
                 ></polyline>`
@@ -909,11 +966,66 @@ export class UsageCard extends LitElement {
           vector-effect="non-scaling-stroke"
         ></line>`
     );
-    return html`${chart}${renderTimeAxis(
-      slots.map((slot) => slotStart(slot.key)),
-      granularity,
-      'point'
-    )}${this.renderProjectionLegend(projection)}`;
+    const marker =
+      granularity === 'hour'
+        ? 'Now'
+        : granularity === 'month'
+          ? 'This month'
+          : 'Today';
+    const value = (amount: number) =>
+      this.unit === 'dollars'
+        ? formatUsd(amount)
+        : `${Math.round(amount).toLocaleString()} tokens`;
+    const describe = (index: number) => {
+      const slot = slots[index];
+      return [
+        bucketRangeLabel(slotStart(slot.key), granularity),
+        slot.actual == null ? '' : `Actual ${value(slot.actual)}`,
+        slot.projected == null ? '' : `Forecast ${value(slot.projected)}`,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+    };
+    const index = Math.min(
+      this.inspectedBucket ?? currentIndex,
+      slots.length - 1
+    );
+    const readout = describe(index);
+    return html`<div class="period-plot">
+        <span
+          class="period-marker"
+          style=${`left: ${nowX}%; transform: translateX(-${nowX}%);`}
+          >${marker}</span
+        >
+        ${chart}
+        <input
+          type="range"
+          min="0"
+          max=${slots.length - 1}
+          .value=${String(index)}
+          aria-label=${`Inspect usage by ${bucket}`}
+          aria-valuetext=${readout}
+          @input=${(event: Event) => {
+            this.inspectedBucket = (
+              event.currentTarget as HTMLInputElement
+            ).valueAsNumber;
+          }}
+          @blur=${() => {
+            this.inspectedBucket = null;
+          }}
+        />
+        <span
+          class="inspection-marker"
+          aria-hidden="true"
+          style=${`left: ${index * step}%; transform: translateX(-${index * step}%);`}
+        ></span>
+        <output aria-hidden="true">${readout}</output>
+      </div>
+      ${renderTimeAxis(
+        slots.map((slot) => slotStart(slot.key)),
+        granularity,
+        'point'
+      )}${this.renderProjectionLegend(projection)}`;
   }
 
   private renderProjectionLegend(

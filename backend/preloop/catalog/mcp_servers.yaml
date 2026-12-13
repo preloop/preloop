@@ -38,6 +38,17 @@
 # example calls where an absent amount means the full amount.
 
 servers:
+  - id: cloudflare
+    name: Cloudflare
+    description: Search the Cloudflare API and execute requests against it.
+    url: https://mcp.cloudflare.com/mcp
+    auth_type: oauth
+    code_mode: true
+    suggested_prefix: cloudflare
+    docs_url: https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/
+    match:
+      hosts: [mcp.cloudflare.com]
+
   - id: stripe
     name: Stripe
     description: Payments, customers, refunds and payouts.

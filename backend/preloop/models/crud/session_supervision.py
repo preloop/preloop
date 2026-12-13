@@ -7,7 +7,7 @@ from secrets import token_urlsafe
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import String, and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -218,8 +218,98 @@ def latest_spawns(
     return {row.runtime_session_id: row for row in rows if row.runtime_session_id}
 
 
+def _owned_sessions(account_id: str, owner_id: UUID) -> Any:
+    """Resolve source before principal, as in runtime_session.owner_user_ids_for."""
+    session = models.RuntimeSession
+    agent = models.ManagedAgent
+    matches = []
+    for kind, identity in (
+        (session.session_source_type, session.session_source_id),
+        (session.runtime_principal_type, session.runtime_principal_id),
+    ):
+        matches.extend(
+            [
+                and_(kind == "managed_agent", agent.id.cast(String) == identity),
+                and_(
+                    agent.session_source_type == kind,
+                    agent.session_source_id == func.split_part(identity, ":", 1),
+                ),
+            ]
+        )
+    owner = (
+        select(agent.owner_user_id)
+        .where(agent.account_id == account_id, or_(*matches))
+        .order_by(
+            case(*[(match, rank) for rank, match in enumerate(matches)]),
+            case(
+                {"active": 0, "suspended": 1, "decommissioned": 2},
+                value=agent.lifecycle_state,
+                else_=99,
+            ),
+            agent.created_at.desc(),
+            agent.id.desc(),
+        )
+        .correlate(session)
+        .limit(1)
+        .scalar_subquery()
+    )
+    return select(session.id).where(session.account_id == account_id, owner == owner_id)
+
+
+def worker_results(
+    db: Session,
+    account_id: str,
+    *,
+    owner_id: UUID | None = None,
+    result: str | None = None,
+    limit: int = 20,
+    offset: int = 0,
+) -> list[tuple[models.SessionSpawn, models.SessionOutcome | None]]:
+    """Page invocations by start time, filtering their latest declaration first."""
+    spawn = models.SessionSpawn
+    outcome = models.SessionOutcome
+    latest = (
+        select(outcome.id)
+        .where(outcome.spawn_id == spawn.id)
+        .order_by(outcome.created_at.desc(), outcome.id.desc())
+        .correlate(spawn)
+        .limit(1)
+        .scalar_subquery()
+    )
+    finalized = spawn.finalized_at.is_not(None)
+    status = case(
+        (and_(finalized, spawn.stop_requested_at.is_not(None)), "stopped"),
+        (outcome.id.is_not(None), outcome.state),
+        (or_(spawn.exit_code != 0, spawn.exit_signal != 0), "failed"),
+        else_="ended_without_outcome",
+    )
+    query = (
+        select(spawn, outcome)
+        .outerjoin(outcome, outcome.id == latest)
+        .where(
+            spawn.account_id == account_id,
+            or_(finalized, outcome.id.is_not(None)),
+        )
+    )
+    if owner_id is not None:
+        target = func.coalesce(spawn.runtime_session_id, spawn.parent_session_id)
+        query = query.where(target.in_(_owned_sessions(account_id, owner_id)))
+    if result == "exceptions":
+        query = query.where(
+            status.in_(["needs_owner", "failed", "ended_without_outcome"])
+        )
+    elif result:
+        query = query.where(status == result)
+    page = (
+        query.order_by(spawn.created_at.desc(), spawn.id.desc())
+        .offset(offset)
+        .limit(limit)
+    )
+    return [(run, declaration) for run, declaration in db.execute(page)]
+
+
 def tree_sessions(
-    db: Session, account_id: str, root_id: UUID
+    db: Session, account_id: str, root_id: UUID, owner_id: UUID | None = None
 ) -> Sequence[models.RuntimeSession]:
     """Walk children using the existing parent index, including legacy rows."""
     session = models.RuntimeSession
@@ -228,11 +318,14 @@ def tree_sessions(
         .where(session.account_id == account_id, session.id == root_id)
         .cte(recursive=True)
     )
-    tree = tree.union(
+    children = (
         select(session.id)
         .join(tree, session.parent_session_id == tree.c.id)
         .where(session.account_id == account_id)
     )
+    if owner_id is not None:
+        children = children.where(session.id.in_(_owned_sessions(account_id, owner_id)))
+    tree = tree.union(children)
     return db.scalars(
         select(session).join(tree, session.id == tree.c.id).order_by(session.started_at)
     ).all()

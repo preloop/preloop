@@ -27,6 +27,7 @@ describe('PoliciesView notify action', () => {
       .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input.toString();
         const method = (init?.method || 'GET').toUpperCase();
+        if (url.endsWith('/auth/users/me')) return json({ permissions: null });
         if (url.endsWith('/api/v1/tools/rules') && method === 'GET') {
           return json([
             {
@@ -83,6 +84,8 @@ describe('PoliciesView notify action', () => {
     )) as PoliciesView;
     await waitUntil(() => !(element as any)._loading, 'still loading');
     (element as any).openModelIODialog();
+    (element as any)._chooseTarget('model.request');
+    (element as any)._applyPreset('block-pii-prompts');
     await element.updateComplete;
     return element;
   }

@@ -103,6 +103,15 @@ def test_catalog_offers_split_endpoint(client: TestClient) -> None:
     }
 
 
+def test_cloudflare_catalog_sign_in_and_code_mode(client: TestClient) -> None:
+    """The catalog entry selects sign-in and offers the inspection presets."""
+    entries = client.get("/api/v1/mcp-servers/catalog").json()
+    cloudflare = next(entry for entry in entries if entry["id"] == "cloudflare")
+    assert cloudflare["url"] == "https://mcp.cloudflare.com/mcp"
+    assert cloudflare["auth_type"] == "oauth" and cloudflare["code_mode"]
+    assert not next(entry for entry in entries if entry["id"] == "stripe")["code_mode"]
+
+
 def test_catalog_entry_for_an_account_server(
     client: TestClient, db_session: Session, test_user: Any
 ) -> None:

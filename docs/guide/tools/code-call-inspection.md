@@ -47,7 +47,13 @@ Pair a path-specific rule with a lower-priority `code.writes` approval rule to
 cover calls whose target is unknown. A dynamic segment appears as `{…}`; for
 example a literal prefix followed by an account identifier might appear as
 `PUT /accounts/{…}/workers/scripts/example`. Query parameters and fragments
-are omitted. The fetch profile has no trusted API origin. An absolute fetch URL
+are omitted. A literal GET, HEAD or OPTIONS with a response-derived segment
+keeps its static prefix and remains a read. For example, after a GET to
+`/accounts`, a GET to `/accounts/${id}/storage/kv/namespaces` is reported as
+`GET /accounts/{…}/storage/kv/namespaces`. A PUT to that path remains a write.
+The inspector follows ordinary operations on response data, including
+`result.map(zone => zone.name)`, and visits callback bodies for further calls.
+The fetch profile has no trusted API origin. An absolute fetch URL
 therefore requires review under the reads-and-writes preset, even for GET.
 Use a root-relative path for a request to the injected API. When a tool has no inspection profile, conditions using `code`
 match deny and approval rules and skip allow rules.

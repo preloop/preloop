@@ -101,6 +101,53 @@ describe('InvitationManagementView', () => {
     accepted_at: null,
   };
 
+  const originalUrl = location.href;
+  afterEach(() => history.replaceState(history.state, '', originalUrl));
+
+  it('loads Accepted directly and preserves unrelated URL state on tab changes', async () => {
+    history.replaceState(history.state, '', '?other=1&tab=accepted#list');
+    fetchStub = createFetchStub({
+      invitations: [{ ...sampleInvitation, status: 'accepted' }],
+    });
+    const el = await fixture<InvitationManagementView>(
+      html`<invitation-management-view></invitation-management-view>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() =>
+      root.querySelector('sl-tab-panel[name="accepted"][active] tbody')
+    );
+    const requests = fetchStub
+      .getCalls()
+      .map((call) => String(call.args[0]))
+      .filter((url) => url.includes('/invitations?'));
+    expect(requests).to.have.length(1);
+    expect(requests[0]).to.contain('status=accepted');
+    root.querySelector<HTMLElement>('sl-tab[panel="all"]')!.click();
+    await waitUntil(() => location.search.includes('tab=all'));
+    expect(location.search).to.contain('other=1');
+    expect(location.hash).to.equal('#list');
+    history.replaceState(history.state, '', '?tab=pending');
+    el.onAfterEnter();
+    await waitUntil(() =>
+      root.querySelector('sl-tab-panel[name="pending"][active]')
+    );
+    expect(root.textContent).to.contain('No pending invitations.');
+    expect(root.textContent).not.to.contain(sampleInvitation.email);
+  });
+
+  it('defaults unknown tabs to Pending and links to Accepted', async () => {
+    history.replaceState(history.state, '', '?tab=unknown');
+    fetchStub = createFetchStub();
+    const el = await fixture<InvitationManagementView>(
+      html`<invitation-management-view></invitation-management-view>`
+    );
+    await waitUntil(() =>
+      el.shadowRoot!.querySelector(
+        'sl-tab-panel[name="pending"][active] a[href="/console/settings/invitations?tab=accepted"]'
+      )
+    );
+  });
+
   beforeEach(() => {
     invalidateApiCaches();
     localStorage.setItem('accessToken', 'test-access-token');

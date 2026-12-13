@@ -78,8 +78,8 @@ Per agent kind:
   Gemini CLI    Verifies the single pinned model is still authorized and
                 falls back to the account default when it is not.
   Hermes        Same single-model treatment as Gemini CLI.
-  Codex CLI     No-op: Codex fetches the model list dynamically from the
-                gateway's /models endpoint on every run.
+  Codex CLI     No-op: Codex fetches its model catalog dynamically through
+                the gateway using the agent's bound ChatGPT subscription.
 
 If the currently selected model is no longer authorized, the agent falls
 back to the account default model and a warning is printed.
@@ -306,8 +306,8 @@ func refreshAgentManagedModels(
 	if isCodexCLIAgent(agent) {
 		return managedModelRefreshOutcome{
 			Noop: true,
-			SkipReason: "Codex CLI fetches the model list dynamically from the gateway's " +
-				"/models endpoint on every run; there is no local model snapshot to refresh.",
+			SkipReason: "Codex CLI discovers its subscription catalog dynamically through " +
+				"the gateway; this command only updates managed model configuration.",
 		}, nil
 	}
 	if !supportsManagedGateway(agent) && !isOpenClawAgent(agent) {

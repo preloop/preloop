@@ -1,5 +1,9 @@
 import { claimedBadge, claimedName } from '../../../utils/claimed-identity';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
+import {
+  complianceHref,
+  shortHash,
+} from '../../../components/compliance-detail-parts';
 import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
@@ -359,6 +363,8 @@ export class ComplianceView extends LitElement {
   @state() private shown = ROWS_SHOWN;
   private searchTimer: ReturnType<typeof setTimeout> | undefined;
   private listToken = 0;
+  /** Latest enforcement read; an older one never overwrites a newer one. */
+  private enforcementToken = 0;
   private settingsReady = false;
   private dataReady = false;
 
@@ -655,16 +661,60 @@ export class ComplianceView extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
-    const tab = new URLSearchParams(window.location.search).get('tab');
+    const params = new URLSearchParams(window.location.search);
+    const tab = params.get('tab');
+    const kind = params.get('kind');
+    this.filters = {
+      q:
+        typeof history.state?.complianceQuery === 'string'
+          ? history.state.complianceQuery
+          : undefined,
+      agent: params.get('agent') || undefined,
+      kind:
+        kind &&
+        [
+          'agent',
+          'plugin',
+          'skill',
+          'mcp_server',
+          'command',
+          'subagent',
+          'hook',
+        ].includes(kind)
+          ? kind
+          : undefined,
+      legacy: params.get('legacy') === '1' || undefined,
+    };
+    const sort = params.get('sort');
+    if (sort && Object.keys(SORT_LABELS).includes(sort))
+      this.sort = sort as ItemSort;
     const match = VERDICTS.find((v) => TAB_IDS[v.key] === tab);
     if (match) this.tab = match.key;
+    document.addEventListener('visibilitychange', this.refreshOnReturn);
     void this.load();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     clearTimeout(this.searchTimer);
+    document.removeEventListener('visibilitychange', this.refreshOnReturn);
   }
+
+  /**
+   * Re-read the enforcement state when the tab becomes visible again: the
+   * blocking options can change in another tab or through the API, and the
+   * summary must not keep showing the old mode.
+   */
+  private refreshOnReturn = (): void => {
+    if (document.visibilityState !== 'visible' || !this.canView) return;
+    const token = ++this.enforcementToken;
+    void this.deps
+      .enforcement()
+      .then((enforcement) => {
+        if (token === this.enforcementToken) this.enforcement = enforcement;
+      })
+      .catch(() => undefined);
+  };
 
   private async load(): Promise<void> {
     this.loading = true;
@@ -678,6 +728,7 @@ export class ComplianceView extends LitElement {
       this.canManage = access.manage;
       if (access.view) {
         const failed: Array<'agents' | 'decisions' | 'directory'> = [];
+        const enforcementToken = ++this.enforcementToken;
         const [counts, agents, decisions, enforcement, fleet, directory] =
           await Promise.all([
             this.deps.counts(),
@@ -703,7 +754,9 @@ export class ComplianceView extends LitElement {
         this.counts = counts;
         this.agents = agents;
         this.decisions = decisions;
-        this.enforcement = enforcement;
+        if (enforcementToken === this.enforcementToken) {
+          this.enforcement = enforcement;
+        }
         this.fleet = fleet;
         this.failed = failed;
         await this.loadList();
@@ -904,8 +957,33 @@ export class ComplianceView extends LitElement {
     void this.loadList();
   }
 
+  private saveList(): void {
+    const url = new URL(location.href);
+    const values = {
+      agent: this.filters.agent,
+      kind: this.filters.kind,
+      legacy: this.filters.legacy ? '1' : '',
+      sort: this.sort === 'devices' ? '' : this.sort,
+    };
+    for (const [key, value] of Object.entries(values)) {
+      if (value) url.searchParams.set(key, value);
+      else url.searchParams.delete(key);
+    }
+    history.replaceState(
+      { ...history.state, complianceQuery: this.filters.q },
+      '',
+      url
+    );
+  }
+
+  private setSort(key: ItemSort): void {
+    this.sort = key;
+    this.saveList();
+  }
+
   private setFilter(key: keyof ItemFilters, value: string): void {
     this.filters = { ...this.filters, [key]: value || undefined };
+    this.saveList();
     if (key === 'q') {
       clearTimeout(this.searchTimer);
       this.searchTimer = setTimeout(() => void this.loadList(), 250);
@@ -1379,6 +1457,7 @@ export class ComplianceView extends LitElement {
                   ...this.filters,
                   legacy: (e.target as HTMLInputElement).checked || undefined,
                 };
+                this.saveList();
                 void this.loadList();
               }}
               >Approved before pinning
@@ -1392,9 +1471,9 @@ export class ComplianceView extends LitElement {
         data-testid="sort"
         value=${this.sort}
         @sl-change=${(e: Event) =>
-          (this.sort = String(
-            (e.target as HTMLSelectElement).value
-          ) as ItemSort)}
+          this.setSort(
+            String((e.target as HTMLSelectElement).value) as ItemSort
+          )}
       >
         ${(Object.keys(SORT_LABELS) as ItemSort[]).map(
           (key) =>
@@ -1644,7 +1723,9 @@ export class ComplianceView extends LitElement {
       return html`<span title=${key}>Runner ${key.slice(0, 8)}</span>`;
     const named =
       device ?? this.namedDevices({ deviceRefs: [key] } as ComplianceItem)[0];
-    return html`<a href=${deviceHref(key)}>${deviceName(named)}</a>${
+    return html`<a href=${complianceHref(deviceHref(key))}
+        >${deviceName(named)}</a
+      >${
         device && deviceContext(device)
           ? html`<span class="sub">${deviceContext(device)}</span>`
           : nothing
@@ -1831,7 +1912,7 @@ export class ComplianceView extends LitElement {
         class="sort"
         type="button"
         data-sort=${key}
-        @click=${() => (this.sort = key)}
+        @click=${() => this.setSort(key)}
       >
         ${label}<span aria-hidden="true"
           >${active ? (ascending ? ' ↑' : ' ↓') : ''}</span
@@ -1943,7 +2024,7 @@ export class ComplianceView extends LitElement {
       (d) =>
         isFingerprint(d.fingerprint)
           ? html`<a
-              href=${deviceHref(d.fingerprint)}
+              href=${complianceHref(deviceHref(d.fingerprint))}
               title=${[deviceName(d), deviceContext(d)]
                 .filter(Boolean)
                 .join(' · ')}
@@ -2017,12 +2098,15 @@ export class ComplianceView extends LitElement {
             item.extension
               ? html`<a
                   class="item-link"
-                  href=${extensionHref({
-                    agent_kind: item.agentKind,
-                    extension_kind: item.kind as ExtensionKey['extension_kind'],
-                    extension_id: (item.extension as ExtensionAggregate)
-                      .extension_id,
-                  })}
+                  href=${complianceHref(
+                    extensionHref({
+                      agent_kind: item.agentKind,
+                      extension_kind:
+                        item.kind as ExtensionKey['extension_kind'],
+                      extension_id: (item.extension as ExtensionAggregate)
+                        .extension_id,
+                    })
+                  )}
                   >${item.name}</a
                 >`
               : html`<span class="item-name">${item.name}</span>`
@@ -2045,6 +2129,23 @@ export class ComplianceView extends LitElement {
             }
             >${itemReasonLabel(item.reason)}</sl-badge
           >
+          ${
+            item.reason === 'content_changed'
+              ? (item.extension as ExtensionAggregate).content_hashes?.map(
+                  (bucket) =>
+                    bucket.content_hash
+                      ? html`<span class="sub"
+                          >${bucket.pinned ? 'Approved' : 'Unpinned'}
+                          <code title=${bucket.content_hash}
+                            >${shortHash(bucket.content_hash)}</code
+                          >
+                          · ${bucket.device_count}
+                          device${bucket.device_count === 1 ? '' : 's'}</span
+                        >`
+                      : nothing
+                )
+              : nothing
+          }
           ${
             item.reason === 'legacy_any_version' && this.canManage
               ? html`<sl-button

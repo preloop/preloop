@@ -25,9 +25,10 @@ snapshot is available. A switch change is reported on the next heartbeat. If
 the executable is missing or the snapshot fails then, the runner reports
 `snapshot_unavailable` and retains the last observed pane locations.
 
-The console session list and session page show one compact place and state chip.
-Use the workspace filter to narrow the session list. A confirmed closure shows
-the pane as closed even if its last turn was working. Pending approvals remain
+Open a session to see its terminal location and state in one compact chip.
+The chip also appears in embedded session sidebars. In the account session
+list, use the workspace filter to narrow the results. A confirmed closure
+shows the pane as closed even if its last turn was working. Pending approvals remain
 in the session record. An open blocked pane with no Preloop approval is waiting
 at a dialog in the terminal. Resolve that dialog locally.
 

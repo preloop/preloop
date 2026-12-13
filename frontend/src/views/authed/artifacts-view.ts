@@ -6,6 +6,10 @@ import {
   getAccountAgents,
   searchAccountArtifacts,
 } from '../../api';
+import {
+  sessionPosition,
+  runtimeSessionPathRedirect,
+} from '../../utils/runtime-session-route';
 import { PermissionError } from '../../permissions';
 import { Router } from '../../router';
 import type { ArtifactSearchItem, ArtifactSearchResponse } from '../../types';
@@ -71,6 +75,8 @@ const RANGE_MS: Record<string, number> = {
 
 /** Filters of the Artifacts page; this is exactly what the URL carries. */
 export interface ArtifactFilters {
+  sessionId?: string;
+  position?: string;
   q: string;
   kinds: string[];
   labels: string[];
@@ -100,7 +106,12 @@ export const EMPTY_FILTERS: ArtifactFilters = {
 export function filtersFromSearch(search: string): ArtifactFilters {
   const params = new URLSearchParams(search);
   const range = params.get('range') ?? '';
+  const sessionId = params.get('sessionId');
+  const position =
+    sessionId && sessionPosition(sessionId, params.get('position') ?? '');
   return {
+    ...(sessionId ? { sessionId } : {}),
+    ...(position ? { position } : {}),
     q: params.get('q') ?? '',
     kinds: params.getAll('kind').filter(Boolean),
     labels: params.getAll('label').filter((v) => v.includes(':')),
@@ -119,6 +130,9 @@ export function filtersFromSearch(search: string): ArtifactFilters {
 /** The page URL query for a filter set (empty values are left out). */
 export function filtersToSearch(filters: ArtifactFilters): string {
   const params = new URLSearchParams();
+  if (filters.sessionId) params.set('sessionId', filters.sessionId);
+  if (filters.sessionId && filters.position)
+    params.set('position', filters.position);
   if (filters.q.trim()) params.set('q', filters.q.trim());
   filters.kinds.forEach((kind) => params.append('kind', kind));
   filters.labels.forEach((label) => params.append('label', label));
@@ -182,6 +196,7 @@ export function searchParamsFor(
 ): URLSearchParams {
   const params = new URLSearchParams();
   params.set('limit', String(options.limit ?? 50));
+  if (filters.sessionId) params.set('runtime_session_id', filters.sessionId);
   if (filters.q.trim()) params.set('q', filters.q.trim());
   effectiveKinds(filters).forEach((kind) => params.append('kind', kind));
   filters.labels.forEach((label) => params.append('label', label));
@@ -1105,11 +1120,27 @@ export class ArtifactsView extends AuthedElement {
     return html`
       <view-header
         headerText="Artifacts"
-        description="Files your agents stored on their sessions, across every session. Open one to see it on its session timeline."
+        description="Open a file to see it on its session timeline."
         width="wide"
       ></view-header>
       <div class="column-layout wide">
         <div class="main-column">
+          ${
+            this.filters.sessionId
+              ? html`<div class="toolbar">
+                  <a
+                    style="overflow-wrap:anywhere"
+                    href=${runtimeSessionPathRedirect(this.filters.sessionId, this.filters.position)}
+                    >Session ${this.filters.sessionId}</a
+                  >
+                  <sl-button
+                    size="small"
+                    @click=${() => this.applyFilters({ sessionId: undefined, position: undefined })}
+                    >All sessions</sl-button
+                  >
+                </div>`
+              : nothing
+          }
           ${this.renderFilters()}
           <div class="toolbar">
             <span data-testid="artifact-count" aria-live="polite"

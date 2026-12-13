@@ -22,9 +22,17 @@ in the agent environment, but it is the tracker credential with its full API
 scope and the agent can read it, so operators pair it with a minimal-scope
 token. Read-only review cannot require network (refused at save, run start
 and on the runner). After the CLI exits, the runner reads a
-`result.json` the agent wrote during the run (execution directory or checkout
-root, regular file, bounded size) and turns a reported failure into FAILED
-with the agent's summary, matching the hosted result-artifact rule.
+`result.json` the agent wrote during the run. It checks regular files up to
+1 MiB in the execution directory and checkout roots. An explicit failure in
+any candidate wins: the run fails with the agent's credential-masked summary.
+
+On success the runner masks credentials in the first valid document and sends
+it as `agent_result`, separate from the harness verdict and usage. If the
+encoded document exceeds 256 KiB, the runner omits it rather than truncating
+it. The usual missing-result rules then apply. The controller checks the
+harness independently, strips platform-owned fields from the document and
+merges trusted metadata. A parent can read the agent's fields directly, and
+the harness success status does not become an extra field in the flow schema.
 
 ## Native host publication and Copilot continuation
 

@@ -1,6 +1,7 @@
 import { html, type TemplateResult } from 'lit';
 import type { ManagedAgentSummary, RuntimeSessionSummary } from '../types';
 import { getAgentKindPresentation } from './agent-kinds';
+import { needsAgentSetup } from './agent-setup';
 import { agentStateChip } from './agent-status';
 
 /**
@@ -135,7 +136,7 @@ export function getAgentStatusChip(
   if (agent.live_validation_status === 'failed') {
     return { label: 'Live check failed', variant: 'warning' };
   }
-  if (agent.onboarding_state === 'incomplete') {
+  if (needsAgentSetup(agent)) {
     return { label: 'Not connected', variant: 'warning' };
   }
   // Model routing turned off at onboarding is the operator's choice: the

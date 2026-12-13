@@ -69,6 +69,9 @@ export class MCPServerForm extends LitElement {
   @state()
   private errorMessage = '';
 
+  private manuallySelectedAuth = false;
+  private authProbeGeneration = 0;
+  @state() private probing = false;
   @state() private oauthClientId = '';
   @state() private oauthClientSecret = '';
   @state() private oauthIssuer = '';
@@ -147,6 +150,9 @@ export class MCPServerForm extends LitElement {
       .catalog-note {
         font-size: var(--console-text-body, 14px);
         margin: 0.75rem 0 0;
+      }
+      .catalog-note + sl-select {
+        margin-top: var(--sl-spacing-medium);
       }
       .catalog-connect {
         font-size: var(--console-text-body, 14px);
@@ -330,7 +336,7 @@ export class MCPServerForm extends LitElement {
               : html`<sl-button
                   variant="primary"
                   @click=${() => this.handleSave()}
-                  .loading=${this.isLoading || this.oauthConnecting}
+                  .loading=${this.isLoading || this.oauthConnecting || this.probing}
                 >
                   ${this.server ? 'Save' : this.authType === 'oauth' ? 'Continue to sign-in' : 'Add'}
                 </sl-button>`
@@ -356,7 +362,14 @@ export class MCPServerForm extends LitElement {
         label="Server URL"
         name="url"
         .value=${this.serverUrl}
-        @sl-input=${(e: any) => (this.serverUrl = e.target.value)}
+        @sl-input=${(e: any) => {
+          this.serverUrl = e.target.value;
+          this.authProbeGeneration++;
+          this.probing = false;
+          if (!this.server && !this._catalogEntry && !this.manuallySelectedAuth)
+            this.authType = 'none';
+        }}
+        @sl-change=${() => this._probeAuth()}
         required
         placeholder="e.g., http://localhost:8001"
       ></sl-input>
@@ -393,7 +406,11 @@ export class MCPServerForm extends LitElement {
         label="How to connect"
         name="auth_type"
         .value=${this.authType}
-        @sl-change=${(e: any) => (this.authType = e.target.value)}
+        @sl-change=${(e: any) => {
+          this.manuallySelectedAuth = true;
+          this.probing = false;
+          this.authType = e.target.value;
+        }}
       >
         <sl-option value="none">None</sl-option>
         <sl-option value="bearer">API key or token</sl-option>
@@ -630,8 +647,33 @@ export class MCPServerForm extends LitElement {
     );
   }
 
+  private async _probeAuth() {
+    const url = this.serverUrl.trim();
+    if (
+      this.server ||
+      this._catalogEntry ||
+      this.manuallySelectedAuth ||
+      !/^https?:\/\//i.test(url)
+    )
+      return;
+    const generation = ++this.authProbeGeneration;
+    this.probing = true;
+    try {
+      const oauth = await this._api.probeMcpOAuth(url);
+      if (generation === this.authProbeGeneration && !this.manuallySelectedAuth)
+        this.authType = oauth ? 'oauth' : 'none';
+    } catch {
+      // Manual selection stays available when discovery is unavailable.
+    } finally {
+      if (generation === this.authProbeGeneration) this.probing = false;
+    }
+  }
+
   private _pickCatalog(entry: api.CatalogServer | null) {
     this._choosing = false;
+    this.manuallySelectedAuth = false;
+    this.authProbeGeneration++;
+    this.probing = false;
     this._catalogEntry = entry;
     this.serverName = entry?.name || '';
     this.serverUrl = entry?.url || '';
@@ -704,7 +746,7 @@ export class MCPServerForm extends LitElement {
   }
 
   async handleSave(connect = false) {
-    if (this.isLoading || this.oauthConnecting) return;
+    if (this.isLoading || this.oauthConnecting || this.probing) return;
     const connectRequested = connect === true;
     this.isLoading = true;
     this.errorMessage = '';

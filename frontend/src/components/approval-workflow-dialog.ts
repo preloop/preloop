@@ -55,6 +55,7 @@ export interface ApprovalWorkflow {
   is_default?: boolean;
   approver_user_ids?: string[];
   approver_team_ids?: string[];
+  close_on_decline?: boolean;
   approvals_required?: number;
   timeout_seconds?: number;
   timeout_decision?: 'decline' | 'approve';
@@ -124,6 +125,7 @@ export class ApprovalWorkflowDialog extends LitElement {
   // Standard type fields
   @state() private _approverUserIds: string[] = [];
   @state() private _approverTeamIds: string[] = [];
+  @state() private _closeOnDecline = true;
   @state() private _approvalsRequired = 1;
 
   // AI-driven type fields
@@ -404,6 +406,7 @@ export class ApprovalWorkflowDialog extends LitElement {
       // Standard fields
       this._approverUserIds = this.policy.approver_user_ids || [];
       this._approverTeamIds = this.policy.approver_team_ids || [];
+      this._closeOnDecline = this.policy.close_on_decline ?? false;
       this._approvalsRequired = this.policy.approvals_required || 1;
 
       // AI-driven fields
@@ -437,6 +440,7 @@ export class ApprovalWorkflowDialog extends LitElement {
     this._asyncApprovalEnabled = false;
     this._approverUserIds = [];
     this._approverTeamIds = [];
+    this._closeOnDecline = true;
     this._approvalsRequired = 1;
     this._aiModel = '';
     this._aiGuidelines = '';
@@ -508,6 +512,7 @@ export class ApprovalWorkflowDialog extends LitElement {
           this._approvalType === 'slack_bot' ? 'standard' : this._approvalType,
         timeout_seconds: this._timeoutSeconds,
         timeout_decision: this._timeoutDecision,
+        close_on_decline: this._closeOnDecline,
         is_default: this._isDefault,
         async_approval_enabled: this._asyncApprovalEnabled,
       };
@@ -1206,6 +1211,16 @@ DENY if:
             <sl-option value="decline">Decline</sl-option>
             <sl-option value="approve">Approve</sl-option>
           </sl-select>
+        </div>
+
+        <div class="form-field">
+          <sl-switch
+            ?checked=${this._closeOnDecline}
+            @sl-change=${(event: Event) => {
+              this._closeOnDecline = (event.target as HTMLInputElement).checked;
+            }}
+            >One decline closes the request</sl-switch
+          >
         </div>
 
         ${this._renderTypeSpecificFields()}

@@ -179,6 +179,17 @@ export class RunnersView extends LitElement {
     [
       unsafeCSS(consoleStyles),
       css`
+        .jumps {
+          display: flex;
+          flex-wrap: wrap;
+          gap: var(--sl-spacing-small);
+          margin-bottom: var(--sl-spacing-medium);
+        }
+        .default-pool,
+        .table-scroll,
+        .empty-state {
+          scroll-margin-top: var(--sl-spacing-large);
+        }
         .discovery-status {
           margin-top: var(--sl-spacing-2x-small);
           color: var(--sl-color-neutral-600);
@@ -986,7 +997,11 @@ export class RunnersView extends LitElement {
   private renderDefaultPoolControl() {
     if (!hasPermission(this.permissions, 'manage_account')) {
       return html`
-        <div class="default-pool" data-testid="default-pool-readonly">
+        <div
+          class="default-pool"
+          tabindex="-1"
+          data-testid="default-pool-readonly"
+        >
           <p>
             Default runner pool:
             <strong
@@ -1004,7 +1019,7 @@ export class RunnersView extends LitElement {
       `;
     }
     return html`
-      <div class="default-pool">
+      <div class="default-pool" tabindex="-1">
         <preloop-runner-pool-select
           label="Default runner pool"
           .helpText=${'Applies to every flow that does not pin a runner.'}
@@ -1224,6 +1239,14 @@ export class RunnersView extends LitElement {
     row.scrollIntoView?.({ block: 'center' });
   }
 
+  private jumpTo(section: 'inventory' | 'pool'): void {
+    const target = this.renderRoot.querySelector<HTMLElement>(
+      section === 'pool' ? '.default-pool' : '.table-scroll, .empty-state'
+    );
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: 'start' });
+  }
+
   render() {
     return html`
       <view-header
@@ -1231,6 +1254,18 @@ export class RunnersView extends LitElement {
         description="Self-hosted CLI runners and Preloop hosted runs for this account."
         >${this.fleetEnabled ? html`<a slot="main-column" href=${fleetHref()}>Device fleet</a>` : nothing}</view-header
       >
+      ${
+        this.loading || this.error
+          ? nothing
+          : html` <nav class="jumps" aria-label="Jump to runner section">
+              <sl-button size="small" @click=${() => this.jumpTo('inventory')}
+                >Runner inventory</sl-button
+              >
+              <sl-button size="small" @click=${() => this.jumpTo('pool')}
+                >Default runner pool</sl-button
+              >
+            </nav>`
+      }
       <runner-compliance></runner-compliance>
       ${this.loading ? nothing : this.renderDefaultPoolControl()}
       ${
@@ -1254,7 +1289,7 @@ export class RunnersView extends LitElement {
               </sl-alert>`
             : this.runners.length === 0 && this.hostedMinutesLeft === null
               ? html`
-                  <p class="empty-state">
+                  <p class="empty-state" tabindex="-1">
                     <span>No runners registered. Start one:</span>
                     <span class="empty-command">
                       <code>preloop runner fg --labels local</code>
@@ -1275,7 +1310,7 @@ export class RunnersView extends LitElement {
                   <!-- Ten columns do not fit a phone: the table scrolls
                        sideways inside this box instead of the whole page. -->
 
-                  <div class="table-scroll">
+                  <div class="table-scroll" tabindex="-1">
                     <table>
                       <thead>
                         <tr>

@@ -115,6 +115,36 @@ class CRUDClaudeOrgPluginInstall(CRUDBase[Failure]):
         )
         return True
 
+    def clear_not_installed(
+        self, db: Session, *, connection_id: Any, before: datetime
+    ) -> int:
+        """Drop ``not_installed`` rows of a connection after a seat enrolled.
+
+        ``not_installed`` is the first session of a seat, before Claude Code
+        installed the plugin; the next session claims a device. The report
+        and the claim carry unrelated anonymous refs, so the claim clears
+        every pending ``not_installed`` row of the connection: a seat that
+        is still without the plugin reports again at its next session start.
+        ``read_only`` rows are kept, since that condition does not resolve
+        itself. Not committed.
+
+        Args:
+            db: Database session.
+            connection_id: The connection a device just claimed on.
+            before: Only rows last seen at or before this are deleted.
+
+        Returns:
+            Rows deleted.
+        """
+        result = db.execute(
+            delete(Failure).where(
+                Failure.connection_id == connection_id,
+                Failure.reason == "not_installed",
+                Failure.last_seen_at <= before,
+            )
+        )
+        return int(getattr(result, "rowcount", 0) or 0)
+
     def summaries(
         self,
         db: Session,

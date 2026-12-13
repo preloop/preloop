@@ -1097,3 +1097,54 @@ func TestOrgBootstrapServiceUnits(t *testing.T) {
 		t.Fatalf("script:\n%s", script)
 	}
 }
+
+// protects=the organization's self-offboard leaves no Claude plugin cache,
+// data or marketplace directory of the Preloop plugin and no
+// ~/.preloop/claude-org host id, while another plugin of the same
+// marketplace and an unrelated plugin stay; fails_when=a device offboarded
+// from the console keeps the plugin bundle or host id (retest leftovers);
+// no_claim=the systemd reset-failed call, which needs a Linux user manager.
+func TestOrgBootstrapRemoveCleansClaudeLeftovers(t *testing.T) {
+	f := newOrgTestFixture(t)
+	if _, err := f.enroll(true); err != nil {
+		t.Fatal(err)
+	}
+	claude := filepath.Join(t.TempDir(), "claude")
+	t.Setenv("CLAUDE_CONFIG_DIR", claude)
+	base, err := orgBootstrapConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plugins := filepath.Join(claude, "plugins")
+	gone := []string{
+		filepath.Join(plugins, "cache", orgClaudeMarketplace, orgClaudePlugin, "0.2.4", "plugin.json"),
+		filepath.Join(plugins, "data", orgClaudePlugin+"-"+orgClaudeMarketplace, "policy.json"),
+		filepath.Join(plugins, "marketplaces", orgClaudeMarketplace, "marketplace.json"),
+		filepath.Join(base, "claude-org", "host-id"),
+	}
+	kept := []string{
+		filepath.Join(plugins, "cache", orgClaudeMarketplace, "other-plugin", "plugin.json"),
+		filepath.Join(plugins, "cache", "example-market", "formatter", "plugin.json"),
+	}
+	for _, path := range append(append([]string{}, gone...), kept...) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := removeOrgBootstrap(orgStateOffboarded, false, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range gone {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("leftover remains: %s", path)
+		}
+	}
+	for _, path := range kept {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("unrelated plugin removed: %s", path)
+		}
+	}
+}

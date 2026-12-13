@@ -147,6 +147,39 @@ def test_idle_expiry_refuses_input_until_checkpoint_finishes(
     assert "idle timeout passed" in thread.notice
 
 
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        ("RuntimeError", "The conversation runtime failed"),
+        ("RuntimeError: OpenCode event stream disconnected", "lost its event stream"),
+        ("RuntimeError: unexpected detail", "The conversation runtime failed"),
+        ("HTTPError", "The conversation runtime failed"),
+    ],
+)
+def test_runtime_failure_notice(
+    db_session: Session,
+    thread: models.FlowConversation,
+    failure: str,
+    expected: str,
+) -> None:
+    """Never confuse a runtime failure with limits or expose adjacent output."""
+    execution = crud_flow_execution.get(db_session, id=thread.execution_id)
+    crud_flow_execution.update(
+        db_session,
+        db_obj=execution,
+        obj_in={
+            "status": "FAILED",
+            "error_message": f"PRELOOP_CONVERSATION_FAILED {failure}\nprivate checkpoint data",
+        },
+    )
+    service.reconcile(db_session, thread)
+    assert thread.state == "failed"
+    assert expected in thread.notice
+    assert "Start a new conversation" in thread.notice
+    assert "detail" not in thread.notice
+    assert "private" not in thread.notice
+
+
 def test_stopped_and_expired_checkpoint_notices(
     db_session: Session, thread: models.FlowConversation
 ) -> None:

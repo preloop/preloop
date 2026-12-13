@@ -946,7 +946,13 @@ export class ClaudeOrganizationView extends LitElement {
             ? html`<ul class="connections">
                 ${this.connections.map((row) => this.renderConnection(row))}
               </ul>`
-            : this.renderForm()
+            : html`<p class="meta">
+                  After setup, restart Claude Code, accept the managed settings
+                  prompt and run <code>/status</code>. Look for “Enterprise
+                  managed settings (remote)”. If model routing is enabled, check
+                  seat activity here after a request to verify routing.
+                </p>
+                ${this.renderForm()}`
         }
       </section>
       ${

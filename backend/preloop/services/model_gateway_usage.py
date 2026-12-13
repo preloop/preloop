@@ -233,6 +233,59 @@ class ModelGatewayUsageService:
             runtime_principal_id=runtime_principal_id,
             exclude_retries=exclude_retries,
         )
+        budget_cfg = self._normalize_budget_config(
+            (account.meta_data or {}).get("model_gateway_budget")
+        )
+        budget = GatewayBudgetSummary(
+            monthly_limit_usd=budget_cfg["monthly_usd_limit"],
+            soft_limit_usd=budget_cfg["soft_limit_usd"],
+            current_spend_usd=totals["estimated_cost"],
+            soft_limit_exceeded=(
+                budget_cfg["soft_limit_usd"] is not None
+                and totals["estimated_cost"] > budget_cfg["soft_limit_usd"]
+            ),
+            hard_limit_exceeded=(
+                budget_cfg["monthly_usd_limit"] is not None
+                and totals["estimated_cost"] > budget_cfg["monthly_usd_limit"]
+            ),
+        )
+
+        return AccountGatewayUsageSummaryResponse(
+            period_start=start_date,
+            period_end=end_date,
+            total_requests=totals["request_count"],
+            successful_requests=totals["success_count"],
+            failed_requests=totals["error_count"],
+            token_usage=GatewayTokenUsage.from_row(totals),
+            estimated_cost=totals["estimated_cost"],
+            unpriced_requests=totals.get("unpriced_requests", 0),
+            unpriced_tokens=totals.get("unpriced_tokens", 0),
+            budget=budget,
+            **self.get_account_breakdowns(
+                account=account,
+                start_date=start_date,
+                end_date=end_date,
+                runtime_principal_id=runtime_principal_id,
+                include_breakdown=include_breakdown,
+                breakdowns=breakdowns,
+                session_limit=session_limit,
+                session_offset=session_offset,
+            ),
+        )
+
+    def get_account_breakdowns(
+        self,
+        *,
+        account: Account,
+        start_date: datetime,
+        end_date: datetime,
+        runtime_principal_id: Optional[str],
+        include_breakdown: bool,
+        breakdowns: Optional[set[str]],
+        session_limit: Optional[int],
+        session_offset: int,
+    ) -> dict[str, Any]:
+        """Read selected groups for an already history-restricted window."""
         # None preserves the historical full response. An explicit selection
         # runs only the requested aggregates; lightweight readers run none.
         selected = (
@@ -351,34 +404,7 @@ class ModelGatewayUsageService:
         else:
             requests_by_day = []
 
-        budget_cfg = self._normalize_budget_config(
-            (account.meta_data or {}).get("model_gateway_budget")
-        )
-        budget = GatewayBudgetSummary(
-            monthly_limit_usd=budget_cfg["monthly_usd_limit"],
-            soft_limit_usd=budget_cfg["soft_limit_usd"],
-            current_spend_usd=totals["estimated_cost"],
-            soft_limit_exceeded=(
-                budget_cfg["soft_limit_usd"] is not None
-                and totals["estimated_cost"] > budget_cfg["soft_limit_usd"]
-            ),
-            hard_limit_exceeded=(
-                budget_cfg["monthly_usd_limit"] is not None
-                and totals["estimated_cost"] > budget_cfg["monthly_usd_limit"]
-            ),
-        )
-
-        return AccountGatewayUsageSummaryResponse(
-            period_start=start_date,
-            period_end=end_date,
-            total_requests=totals["request_count"],
-            successful_requests=totals["success_count"],
-            failed_requests=totals["error_count"],
-            token_usage=GatewayTokenUsage.from_row(totals),
-            estimated_cost=totals["estimated_cost"],
-            unpriced_requests=totals.get("unpriced_requests", 0),
-            unpriced_tokens=totals.get("unpriced_tokens", 0),
-            budget=budget,
+        return dict(
             requests_by_day=[GatewayUsageByDay(**row) for row in requests_by_day],
             usage_by_model=[self._model_row_to_schema(row) for row in usage_by_model],
             usage_by_flow=[self._flow_row_to_schema(row) for row in usage_by_flow],

@@ -345,3 +345,90 @@ def test_absolute_fetch_origin_is_unverified() -> None:
 def test_assignment_target_in_for_of_is_incomplete() -> None:
     reading = inspect_code("for (x of xs) client.get('/x')", PROFILE)
     assert not reading["complete"] and reading["reason"]
+
+
+GET_ZONES = 'cloudflare.request({method:"GET",path:"/zones"})'
+GET_NAMESPACES = (
+    'cloudflare.request({method:"GET",path:"/accounts/<id>/storage/kv/namespaces"})'
+)
+GET_ACCOUNTS = 'cloudflare.request({method:"GET",path:"/accounts"})'
+RESPONSE = f"(await {GET_ZONES}).result"
+WRITE = 'cloudflare.request({method:"POST",path:"/example"})'
+
+
+@pytest.mark.parametrize(
+    "body,output",
+    [
+        (f"{RESPONSE}.map(z => VALUE)", "z.name"),
+        (f"(await {GET_NAMESPACES}).result.map(n=>VALUE)", "n.title"),
+        (f"{RESPONSE}.filter(z => VALUE)", "z.active"),
+        (f"{RESPONSE}.reduce((sum,z) => VALUE, 0)", "sum + z.count"),
+        (f"{RESPONSE}.find(z => VALUE)", "z.primary"),
+        (f"{RESPONSE}.sort((a,b) => VALUE)", "a.rank - b.rank"),
+        (f"{RESPONSE}.slice(VALUE)", "1"),
+        ("JSON.stringify(VALUE)", RESPONSE),
+        (f"{{const {{result}}=await {GET_ZONES};return VALUE}}", "result.length"),
+        (f"{{const [first]={RESPONSE};return VALUE}}", "first.name"),
+        (f"{RESPONSE}?.map(z=>VALUE)", "z?.name"),
+        (f"Promise.all([{GET_ZONES}, VALUE])", GET_ACCOUNTS),
+        (f"{{for(const z of {RESPONSE}) {{await VALUE}}}}", GET_ACCOUNTS),
+        (f"{{try {{return {RESPONSE}}} catch(e) {{return VALUE}}}}", "[]"),
+        (f"{{const rows={RESPONSE};if(!rows.length)return VALUE;return rows}}", "[]"),
+        ("`Zones: ${VALUE}`", f"{RESPONSE}.length"),
+        (f"{{const label=z=>VALUE;return {RESPONSE}.map(label)}}", "z.name.trim()"),
+        (f"Object.keys({RESPONSE}[0]).map(k=>VALUE)", "k.toUpperCase()"),
+        (f"{RESPONSE}.map(({{name}})=>VALUE).join(', ')", "name"),
+    ],
+)
+@pytest.mark.parametrize("with_write", [False, True], ids=["read", "write"])
+def test_response_processing(body: str, output: str, with_write: bool) -> None:
+    """A write at the corresponding expression must be inspected or held."""
+    from preloop.services.code_call_inspection import code_binding
+
+    source = "async () => " + body.replace("VALUE", WRITE if with_write else output)
+    reading = code_binding(source, Profile(client="cloudflare", request=True))
+    assert reading["read_only"] is (not with_write), reading
+    if with_write:
+        assert not reading["complete"] or any(
+            request["method"] == "POST" for request in reading["requests"]
+        )
+    else:
+        assert reading["requests"] and reading["complete"]
+        assert all(r["resolved"] and r["method"] == "GET" for r in reading["requests"])
+
+
+def test_response_path_segment_preserves_method_and_prefix() -> None:
+    """Keep the request site resolved when the identifier came from JSON."""
+    from preloop.services.code_call_inspection import code_binding
+
+    for method in ("GET", "PUT"):
+        source = (
+            "async()=>{const id=(await client.get('/accounts')).result[0].id;"
+            f"return client.request({{method:'{method}',"
+            "path:`/accounts/${id}/storage/kv/namespaces`})}"
+        )
+        reading = code_binding(source, PROFILE)
+        assert reading["complete"] and reading["read_only"] == (method == "GET")
+        assert reading["requests"][1] == {
+            "method": method,
+            "path": "/accounts/{…}/storage/kv/namespaces",
+            "resolved": True,
+        }
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "Promise.all(paths.map(p=>client.request({method:m,path:p})))",
+        "const alias=client; (await client.get('/x')).map(x=>alias.request(x))",
+        "const box={send:client.request.bind(client)}; box.send(options)",
+        "const send=(m)=>client.request({method:m, path:'/x'}); send(methods[0])",
+        "const rows=await client.get('/x'); rows.map(client.request)",
+        "const rows=await client.get('/x'); rows.map(x => client.get('/y'))",
+        "const {value} = unknown; client.get('/x')",
+        "const JSON=client; JSON.stringify(await client.get('/x'))",
+    ],
+)
+def test_indirect_result_calls_stay_held(source: str) -> None:
+    """Unknown callbacks, method selections and client aliases require review."""
+    assert not inspect_code(f"async()=>{{{source}}}", PROFILE)["complete"]

@@ -57,7 +57,7 @@ def overview_reads(
         return value.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
     summary = "account/gateway-usage/summary"
-    reads = [
+    gateway_reads = [
         url(summary, start_date=start_date, include_breakdown="false"),
         url(
             summary,
@@ -66,13 +66,29 @@ def overview_reads(
             include_breakdown="false",
         ),
         url("account/gateway-usage/rate-limits", start_date=start_date),
-        url("runtime-sessions", start_date=start_date, status="all", limit=20),
+    ]
+    if phase == "gateway":
+        return gateway_reads + [
+            url(
+                "account/gateway-usage/search",
+                start_date=start_date,
+                limit=25,
+                include_total="false",
+            )
+        ]
+
+    # These four reads claim the initial slots. Inventory can show identities
+    # before the comparison, rate-limit and detailed usage aggregates finish.
+    return [
+        gateway_reads[0],
         url("agents", status="all", limit=100),
+        url("flows/summary"),
+        url("ai-models"),
+        url("tools/summary"),
+        *gateway_reads[1:],
+        url("runtime-sessions", start_date=start_date, status="all", limit=20),
         url("approval-requests", limit=100, status="pending"),
         url("approval-requests", limit=100),
-        url("flows/summary"),
-        url("tools/summary"),
-        url("ai-models"),
         url("fleet/device-fleet"),
         url("users", skip=0, limit=100),
         url("audit-logs/overview", start_date=start_date, exceptions_limit=12),
@@ -92,7 +108,13 @@ def overview_reads(
             summary,
             start_date=start_date,
             include_breakdown="true",
-            breakdown=["models", "flows", "tool_invocations", "days", "agents"],
+            breakdown=["models", "flows", "tool_invocations", "days"],
+        ),
+        url(
+            summary,
+            start_date=start_date,
+            include_breakdown="true",
+            breakdown=["agents"],
         ),
         url("budget/policies"),
         url("account/gateway-usage/search", limit=12, include_total="false"),
@@ -120,17 +142,6 @@ def overview_reads(
         url("attention/dismissals"),
         url("mcp-findings"),
     ]
-
-    if phase == "gateway":
-        return reads[:3] + [
-            url(
-                "account/gateway-usage/search",
-                start_date=start_date,
-                limit=25,
-                include_total="false",
-            )
-        ]
-    return reads
 
 
 def price_overrides_readable(
@@ -204,9 +215,9 @@ async def overview_shell(
     """
     paths = [
         "features",
+        "auth/users/me",
         *(["version/status"] if current_user.is_superuser else []),
         "licence/status",
-        "auth/users/me",
         "billing/nudges",
         "approval-bypasses/status",
         "account/kill-switch/status",

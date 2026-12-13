@@ -111,6 +111,27 @@ describe('agent-sessions-view', () => {
     el.remove();
   });
 
+  it('distinguishes matching titles and labels activity-only dates honestly', async () => {
+    const exchange = '2026-12-03T11:00:00Z';
+    const el = await mount([
+      { ...ITEM, last_exchange_at: exchange },
+      {
+        ...ITEM,
+        runtime_session_id: 'sess-2',
+        managed_agent_id: 'agent-2',
+        agent_name: 'Build review',
+      },
+    ]);
+    const [first, second] = el.shadowRoot!.querySelectorAll('.meta');
+    expect(first.textContent).to.contain('Last exchange');
+    expect(first.querySelector('time')!.dateTime).to.equal(
+      new Date(exchange).toISOString()
+    );
+    expect(second.textContent).to.contain('Build review');
+    expect(second.textContent).to.contain('Last activity');
+    el.remove();
+  });
+
   it('shows an empty state with no conversations', async () => {
     const el = await mount([]);
     expect(el.shadowRoot!.textContent).to.contain('No conversations yet.');

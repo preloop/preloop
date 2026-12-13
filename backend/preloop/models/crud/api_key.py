@@ -673,6 +673,41 @@ class CRUDApiKey(CRUDBase[ApiKey]):
             key.context_data = context
         db.flush()
 
+    def delete_retired_keys_for_managed_agent(
+        self, db: Session, *, account_id: Any, managed_agent_id: str
+    ) -> int:
+        """Delete the revoked keys of a removed agent that serve no purpose.
+
+        Run after the agent's registry entry is removed and its keys were
+        revoked. Every key bound to the agent is deleted, whichever device or
+        enrollment minted it, except the keys that carry a
+        ``native_hook_lifecycle`` instruction: those let a local hook that
+        still holds the key learn the agent was removed and release instead
+        of failing closed (see ``set_native_hook_lifecycle``). Flushes
+        without committing.
+
+        Args:
+            db: Database session.
+            account_id: Owning account id.
+            managed_agent_id: The removed agent.
+
+        Returns:
+            Number of keys deleted.
+        """
+        keys = db.scalars(
+            select(ApiKey).where(
+                ApiKey.account_id == account_id,
+                ApiKey.is_active.is_(False),
+                ApiKey.context_data.op("->>")("managed_agent_id")
+                == str(managed_agent_id),
+                ApiKey.context_data.op("->>")("native_hook_lifecycle").is_(None),
+            )
+        ).all()
+        for key in keys:
+            db.delete(key)
+        db.flush()
+        return len(keys)
+
     def deactivate_runtime_keys_for_managed_agent(
         self,
         db: Session,

@@ -44,6 +44,7 @@ from preloop.models.crud import (
     crud_audit_log,
     crud_claude_org_connection,
     crud_claude_org_device,
+    crud_claude_org_plugin_install,
     crud_discovered_extension,
     crud_gateway_subject,
     crud_user,
@@ -51,6 +52,7 @@ from preloop.models.crud import (
 from preloop.models.crud.claude_org_device import OFFBOARD_CONNECTION_RETIRED
 from preloop.schemas.claude_org_device import (
     BOOTSTRAP_REASONS,
+    ClaudeOrgDeviceCapacity,
     ClaudeOrgDeviceClaim,
 )
 from preloop.services import extension_decision_set
@@ -368,6 +370,21 @@ def _member_active(db: Session, member_user_id: Any) -> bool:
     return user is None or bool(user.is_active)
 
 
+def device_capacity(
+    db: Session, *, connection: models.ClaudeOrgConnection
+) -> ClaudeOrgDeviceCapacity:
+    """Round one tenth down, allowing one slot even for a single-device org."""
+    active, unidentified = crud_claude_org_device.capacity_counts(
+        db, account_id=connection.account_id, connection_id=connection.id
+    )
+    return ClaudeOrgDeviceCapacity(
+        active=active,
+        limit=connection.max_devices,
+        unidentified=unidentified,
+        unidentified_limit=max(1, connection.max_devices // 10),
+    )
+
+
 def claim_device(
     db: Session,
     *,
@@ -476,13 +493,12 @@ def claim_device(
         >= MAX_DEVICES_PER_EMAIL
     ):
         raise refuse(409, "device_limit", exclude)
-    if (
-        crud_claude_org_device.count_active(
-            db, connection_id=connection.id, exclude_id=exclude
-        )
-        >= connection.max_devices
-    ):
-        raise refuse(409, "device_limit", exclude)
+    if existing is None or existing.bootstrap_state == "offboarded":
+        capacity = device_capacity(db, connection=connection)
+        if capacity.active >= capacity.limit or (
+            not email and capacity.unidentified >= capacity.unidentified_limit
+        ):
+            raise refuse(409, "device_limit", exclude)
 
     naming_fields = {}
     account = crud_account.get(db, id=account_id)
@@ -512,6 +528,11 @@ def claim_device(
         now=now,
     )
     _deactivate_token(db, previous_token)
+    # The seat now runs the plugin: stop counting "session started before
+    # the plugin was installed" for the connection.
+    crud_claude_org_plugin_install.clear_not_installed(
+        db, connection_id=connection.id, before=now
+    )
     _key, token = crud_api_key.create_runtime_key(
         db,
         name=f"Claude organization device {str(device.id)[:8]}",

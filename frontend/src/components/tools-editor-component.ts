@@ -313,7 +313,8 @@ export class ToolsEditorComponent extends LitElement {
       grid-template-rows: subgrid;
       min-width: 0;
       margin-top: var(--sl-spacing-medium, 16px);
-      padding: 0 var(--sl-spacing-medium, 16px);
+      --card-inset: var(--sl-spacing-medium, 16px);
+      padding: 0 var(--card-inset);
       background: var(--console-surface);
       border: var(--console-card-border);
       border-radius: var(--console-card-radius);
@@ -321,7 +322,6 @@ export class ToolsEditorComponent extends LitElement {
     }
     .server-card[data-expanded] .section-toggle {
       color: var(--console-link-color);
-      background: var(--console-selected-tint);
       font-weight: 600;
     }
     .card-heading,
@@ -413,9 +413,14 @@ export class ToolsEditorComponent extends LitElement {
       border-top: 1px solid var(--console-hairline);
       justify-content: space-between;
       min-height: 44px;
-      width: 100%;
+      margin-inline: calc(-1 * var(--card-inset));
+      padding: var(--sl-spacing-small) var(--card-inset);
+      border-radius: 0 0 var(--console-card-radius) var(--console-card-radius);
       color: var(--console-body-color);
       font-size: var(--sl-font-size-small);
+    }
+    .server-card .section-toggle:hover {
+      background: var(--console-hover-tint);
     }
     .server-panel {
       order: calc(var(--row) * 2 + 1);
@@ -444,12 +449,17 @@ export class ToolsEditorComponent extends LitElement {
       overflow: hidden;
       min-height: 0;
     }
+    .server-panel .panel-clip {
+      margin-top: var(--sl-spacing-small);
+      background: var(--console-surface);
+      border: var(--console-card-border);
+      border-radius: var(--console-card-radius);
+    }
     .panel-title {
       margin: 0;
-      margin-top: var(--sl-spacing-small);
-      padding: 0.65rem var(--sl-spacing-medium);
-      border-inline-start: 3px solid var(--sl-color-primary-600);
-      background: var(--console-surface);
+      padding: var(--sl-spacing-small) var(--sl-spacing-medium);
+      overflow-wrap: anywhere;
+      box-shadow: inset 3px 0 var(--sl-color-primary-600);
       font-size: var(--sl-font-size-small);
       color: var(--console-body-color);
     }

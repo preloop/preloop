@@ -201,18 +201,21 @@ def test_an_unknown_mode_echo_is_capped_on_the_row():
 def test_only_the_filters_that_were_applied_are_recorded():
     """Eight null filters read as eight filters; the set ones are the answer."""
     flow_id = uuid4()
+    session_id = uuid4()
     request = SessionSearchRequest.model_validate(
         {
             "query": SECRET_QUERY,
             "filters": {
                 "start_date": datetime(2026, 9, 1, tzinfo=timezone.utc),
                 "flow_id": str(flow_id),
+                "session_ids": [str(session_id)],
             },
         }
     )
 
     assert applied_filters(request) == {
         "flow_id": str(flow_id),
+        "session_ids": [str(session_id)],
         "start_date": "2026-09-01T00:00:00+00:00",
     }
 

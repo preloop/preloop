@@ -137,6 +137,11 @@ import '../../components/capability-extension';
 import '../../components/desktop-view';
 import '../../components/desktop-enable';
 import '../../components/extension-inventory';
+import {
+  canResumeSetup,
+  gatewayExample,
+  setupUrl,
+} from '../../utils/agent-setup';
 import { hasPermission } from '../../permissions';
 import {
   type DesktopEndpoint,
@@ -280,7 +285,7 @@ export class AgentDetailView extends LitElement {
   @state() private desktopEndpoints: DesktopEndpoint[] = [];
   @state() private canControlDesktop = false;
   /** `manage_agents`: may enable a desktop on the agent's host (#1566). */
-  @state() private canEnableDesktop = false;
+  @state() private canManageAgents = false;
   @state() private canViewApprovalReadiness = false;
 
   @state()
@@ -546,8 +551,9 @@ export class AgentDetailView extends LitElement {
       }
 
       .summary-strip {
-        display: flex;
-        flex-wrap: wrap;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        container-type: inline-size;
         align-items: baseline;
         justify-content: space-between;
         gap: 8px var(--sl-spacing-medium);
@@ -598,12 +604,21 @@ export class AgentDetailView extends LitElement {
         color: var(--console-meta-color, var(--sl-color-neutral-500));
       }
 
+      /* Keep a dedicated row while asynchronous totals replace placeholders. */
       .strip-spend {
+        min-block-size: 4.5rem;
+        align-content: center;
+        min-width: 0;
         display: flex;
         flex-wrap: wrap;
         align-items: center;
         gap: var(--sl-spacing-x-small);
-        margin-left: auto;
+      }
+
+      @container (min-width: 68rem) {
+        .strip-spend {
+          min-block-size: 2.5rem;
+        }
       }
 
       .strip-spend .strip-label,
@@ -793,6 +808,10 @@ export class AgentDetailView extends LitElement {
       .manual-setup {
         margin-top: var(--sl-spacing-large);
         max-width: 60rem;
+      }
+      .manual-setup pre {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
       }
       .manual-setup h3 {
         font-size: var(--console-text-card-title);
@@ -1134,21 +1153,21 @@ export class AgentDetailView extends LitElement {
         this.sessionTotal = null;
       }
       this.loadedSections = new Set();
+      this.sessionsChain = null;
+      this.sessionsLoadingMore = false;
       ++this.sectionGeneration;
     }
 
     // Identity, sessions and spend have independent critical paths.
     void this.loadActiveTabData(isSoftRefresh);
+    const identity = getAccountAgent(this.agentId, {
+      include: [],
+      lightweight: true,
+    });
     void this.loadSpend();
     try {
       await Promise.all([
-        // The header only: agent, aggregate, credentials, enrollments. The
-        // session list and the per-model usage load with their tabs, so a
-        // busy agent's header no longer waits for them.
-        getAccountAgent(this.agentId, {
-          include: [],
-          lightweight: true,
-        }).then((detail) => {
+        identity.then((detail) => {
           if (generation !== this.detailLoadGeneration) return detail;
           this.agent = detail.agent;
           this.devices = detail.devices ?? [];
@@ -1284,18 +1303,21 @@ export class AgentDetailView extends LitElement {
    * shown, so "Load more" pages survive live updates.
    */
   /** Session reads run one after another, so none lands on a newer page. */
-  private sessionsChain: Promise<void> = Promise.resolve();
+  private sessionsChain: Promise<void> | null = null;
 
   private loadSessions(
     options: { refresh?: boolean; more?: boolean } = {}
   ): Promise<void> {
     const generation = this.sectionGeneration;
     const agentId = this.agentId;
-    const next = this.sessionsChain.then(() => {
+    const read = () => {
       if (generation !== this.sectionGeneration || agentId !== this.agentId)
-        return;
+        return Promise.resolve();
       return this.readSessions(options);
-    });
+    };
+    // Dispatch the first page before spend. Serialize subsequent reads so a
+    // refresh cannot overtake Load more and invalidate its offset.
+    const next = this.sessionsChain ? this.sessionsChain.then(read) : read();
     this.sessionsChain = next.catch(() => undefined);
     return next;
   }
@@ -1923,13 +1945,14 @@ export class AgentDetailView extends LitElement {
 
     const liveCount =
       this.liveActivity.modelCalls + this.liveActivity.toolCalls;
-    let status = getAgentStatusChip(this.agent);
+    const setup = this.setupSummary(this.agent);
+    let status = getAgentStatusChip(setup);
     // Calls streaming in while the page is open are fresher than the turn
     // state the page loaded with: an "Idle" chip beside them contradicts
     // them. The same staleness rule as everywhere else decides "Working".
     if (status.label === 'Idle' && liveCount > 0) {
       const fresh = getAgentStatusChip({
-        ...this.agent,
+        ...setup,
         turn_state: 'working',
         last_activity_at: this.liveActivity.lastActivityAt,
       });
@@ -1962,10 +1985,12 @@ export class AgentDetailView extends LitElement {
         >
       </sl-tooltip>
       ${
-        this.agent.onboarding_state === WAITING_FOR_LOCAL_CONFIG
+        (this.agent.onboarding_state === WAITING_FOR_LOCAL_CONFIG ||
+          this.canManageAgents) &&
+        canResumeSetup(setup)
           ? html`<a
               data-manual-setup-link
-              href=${`/console/agents/${encodeURIComponent(this.agent.id)}?tab=credentials`}
+              href=${setupUrl(this.agent.id)}
               @click=${(event: MouseEvent) => {
                 if (
                   event.button ||
@@ -1979,7 +2004,7 @@ export class AgentDetailView extends LitElement {
                 this.activeTab = 'credentials';
                 this.rememberTab('credentials');
               }}
-              >View setup</a
+              >Resume setup</a
             >`
           : nothing
       }
@@ -2019,6 +2044,19 @@ export class AgentDetailView extends LitElement {
     `;
   }
 
+  private setupSummary(agent: ManagedAgentSummary): ManagedAgentSummary {
+    // The lightweight header omits usage. Reuse the separately loaded
+    // aggregate or a live call as evidence for SDK agents.
+    return {
+      ...agent,
+      total_requests: Math.max(
+        agent.total_requests || 0,
+        this.aggregate?.total_requests ?? 0,
+        this.liveActivity.modelCalls
+      ),
+    };
+  }
+
   /**
    * The change a user applies by hand when the CLI cannot write the agent's
    * config. The Credentials tab shows the instructions open below its keys.
@@ -2026,6 +2064,44 @@ export class AgentDetailView extends LitElement {
   private renderManualSetup(): TemplateResult | typeof nothing {
     const agent = this.agent;
     if (!agent) return nothing;
+    if (
+      agent.enrolled_via === 'operator_registration' &&
+      agent.onboarding_state === 'incomplete'
+    ) {
+      const setup = this.setupSummary(agent);
+      if (setup.total_requests || setup.last_request_at) {
+        return html`<p role="status">
+          Gateway call seen.
+          <a
+            href=${'/console/agents/' + encodeURIComponent(agent.id) + '?tab=sessions'}
+            >Inspect agent sessions</a
+          >
+        </p>`;
+      }
+      if (!this.canManageAgents || !canResumeSetup(setup)) return nothing;
+      const example = gatewayExample(
+        `${window.location.origin}/openai/v1`,
+        agent.configured_model_alias
+      );
+      return html`<section class="manual-setup" data-sdk-setup>
+        <h3>Verify your application</h3>
+        <p>
+          Set PRELOOP_GATEWAY_KEY in your server environment. If you lost the
+          original key, create a replacement above and revoke the old key.
+        </p>
+        <p>
+          ${agent.configured_model_alias ? nothing : 'Replace your-model-alias with an allowed model. '}Run
+          this Python example with the OpenAI SDK. One model call may incur
+          charges.
+        </p>
+        <sl-copy-button
+          .value=${example}
+          copy-label="Copy test request"
+        ></sl-copy-button>
+        <pre>${example}</pre>
+        <sl-button @click=${() => this.loadData(true)}>Check again</sl-button>
+      </section>`;
+    }
     const readOnly = !!(agent.read_only || agent.is_shared);
     const panel = html`<agent-manual-setup
       .agentId=${agent.id}
@@ -2099,7 +2175,7 @@ export class AgentDetailView extends LitElement {
     if (generation !== this.detailLoadGeneration) return;
     this.desktopEndpoints = endpoints;
     this.canControlDesktop = canTakeDesktopControl(profile);
-    this.canEnableDesktop =
+    this.canManageAgents =
       !!profile && hasPermission(profile.permissions, 'manage_agents');
     this.canViewApprovalReadiness =
       !!profile && hasPermission(profile.permissions, 'view_policies');
@@ -2120,7 +2196,7 @@ export class AgentDetailView extends LitElement {
       this.agent.is_shared ||
       this.agent.lifecycle_state !== 'active' ||
       this.featureFlags?.desktop_views !== true ||
-      !this.canEnableDesktop ||
+      !this.canManageAgents ||
       this.desktopEndpoints.length > 0
     ) {
       return nothing;

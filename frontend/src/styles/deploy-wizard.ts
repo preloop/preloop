@@ -92,11 +92,11 @@ export const deployWizardStyles = css`
   }
 
   .wizard-copy {
-    color: var(--console-meta-color);
-    font-size: var(--console-text-meta);
+    color: var(--console-help-color, var(--sl-color-neutral-700));
+    font-size: var(--console-text-prose, 0.9375rem);
     line-height: 1.5;
     margin: 0;
-    max-width: 46rem;
+    max-width: var(--console-reading-width, 68ch);
   }
 
   /* ---------------------------------------------------------------
@@ -172,8 +172,8 @@ export const deployWizardStyles = css`
   }
 
   .wizard-option-description {
-    color: var(--console-meta-color);
-    font-size: var(--console-text-meta);
+    color: var(--console-help-color, var(--sl-color-neutral-700));
+    font-size: var(--console-text-prose, 0.9375rem);
     line-height: 1.45;
   }
 
@@ -398,7 +398,25 @@ export const deployWizardStyles = css`
   /* ---------------------------------------------------------------
      Live connection status.
      --------------------------------------------------------------- */
+  .check-status {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sl-spacing-x-small) var(--sl-spacing-medium);
+    font-size: var(--console-text-body);
+    color: var(--console-help-color, var(--sl-color-neutral-700));
+  }
+  .wizard-copy,
+  .conn-status,
+  .notice {
+    overflow-wrap: anywhere;
+  }
+  .conn-status a {
+    color: var(--console-link-color);
+    text-underline-offset: 0.2em;
+  }
   .conn-status {
+    line-height: 1.5;
     display: flex;
     flex-direction: column;
     gap: var(--sl-spacing-2x-small);
@@ -407,9 +425,9 @@ export const deployWizardStyles = css`
 
   .conn-waiting {
     align-items: center;
-    color: var(--console-meta-color);
+    color: var(--console-help-color, var(--sl-color-neutral-700));
     display: flex;
-    font-size: var(--console-text-meta);
+    font-size: var(--console-text-prose, 0.9375rem);
     gap: var(--sl-spacing-small);
   }
 
@@ -421,21 +439,21 @@ export const deployWizardStyles = css`
     align-items: center;
     color: var(--sl-color-success-700);
     display: flex;
-    font-size: var(--console-text-meta);
+    font-size: var(--console-text-prose, 0.9375rem);
     font-weight: 600;
     gap: var(--sl-spacing-x-small);
   }
 
   .cli-connected-line {
     color: var(--sl-color-success-700);
-    font-size: var(--console-text-meta);
+    font-size: var(--console-text-prose, 0.9375rem);
     font-weight: 600;
   }
 
   .cli-connected-link {
     color: var(--console-link-color);
     display: inline-block;
-    font-size: var(--console-text-meta);
+    font-size: var(--console-text-prose, 0.9375rem);
   }
 
   @media (max-width: 640px) {

@@ -67,6 +67,9 @@ preloop runner rotate-token          # issue a new runner token and restart the 
 preloop runner inventory [--refresh] [--json]  # harnesses this runner reports
 preloop runner models                # discover local OpenAI-compatible servers
 preloop runner models --register     # approve models for the account gateway
+preloop runner models --model qwen2.5-coder:7b --alias local-coder --register
+                                     # approve one model under a chosen alias
+preloop runner rename <name>         # change the display name; restarts the service
 preloop runner sessions status       # which harnesses accept remote sessions
 preloop runner sessions enable <harness> [-y]   # allow remote sessions for one harness
 preloop runner sessions disable <harness>
@@ -75,11 +78,11 @@ preloop runner dirs add <path> [--mode read_only|write] [--harness id,...] [--la
 preloop runner dirs remove <id|path>
 ```
 
-`runner fg` also takes `--name`, `--concurrency`, `--once` (with `--wait-for-job`), `--ephemeral`, `--flow-execution-consent` and `--device-ref`. `runner setup --yes` installs without asking; pair it with `--flow-execution-consent`. Remote sessions and directories are covered in [Remote sessions](runners/remote-sessions.md).
+`runner fg` also takes `--name`, `--concurrency`, `--once` (with `--wait-for-job`), `--ephemeral`, `--flow-execution-consent` and `--device-ref`. Without `--name`, `runner fg` uses the name saved by `runner setup --name` or `runner rename`, else the hostname. `runner setup --yes` installs without asking; pair it with `--flow-execution-consent`. Remote sessions and directories are covered in [Remote sessions](runners/remote-sessions.md).
 
-`preloop runner setup` asks on a terminal when the account policy is `optional`, installs without a question when it is `required`, and prints one line when it is `forbidden`. On Windows it registers a per-user logon task; no elevation is needed, and an error names the device policy when task creation is blocked. The installed service registers as the hostname with labels `personal`, `os:<os>` and `arch:<arch>`. Remove it with `preloop runner disable`.
+`preloop runner setup` asks on a terminal when the account policy is `optional`, installs without a question when it is `required`, and prints one line when it is `forbidden`. On Windows it registers a per-user logon task; no elevation is needed, and an error names the device policy when task creation is blocked. The installed service registers as the hostname (or the `--name` you pass to setup) with labels `personal`, `os:<os>` and `arch:<arch>`. Remove it with `preloop runner disable`.
 
-Use `--register --yes` for explicit noninteractive approval and `--base-url http://localhost:11434/v1` for an additional loopback server. `PRELOOP_RUNNER_STATE_DIR` selects an isolated runner state directory. See [runner-proxied local models](runner-local-models.md) for registration and transport limits.
+Use `--register --yes` for explicit noninteractive approval, `--model <id>` (repeatable) to register only the named discovered models, `--alias <name>` to choose the gateway alias of the one selected model, and `--base-url http://localhost:11434/v1` for an additional loopback server. `PRELOOP_RUNNER_STATE_DIR` selects an isolated runner state directory. See [runner-proxied local models](runner-local-models.md) for registration and transport limits.
 
 ## Restricted CI
 
@@ -411,6 +414,22 @@ for report fields and coverage semantics.
 
 Spend-level onboarding runs a direct gateway route/accounting probe by default; skip it with `--skip-live-validate`. The probe reads managed configuration but does not launch the application or verify that it consumed that configuration. Application behavior remains unverified.
 
+During onboarding (including unattended setup) and normal enrolled use, Preloop
+can ask Claude Code to renew a confirmed expired subscription login automatically.
+If the login has a refresh grant and a verifiable account, Claude Code may send
+one tool-free prompt. **This uses quota and may incur charges.** Set
+`PRELOOP_DISABLE_CLAUDE_RECOVERY=1` in the environment launching Preloop and
+Claude Code to opt out. Status, plan previews and dry runs never send it.
+
+The native call has a 30-second limit and a four-minute cooldown. Enrolled hooks
+first allow time for normal rotation. Preloop checks the saved account and new
+expiry before resuming setup or syncing only renewed access to the gateway.
+Claude Code keeps the refresh grant. The helper requests Haiku and does not
+override managed policy. A prompt waits up to two seconds for publication;
+if renewal takes longer, the first request may need a retry once it finishes.
+If recovery fails, check your connection
+or sign in with `claude auth login --claudeai`.
+
 `agents reconnect` preserves the existing enrollment, model bindings, policies,
 gateway config and backups. It repairs a shared credential once and attaches any
 legacy split model rows to it. It only updates subscription models owned by this
@@ -668,6 +687,21 @@ preloop flow webhook-secret rotate <flow-id-or-name> [--json]
 preloop flow review-posting show|enable|disable|set-states|set-projects <flow-id-or-name>
 preloop flow review-posting status|publish|refinalize <execution-id>
 ```
+
+For a manual flow with the prompt `Analyze {{trigger_event.payload}}`, put
+the inputs inside the event's `payload` field. Inline JSON and stdin use the
+same event shape.
+
+```bash
+preloop flow trigger analyze-activity --payload '{"payload":{"lookback_days":4}}'
+printf '%s\n' '{"payload":{"lookback_days":4}}' | preloop flow trigger analyze-activity --payload -
+```
+
+`--payload` sends the JSON object as the trigger event. A flat object such as
+`{"lookback_days":4}` supplies `{{trigger_event.lookback_days}}` and
+`{{lookback_days}}`. Keep event metadata, top-level template variables, and
+trigger controls such as the runner selection at the event root alongside
+`payload`.
 
 When stdin is not a terminal (CI), `flow trigger` waits by default, streams the execution logs and exits non-zero on `FAILED`, `STOPPED` or `TIMEOUT`. A run skipped by the pre-check exits 0. See [Flow triggers](flows/flow-triggers.md) and [Pull request review](flows/pull-request-review.md) for review posting.
 

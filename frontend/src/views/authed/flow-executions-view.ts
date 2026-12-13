@@ -645,6 +645,11 @@ export class FlowExecutionsView extends AuthedElement {
   /** `?status=FAILED&flow_id=<id>` preselects the filters on entry. */
   private applyQueryParams(): void {
     const params = new URLSearchParams(window.location.search);
+    const page = Number(params.get('page'));
+    const size = Number(params.get('size'));
+    if ([25, 50, 100].includes(size)) this.pageSize = size;
+    if (Number.isInteger(page) && page > 0 && page <= 1_000_000)
+      this.currentPage = page;
     const status = params.get('status');
     const hasUrlFilters =
       status !== null ||
@@ -752,6 +757,13 @@ export class FlowExecutionsView extends AuthedElement {
     const filters = this.currentFilters();
     const url = new URL(window.location.href);
     url.searchParams.delete('flow');
+    url.searchParams.delete('at');
+    if (this.currentPage > 1)
+      url.searchParams.set('page', String(this.currentPage));
+    else url.searchParams.delete('page');
+    if (this.pageSize !== 25)
+      url.searchParams.set('size', String(this.pageSize));
+    else url.searchParams.delete('size');
     if (filters.status === 'all') {
       url.searchParams.delete('status');
     } else {
@@ -780,7 +792,7 @@ export class FlowExecutionsView extends AuthedElement {
       url.searchParams.set('range', filters.range);
     }
     try {
-      window.history.replaceState({}, '', url.toString());
+      window.history.replaceState(window.history.state, '', url.toString());
     } catch {
       // Safari throws SecurityError after about 100 history writes in 30s.
       // The list still uses the filters; the next successful write catches up.
@@ -889,6 +901,21 @@ export class FlowExecutionsView extends AuthedElement {
       this.loadError = null;
       this.hasNextPage = rows.length > this.pageSize;
       this.executions = rows.slice(0, this.pageSize);
+      const at = new URLSearchParams(location.search).get('at');
+      if (at && !this.restoredRow) {
+        this.restoredRow = true;
+        void this.updateComplete.then(() => {
+          const links =
+            this.renderRoot.querySelectorAll<HTMLAnchorElement>('a.row-link');
+          for (const link of links) {
+            if (link.dataset.execution === at && link.getClientRects().length) {
+              link.focus({ preventScroll: true });
+              link.scrollIntoView({ block: 'center' });
+              break;
+            }
+          }
+        });
+      }
       this.flowNameFilter = this.flowIdFilter
         ? this.executions.find((execution) => execution.flow_name)?.flow_name ||
           this.flowNameFilter
@@ -1015,7 +1042,11 @@ export class FlowExecutionsView extends AuthedElement {
         cellClass: 'flow-cell',
         value: (row) => text(row.flow_name),
         cell: (row) => html`
-          <a class="row-link" href=${this.executionUrl(row)}
+          <a
+            class="row-link"
+            data-execution=${row.id}
+            @click=${(event: MouseEvent) => this.rememberRow(event, row.id)}
+            href=${this.executionUrl(row)}
             >${row.flow_name || 'Unnamed flow'}</a
           >
           <!-- Where it ran, only when that is news: see
@@ -1198,6 +1229,7 @@ export class FlowExecutionsView extends AuthedElement {
   goToPage(page: number) {
     if (page < 1) return;
     this.currentPage = page;
+    this.writeFiltersToUrl();
     void this.loadExecutions();
   }
 
@@ -1309,6 +1341,22 @@ export class FlowExecutionsView extends AuthedElement {
     }
   }
 
+  private restoredRow = false;
+
+  private rememberRow(event: MouseEvent, id: string): void {
+    if (
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey ||
+      event.button !== 0
+    )
+      return;
+    const url = new URL(location.href);
+    url.searchParams.set('at', id);
+    history.replaceState(history.state, '', url);
+  }
+
   private executionUrl(execution: FlowExecution): string {
     return router.urlForPath(`/console/flows/executions/${execution.id}`);
   }
@@ -1342,6 +1390,7 @@ export class FlowExecutionsView extends AuthedElement {
         return;
       }
     }
+    this.rememberRow(event, execution.id);
     window.location.href = this.executionUrl(execution);
   }
 
@@ -1714,7 +1763,11 @@ export class FlowExecutionsView extends AuthedElement {
     return html`
       <article class="execution-summary">
         <div class="execution-summary-heading">
-          <a class="row-link" href=${this.executionUrl(exec)}
+          <a
+            class="row-link"
+            data-execution=${exec.id}
+            @click=${(event: MouseEvent) => this.rememberRow(event, exec.id)}
+            href=${this.executionUrl(exec)}
             >${exec.flow_name || 'Unnamed flow'}</a
           >
           <resource-actions

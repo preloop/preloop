@@ -192,6 +192,17 @@ describe('Tools server directory', () => {
         expect(panel.querySelector('h3')!.textContent).to.include(
           card.getAttribute('aria-label')
         );
+        const inset = (element: Element) =>
+          parseFloat(getComputedStyle(element).paddingInlineStart);
+        const row = panel.querySelector('tool-list-item')!.shadowRoot!;
+        expect(inset(card)).to.equal(16);
+        expect(inset(toggle)).to.equal(inset(card));
+        expect(inset(panel.querySelector('h3')!)).to.equal(inset(card));
+        expect(inset(row.querySelector('.tool-header')!)).to.equal(inset(card));
+        expect(toggle.getBoundingClientRect().left).to.be.closeTo(
+          card.getBoundingClientRect().left,
+          1
+        );
         bottom = panel.getBoundingClientRect().bottom;
       }
       expect(

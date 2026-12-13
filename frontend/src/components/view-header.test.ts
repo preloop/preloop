@@ -67,6 +67,10 @@ describe('ViewHeader', () => {
 
     const description = el.shadowRoot?.querySelector('.description');
     expect(description).to.exist;
+    const style = getComputedStyle(description!);
+    expect(style.fontSize).to.equal('15px');
+    expect(style.lineHeight).to.equal('23px');
+    expect(style.overflowWrap).to.equal('anywhere');
     expect(description?.textContent).to.contain(
       'Understand gateway spend by model, agent, session, flow, and API key.'
     );

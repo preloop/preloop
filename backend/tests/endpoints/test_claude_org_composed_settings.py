@@ -6,6 +6,7 @@ wrong result it rejects) and ``no_claim`` (what green does not prove).
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -107,7 +108,9 @@ def test_block_carries_the_key_and_the_saved_sections(
     _patch(client, org["id"], block_sections=["tools", "discovery"])
     body = _settings(client, org["id"])
     options = body["composed_settings"]["pluginConfigs"]["preloop@preloop"]["options"]
-    assert options["enroll"] == org["key"]
+    assert body["composed_settings"]["env"]["PRELOOP_ORG_ENROLL"] == org["key"]
+    # The key's only copy: no hook command or plugin option repeats it.
+    assert json.dumps(body["composed_settings"]).count(org["key"]) == 1
     assert options["rev"] == body["revision"]
     assert body["enrollment_key_created_at"] is not None
     assert body["warnings"] == []
@@ -123,15 +126,12 @@ def test_rotation_and_revocation_change_the_block(
     before = _settings(client, org["id"], discovery=True)
     rotated = client.post(f"{API}/{org['id']}/enrollment-key/rotate").json()
     after = _settings(client, org["id"], discovery=True)
-    options = after["composed_settings"]["pluginConfigs"]["preloop@preloop"]["options"]
-    assert options["enroll"] == rotated["enrollment_key"] != org["key"]
+    env = after["composed_settings"]["env"]
+    assert env["PRELOOP_ORG_ENROLL"] == rotated["enrollment_key"] != org["key"]
     assert after["revision"] != before["revision"]
     assert client.post(f"{API}/{org['id']}/enrollment-key/revoke").status_code == 200
     revoked = _settings(client, org["id"], discovery=True)
-    options = revoked["composed_settings"]["pluginConfigs"]["preloop@preloop"][
-        "options"
-    ]
-    assert options["enroll"] == ""
+    assert revoked["composed_settings"]["env"]["PRELOOP_ORG_ENROLL"] == ""
     assert revoked["enrollment_key_created_at"] is None
     assert any("Rotate the key" in w for w in revoked["warnings"])
 
@@ -378,12 +378,7 @@ def test_migrated_hash_only_key_requires_explicit_rotation(
     db_session.commit()
     body = _settings(client, org["id"], discovery=True)
     assert body["enrollment_key_created_at"]
-    assert (
-        body["composed_settings"]["pluginConfigs"]["preloop@preloop"]["options"][
-            "enroll"
-        ]
-        == ""
-    )
+    assert body["composed_settings"]["env"]["PRELOOP_ORG_ENROLL"] == ""
     assert any("Rotate the key" in warning for warning in body["warnings"])
     assert _claim(client, org["key"], _claim_body(org["id"])).status_code == 200
 

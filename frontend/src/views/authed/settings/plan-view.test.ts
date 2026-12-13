@@ -437,6 +437,8 @@ describe('PlanView', () => {
     );
     // The cards say their buttons are pending, and nothing asks the same
     // provider questions a second time while the page's own reads are out.
+    const status = element.shadowRoot!.querySelector('.current-plan')!;
+    expect(status.textContent).to.include('Checking your account');
     expect(Object.values(ctas(element))).to.include('Loading');
     expect(element.shadowRoot?.querySelector('billing-subscription-details')).to
       .not.exist;
@@ -450,6 +452,7 @@ describe('PlanView', () => {
     await element.updateComplete;
     expect(element.shadowRoot?.querySelector('billing-plan-comparison')).to
       .exist;
+    expect(status.textContent).to.include('Free');
     expect(Object.values(ctas(element))).to.not.include('Loading');
     const urls = fetchStub.getCalls().map((call) => String(call.args[0]));
     expect(
@@ -459,6 +462,9 @@ describe('PlanView', () => {
 
   it('says the buttons are unavailable when the plan state fails, and asks once', async () => {
     const element = await mount({ failOptions: true });
+    expect(
+      element.shadowRoot!.querySelector('.current-plan')!.textContent
+    ).to.include('Unavailable');
     expect(element.shadowRoot?.querySelector('[data-testid="plan-error"]')).to
       .exist;
     const labels = Object.values(ctas(element));
@@ -617,6 +623,10 @@ describe('PlanView', () => {
       element.shadowRoot?.querySelector('[data-testid="plan-error"]')
         ?.textContent
     ).to.contain('current plan');
+    expect(
+      element.shadowRoot!.querySelector('.current-plan')!.textContent
+    ).to.include('Unavailable');
+    expect(Object.values(ctas(element))).not.to.include('Your plan');
   });
 
   it('speaks the refusal the dialog showed, end to end from a 402', async () => {
@@ -634,6 +644,9 @@ describe('PlanView', () => {
     expect(
       requested?.shadowRoot?.querySelector('.plan-name')?.textContent
     ).to.contain('Pro');
+    expect(
+      element.shadowRoot!.querySelector('.current-plan')!.textContent
+    ).to.include('Free');
     expect(note(element, 'Pro')).to.contain('AI session titles');
     // Read the capability's label from the map rather than quoting it. #772
     // renamed this one, which silently turned a hardcoded "must not contain"

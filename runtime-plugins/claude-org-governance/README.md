@@ -72,7 +72,10 @@ SessionStart fires before the organization settings arrive.
 Delivered by `pluginConfigs` in the organization block, read by the scripts as
 `CLAUDE_PLUGIN_OPTION_<KEY>`: `url` (instance base URL, https), `org`
 (connection id), `enroll` (organization enrollment key, scoped to device
-claims), `rev` (revision of the pasted block). Instance and CLI download
+claims), `rev` (revision of the pasted block). The organization block itself
+carries the enrollment key once, as `env.PRELOOP_ORG_ENROLL`; its hooks
+export it as `CLAUDE_PLUGIN_OPTION_ENROLL` for the scripts. Blocks pasted
+before that change carry it in every hook command and keep working. Instance and CLI download
 URLs must omit user information. HTTP is accepted for local development
 on `localhost`, `127.0.0.1`, or `[::1]`.
 

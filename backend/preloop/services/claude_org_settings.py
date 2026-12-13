@@ -309,7 +309,6 @@ def _discovery(
         options={
             "url": base_url,
             "org": connection_id,
-            "enroll": enrollment_key,
             "rev": claude_org_hooks.REV_PLACEHOLDER,
         },
         closed=hook_fail_mode == "closed",
@@ -327,12 +326,17 @@ def _discovery(
                 "options": {
                     "url": base_url,
                     "org": connection_id,
-                    "enroll": enrollment_key,
                 }
             }
         },
         "hooks": hooks,
-        "env": {SYNC_INSTALL_ENV: "1", claude_org_hooks.ORG_HOOKS_ENV: "1"},
+        # The key's one copy in the block: every hook reads it from here, so
+        # it is never repeated in a command and the console masks one value.
+        "env": {
+            SYNC_INSTALL_ENV: "1",
+            claude_org_hooks.ORG_HOOKS_ENV: "1",
+            claude_org_hooks.ENROLL_ENV: enrollment_key,
+        },
     }
 
 

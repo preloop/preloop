@@ -15,6 +15,7 @@ from preloop.utils.encryption import encrypt_value
 def test_mattermost_approval_links(
     verification_secret: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Keep the deadline and signed-in review actions with the fallback title."""
     monkeypatch.setattr(settings, "preloop_url", "https://example.com")
     request_id = UUID("00000000-0000-4000-8000-000000000001")
     connection = models.ChatConnection(
@@ -36,8 +37,8 @@ def test_mattermost_approval_links(
     )
 
     assert message == (
-        "Preloop approval needs your review.\n"
+        "**Preloop approval needs your review.**\n"
         "Approves in 10 minutes.\n"
         f"[Approve]({link}?action=approve) · [Decline]({link}?action=decline) · "
-        f"[Review details]({link})"
+        f"[Open in Preloop]({link})"
     )

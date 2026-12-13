@@ -90,6 +90,40 @@ describe('delivery-report-view', () => {
     return el;
   }
 
+  it('replaces failed collection results with the reason and execution', async () => {
+    payload.report = { status: 'error', reason: 'Collection timed out.' };
+    const el = await fixture(
+      html`<delivery-report-view reportId="run-1"></delivery-report-view>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.querySelector('.notice'));
+    expect(root.textContent).to.contain('Unavailable');
+    expect(root.textContent).to.contain('Collection timed out.');
+    expect(root.textContent).not.to.contain('SUCCEEDED');
+    expect(root.querySelector('.notice a')?.getAttribute('href')).to.equal(
+      '/console/flows/executions/run-1'
+    );
+    expect(root.querySelector('.summary-strip, section')).to.equal(null);
+  });
+
+  it('keeps timeout status and links the execution without a reason', async () => {
+    payload.status = 'TIMED_OUT';
+    const el = await fixture(
+      html`<delivery-report-view reportId="run-1"></delivery-report-view>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.querySelector('.notice a'));
+    expect(root.textContent).to.contain('TIMED_OUT');
+    expect(root.querySelector('.summary-strip, section')).to.equal(null);
+  });
+
+  it('preserves zero counts after successful collection', async () => {
+    payload.report = { status: 'success', summary: { shipped: 0, closed: 0 } };
+    const root = (await mount()).shadowRoot!;
+    expect(root.querySelector('.strip-value')?.textContent).to.equal('0');
+    expect(root.textContent).to.contain('Nothing merged');
+  });
+
   it('re-runs only the selected project through the manual path and links the new run', async () => {
     payload.rerun_projects = ['example/app', 'example/docs'];
     fetchStub
@@ -566,10 +600,48 @@ describe('delivery-reports-view', () => {
     const el = await fixture<DeliveryReportsView>(
       html`<delivery-reports-view></delivery-reports-view>`
     );
-    await waitUntil(() =>
-      el.shadowRoot?.querySelector('[data-testid="report-row"]')
+    await waitUntil(
+      () => el.shadowRoot?.querySelector('[data-testid="report-row"]'),
+      'Report rows did not load',
+      { timeout: 3000 }
     );
     return el;
+  }
+
+  for (const mode of ['list', 'cards']) {
+    it(`separates unavailable metrics from genuine zeros in ${mode}`, async () => {
+      localStorage.setItem('preloop.delivery_reports.view_mode', mode);
+      const zeros = {
+        shipped: 0,
+        closed_unverified: 0,
+        proposals: 0,
+        cost_usd: 0,
+      };
+      const items = [
+        row('failed', { ...zeros, status: 'FAILED' }),
+        row('error', { ...zeros, report_status: 'error' }),
+        row('success', zeros),
+        row('timeout', { ...zeros, status: 'TIMEOUT' }),
+      ];
+      fetchStub.callsFake(() =>
+        Promise.resolve(json({ items, total: items.length }))
+      );
+      const root = (await mount()).shadowRoot!;
+      expect(root.querySelector(mode === 'list' ? 'table' : '.cards')).to.exist;
+      const rows = root.querySelectorAll('[data-testid="report-row"]');
+      for (const [index, id] of ['failed', 'error'].entries()) {
+        expect(rows[index].textContent).to.contain('Unavailable');
+        expect(rows[index].textContent).not.to.match(/0 shipped|\$0|SUCCEEDED/);
+        expect(rows[index].querySelector('td.num')).to.equal(null);
+        expect(
+          rows[index].querySelector('.failure a')?.getAttribute('href')
+        ).to.equal(`/console/delivery-reports/${id}`);
+      }
+      expect(rows[3].textContent).to.contain('TIMEOUT');
+      expect(rows[3].textContent).to.contain('Unavailable');
+      expect(rows[2].textContent).to.contain('$0.00');
+      expect(rows[2].textContent).not.to.contain('Unavailable');
+    });
   }
 
   it('shows no failure strip while reports succeed or on older servers', async () => {

@@ -145,14 +145,14 @@ def list_agent_sessions(
         offset=offset,
         agent_source=agent_source,
     )
-    untitled = [session.id for session, _, _ in rows if not session.title]
+    untitled = [session.id for session, _, _, _ in rows if not session.title]
     prompts = crud_runtime_session_activity.first_prompts(
         db, account_id=account_id, runtime_session_ids=untitled
     )
     agents: dict[tuple[str, str], Any] = {}
     reasons: dict[str, Optional[str]] = {}
     items: list[AgentSessionItem] = []
-    for session, live, queued in rows:
+    for session, live, queued, last_exchange in rows:
         key = (
             str(session.runtime_principal_type or session.session_source_type),
             str(session.runtime_principal_id or session.session_source_id),
@@ -186,6 +186,7 @@ def list_agent_sessions(
                 status=_session_status(session),
                 live=live,
                 last_activity_at=session.last_activity_at or session.started_at,
+                last_exchange_at=last_exchange,
                 latest_seq=session_progress_log.latest_seq(str(session.id)),
                 queued_prompts=queued,
                 control_online=agent is not None and reason is None,

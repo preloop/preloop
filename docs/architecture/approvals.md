@@ -80,7 +80,7 @@ Preloop includes comprehensive infrastructure for managing tool configurations a
   - `approval_type` selects the delivery mechanism (`manual`, `slack`, `mattermost`, `webhook`)
   - `timeout_decision` sets what happens when the request expires (`decline` by default, or `approve`)
   - Optional webhook integration for external approval systems
-  - Supports workflow-specific settings (for example `timeout_seconds`, `approver_user_ids`, `approver_team_ids`, `approvals_required`)
+  - Supports workflow-specific settings (for example `timeout_seconds`, `approver_user_ids`, `approver_team_ids`, `approvals_required`, `close_on_decline`)
 
 ### Approval request lifecycle
 

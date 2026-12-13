@@ -165,8 +165,34 @@ func TestSessionsStopTargetsLiveChild(t *testing.T) {
 	}
 }
 
+func TestSessionsCompleteMissingTicketRequiresParentReconciliation(t *testing.T) {
+	cmd, _ := supervisionCommand(t, func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("missing ticket must not trigger discovery or declaration")
+		w.WriteHeader(http.StatusForbidden)
+	})
+	t.Setenv(spawnTicketEnvVar, "")
+	t.Setenv(sessionAliasEnvVar, "reused-alias")
+	cmd.Flags().String("session", "", "")
+	cmd.Flags().String("state", "clean", "")
+	cmd.Flags().String("summary", "Review finished", "")
+	err := runSessionsComplete(cmd, nil)
+	if err == nil {
+		t.Fatal("accepted an outcome without a ticket or explicit target")
+	}
+	for _, hint := range []string{spawnTicketEnvVar, "parent", "preloop sessions tree --json", "preloop sessions complete --session <spawn_id>", "--state"} {
+		if !strings.Contains(err.Error(), hint) {
+			t.Errorf("missing recovery hint %q", hint)
+		}
+	}
+}
+
 func TestSessionsCompleteSendsOutcomeAndTarget(t *testing.T) {
-	for _, session := range []string{"", "child"} {
+	for _, tt := range []struct{ session, ticket string }{
+		{"", "example-ticket"},
+		{"child", "example-ticket"},
+		{"done-spawn", ""},
+	} {
+		session := tt.session
 		t.Run("session="+session, func(t *testing.T) {
 			sent := make(chan map[string]any, 1)
 			cmd, _ := supervisionCommand(t, func(w http.ResponseWriter, r *http.Request) {
@@ -180,7 +206,7 @@ func TestSessionsCompleteSendsOutcomeAndTarget(t *testing.T) {
 				sent <- body
 				w.WriteHeader(http.StatusNoContent)
 			})
-			t.Setenv(spawnTicketEnvVar, "example-ticket")
+			t.Setenv(spawnTicketEnvVar, tt.ticket)
 			summary := filepath.Join(t.TempDir(), "summary.txt")
 			if err := os.WriteFile(summary, []byte("Review finished\n"), 0600); err != nil {
 				t.Fatal(err)
@@ -199,7 +225,7 @@ func TestSessionsCompleteSendsOutcomeAndTarget(t *testing.T) {
 				prs, _ := body["pull_requests"].([]any)
 				if body["summary"] != "Review finished" || body["state"] != "clean" ||
 					len(prs) != 1 || prs[0] != "https://example.test/pull/42" {
-					t.Fatalf("unexpected outcome body: %+v", body)
+					t.Fatal("unexpected outcome fields")
 				}
 				if session == "" && body["ticket"] != "example-ticket" {
 					t.Fatal("worker outcome lacks the claim ticket")

@@ -7,8 +7,8 @@ patient/payment examples, see [Sensitive-data handling](sensitive-data.md).
 
 Model I/O rules extend the existing policy engine so instance policies can
 inspect model prompts and completions. Actions are the same as tools
-(`allow`, `deny`, and `require_approval`) plus `notify`, which is only
-available on model I/O rules (see [Notify-only rules](#notify-only-rules)).
+(`allow`, `deny`, and `require_approval`) plus `redact` and `notify` (see
+[Notify-only rules](#notify-only-rules)).
 
 This is policy on Preloop-governed traffic. It is not a standalone
 guardrail product.
@@ -19,6 +19,22 @@ holds highlight the flagged segments. The original is encrypted until the
 request is decided. Set `approver_view: redacted` on a rule to show metadata
 only. A classifier-bound rule inherits the classifier's setting unless the
 rule overrides it.
+
+## Review a rule before saving
+
+In **Policies**, choose **Add rule** and select a model request or response.
+Select **Only matching calls** and enter a condition to limit the rule.
+Choose **Every call** only when the rule should apply without a condition.
+
+For **Redact**, check which copies the review says will change. By default
+Preloop redacts stored copies and sends the original request to the provider.
+Classifier redaction requires you to enable rewriting the request. This replaces
+whole flagged segments before the provider receives them. Model responses can
+only be redacted in storage.
+
+When simulation is available, open **Test a sample without enforcing this rule**
+and enter synthetic text. The sample tests the draft in isolation and creates
+no approval. The simulator cannot run classifiers.
 
 ## Targets
 

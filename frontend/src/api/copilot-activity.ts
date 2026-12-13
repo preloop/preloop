@@ -129,9 +129,10 @@ function validMetrics(value: RecordValue): boolean {
 }
 
 /** Passive decoration never opens a checkout dialog or exposes unentitled data. */
-async function read<T>(path: string): Promise<T | null> {
+async function read<T>(path: string): Promise<T | null | undefined> {
   const response = await fetchWithAuth(path, { passive: true });
-  if ([402, 403, 404].includes(response.status)) return null;
+  if (response.status === 404) return undefined;
+  if ([402, 403].includes(response.status)) return null;
   if (!response.ok) throw new Error('Copilot activity could not be loaded.');
   const body = await response.json();
   if (
@@ -148,16 +149,24 @@ async function read<T>(path: string): Promise<T | null> {
   return body as T;
 }
 
-export function getCopilotSeatActivity(): Promise<CopilotSeatActivity | null> {
-  return read(`${REST_API_PREFIX}/cost/copilot/seat-activity?active_days=30`);
+export function getCopilotSeatActivity(): Promise<
+  CopilotSeatActivity | null | undefined
+> {
+  return read<CopilotSeatActivity>(
+    `${REST_API_PREFIX}/cost/copilot/seat-activity?active_days=30`
+  );
 }
 
-export function getCopilotOrganizationMetrics(
+export async function getCopilotOrganizationMetrics(
   startDate?: string,
   endDate?: string
 ): Promise<CopilotOrganizationMetrics | null> {
   const params = new URLSearchParams();
   if (startDate) params.set('start_date', startDate);
   if (endDate) params.set('end_date', endDate);
-  return read(`${REST_API_PREFIX}/cost/copilot/organization-metrics?${params}`);
+  return (
+    (await read<CopilotOrganizationMetrics>(
+      `${REST_API_PREFIX}/cost/copilot/organization-metrics?${params}`
+    )) ?? null
+  );
 }
