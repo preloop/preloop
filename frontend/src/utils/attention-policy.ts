@@ -1,6 +1,5 @@
 import {
   getClassifierStatus,
-  getPolicyBlocks,
   getPolicyNoticeSummary,
   type ClassifierStatusEntry,
   type PolicyBlockSummary,
@@ -111,11 +110,26 @@ export function policyNoticeItems(
  * rather than failing the page.
  */
 export async function loadPolicyNotices(): Promise<AttentionPolicyNotice[]> {
+  return (await loadPolicyNoticeData()).notices;
+}
+
+/**
+ * Notices and blocks from one summary request, so the Attention inputs (and
+ * the Overview that shares them) add no request for blocks. A failure
+ * yields neither rather than failing the page.
+ */
+export async function loadPolicyNoticeData(): Promise<{
+  notices: AttentionPolicyNotice[];
+  blocks: AttentionPolicyBlock[];
+}> {
   try {
-    const summary = await getPolicyNoticeSummary(7);
-    return Array.isArray(summary?.rules) ? summary.rules : [];
+    const summary = await getPolicyNoticeSummary(7, { includeBlocks: true });
+    return {
+      notices: Array.isArray(summary?.rules) ? summary.rules : [],
+      blocks: Array.isArray(summary?.blocks) ? summary.blocks : [],
+    };
   } catch {
-    return [];
+    return { notices: [], blocks: [] };
   }
 }
 
@@ -206,7 +220,9 @@ function agentLabel(ref: string | null | undefined): string {
  * One card per rule, category and agent whose classifier or sensitive-data
  * rule blocked something in the last seven days.
  *
- * The card links to the rule settings, which every policy viewer can open;
+ * The card links to the rule settings (the Sensitive data tab for
+ * classifier and tool rules, Policies for plain model I/O rules), which
+ * every policy viewer can open;
  * the action opens the deny events in the audit log for those who can read
  * it. The fingerprint is the newest block, so a dismissed card comes back
  * on the next block.
@@ -218,18 +234,27 @@ export function policyBlockItems(
     .filter((block) => block.rule_id && block.count > 0)
     .map((block) => {
       const times = block.count === 1 ? 'once' : `${block.count} times`;
+      const toolRule = block.target.startsWith('tool.');
       const what = block.classifier_name
         ? `Classifier ${block.classifier_name}`
-        : 'Sensitive data rule';
+        : toolRule
+          ? 'Sensitive data rule'
+          : 'Model I/O rule';
+      // Classifiers and tool rules live on the Sensitive data tab; plain
+      // model I/O rules on the Policies page.
+      const ruleHref =
+        block.classifier_name || toolRule
+          ? CLASSIFIER_STATUS_HREF
+          : POLICY_NOTICE_HREF;
       const category = block.category ? ` as ${block.category}` : '';
       const average =
         typeof block.avg_latency_ms === 'number'
           ? ` Mean verdict ${block.avg_latency_ms} ms.`
           : '';
       return {
-        id: `policy-block:${block.rule_id}|${block.category || ''}|${
-          block.agent_ref || ''
-        }`,
+        id: `policy-block:${block.rule_id}|${block.target}|${
+          block.category || ''
+        }|${block.agent_ref || ''}`,
         kind: 'policy',
         severity: 'warning',
         title: `${what} blocked ${agentLabel(block.agent_ref)} ${times}${category}`,
@@ -238,24 +263,11 @@ export function policyBlockItems(
           'last 7 days' +
           verdictTiming(block.last_latency_ms, block.last_cache_hit) +
           average,
-        href: CLASSIFIER_STATUS_HREF,
+        href: ruleHref,
         at: block.last_hit_at || null,
         action: { label: 'View blocks', href: POLICY_BLOCKS_AUDIT_HREF },
         fingerprint: block.last_hit_id,
         dismissable: true,
       } satisfies AttentionItem;
     });
-}
-
-/**
- * Recent blocks for the Attention inputs. A failure (403, an older server)
- * yields no cards rather than failing the page.
- */
-export async function loadPolicyBlocks(): Promise<AttentionPolicyBlock[]> {
-  try {
-    const list = await getPolicyBlocks(7);
-    return Array.isArray(list?.blocks) ? list.blocks : [];
-  } catch {
-    return [];
-  }
 }

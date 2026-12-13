@@ -267,7 +267,8 @@ def classifier_notice_fields(outcome: Any) -> Dict[str, Any]:
 
     Returns:
         Name, top category, scan latency and whether the top flagged verdict
-        was cached; empty when there is no outcome.
+        was cached (None when nothing was flagged); empty when there is no
+        outcome.
     """
     if outcome is None:
         return {}
@@ -276,7 +277,7 @@ def classifier_notice_fields(outcome: Any) -> Dict[str, Any]:
         "classifier_name": outcome.name,
         "classifier_category": top.category if top else None,
         "classifier_latency_ms": int(outcome.latency_ms),
-        "classifier_cache_hit": bool(top.cached) if top else outcome.cache_hits > 0,
+        "classifier_cache_hit": bool(top.cached) if top else None,
     }
 
 

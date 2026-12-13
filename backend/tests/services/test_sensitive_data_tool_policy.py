@@ -1060,6 +1060,7 @@ def test_tool_deny_records_a_block_hit_with_classifier_metadata(
     view.classifier_unavailable = unavailable
     outcome = tool_policy.ToolPolicyOutcome(
         action=action,
+        agent_ref="agent-1",
         rule=SimpleNamespace(
             id="deny-secrets", description="Block secrets", approval_workflow=None
         ),
@@ -1084,3 +1085,4 @@ def test_tool_deny_records_a_block_hit_with_classifier_metadata(
         assert notice.classifier_category == "program_name"
         assert notice.classifier_latency_ms == 33
         assert notice.classifier_cache_hit is True
+        assert notice.agent_ref == "agent-1"

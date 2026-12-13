@@ -114,3 +114,30 @@ func TestAgentsCreateRejectsBlankName(t *testing.T) {
 		t.Fatal("expected blank name to be rejected")
 	}
 }
+
+func TestAgentsCreateRejectsBadKeyFlagsBeforeCreating(t *testing.T) {
+	var calls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	client, err := api.NewClient("tok", server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := [][]string{
+		{"--name", "bot", "--expires-in-days", "0"},
+		{"--name", "bot", "--expires-in-days", "3651"},
+		{"--name", strings.Repeat("n", 97)},
+	}
+	for _, args := range cases {
+		cmd := newAgentsCreateTestCmd(t, args...)
+		if err := createAgentWithKey(cmd, client, &bytes.Buffer{}); err == nil {
+			t.Fatalf("expected %v to be rejected", args)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("no request may be sent for invalid flags, got %d", calls)
+	}
+}

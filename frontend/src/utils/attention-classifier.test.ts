@@ -103,10 +103,18 @@ describe('classifier block attention items', () => {
     );
   });
 
+  it('labels and links model I/O rules without a classifier', () => {
+    const [item] = policyBlockItems([
+      { ...block, classifier_name: null, category: null },
+    ]);
+    expect(item.title).to.equal('Model I/O rule blocked eval-harness 4 times');
+    expect(item.href).to.equal('/console/policies');
+  });
+
   it('is part of the derived attention list', () => {
     const { items } = deriveAttentionItems({ policyBlocks: [block] });
     expect(items.map((item) => item.id)).to.include(
-      'policy-block:deny-secrets|program_name|managed_agent:eval-harness'
+      'policy-block:deny-secrets|model.request|program_name|managed_agent:eval-harness'
     );
   });
 });

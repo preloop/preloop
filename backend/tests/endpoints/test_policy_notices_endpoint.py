@@ -175,6 +175,7 @@ def _block(
     *,
     category: str = "program_name",
     agent_ref: str = "managed_agent:agent-1",
+    target: str = "model.request",
     latency_ms: int = 40,
     cache_hit: bool = False,
 ) -> str:
@@ -182,7 +183,7 @@ def _block(
         db,
         account_id=account_id,
         user_id=None,
-        target="model.request",
+        target=target,
         rule_id=rule_id,
         rule_description="Block secrets",
         text_sha256="e" * 64,
@@ -277,3 +278,40 @@ def test_summary_carries_newest_hit_classifier_timing(
     row = response.json()["rules"][0]
     assert row["last_latency_ms"] == 12
     assert row["last_cache_hit"] is True
+
+
+def test_blocks_split_by_agent_and_target(
+    client: TestClient, db_session: Session, test_user: User
+) -> None:
+    """Counts stay per agent and per target so each card's wording is true."""
+    now = datetime.now(timezone.utc)
+    account = test_user.account_id
+    for agent in ("agent-a", "agent-a", "agent-b"):
+        _block(
+            db_session, account, "deny-tool", now, agent_ref=agent, target="tool.args"
+        )
+    _block(
+        db_session, account, "deny-tool", now, agent_ref="agent-a", target="tool.result"
+    )
+
+    blocks = client.get("/api/v1/policies/notices/blocks").json()["blocks"]
+
+    counts = {(row["agent_ref"], row["target"]): row["count"] for row in blocks}
+    assert counts == {
+        ("agent-a", "tool.args"): 2,
+        ("agent-b", "tool.args"): 1,
+        ("agent-a", "tool.result"): 1,
+    }
+
+
+def test_summary_includes_blocks_only_when_asked(
+    client: TestClient, db_session: Session, test_user: User
+) -> None:
+    """Attention reads notices and blocks in one request."""
+    _block(db_session, test_user.account_id, "deny-a", datetime.now(timezone.utc))
+
+    plain = client.get("/api/v1/policies/notices/summary").json()
+    both = client.get("/api/v1/policies/notices/summary?include_blocks=true").json()
+
+    assert plain["blocks"] == []
+    assert [row["rule_id"] for row in both["blocks"]] == ["deny-a"]

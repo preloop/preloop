@@ -29726,6 +29726,17 @@ paths:
         description: rule keeps the Attention list to notify hits. user and action
           include deny and require_approval hits. Rule and user lists are each capped
           at 100. Within that cap, per-user counts sum to the rule totals.
+      - name: include_blocks
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Also return recent blocks (the /policies/notices/blocks list),
+            so the Attention page needs one request for both
+          default: false
+          title: Include Blocks
+        description: Also return recent blocks (the /policies/notices/blocks list),
+          so the Attention page needs one request for both
       responses:
         '200':
           description: Successful Response
@@ -68182,7 +68193,7 @@ components:
       - last_hit_id
       - last_hit_at
       title: PolicyBlockSummaryResponse
-      description: 'Deny hits sharing one rule, classifier category and agent.
+      description: 'Deny hits sharing one rule, target, classifier category and agent.
 
 
         Metadata only: no excerpt, so it shows nothing beyond the rule list a
@@ -68620,6 +68631,13 @@ components:
             $ref: '#/components/schemas/PolicyNoticeBreakdownResponse'
           type: array
           title: Agents
+        blocks:
+          items:
+            $ref: '#/components/schemas/PolicyBlockSummaryResponse'
+          type: array
+          title: Blocks
+          description: Deny hits grouped by rule, target, category and agent; only
+            filled when include_blocks=true
       type: object
       required:
       - days

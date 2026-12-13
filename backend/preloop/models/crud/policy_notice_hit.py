@@ -259,7 +259,7 @@ class CRUDPolicyNoticeHit(CRUDBase[PolicyNoticeHit]):
         since: datetime,
         limit: int = POLICY_NOTICE_SUMMARY_LIMIT,
     ) -> List[PolicyBlockSummary]:
-        """Deny hits since ``since`` grouped by rule, category and agent.
+        """Deny hits since ``since`` grouped by rule, target, category and agent.
 
         Returns metadata only (no excerpt), newest group first: count, last
         seen, and the classifier timing of the newest hit plus the group's
@@ -281,6 +281,7 @@ class CRUDPolicyNoticeHit(CRUDBase[PolicyNoticeHit]):
 
         keys = (
             PolicyNoticeHit.rule_id,
+            PolicyNoticeHit.target,
             PolicyNoticeHit.classifier_name,
             PolicyNoticeHit.classifier_category,
             PolicyNoticeHit.agent_ref,
@@ -293,7 +294,6 @@ class CRUDPolicyNoticeHit(CRUDBase[PolicyNoticeHit]):
                 latest(PolicyNoticeHit.id),
                 last_at,
                 latest(PolicyNoticeHit.rule_description),
-                latest(PolicyNoticeHit.target),
                 latest(PolicyNoticeHit.classifier_latency_ms),
                 latest(PolicyNoticeHit.classifier_cache_hit),
                 func.avg(PolicyNoticeHit.classifier_latency_ms),
@@ -306,14 +306,14 @@ class CRUDPolicyNoticeHit(CRUDBase[PolicyNoticeHit]):
         return [
             PolicyBlockSummary(
                 rule_id=row[0],
-                classifier_name=row[1],
-                category=row[2],
-                agent_ref=row[3],
-                count=int(row[4]),
-                last_hit_id=row[5],
-                last_hit_at=row[6].replace(tzinfo=timezone.utc),
-                rule_description=row[7],
-                target=row[8],
+                target=row[1],
+                classifier_name=row[2],
+                category=row[3],
+                agent_ref=row[4],
+                count=int(row[5]),
+                last_hit_id=row[6],
+                last_hit_at=row[7].replace(tzinfo=timezone.utc),
+                rule_description=row[8],
                 last_latency_ms=row[9],
                 last_cache_hit=row[10],
                 avg_latency_ms=None if row[11] is None else int(round(row[11])),

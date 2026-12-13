@@ -39,6 +39,14 @@ type agentsCredentialResponse struct {
 	Token string `json:"token"`
 }
 
+const (
+	// maxKeyLifetimeDays mirrors the credentials endpoint's expires_in_days bound.
+	maxKeyLifetimeDays = 3650
+	// maxAgentNameForKey keeps "<name> key" within the 100-character
+	// credential name limit.
+	maxAgentNameForKey = 96
+)
+
 var agentsCreateCmd = &cobra.Command{
 	Use:   "create",
 	Short: "Register an API or custom agent and mint its API key",
@@ -93,6 +101,19 @@ func createAgentWithKey(cmd *cobra.Command, client *api.Client, out io.Writer) e
 	}
 	if kind == "" {
 		return fmt.Errorf("--kind must not be blank")
+	}
+	// Validate the key flags before creating anything, so a bad flag cannot
+	// leave a keyless agent behind.
+	if !noKey {
+		if expires < 1 || expires > maxKeyLifetimeDays {
+			return fmt.Errorf("--expires-in-days must be between 1 and %d", maxKeyLifetimeDays)
+		}
+		if len([]rune(name)) > maxAgentNameForKey {
+			return fmt.Errorf(
+				"--name must be at most %d characters when minting a key (or pass --no-key)",
+				maxAgentNameForKey,
+			)
+		}
 	}
 
 	var agent agentsCreateResponse

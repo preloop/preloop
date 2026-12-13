@@ -1754,33 +1754,21 @@ export interface PolicyBlockSummary {
   avg_latency_ms?: number | null;
 }
 
-export interface PolicyBlockList {
-  days: number;
-  blocks: PolicyBlockSummary[];
-}
-
-/** Recent classifier and sensitive-data blocks, for the Attention page. */
-export async function getPolicyBlocks(days = 7): Promise<PolicyBlockList> {
-  const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/policies/notices/blocks?days=${encodeURIComponent(String(days))}`
-  );
-  if (!response.ok) {
-    throw new Error('Failed to fetch policy blocks');
-  }
-  return (await response.json()) as PolicyBlockList;
-}
-
 export interface PolicyNoticeSummary {
   days: number;
   rules: PolicyNoticeRuleSummary[];
+  /** Filled only when requested with `includeBlocks`. */
+  blocks?: PolicyBlockSummary[];
 }
 
 /** Notify rule hits grouped by rule, for the Attention page. */
 export async function getPolicyNoticeSummary(
-  days = 7
+  days = 7,
+  options: { includeBlocks?: boolean } = {}
 ): Promise<PolicyNoticeSummary> {
+  const blocks = options.includeBlocks ? '&include_blocks=true' : '';
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/policies/notices/summary?days=${encodeURIComponent(String(days))}`
+    `${REST_API_PREFIX}/policies/notices/summary?days=${encodeURIComponent(String(days))}${blocks}`
   );
   if (!response.ok) {
     throw new Error('Failed to fetch policy notices');

@@ -26,11 +26,7 @@ import type {
   AttentionInputs,
   AttentionPriceOverride,
 } from './attention';
-import {
-  loadClassifierStatus,
-  loadPolicyBlocks,
-  loadPolicyNotices,
-} from './attention-policy';
+import { loadClassifierStatus, loadPolicyNoticeData } from './attention-policy';
 import { parseUTCDate } from './date';
 import {
   getSpendOutliers,
@@ -153,10 +149,9 @@ export async function loadAttentionInputs(
     now.getTime() - ATTENTION_QUERY.usageWindowDays * DAY_MS
   ).toISOString();
   const prefetched = options.prefetched || {};
-  // Started alongside the others; never rejects (see loadPolicyNotices).
-  const policyNotices = loadPolicyNotices();
+  // Started alongside the others; never rejects (see loadPolicyNoticeData).
+  const policyNoticeData = loadPolicyNoticeData();
   const classifierStatus = loadClassifierStatus();
-  const policyBlocks = loadPolicyBlocks();
   const pendingRequest = (
     prefetched.approvals
       ? Promise.resolve(prefetched.approvals)
@@ -327,9 +322,9 @@ export async function loadAttentionInputs(
       answeredItems.status === 'fulfilled' && Array.isArray(answeredItems.value)
         ? (answeredItems.value as AttentionApproval[])
         : [],
-    policyNotices: await policyNotices,
+    policyNotices: (await policyNoticeData).notices,
     classifierStatus: await classifierStatus,
-    policyBlocks: await policyBlocks,
+    policyBlocks: (await policyNoticeData).blocks,
     dismissals: dismissalList,
     dismissalsSupported:
       dismissals.status === 'fulfilled' &&
