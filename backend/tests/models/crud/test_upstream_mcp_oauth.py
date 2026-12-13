@@ -974,3 +974,55 @@ async def test_connected_member_uses_current_introspection_on_every_call(
         assert bearer == "member"
         assert str(applied.endpoint) == verifier["endpoint"]
         assert applied.client_secret.get_secret_value() == verifier["client_secret"]
+
+
+@pytest.mark.parametrize("registration", [{}, CONFIG], ids=["token", "registration"])
+def test_raw_shared_switch_preserves_oauth_grants(
+    storage: tuple, registration: dict[str, str]
+) -> None:
+    """Only a successful shared OAuth callback can replace member mode."""
+    from preloop.models.crud.mcp_server import MCPServerAuthConfigError
+
+    factory, (account_id, user_id, server_id) = storage
+    store = grant(storage, access_token="discovery", expires_at=time.time() + 3600)
+    with factory() as db:
+        server = crud_mcp_server.get(db, id=server_id, account_id=str(account_id))
+        crud_mcp_server.update(
+            db, db_obj=server, obj_in={"connection_mode": "per_member"}
+        )
+        member = store.member_setup(db, server_id, account_id, user_id)
+        store.begin(
+            db,
+            member,
+            user_id=user_id,
+            state="member",
+            browser_nonce="browser",
+            verifier="verifier",
+            config=CONFIG,
+        )
+        callback = store.consume(
+            db, state="member", browser_nonce="browser", redirect_uri=CALLBACK
+        )
+        assert store.complete(
+            db,
+            callback,
+            {
+                **CONFIG,
+                "access_token": "personal",
+                "expires_at": time.time() + 3600,
+            },
+        )
+        with pytest.raises(MCPServerAuthConfigError, match="OAuth"):
+            crud_mcp_server.update(
+                db,
+                db_obj=server,
+                obj_in={
+                    "connection_mode": "shared",
+                    "auth_config": {**registration, "access_token": "replacement"},
+                },
+            )
+        db.rollback()
+        assert server.connection_mode == "per_member"
+        assert store.prepare(db, server_id).config["access_token"] == "discovery"
+        current = store.prepare(db, server_id, connection_id=member.connection_id)
+        assert current.config["access_token"] == "personal"

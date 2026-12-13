@@ -331,6 +331,19 @@ def test_authenticated_routes_never_use_discovery(
                     == "sign_in_required"
                     for row in audits
                 )
+            # Raw OAuth credentials cannot replace existing member grants.
+            rejected = client.put(
+                server_path,
+                headers=ah,
+                json={
+                    "auth_type": "oauth",
+                    "connection_mode": "shared",
+                    "auth_config": {"access_token": "replacement"},
+                },
+            )
+            assert rejected.status_code == 422
+            assert "OAuth" in rejected.json()["detail"]
+            assert not rpc(client, "/mcp", browser_a, "A")["isError"]
             # A shared call is already opening its session when the admin
             # switches modes. No tools/call may leave with the old credential.
             assert (

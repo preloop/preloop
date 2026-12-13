@@ -115,8 +115,11 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
                 "Choose OAuth, bearer token or API key for member sign-in."
             )
         if old_mode == "per_member" and mode == "shared":
+            if auth_type == "oauth":
+                raise MCPServerAuthConfigError(
+                    "Complete administrator OAuth sign-in to switch to Shared connection."
+                )
             field = {
-                "oauth": "access_token",
                 "bearer": "token",
                 "api_key": "api_key",
             }.get(auth_type)
