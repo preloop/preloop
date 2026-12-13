@@ -329,3 +329,150 @@ def test_upgrade_requeues_unresolved_logins_at_the_limit(
     db.expire_all()
     due = [k for a, k in subscriptions.due_logins(db, now) if a == account]
     assert set(keys) <= set(due)
+
+
+@pytest.mark.parametrize(
+    ("provider", "kind", "label"),
+    [
+        ("openai", "oauth_openai_codex", "business"),
+        ("anthropic", "oauth_anthropic_claude_code", "team"),
+    ],
+)
+def test_device_hinted_shared_plan_has_no_owner(
+    db_session: Session,
+    test_user: models.User,
+    provider: str,
+    kind: str,
+    label: str,
+) -> None:
+    """protects: organization plans learned from a device hint / fails_when: the
+    first member keeps owning a Business or Team subscription / no_claim: the
+    provider's own plan check.
+    """
+    db, account = db_session, test_user.account_id
+    secret = models.SecretReference(
+        account_id=account,
+        name="Stored login",
+        backend_type="local_encrypted",
+        secret_kind="ai_model_credentials",
+        meta_data={"credential_type": kind},
+    )
+    db.add(secret)
+    db.flush()
+    subscriptions.attach_unresolved(db, account, secret.id, provider)
+    subscriptions.stage_device_hint(
+        db, secret, {"source": "fixture", "email": test_user.email, "plan_label": label}
+    )
+    seat = subscriptions.attach_login(
+        db,
+        account,
+        secret.id,
+        subscriptions.ProviderIdentity(
+            provider, "org-1", "member-1", test_user.email, "token_claims"
+        ),
+    )
+    sub = db.get(models.ProviderSubscription, seat.subscription_id)
+    assert sub is not None and sub.plan_source == "device"
+    assert sub.plan_key in subscriptions.SHARED_PLAN_KEYS
+    assert sub.owner_user_id is None
+    assert seat.assigned_user_id == test_user.id
+
+
+@pytest.mark.parametrize("display", [[], {}, 7])
+def test_malformed_display_name_is_ignored(display: Any) -> None:
+    """protects: worker progress on odd profiles / fails_when: a non-string display
+    name raises / no_claim: display names Anthropic has not shown.
+    """
+    body = team_profile()
+    body["organization"]["plan_display_name"] = display
+    assert parse_profile(body).plan_label == "Team"
+
+
+@pytest.mark.parametrize("answer", ["team", "rejected"])
+def test_resolved_unlabelled_team_login_is_relabelled_once(
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: str,
+) -> None:
+    """protects: Team logins resolved before the plan fix / fails_when: they keep no
+    plan and a member owner, or a failed re-read moves them off their seat
+    / no_claim: production row counts.
+    """
+    db, account = db_session, test_user.account_id
+    now = datetime.now(timezone.utc)
+    token = "tok-resolved-earlier"
+    key = store_login(db, account, token, now + timedelta(hours=2))
+    # What the earlier parser stored for a Team login: identifiers, no plan.
+    seat = subscriptions.attach_login(
+        db,
+        account,
+        key,
+        subscriptions.ProviderIdentity(
+            "anthropic",
+            TEAM_ORG,
+            "00000000-0000-4000-8000-0000000000a1",
+            test_user.email,
+            "provider_profile",
+        ),
+    )
+    sub = db.get(models.ProviderSubscription, seat.subscription_id)
+    assert sub is not None and sub.plan_label is None
+    assert sub.owner_user_id == test_user.id
+    assert (account, key) not in subscriptions.due_logins(db, now)
+    migration = import_module(
+        "preloop.models.alembic.versions.20270217_login_identity_reason"
+    )
+    db.execute(text(migration.RELABEL_RESOLVED))
+    db.expire_all()
+    assert (account, key) in subscriptions.due_logins(db, now)
+    serve_profiles(
+        monkeypatch,
+        {
+            token: httpx.Response(200, json=team_profile())
+            if answer == "team"
+            else httpx.Response(401)
+        },
+    )
+    assert provider_identity.resolve_login(db, account, key, now)
+    row = rows_by_login(db, account)[key]
+    assert row["seat"].id == seat.id
+    assert row["login"].identity_status == "resolved"
+    if answer == "team":
+        assert row["subscription"].plan_label == "Team"
+        assert row["subscription"].owner_user_id is None
+        assert row["login"].identity_failure_reason is None
+    else:
+        assert row["login"].identity_failure_reason == "token_rejected"
+    # The re-read happens once; it does not become a daily retry.
+    assert (account, key) not in subscriptions.due_logins(db, now + timedelta(days=2))
+
+
+def test_upgrade_clears_owner_of_labelled_shared_plans(
+    db_session: Session, test_user: models.User
+) -> None:
+    """protects: rows labelled before the owner rule / fails_when: an existing
+    Team subscription stays one member's / no_claim: manual subscriptions.
+    """
+    db, account = db_session, test_user.account_id
+    subs = {
+        source: models.ProviderSubscription(
+            account_id=account,
+            provider="anthropic",
+            origin=origin,
+            owner_user_id=test_user.id,
+            plan_label="Team",
+            plan_key="claude_team",
+            plan_source=source,
+        )
+        for source, origin in (("provider", "detected"), ("manual", "manual"))
+    }
+    db.add_all(subs.values())
+    db.flush()
+    migration = import_module(
+        "preloop.models.alembic.versions.20270217_login_identity_reason"
+    )
+    db.execute(text(migration.CLEAR_SHARED_OWNERS))
+    db.expire_all()
+    assert subs["provider"].owner_user_id is None
+    assert subs["manual"].owner_user_id == test_user.id

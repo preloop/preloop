@@ -60,8 +60,8 @@ def _plan_label(account: dict[str, Any], organization: dict[str, Any]) -> str | 
         A known plan name, or None when the profile names no plan we recognize.
     """
     display = organization.get("plan_display_name")
-    if display in DISPLAY_PLANS:
-        return str(display)
+    if isinstance(display, str) and display in DISPLAY_PLANS:
+        return display
     plan = ORGANIZATION_PLANS.get(str(organization.get("organization_type") or ""))
     if plan:
         return plan

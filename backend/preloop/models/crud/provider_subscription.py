@@ -61,6 +61,20 @@ class ProviderIdentity:
     plan_label: str | None = None
 
 
+def _clear_shared_owner(sub: models.ProviderSubscription) -> None:
+    """Drop the single owner of a detected organization plan.
+
+    An organization plan belongs to no single member; each seat keeps its own
+    assignee. Manual subscriptions keep whatever owner an operator chose.
+    """
+    if (
+        sub.origin == "detected"
+        and sub.plan_source in ("provider", "device")
+        and _shared_plan(sub.provider, sub.plan_label)
+    ):
+        sub.owner_user_id = None
+
+
 def stage_device_hint(
     db: Session, secret: models.SecretReference, hint: dict[str, str]
 ) -> None:
@@ -113,6 +127,7 @@ def _apply_device_hint(
         sub.plan_label = label
         sub.plan_source = "device"
         sub.plan_key = match_label(sub.provider, label)
+        _clear_shared_owner(sub)
     if identity:
         login.pending_hint = None
 
@@ -238,14 +253,7 @@ def _find_or_create_seat(
         sub.plan_label = None
         sub.plan_key = None
         sub.plan_source = "unknown"
-    if (
-        sub.origin == "detected"
-        and sub.plan_source == "provider"
-        and _shared_plan(provider, sub.plan_label)
-    ):
-        # An organization plan belongs to no single member; each seat keeps its
-        # own assignee.
-        sub.owner_user_id = None
+    _clear_shared_owner(sub)
     return seat
 
 
@@ -535,6 +543,12 @@ def _due(now: datetime) -> ColumnElement[bool]:
     return or_(
         login.id.is_(None),
         login.secret_version != secret.version,
+        # A resolved login never has a NULL check time except when it was
+        # queued to re-read its plan.
+        and_(
+            login.identity_status == "resolved",
+            login.identity_checked_at.is_(None),
+        ),
         and_(
             login.identity_status != "resolved",
             login.identity_failures < 7,
@@ -616,6 +630,15 @@ def claim_identity(
                 models.ProviderSubscriptionLogin.secret_reference_id == key
             )
         ).one()
+    if (
+        login.secret_version == secret.version
+        and login.identity_status == "resolved"
+        and login.identity_checked_at is None
+    ):
+        # Re-read the plan of a resolved login once; it stays on its seat.
+        login.identity_checked_at = now
+        db.flush()
+        return secret
     if login.secret_version != secret.version:
         login.identity_failures = 0
     elif (
@@ -672,6 +695,13 @@ def finish_identity(
         return
     if identity:
         attach_login(db, account_id, key, identity)
+        return
+    if login.identity_status == "resolved":
+        # A failed plan re-read keeps the seat that was already verified.
+        login.identity_failure_reason = (
+            reason if reason in IDENTITY_FAILURE_REASONS else "no_identity"
+        )
+        db.flush()
         return
     failures = login.identity_failures + (1 if counted else 0)
     provider = PROVIDERS[(secret.meta_data or {})["credential_type"]]
