@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import re
 from datetime import UTC, datetime
@@ -13,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from preloop.agents.base import AgentExecutionResult, AgentExecutor, AgentStatus
 from preloop.agents.errors import AgentStartError
+from preloop.utils.encryption import decrypt_value, encrypt_value
 from preloop.utils.redaction import redact_dict
 from preloop.utils.secret_scrubbing import scrub_secrets
 from preloop.models.crud import (
@@ -43,6 +46,25 @@ logger = logging.getLogger(__name__)
 _NOT_CONNECTED = "persistent target {name} is not connected to Agent Control"
 _SESSION_PREFIX = "control"
 _CONSENT_PREFIX = "control-consent"
+_CONSENT_INTENT = "encrypted_agent_consent_v1"
+
+
+def _consent_binding(
+    execution: Any, agent: Any, account_id: str, prompt: str
+) -> dict[str, str]:
+    """Bind the encrypted metadata to one admitted attempt and its stored prompt."""
+    return {
+        "purpose": _CONSENT_INTENT,
+        "account": str(account_id),
+        "flow": str(execution.flow_id),
+        "execution": str(execution.id),
+        "attempt": str(execution.runtime_attempt_id),
+        "agent": str(agent.id),
+        "owner": str(agent.owner_user_id),
+        "agent_account": str(agent.account_id),
+        "kind": str(agent.agent_kind),
+        "prompt_digest": hashlib.sha256(prompt.encode()).hexdigest(),
+    }
 
 
 def parse_control_session_reference(
@@ -541,6 +563,48 @@ class AgentControlExecutor(AgentExecutor):
             )
         return True
 
+    def _clear_consent_intent(self, execution: Any) -> None:
+        """Remove the encrypted metadata in the binding or terminal transaction."""
+        saved = getattr(execution, "monitor_config", None)
+        if isinstance(saved, dict) and _CONSENT_INTENT in saved:
+            remaining = dict(saved)
+            del remaining[_CONSENT_INTENT]
+            crud_flow_execution.update(
+                self.db, db_obj=execution, obj_in={"monitor_config": remaining}
+            )
+
+    async def _resume_consent(
+        self, execution: Any, reference: str, target_id: str
+    ) -> str:
+        """Reuse only admitted command metadata, never mint replacement credentials."""
+        context = {
+            "execution_id": str(execution.id),
+            "account_id": str(self.account_id),
+        }
+        agent, configured_id = self._resolve_target(context)
+        saved = execution.monitor_config
+        prompt = (execution.resolved_input_prompt or "").strip()
+        try:
+            intent = json.loads(decrypt_value(saved[_CONSENT_INTENT]))
+            if (
+                not prompt
+                or configured_id != target_id
+                or str(agent.id) != target_id
+                or execution.agent_session_reference != reference
+                or not isinstance(intent, dict)
+                or intent.get("binding")
+                != _consent_binding(execution, agent, str(self.account_id), prompt)
+                or not isinstance(intent.get("metadata"), dict)
+            ):
+                raise ValueError
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise AgentStartError(
+                "Could not verify the queued agent session", category="runner_error"
+            ) from None
+        return await self._admit_and_dispatch(
+            context, agent, target_id, prompt, intent["metadata"]
+        )
+
     async def _consent_queue_status(self, session_reference: str) -> AgentStatus:
         """Resume an approved flow once; durable binding wins after delivery."""
         if self._consent_command_reference is not None:
@@ -563,27 +627,36 @@ class AgentControlExecutor(AgentExecutor):
             self.db, execution_id=execution_id
         )
         if isinstance(stop_request, dict):
+            self._clear_consent_intent(execution)
             return AgentStatus.STOPPED
         target_id = session_reference.split(":")[1]
         agent = crud_managed_agent.get_visible_target(
             self.db, account_id=str(self.account_id), agent_id=target_id
         )
         if agent is None or agent.lifecycle_state != "active":
+            self._clear_consent_intent(execution)
             return AgentStatus.FAILED
         context = self._consent_queue_context or {"execution_id": str(execution_id)}
         try:
             approved = await self._flow_owner_consent(agent, context, consume=False)
             if not approved:
                 return AgentStatus.PENDING
-            if self._consent_queue_context is None:
+            saved = getattr(execution, "monitor_config", None)
+            if isinstance(saved, dict) and _CONSENT_INTENT in saved:
+                reference = await self._resume_consent(
+                    execution, session_reference, target_id
+                )
+            elif self._consent_queue_context is not None:
+                reference = await self.start(self._consent_queue_context)
+            else:
                 raise AgentStartError(
                     "Restart this flow to rebuild its temporary runtime credentials",
                     category="runner_error",
                 )
-            reference = await self.start(self._consent_queue_context)
         except AgentStartError as exc:
             from preloop.models.schemas.flow_execution import FlowExecutionUpdate
 
+            self._clear_consent_intent(execution)
             crud_flow_execution.update(
                 self.db,
                 db_obj=execution,
@@ -703,6 +776,19 @@ class AgentControlExecutor(AgentExecutor):
                 or dispatch_context.get("allowed_mcp_tools")
             )
             metadata["run_limits"]["timeout_seconds"] = self._timeout_seconds()
+        return await self._admit_and_dispatch(
+            execution_context, agent, target_id, prompt, metadata
+        )
+
+    async def _admit_and_dispatch(
+        self,
+        execution_context: Dict[str, Any],
+        agent: Any,
+        target_id: str,
+        prompt: str,
+        metadata: Dict[str, Any],
+    ) -> str:
+        """Recheck halt and owner consent for both first and recovered dispatch."""
         execution_id = self._execution_id(execution_context)
         if execution_id is not None and not crud_flow_execution.admit_runtime_start(
             self.db, execution_id=execution_id, commit=False
@@ -711,10 +797,40 @@ class AgentControlExecutor(AgentExecutor):
         if not await self._flow_owner_consent(agent, execution_context, consume=True):
             from preloop.models.schemas.flow_execution import FlowExecutionUpdate
 
-            self._consent_queue_context = dict(execution_context)
             reference = f"{_CONSENT_PREFIX}:{agent.id}:{execution_id}"
-            execution = crud_flow_execution.get(self.db, id=execution_id)
+            execution = crud_flow_execution.get(
+                self.db,
+                id=execution_id,
+                account_id=self._account_id(execution_context),
+                refresh=True,
+            )
             if execution is not None:
+                saved = getattr(execution, "monitor_config", None)
+                if not isinstance(saved, dict):
+                    # Legacy launches have no controller snapshot.
+                    self._consent_queue_context = dict(execution_context)
+                else:
+                    # Only shared or employee commands carry an expiring gateway
+                    # key. Its hash cannot reconstruct it. Keep the final metadata
+                    # sealed while waiting, never the full launch context or prompt.
+                    intent = encrypt_value(
+                        json.dumps(
+                            {
+                                "binding": _consent_binding(
+                                    execution,
+                                    agent,
+                                    self._account_id(execution_context),
+                                    prompt,
+                                ),
+                                "metadata": metadata,
+                            }
+                        )
+                    )
+                    crud_flow_execution.update(
+                        self.db,
+                        db_obj=execution,
+                        obj_in={"monitor_config": {**saved, _CONSENT_INTENT: intent}},
+                    )
                 crud_flow_execution.update(
                     self.db,
                     db_obj=execution,
@@ -761,6 +877,7 @@ class AgentControlExecutor(AgentExecutor):
                         "Flow execution unavailable or already dispatched",
                         category="runner_error",
                     )
+                self._clear_consent_intent(current)
                 bound = crud_flow_execution.bind_agent_control_command(
                     self.db,
                     execution_id=execution_id,
@@ -1052,6 +1169,7 @@ class AgentControlExecutor(AgentExecutor):
             execution_id = UUID(session_reference.split(":")[-1])
             execution = crud_flow_execution.get(self.db, id=execution_id, refresh=True)
             if execution is not None:
+                self._clear_consent_intent(execution)
                 crud_flow_execution.update(
                     self.db,
                     db_obj=execution,

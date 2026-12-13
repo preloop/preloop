@@ -339,9 +339,16 @@ resume task for the same runtime. The agent and its credentials stay live.
 Repeated upgrades can transfer the same execution again. The monitor owns
 executor cleanup once the runtime finishes. An Agent Control launch commits
 its command ID with the execution reference before transport delivery.
+While a new run waits for owner consent, the controller seals dispatch
+metadata in the monitor snapshot. The successor checks the stored prompt,
+execution, target and owner before dispatch. All workers must share the same
+encryption key. Older runs without this snapshot cannot resume from consent.
 
 Launch and finalization have a separate shutdown allowance
-(`FLOW_EXECUTION_DRAIN_SECONDS`, 180 seconds in Helm). The retiring worker
+(`FLOW_EXECUTION_DRAIN_SECONDS`, 180 seconds in Helm). Outside Helm the default
+is zero, which cancels handlers immediately. Set a positive value explicitly
+and allow additional termination time for claim release and redispatch.
+The retiring worker
 keeps heartbeats and connections open during this interval. If the deadline
 expires, interrupted claims return to the queue. Failed dispatch falls back
 to the stale-claim reaper. Inline API execution is outside this path.

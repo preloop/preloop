@@ -643,3 +643,28 @@ class TestRuntimeTokenOutlivesFlowBudget:
 
         assert crud_api_key.get(db_session, id=key_id).is_active is False
         assert await authenticate_bearer_token(token, db_session) is None
+
+
+@pytest.mark.asyncio
+async def test_cleanup_errors_preserve_handoff() -> None:
+    """A database failure during terminal cleanup cannot replace redispatch."""
+    from unittest.mock import MagicMock
+
+    from preloop.services import flow_execution_runner as runner
+    from preloop.services.flow_handoff import MonitorHandoff
+
+    orchestrator = MagicMock(_is_recovered=True)
+    orchestrator._execution_reached_terminal_state.return_value = True
+    orchestrator._sync_runtime_session.side_effect = RuntimeError("session unavailable")
+    orchestrator._revoke_execution_runtime_tokens.side_effect = RuntimeError(
+        "token unavailable"
+    )
+    handoff = MonitorHandoff("agent-ref")
+    with (
+        patch.object(runner, "_resume_existing_execution", side_effect=handoff),
+        pytest.raises(MonitorHandoff) as caught,
+    ):
+        await runner.resume_existing_execution(orchestrator, "agent-ref")
+    assert caught.value is handoff
+    orchestrator._sync_runtime_session.assert_called_once()
+    orchestrator._revoke_execution_runtime_tokens.assert_called_once()

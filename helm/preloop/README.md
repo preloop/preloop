@@ -312,6 +312,8 @@ replicas. Its readiness file appears after JetStream subscription. SIGTERM
 stops admission and hands active monitors to peers at their next poll wait.
 The agent continues running. `flowExecution.drainSeconds` (default 180) gives
 launch and finalization time to finish independently of flow timeouts.
+Outside Helm, set `FLOW_EXECUTION_DRAIN_SECONDS` explicitly. Its default
+of zero cancels handlers immediately.
 Allow capacity for terminating pods and database connections alongside the
 new pool. Kubernetes termination grace reserves at least another 90 seconds
 to release and redispatch remaining claims. A forced delete or node loss bypasses this drain.
