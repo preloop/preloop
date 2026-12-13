@@ -181,6 +181,15 @@ def facts(monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
         ),
     )
 
+    state["policy"] = None
+    state["policy_loads"] = 0
+
+    def load_policy(db: Any, account_id: Any) -> Any:
+        state["policy_loads"] += 1
+        return state["policy"]
+
+    monkeypatch.setattr(engine, "_load_governor_policy", load_policy)
+
     async def inline(operation: Any) -> Any:
         return operation()
 

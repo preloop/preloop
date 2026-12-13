@@ -6,6 +6,7 @@ from .sso_break_glass_notice import SsoBreakGlassNotice
 from .oauth_connection import OAuthProviderConfiguration, OAuthConnectionTransaction
 from .account import Account
 from .account_halt import AccountHalt, HALT_SCOPES
+from .flow_governor_policy import FlowGovernorPolicy
 from .agent_control_command import AgentControlCommand
 from .api_key import ApiKey
 from .gateway_subject import GatewaySubject
@@ -324,6 +325,7 @@ __all__ = [
     "Base",
     "Account",
     "AccountHalt",
+    "FlowGovernorPolicy",
     "ProviderSubscription",
     "ProviderSubscriptionSeat",
     "ProviderSubscriptionLogin",
