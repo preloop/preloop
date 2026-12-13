@@ -297,15 +297,15 @@ async def resume_existing_execution(
         ):
             try:
                 orchestrator._sync_runtime_session(ended_at=datetime.now(timezone.utc))
-            except Exception:
+            except Exception as exc:
                 logger.warning(
-                    "Could not close recovered runtime session", exc_info=True
+                    "Could not close recovered runtime session (%s)", type(exc).__name__
                 )
             try:
                 orchestrator._revoke_execution_runtime_tokens()
-            except Exception:
+            except Exception as exc:
                 logger.warning(
-                    "Could not revoke recovered runtime tokens", exc_info=True
+                    "Could not revoke recovered runtime tokens (%s)", type(exc).__name__
                 )
         raise
 
