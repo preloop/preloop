@@ -331,7 +331,7 @@ describe('parseMatchValue', () => {
     });
     expect(parseMatchValue('gt', '3')).to.deep.equal({ value: 3 });
     expect(parseMatchValue('gt', 'x')).to.have.property('error');
-    expect(parseMatchValue('eq', 'null')).to.deep.equal({ value: null });
+    expect(parseMatchValue('eq', 'null')).to.deep.equal({ value: 'null' });
     expect(parseMatchValue('ne', 'approve')).to.deep.equal({
       value: 'approve',
     });

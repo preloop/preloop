@@ -458,8 +458,8 @@ chained flow to another trigger, send a `trigger_config` without the
 Equality is JSON equality without coercion: `true` does not equal `"true"`,
 and `1` equals `1.0`. The ordering operators never match a string or a
 boolean. A missing field is a mismatch for every operator, including `ne`,
-and a field that holds `null` counts as missing, so a condition on `null`
-never matches. A condition is only evaluated when the upstream's result
+and a field that holds `null` counts as missing. `value` cannot be `null`
+(the save is refused), because such a condition could never match. A condition is only evaluated when the upstream's result
 passed its schema; anything else is a mismatch.
 
 ### What the downstream run receives

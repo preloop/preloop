@@ -990,8 +990,13 @@ FLOW_EXECUTION_MATCH_IN_MAX = 50
 
 
 def _is_match_scalar(value: Any) -> bool:
-    """Whether ``value`` is a JSON scalar a match condition may compare to."""
-    return value is None or isinstance(value, (str, int, float, bool))
+    """Whether ``value`` is a JSON scalar a match condition may compare to.
+
+    Null is refused: the path resolver reads a JSON null the same as a
+    missing key, and a missing key never matches, so a condition on null
+    could be saved but never start anything.
+    """
+    return isinstance(value, (str, int, float, bool))
 
 
 class FlowExecutionMatch(BaseModel):
@@ -1010,7 +1015,7 @@ class FlowExecutionMatch(BaseModel):
     value: Any = Field(
         default=None,
         description=(
-            "A string, number, boolean or null. For 'in', a list of 1 to 50 "
+            "A string, number or boolean. For 'in', a list of 1 to 50 "
             "such scalars. For gt, gte, lt and lte, a number."
         ),
     )
@@ -1027,14 +1032,13 @@ class FlowExecutionMatch(BaseModel):
             ):
                 raise ValueError(
                     "match.value for 'in' must be a list of 1 to "
-                    f"{FLOW_EXECUTION_MATCH_IN_MAX} strings, numbers, booleans "
-                    "or nulls"
+                    f"{FLOW_EXECUTION_MATCH_IN_MAX} strings, numbers or booleans"
                 )
         elif self.op in FLOW_EXECUTION_MATCH_ORDERING_OPS:
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ValueError(f"match.value for '{self.op}' must be a number")
         elif not _is_match_scalar(value):
-            raise ValueError("match.value must be a string, number, boolean or null")
+            raise ValueError("match.value must be a string, number or boolean")
         return self
 
 

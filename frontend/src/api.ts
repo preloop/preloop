@@ -5750,7 +5750,7 @@ export type FlowExecutionTriggerStatus = 'succeeded' | 'failed';
 export type FlowExecutionMatchOp =
   'eq' | 'ne' | 'in' | 'gt' | 'gte' | 'lt' | 'lte';
 
-export type FlowExecutionMatchScalar = string | number | boolean | null;
+export type FlowExecutionMatchScalar = string | number | boolean;
 
 /**
  * Optional gate on the upstream flow's result: `path` names a field of its

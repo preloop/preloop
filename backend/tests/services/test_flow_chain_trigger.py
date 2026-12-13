@@ -793,3 +793,56 @@ def test_a_triage_or_read_only_downstream_is_refused(db_session, test_user):
                 flow=downstream,
             )
         assert word in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "op,value", [("eq", None), ("ne", None), ("in", [None]), ("in", ["a", None])]
+)
+def test_a_null_match_value_is_refused(op, value):
+    """protects=a condition on null is refused at save, since the resolver
+    reads a JSON null as a missing key and it could never match;
+    fails_when=a condition that can never start anything is stored, or an
+    omitted value defaults to null and is accepted; no_claim=none beyond
+    protects."""
+    with pytest.raises(ValueError):
+        FlowExecutionMatch(path="verdict", op=op, value=value)
+    with pytest.raises(ValueError):
+        FlowExecutionMatch(path="verdict", op="eq")
+
+
+def test_a_read_only_create_payload_is_refused(db_session, test_user):
+    """protects=the read-only refusal also holds for a create payload, whose
+    git_clone_config is a GitCloneConfig model rather than a dict;
+    fails_when=a read-only review flow saves a subscription that can never
+    fire; no_claim=none beyond protects."""
+    from preloop.models.schemas.flow import GitCloneConfig
+
+    account_id = test_user.account_id
+    _flow(db_session, name="Classifier", account_id=account_id)
+    from types import SimpleNamespace
+
+    # Shaped like the create payload; the model is built without the
+    # repository rules, which the subscription check does not read.
+    payload = SimpleNamespace(
+        name="Reviewer",
+        is_preset=False,
+        source_preset_id=None,
+        git_clone_config=GitCloneConfig.model_construct(
+            enabled=True, publication_mode="read_only"
+        ),
+    )
+    with pytest.raises(ChainTriggerConfigError) as raised:
+        validate_flow_execution_trigger(
+            db_session,
+            trigger_event_source="flow_execution",
+            trigger_config={
+                "flow_execution": {
+                    "upstream_flow": "Classifier",
+                    "on_status": ["succeeded"],
+                }
+            },
+            account_id=account_id,
+            flow_id=None,
+            flow=payload,
+        )
+    assert "read-only" in str(raised.value)

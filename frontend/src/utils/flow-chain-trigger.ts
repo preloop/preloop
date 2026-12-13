@@ -36,12 +36,14 @@ export function isOrderingOp(op: FlowExecutionMatchOp): boolean {
   return ORDERING_OPS.includes(op);
 }
 
-/** One typed value: true/false/null/number, otherwise the text itself. */
+/**
+ * One typed value: true/false/number, otherwise the text itself. "null" stays
+ * text: the server refuses a null value, which could never match.
+ */
 export function parseMatchScalar(text: string): FlowExecutionMatchScalar {
   const trimmed = text.trim();
   if (trimmed === 'true') return true;
   if (trimmed === 'false') return false;
-  if (trimmed === 'null') return null;
   if (trimmed !== '' && Number.isFinite(Number(trimmed)))
     return Number(trimmed);
   return trimmed;

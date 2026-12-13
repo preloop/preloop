@@ -4904,10 +4904,10 @@ export class PreloopFlowForm extends LitElement {
               conditionDisabled
                 ? 'Unavailable: the upstream flow has no enforced result schema. Add a result schema with Validate result on to that flow to compare its fields. A condition entered earlier is not saved.'
                 : this.chainMatchOp === 'in'
-                  ? 'Separate values with commas. true, false, null and numbers are read as such.'
+                  ? 'Separate values with commas. true, false and numbers are read as such.'
                   : isOrderingOp(this.chainMatchOp)
                     ? 'This comparison needs a number.'
-                    : 'true, false, null and numbers are read as such; anything else is text. Leave the field blank to start on every matching run.'
+                    : 'true, false and numbers are read as such; anything else is text. Leave the field blank to start on every matching run.'
             }
           </p>
           ${

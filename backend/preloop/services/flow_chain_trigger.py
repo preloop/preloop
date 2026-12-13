@@ -214,7 +214,12 @@ def validate_flow_execution_trigger(
             "trigger_event_source: a triage flow cannot be triggered by "
             "another flow's result"
         )
-    if flow is not None and read_only_review(getattr(flow, "git_clone_config", None)):
+    clone_config = getattr(flow, "git_clone_config", None)
+    if hasattr(clone_config, "model_dump"):
+        # A create or update payload carries a GitCloneConfig model, which
+        # read_only_review does not read; a stored row carries a dict.
+        clone_config = clone_config.model_dump()
+    if flow is not None and read_only_review(clone_config):
         raise ChainTriggerConfigError(
             "trigger_event_source: a read-only review flow cannot be "
             "triggered by another flow's result"
