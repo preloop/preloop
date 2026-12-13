@@ -41,6 +41,9 @@ import {
 } from '../../utils/pending-rule-suggestions';
 import type { SavedSuggestedRule } from '../../api';
 import '../../components/server-rule-suggestions';
+import '../../components/rule-side-panel';
+import '../../components/call-rule-panel';
+import { keyed } from 'lit/directives/keyed.js';
 import '../../components/tools-editor-component';
 import '../../components/mcp-setup-dialog';
 import '../../components/tool-sets-panel';
@@ -270,6 +273,7 @@ export class ToolsView extends LitElement {
     waitSeconds: number;
     authoring: boolean;
   } | null = null;
+  @state() private panelTool: { key: string; words: boolean } | null = null;
   @state() private bulkServer: MCPServer | null = null;
   @state() private bulkFilter = '';
   @state() private bulkSelected = new Set<string>();
@@ -1059,6 +1063,7 @@ export class ToolsView extends LitElement {
   private _openRuleSuggestions(serverId: string) {
     const server = this.mcpServers.find((s) => s.id === serverId);
     if (!server) return;
+    this.panelTool = null;
     this.suggestRulesFor = { server, waitSeconds: 45, authoring: true };
   }
 
@@ -1074,6 +1079,7 @@ export class ToolsView extends LitElement {
   private _openBulkRule(server: MCPServer) {
     this.bulkServer = server;
     this.suggestRulesFor = null;
+    this.panelTool = null;
     this.bulkSelected = new Set();
     this.bulkFilter = '';
     this.bulkAction = 'require_approval';
@@ -1320,12 +1326,12 @@ export class ToolsView extends LitElement {
       }
       this.bulkSelected = selected;
     };
-    return html`<sl-dialog
-      open
-      label=${`Set rules on ${this.bulkServer.name}`}
-      @sl-request-close=${(event: Event) => {
-        if (this.bulkSaving) event.preventDefault();
-        else this.bulkServer = null;
+    return html`<rule-side-panel
+      heading="Set rules on tools"
+      .context=${this.bulkServer.name}
+      .busy=${this.bulkSaving}
+      @panel-close=${() => {
+        if (!this.bulkSaving) this.bulkServer = null;
       }}
     >
       ${this._renderCodeGuidance(this.bulkServer.id)}
@@ -1372,26 +1378,128 @@ export class ToolsView extends LitElement {
       </sl-select>
       ${selected.length ? html`<p role="status">${added} to add · ${changed} to change · ${selected.length - added - changed} already set</p>` : nothing}
       ${this.bulkError ? html`<p role="alert">${this.bulkError}</p>` : nothing}
-      <sl-button
-        slot="footer"
-        ?disabled=${this.bulkSaving}
-        @click=${() => (this.bulkServer = null)}
-        >Cancel</sl-button
+      <div slot="footer">
+        <sl-button
+          ?disabled=${this.bulkSaving}
+          @click=${() => (this.bulkServer = null)}
+          >Cancel</sl-button
+        >
+        <sl-button
+          variant="primary"
+          ?loading=${this.bulkSaving}
+          ?disabled=${!this.bulkSelected.size}
+          @click=${this._applyBulkRule}
+          >Save for ${this.bulkSelected.size} tools</sl-button
+        >
+      </div></rule-side-panel
+    >`;
+  }
+
+  private _handleOpenCallRule(
+    e: CustomEvent<{ tool: ToolWithRules; words: boolean }>
+  ): void {
+    e.preventDefault();
+    this._openCallPanel(e.detail.tool, e.detail.words);
+  }
+
+  private _openCallPanel(tool: ToolWithRules, words = false): void {
+    if (this._isSharedTool(tool)) return;
+    this.suggestRulesFor = null;
+    this.bulkServer = null;
+    this.panelTool = { key: toolRowKey(tool), words };
+    void this.loadToolSchemas();
+  }
+
+  private _renderCallPanel() {
+    if (!this.panelTool) return nothing;
+    const tool = this.tools.find((t) => toolRowKey(t) === this.panelTool!.key);
+    if (!tool) return nothing;
+    return keyed(
+      this.panelTool.key,
+      html`<call-rule-panel
+        .toolName=${tool.name}
+        .serverName=${tool.source === 'mcp' ? tool.source_name : ''}
+        .serverId=${tool.source === 'mcp' ? tool.source_id || '' : ''}
+        .configId=${tool.config_id || ''}
+        .toolSchema=${tool.schema || (tool.parameters ? { type: 'object', properties: tool.parameters } : null)}
+        .workflows=${this.approvalPolicies}
+        .freeFormCode=${tool.free_form_code === true}
+        .ambiguousHistory=${this.tools.some((t) => t.name === tool.name && toolRowKey(t) !== this.panelTool!.key)}
+        .rules=${tool.access_rules || []}
+        .focusWords=${this.panelTool.words}
+        @save-rule=${(e: CustomEvent) => {
+          e.stopPropagation();
+          void this._handleSaveRule(
+            new CustomEvent('save-rule', { detail: { ...e.detail, tool } })
+          );
+        }}
+        @close=${() => {
+          this.panelTool = null;
+        }}
+        @code-rules-added=${() => void this.loadData()}
+      ></call-rule-panel>`
+    );
+  }
+
+  private _renderServerRulePanel() {
+    const scope = this.suggestRulesFor;
+    if (!scope) return nothing;
+    const tools = this._getServerTools(scope.server.id);
+    return html`<rule-side-panel
+      heading="Write rules"
+      .context=${scope.server.name}
+      data-testid="suggest-rules-dialog"
+      @panel-close=${() => this._closeRuleSuggestions()}
+    >
+      <p>
+        <label
+          >Start from calls to one tool
+          <select
+            aria-label="Start from calls to one tool"
+            @change=${(e: Event) => {
+              const tool = tools.find(
+                (t) => t.name === (e.target as HTMLSelectElement).value
+              );
+              if (tool) this._openCallPanel(tool);
+            }}
+          >
+            <option value="">Choose a tool</option>
+            ${tools.filter((t) => !t.missing_tool).map((t) => html`<option value=${t.name}>${t.name}</option>`)}
+          </select>
+        </label>
+      </p>
+      ${this._renderCodeGuidance(scope.server.id)}<server-rule-suggestions
+        .authoring=${scope.authoring}
+        server-id=${scope.server.id}
+        server-name=${scope.server.name}
+        wait-seconds=${scope.waitSeconds}
+        @suggestions-done=${(e: CustomEvent) =>
+          this._closeRuleSuggestions(e.detail.results)}
+        @suggestions-loaded=${(e: CustomEvent) => {
+          if (!e.detail.offered) {
+            this._closeRuleSuggestions();
+            showToast(
+              e.detail.hasTools
+                ? e.detail.message || 'No suggested rules for this server.'
+                : 'This server has not listed any tools yet. Scan it first.',
+              'primary'
+            );
+          }
+        }}
+        ><sl-button
+          slot="pick-tools"
+          size="small"
+          @click=${() => this.suggestRulesFor && this._openBulkRule(this.suggestRulesFor.server)}
+          >Choose tools manually</sl-button
+        ></server-rule-suggestions
       >
-      <sl-button
-        slot="footer"
-        variant="primary"
-        ?loading=${this.bulkSaving}
-        ?disabled=${!this.bulkSelected.size}
-        @click=${this._applyBulkRule}
-        >Save for ${this.bulkSelected.size} tools</sl-button
-      >
-    </sl-dialog>`;
+    </rule-side-panel>`;
   }
 
   private _closeRuleSuggestions(results: SavedSuggestedRule[] = []) {
     const server = this.suggestRulesFor?.server;
     this.suggestRulesFor = null;
+    this.panelTool = null;
     if (this._reportSavedRules(results, server)) void this.loadData();
   }
 
@@ -1501,21 +1609,7 @@ export class ToolsView extends LitElement {
           approval_workflow_id: formData.approval_workflow_id,
         });
       } else {
-        const existingRules = tool.access_rules || [];
-        const maxPriority = existingRules.reduce(
-          (max, r) => Math.max(max, r.priority),
-          -1
-        );
-
-        await createAccessRule(configId, {
-          action: formData.action,
-          condition_expression: formData.condition_expression,
-          condition_type: formData.condition_type,
-          priority: maxPriority + 1,
-          description: formData.description,
-          is_enabled: formData.is_enabled,
-          approval_workflow_id: formData.approval_workflow_id,
-        });
+        await createAccessRule(configId, { ...formData, priority: null });
       }
 
       await this.loadData();
@@ -2834,6 +2928,7 @@ export class ToolsView extends LitElement {
         .hasDefaultAIModel=${this.hasDefaultAIModel}
         mode="global"
         @toggle-enabled=${this._handleToggleEnabled}
+        @open-call-rule=${this._handleOpenCallRule}
         @code-rules-added=${() => this.loadData()}
         @save-rule=${this._handleSaveRule}
         @delete-rule=${this._handleDeleteRule}
@@ -3004,6 +3099,7 @@ export class ToolsView extends LitElement {
         .features=${this.features}
         mode="global"
         @toggle-enabled=${this._handleToggleEnabled}
+        @open-call-rule=${this._handleOpenCallRule}
         @code-rules-added=${() => this.loadData()}
         @save-rule=${this._handleSaveRule}
         @delete-rule=${this._handleDeleteRule}
@@ -3422,45 +3518,7 @@ export class ToolsView extends LitElement {
       ></approval-workflow-dialog>
 
       ${this._renderAccessChoice()} ${this._renderBulkRule()}
-      <sl-dialog
-        label=${`Write rules for ${this.suggestRulesFor?.server.name || 'multiple tools'}`}
-        data-testid="suggest-rules-dialog"
-        ?open=${this.suggestRulesFor !== null}
-        @sl-request-close=${(e: CustomEvent) => {
-          if (e.target === e.currentTarget) this._closeRuleSuggestions();
-        }}
-      >
-        ${
-          this.suggestRulesFor
-            ? html`${this._renderCodeGuidance(this.suggestRulesFor.server.id)}<server-rule-suggestions
-                  .authoring=${this.suggestRulesFor.authoring}
-                  server-id=${this.suggestRulesFor.server.id}
-                  server-name=${this.suggestRulesFor.server.name}
-                  wait-seconds=${this.suggestRulesFor.waitSeconds}
-                  @suggestions-done=${(e: CustomEvent) =>
-                    this._closeRuleSuggestions(e.detail.results)}
-                  @suggestions-loaded=${(e: CustomEvent) => {
-                    if (!e.detail.offered) {
-                      this._closeRuleSuggestions();
-                      showToast(
-                        e.detail.hasTools
-                          ? e.detail.message ||
-                              'No suggested rules for this server.'
-                          : 'This server has not listed any tools yet. Scan it first.',
-                        'primary'
-                      );
-                    }
-                  }}
-                  ><sl-button
-                    slot="pick-tools"
-                    size="small"
-                    @click=${() => this.suggestRulesFor && this._openBulkRule(this.suggestRulesFor.server)}
-                    >Choose tools manually</sl-button
-                  ></server-rule-suggestions
-                >`
-            : nothing
-        }
-      </sl-dialog>
+      ${this._renderServerRulePanel()} ${this._renderCallPanel()}
     `;
   }
 }

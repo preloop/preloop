@@ -555,6 +555,13 @@ async def test_insert_rule_before_prompting_approval(
         **kwargs, rule_in=failing.model_copy(update={"before_rule_action": "deny"})
     )
     assert exception.priority == 0
+    appended = await tools.create_access_rule(
+        **kwargs,
+        rule_in=tools.AccessRuleCreate(
+            action="allow", condition_expression="args.limit == 25", priority=None
+        ),
+    )
+    assert appended.priority == 5
 
 
 @pytest.mark.parametrize(

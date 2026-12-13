@@ -214,8 +214,23 @@ export class GovernanceRuleSetEditor extends LitElement {
     }
   `;
 
+  /** The Tools view owns its panel independently of row filtering. */
+  private _openCallPanel(words: boolean): boolean {
+    return (
+      this.globalPresets &&
+      !this.dispatchEvent(
+        new CustomEvent('add-call-rule', {
+          detail: { words },
+          bubbles: true,
+          composed: true,
+          cancelable: true,
+        })
+      )
+    );
+  }
+
   private _openRuleEditor(rule: AccessRuleSummary | null = null) {
-    if (this.readOnly) return;
+    if (this.readOnly || (!rule && this._openCallPanel(false))) return;
     this._editingRule = rule as AccessRule | null;
     this._showRuleEditor = true;
   }
@@ -511,18 +526,20 @@ export class GovernanceRuleSetEditor extends LitElement {
                 size="small"
                 variant="text"
                 data-testid="describe-tool-rule"
-                @click=${() =>
-                  this.dispatchEvent(
-                    new CustomEvent('describe-rule', {
-                      detail: {
-                        serverName: this.serverName,
-                        toolName: this.toolName,
-                        freeFormCode: this.freeFormCode,
-                      },
-                      bubbles: true,
-                      composed: true,
-                    })
-                  )}
+                @click=${() => {
+                  if (!this._openCallPanel(true))
+                    this.dispatchEvent(
+                      new CustomEvent('describe-rule', {
+                        detail: {
+                          serverName: this.serverName,
+                          toolName: this.toolName,
+                          freeFormCode: this.freeFormCode,
+                        },
+                        bubbles: true,
+                        composed: true,
+                      })
+                    );
+                }}
               >
                 <sl-icon slot="prefix" name="chat-left-text"></sl-icon>
                 Write a rule for this tool

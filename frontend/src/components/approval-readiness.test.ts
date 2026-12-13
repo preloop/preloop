@@ -80,6 +80,29 @@ describe('Approval readiness', () => {
     expect(el.shadowRoot!.textContent).to.contain('Tool review');
   });
 
+  it('summarizes who can decide and the workflow time limit in the rule panel', async () => {
+    localStorage.setItem('accessToken', 'example');
+    sinon.stub(window, 'fetch').resolves(
+      Response.json({
+        ...route,
+        workflow_id: 'workflow-1',
+        recipients: ['Notification recipient'],
+        deciders: ['Example reviewer'],
+      })
+    );
+    const el = await fixture<ApprovalReadiness>(
+      html` <approval-readiness
+        routingSummary
+        workflowPreview
+        workflowId="workflow-1"
+      ></approval-readiness>`
+    );
+    await waitUntil(() => !!el.shadowRoot?.querySelector('strong'));
+    expect(el.shadowRoot!.textContent).to.include('Example reviewer');
+    expect(el.shadowRoot!.textContent).to.include('5m to respond');
+    expect(el.shadowRoot!.textContent).not.to.include('Notification recipient');
+  });
+
   it('uses the stored deadline and request workflow for a waiting request', async () => {
     localStorage.setItem('accessToken', 'test-token');
     const fetch = sinon

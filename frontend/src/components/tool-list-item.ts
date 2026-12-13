@@ -660,6 +660,18 @@ export class ToolListItem extends LitElement {
         }
 
         <governance-rule-set-editor
+          @add-call-rule=${(e: CustomEvent<{ words: boolean }>) => {
+            e.stopPropagation();
+            const unhandled = this.dispatchEvent(
+              new CustomEvent('open-call-rule', {
+                detail: { tool: this.tool, words: e.detail.words },
+                bubbles: true,
+                composed: true,
+                cancelable: true,
+              })
+            );
+            if (!unhandled) e.preventDefault();
+          }}
           .globalPresets=${this.mode === 'global' && !this.readOnly}
           .readOnly=${this.readOnly}
           .toolName=${this.tool.name}

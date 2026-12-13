@@ -86,9 +86,9 @@ describe('ApprovalView', () => {
         'The original call arguments are unavailable'
       )
     );
-    expect(
-      element.shadowRoot!.querySelector('a[href*="from_approval"]')
-    ).to.equal(null);
+    expect(element.shadowRoot!.querySelector('approval-call-rule')).to.equal(
+      null
+    );
     expect(
       element.shadowRoot!.querySelector('a[href="/console/tools?tab=native"]')
     ).to.exist;

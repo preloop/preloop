@@ -631,3 +631,82 @@ async def test_draft_enabling_a_disabled_rule_keeps_its_place() -> None:
         )
     assert result.decision == "require_approval"
     assert result.matched_rule == "draft-1"
+
+
+@pytest.mark.asyncio
+async def test_insert_preview_preserves_the_rule_after_the_draft() -> None:
+    """An earlier draft wins, while the existing rule remains in the overlap."""
+    anchor = uuid4()
+    config = models.ToolConfiguration(id=uuid4(), approval_workflow_id=None)
+    stored = [_stored_rule(str(anchor), 0, "allow", "true")]
+    request = PolicyEvaluationRequest(
+        name="refund",
+        args={"amount": 100},
+        draft_rule={"action": "require_approval", "condition_expression": "true"},
+        draft_with_stored_rules=True,
+        draft_before_rule_id=anchor,
+    )
+    with (
+        patch(
+            "preloop.services.policy_simulation.crud_tool_configuration.get_for_server",
+            return_value=[config],
+        ),
+        patch(
+            "preloop.services.policy_simulation.crud_tool_access_rule.get_multi_by_config",
+            return_value=stored,
+        ),
+    ):
+        result = await simulate_policy(
+            request, db=MagicMock(), account_id=uuid4(), user_id=uuid4()
+        )
+        assert result.matched_rule == "draft-1"
+        assert result.decision == "require_approval"
+        assert result.also_matched_rule_ids == [str(anchor)]
+        stored[0].is_enabled = False
+        with pytest.raises(ValueError, match="position has changed"):
+            await simulate_policy(
+                request, db=MagicMock(), account_id=uuid4(), user_id=uuid4()
+            )
+
+
+@pytest.mark.asyncio
+async def test_live_sensitive_data_rule_precedes_a_positioned_draft() -> None:
+    """Preview keeps the account's data policy ahead of the proposed allow."""
+    from preloop.services.policy.schema import SensitiveDataConfig
+
+    policy = SensitiveDataConfig.model_validate(
+        {
+            "rules": [
+                {
+                    "id": "sample-email",
+                    "description": "Hold email addresses",
+                    "on": ["tool.args"],
+                    "types": ["email"],
+                    "action": "require_approval",
+                }
+            ]
+        }
+    )
+    request = PolicyEvaluationRequest(
+        name="send_message",
+        args={"text": "jane@example.com"},
+        draft_with_stored_rules=True,
+        draft_rule={"action": "allow"},
+    )
+    with (
+        patch(
+            "preloop.services.policy_simulation.load_sensitive_data_config",
+            return_value=policy,
+        ),
+        patch(
+            "preloop.services.policy_simulation.crud_tool_configuration.get_for_server",
+            return_value=[],
+        ),
+        patch("preloop.services.sensitive_data.tool_policy._audit_rule") as audit_rule,
+    ):
+        result = await simulate_policy(
+            request, db=MagicMock(), account_id=uuid4(), user_id=uuid4()
+        )
+        audit_rule.assert_not_called()
+    assert result.decision == "require_approval"
+    assert result.matched_rule == "sample-email"

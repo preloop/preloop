@@ -37053,9 +37053,12 @@ components:
           description: 'Type: ''simple'' or ''cel'''
           default: cel
         priority:
-          type: integer
+          anyOf:
+          - type: integer
+          - type: 'null'
           title: Priority
-          description: Evaluation order (lower = first)
+          description: Evaluation order (lower = first). Null appends after all existing
+            rules.
           default: 0
         before_rule_action:
           type: string
@@ -67609,6 +67612,18 @@ components:
           anyOf:
           - $ref: '#/components/schemas/DraftToolRule'
           - type: 'null'
+        additional_draft_rules:
+          items:
+            $ref: '#/components/schemas/DraftToolRule'
+          type: array
+          maxItems: 2
+          title: Additional Draft Rules
+          description: Remaining rules of an ordered code inspection preset.
+        preview_fetch_inspection:
+          type: boolean
+          title: Preview Fetch Inspection
+          description: Preview the preset's opt-in to JavaScript fetch inspection.
+          default: false
         draft_with_stored_rules:
           type: boolean
           title: Draft With Stored Rules
@@ -67619,6 +67634,20 @@ components:
             maxLength: 64
           - type: 'null'
           title: Draft Rule Id
+        draft_before_rule_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Draft Before Rule Id
+          description: Insert a new draft before this active rule when simulating.
+        tool_configuration_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Configuration Id
+          description: Exact account tool configuration for the draft preview.
         draft_yaml:
           anyOf:
           - type: string
@@ -67990,6 +68019,11 @@ components:
         expression:
           type: string
           title: Expression
+        condition_words:
+          type: string
+          title: Condition Words
+          description: Condition alone, in words
+          default: ''
         action:
           type: string
           title: Action

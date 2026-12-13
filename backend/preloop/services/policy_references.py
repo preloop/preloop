@@ -788,6 +788,9 @@ def describe_changes(
         for condition in tool.conditions or []:
             rule = {
                 "expression": condition.expression,
+                "condition_words": describe_condition(
+                    condition.expression, hints, amounts
+                ),
                 "action": _action(condition),
                 "approval_workflow": tool.approval_workflow
                 if _action(condition) == "require_approval"

@@ -1,3 +1,4 @@
+import '../../components/approval-call-rule';
 import {
   approvalRuleHref,
   hookRuleUnavailableReason,
@@ -1980,12 +1981,10 @@ export class ApprovalView extends AuthedElement {
         }
         ${
           ruleHref
-            ? html` <a
-                href=${ruleHref}
-                @click=${(event: Event) => event.stopPropagation()}
-              >
-                Create a rule from this call
-              </a>`
+            ? html` <approval-call-rule
+                .requestId=${request.id}
+                .href=${ruleHref}
+              ></approval-call-rule>`
             : !this.publicOnly && !isQuestion && isUnmatchedHookCall(request)
               ? html`<p>
                   ${hookRuleUnavailableReason(request)}

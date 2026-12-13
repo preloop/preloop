@@ -1277,6 +1277,7 @@ describe('ToolsView – tabs and toolbar', () => {
         const url = typeof input === 'string' ? input : input.toString();
         const method = (init?.method || 'GET').toUpperCase();
 
+        if (url.includes('/tools/recent-calls')) return Response.json([]);
         if (
           (url.endsWith('/api/v1/tools') ||
             url.endsWith('/api/v1/tools/summary')) &&
@@ -2150,40 +2151,14 @@ describe('ToolsView – tabs and toolbar', () => {
       'Add rule button did not upgrade'
     );
     addRule!.click();
-    await waitUntil(
-      () =>
-        (
-          ruleSet.shadowRoot?.querySelector('tool-rule-editor') as {
-            open?: boolean;
-          } | null
-        )?.open === true,
-      'Rule editor did not open'
-    );
-    await ruleSet.updateComplete;
-
-    const ruleEditor = ruleSet.shadowRoot?.querySelector('tool-rule-editor') as
-      | (HTMLElement & {
-          open?: boolean;
-          toolSchema?: { properties?: Record<string, unknown> };
-        })
-      | null;
-    expect(ruleEditor?.open).to.equal(true);
-    expect(Object.keys(ruleEditor?.toolSchema?.properties || {})).to.include(
-      'command'
-    );
-
-    await waitUntil(() => {
-      const select = ruleEditor?.shadowRoot?.querySelector(
-        'sl-select.param-select'
-      );
-      return Boolean(select);
-    }, 'Parameter select did not render');
-    const options = [
-      ...(ruleEditor!.shadowRoot?.querySelectorAll(
-        'sl-select.param-select sl-option'
-      ) || []),
-    ].map((option) => option.getAttribute('value'));
-    expect(options).to.deep.equal(['command', 'description', 'timeout']);
+    await waitUntil(() => !!el.shadowRoot?.querySelector('call-rule-panel'));
+    const panel = el.shadowRoot!.querySelector('call-rule-panel')!;
+    await waitUntil(() => !!panel.shadowRoot?.querySelector('.builder select'));
+    expect(panel.shadowRoot!.textContent).to.contain('Schema examples');
+    const argumentsSelect = panel.shadowRoot!.querySelector('select')!;
+    expect(
+      [...argumentsSelect.options].slice(1).map((o) => o.text)
+    ).to.deep.equal(['command', 'description', 'timeout']);
   });
 
   it('counts only enabled rules as "with rules", as the rows do (B-16)', async () => {
@@ -2981,7 +2956,7 @@ describe('ToolsView – suggested rules', () => {
     el.shadowRoot!.querySelector<HTMLElement>('[slot="pick-tools"]')!.click();
     await el.updateComplete;
     const dialog = el.shadowRoot!.querySelector(
-      'sl-dialog[label^="Set rules"]'
+      'rule-side-panel[heading="Set rules on tools"]'
     )!;
     expect(dialog.textContent?.toLowerCase()).to.contain(
       'rules cannot reliably distinguish reads from writes'
@@ -3062,14 +3037,19 @@ describe('ToolsView – suggested rules', () => {
     expect(pendingRuleSuggestions()).to.equal(null);
     expect(suggestionCalls()).to.be.empty;
     accessButton(accessDialog(el)!, 'Add rules').click();
-    const suggestions = el.shadowRoot!.querySelector<HTMLElement>(
-      '[data-testid=suggest-rules-dialog]'
-    )!;
     await waitUntil(() => suggestionCalls().length > 0);
-    expect(suggestions.hasAttribute('open')).to.be.true;
-    accessButton(suggestions, 'Choose tools manually').click();
+    expect(
+      el.shadowRoot!.querySelector('[data-testid=suggest-rules-dialog]')
+        ?.tagName
+    ).to.equal('RULE-SIDE-PANEL');
+    accessButton(
+      el.shadowRoot!.querySelector('[data-testid=suggest-rules-dialog]')!,
+      'Choose tools manually'
+    ).click();
     await waitUntil(() =>
-      el.shadowRoot!.querySelector('sl-dialog[label^="Set rules on"]')
+      el.shadowRoot!.querySelector(
+        'rule-side-panel[heading="Set rules on tools"]'
+      )
     );
   });
 

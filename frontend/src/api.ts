@@ -7887,7 +7887,7 @@ export interface AccessRuleCreate {
   condition_type?: 'simple' | 'cel';
   before_approval_rule_id?: string;
   before_rule_action?: AccessRule['action'];
-  priority?: number;
+  priority?: number | null;
   description?: string | null;
   is_enabled?: boolean;
   approval_workflow_id?: string | null;
@@ -9956,6 +9956,7 @@ export async function completeGitHubInstallation(
 // Policy Generation API
 /** One rule of a tool a generated policy adds or edits. */
 export interface PolicyRuleChange {
+  condition_words?: string;
   expression: string;
   action: 'allow' | 'deny' | 'require_approval' | string;
   approval_workflow?: string | null;
@@ -11389,14 +11390,19 @@ export interface SavedSuggestedRule {
 export async function saveSuggestedRules(
   serverId: string,
   rules: DraftRule[],
-  expectedRules?: Record<string, { id: string; action: string } | null>
+  expectedRules?: Record<string, { id: string; action: string } | null>,
+  workflowId?: string
 ): Promise<SavedSuggestedRule[]> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/mcp-servers/${encodeURIComponent(serverId)}/rule-suggestions/save`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rules, expected_rules: expectedRules }),
+      body: JSON.stringify({
+        rules,
+        expected_rules: expectedRules,
+        approval_workflow_id: workflowId,
+      }),
     }
   );
   if (!response.ok) {
@@ -11414,7 +11420,7 @@ export interface RecentToolCall {
   status?: string | null;
 }
 
-/** Recent distinct calls of a tool, to test a rule against. Empty on 403. */
+/** Recent distinct calls of a tool, to test a rule against. */
 export async function getRecentToolCalls(
   toolName: string
 ): Promise<RecentToolCall[]> {
@@ -11422,7 +11428,12 @@ export async function getRecentToolCalls(
     `${REST_API_PREFIX}/tools/recent-calls?tool_name=${encodeURIComponent(toolName)}`,
     { passive: true }
   );
-  if (!response.ok) return [];
+  if (!response.ok)
+    throw new Error(
+      response.status === 403
+        ? 'Call history requires permission to view audit logs.'
+        : 'Recent calls could not be loaded.'
+    );
   return response.json();
 }
 
