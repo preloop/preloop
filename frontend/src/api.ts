@@ -5850,28 +5850,36 @@ export async function getAllFlows(
 }
 
 /**
- * Page a flows endpoint until a short page, folding duplicate ids. Stops
+ * Page a collection until a short page, folding duplicate ids. Stops
  * after FLOW_LIST_MAX_PAGES pages and reports `truncated`, so a broken skip
  * cannot loop forever. A failed or malformed page throws.
  */
-async function pageFlows<T extends { id?: unknown }>(
+async function pageRows<T extends { id?: unknown }>(
   fetchPage: (skip: number, limit: number) => Promise<T[]>,
   pageSize: number
-): Promise<{ flows: T[]; truncated: boolean }> {
-  const flows: T[] = [];
+): Promise<{ rows: T[]; truncated: boolean }> {
+  const rows: T[] = [];
   let skip = 0;
   for (let page = 0; page < FLOW_LIST_MAX_PAGES; page += 1) {
     const batch = await fetchPage(skip, pageSize);
     if (!Array.isArray(batch)) {
       throw new Error('Failed to fetch flows');
     }
-    flows.push(...batch);
+    rows.push(...batch);
     if (batch.length < pageSize) {
-      return { flows: uniqueFlowsById(flows), truncated: false };
+      return { rows: uniqueFlowsById(rows), truncated: false };
     }
     skip += pageSize;
   }
-  return { flows: uniqueFlowsById(flows), truncated: true };
+  return { rows: uniqueFlowsById(rows), truncated: true };
+}
+
+async function pageFlows<T extends { id?: unknown }>(
+  fetchPage: (skip: number, limit: number) => Promise<T[]>,
+  pageSize: number
+): Promise<{ flows: T[]; truncated: boolean }> {
+  const { rows, truncated } = await pageRows(fetchPage, pageSize);
+  return { flows: rows, truncated };
 }
 
 /**
@@ -5889,6 +5897,31 @@ export async function getAllFlowSummaries(
     (skip, limit) => getFlowSummaries({ includeStats: false, skip, limit }),
     options.pageSize ?? FLOW_SUMMARY_PAGE_SIZE
   );
+}
+
+export interface FlowChoice {
+  id: string;
+  name: string;
+  chat_alias?: string | null;
+  source_preset_id?: string | null;
+  ci_project_ids?: string[];
+  shared?: boolean;
+}
+
+/** Never offer a partial set of bindings or infer that a preset is missing. */
+export async function getFlowChoices(
+  purpose: 'ci' | 'chat'
+): Promise<FlowChoice[]> {
+  const result = await pageFlows<FlowChoice>(async (skip, limit) => {
+    const response = await fetchWithAuth(
+      `${REST_API_PREFIX}/flows/lookup?purpose=${purpose}&skip=${skip}&limit=${limit}`
+    );
+    if (!response.ok)
+      throw new ApiError('Failed to load flow choices', response.status);
+    return response.json();
+  }, FLOW_SUMMARY_PAGE_SIZE);
+  if (result.truncated) throw new Error('Too many flows to list safely.');
+  return result.flows;
 }
 
 /** The ingress credential is available only on this action response. */
@@ -7321,11 +7354,23 @@ export async function cloneFlowPreset(presetId: string): Promise<any> {
   return response.json();
 }
 
+/** Page all visible projects for CI using the same bounds as flow choices. */
+export async function getCiProjects(): Promise<Project[]> {
+  const result = await pageRows(
+    (offset, limit) => listProjects({ offset, limit }),
+    1000
+  );
+  if (result.truncated) throw new Error('Too many projects to list safely.');
+  return result.rows;
+}
+
 export async function listProjects(options?: {
   organizationId?: string;
   limit?: number;
+  offset?: number;
 }): Promise<Project[]> {
   const params = new URLSearchParams();
+  if (options?.offset) params.set('offset', String(options.offset));
   if (options?.organizationId) {
     params.set('organization_id', options.organizationId);
   }

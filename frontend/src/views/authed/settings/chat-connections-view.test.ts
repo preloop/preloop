@@ -193,6 +193,14 @@ describe('Chat connections', () => {
 
   it('lets members link privately without management controls', async () => {
     const el = await view();
+    expect(
+      el.shadowRoot!.querySelector(
+        'a[href="/console/settings/notification-preferences"]'
+      )
+    ).to.exist;
+    expect(
+      stub.getCalls().some((call) => String(call.args[0]).includes('/flows'))
+    ).to.equal(false);
     for (const action of ['create', 'toggle'])
       expect(
         el.shadowRoot!.querySelector(`[data-action="${action}"]`)
@@ -408,6 +416,59 @@ describe('Chat connections', () => {
       ).to.equal(command);
     });
   }
+  it('pages past ineligible flows without fetching details', async () => {
+    manage = true;
+    const offsets: number[] = [];
+    stub.callsFake(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), location.href);
+      if (url.pathname.includes('/flows')) {
+        expect(url.pathname).to.equal('/api/v1/flows/lookup');
+        expect(url.searchParams.get('purpose')).to.equal('chat');
+        const skip = Number(url.searchParams.get('skip'));
+        offsets.push(skip);
+        return json(
+          skip < 1000
+            ? Array.from({ length: 500 }, (_, i) => ({
+                id: String(i + skip),
+                name: 'Unavailable',
+              }))
+            : [{ id: 'last', name: 'Last', chat_alias: 'last' }]
+        );
+      }
+      return json({ connections: [row], can_manage: true });
+    });
+    const el = await view();
+    expect(offsets).to.eql([0, 500, 1000]);
+    expect(el.shadowRoot!.querySelector('sl-option[value="last"]')).to.exist;
+  });
+
+  it('withholds partial defaults and preset installs at the paging bound', async () => {
+    manage = true;
+    const batch = Array.from({ length: 500 }, (_, i) => ({
+      id: String(i),
+      name: 'Sample',
+      chat_alias: 'sample',
+    }));
+    let pages = 0;
+    stub.callsFake(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/flows/lookup')) {
+        pages++;
+        return json(batch);
+      }
+      return json({ connections: [row], can_manage: true });
+    });
+    const el = await view();
+    expect(pages).to.equal(50);
+    expect(el.shadowRoot!.querySelector('[data-field="default-flow"]')).not.to
+      .exist;
+    expect(el.shadowRoot!.querySelector('[role=alert]')).to.exist;
+    expect(
+      stub
+        .getCalls()
+        .some((call) => String(call.args[0]).includes('/flows/presets'))
+    ).to.be.false;
+  });
+
   it('offers only chat-compatible defaults', async () => {
     manage = true;
     stub
@@ -425,9 +486,6 @@ describe('Chat connections', () => {
           {
             id: 'review',
             name: 'Review',
-            chat_alias: 'review',
-            is_enabled: true,
-            git_clone_config: { publication_mode: 'read_only' },
           },
         ])
       );
@@ -560,7 +618,7 @@ describe('Chat connections', () => {
           },
         ]);
       if (url.includes('/agents?')) return json({ items: [] });
-      if (url.includes('/flows?')) return json([]);
+      if (url.includes('/flows/lookup?')) return json([]);
       if (url.endsWith('/flows') && init?.method === 'POST') {
         created.push(JSON.parse(init.body as string));
         return json({ ...created[0], id: 'created' });
