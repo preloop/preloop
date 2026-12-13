@@ -375,6 +375,30 @@ class TestCiQueue:
         hold = outcome.document["governor"]
         assert (hold["measured"], hold["threshold"]) == (900, 20)
 
+    async def test_a_filtered_truncated_read_is_best_effort(self, facts) -> None:
+        """Documented limit: a skipped page may hide the oldest matching run.
+
+        The read is marked truncated and nothing is invented: only the runs
+        read count, for the count and for the age.
+        """
+        runs = queued(2, oldest_minutes=10, workflow="lint")
+        reader = FakeReader(queued=runs, queued_truncated=True)
+        reader.queued_total = 900
+        check = {
+            "id": "q",
+            "type": "ci_queue",
+            "max_queued": 20,
+            "max_oldest_minutes": 30,
+            "workflows": ["lint"],
+        }
+        outcome = await run({"checks": [check]}, reader)
+        entry = outcome.document["checks"]["q"]
+        assert (entry["count"], entry["matched"], entry["truncated"]) == (
+            2,
+            False,
+            True,
+        )
+
     async def test_empty_queue_does_not_match(self, facts) -> None:
         check = {"id": "q", "type": "ci_queue", "max_oldest_minutes": 1}
         outcome = await run({"checks": [check]}, FakeReader())

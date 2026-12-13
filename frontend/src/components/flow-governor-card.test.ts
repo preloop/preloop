@@ -236,6 +236,39 @@ describe('flow-governor-card', () => {
     expect(rows[0].textContent).to.contain('Would hold');
   });
 
+  it('says when the dry run evaluated only the first flows', async () => {
+    evaluateResponse = () =>
+      json({
+        policy_revision: 3,
+        truncated: true,
+        flows: [
+          {
+            flow_id: '00000000-0000-4000-8000-000000000001',
+            flow_name: 'Nightly triage',
+            action: 'pass',
+            held_by: null,
+            summary: 'Not held',
+            error_message: null,
+            rules: {},
+            governor: null,
+          },
+        ],
+      });
+    const el = await mount();
+    q(el, '[data-evaluate-governor]').click();
+    await waitUntil(() => q(el, '[data-governor-evaluation]'));
+    expect(
+      q(el, '[data-governor-evaluation-truncated]').textContent
+    ).to.contain('Only the first 1 obeying flows were evaluated');
+  });
+
+  it('does not mention truncation for a complete dry run', async () => {
+    const el = await mount();
+    q(el, '[data-evaluate-governor]').click();
+    await waitUntil(() => q(el, '[data-governor-evaluation]'));
+    expect(q(el, '[data-governor-evaluation-truncated]')).to.not.exist;
+  });
+
   it('is read-only without edit_flows', async () => {
     const el = await mount();
     el.canEdit = false;

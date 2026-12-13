@@ -116,5 +116,6 @@ export async function evaluateFlowGovernor(
   return {
     policy_revision: Number(result?.policy_revision || 0),
     flows: Array.isArray(result?.flows) ? result.flows : [],
+    truncated: result?.truncated === true,
   };
 }

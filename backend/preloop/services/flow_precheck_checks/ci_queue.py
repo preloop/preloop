@@ -16,9 +16,11 @@ from preloop.services.flow_precheck import CheckContext, CheckResult, as_utc, is
 from preloop.services.flow_precheck_checks.common import bounded, folded, plural
 
 # The reader always includes the oldest queued run (it reads the last page
-# of a long queue), so the age threshold is exact. With a ``workflows``
-# filter and a queue longer than the pages read, ``max_queued`` counts only
-# the runs read: a lower bound, marked ``truncated``.
+# of a long queue). Without a ``workflows`` filter both thresholds are
+# therefore exact. With a filter on a queue longer than the pages read
+# (``truncated``), both are best-effort: ``max_queued`` counts only the runs
+# read, and the oldest *matching* run may sit on a page that was skipped, so
+# the measured age is a lower bound. Either can miss a hold, never invent one.
 
 
 async def evaluate_ci_queue(check: CiQueueCheck, ctx: CheckContext) -> CheckResult:

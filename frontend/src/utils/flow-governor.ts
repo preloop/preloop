@@ -83,6 +83,8 @@ export interface GovernorFlowEvaluation {
 export interface GovernorEvaluation {
   policy_revision: number;
   flows: GovernorFlowEvaluation[];
+  /** More governed flows exist than one dry run evaluates. */
+  truncated: boolean;
 }
 
 /** The policy an account without a saved one reads as. */

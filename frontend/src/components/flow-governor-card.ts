@@ -509,6 +509,14 @@ export class FlowGovernorCard extends LitElement {
         }
       </p>
       ${
+        this.evaluation.truncated
+          ? html`<p class="meta" data-governor-evaluation-truncated>
+              Only the first ${flows.length} obeying flows were evaluated.
+              Evaluate another flow from its pre-check section.
+            </p>`
+          : nothing
+      }
+      ${
         held.length || errors.length
           ? html`<ul class="list">
               ${[...held, ...errors].map(
