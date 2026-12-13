@@ -1733,6 +1733,41 @@ export interface PolicyNoticeRuleSummary {
   last_excerpt?: string | null;
   last_user_id?: string | null;
   last_username?: string | null;
+  /** Classifier scan time of the newest hit, when a classifier ran. */
+  last_latency_ms?: number | null;
+  last_cache_hit?: boolean | null;
+}
+
+/** Deny hits sharing one rule, classifier category and agent. */
+export interface PolicyBlockSummary {
+  rule_id: string;
+  rule_description?: string | null;
+  target: string;
+  classifier_name?: string | null;
+  category?: string | null;
+  agent_ref?: string | null;
+  count: number;
+  last_hit_id: string;
+  last_hit_at: string;
+  last_latency_ms?: number | null;
+  last_cache_hit?: boolean | null;
+  avg_latency_ms?: number | null;
+}
+
+export interface PolicyBlockList {
+  days: number;
+  blocks: PolicyBlockSummary[];
+}
+
+/** Recent classifier and sensitive-data blocks, for the Attention page. */
+export async function getPolicyBlocks(days = 7): Promise<PolicyBlockList> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/policies/notices/blocks?days=${encodeURIComponent(String(days))}`
+  );
+  if (!response.ok) {
+    throw new Error('Failed to fetch policy blocks');
+  }
+  return (await response.json()) as PolicyBlockList;
 }
 
 export interface PolicyNoticeSummary {

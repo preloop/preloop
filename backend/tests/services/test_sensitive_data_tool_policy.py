@@ -1028,3 +1028,59 @@ async def test_a_redacting_rule_redacts_ask_user_item_parameters(
     assert "jane.doe@example.com" not in items["blocks"]
     assert items["blocks"].startswith("mail ")
     assert calls[0]["question"] == "Which region?"
+
+
+@pytest.mark.parametrize(
+    ("action", "unavailable", "recorded"),
+    [("deny", None, True), ("deny", "timeout", False), ("notify", None, False)],
+)
+def test_tool_deny_records_a_block_hit_with_classifier_metadata(
+    mocker: MockerFixture,
+    action: str,
+    unavailable: str | None,
+    recorded: bool,
+) -> None:
+    """A sensitive-data tool block is stored as a deny hit for Attention."""
+    from preloop.services.classifier_detector.runtime import (
+        ClassifierOutcome,
+        FlaggedSegment,
+    )
+    from preloop.services.sensitive_data.tool_policy import ScanSummary
+
+    mocker.patch.object(tool_policy, "_audit_rule")
+    schedule = mocker.patch.object(tool_policy, "schedule_policy_match_hit")
+    segment = mocker.MagicMock(spec=FlaggedSegment)
+    segment.category, segment.cached = "program_name", True
+    classifier = ClassifierOutcome(
+        name="program_secrets", flagged_segments=[segment], latency_ms=33.4
+    )
+    mocker.patch.object(ClassifierOutcome, "excerpt", return_value="synthetic")
+    view = ScanSummary(text_sha256="f" * 64)
+    view.classifier = classifier
+    view.classifier_unavailable = unavailable
+    outcome = tool_policy.ToolPolicyOutcome(
+        action=action,
+        rule=SimpleNamespace(
+            id="deny-secrets", description="Block secrets", approval_workflow=None
+        ),
+        summary=view,
+    )
+
+    tool_policy._audit(
+        outcome,
+        "tool.result",
+        "read_file",
+        "00000000-0000-0000-0000-000000000001",
+        None,
+        None,
+    )
+
+    assert schedule.called is recorded
+    if recorded:
+        notice = schedule.call_args.args[0]
+        assert notice.action == "deny"
+        assert notice.rule_id == "deny-secrets"
+        assert notice.classifier_name == "program_secrets"
+        assert notice.classifier_category == "program_name"
+        assert notice.classifier_latency_ms == 33
+        assert notice.classifier_cache_hit is True

@@ -78,6 +78,7 @@ import { loadAttentionInputs } from '../../utils/attention-data';
 import {
   POLICY_NOTICE_HREF,
   type AttentionClassifierStatus,
+  type AttentionPolicyBlock,
   type AttentionPolicyNotice,
 } from '../../utils/attention-policy';
 import { publishAttentionSummary } from '../../utils/attention-summary';
@@ -139,6 +140,7 @@ export class AttentionView extends AuthedElement {
   @state() private deliveryReports: DeliveryReportAttention[] = [];
   @state() private policyNotices: AttentionPolicyNotice[] = [];
   @state() private classifierStatus: AttentionClassifierStatus[] = [];
+  @state() private policyBlocks: AttentionPolicyBlock[] = [];
   @state() private spendOutliers: SpendOutlierFinding[] = [];
   @state() private showSpendSettings = false;
 
@@ -877,6 +879,7 @@ export class AttentionView extends AuthedElement {
     this.mcpFindings = inputs.mcpFindings || [];
     this.policyNotices = inputs.policyNotices || [];
     this.classifierStatus = inputs.classifierStatus || [];
+    this.policyBlocks = inputs.policyBlocks || [];
     this.spendOutliers = inputs.spendOutliers || [];
     this.dismissals = (inputs.dismissals || []) as AttentionDismissal[];
     this.dismissalsSupported = inputs.dismissalsSupported;
@@ -917,6 +920,7 @@ export class AttentionView extends AuthedElement {
       mcpFindings: this.mcpFindings,
       policyNotices: this.policyNotices,
       classifierStatus: this.classifierStatus,
+      policyBlocks: this.policyBlocks,
       spendOutliers: this.spendOutliers,
       dismissals: this.dismissals,
       extensionItems: this.extensionItems,

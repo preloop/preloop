@@ -29746,6 +29746,52 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/policies/notices/blocks:
+    get:
+      tags:
+      - Policies
+      summary: List recent policy blocks
+      description: 'Return deny hits from the last ``days`` days, grouped for Attention.
+
+
+        One row per rule, classifier category and agent with its count, last
+
+        seen time and classifier timing. Excerpts are left out.'
+      operationId: get_policy_blocks_api_v1_policies_notices_blocks_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: days
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 90
+          minimum: 1
+          description: Window length in days
+          default: 7
+          title: Days
+        description: Window length in days
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PolicyBlockListResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/security-screen/score:
     post:
       tags:
@@ -43905,6 +43951,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -43940,6 +43987,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -43951,6 +43999,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -44033,6 +44082,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -44049,6 +44099,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -44059,6 +44110,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -44069,6 +44121,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -44103,6 +44156,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -67313,7 +67367,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -67330,7 +67383,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -68045,6 +68097,103 @@ components:
       - block
       title: PluginReportResult
       description: Response of ``POST /claude-org/devices/report``.
+    PolicyBlockListResponse:
+      properties:
+        days:
+          type: integer
+          title: Days
+          description: Window length in days
+        blocks:
+          items:
+            $ref: '#/components/schemas/PolicyBlockSummaryResponse'
+          type: array
+          title: Blocks
+      type: object
+      required:
+      - days
+      - blocks
+      title: PolicyBlockListResponse
+      description: Recent classifier and sensitive-data blocks.
+    PolicyBlockSummaryResponse:
+      properties:
+        rule_id:
+          type: string
+          title: Rule Id
+          description: Rule id
+        rule_description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Rule Description
+          description: Rule description
+        target:
+          type: string
+          title: Target
+          description: Where the rule matched
+        classifier_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Classifier Name
+          description: Classifier behind the block, when one ran
+        category:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Category
+          description: Top flagged category
+        agent_ref:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Agent Ref
+          description: Runtime principal
+        count:
+          type: integer
+          title: Count
+          description: Blocks in the window
+        last_hit_id:
+          type: string
+          format: uuid
+          title: Last Hit Id
+          description: Newest block id (card fingerprint)
+        last_hit_at:
+          type: string
+          format: date-time
+          title: Last Hit At
+          description: Newest block time (UTC)
+        last_latency_ms:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Last Latency Ms
+          description: Classifier scan time of the newest block
+        last_cache_hit:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Last Cache Hit
+          description: Whether the newest block's verdict was cached
+        avg_latency_ms:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Avg Latency Ms
+          description: Mean classifier scan time over the window
+      type: object
+      required:
+      - rule_id
+      - target
+      - count
+      - last_hit_id
+      - last_hit_at
+      title: PolicyBlockSummaryResponse
+      description: 'Deny hits sharing one rule, classifier category and agent.
+
+
+        Metadata only: no excerpt, so it shows nothing beyond the rule list a
+
+        policy viewer can already read.'
     PolicyDiffItem:
       properties:
         path:
@@ -68416,6 +68565,18 @@ components:
           - type: 'null'
           title: Last Username
           description: Newest hit's username
+        last_latency_ms:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Last Latency Ms
+          description: Classifier scan time of the newest hit, when one ran
+        last_cache_hit:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Last Cache Hit
+          description: Whether the newest hit's classifier verdict was cached
       type: object
       required:
       - rule_id
@@ -82048,7 +82209,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;

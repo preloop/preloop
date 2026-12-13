@@ -142,6 +142,7 @@ preloop agents status <agent> --json     # allowlisted status, no credentials
 preloop agents pause [agent]             # pause CLI approval hooks on this machine
 preloop agents resume [agent]            # end that pause
 preloop agents list                      # managed agents in the account
+preloop agents create --name "nightly-eval" [--kind api|custom] [--no-key]  # register an API/automation agent and print its id and API key once
 preloop agents refresh [agent]           # refresh managed model config from the account catalog
 preloop agents sync-credentials [agent]  # reconcile a local Claude Code or Codex CLI login with Preloop's copy
 preloop agents merge <survivor> <duplicate> [-y]   # merge a duplicate agent record into another

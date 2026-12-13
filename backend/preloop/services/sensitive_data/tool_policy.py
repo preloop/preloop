@@ -18,7 +18,7 @@ import hashlib
 import io
 import json
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 from uuid import UUID
 
@@ -34,7 +34,12 @@ from preloop.services.policy.schema import (
     SensitiveDataTarget,
     ToolCondition,
 )
-from preloop.services.policy_notices import PolicyNotice, schedule_policy_notice
+from preloop.services.policy_notices import (
+    PolicyNotice,
+    classifier_notice_fields,
+    schedule_policy_match_hit,
+    schedule_policy_notice,
+)
 from preloop.services.sensitive_data.detectors import (
     DetectorConfig,
     Match,
@@ -805,6 +810,7 @@ def _build_notice(
         text_sha256=view.text_sha256,
         excerpt=excerpt,
         approval_workflow=rule.approval_workflow,
+        **classifier_notice_fields(view.classifier),
     )
 
 
@@ -832,6 +838,22 @@ def _audit(
         )
     except Exception:  # noqa: BLE001 - audit must not change the decision
         logger.warning("Sensitive data audit failed")
+    if outcome.action != DENY or outcome.summary.classifier_unavailable is not None:
+        # Unavailable classifiers have their own Attention card.
+        return
+    try:
+        notice = _build_notice(
+            outcome.rule,
+            outcome.summary,
+            target=target,
+            tool_name=tool_name,
+            account_id=account_id,
+            user_id=user_id,
+        )
+        if notice is not None:
+            schedule_policy_match_hit(replace(notice, action=DENY))
+    except Exception:  # noqa: BLE001 - a hit must never change the decision
+        logger.warning("Sensitive data block hit failed")
 
 
 def _audit_rule(

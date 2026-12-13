@@ -8,6 +8,7 @@ from typing import Any, List, Optional, Sequence
 from uuid import UUID
 
 from sqlalchemy import and_, case, func, or_, select, text
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.orm import Session
 
 from ..models.permission import Permission, Role, RolePermission, TeamRole, UserRole
@@ -36,6 +37,26 @@ class PolicyNoticeRuleSummary:
     last_excerpt: Optional[str]
     last_user_id: Optional[UUID]
     last_username: Optional[str]
+    last_latency_ms: Optional[int] = None
+    last_cache_hit: Optional[bool] = None
+
+
+@dataclass(frozen=True)
+class PolicyBlockSummary:
+    """Deny hits sharing one rule, classifier category and agent."""
+
+    rule_id: str
+    rule_description: Optional[str]
+    target: str
+    classifier_name: Optional[str]
+    category: Optional[str]
+    agent_ref: Optional[str]
+    count: int
+    last_hit_id: UUID
+    last_hit_at: datetime
+    last_latency_ms: Optional[int]
+    last_cache_hit: Optional[bool]
+    avg_latency_ms: Optional[int]
 
 
 @dataclass(frozen=True)
@@ -118,6 +139,10 @@ class CRUDPolicyNoticeHit(CRUDBase[PolicyNoticeHit]):
         agent_ref: Optional[str] = None,
         runtime_session_id: Optional[UUID] = None,
         audit_event_id: Optional[UUID] = None,
+        classifier_name: Optional[str] = None,
+        classifier_category: Optional[str] = None,
+        classifier_latency_ms: Optional[int] = None,
+        classifier_cache_hit: Optional[bool] = None,
     ) -> PolicyNoticeHit:
         """Insert one hit and flush it. The caller commits.
 
@@ -139,6 +164,10 @@ class CRUDPolicyNoticeHit(CRUDBase[PolicyNoticeHit]):
             agent_ref: Runtime principal, when known.
             runtime_session_id: Runtime session the call belonged to.
             audit_event_id: Audit row written for the same match.
+            classifier_name: Classifier behind the match, when one ran.
+            classifier_category: Top flagged category.
+            classifier_latency_ms: Wall time of the classifier scan.
+            classifier_cache_hit: Whether the flagged verdict was cached.
 
         Returns:
             The flushed hit.
@@ -164,6 +193,10 @@ class CRUDPolicyNoticeHit(CRUDBase[PolicyNoticeHit]):
             agent_ref=_bounded(agent_ref, 255),
             runtime_session_id=runtime_session_id,
             audit_event_id=audit_event_id,
+            classifier_name=_bounded(classifier_name, 64),
+            classifier_category=_bounded(classifier_category, 64),
+            classifier_latency_ms=classifier_latency_ms,
+            classifier_cache_hit=classifier_cache_hit,
             created_at=_naive_utc(now or datetime.now(timezone.utc)),
         )
         db.add(hit)
@@ -217,6 +250,76 @@ class CRUDPolicyNoticeHit(CRUDBase[PolicyNoticeHit]):
         db.add(hit)
         db.flush()
         return True
+
+    def summarize_blocks(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        since: datetime,
+        limit: int = POLICY_NOTICE_SUMMARY_LIMIT,
+    ) -> List[PolicyBlockSummary]:
+        """Deny hits since ``since`` grouped by rule, category and agent.
+
+        Returns metadata only (no excerpt), newest group first: count, last
+        seen, and the classifier timing of the newest hit plus the group's
+        mean latency over the hits that recorded one.
+
+        Args:
+            db: Database session.
+            account_id: Account to summarise.
+            since: Inclusive window start (aware or naive UTC).
+            limit: Maximum number of groups returned.
+
+        Returns:
+            One summary per group with at least one deny hit in the window.
+        """
+        newest = (PolicyNoticeHit.created_at.desc(), PolicyNoticeHit.id.desc())
+
+        def latest(column: Any) -> Any:
+            return func.array_agg(aggregate_order_by(column, *newest))[1]
+
+        keys = (
+            PolicyNoticeHit.rule_id,
+            PolicyNoticeHit.classifier_name,
+            PolicyNoticeHit.classifier_category,
+            PolicyNoticeHit.agent_ref,
+        )
+        last_at = func.max(PolicyNoticeHit.created_at)
+        rows = db.execute(
+            select(
+                *keys,
+                func.count(PolicyNoticeHit.id),
+                latest(PolicyNoticeHit.id),
+                last_at,
+                latest(PolicyNoticeHit.rule_description),
+                latest(PolicyNoticeHit.target),
+                latest(PolicyNoticeHit.classifier_latency_ms),
+                latest(PolicyNoticeHit.classifier_cache_hit),
+                func.avg(PolicyNoticeHit.classifier_latency_ms),
+            )
+            .where(*_window_filters(account_id, since, None, ("deny",)))
+            .group_by(*keys)
+            .order_by(last_at.desc())
+            .limit(limit)
+        ).all()
+        return [
+            PolicyBlockSummary(
+                rule_id=row[0],
+                classifier_name=row[1],
+                category=row[2],
+                agent_ref=row[3],
+                count=int(row[4]),
+                last_hit_id=row[5],
+                last_hit_at=row[6].replace(tzinfo=timezone.utc),
+                rule_description=row[7],
+                target=row[8],
+                last_latency_ms=row[9],
+                last_cache_hit=row[10],
+                avg_latency_ms=None if row[11] is None else int(round(row[11])),
+            )
+            for row in rows
+        ]
 
     def summarize_by_rule(
         self,
@@ -293,6 +396,8 @@ class CRUDPolicyNoticeHit(CRUDBase[PolicyNoticeHit]):
                 latest.c.excerpt,
                 latest.c.user_id,
                 User.username,
+                latest.c.classifier_latency_ms,
+                latest.c.classifier_cache_hit,
             )
             .join(counts, counts.c.rule_id == latest.c.rule_id)
             .outerjoin(
@@ -314,6 +419,8 @@ class CRUDPolicyNoticeHit(CRUDBase[PolicyNoticeHit]):
                 last_excerpt=row[7],
                 last_user_id=row[8],
                 last_username=row[9],
+                last_latency_ms=row[10],
+                last_cache_hit=row[11],
             )
             for row in rows
         ]

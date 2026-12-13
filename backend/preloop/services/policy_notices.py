@@ -99,6 +99,12 @@ class PolicyNotice:
     agent_ref: Optional[str] = None
     runtime_session_id: Optional[UUID] = None
     audit_event_id: Optional[UUID] = None
+    #: Classifier verdict metadata (name, category, latency, cache hit) when
+    #: the condition read a classifier. Never scanned text.
+    classifier_name: Optional[str] = None
+    classifier_category: Optional[str] = None
+    classifier_latency_ms: Optional[int] = None
+    classifier_cache_hit: Optional[bool] = None
     # Safe metadata only: queued with the hit, then flushed in its transaction.
     audit_fields: Optional[Dict[str, Any]] = field(default=None, repr=False)
 
@@ -253,6 +259,37 @@ def build_excerpt(
         return None
 
 
+def classifier_notice_fields(outcome: Any) -> Dict[str, Any]:
+    """PolicyNotice fields describing a classifier verdict.
+
+    Args:
+        outcome: A ``ClassifierOutcome``, or None when no classifier ran.
+
+    Returns:
+        Name, top category, scan latency and whether the top flagged verdict
+        was cached; empty when there is no outcome.
+    """
+    if outcome is None:
+        return {}
+    top = outcome.flagged_segments[0] if outcome.flagged_segments else None
+    return {
+        "classifier_name": outcome.name,
+        "classifier_category": top.category if top else None,
+        "classifier_latency_ms": int(outcome.latency_ms),
+        "classifier_cache_hit": bool(top.cached) if top else outcome.cache_hits > 0,
+    }
+
+
+def classifier_hit_fields(notice: PolicyNotice) -> Dict[str, Any]:
+    """The classifier columns of a notice, for ``crud_policy_notice_hit.record``."""
+    return {
+        "classifier_name": notice.classifier_name,
+        "classifier_category": notice.classifier_category,
+        "classifier_latency_ms": notice.classifier_latency_ms,
+        "classifier_cache_hit": notice.classifier_cache_hit,
+    }
+
+
 def _enqueue_hit_audit(db: Session, notice: PolicyNotice) -> None:
     """The hit and its audit intent either both commit or both roll back."""
     if notice.audit_fields is not None:
@@ -298,6 +335,7 @@ def record_policy_notice(
         agent_ref=notice.agent_ref,
         runtime_session_id=notice.runtime_session_id,
         audit_event_id=notice.audit_event_id,
+        **classifier_hit_fields(notice),
     )
     _enqueue_hit_audit(db, notice)
     db.commit()
@@ -362,6 +400,7 @@ def _persist_policy_match_hit(notice: PolicyNotice) -> None:
             agent_ref=notice.agent_ref,
             runtime_session_id=notice.runtime_session_id,
             audit_event_id=notice.audit_event_id,
+            **classifier_hit_fields(notice),
         )
         _enqueue_hit_audit(db, notice)
         db.commit()

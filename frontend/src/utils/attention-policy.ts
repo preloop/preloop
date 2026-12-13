@@ -1,7 +1,9 @@
 import {
   getClassifierStatus,
+  getPolicyBlocks,
   getPolicyNoticeSummary,
   type ClassifierStatusEntry,
+  type PolicyBlockSummary,
   type PolicyNoticeRuleSummary,
 } from '../api';
 import type { AttentionItem } from './attention';
@@ -29,6 +31,8 @@ export type AttentionPolicyNotice = Pick<
   | 'last_hit_at'
   | 'last_excerpt'
   | 'last_username'
+  | 'last_latency_ms'
+  | 'last_cache_hit'
 >;
 
 /** What a notice card shows when it is expanded. */
@@ -54,6 +58,17 @@ function targetLabel(target: string): string {
   );
 }
 
+/** " Last verdict 42 ms (cached)." or "" when no classifier ran. */
+export function verdictTiming(
+  latency: number | null | undefined,
+  cached: boolean | null | undefined
+): string {
+  if (typeof latency !== 'number') return '';
+  const source =
+    cached === true ? ' (cached)' : cached === false ? ' (fresh)' : '';
+  return `. Last verdict ${Math.round(latency)} ms${source}.`;
+}
+
 export function policyNoticeItems(
   notices: AttentionPolicyNotice[]
 ): AttentionItem[] {
@@ -66,9 +81,11 @@ export function policyNoticeItems(
         kind: 'policy',
         severity: 'warning',
         title: notice.rule_description || notice.rule_id,
-        detail: `Notify rule ${notice.rule_id} matched ${targetLabel(
-          notice.target
-        )} ${times} in the last 7 days`,
+        detail:
+          `Notify rule ${notice.rule_id} matched ${targetLabel(
+            notice.target
+          )} ${times} in the last 7 days` +
+          verdictTiming(notice.last_latency_ms, notice.last_cache_hit),
         href: POLICY_NOTICE_HREF,
         at: notice.last_hit_at || null,
         action: { label: 'Review rule', href: POLICY_NOTICE_HREF },
@@ -154,6 +171,90 @@ export async function loadClassifierStatus(): Promise<
   try {
     const status = await getClassifierStatus();
     return Array.isArray(status?.classifiers) ? status.classifiers : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Where a block card's action goes: policy deny events in the audit log. */
+export const POLICY_BLOCKS_AUDIT_HREF = '/console/audit?event_type=policy_deny';
+
+/** Structural shape of one block row; the API type is assignable. */
+export type AttentionPolicyBlock = Pick<
+  PolicyBlockSummary,
+  | 'rule_id'
+  | 'rule_description'
+  | 'target'
+  | 'classifier_name'
+  | 'category'
+  | 'agent_ref'
+  | 'count'
+  | 'last_hit_id'
+  | 'last_hit_at'
+  | 'last_latency_ms'
+  | 'last_cache_hit'
+  | 'avg_latency_ms'
+>;
+
+function agentLabel(ref: string | null | undefined): string {
+  if (!ref) return 'an unknown agent';
+  const [, id] = ref.split(':', 2);
+  return id || ref;
+}
+
+/**
+ * One card per rule, category and agent whose classifier or sensitive-data
+ * rule blocked something in the last seven days.
+ *
+ * The card links to the rule settings, which every policy viewer can open;
+ * the action opens the deny events in the audit log for those who can read
+ * it. The fingerprint is the newest block, so a dismissed card comes back
+ * on the next block.
+ */
+export function policyBlockItems(
+  blocks: AttentionPolicyBlock[]
+): AttentionItem[] {
+  return blocks
+    .filter((block) => block.rule_id && block.count > 0)
+    .map((block) => {
+      const times = block.count === 1 ? 'once' : `${block.count} times`;
+      const what = block.classifier_name
+        ? `Classifier ${block.classifier_name}`
+        : 'Sensitive data rule';
+      const category = block.category ? ` as ${block.category}` : '';
+      const average =
+        typeof block.avg_latency_ms === 'number'
+          ? ` Mean verdict ${block.avg_latency_ms} ms.`
+          : '';
+      return {
+        id: `policy-block:${block.rule_id}|${block.category || ''}|${
+          block.agent_ref || ''
+        }`,
+        kind: 'policy',
+        severity: 'warning',
+        title: `${what} blocked ${agentLabel(block.agent_ref)} ${times}${category}`,
+        detail:
+          `Rule ${block.rule_id} denied ${targetLabel(block.target)} in the ` +
+          'last 7 days' +
+          verdictTiming(block.last_latency_ms, block.last_cache_hit) +
+          average,
+        href: CLASSIFIER_STATUS_HREF,
+        at: block.last_hit_at || null,
+        action: { label: 'View blocks', href: POLICY_BLOCKS_AUDIT_HREF },
+        fingerprint: block.last_hit_id,
+        dismissable: true,
+      } satisfies AttentionItem;
+    });
+}
+
+/**
+ * Recent blocks for the Attention inputs. A failure (403, an older server)
+ * yields no cards rather than failing the page.
+ */
+export async function loadPolicyBlocks(): Promise<AttentionPolicyBlock[]> {
+  try {
+    const list = await getPolicyBlocks(7);
+    return Array.isArray(list?.blocks) ? list.blocks : [];
   } catch {
     return [];
   }
