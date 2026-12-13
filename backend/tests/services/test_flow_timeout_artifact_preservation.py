@@ -28,6 +28,7 @@ def expired_monitor() -> FlowExecutionOrchestrator:
     orchestrator.execution_logger.get_actions_taken.return_value = []
     orchestrator.execution_logger.get_mcp_usage_logs.return_value = []
     orchestrator._listen_for_commands = AsyncMock()
+    orchestrator._log_streaming_task = None
     orchestrator._stream_logs_to_nats = AsyncMock()
     orchestrator._cleanup_monitoring = AsyncMock()
     orchestrator._name_stream_stall = MagicMock()
@@ -172,8 +173,31 @@ async def test_cancellation_during_capture_still_stops_runtime() -> None:
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    executor.stop.assert_awaited_once()
+    executor.stop.assert_awaited_once_with("example-job")
     executor.cleanup.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_cancellation_before_timeout_leaves_runtime_for_handoff() -> None:
+    orchestrator = expired_monitor()
+    entered = asyncio.Event()
+
+    async def listen() -> None:
+        entered.set()
+        await asyncio.Event().wait()
+
+    orchestrator._listen_for_commands = AsyncMock(side_effect=listen)
+    executor = MagicMock(stop=AsyncMock(), cleanup=AsyncMock())
+    task = asyncio.create_task(
+        orchestrator._monitor_agent_execution("example-job", executor)
+    )
+    await entered.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    executor.stop.assert_not_awaited()
+    executor.cleanup.assert_not_awaited()
 
 
 @pytest.mark.asyncio

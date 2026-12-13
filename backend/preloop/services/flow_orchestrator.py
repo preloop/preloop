@@ -9697,6 +9697,7 @@ class FlowExecutionOrchestrator:
         )
 
         interrupted = False
+        stopped_after_timeout = False
         try:
             # Start listening for user commands
             await self._listen_for_commands()
@@ -10421,6 +10422,7 @@ class FlowExecutionOrchestrator:
                 )
             finally:
                 await agent_executor.stop(session_reference)
+                stopped_after_timeout = True
 
             # The limit can fire after the agent already answered (a container
             # that outlives its agent, or a final answer that lands just
@@ -10498,14 +10500,21 @@ class FlowExecutionOrchestrator:
                 self._log_streaming_task.cancel()
                 await asyncio.gather(self._log_streaming_task, return_exceptions=True)
             await self._cleanup_monitoring()
-            if interrupted or (owner is not None and owner.cancelling()):
+            monitor_cancelled = interrupted or (
+                owner is not None and owner.cancelling()
+            )
+            if monitor_cancelled and not stopped_after_timeout:
                 raise asyncio.CancelledError
             # Closing clients is not proof that sandbox writers are gone.
             # Evidence/checkpoints have already been captured above.
             self._publication_runtime_stopped = False
             try:
                 policy = getattr(self, "_isolated_publication_policy", None)
-                if policy is not None and not getattr(policy, "private", False):
+                if (
+                    not monitor_cancelled
+                    and policy is not None
+                    and not getattr(policy, "private", False)
+                ):
                     from preloop.services.publication_runtime import (
                         remove_owned_publication_runtime,
                     )
@@ -10529,6 +10538,8 @@ class FlowExecutionOrchestrator:
                     logger.warning(
                         f"Error during agent cleanup: {type(cleanup_error).__name__}"
                     )
+            if monitor_cancelled:
+                raise asyncio.CancelledError
 
     def _create_execution_log(self) -> None:
         """Create an initial record in FlowExecutions.
