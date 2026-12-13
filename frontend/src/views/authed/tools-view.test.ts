@@ -819,6 +819,32 @@ describe('ToolsView (approvals + conditions)', () => {
     expect(toolbarCount).to.contain('2 tools');
   });
 
+  it('shares the first agent page per load and ignores late override names', async () => {
+    const element = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const view = element as any;
+    await waitUntil(() => view.governanceOverrideAgents.length === 1);
+    let resolve!: (value: unknown) => void;
+    const delayed = new Promise((done) => {
+      resolve = done;
+    });
+    const pending = view._loadGovernanceDefaults(delayed);
+    await waitUntil(() => view.governanceOverrideAgents.length === 0);
+    accountAgents = [{ id: 'agent-override-1', display_name: 'Current' }];
+    const requests = () =>
+      fetchStub
+        .getCalls()
+        .filter((call) => String(call.args[0]).endsWith('/agents?limit=100'));
+    expect(requests()).to.have.length(1);
+    await (element as any).loadData();
+    expect(requests()).to.have.length(2);
+
+    await waitUntil(() => view.governanceOverrideAgents[0]?.name === 'Current');
+    resolve({ items: [{ id: 'agent-override-1', display_name: 'Old' }] });
+    await pending;
+    expect(view.governanceOverrideAgents[0].name).to.equal('Current');
+    expect(view.importAgents[0].display_name).to.equal('Current');
+  });
+
   it('renders the native tool approvals account-default card with override links', async () => {
     localStorage.setItem('preloop.tools.tab', 'native');
     const element = await fixture<ToolsView>(html`<tools-view></tools-view>`);
@@ -1700,6 +1726,11 @@ describe('ToolsView – tabs and toolbar', () => {
       (tool) => tool.name
     );
     expect(names).to.deep.equal(['alpha_search']);
+    (el as any).filters = { ...(el as any).filters, servers: ['preloop'] };
+    await el.updateComplete;
+    expect(toolbar.querySelector('[slot=count]')?.textContent).to.contain(
+      'Built-in · 1 of 2 tools'
+    );
   });
 
   it('workflow filter shows only tools whose rules use that workflow', async () => {
@@ -1783,6 +1814,11 @@ describe('ToolsView – tabs and toolbar', () => {
     expect(
       el.shadowRoot?.querySelector('sl-tab[panel="workflows"]')?.textContent
     ).to.contain('Approval workflows');
+    expect(el.shadowRoot?.querySelector('.workflows-list')).to.be.null;
+    el.shadowRoot!.querySelector<HTMLElement>(
+      'sl-tab[panel="workflows"]'
+    )!.click();
+    await waitUntil(() => !!el.shadowRoot?.querySelector('.workflows-list'));
     const menu = el.shadowRoot?.querySelector('.workflows-list');
     expect(menu).to.exist;
     const editItem = menu?.querySelector(
