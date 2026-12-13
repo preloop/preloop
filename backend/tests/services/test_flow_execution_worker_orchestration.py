@@ -681,9 +681,18 @@ async def test_redelivery_during_cold_pull_launches_and_comments_once(
     monkeypatch.setattr(runner, "flows_halted", lambda *args: False)
     monkeypatch.setattr(runner, "get_nats_client", AsyncMock())
     monkeypatch.setattr(runner, "run_existing_execution", run_agent)
+    from preloop.sync.services.nats_worker import PreloopSyncNatsWorker
+
+    monkeypatch.setenv("FLOW_EXECUTION_DRAIN_SECONDS", "30")
+    worker = PreloopSyncNatsWorker(
+        "nats://example.invalid", "flow", tasks_allowlist=["execute_flow"]
+    )
     owner = asyncio.create_task(execute_flow(execution_id))
+    worker._inflight.add(owner)
+    drain = None
     try:
         await asyncio.wait_for(started.wait(), 5)
+        drain = asyncio.create_task(worker.begin_drain())
         db_session.expire_all()
         first = crud_flow_execution.get(
             db_session, id=execution_id
@@ -699,6 +708,8 @@ async def test_redelivery_during_cold_pull_launches_and_comments_once(
     finally:
         release.set()
         await owner
+        if drain is not None:
+            await drain
     docker.images.pull.assert_called_once()
     docker.containers.create.assert_awaited_once()
     docker.containers.create.return_value.start.assert_awaited_once()
