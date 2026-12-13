@@ -27643,13 +27643,14 @@ paths:
         '202':
           description: Execution row was created but dispatch failed; poll execution_url
             or retry from the console. Do not re-send the webhook.
+        '401':
+          description: The flow requires signed deliveries and the signature is missing,
+            malformed, stale or wrong. No execution was created.
         '422':
           description: Payload does not match the flow's trigger_config; no execution
             was created. Also returned for invalid request input (e.g. malformed flow_id).
         '500':
           description: No execution could be created (failure at/before the insert).
-        '401':
-          description: Invalid or expired credential
         '403':
           description: Operation or resource denied for restricted CI credentials
         '503':
@@ -43905,6 +43906,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -43940,6 +43942,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -43951,6 +43954,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -44033,6 +44037,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -44049,6 +44054,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -44059,6 +44065,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -44069,6 +44076,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -44103,6 +44111,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -57890,6 +57899,18 @@ components:
           description: The last four characters, matching approval workflow secret
             hints.
           readOnly: true
+        signing_secret_set:
+          type: boolean
+          title: Signing Secret Set
+          description: Whether deliveries must be signed, without revealing the key.
+          readOnly: true
+        signing_secret_hint:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Signing Secret Hint
+          description: The last four characters of the signing secret.
+          readOnly: true
         effective_publication_policy:
           $ref: '#/components/schemas/EffectivePublicationPolicy'
           description: Read-only description derived from this saved flow's configuration.
@@ -57901,6 +57922,8 @@ components:
       - updated_at
       - webhook_secret_set
       - webhook_secret_hint
+      - signing_secret_set
+      - signing_secret_hint
       - effective_publication_policy
       title: FlowResponse
     FlowResultMatcher:
@@ -67313,7 +67336,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -67330,7 +67352,6 @@ components:
       properties:
         amount:
           type: string
-          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -82048,7 +82069,6 @@ components:
           - type: number
             minimum: 0.0
           - type: string
-            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;
@@ -82799,6 +82819,67 @@ components:
           description: Dotted JSON path into the webhook body used to build a deduplication
             key (e.g. 'data.issue.id'). When unset, defaults to 'attachments.0.title_link'
             then 'data.issue.id'.
+        signing_secret:
+          anyOf:
+          - type: string
+            maxLength: 512
+            minLength: 32
+          - type: 'null'
+          title: Signing Secret
+          description: HMAC key for signed deliveries. Signature checking is on exactly
+            when this is set; null clears it, omitted keeps the stored value.
+          writeOnly: true
+        signature_header:
+          type: string
+          pattern: ^[A-Za-z0-9-]{1,64}$
+          title: Signature Header
+          description: Request header carrying the delivery signature.
+          default: X-Preloop-Signature
+        signature_algorithm:
+          type: string
+          enum:
+          - sha256
+          - sha512
+          title: Signature Algorithm
+          description: HMAC digest.
+          default: sha256
+        signature_scheme:
+          type: string
+          enum:
+          - timestamp
+          - body
+          title: Signature Scheme
+          description: '''timestamp'': header ''t=<unix>,v1=<hex>'' over ''<t>.<body>''.
+            ''body'': header ''<hex>'' (optional ''<algorithm>='' prefix) over the
+            raw body.'
+          default: timestamp
+        replay_window_seconds:
+          type: integer
+          maximum: 86400.0
+          minimum: 30.0
+          title: Replay Window Seconds
+          description: Timestamp tolerance ('timestamp' scheme) or how long a body
+            is remembered ('body' scheme).
+          default: 300
+        delivery_id_path:
+          anyOf:
+          - type: string
+            maxLength: 256
+          - type: 'null'
+          title: Delivery Id Path
+          description: Dotted path in the signed body to a unique delivery id.
+        inputs:
+          additionalProperties:
+            $ref: '#/components/schemas/WebhookInputMapping'
+          type: object
+          title: Inputs
+          description: Named prompt inputs mapped from payload paths (max 32).
+        pass_payload:
+          type: boolean
+          title: Pass Payload
+          description: When inputs is not empty, carry the whole body as untrusted
+            data.
+          default: true
       type: object
       title: WebhookConfig
       description: Configuration for webhook triggers.
@@ -82844,6 +82925,57 @@ components:
           description: Dotted JSON path into the webhook body used to build a deduplication
             key (e.g. 'data.issue.id'). When unset, defaults to 'attachments.0.title_link'
             then 'data.issue.id'.
+        signature_header:
+          type: string
+          pattern: ^[A-Za-z0-9-]{1,64}$
+          title: Signature Header
+          description: Request header carrying the delivery signature.
+          default: X-Preloop-Signature
+        signature_algorithm:
+          type: string
+          enum:
+          - sha256
+          - sha512
+          title: Signature Algorithm
+          description: HMAC digest.
+          default: sha256
+        signature_scheme:
+          type: string
+          enum:
+          - timestamp
+          - body
+          title: Signature Scheme
+          description: '''timestamp'': header ''t=<unix>,v1=<hex>'' over ''<t>.<body>''.
+            ''body'': header ''<hex>'' (optional ''<algorithm>='' prefix) over the
+            raw body.'
+          default: timestamp
+        replay_window_seconds:
+          type: integer
+          maximum: 86400.0
+          minimum: 30.0
+          title: Replay Window Seconds
+          description: Timestamp tolerance ('timestamp' scheme) or how long a body
+            is remembered ('body' scheme).
+          default: 300
+        delivery_id_path:
+          anyOf:
+          - type: string
+            maxLength: 256
+          - type: 'null'
+          title: Delivery Id Path
+          description: Dotted path in the signed body to a unique delivery id.
+        inputs:
+          additionalProperties:
+            $ref: '#/components/schemas/WebhookInputMapping'
+          type: object
+          title: Inputs
+          description: Named prompt inputs mapped from payload paths (max 32).
+        pass_payload:
+          type: boolean
+          title: Pass Payload
+          description: When inputs is not empty, carry the whole body as untrusted
+            data.
+          default: true
       type: object
       title: WebhookConfigResponse
       description: Webhook settings on a flow response, without ingress credentials.
@@ -83188,6 +83320,24 @@ components:
       - description
       title: WebhookEventTypeInfo
       description: One entry in the subscribable event catalogue.
+    WebhookInputMapping:
+      properties:
+        path:
+          type: string
+          maxLength: 256
+          minLength: 1
+          title: Path
+        default:
+          anyOf:
+          - type: string
+            maxLength: 1024
+          - type: 'null'
+          title: Default
+      type: object
+      required:
+      - path
+      title: WebhookInputMapping
+      description: One named prompt input mapped from a webhook payload path.
     WebhookReplayResult:
       properties:
         event_id:

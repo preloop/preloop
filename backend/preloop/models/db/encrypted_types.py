@@ -39,7 +39,9 @@ WEBHOOK_SECRET_KEY = "webhook_secret"
 
 #: Credential keys flow and approval workflow configuration documents carry:
 #: webhook and employee-event signing secrets and the AI approval provider key.
-CONFIG_SECRET_KEYS = frozenset({WEBHOOK_SECRET_KEY, "employee_secret", "api_key"})
+CONFIG_SECRET_KEYS = frozenset(
+    {WEBHOOK_SECRET_KEY, "employee_secret", "signing_secret", "api_key"}
+)
 
 Transform = Callable[[str], str]
 

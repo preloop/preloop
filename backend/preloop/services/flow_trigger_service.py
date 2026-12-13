@@ -3686,6 +3686,7 @@ class FlowTriggerService:
         validate_manual_payload: bool = False,
         webhook_revision: int | None = None,
         readmit_note_id: uuid.UUID | None = None,
+        verified_delivery_key: str | None = None,
     ) -> Dict[str, Any]:
         """
         Manually trigger a flow execution for testing purposes or as a retry.
@@ -3694,6 +3695,10 @@ class FlowTriggerService:
             flow_id: The ID of the flow to trigger
             webhook_revision: Revision verified by the direct webhook entry
                 point. Enables configured webhook admission.
+            verified_delivery_key: Replay key the webhook ingress derived from
+                a signature-verified delivery (#1415). Stored on the execution
+                so the unique index closes the race between two copies of one
+                delivery; the loser returns the winner as ``coalesced``.
             readmit_note_id: Controller-owned receipt for a verified CI failure
                 whose previous target ended before delivering it.
             test_mode: Whether this is a test execution
@@ -3959,6 +3964,8 @@ class FlowTriggerService:
                     )
                 self.db.commit()
                 return admitted
+        if delivery_key is None and verified_delivery_key and not triage_flow:
+            delivery_key = verified_delivery_key
         if triage_flow:
             if (
                 parent_execution_id is not None
@@ -3990,7 +3997,26 @@ class FlowTriggerService:
                 )
             if conversation is not None:
                 conversations.bind_execution(self.db, conversation, execution.id)
-            self.db.commit()
+            try:
+                self.db.commit()
+            except IntegrityError as exc:
+                self.db.rollback()
+                if not verified_delivery_key or not is_delivery_key_conflict(exc):
+                    raise
+                # A concurrent copy of the same signed delivery won the
+                # partial unique index: report its execution, create nothing.
+                winner = find_execution_for_delivery(
+                    self.db, flow_id=flow_id, delivery_key=verified_delivery_key
+                )
+                if winner is None:
+                    raise
+                return {
+                    "id": str(winner.id),
+                    "status": winner.status,
+                    "flow_id": flow_id_str,
+                    "coalesced": True,
+                    "replayed": True,
+                }
             self.db.refresh(execution)
 
         execution_id = execution.id
