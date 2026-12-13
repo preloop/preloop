@@ -195,6 +195,13 @@ func collectDiscoveryInventoryReport(salt, deviceRef, preloopURL string, allUser
 		return discoveryReportRequest{}, inventoryEnvelope{}, err
 	}
 	deps.PreloopHost = codexPreloopHost(preloopURL)
+	if deps.GOOS == "darwin" {
+		if allUsers {
+			deps.CodexOwnerLogin = lookupCodexOwnerLogin
+		} else {
+			deps.CodexLogin = codexCurrentLogin
+		}
+	}
 	var scan inventoryEnvelope
 	if allUsers {
 		scan = collectAllUsersInventory(deps, inventoryProfiles, salt, workstationFingerprint(salt, machineID))

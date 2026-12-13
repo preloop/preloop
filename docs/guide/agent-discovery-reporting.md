@@ -714,6 +714,8 @@ installation and approval status and displays **Installed, not loaded**.
 The collector merges readable requirements in system, legacy, then MDM order.
 A higher layer replaces scalar and list values and merges tables by key.
 It marks inspection incomplete when a layer cannot be read or evaluated.
+Offline inventory uses the session login for per-user macOS preferences.
+An offline all-user scan marks ambiguous per-user preference paths incomplete.
 **Workspace (cloud) policy is not inspected on the device.** A workspace
 policy can still affect extensions and routing.
 

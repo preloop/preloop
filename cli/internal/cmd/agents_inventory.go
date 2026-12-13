@@ -91,7 +91,11 @@ type inventoryProbeDependencies struct {
 	NoExtensionDetails bool
 	GOOS               string
 	// CodexPaths overrides the system file locations for isolated fixtures.
-	CodexPaths func(home string) codexPolicyPaths
+	CodexPaths func(home, login string) codexPolicyPaths
+	// CodexLogin is the short account name, independent of the home directory.
+	CodexLogin func() string
+	// CodexOwnerLogin is available only for authenticated all-profile reports.
+	CodexOwnerLogin func(os.FileInfo) string
 	// PreloopHost is the enrolled Preloop host, or "" when not known offline.
 	PreloopHost string
 }
@@ -157,6 +161,7 @@ func discoveryInventoryProbes(projects []string) (inventoryProbeDependencies, er
 	deps := inventoryProbes
 	deps.NoExtensionDetails = inventoryNoExtensionDetails || cfg.Discovery.NoExtensionDetails
 	deps.ExtensionProjects = projects
+	deps.CodexLogin = codexSessionLogin
 	return deps, nil
 }
 

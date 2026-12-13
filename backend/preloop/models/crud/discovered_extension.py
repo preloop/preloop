@@ -170,7 +170,7 @@ class CRUDDiscoveredExtension:
                         "id_hashed",
                     ):
                         setattr(row, field, getattr(extension, field))
-                    if app.codex_managed_policy is not None:
+                    if agent_kind == "codex":
                         row.load_state = extension.load_state
                     row.details = (
                         extension.details.model_dump(mode="json")
@@ -219,7 +219,12 @@ class CRUDDiscoveredExtension:
                 and not app.codex_managed_policy.incomplete
                 for app in apps
             )
+            legacy_codex = agent_kind == "codex" and all(
+                app.codex_managed_policy is None for app in apps
+            )
             for key, row in existing.items():
+                if legacy_codex:
+                    row.load_state = None
                 if row.scope == "managed" and not managed_complete:
                     continue
                 if key not in seen and (complete or key[0] in complete_kinds):

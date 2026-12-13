@@ -405,7 +405,7 @@ url = "https://mcp.example.com/private-user-route"
 	deps := inventoryTestDependencies(t, f.home)
 	old := inventoryProbes
 	t.Cleanup(func() { inventoryProbes = old })
-	deps.CodexPaths = func(home string) codexPolicyPaths {
+	deps.CodexPaths = func(home, _ string) codexPolicyPaths {
 		if home != f.home {
 			t.Fatalf("unexpected profile %q", home)
 		}
@@ -590,7 +590,7 @@ X-Preloop-ChatGPT-Workspace = "fixture-private-header"
 identity = { url = "https://preloop.example.com/mcp/v1" }
 `)
 	deps := inventoryTestDependencies(t, f.home)
-	deps.CodexPaths = func(string) codexPolicyPaths { return f.paths }
+	deps.CodexPaths = func(string, string) codexPolicyPaths { return f.paths }
 	old := inventoryProbes
 	t.Cleanup(func() { inventoryProbes = old })
 	inventoryProbes = deps
@@ -637,5 +637,71 @@ identity = { url = "https://preloop.example.com/mcp/v1" }
 				t.Log(line)
 			}
 		}
+	}
+}
+
+// protects=macOS managed preferences use the account login for a custom home;
+// fails_when=the collector reads the plist under the home basename, uses the
+// reporter's login for another profile or silently claims complete coverage;
+// no_claim=synthetic account lookup and local fixture files stand in for MDM.
+func TestCodexManagedPolicyUsesProfileLogin(t *testing.T) {
+	f := newCodexFixture(t)
+	originalSpecs := agentSpecs
+	agentSpecs = []agentSpec{specByName(t, "Codex CLI")}
+	t.Cleanup(func() { agentSpecs = originalSpecs })
+	const login = "fixture-login"
+	f.user(".codex/config.toml", "model = 'fixture'\n")
+	deps := inventoryTestDependencies(t, f.home)
+	deps.CodexPaths = func(home, login string) codexPolicyPaths {
+		return codexManagedPolicyPaths("darwin", home, login).under(f.root)
+	}
+	withLogin := deps.CodexPaths(f.home, login)
+	f.write(withLogin.Plists[1], codexPlist(map[string]string{
+		"requirements_toml_base64": "allow_managed_hooks_only = true",
+	}))
+	f.write(f.paths.Plists[1], codexPlist(map[string]string{
+		"requirements_toml_base64": "[features]\nhooks = false",
+	}))
+
+	t.Setenv("LOGNAME", "different-session")
+	oldUsername := deviceProbes.Username
+	t.Cleanup(func() { deviceProbes.Username = oldUsername })
+	deviceProbes.Username = func() (string, error) { return login, nil }
+	deps.CodexLogin = codexCurrentLogin
+	p := deps.inspectCodexPolicy(f.home)
+	if p.Incomplete || !p.managedHooksOnly() || p.hooksOff() {
+		t.Fatalf("current user policy: %+v", p)
+	}
+
+	homeInfo, err := os.Lstat(f.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps.CodexOwnerLogin = func(info os.FileInfo) string {
+		if !os.SameFile(homeInfo, info) {
+			t.Fatal("owner lookup must use the observed profile directory")
+		}
+		return login
+	}
+	profileDeps := inventoryProfileDependencies{
+		Profiles: func() ([]inventoryProfile, bool, error) {
+			return []inventoryProfile{{Home: f.home}}, false, nil
+		},
+		OpenRoot: os.OpenRoot,
+	}
+	deviceProbes.Username = func() (string, error) {
+		t.Fatal("all-profile inventory must not reuse the reporter's login")
+		return "", nil
+	}
+	scan := collectAllUsersInventory(deps, profileDeps, "fixture-salt", "fixture-device")
+	if len(scan.Apps) != 1 || scan.Apps[0].CodexManagedPolicy == nil ||
+		!scan.Apps[0].CodexManagedPolicy.managedHooksOnly() ||
+		scan.Apps[0].CodexManagedPolicy.Incomplete {
+		t.Fatal("profile policy should follow the directory owner's login")
+	}
+
+	deps.CodexLogin = nil
+	if p := deps.inspectCodexPolicy(f.home); !p.Incomplete {
+		t.Fatal("fallback path claimed full per-profile coverage with only the home basename")
 	}
 }

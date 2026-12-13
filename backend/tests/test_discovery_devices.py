@@ -538,3 +538,49 @@ def test_codex_unknown_policy_block_is_rejected(client: TestClient) -> None:
         error["loc"][-2:] == ["blocks", 0] for error in response.json()["detail"]
     )
     assert client.get(f"{DEVICES}/{fingerprint}").status_code == 404
+
+
+def test_codex_legacy_report_clears_previous_load_states(client: TestClient) -> None:
+    """protects=a newer legacy report clears stale Codex blocked badges;
+    fails_when=the old load state remains on a plugin or managed hook, or an
+    unobserved managed extension is removed;
+    no_claim=local HTTP fixture, with no live Codex device.
+    """
+    fingerprint = "5" * 64
+    payload = _codex_report(
+        fingerprint,
+        policy={
+            "sources": ["system_requirements"],
+            "keys": ["features.plugins", "features.hooks"],
+            "blocks": ["features.plugins_off", "features.hooks_off"],
+            "provider": "none",
+            "cloud": "not_inspected",
+        },
+    )
+    hook = extension(
+        kind="hook",
+        id="Stop",
+        event="Stop",
+        count=1,
+        scope="managed",
+        source_kind="local",
+        load_state="installed_but_not_loaded",
+    )
+    payload["candidates"][0]["extensions"].append(hook)
+    assert client.post(REPORTS, json=payload).status_code == 202
+    extensions = client.get(EXTENSIONS, params={"fingerprint": fingerprint}).json()
+    assert sum("load_state" in item for item in extensions["items"]) == 2
+
+    legacy = _codex_report(fingerprint, policy=None)
+    newer = (NOW + timedelta(seconds=1)).isoformat()
+    legacy["evidence"].update(schema_version=7, started_at=newer, ended_at=newer)
+    assert client.post(REPORTS, json=legacy).status_code == 202
+    device = client.get(f"{DEVICES}/{fingerprint}").json()
+    assert "codex_managed_policies" not in device
+    extensions = client.get(EXTENSIONS, params={"fingerprint": fingerprint}).json()
+    assert {item["extension_kind"] for item in extensions["items"]} == {
+        "plugin",
+        "mcp_server",
+        "hook",
+    }
+    assert all("load_state" not in item for item in extensions["items"])

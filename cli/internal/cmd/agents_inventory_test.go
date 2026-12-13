@@ -37,7 +37,7 @@ func inventoryTestDependencies(t *testing.T, home string) inventoryProbeDependen
 		Glob:       filepath.Glob,
 		Now:        func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.FixedZone("fixture", 3600)) },
 		GOOS:       "darwin",
-		CodexPaths: func(string) codexPolicyPaths { return codexPolicyPaths{} },
+		CodexPaths: func(string, string) codexPolicyPaths { return codexPolicyPaths{} },
 	}
 }
 
@@ -327,6 +327,7 @@ func TestInventoryCommandIsOfflineWithAuthenticatedTelemetryEnabledFixture(t *te
 	t.Setenv("PRELOOP_URL", "https://example.com")
 	t.Setenv("PRELOOP_DISCOVERY_REPORT", "0")
 	t.Setenv("PRELOOP_PROFILE", "synthetic-profile")
+	t.Setenv("LOGNAME", "fixture-login")
 	writeInventoryFixture(t, home, ".preloop/config.yaml", "token: synthetic-token\napi_url: https://example.com\n")
 	writeInventoryFixture(t, home, ".pi/agent/auth.json", `{"token":"synthetic-credential"}`)
 	writeInventoryFixture(t, home, ".claude/.credentials.json", `{"token":"synthetic-credential"}`)
@@ -343,7 +344,18 @@ func TestInventoryCommandIsOfflineWithAuthenticatedTelemetryEnabledFixture(t *te
 	systemBefore := inventorySnapshot(t, fixture.root)
 	originalDeps := inventoryProbes
 	inventoryProbes = inventoryTestDependencies(t, home)
-	inventoryProbes.CodexPaths = func(string) codexPolicyPaths { return fixture.paths }
+	inventoryProbes.CodexPaths = func(_, login string) codexPolicyPaths {
+		if login != "fixture-login" {
+			t.Fatalf("managed policy must use the offline session login, got %q", login)
+		}
+		return fixture.paths
+	}
+	oldUsername := deviceProbes.Username
+	deviceProbes.Username = func() (string, error) {
+		t.Fatal("offline inventory called the account service")
+		return "", nil
+	}
+	t.Cleanup(func() { deviceProbes.Username = oldUsername })
 	readCalls := 0
 	inventoryProbes.ReadFile = func(path string) ([]byte, error) {
 		readCalls++

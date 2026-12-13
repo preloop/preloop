@@ -1209,6 +1209,9 @@ func runAgentsDiscover(cmd *cobra.Command, args []string) error {
 			discovered[i].orgPolicy = currentClaudeOrgPolicy(discovered[i], "")
 		}
 		if isCodexCLIAgent(discovered[i]) {
+			if policyProbes.GOOS == "darwin" {
+				policyProbes.CodexLogin = codexCurrentLogin
+			}
 			home, _ := policyProbes.Home()
 			discovered[i].codexPolicy = policyProbes.inspectCodexPolicy(home)
 		}

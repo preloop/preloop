@@ -11,6 +11,9 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
+// Per-user managed preferences are specific to macOS.
+func lookupCodexOwnerLogin(os.FileInfo) string { return "" }
+
 func inventoryElevated() bool { return windows.GetCurrentProcessToken().IsElevated() }
 func localInventoryProfiles() ([]inventoryProfile, bool, error) {
 	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList`, registry.READ|registry.WOW64_64KEY)

@@ -109,7 +109,7 @@ func codexManagedPolicyPaths(goos, home, login string) codexPolicyPaths {
 			paths.Hooks = "/private" + paths.Hooks
 			paths.Legacy = "/private" + paths.Legacy
 			paths.Plists = []string{"/Library/Managed Preferences/com.openai.codex.plist"}
-			if login != "" && !strings.ContainsAny(login, `/\`) && login != "." && login != ".." {
+			if validCodexLogin(login) {
 				paths.Plists = append(paths.Plists, filepath.Join("/Library/Managed Preferences", login, "com.openai.codex.plist"))
 			}
 		}
@@ -189,16 +189,57 @@ func (p *codexManagedPolicy) tomlLayer(data []byte, source string) map[string]an
 	return doc
 }
 
+func validCodexLogin(login string) bool {
+	return login != "" && login != "." && login != ".." && !strings.ContainsAny(login, "/\\:\x00")
+}
+
+// Offline inventory uses the login supplied by the session and avoids
+// account-service lookups, which can resolve network accounts.
+func codexSessionLogin() string {
+	for _, key := range []string{"LOGNAME", "USER"} {
+		if login := os.Getenv(key); validCodexLogin(login) {
+			return login
+		}
+	}
+	return ""
+}
+
+// Authenticated discovery can use the platform's account record, just as
+// the ordinary device report does.
+func codexCurrentLogin() string {
+	if deviceProbes.Username != nil {
+		if name, err := deviceProbes.Username(); err == nil && validCodexLogin(name) {
+			return name
+		}
+	}
+	return codexSessionLogin()
+}
+
 // inspectCodexPolicy uses the profile's managed preferences and machine policy.
 func (deps inventoryProbeDependencies) inspectCodexPolicy(home string) *codexManagedPolicy {
-	if deps.CodexPaths != nil {
-		return inspectCodexManagedPolicy(readManagedInventoryConfig, deps.CodexPaths(home), deps.PreloopHost)
-	}
 	goos := deps.GOOS
 	if goos == "" {
 		goos = runtime.GOOS
 	}
-	return inspectCodexManagedPolicy(readManagedInventoryConfig, codexManagedPolicyPaths(goos, home, filepath.Base(home)), deps.PreloopHost)
+	login := ""
+	if goos == "darwin" && deps.CodexLogin != nil {
+		login = deps.CodexLogin()
+	}
+	loginKnown := validCodexLogin(login)
+	if !loginKnown {
+		login = filepath.Base(home)
+	}
+	paths := codexManagedPolicyPaths(goos, home, login)
+	if deps.CodexPaths != nil {
+		paths = deps.CodexPaths(home, login)
+	}
+	policy := inspectCodexManagedPolicy(readManagedInventoryConfig, paths, deps.PreloopHost)
+	if goos == "darwin" && !loginKnown && len(paths.Plists) > 0 {
+		// The conventional home basename can find a plist, but it does not
+		// establish that the inspected per-user preference path is correct.
+		policy.fail("unavailable")
+	}
+	return policy
 }
 
 func codexPreloopHost(baseURL string) string {
