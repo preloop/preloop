@@ -18,7 +18,13 @@ from sqlalchemy import case, event, func, select
 from sqlalchemy import false as sa_false
 from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
-from sqlalchemy.orm import Mapped, column_property, query_expression, relationship
+from sqlalchemy.orm import (
+    Mapped,
+    column_property,
+    deferred,
+    query_expression,
+    relationship,
+)
 
 from preloop.models.db.encrypted_types import SecretFieldsJSON
 
@@ -275,6 +281,9 @@ class FlowExecution(Base):
     )  # Full execution logs (array of log messages)
     runtime_attempt_id = Column(UUID(as_uuid=True), nullable=True)
     runtime_launch_name = Column(String(80), nullable=True)
+    # Trusted controller state. Never merge agent output or webhook data here.
+    monitor_config = deferred(Column(JSONB, nullable=True))
+    external_effect_claimed_at = Column(DateTime(timezone=True), nullable=True)
     terminal_effects_claimed_at = Column(DateTime(timezone=True), nullable=True)
     agent_session_reference = Column(
         String, nullable=True

@@ -73,6 +73,23 @@ func TestToolsOnlyWritesMCPAndBackup(t *testing.T) {
 					t.Errorf("changed %s", name)
 				}
 			}
+			// toolsOnlySelection explicitly declines remote control. Only
+			// supported agents should persist that one decision.
+			if supportsAgentControlChannel(a) {
+				path, err := onboardingChoicePath(a, "control")
+				if err != nil {
+					t.Fatal(err)
+				}
+				rel, err := filepath.Rel(f.home.home, path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				name := filepath.ToSlash(rel)
+				if string(after[name]) != "declined\n" {
+					t.Fatal("missing explicit remote control decline")
+				}
+				delete(after, name)
+			}
 			for name, data := range after {
 				if bytes.Equal(data, before[name]) || name == fixture.mcp || strings.HasPrefix(name, ".preloop/agents/backups/") || strings.HasPrefix(name, ".preloop/agents/state/") {
 					continue

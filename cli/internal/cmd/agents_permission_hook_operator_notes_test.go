@@ -224,14 +224,14 @@ func operatorNoteCaseNamed(t *testing.T, fixture operatorNoteFixture, hookEvent 
 // harness session out of another session's hook output.
 func TestOperatorNoteSpoolIsScopedToItsSession(t *testing.T) {
 	testenv.SetHome(t, t.TempDir())
-	spoolOperatorNote(permissionSourceCursor, "session-a", "note for a")
-	if blocks := drainOperatorNoteSpool(permissionSourceCursor, "session-b"); len(blocks) != 0 {
+	defaultNoteRoute.spoolOperatorNote(permissionSourceCursor, "session-a", "note for a")
+	if blocks := defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCursor, "session-b"); len(blocks) != 0 {
 		t.Fatalf("session-b drained %v", blocks)
 	}
-	if blocks := drainOperatorNoteSpool(permissionSourceCodexCLI, "session-a"); len(blocks) != 0 {
+	if blocks := defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCodexCLI, "session-a"); len(blocks) != 0 {
 		t.Fatalf("codex drained a cursor note: %v", blocks)
 	}
-	blocks := drainOperatorNoteSpool(permissionSourceCursor, "session-a")
+	blocks := defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCursor, "session-a")
 	if len(blocks) != 1 || blocks[0] != "note for a" {
 		t.Fatalf("session-a drained %v", blocks)
 	}
@@ -242,14 +242,14 @@ func TestOperatorNoteSpoolIsScopedToItsSession(t *testing.T) {
 func TestOperatorNoteSpoolDropsExpiredAndOverflow(t *testing.T) {
 	testenv.SetHome(t, t.TempDir())
 	for _, note := range []string{"one", "two", "three", "four", "five", "six"} {
-		spoolOperatorNote(permissionSourceCodexCLI, "session-a", note)
+		defaultNoteRoute.spoolOperatorNote(permissionSourceCodexCLI, "session-a", note)
 	}
-	blocks := drainOperatorNoteSpool(permissionSourceCodexCLI, "session-a")
+	blocks := defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCodexCLI, "session-a")
 	if len(blocks) != operatorNoteSpoolMaxEntries || blocks[0] != "two" {
 		t.Fatalf("spool kept %v", blocks)
 	}
 
-	path, err := operatorNoteSpoolPath(permissionSourceCodexCLI, "session-a")
+	path, err := defaultNoteRoute.operatorNoteSpoolPath(permissionSourceCodexCLI, "session-a")
 	if err != nil {
 		t.Fatalf("spool path: %v", err)
 	}
@@ -260,7 +260,7 @@ func TestOperatorNoteSpoolDropsExpiredAndOverflow(t *testing.T) {
 	if err := os.WriteFile(path, []byte(stale), 0600); err != nil {
 		t.Fatalf("write spool: %v", err)
 	}
-	if blocks := drainOperatorNoteSpool(permissionSourceCodexCLI, "session-a"); len(blocks) != 0 {
+	if blocks := defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCodexCLI, "session-a"); len(blocks) != 0 {
 		t.Fatalf("expired note delivered: %v", blocks)
 	}
 }
@@ -305,7 +305,7 @@ func testOperatorNoteAskFixtureCase(t *testing.T, fixture operatorNoteFixture, t
 	reason := fixtureReason(t, testCase)
 
 	testenv.SetHome(t, t.TempDir())
-	withNote := applyOperatorNoteDelivery(
+	withNote := defaultNoteRoute.applyOperatorNoteDelivery(
 		hookDecision{Behavior: "ask", Reason: reason, OperatorNote: fixture.OperatorNote},
 		fixture.Source, testCase.HookEvent, event,
 	)
@@ -317,7 +317,7 @@ func testOperatorNoteAskFixtureCase(t *testing.T, fixture operatorNoteFixture, t
 	}
 
 	testenv.SetHome(t, t.TempDir())
-	withoutNote := applyOperatorNoteDelivery(
+	withoutNote := defaultNoteRoute.applyOperatorNoteDelivery(
 		hookDecision{Behavior: "ask", Reason: reason},
 		fixture.Source, testCase.HookEvent, event,
 	)
@@ -340,7 +340,7 @@ func mustEncodeHookDecision(t *testing.T, source string, decision hookDecision) 
 func TestCursorPreToolUseAskSpoolsOperatorNote(t *testing.T) {
 	testenv.SetHome(t, t.TempDir())
 	event := []byte(`{"conversation_id":"session-ask","hook_event_name":"preToolUse"}`)
-	asked := applyOperatorNoteDelivery(
+	asked := defaultNoteRoute.applyOperatorNoteDelivery(
 		hookDecision{Behavior: "ask", Reason: "policy failed", OperatorNote: "do the thing"},
 		permissionSourceCursor, "preToolUse", event,
 	)
@@ -355,7 +355,7 @@ func TestCursorPreToolUseAskSpoolsOperatorNote(t *testing.T) {
 		t.Fatalf("ask payload permission=%v", rendered["permission"])
 	}
 
-	carried := applyOperatorNoteDelivery(
+	carried := defaultNoteRoute.applyOperatorNoteDelivery(
 		hookDecision{Behavior: "allow"},
 		permissionSourceCursor, "preToolUse", event,
 	)
@@ -365,7 +365,7 @@ func TestCursorPreToolUseAskSpoolsOperatorNote(t *testing.T) {
 }
 
 func TestClaudePreToolUseAskCarriesOperatorNote(t *testing.T) {
-	asked := applyOperatorNoteDelivery(
+	asked := defaultNoteRoute.applyOperatorNoteDelivery(
 		hookDecision{Behavior: "ask", OperatorNote: "do the thing"},
 		permissionSourceClaudeCode, "PreToolUse",
 		[]byte(`{"session_id":"session-ask"}`),
@@ -378,14 +378,14 @@ func TestClaudePreToolUseAskCarriesOperatorNote(t *testing.T) {
 func TestOperatorNoteSkipsEmptySessionSpool(t *testing.T) {
 	testenv.SetHome(t, t.TempDir())
 	event := []byte(`{"hook_event_name":"beforeShellExecution"}`)
-	got := applyOperatorNoteDelivery(
+	got := defaultNoteRoute.applyOperatorNoteDelivery(
 		hookDecision{Behavior: "allow", OperatorNote: "secret"},
 		permissionSourceCursor, "beforeShellExecution", event,
 	)
 	if got.OperatorNote != "" {
 		t.Fatalf("non-carrying empty session must not render, got %q", got.OperatorNote)
 	}
-	path, err := operatorNoteSpoolPath(permissionSourceCursor, "")
+	path, err := defaultNoteRoute.operatorNoteSpoolPath(permissionSourceCursor, "")
 	if err != nil {
 		t.Fatalf("spool path: %v", err)
 	}
@@ -393,7 +393,7 @@ func TestOperatorNoteSkipsEmptySessionSpool(t *testing.T) {
 		t.Fatalf("empty session spool was created: %v", err)
 	}
 
-	spoolOperatorNote(permissionSourceCursor, "", "secret")
+	defaultNoteRoute.spoolOperatorNote(permissionSourceCursor, "", "secret")
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("direct empty-session spool created a file: %v", err)
 	}
@@ -401,7 +401,7 @@ func TestOperatorNoteSkipsEmptySessionSpool(t *testing.T) {
 
 func TestOperatorNoteEmptySessionCarriesInline(t *testing.T) {
 	testenv.SetHome(t, t.TempDir())
-	path, err := operatorNoteSpoolPath(permissionSourceCursor, "")
+	path, err := defaultNoteRoute.operatorNoteSpoolPath(permissionSourceCursor, "")
 	if err != nil {
 		t.Fatalf("spool path: %v", err)
 	}
@@ -413,7 +413,7 @@ func TestOperatorNoteEmptySessionCarriesInline(t *testing.T) {
 		t.Fatalf("write empty-key spool: %v", err)
 	}
 
-	got := applyOperatorNoteDelivery(
+	got := defaultNoteRoute.applyOperatorNoteDelivery(
 		hookDecision{Behavior: "allow", OperatorNote: "claimed"},
 		permissionSourceCursor, "preToolUse",
 		[]byte(`{"hook_event_name":"preToolUse"}`),
@@ -428,7 +428,7 @@ func TestOperatorNoteEmptySessionCarriesInline(t *testing.T) {
 
 func TestOperatorNoteSpoolPurgesExpiredFiles(t *testing.T) {
 	testenv.SetHome(t, t.TempDir())
-	stalePath, err := operatorNoteSpoolPath(permissionSourceCursor, "old-session")
+	stalePath, err := defaultNoteRoute.operatorNoteSpoolPath(permissionSourceCursor, "old-session")
 	if err != nil {
 		t.Fatalf("stale path: %v", err)
 	}
@@ -443,11 +443,11 @@ func TestOperatorNoteSpoolPurgesExpiredFiles(t *testing.T) {
 		t.Fatalf("chtimes: %v", err)
 	}
 
-	spoolOperatorNote(permissionSourceCursor, "new-session", "fresh")
+	defaultNoteRoute.spoolOperatorNote(permissionSourceCursor, "new-session", "fresh")
 	if _, err := os.Stat(stalePath); !os.IsNotExist(err) {
 		t.Fatalf("expired spool file was not purged: %v", err)
 	}
-	blocks := drainOperatorNoteSpool(permissionSourceCursor, "new-session")
+	blocks := defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCursor, "new-session")
 	if len(blocks) != 1 || blocks[0] != "fresh" {
 		t.Fatalf("fresh spool drained %v", blocks)
 	}
@@ -461,11 +461,11 @@ func TestOperatorNoteSpoolSerializesConcurrentWriters(t *testing.T) {
 		wg.Add(1)
 		go func(note string) {
 			defer wg.Done()
-			spoolOperatorNote(permissionSourceCursor, "session-a", note)
+			defaultNoteRoute.spoolOperatorNote(permissionSourceCursor, "session-a", note)
 		}(note)
 	}
 	wg.Wait()
-	blocks := drainOperatorNoteSpool(permissionSourceCursor, "session-a")
+	blocks := defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCursor, "session-a")
 	if len(blocks) != len(notes) {
 		t.Fatalf("concurrent spool kept %v", blocks)
 	}
@@ -483,20 +483,20 @@ func TestOperatorNoteSpoolSerializesConcurrentWriters(t *testing.T) {
 func TestOperatorNoteSpoolDrainDoesNotDuplicateOrDrop(t *testing.T) {
 	for i := 0; i < 40; i++ {
 		testenv.SetHome(t, t.TempDir())
-		spoolOperatorNote(permissionSourceCursor, "session-a", "n1")
+		defaultNoteRoute.spoolOperatorNote(permissionSourceCursor, "session-a", "n1")
 		var drained []string
 		var wg sync.WaitGroup
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			spoolOperatorNote(permissionSourceCursor, "session-a", "n2")
+			defaultNoteRoute.spoolOperatorNote(permissionSourceCursor, "session-a", "n2")
 		}()
 		go func() {
 			defer wg.Done()
-			drained = drainOperatorNoteSpool(permissionSourceCursor, "session-a")
+			drained = defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCursor, "session-a")
 		}()
 		wg.Wait()
-		leftover := drainOperatorNoteSpool(permissionSourceCursor, "session-a")
+		leftover := defaultNoteRoute.drainOperatorNoteSpool(permissionSourceCursor, "session-a")
 		combined := append(append([]string{}, drained...), leftover...)
 		counts := map[string]int{}
 		for _, block := range combined {
@@ -592,7 +592,7 @@ func TestReceiptSpoolOverflowReportsDropAfterReplacement(t *testing.T) {
 		if payload.Reason != "spool_dropped" {
 			t.Errorf("reason = %q", payload.Reason)
 		}
-		path, err := operatorNoteSpoolPath(permissionSourceCodexCLI, "overflow-receipts")
+		path, err := defaultNoteRoute.operatorNoteSpoolPath(permissionSourceCodexCLI, "overflow-receipts")
 		if err != nil {
 			t.Error(err)
 			return
@@ -609,7 +609,7 @@ func TestReceiptSpoolOverflowReportsDropAfterReplacement(t *testing.T) {
 	writeTestPermissionCredential(t, home, "overflow-codex", permissionHookCredential{BaseURL: server.URL, Token: "agt_synthetic", Source: permissionSourceCodexCLI})
 	for i := 0; i <= operatorNoteSpoolMaxEntries; i++ {
 		block := `<operator-note id="overflow-` + string(rune('0'+i)) + `">Read later</operator-note>`
-		spoolOperatorNote(permissionSourceCodexCLI, "overflow-receipts", block)
+		defaultNoteRoute.spoolOperatorNote(permissionSourceCodexCLI, "overflow-receipts", block)
 	}
 	if !reflect.DeepEqual(dropped, []string{"overflow-0"}) {
 		t.Errorf("dropped ids = %v", dropped)
@@ -637,8 +637,8 @@ func TestReceiptExpiredSpoolFileReportsItsOwnSession(t *testing.T) {
 	}))
 	defer server.Close()
 	writeTestPermissionCredential(t, home, "purge-codex", permissionHookCredential{BaseURL: server.URL, Token: "agt_synthetic", Source: permissionSourceCodexCLI})
-	spoolOperatorNote(permissionSourceCodexCLI, "receipt-purge-old", `<operator-note id="receipt-purge">Old block</operator-note>`)
-	path, err := operatorNoteSpoolPath(permissionSourceCodexCLI, "receipt-purge-old")
+	defaultNoteRoute.spoolOperatorNote(permissionSourceCodexCLI, "receipt-purge-old", `<operator-note id="receipt-purge">Old block</operator-note>`)
+	path, err := defaultNoteRoute.operatorNoteSpoolPath(permissionSourceCodexCLI, "receipt-purge-old")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -646,7 +646,7 @@ func TestReceiptExpiredSpoolFileReportsItsOwnSession(t *testing.T) {
 	if err := os.Chtimes(path, old, old); err != nil {
 		t.Fatal(err)
 	}
-	spoolOperatorNote(permissionSourceCodexCLI, "receipt-purge-new", `<operator-note id="receipt-new">New block</operator-note>`)
+	defaultNoteRoute.spoolOperatorNote(permissionSourceCodexCLI, "receipt-purge-new", `<operator-note id="receipt-new">New block</operator-note>`)
 	if calls != 1 {
 		t.Errorf("purge receipts = %d want 1", calls)
 	}
@@ -672,9 +672,9 @@ func TestReceiptExpiredSpoolSweepIsBoundedAndBatched(t *testing.T) {
 	var paths []string
 	for _, session := range []string{"bounded-a", "bounded-b", "bounded-c"} {
 		for _, id := range []string{"one", "two", "three", "four", "five"} {
-			spoolOperatorNote(permissionSourceCodexCLI, session, `<operator-note id="`+session+"-"+id+`">Old</operator-note>`)
+			defaultNoteRoute.spoolOperatorNote(permissionSourceCodexCLI, session, `<operator-note id="`+session+"-"+id+`">Old</operator-note>`)
 		}
-		path, err := operatorNoteSpoolPath(permissionSourceCodexCLI, session)
+		path, err := defaultNoteRoute.operatorNoteSpoolPath(permissionSourceCodexCLI, session)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -686,11 +686,11 @@ func TestReceiptExpiredSpoolSweepIsBoundedAndBatched(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	keep, err := operatorNoteSpoolPath(permissionSourceCodexCLI, "bounded-new")
+	keep, err := defaultNoteRoute.operatorNoteSpoolPath(permissionSourceCodexCLI, "bounded-new")
 	if err != nil {
 		t.Fatal(err)
 	}
-	purgeExpiredOperatorNoteSpoolFiles(keep)
+	defaultNoteRoute.purgeExpiredOperatorNoteSpoolFiles(keep)
 	if calls != 1 || ids != 5 {
 		t.Errorf("sweep made %d requests for %d ids; want one request for five ids", calls, ids)
 	}
@@ -770,7 +770,7 @@ func TestReceiptDroppedBlocksSendsEachDroppedIDOnce(t *testing.T) {
 	kept := `<operator-note id="kept">Example</operator-note>`
 	dropped := `<operator-note id="dropped">Example</operator-note>`
 
-	receiptDroppedBlocks(permissionSourceCursor, "session-example", []string{dropped, kept, dropped}, kept)
+	defaultNoteRoute.receiptDroppedBlocks(permissionSourceCursor, "session-example", []string{dropped, kept, dropped}, kept)
 
 	select {
 	case got := <-captured:
@@ -781,3 +781,5 @@ func TestReceiptDroppedBlocksSendsEachDroppedIDOnce(t *testing.T) {
 		t.Fatal("drop receipt was not sent")
 	}
 }
+
+var defaultNoteRoute permissionRoute

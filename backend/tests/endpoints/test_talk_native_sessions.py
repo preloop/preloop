@@ -964,3 +964,247 @@ def test_ended_subagent_cannot_receive_a_prompt(
         assert response.status_code == 409, response.text
         assert "parent session" in response.text
         assert not response.json()["detail"].get("resume_command")
+
+
+def report_daemon(
+    db: Session,
+    agent: models.ManagedAgent,
+    ids: list[str],
+    *,
+    frame: str = "session_mode",
+) -> AgentControlConnectionContext:
+    """Announce shared Codex daemon threads on this connection only."""
+    context = AgentControlConnectionContext(
+        account_id=str(agent.account_id),
+        managed_agent_id=str(agent.id),
+        runtime_session_id=str(agent.runtime_session_id),
+        session_source_type=agent.session_source_type,
+        session_source_id=agent.session_source_id,
+        managed_agent_session_source_type=agent.session_source_type,
+        managed_agent_session_source_id=agent.session_source_id,
+        agent_kind=agent.agent_kind,
+        connection_id=str(agent.control_connection_id),
+    )
+    _mark_control_verified_from_capabilities(
+        db,
+        context,
+        AgentControlInboundEnvelope(
+            type="status" if frame == "heartbeat" else "presence",
+            name=frame,
+            payload={"daemon_thread_ids": ids, "owned_session_ids": []},
+        ),
+    )
+    return context
+
+
+@pytest.mark.parametrize("turn", ["working", "your_turn", "waiting_for_approval"])
+def test_codex_daemon_thread_is_live_without_becoming_sdk_owned(
+    client: TestClient, db_session: Session, test_user: models.User, turn: str
+) -> None:
+    native = str(uuid4())
+    agent, session = native_session(
+        client, db_session, test_user, "codex", external_session_id=native
+    )
+    session.control_owned = False
+    session.turn_state = turn
+    agent.control_session_mode = None
+    agent.control_reachable_session_ids = [native]
+    db_session.commit()
+    report_daemon(db_session, agent, [native], frame="capabilities")
+    control = client.get(f"/api/v1/runtime-sessions/{session.id}/control").json()
+    assert control["mode"] == "command", control
+    assert control["delivery_preview"]["state"] == "delivered_now"
+    with patch(
+        "preloop.api.endpoints.agent_control.agent_control_manager.send_to_agent",
+        new_callable=AsyncMock,
+        return_value=True,
+    ) as send:
+        response = client.post(
+            f"/api/v1/agents/{agent.id}/control/prompts",
+            json={"message": "Continue", "target_session_id": str(session.id)},
+        )
+    assert response.status_code == 202, response.text
+    payload = send.call_args.kwargs["envelope"].payload
+    assert (
+        payload["session_source_id"]
+        == payload["metadata"]["daemon_thread_id"]
+        == native
+    )
+    assert payload["target_session_id"] == str(session.id)
+    assert payload["metadata"]["daemon_connection_id"] == str(
+        agent.control_connection_id
+    )
+    assert not payload.get("hold_until_idle")
+    db_session.refresh(session)
+    assert session.control_owned is False
+
+
+def test_daemon_route_requires_current_explicit_live_reachability(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    native = str(uuid4())
+    agent, session = native_session(
+        client, db_session, test_user, "codex", external_session_id=native
+    )
+    session.control_owned = False
+    agent.control_reachable_session_ids = [native]
+    db_session.commit()
+
+    def mode() -> str:
+        return client.get(f"/api/v1/runtime-sessions/{session.id}/control").json()[
+            "mode"
+        ]
+
+    assert mode() == "note"
+    report_daemon(db_session, agent, [native])
+    assert mode() == "command"
+    report_daemon(db_session, agent, [], frame="heartbeat")
+    assert mode() == "note"
+    report_daemon(db_session, agent, [native], frame="heartbeat")
+    assert mode() == "command"
+    agent.control_reachable_session_ids = []
+    db_session.commit()
+    assert mode() == "note"
+    agent.control_reachable_session_ids = [native]
+    agent.control_last_heartbeat_at = datetime.now(UTC) - timedelta(days=1)
+    db_session.commit()
+    assert mode() == "note"
+    agent.control_last_heartbeat_at = datetime.now(UTC)
+    agent.control_connection_id = uuid4()
+    db_session.commit()
+    assert mode() == "note"
+
+
+def test_daemon_prompt_is_never_replayed_to_a_replacement_plugin(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    from dataclasses import replace
+    from preloop.api.endpoints.agent_control import _releasable_commands
+
+    native = str(uuid4())
+    agent, session = native_session(
+        client, db_session, test_user, "codex", external_session_id=native
+    )
+    session.control_owned = False
+    agent.control_reachable_session_ids = [native]
+    db_session.commit()
+    context = report_daemon(db_session, agent, [native])
+    with (
+        patch(
+            "preloop.api.endpoints.agent_control.agent_control_manager.send_to_agent",
+            new_callable=AsyncMock,
+            return_value=False,
+        ),
+        patch(
+            "preloop.api.endpoints.agent_control._publish_command",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+    ):
+        response = client.post(
+            f"/api/v1/agents/{agent.id}/control/prompts",
+            json={
+                "message": "Continue",
+                "target_session_id": str(session.id),
+                "metadata": {
+                    "daemon_thread_id": "forged",
+                    "daemon_connection_id": "forged",
+                },
+            },
+        )
+    assert response.status_code == 202, response.text
+    command = crud_agent_control_command.get_by_command_id(
+        db_session,
+        account_id=test_user.account_id,
+        command_id=response.json()["command_id"],
+    )
+    assert command.envelope["payload"]["metadata"]["daemon_thread_id"] == native
+    assert _releasable_commands(db_session, context, [command]) == [command]
+    assert (
+        _releasable_commands(
+            db_session, replace(context, connection_id=str(uuid4())), [command]
+        )
+        == []
+    )
+    assert command.status == "failed"
+
+
+def test_daemon_route_does_not_override_local_launcher_or_sdk_ownership(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    native = str(uuid4())
+    agent, session = native_session(
+        client, db_session, test_user, "codex", external_session_id=native
+    )
+    session.control_owned = False
+    agent.control_reachable_session_ids = [native]
+    agent.control_session_mode = "local"
+    db_session.commit()
+    report_daemon(db_session, agent, [native])
+    assert (
+        client.get(f"/api/v1/runtime-sessions/{session.id}/control").json()["mode"]
+        == "note"
+    )
+    session.control_owned = True
+    agent.control_session_mode = "remote"
+    db_session.commit()
+    with patch(
+        "preloop.api.endpoints.agent_control.agent_control_manager.send_to_agent",
+        new_callable=AsyncMock,
+        return_value=True,
+    ) as send:
+        response = client.post(
+            f"/api/v1/agents/{agent.id}/control/prompts",
+            json={
+                "message": "Continue",
+                "target_session_id": str(session.id),
+                "metadata": {
+                    "daemon_thread_id": native,
+                    "daemon_connection_id": "fake",
+                },
+            },
+        )
+    assert response.status_code == 202, response.text
+    metadata = send.call_args.kwargs["envelope"].payload["metadata"]
+    assert "daemon_thread_id" not in metadata
+    assert "daemon_connection_id" not in metadata
+
+
+def test_daemon_preserves_explicit_notes_and_keeps_native_ids_private(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    native = str(uuid4())
+    agent, session = native_session(
+        client, db_session, test_user, "codex", external_session_id=native
+    )
+    session.control_owned = False
+    session.turn_state = "working"
+    agent.control_reachable_session_ids = [native]
+    db_session.commit()
+    report_daemon(db_session, agent, [native])
+    options = client.get(f"/api/v1/agents/{agent.id}/control/start-options")
+    assert options.status_code == 200
+    assert "daemon_thread_ids" not in options.json()
+    with patch(
+        "preloop.api.endpoints.agent_control.agent_control_manager.send_to_agent",
+        new_callable=AsyncMock,
+        return_value=True,
+    ) as send:
+        response = client.post(
+            "/api/v1/operator-notes",
+            json={"text": "Note", "runtime_session_id": str(session.id)},
+        )
+        assert response.status_code == 201, response.text
+        send.assert_not_called()
+        assert response.json()["state"] == "pending"
+        note_id = response.json()["note_id"]
+        response = client.post(
+            f"/api/v1/agents/{agent.id}/control/prompts",
+            json={"message": "Continue", "target_session_id": str(session.id)},
+        )
+        assert response.status_code == 202, response.text
+        send.assert_called_once()
+    note = crud_agent_control_command.get_by_command_id(
+        db_session, account_id=test_user.account_id, command_id=note_id
+    )
+    assert note.status == "pending"
