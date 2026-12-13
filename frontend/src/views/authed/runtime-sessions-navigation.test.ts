@@ -2,6 +2,7 @@
 import { setViewport } from '@web/test-runner-commands';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import type { RunInvestigation } from '../../components/run-investigation';
 import { Router } from '../../router';
 import { mockApi, type MockApi } from '../../test-helpers/capability-api';
 import { invalidateApiCaches } from '../../api';
@@ -253,14 +254,17 @@ describe('Session route navigation', () => {
   });
   it('accepts a pinned account row only for the selected session', async () => {
     await router.render('/console/runtime-sessions?sessionId=child-session', {
-      history: 'replace',
+      history: 'push',
     });
     await expectSession('Review the changes');
     const view = outlet.firstElementChild as RuntimeSessionsView;
     const root = view.shadowRoot!;
     const observer = root.querySelector('preloop-session-observer')!;
-    // Simulate the reader resolving a selection independently of the list.
-    (view as any).sessions = { items: [], total: 0 };
+    expect(api.callsTo('/api/v1/runtime-sessions')).to.be.empty;
+    const investigation =
+      root.querySelector<RunInvestigation>('run-investigation')!;
+    const pinned = investigation.session;
+    expect(pinned?.id).to.equal('child-session');
     const notify = (id: string) =>
       observer.dispatchEvent(
         new CustomEvent('pinned-session-loaded', {
@@ -269,7 +273,8 @@ describe('Session route navigation', () => {
       );
     notify('other');
     await view.updateComplete;
-    expect(root.querySelector('run-investigation')).to.be.null;
+    expect(root.querySelector('run-investigation')).to.equal(investigation);
+    expect(investigation.session).to.equal(pinned);
     notify('child-session');
     await waitUntil(
       () =>
