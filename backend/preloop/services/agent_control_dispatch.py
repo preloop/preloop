@@ -973,21 +973,20 @@ def is_ended_subagent(session: models.RuntimeSession) -> bool:
     )
 
 
-def resume_command(session: Any) -> Optional[str]:
+def resume_command(session: Any, agent: Any = None) -> Optional[str]:
     """Exact shell command when the launch directory and harness id are known."""
     directory = getattr(session, "start_directory", None)
-    native = native_session_id(session)
-    if (
-        not directory
-        or not native
-        or session.session_source_type not in {"claude_code", "codex"}
-    ):
+    native = native_session_id(session, agent)
+    if not directory or not native or not native_control_session(agent, session):
         return None
     harness = (
         "claude --resume"
         if session.session_source_type == "claude_code"
         else "codex resume"
     )
+    if session.session_source_type == "custom":
+        # The server cannot infer the local profile path from the agent name.
+        harness = 'CODEX_HOME="${CODEX_HOME:?Set CODEX_HOME to the registered profile}" codex resume'
     return f"cd {shlex.quote(directory)} && {harness} {shlex.quote(native)}"
 
 

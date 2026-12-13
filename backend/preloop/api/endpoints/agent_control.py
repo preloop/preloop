@@ -2954,7 +2954,7 @@ async def _route_managed_agent_prompt(
                     "code": "control_unsupported",
                     "reason_code": decision.reason_code,
                     "message": decision.reason,
-                    "resume_command": resume_command(target_session),
+                    "resume_command": resume_command(target_session, agent),
                 },
             )
         if decision.mode == "note":

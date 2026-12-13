@@ -124,3 +124,38 @@ Authorization="Bearer other-key"`
 		})
 	}
 }
+
+func TestCustomCodexControlRefresh(t *testing.T) {
+	spec := codexAgentControlSidecarSpec()
+	daemon, install, _ := stubCodexEnable(t, nil)
+	unit := agentControlSidecarServiceFile(spec)
+	if unit == "" {
+		t.Skip("requires service manager support")
+	}
+	home := filepath.Join(t.TempDir(), "custom & work")
+	env := agentControlSidecarServiceEnv{CodexHome: home}
+	body := renderAgentControlSidecarSystemd(spec, "preloop", env)
+	if runtime.GOOS == "darwin" {
+		body = renderAgentControlSidecarLaunchd(spec, "preloop", env)
+	}
+	if err := os.MkdirAll(filepath.Dir(unit), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unit, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	codexSidecarAppServerDaemon = true
+	for _, wrong := range []string{"", "relative", home + "-other", home + "/../sibling"} {
+		t.Setenv("CODEX_HOME", wrong)
+		if err := runCodexSidecarEnable(codexSidecarEnableCmd, nil); err == nil || !strings.Contains(err.Error(), "CODEX_HOME") {
+			t.Fatalf("accepted %q: %v", wrong, err)
+		}
+	}
+	if *daemon != 0 || *install != 0 {
+		t.Fatal("modified service before verifying profile")
+	}
+	t.Setenv("CODEX_HOME", home)
+	if err := checkCodexServiceHome(spec); err != nil {
+		t.Fatal(err)
+	}
+}

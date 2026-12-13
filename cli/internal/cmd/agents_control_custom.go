@@ -15,7 +15,7 @@ import (
 // Issuing a normal CLI session here would enroll a second, unrelated principal.
 func enableCustomCodexControl(client *api.Client, id, path string, out io.Writer) error {
 	home := os.Getenv("CODEX_HOME")
-	if !filepath.IsAbs(home) || filepath.Clean(home) != home || strings.TrimSpace(home) != home || strings.ContainsAny(home, "\r\n") {
+	if !validCodexHome(home) {
 		return fmt.Errorf("set CODEX_HOME to the absolute path of the intended Codex profile")
 	}
 	agent := AgentConfig{Name: "Codex CLI", ConfigPath: filepath.Join(home, "config.toml")}

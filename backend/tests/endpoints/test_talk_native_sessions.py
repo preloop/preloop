@@ -1240,4 +1240,48 @@ def test_custom_codex_rejects_unbound_thread(
             json={"message": "Continue", "target_session_id": str(session.id)},
         )
     assert response.status_code == 409, response.text
+    assert (
+        response.json()["detail"]
+        == "Select a conversation belonging to this Codex profile"
+    )
     send.assert_not_awaited()
+
+
+@pytest.mark.parametrize("endpoint", ["note", "prompt"])
+def test_custom_codex_resume_requires_selected_profile(
+    client: TestClient, db_session: Session, test_user: models.User, endpoint: str
+) -> None:
+    from preloop.api.endpoints.agent_sessions import _session_status
+
+    agent, session = native_session(client, db_session, test_user, "custom")
+    agent.agent_kind = "codex"
+    agent.control_last_heartbeat_at = datetime.now(UTC) - timedelta(days=1)
+    session.ended_at = datetime.now(UTC)
+    db_session.commit()
+    assert _session_status(session, agent) == "idle"
+    assert _session_status(session, None) == "ended"
+    if endpoint == "note":
+        response = client.post(
+            "/api/v1/operator-notes",
+            json={"text": "Continue", "runtime_session_id": str(session.id)},
+        )
+    else:
+        response = client.post(
+            f"/api/v1/agents/{agent.id}/control/prompts",
+            json={"message": "Continue", "target_session_id": str(session.id)},
+        )
+    if endpoint == "prompt":
+        # An offline sidecar can pick up a queued prompt on reconnect.
+        assert response.status_code == 202, response.text
+        assert response.json()["delivery"] == "queued"
+        assert (
+            response.json()["command_envelope"]["payload"]["session_source_id"]
+            == "example-native"
+        )
+    else:
+        assert response.status_code == 409, response.text
+        hint = response.json()["detail"]["resume_command"]
+        assert hint.endswith("codex resume example-native")
+        assert "CODEX_HOME:?" in hint
+    agent.agent_kind = "other"
+    assert _session_status(session, agent) == "ended"

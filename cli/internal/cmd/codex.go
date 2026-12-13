@@ -106,6 +106,9 @@ func init() {
 }
 
 func runCodexSidecarEnable(cmd *cobra.Command, args []string) error {
+	if err := checkCodexServiceHome(codexAgentControlSidecarSpec()); err != nil {
+		return err
+	}
 	if codexSidecarAppServerDaemon {
 		output, err := runCodexAppServerDaemonStart()
 		if err != nil {

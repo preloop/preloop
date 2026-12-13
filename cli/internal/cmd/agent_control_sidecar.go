@@ -549,7 +549,50 @@ func agentControlSidecarServiceFile(spec agentControlSidecarSpec) string {
 	}
 }
 
+func validCodexHome(home string) bool {
+	return filepath.IsAbs(home) && filepath.Clean(home) == home && strings.TrimSpace(home) == home && !strings.ContainsAny(home, "\r\n")
+}
+
+// Refuse to retarget an installed service during a refresh. Both the daemon
+// start path and automatic service repair must respect the original profile.
+func checkCodexServiceHome(spec agentControlSidecarSpec) error {
+	if spec.Command != "codex" {
+		return nil
+	}
+	home := os.Getenv("CODEX_HOME")
+	if home != "" && !validCodexHome(home) {
+		return fmt.Errorf("CODEX_HOME must be a clean absolute path")
+	}
+	path := agentControlSidecarServiceFile(spec)
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	body := string(data)
+	if strings.Contains(body, "CODEX_HOME=") || strings.Contains(body, "<key>CODEX_HOME</key>") {
+		if home != "" {
+			if runtime.GOOS == "linux" && strings.Contains(body, "\nEnvironment="+systemdQuote("CODEX_HOME="+home)+"\n") {
+				return nil
+			}
+			if _, rest, ok := strings.Cut(body, "<key>CODEX_HOME</key>"); runtime.GOOS == "darwin" && ok && strings.HasPrefix(strings.TrimSpace(rest), "<string>"+xmlEscapeAttr(home)+"</string>") {
+				return nil
+			}
+		}
+		return fmt.Errorf("set CODEX_HOME to the installed Codex profile or disable the sidecar before switching profiles")
+	}
+	return nil
+}
+
 func installAgentControlSidecarService(spec agentControlSidecarSpec, out io.Writer) error {
+	if err := checkCodexServiceHome(spec); err != nil {
+		return err
+	}
 	self, err := os.Executable()
 	if err != nil {
 		return err

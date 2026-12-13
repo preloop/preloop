@@ -267,7 +267,8 @@ approval hooks unchanged. Check **Agent Control online** on the selected
 agent before using Talk. Live steering requires a shared Codex daemon in
 the same home and a backend that supports custom Codex registrations.
 
-One Codex sidecar service runs per OS user. Before switching profiles or
+One Codex sidecar service runs per OS user. Keep the same absolute
+`CODEX_HOME` for `sidecar enable` refreshes. Before switching profiles or
 refreshing a rotated key, finish active turns, run
 `preloop codex sidecar disable`, then repeat the command for the intended
 home. Disabling the service retains its configuration file.
