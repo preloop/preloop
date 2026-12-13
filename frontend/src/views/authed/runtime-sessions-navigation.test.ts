@@ -259,24 +259,28 @@ describe('Session route navigation', () => {
     const view = outlet.firstElementChild as RuntimeSessionsView;
     const root = view.shadowRoot!;
     const observer = root.querySelector('preloop-session-observer')!;
-    // The pinned reader already loaded the selected row without a run.
+    expect(api.callsTo('/api/v1/runtime-sessions')).to.have.length(0);
+    const notify = (id: string, run: string) =>
+      observer.dispatchEvent(
+        new CustomEvent('pinned-session-loaded', {
+          detail: { ...sessions[0], id, flow_execution_id: run },
+        })
+      );
     const runLink = () =>
       root
         .querySelector('run-investigation')
-        ?.shadowRoot?.querySelector('a[href*="executions/run-1"]');
-    const notify = (id: string) =>
-      observer.dispatchEvent(
-        new CustomEvent('pinned-session-loaded', {
-          detail: { ...sessions[0], id, flow_execution_id: 'run-1' },
-        })
-      );
-    notify('other');
+        ?.shadowRoot?.querySelector('a[href*="executions/"]')
+        ?.getAttribute('href');
+    notify('other', 'run-2');
     await view.updateComplete;
-    expect(runLink()).to.be.null;
-    notify('child-session');
+    expect(runLink()).to.be.undefined;
+    notify('child-session', 'run-1');
     await waitUntil(() => !!runLink());
-    notify('other');
+    const expected = '/console/flows/executions/run-1?sessionId=child-session';
+    expect(runLink()).to.equal(expected);
+    // A late response for another session must not displace the pinned row.
+    notify('other', 'run-2');
     await view.updateComplete;
-    expect(runLink()).to.exist;
+    expect(runLink()).to.equal(expected);
   });
 });
