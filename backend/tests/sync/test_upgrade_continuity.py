@@ -119,3 +119,47 @@ def test_drain_settings(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("FLOW_EXECUTION_DRAIN_SECONDS", value)
         with pytest.raises(ValueError, match="FLOW_EXECUTION_DRAIN_SECONDS"):
             pool(1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [1, 3])
+async def test_polling_handler_hands_off_without_waiting_for_deadline(
+    monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
+    from preloop.services.flow_handoff import (
+        MonitorHandoff,
+        wait_for_poll,
+        worker_retiring,
+    )
+
+    monkeypatch.setenv("FLOW_EXECUTION_DRAIN_SECONDS", "180")
+    monkeypatch.setattr(
+        "preloop.services.flow_execution_dispatcher.flow_execution_worker_enabled",
+        lambda: False,
+    )
+    worker = pool(limit)
+    entered = asyncio.Event()
+    transferred = []
+    queue: asyncio.Queue[str] = asyncio.Queue()
+    queue.put_nowait("job")
+
+    async def fetch(*, batch: int, timeout: int) -> list[str]:
+        return [await queue.get()]
+
+    async def handler(ref: str) -> None:
+        entered.set()
+        try:
+            await wait_for_poll(600, ref)
+        except MonitorHandoff as handoff:
+            transferred.append(handoff.reference)
+            raise
+
+    sub = AsyncMock()
+    sub.fetch = fetch
+    worker._pull_tasks.append(
+        asyncio.create_task(worker._process_pull_messages(sub, handler))
+    )
+    await asyncio.wait_for(entered.wait(), 1)
+    await asyncio.wait_for(worker.begin_drain(), 2)
+    assert transferred == ["job"]
+    assert worker_retiring.get() is None

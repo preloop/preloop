@@ -24,6 +24,7 @@ from preloop.services.flow_execution_dispatcher import (
     get_orchestrator_worker_id,
 )
 from preloop.services.flow_orchestrator import FlowExecutionOrchestrator
+from preloop.services.flow_handoff import MonitorHandoff
 from preloop.services.flow_pr_binding import merge_result_preserving_pr_binding
 from preloop.services.kill_switch import flows_halted
 from preloop.sync.services.event_bus import get_nats_client
@@ -286,6 +287,32 @@ async def resume_existing_execution(
     orchestrator: FlowExecutionOrchestrator,
     session_reference: str,
 ) -> None:
+    """Resume monitoring without leaking credentials on terminal cancellation."""
+    try:
+        await _resume_existing_execution(orchestrator, session_reference)
+    except (asyncio.CancelledError, Exception):
+        if (
+            getattr(orchestrator, "_is_recovered", False) is True
+            and orchestrator._execution_reached_terminal_state()
+        ):
+            try:
+                orchestrator._sync_runtime_session(ended_at=datetime.now(timezone.utc))
+            except Exception as exc:
+                logger.warning(
+                    "Could not close recovered runtime session (%s)", type(exc).__name__
+                )
+            try:
+                orchestrator._revoke_execution_runtime_tokens()
+            except Exception as exc:
+                logger.warning(
+                    "Could not revoke recovered runtime tokens (%s)", type(exc).__name__
+                )
+        raise
+
+
+async def _resume_existing_execution(
+    orchestrator: FlowExecutionOrchestrator, session_reference: str
+) -> None:
     """Resume monitoring for a recovered execution that already has an agent."""
     from datetime import datetime, timezone
 
@@ -434,80 +461,62 @@ async def resume_existing_execution(
         execution=orchestrator.execution_log,
         db=orchestrator.db,
     )
-    try:
-        agent_result = await orchestrator._monitor_agent_execution(
-            session_reference, agent_executor
-        )
-        if orchestrator._isolated_publication_policy is not None:
-            await orchestrator._replay_persisted_runner_logs()
-            await orchestrator._finish_isolated_publication(agent_result)
-        final_status = agent_result.get("status", "FAILED")
-        agent_result = orchestrator._explain_schema_rejection(agent_result)
-        # The same derivation as the first worker's terminal write, so a
-        # category the monitor named (result_schema_invalid, a selection
-        # failure) is not replaced by the log analysis's guess.
-        resume_category = orchestrator._terminal_failure_category(
-            final_status, agent_result
-        )
-        merged_result = merge_result_preserving_pr_binding(
-            getattr(orchestrator.execution_log, "result", None),
-            agent_result.get("result"),
-        )
-        stored_status = await orchestrator._update_execution_log(
-            status=final_status,
-            model_output_summary=agent_result.get("output_summary"),
-            error_message=agent_result.get("error_message"),
-            # Same reasoning as the initial-run terminal update: the executor's
-            # verdict over the full logs beats re-deriving from the summary.
-            failure_category=resume_category,
-            actions_taken_summary=agent_result.get("actions_taken"),
-            mcp_usage_logs=agent_result.get("mcp_usage_logs"),
-            result=merged_result,
-            end_time=datetime.now(timezone.utc),
-        )
-        # The worker that started the run set the pending commit status;
-        # the worker that finishes it replaces it (a stop that landed first
-        # keeps STOPPED, so the stored status decides).
-        await orchestrator.settle_commit_status(
-            str(stored_status or final_status),
-            error_message=agent_result.get("error_message"),
-            result=merged_result,
-        )
-        await orchestrator._notify_terminal(
-            status=final_status,
-            result=merged_result,
-        )
-        # The worker that finishes a run owns its teardown, even though it did
-        # not mint the credential: close the runtime session and revoke every
-        # runtime token of this execution. The worker that started the run left
-        # both alive on purpose, because the agent was still using them.
-        orchestrator._sync_runtime_session(ended_at=datetime.now(timezone.utc))
-        orchestrator._revoke_execution_runtime_tokens()
-        await retire_successful_agent(orchestrator.execution_log)
-        logger.info(
-            "Resumed execution %s completed with status %s",
-            orchestrator.execution_log.id,
-            final_status,
-        )
-    finally:
-        close_client = getattr(agent_executor, "aclose", None)
-        if callable(close_client):
-            try:
-                await close_client()
-            except Exception as close_error:  # noqa: BLE001 - best-effort close
-                logger.warning(
-                    "Error during agent aclose after resume: %s",
-                    type(close_error).__name__,
-                )
-        cleanup = getattr(agent_executor, "cleanup", None)
-        if callable(cleanup):
-            try:
-                await cleanup()
-            except Exception as cleanup_error:  # noqa: BLE001 - best-effort cleanup
-                logger.warning(
-                    "Error during agent cleanup after resume: %s",
-                    type(cleanup_error).__name__,
-                )
+    # The monitor owns executor teardown. A second cleanup here can destroy
+    # a live runtime's dependencies on a second consecutive transfer.
+    agent_result = await orchestrator._monitor_agent_execution(
+        session_reference, agent_executor
+    )
+    if orchestrator._isolated_publication_policy is not None:
+        await orchestrator._replay_persisted_runner_logs()
+        await orchestrator._finish_isolated_publication(agent_result)
+    final_status = agent_result.get("status", "FAILED")
+    agent_result = orchestrator._explain_schema_rejection(agent_result)
+    # The same derivation as the first worker's terminal write, so a
+    # category the monitor named (result_schema_invalid, a selection
+    # failure) is not replaced by the log analysis's guess.
+    resume_category = orchestrator._terminal_failure_category(
+        final_status, agent_result
+    )
+    merged_result = merge_result_preserving_pr_binding(
+        getattr(orchestrator.execution_log, "result", None),
+        agent_result.get("result"),
+    )
+    stored_status = await orchestrator._update_execution_log(
+        status=final_status,
+        model_output_summary=agent_result.get("output_summary"),
+        error_message=agent_result.get("error_message"),
+        # Same reasoning as the initial-run terminal update: the executor's
+        # verdict over the full logs beats re-deriving from the summary.
+        failure_category=resume_category,
+        actions_taken_summary=agent_result.get("actions_taken"),
+        mcp_usage_logs=agent_result.get("mcp_usage_logs"),
+        result=merged_result,
+        end_time=datetime.now(timezone.utc),
+    )
+    # The worker that started the run set the pending commit status;
+    # the worker that finishes it replaces it (a stop that landed first
+    # keeps STOPPED, so the stored status decides).
+    await orchestrator.settle_commit_status(
+        str(stored_status or final_status),
+        error_message=agent_result.get("error_message"),
+        result=merged_result,
+    )
+    await orchestrator._notify_terminal(
+        status=final_status,
+        result=merged_result,
+    )
+    # The worker that finishes a run owns its teardown, even though it did
+    # not mint the credential: close the runtime session and revoke every
+    # runtime token of this execution. The worker that started the run left
+    # both alive on purpose, because the agent was still using them.
+    orchestrator._sync_runtime_session(ended_at=datetime.now(timezone.utc))
+    orchestrator._revoke_execution_runtime_tokens()
+    await retire_successful_agent(orchestrator.execution_log)
+    logger.info(
+        "Resumed execution %s completed with status %s",
+        orchestrator.execution_log.id,
+        final_status,
+    )
 
 
 async def _redispatch_after_interrupt(
@@ -517,18 +526,14 @@ async def _redispatch_after_interrupt(
 ) -> None:
     """Hand an interrupted active execution to another worker immediately."""
     try:
-        if session_reference:
-            await dispatch_resume(execution_id)
-            logger.info(
-                "Re-dispatched resume_flow_execution for interrupted %s",
+        dispatch = dispatch_resume if session_reference else dispatch_execute
+        if not await dispatch(execution_id):
+            logger.warning(
+                "Dispatch unavailable for %s; stale claim recovery will retry",
                 execution_id,
             )
-        else:
-            await dispatch_execute(execution_id)
-            logger.info(
-                "Re-dispatched execute_flow for interrupted %s",
-                execution_id,
-            )
+            return
+        logger.info("Re-dispatched interrupted execution %s", execution_id)
     except Exception as exc:
         logger.error(
             "Failed to re-dispatch interrupted execution %s: %s",
@@ -808,8 +813,10 @@ async def claim_and_run_execution(
             "execution_id": execution_id_str,
             "final_status": getattr(orchestrator.execution_log, "status", None),
         }
-    except asyncio.CancelledError:
+    except asyncio.CancelledError as cancellation:
         interrupted = True
+        if isinstance(cancellation, MonitorHandoff):
+            session_reference = cancellation.reference
         logger.info(
             "Orchestration cancelled for execution %s (worker draining)",
             execution_id_str,

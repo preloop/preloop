@@ -554,3 +554,38 @@ async def test_hosted_resume_gate(db_session: Session, user: User, case: str) ->
         assert execution.failure_category == "verification_blocked"
         notify.assert_awaited_once()
         settle.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_repeated_handoff_keeps_same_runtime_until_final_result(
+    db_session: Session, account: Account, user: User
+) -> None:
+    import asyncio
+    from preloop.services.flow_handoff import MonitorHandoff, worker_retiring
+
+    flow = make_flow(db_session, account, native=True)
+    execution = start(db_session, flow)
+    answer = make_review()
+    fake = fake_container(envelope(answer))
+    fake.get_status.return_value = AgentStatus.RUNNING
+    for _ in range(2):
+        retiring = asyncio.Event()
+        retiring.set()
+        token = worker_retiring.set(retiring)
+        try:
+            with pytest.raises(MonitorHandoff) as raised:
+                await finish_on_peer(db_session, flow, execution, fake)
+            assert raised.value.reference == SESSION
+        finally:
+            worker_retiring.reset(token)
+        db_session.refresh(execution)
+        assert execution.status == "RUNNING"
+        assert execution.agent_session_reference == SESSION
+        fake.stop.assert_not_awaited()
+        fake.cleanup.assert_not_awaited()
+        fake.aclose.assert_not_awaited()
+    fake.get_status.return_value = AgentStatus.SUCCEEDED
+    stored = await finish_on_peer(db_session, flow, execution, fake)
+    assert stored.status == "SUCCEEDED"
+    assert stored.result == answer
+    fake.cleanup.assert_awaited_once()

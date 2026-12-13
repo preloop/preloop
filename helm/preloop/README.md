@@ -309,12 +309,14 @@ runners is bounded by that runner's own concurrency.
 
 The dedicated flow pool rolls one replacement at a time with zero unavailable
 replicas. Its readiness file appears after JetStream subscription. SIGTERM
-stops admission and leaves active monitors and heartbeats running for up to
-`flowExecution.drainSeconds` (default 86700, at least `maxWaitSeconds` plus
-60 seconds). The worker exits when its last handler finishes. Allow capacity
-for terminating pods and their database connections alongside the new pool.
-Kubernetes termination grace includes at least another 90 seconds to hand
-remaining claims to a peer. A forced delete or node loss bypasses this drain.
+stops admission and hands active monitors to peers at their next poll wait.
+The agent continues running. `flowExecution.drainSeconds` (default 180) gives
+launch and finalization time to finish independently of flow timeouts.
+Outside Helm, set `FLOW_EXECUTION_DRAIN_SECONDS` explicitly. Its default
+of zero cancels handlers immediately.
+Allow capacity for terminating pods and database connections alongside the
+new pool. Kubernetes termination grace reserves at least another 90 seconds
+to release and redispatch remaining claims. A forced delete or node loss bypasses this drain.
 
 Upgrade the first time with the old pool idle and new dispatch paused. Apply
 only backward-compatible migrations during rolling upgrades. Wait for old
