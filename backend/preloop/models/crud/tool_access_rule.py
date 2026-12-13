@@ -70,7 +70,7 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
         )
         if enabled_only:
             query = query.filter(self.model.is_enabled.is_(True))
-        return query.order_by(self.model.priority.asc()).all()
+        return query.order_by(self.model.priority.asc(), self.model.id).all()
 
     def find_active_duplicate(
         self,
@@ -152,7 +152,7 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
         )
         if action:
             query = query.filter(self.model.action == action)
-        return query.order_by(self.model.priority.asc()).first()
+        return query.order_by(self.model.priority.asc(), self.model.id).first()
 
     def get_multi_by_account(
         self,
@@ -172,7 +172,7 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
         return (
             db.query(self.model)
             .filter(self.model.account_id == account_id)
-            .order_by(self.model.priority.asc())
+            .order_by(self.model.priority.asc(), self.model.id)
             .all()
         )
 
@@ -225,6 +225,34 @@ class CRUDToolAccessRule(CRUDBase[ToolAccessRule]):
             )
         db.flush()
         return len(missing), updated
+
+    def reorder(
+        self,
+        db: Session,
+        *,
+        config_id: UUID,
+        account_id: UUID,
+        previous: list[UUID],
+        ordered: list[UUID],
+    ) -> None:
+        """Save the reviewed permutation under the caller's configuration lock.
+
+        Raises:
+            ValueError: The reviewed order is stale or the new order is incomplete.
+        """
+        rules = self.get_multi_by_config(
+            db, config_id=str(config_id), account_id=str(account_id)
+        )
+        if [rule.id for rule in rules] != previous:
+            raise ValueError(
+                "The order changed. Review the current rules and try again."
+            )
+        if len(ordered) != len(previous) or set(ordered) != set(previous):
+            raise ValueError("The new order must include each rule exactly once.")
+        ranks = {rule_id: index for index, rule_id in enumerate(ordered)}
+        for rule in rules:
+            rule.priority = ranks[rule.id]
+        db.commit()
 
     def reserve_before_approval_rule(
         self,
@@ -458,5 +486,7 @@ async def get_multi_by_config_async(
     if enabled_only:
         query = query.where(ToolAccessRule.is_enabled.is_(True))
 
-    result = await db.execute(query.order_by(ToolAccessRule.priority.asc()))
+    result = await db.execute(
+        query.order_by(ToolAccessRule.priority.asc(), ToolAccessRule.id)
+    )
     return result.scalars().all()

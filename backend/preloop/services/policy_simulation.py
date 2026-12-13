@@ -16,9 +16,11 @@ from preloop.models.crud import (
     crud_tool_configuration,
 )
 from preloop.models.schemas.grant_introspection import GrantSample, IntrospectionConfig
+from preloop.services.approval_rule_context import SOURCE_TOOL_DEFAULT_WORKFLOW
 from preloop.services.grant_introspection import grant_denial_reason
 from preloop.services.model_content_policy import evaluate_model_io, load_model_io_rules
 from preloop.services.policy import load_policy_from_string
+from preloop.services.policy.loader import _detect_condition_type
 from preloop.services.policy_evaluator import (
     _also_matched_rule_ids,
     _evaluate_loaded_access_rules,
@@ -39,7 +41,7 @@ class DraftToolRule(BaseModel):
 
     action: Literal["allow", "deny", "require_approval"]
     condition_expression: str | None = Field(None, max_length=10000)
-    condition_type: Literal["simple", "cel"] = "simple"
+    condition_type: Literal["simple", "cel", "auto"] = "simple"
     description: str | None = Field(None, max_length=10000)
     is_enabled: bool = True
 
@@ -58,6 +60,8 @@ class PolicyEvaluationRequest(BaseModel):
     #: The stored rule the draft edits; it takes that rule's place. A draft
     #: without one is a new rule and goes last, where saving appends it.
     draft_rule_id: str | None = Field(None, max_length=64)
+    tool_configuration_id: UUID | None = None
+    draft_before_rule_id: UUID | None = None
     draft_yaml: str | None = Field(None, max_length=1000000)
     stored: bool = False
     model_target: Literal["model.request", "model.response"] = "model.request"
@@ -72,6 +76,12 @@ class PolicyEvaluationRequest(BaseModel):
             != 1
         ):
             raise ValueError("Provide exactly one of stored, draft_rule or draft_yaml")
+        if self.draft_before_rule_id and (
+            self.draft_rule_id
+            or not self.draft_with_stored_rules
+            or not self.draft_rule
+        ):
+            raise ValueError("An insertion point requires a new draft in stored order")
         return self
 
 
@@ -94,10 +104,14 @@ class PolicyEvaluationResponse(BaseModel):
     also_matched_rule_ids: list[str] = Field(default_factory=list)
     sensitive_data_decision: str | None = None
     model_decision: str | None = None
+    fallback_source: Literal["policy", "native"] | None = None
 
 
 def _place_draft_rule(
-    stored_rules: list[Any], draft_rules: list[Any], draft_rule_id: str | None
+    stored_rules: list[Any],
+    draft_rules: list[Any],
+    draft_rule_id: str | None,
+    before_id: UUID | None = None,
 ) -> list[Any]:
     """Put the draft where it will run once saved.
 
@@ -105,6 +119,11 @@ def _place_draft_rule(
     which is where saving puts it. A disabled draft (``draft_rules`` empty)
     removes the rule it edits, as saving it disabled would.
     """
+    if before_id is not None:
+        for index, rule in enumerate(stored_rules):
+            if str(rule.id) == str(before_id) and rule.is_enabled:
+                return stored_rules[:index] + draft_rules + stored_rules[index:]
+        raise ValueError("The original approval rule has changed.")
     placed: list[Any] = []
     replaced = False
     for rule in stored_rules:
@@ -179,22 +198,30 @@ async def simulate_policy(
     elif request.draft_rule is not None:
         config = models.ToolConfiguration(id=uuid4(), approval_workflow_id=None)
         if request.draft_rule.is_enabled:
+            draft = request.draft_rule.model_dump()
+            if draft["condition_type"] == "auto":
+                draft["condition_type"] = _detect_condition_type(
+                    draft["condition_expression"] or ""
+                )
             rules = [
                 models.ToolAccessRule(
                     id="draft-1",
                     priority=0,
                     approval_workflow_id=None,
-                    **request.draft_rule.model_dump(),
+                    **draft,
                 )
             ]
 
+    live_order = request.stored or bool(
+        request.draft_rule and request.draft_with_stored_rules
+    )
     sensitive_config = (
         policy.sensitive_data
         if policy
         else await run_in_threadpool(
             load_sensitive_data_config, db, account_id, strict=True
         )
-        if request.stored
+        if live_order
         else None
     )
     detector_config = detector_config_from(sensitive_config)
@@ -260,59 +287,78 @@ async def simulate_policy(
         if reason:
             return PolicyEvaluationResponse(decision="deny", description=reason)
 
-    if (
-        request.draft_rule is not None
-        and request.draft_with_stored_rules
-        and (request.server == "builtin" or server is not None)
-    ):
-        selected = await run_in_threadpool(
-            crud_tool_configuration.get_for_server,
-            db,
-            account_id=str(account_id),
-            tool_name=request.name,
-            mcp_server_id=str(server.id) if server is not None else None,
-        )
-        if len(selected) == 1:
-            stored_rules = await run_in_threadpool(
-                crud_tool_access_rule.get_multi_by_config,
+    source = "mcp" if server is not None else request.context.get("tool_source")
+    if live_order:
+        if request.tool_configuration_id is not None:
+            config = await run_in_threadpool(
+                crud_tool_configuration.get,
                 db,
-                config_id=str(selected[0].id),
+                id=request.tool_configuration_id,
                 account_id=str(account_id),
-                enabled_only=False,
             )
-            # All rules, so an edited rule that is disabled today is still
-            # found at its place; disabled ones are dropped after placing.
-            rules = [
-                rule
-                for rule in _place_draft_rule(
-                    stored_rules, rules, request.draft_rule_id
+            if (
+                not config
+                or config.tool_name != request.name
+                or (source and config.tool_source != source)
+                or (str(config.mcp_server_id or "") != str(server.id if server else ""))
+            ):
+                raise ValueError("Tool configuration does not match this tool")
+        else:
+            selected = (
+                await run_in_threadpool(
+                    crud_tool_configuration.get_for_server,
+                    db,
+                    account_id=str(account_id),
+                    tool_name=request.name,
+                    mcp_server_id=str(server.id) if server else None,
+                    **({"tool_source": "agent"} if source == "agent" else {}),
                 )
-                if rule.is_enabled is not False
-            ]
-            config = selected[0]
-
-    if request.stored:
-        # Select the exact server's configuration rather than the first same-name tool.
-        selected = (
-            await run_in_threadpool(
-                crud_tool_configuration.get_for_server,
-                db,
-                account_id=str(account_id),
-                tool_name=request.name,
-                mcp_server_id=str(server.id) if server is not None else None,
+                if request.server == "builtin" or server is not None
+                else []
             )
-            if request.server == "builtin" or server is not None
-            else []
-        )
-        if len(selected) > 1:
-            raise ValueError(
-                "Stored tool configuration is ambiguous for this server and name"
-            )
-        if selected and selected[0].is_enabled is False:
+            if len(selected) > 1:
+                raise ValueError(
+                    "Stored tool configuration is ambiguous for this server and name"
+                )
+            config = selected[0] if selected else None
+        if config is not None and config.is_enabled is False:
             return PolicyEvaluationResponse(
                 decision="deny", description="Stored tool is disabled"
             )
-        # The API dependency supplies a sync Session; use sync CRUD throughout.
+
+        preview = None
+        if request.draft_rule:
+            stored_rules = (
+                await run_in_threadpool(
+                    crud_tool_access_rule.get_multi_by_config,
+                    db,
+                    config_id=str(config.id),
+                    account_id=str(account_id),
+                    enabled_only=False,
+                )
+                if config
+                else []
+            )
+            rules = [
+                rule
+                for rule in _place_draft_rule(
+                    stored_rules,
+                    rules,
+                    request.draft_rule_id,
+                    request.draft_before_rule_id,
+                )
+                if rule.is_enabled is not False
+            ]
+            preview = (
+                config
+                or models.ToolConfiguration(
+                    id=uuid4(),
+                    tool_name=request.name,
+                    tool_source=source or "builtin",
+                    approval_workflow_id=None,
+                ),
+                rules,
+            )
         decision = await run_in_threadpool(
             evaluate_policy,
             db,
@@ -320,13 +366,16 @@ async def simulate_policy(
             tool_args=request.args,
             account_id=account_id,
             user_id=user_id,
-            tool_configuration_id=selected[0].id if selected else None,
-            resolve_tool_configuration=bool(selected),
+            tool_configuration_id=config.id if config is not None else None,
+            resolve_tool_configuration=config is not None,
             subject_context=request.context,
             server_name=request.server,
             extra_bindings=bindings or None,
             record=False,
             trace=trace,
+            **({"tool_source": source} if source else {}),
+            **({"mcp_server_id": server.id} if server else {}),
+            **({"preview_rules": preview} if preview is not None else {}),
         )
     else:
         from preloop.services.code_call_profiles import (
@@ -376,11 +425,23 @@ async def simulate_policy(
         also_matched_rule_ids=getattr(decision, "also_matched_rule_ids", also),
         sensitive_data_decision=sensitive.action,
     )
+    if (
+        live_order
+        and not matched
+        and (
+            not getattr(decision, "matched", True)
+            or getattr(decision, "source", None) == SOURCE_TOOL_DEFAULT_WORKFLOW
+        )
+    ):
+        result.fallback_source = (
+            "native" if source == "agent" and not decision.matched else "policy"
+        )
     # Blocking sensitive-data decisions precede ordinary access rules; notify/redact
     # proceed and do not override an access-rule deny or approval.
     if sensitive.action in {"deny", "require_approval"} or (
         result.decision == "allow" and sensitive.action in {"notify", "redact"}
     ):
+        result.fallback_source = None
         result.decision = sensitive.action
         result.matched_rule = sensitive.rule.id if sensitive.rule else None
         result.description = (
@@ -421,5 +482,6 @@ async def simulate_policy(
         )
         result.model_decision = model.action
         if result.decision in {"allow", "notify", "redact"} and model.action != "allow":
+            result.fallback_source = None
             result.decision, result.matched_rule = model.action, model.rule_id
     return result
