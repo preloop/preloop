@@ -309,7 +309,9 @@ preloop agents permission-hook --source codex_cli --hook-event PreToolUse --cred
 ```
 
 Use a regular file owned by the account running the hook, with mode 0600
-on Linux and macOS. The file must contain the matching `source`, a `token`,
+on Linux and macOS. On Windows, the current user must own the file and its
+access list may grant access only to that user, SYSTEM and local Administrators.
+The file must contain the matching `source`, a `token`,
 and an explicit HTTPS `base_url` (HTTP is accepted for loopback only).
 Keep it outside the checkout. The command line should contain only the
 path, never the token. Check the command after regenerating hooks.
@@ -342,7 +344,8 @@ To change the TLS budget for a single profile, add
 `"tls_handshake_timeout_seconds": 15` to its private `permission_hook.json`.
 Use a positive whole number of seconds. For a temporary override, append
 `--tls-handshake-timeout 15s` to the permission hook command. This positive
-Go duration takes precedence over the file. Neither option changes
+Go duration takes precedence over the file. Refreshing credentials keeps
+valid settings and clears invalid timeouts. Neither option changes
 `timeout_seconds` or extends the overall HTTP or host deadline. A longer
 handshake leaves less time for a human decision.
 

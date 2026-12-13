@@ -3,6 +3,7 @@ package cmd
 import (
 	"bufio"
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -249,5 +250,50 @@ func TestUpdateOfferDeclinedServiceNotReinstalled(t *testing.T) {
 	}
 	if *calls != 0 || strings.Contains(out.String(), "remote control") || !strings.Contains(out.String(), "--no-agent-control") {
 		t.Fatalf("calls=%d out=%q", *calls, out.String())
+	}
+}
+
+func TestExplicitSidecarEnableUpdatesControlChoice(t *testing.T) {
+	a := prepareUpdateOffer(t, "Codex CLI")
+	a.ConfigPath = defaultCodexConfigPath()
+	if err := os.MkdirAll(filepath.Dir(a.ConfigPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(a.ConfigPath, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := setOnboardingCapabilityDeclined(a, "control", true); err != nil {
+		t.Fatal(err)
+	}
+	old := agentControlSidecarServiceInstaller
+	t.Cleanup(func() { agentControlSidecarServiceInstaller = old })
+	installErr := errAgentControlSidecarServiceUnsupported
+	agentControlSidecarServiceInstaller = func(agentControlSidecarSpec, io.Writer) error { return installErr }
+	spec := codexAgentControlSidecarSpec()
+	cmd := &cobra.Command{}
+	if err := runAgentControlSidecarEnable(spec, cmd, nil); err == nil || !declinedOnboardingCapability(a, "control") {
+		t.Fatal("failed enable must preserve opt-out")
+	}
+	installErr = nil
+	if err := runAgentControlSidecarEnable(spec, cmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	if declinedOnboardingCapability(a, "control") {
+		t.Fatal("explicit enable did not restore maintenance")
+	}
+}
+
+func TestUpdateSidecarWithoutServiceManager(t *testing.T) {
+	testenv.SetTempHome(t)
+	spec := codexAgentControlSidecarSpec()
+	if !sidecarRepairNeeded(spec, "") {
+		t.Fatal("missing plugin")
+	}
+	for _, v := range []string{"0.0.1", runtimePins[spec.PackageName]} {
+		dir := packageDir(filepath.Join(runtimePrefix(spec.Command), v), spec.PackageName)
+		writeRuntimeFixture(t, dir, spec.PackageName, v, "dist/index.js")
+		if sidecarRepairNeeded(spec, "") != (v == "0.0.1") {
+			t.Fatalf("wrong repair decision for %s", v)
+		}
 	}
 }

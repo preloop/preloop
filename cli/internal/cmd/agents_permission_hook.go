@@ -519,7 +519,7 @@ func (route permissionRoute) resolvePermissionDecision(source string, raw []byte
 	deadline := permissionHookDeadline(cred)
 	if route.tlsTimeout == 0 && cred.TLSHandshakeTimeoutSeconds != nil {
 		seconds := *cred.TLSHandshakeTimeoutSeconds
-		if seconds <= 0 || int64(seconds) > int64((1<<63-1)/time.Second) {
+		if !validTLSSeconds(seconds) {
 			return failureDecision(source, false, "invalid tls_handshake_timeout_seconds in permission hook credential")
 		}
 		route.tlsTimeout = time.Duration(seconds) * time.Second

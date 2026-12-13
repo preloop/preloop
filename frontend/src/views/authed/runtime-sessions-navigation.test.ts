@@ -253,29 +253,31 @@ describe('Session route navigation', () => {
   });
   it('accepts a pinned account row only for the selected session', async () => {
     await router.render('/console/runtime-sessions?sessionId=child-session', {
-      history: 'replace',
+      history: 'push',
     });
     await expectSession('Review the changes');
     const view = outlet.firstElementChild as RuntimeSessionsView;
     const root = view.shadowRoot!;
     const observer = root.querySelector('preloop-session-observer')!;
-    // Simulate the reader resolving a selection independently of the list.
-    (view as any).sessions = { items: [], total: 0 };
-    const notify = (id: string) =>
+    expect(api.callsTo('/api/v1/runtime-sessions')).to.have.length(0);
+    const notify = (id: string, run: string) =>
       observer.dispatchEvent(
         new CustomEvent('pinned-session-loaded', {
-          detail: { ...sessions[0], id, flow_execution_id: 'run-1' },
+          detail: { ...sessions[0], id, flow_execution_id: run },
         })
       );
-    notify('other');
+    const runLink = () =>
+      root
+        .querySelector('run-investigation')
+        ?.shadowRoot?.querySelector('a[href*="executions/"]')
+        ?.getAttribute('href');
+    notify('child-session', 'run-1');
+    await waitUntil(() => !!runLink());
+    const expected = '/console/flows/executions/run-1?sessionId=child-session';
+    expect(runLink()).to.equal(expected);
+    // A late response for another session must not displace the pinned row.
+    notify('other', 'run-2');
     await view.updateComplete;
-    expect(root.querySelector('run-investigation')).to.be.null;
-    notify('child-session');
-    await waitUntil(
-      () =>
-        !!root
-          .querySelector('run-investigation')
-          ?.shadowRoot?.querySelector('a[href*="executions/run-1"]')
-    );
+    expect(runLink()).to.equal(expected);
   });
 });

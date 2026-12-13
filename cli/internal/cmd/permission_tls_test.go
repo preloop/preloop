@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -215,4 +217,18 @@ func TestPermissionHookTLSOptions(t *testing.T) {
 	set(0)
 	run("", false)
 	run("3s", true)
+	for _, invalid := range []int{0, -1, int(^uint(0) >> 1)} {
+		if invalid > 0 && int64(invalid) <= int64((1<<63-1)/time.Second) {
+			continue
+		}
+		set(invalid)
+		if err := writePermissionHookCredential(agent, permissionSourceCodexCLI, server.URL, "agt_new", 300, nil, ""); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(path)
+		var refreshed permissionHookCredential
+		if err != nil || json.Unmarshal(raw, &refreshed) != nil || refreshed.TLSHandshakeTimeoutSeconds != nil {
+			t.Fatalf("refresh preserved invalid TLS setting %d", invalid)
+		}
+	}
 }

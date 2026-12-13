@@ -488,9 +488,19 @@ func runAgentControlSidecarEnable(spec agentControlSidecarSpec, cmd *cobra.Comma
 		// The unit file is written; a re-enable of an already loaded service
 		// can fail here too, so warn instead of failing the command.
 		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %v\n", err) //nolint:errcheck
-		return nil
+	} else if err != nil {
+		return err
 	}
-	return err
+	// Explicit enable supersedes --no-sidecar or a declined update offer.
+	// Automatic service repairs must not change the user's choice.
+	agents, err := discoverAgentsWithAuth(io.Discard, false, false)
+	if err != nil {
+		return fmt.Errorf("sidecar installed but could not discover agent: %w", err)
+	}
+	if agent := sidecarUpdateAgent(spec, agents); agent.Name != "" {
+		return setOnboardingCapabilityDeclined(agent, "control", false)
+	}
+	return nil
 }
 
 // errAgentControlSidecarServiceStart marks a service file that was written

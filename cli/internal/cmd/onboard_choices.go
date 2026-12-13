@@ -77,7 +77,11 @@ func (r *onboardRun) rememberOnboardingChoices(agent AgentConfig) {
 			fmt.Fprintf(r.output, "Warning: could not save %s preference for %s: %v\n", capability, agent.Name, err)
 		}
 	}
-	if r.sel.levelChosen {
+	// A confirmed fallback belongs to this agent, even when the run
+	// accepted the default level and other agents kept model routing.
+	if r.sel.withoutModel[onboardAgentID(agent)] {
+		save("full", true)
+	} else if r.sel.levelChosen {
 		save("full", !r.sel.Full || !r.sel.ModelRouting)
 	}
 	if r.sel.Approvals != nil && (r.sel.approvalsChosen || r.sel.levelChosen && *r.sel.Approvals) && isApprovalHookSupportedAgent(agent) {

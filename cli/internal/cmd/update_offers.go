@@ -118,16 +118,20 @@ func updateSidecarMissing(agent AgentConfig) bool {
 		if !sidecarMatchesAgent(spec, agent) {
 			continue
 		}
-		if agentControlSidecarServiceFile(spec) == "" {
-			return false
-		}
-		if _, err := os.Stat(agentControlSidecarServiceFile(spec)); err != nil || !codexSidecarRunning(spec) {
-			return true
-		}
-		pkg, err := managedRuntimePackage(spec.Command, spec.PackageName)
-		return err != nil || newerPlugin(runtimePins[spec.PackageName], pkg.version)
+		return sidecarRepairNeeded(spec, agentControlSidecarServiceFile(spec))
 	}
 	return false
+}
+
+func sidecarRepairNeeded(spec agentControlSidecarSpec, serviceFile string) bool {
+	// Windows uses the plugin directly without a managed service.
+	if serviceFile != "" {
+		if _, err := os.Stat(serviceFile); err != nil || !codexSidecarRunning(spec) {
+			return true
+		}
+	}
+	pkg, err := managedRuntimePackage(spec.Command, spec.PackageName)
+	return err != nil || newerPlugin(runtimePins[spec.PackageName], pkg.version)
 }
 
 func (offer updateOffer) command() string {

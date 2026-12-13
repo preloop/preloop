@@ -47,7 +47,7 @@ func pinnedPermissionRoute(path, source string) (permissionRoute, error) {
 	}
 	defer file.Close()
 	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || !privateHookFile(info) {
+	if err != nil || !info.Mode().IsRegular() || !privateHookFile(file, info) {
 		return permissionRoute{}, fmt.Errorf("--credential-file must be a private regular file owned by the current user")
 	}
 	const limit = 1 << 20
@@ -67,4 +67,9 @@ func pinnedPermissionRoute(path, source string) (permissionRoute, error) {
 	}
 	key := sha256.Sum256([]byte(path + "\x00" + cred.BaseURL + "\x00" + cred.Token))
 	return permissionRoute{pinned: &cred, spoolDir: fmt.Sprintf("%x", key[:16])}, nil
+}
+
+// validTLSSeconds also guards the conversion to time.Duration against overflow.
+func validTLSSeconds(seconds int) bool {
+	return seconds > 0 && int64(seconds) <= int64((1<<63-1)/time.Second)
 }

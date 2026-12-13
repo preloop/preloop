@@ -117,3 +117,38 @@ func TestOnboardingChoicesLeaveUnsupportedFeaturesUndecided(t *testing.T) {
 		t.Fatal("offboarding should not decide a control feature unsupported by this agent")
 	}
 }
+
+func TestOnboardingChoicesModelFallbackPerAgent(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		agents := threeAgents()[:2]
+		sel := testSelection("full")
+		sel.levelChosen = explicit
+		fake := newFakeOnboardRun(t, agents, sel, "y\ny\n", false)
+		fake.run.runnerInstalled = true
+		plan := fake.run.planAgent
+		fake.run.planAgent = func(agent AgentConfig, opts managedEnrollmentOptions) (*enrollmentPlanState, error) {
+			if agent.Name == agents[1].Name && !opts.NoModelRouting {
+				return nil, modelLoginError{errors.New("unavailable model login")}
+			}
+			return plan(agent, opts)
+		}
+		if err := fake.run.execute(); err != nil {
+			t.Fatal(err)
+		}
+		agent := agents[1]
+		opts := fake.appliedOpts[agent.Name]
+		if !opts.NoModelRouting || opts.Level != "native" || fake.appliedOpts[agents[0].Name].NoModelRouting {
+			t.Fatal("fallback applied to the wrong agent")
+		}
+		if err := saveLocalEnrollmentState(&localEnrollmentState{
+			AgentName: agent.Name, ConfigPath: agent.ConfigPath, Level: opts.Level,
+			ModelRoutingDisabled: opts.NoModelRouting,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		offer := updateAgentOffer(agent, updateTestInstance, true)
+		if !declinedOnboardingCapability(agent, "full") || declinedOnboardingCapability(agents[0], "full") || offer.selection.ModelRouting || !containsString(offer.missing, "approvals") {
+			t.Fatalf("explicit level %v: update lost the per-agent choice: %+v", explicit, offer)
+		}
+	}
+}
