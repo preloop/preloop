@@ -87,6 +87,22 @@ export class ApiKeyView extends LitElement {
         height: 50vh;
       }
 
+      .revocation {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-medium);
+        padding: var(--sl-spacing-large);
+        border: 1px solid var(--sl-color-danger-300);
+        border-radius: var(--sl-border-radius-medium);
+      }
+      .revocation div {
+        flex: 1 1 20rem;
+      }
+      .revocation h2 {
+        margin: 0 0 var(--sl-spacing-x-small);
+      }
+
       .layout {
         display: grid;
         grid-template-columns: 1fr;
@@ -694,10 +710,6 @@ export class ApiKeyView extends LitElement {
     const displayName = apiKeyDisplayName(this.apiKey.name);
     return html`
       <div class="container">
-        <!-- view-header takes headerText, and its slots are top / title-prefix
-             / main-column / meta / description. Passing title, backUrl and
-             backLabel rendered an empty band with no title, no way back and no
-             Revoke button. -->
         <view-header headerText=${displayName.name}>
           ${
             displayName.fullId
@@ -715,20 +727,6 @@ export class ApiKeyView extends LitElement {
               Back to API keys
             </sl-button>
           </div>
-          ${
-            this.isRetired()
-              ? nothing
-              : html`<div slot="main-column">
-                  <sl-button
-                    variant="danger"
-                    outline
-                    @click=${this.handleRevoke}
-                  >
-                    <sl-icon slot="prefix" name="trash"></sl-icon>
-                    Revoke key
-                  </sl-button>
-                </div>`
-          }
         </view-header>
 
         ${
@@ -920,6 +918,23 @@ export class ApiKeyView extends LitElement {
             </sl-card>
           </div>
         </div>
+        ${
+          this.isRetired()
+            ? nothing
+            : html`<section class="revocation" aria-labelledby="revoke-title">
+                <div>
+                  <h2 class="section-header" id="revoke-title">
+                    Revoke API key
+                  </h2>
+                  Requests using this key will fail immediately. Revocation is
+                  permanent.
+                </div>
+                <sl-button variant="danger" outline @click=${this.handleRevoke}>
+                  <sl-icon slot="prefix" name="trash"></sl-icon>
+                  Revoke key
+                </sl-button>
+              </section>`
+        }
       </div>
     `;
   }
