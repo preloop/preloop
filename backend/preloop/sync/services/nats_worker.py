@@ -104,9 +104,12 @@ class PreloopSyncNatsWorker:
         # When False, stop fetching new JetStream messages (deploy drain).
         self._accepting = True
         self._ready_file = os.environ.get("FLOW_WORKER_READY_FILE")
-        self._drain_seconds = max(
-            0, int(os.environ.get("FLOW_EXECUTION_DRAIN_SECONDS", "0"))
-        )
+        drain = os.getenv("FLOW_EXECUTION_DRAIN_SECONDS", "").strip() or "0"
+        if not drain.isascii() or not drain.isdecimal():
+            raise ValueError(
+                "FLOW_EXECUTION_DRAIN_SECONDS must be a non-negative integer"
+            )
+        self._drain_seconds = int(drain)
         self._inflight: Set[asyncio.Task] = set()
         self._run_slots: Optional[asyncio.Semaphore] = None
         self._reclaim_task: Optional[asyncio.Task] = None
@@ -539,7 +542,14 @@ class PreloopSyncNatsWorker:
         # No worker should displace its predecessor until every configured
         # JetStream consumer has been created and subscribed successfully.
         if self._ready_file and self._accepting:
-            Path(self._ready_file).touch()
+            marker = Path(self._ready_file)
+            try:
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.touch()
+            except OSError as exc:
+                raise RuntimeError(
+                    f"Cannot create FLOW_WORKER_READY_FILE at {marker}"
+                ) from exc
         await asyncio.gather(*self._pull_tasks)
 
     async def _process_pull_messages(self, sub, handler):

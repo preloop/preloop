@@ -220,13 +220,33 @@ def test_shard_needs_reports_go_per_group(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
     plan = tmp_path / "plan.json"
-    plan.write_text(json.dumps({"shards": [{"go": False}, {"go": True}, {}]}))
+    plan.write_text(
+        json.dumps(
+            {
+                "shards": [
+                    {
+                        "go": False,
+                        "files": ["backend/tests/sync/test_jetstream_rollout.py"],
+                    },
+                    {"go": True},
+                    {},
+                ]
+            }
+        )
+    )
     output = tmp_path / "out"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     for group in (1, 2, 3):
         args = argparse.Namespace(plan=plan, group=group)
         assert sharding.command_shard_needs(args) == 0
-    assert output.read_text().splitlines() == ["go=false", "go=true", "go=true"]
+    assert output.read_text().splitlines() == [
+        "go=false",
+        "nats=true",
+        "go=true",
+        "nats=false",
+        "go=true",
+        "nats=false",
+    ]
 
 
 # --- schema template -----------------------------------------------------

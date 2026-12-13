@@ -110,3 +110,12 @@ async def test_prefetch_returned_while_active_flow_drains(
     assert not monitor.done()
     active.set()
     await asyncio.wait_for(drain, 1)
+
+
+def test_drain_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FLOW_EXECUTION_DRAIN_SECONDS", "")
+    assert pool(1)._drain_seconds == 0
+    for value in ("invalid", "-1"):
+        monkeypatch.setenv("FLOW_EXECUTION_DRAIN_SECONDS", value)
+        with pytest.raises(ValueError, match="FLOW_EXECUTION_DRAIN_SECONDS"):
+            pool(1)

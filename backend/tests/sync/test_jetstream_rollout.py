@@ -18,6 +18,12 @@ async def test_live_pool_rollover(
 ) -> None:
     """An old worker holds its agent, the new one can claim fresh work."""
     binary = os.getenv("NATS_SERVER_BINARY") or shutil.which("nats-server")
+    if (
+        not binary
+        and os.getenv("GITHUB_ACTIONS") == "true"
+        and os.getenv("PRELOOP_CI_SHARD")
+    ):
+        pytest.fail("The backend shard must provision nats-server")
     if not binary:
         pytest.skip("local nats-server required")
     broker = await asyncio.create_subprocess_exec(
@@ -63,7 +69,7 @@ async def test_live_pool_rollover(
     listeners = []
 
     async def start(index: int) -> nats_worker.PreloopSyncNatsWorker:
-        marker = tmp_path / f"ready-{index}"
+        marker = tmp_path / "markers" / f"ready-{index}"
         monkeypatch.setenv("FLOW_WORKER_READY_FILE", str(marker))
         worker = nats_worker.PreloopSyncNatsWorker(
             url, "fixture", tasks_allowlist=["execute_flow", "resume_flow_execution"]
@@ -91,7 +97,7 @@ async def test_live_pool_rollover(
             await entered.wait()
             new = await start(2)
             draining = asyncio.create_task(old.begin_drain())
-            while (tmp_path / "ready-1").exists():
+            while (tmp_path / "markers" / "ready-1").exists():
                 await asyncio.sleep(0.01)
             await submit(new, "new")
             await fresh.wait()

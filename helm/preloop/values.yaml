@@ -104,9 +104,9 @@ flowExecution:
   # handful of times an hour instead of on every pass.
   redispatchBackoffMaxSeconds: 900
   # Cover the maximum per-flow deadline plus runtime teardown. Idle pods
-  # exit immediately. Lower values opt into earlier monitor handoff.
+  # exit immediately. Effective drain is at least maxWaitSeconds + 60.
   drainSeconds: 86700
-  # Leave at least 90s after drain for claim release and redistribution.
+  # Grace is raised to at least the effective drain + 90s for handoff.
   terminationGracePeriodSeconds: 86790
   # How many hosted-agent monitors one flow-execution worker process may
   # babysit at once. The loop is wait-bound (poll/heartbeat/logs); this is a
