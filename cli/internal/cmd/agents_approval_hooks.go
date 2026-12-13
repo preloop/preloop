@@ -1107,6 +1107,14 @@ func writePermissionHookCredential(
 		WorkspaceRoot:     workspaceRoot,
 		SafeReadAutoAllow: &safeReadAutoAllow,
 	}
+	// A credential refresh must preserve this profile's connection budget.
+	if data, readErr := os.ReadFile(path); readErr == nil {
+		var existing permissionHookCredential
+		if json.Unmarshal(data, &existing) == nil && existing.Source == source &&
+			existing.TLSHandshakeTimeoutSeconds != nil && validTLSSeconds(*existing.TLSHandshakeTimeoutSeconds) {
+			cred.TLSHandshakeTimeoutSeconds = existing.TLSHandshakeTimeoutSeconds
+		}
+	}
 	data, err := json.MarshalIndent(cred, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to encode permission hook credential: %w", err)

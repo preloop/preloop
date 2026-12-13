@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Permission hooks now block on dial, TLS and response timeouts even with
+  `--fail-open`. A stalled TLS handshake gets one retry before submission
+  within the original deadline. Adjust `--tls-handshake-timeout` if needed.
+  Hooks using `--credential-file` always fail closed.
+
 ### Fixed
 
 - Streamed replies from runner-routed local models no longer pay a full
