@@ -250,6 +250,7 @@ func init() {
 		"",
 		"agent source: claude_code, codex_cli, cursor, copilot_cli, or devin_cli",
 	)
+	agentsPermissionHookCmd.Flags().String("credential-file", "", "use only this absolute path to a private permission_hook.json for this source")
 	agentsPermissionHookCmd.Flags().Bool("require-flow-credential", false, "require execution-scoped flow credentials and fail closed")
 	agentsPermissionHookCmd.Flags().String("hook-event", "", "Codex event: PreToolUse or PermissionRequest (default PermissionRequest)")
 	agentsPermissionHookCmd.Flags().Bool(
@@ -279,7 +280,21 @@ func runAgentsPermissionHook(cmd *cobra.Command, args []string) error {
 	// Codex and Claude Code refresh their subscription logins on their own.
 	// Reconcile the local bundle with Preloop's copy before deciding. A sync
 	// error is logged once and does not change this decision or the stamp.
-	subscriptionNotice := maybeSyncSubscriptionOAuthFromHook(source, false)
+	var route permissionRoute
+	var routeErr error
+	var subscriptionNotice string
+	if cmd.Flags().Changed("credential-file") {
+		route, routeErr = pinnedPermissionRoute(mustFlagString(cmd, "credential-file"), source)
+		failOpen = false
+	} else {
+		subscriptionNotice = maybeSyncSubscriptionOAuthFromHook(source, false)
+	}
+	decide := func(raw []byte) hookDecision {
+		if routeErr != nil {
+			return failureDecision(source, false, routeErr.Error())
+		}
+		return route.resolvePermissionDecision(source, raw, failOpen)
+	}
 	// The event is needed to route an operator note: Cursor serves all three
 	// of its hooks from one command, so only the payload names the event.
 	var eventRaw []byte
@@ -307,7 +322,9 @@ func runAgentsPermissionHook(cmd *cobra.Command, args []string) error {
 				decision.OperatorNote = strings.TrimSpace(decision.OperatorNote + "\n\n" + block)
 			}
 		}
-		decision = applyOperatorNoteDelivery(decision, source, event, eventRaw)
+		if routeErr == nil {
+			decision = route.applyOperatorNoteDelivery(decision, source, event, eventRaw)
+		}
 		var writeErr error
 		if source == permissionSourceCodexCLI && hookEvent == "PreToolUse" {
 			writeErr = writeCodexPreToolUseDecision(cmd.OutOrStdout(), decision)
@@ -315,7 +332,7 @@ func runAgentsPermissionHook(cmd *cobra.Command, args []string) error {
 			writeErr = writeHookDecision(cmd.OutOrStdout(), source, decision)
 		}
 		if writeErr == nil && decision.OperatorNote != "" {
-			sendNoteReceipt(source, hookEventSessionID(eventRaw), decision.OperatorNote, "")
+			route.sendNoteReceipt(source, hookEventSessionID(eventRaw), decision.OperatorNote, "")
 		}
 		return writeErr
 	}
@@ -331,7 +348,7 @@ func runAgentsPermissionHook(cmd *cobra.Command, args []string) error {
 			if name == "" {
 				return nil
 			}
-			return writePromptExpansionDecision(cmd.OutOrStdout(), resolvePermissionDecision(source, raw, failOpen))
+			return writePromptExpansionDecision(cmd.OutOrStdout(), decide(raw))
 		}
 	}
 	if source == permissionSourceCodexCLI {
@@ -355,7 +372,7 @@ func runAgentsPermissionHook(cmd *cobra.Command, args []string) error {
 		}
 		eventRaw = raw
 	}
-	return writeDecision(resolvePermissionDecision(source, raw, failOpen))
+	return writeDecision(decide(raw))
 }
 
 func mustFlagString(cmd *cobra.Command, name string) string {
@@ -406,6 +423,10 @@ func envTruthy(value string) bool {
 // it returns the configured safe default (deny, or allow when --fail-open),
 // except that local deny remains terminal without a network request.
 func resolvePermissionDecision(source string, raw []byte, failOpen bool) hookDecision {
+	return (permissionRoute{}).resolvePermissionDecision(source, raw, failOpen)
+}
+
+func (route permissionRoute) resolvePermissionDecision(source string, raw []byte, failOpen bool) hookDecision {
 	if os.Getenv("PRELOOP_FLOW_CREDENTIAL_REQUIRED") == "1" {
 		failOpen = false
 	}
@@ -421,13 +442,14 @@ func resolvePermissionDecision(source string, raw []byte, failOpen bool) hookDec
 		}
 	}
 
-	// A local pause defers to the agent's own permission handling without
-	// calling Preloop, so an unavailable approval service does not block work.
-	if decision, paused := pausedPermissionDecision(source); paused {
-		return decision
+	// Ambient pauses, spawn registration and subscription sync belong to
+	// the default enrollment. They must not affect a separate profile.
+	if route.pinned == nil {
+		if decision, paused := pausedPermissionDecision(source); paused {
+			return decision
+		}
+		registerSpawnFromPermissionHook(source, raw)
 	}
-
-	registerSpawnFromPermissionHook(source, raw)
 
 	// Cursor's preToolUse fires for every tool, including Shell and MCP tools
 	// that beforeShellExecution / beforeMCPExecution already gate. Answer the
@@ -446,7 +468,7 @@ func resolvePermissionDecision(source string, raw []byte, failOpen bool) hookDec
 		return failureDecision(source, false, "hook event did not identify a tool")
 	}
 
-	cred, err := resolvePermissionHookCredential(source)
+	cred, err := route.credential(source)
 	if err != nil || strings.TrimSpace(cred.Token) == "" {
 		if os.Getenv("PRELOOP_FLOW_CREDENTIAL_REQUIRED") == "1" {
 			return failureDecision(source, false, "Execution-scoped flow credential is unavailable")

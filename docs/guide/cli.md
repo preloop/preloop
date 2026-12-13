@@ -296,6 +296,31 @@ backup and removes Preloop hooks. The third clears enrollment state and
 archives the remote entry if it still exists, keeping account models and MCP
 servers. Reload Cursor after restoring its files.
 
+### Bind a permission hook to one profile
+
+By default, the permission hook selects the newest matching agent credential.
+For separate profiles using the same harness, append `--credential-file` and
+the absolute path of the intended profile's private `permission_hook.json` to
+its existing permission hook command. Keep the existing source and event flags.
+For example, a Codex PreToolUse hook could run
+
+```bash
+preloop agents permission-hook --source codex_cli --hook-event PreToolUse --credential-file /home/jane/.preloop/agents/desktop/permission_hook.json
+```
+
+Use a regular file owned by the account running the hook, with mode 0600
+on Linux and macOS. The file must contain the matching `source`, a `token`,
+and an explicit HTTPS `base_url` (HTTP is accepted for loopback only).
+Keep it outside the checkout. The command line should contain only the
+path, never the token. Check the command after regenerating hooks.
+
+A missing or invalid file denies the operation without trying other credentials.
+Pinned checks ignore ambient pauses and `--fail-open`, use separate operator
+note storage and receipts, and skip automatic subscription sync and spawn
+registration. The flag cannot replace a required flow credential.
+It applies only to the selected permission hook. Other hooks and agents keep
+their existing configuration.
+
 ### If approvals cannot reach Preloop
 
 When an approval hook cannot reach Preloop, every tool call is refused, or it waits until the hook gives up. The agent cannot run a tool, so it cannot repair the hook.
