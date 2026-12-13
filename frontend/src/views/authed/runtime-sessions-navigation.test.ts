@@ -253,14 +253,17 @@ describe('Session route navigation', () => {
   });
   it('accepts a pinned account row only for the selected session', async () => {
     await router.render('/console/runtime-sessions?sessionId=child-session', {
-      history: 'replace',
+      history: 'push',
     });
     await expectSession('Review the changes');
     const view = outlet.firstElementChild as RuntimeSessionsView;
     const root = view.shadowRoot!;
     const observer = root.querySelector('preloop-session-observer')!;
-    // Simulate the reader resolving a selection independently of the list.
-    (view as any).sessions = { items: [], total: 0 };
+    // The pinned reader already loaded the selected row without a run.
+    const runLink = () =>
+      root
+        .querySelector('run-investigation')
+        ?.shadowRoot?.querySelector('a[href*="executions/run-1"]');
     const notify = (id: string) =>
       observer.dispatchEvent(
         new CustomEvent('pinned-session-loaded', {
@@ -269,13 +272,11 @@ describe('Session route navigation', () => {
       );
     notify('other');
     await view.updateComplete;
-    expect(root.querySelector('run-investigation')).to.be.null;
+    expect(runLink()).to.be.null;
     notify('child-session');
-    await waitUntil(
-      () =>
-        !!root
-          .querySelector('run-investigation')
-          ?.shadowRoot?.querySelector('a[href*="executions/run-1"]')
-    );
+    await waitUntil(() => !!runLink());
+    notify('other');
+    await view.updateComplete;
+    expect(runLink()).to.exist;
   });
 });
