@@ -11,6 +11,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
+from preloop.utils.json_path import resolve_json_path
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.plugins.account_hooks import AuthorizationContext
 
@@ -733,25 +734,8 @@ class FlowTriggerService:
 
     @staticmethod
     def _resolve_json_path(payload: Any, path: str) -> Any:
-        """Resolve a dotted JSON path like ``attachments.0.title_link``.
-
-        Numeric segments index into lists; other segments index into dicts.
-        Returns None when any step is missing or the shape does not match.
-        """
-        current: Any = payload
-        for part in path.split("."):
-            if isinstance(current, list):
-                try:
-                    current = current[int(part)]
-                except (ValueError, IndexError):
-                    return None
-            elif isinstance(current, dict):
-                current = current.get(part)
-            else:
-                return None
-            if current is None:
-                return None
-        return current
+        """Resolve a dotted JSON path; see ``preloop.utils.json_path``."""
+        return resolve_json_path(payload, path)
 
     def _extract_webhook_resource_key(
         self, flow: Flow, payload: Dict[str, Any]

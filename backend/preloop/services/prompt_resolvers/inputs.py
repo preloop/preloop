@@ -5,18 +5,12 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from preloop.models.crud import crud_flow
+from preloop.utils.json_path import resolve_json_path
 
 from .base import PromptResolver, ResolverContext
 
 #: Longest string, in bytes, a mapped input may substitute inline.
 INLINE_INPUT_MAX_BYTES = 256
-
-
-def resolve_json_path(payload: Any, path: str) -> Any:
-    """Resolve a dotted path; numeric segments index lists, misses are None."""
-    from preloop.services.flow_trigger_service import FlowTriggerService
-
-    return FlowTriggerService._resolve_json_path(payload, path)
 
 
 def is_inline_input(value: Any) -> bool:

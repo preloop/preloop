@@ -166,9 +166,12 @@ it is a string or integer of at most 128 characters; otherwise, for the
 `timestamp` scheme, a hash of the signed bytes (which include `t`); for the
 `body` scheme, a hash of the body. A repeat gets `200` with the first
 execution and `"deduplicated": true, "replayed": true`, creates nothing, and
-writes one `flow_webhook_rejected` audit row with reason `replayed`. Two
-copies of one delivery that arrive at the same time also create one
-execution.
+writes one `flow_webhook_rejected` audit row with reason `replayed`. For the
+`timestamp` scheme and for deliveries with a `delivery_id_path` id, two copies
+of one delivery that arrive at the same time also create one execution: the
+database enforces it. For the `body` scheme without `delivery_id_path` this is
+best effort: two copies that arrive within the same instant can both start
+an execution.
 
 | Scheme | Same delivery sent again | Result |
 |---|---|---|
@@ -182,7 +185,12 @@ The last row is a limit of raw-body signatures: nothing in them tells a
 replay from a sender that repeats the same alert. Set `delivery_id_path` when
 the sender includes an event id, or use the `timestamp` scheme. Deliveries
 that are rejected (bad signature, `trigger_config` mismatch, disabled flow)
-are not remembered. Unsigned flows have no delivery key and behave as before.
+are not remembered. Neither is a delivery that was answered with an
+execution that was already running (the `deduplicated` response of commit or
+`dedupe_path` coalescing): only the delivery that started an execution is
+recorded, so sending the coalesced delivery again after that execution ends
+can start a new one, within the limits of the table above. Unsigned flows
+have no delivery key and behave as before.
 
 ## Named inputs
 

@@ -20,6 +20,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional
 
+from preloop.utils.json_path import resolve_json_path
 from preloop.services.event_webhooks.signing import (
     parse_signature_header,
     signed_payload,
@@ -55,24 +56,6 @@ class VerificationResult:
     delivery_key: Optional[str] = None
 
 
-def _resolve_path(payload: Any, path: str) -> Any:
-    """Resolve a dotted path; numeric segments index lists, misses are None."""
-    current = payload
-    for part in path.split("."):
-        if isinstance(current, list):
-            try:
-                current = current[int(part)]
-            except (ValueError, IndexError):
-                return None
-        elif isinstance(current, dict):
-            current = current.get(part)
-        else:
-            return None
-        if current is None:
-            return None
-    return current
-
-
 def derive_delivery_key(
     config: Mapping[str, Any], body: bytes, signed_bytes: bytes
 ) -> str:
@@ -95,7 +78,7 @@ def derive_delivery_key(
             payload = json.loads(body)
         except ValueError:
             payload = None
-        value = _resolve_path(payload, path)
+        value = resolve_json_path(payload, path)
         if isinstance(value, (str, int)) and not isinstance(value, bool):
             text = str(value)
             if 0 < len(text) <= MAX_DELIVERY_ID_LENGTH:
