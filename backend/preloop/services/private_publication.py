@@ -98,12 +98,10 @@ def _select_target(policy: dict[str, Any], message: dict[str, Any]) -> dict[str,
     raise PublicationError("Publication target is outside the authorized manifest")
 
 
-def persist_private_publication(
-    db: Session, flow: models.Flow, policy: IsolatedPublicationPolicy
-) -> None:
-    """Persist only trusted, secret-free policy before a private runner lease."""
-    if not policy.private or not _HEX64.fullmatch(policy.nonce):
-        raise PublicationError("Invalid private publication policy")
+def publication_policy_snapshot(
+    flow: models.Flow, policy: IsolatedPublicationPolicy
+) -> dict[str, Any]:
+    """Retain trusted destinations and checks without clone credentials."""
     snapshot = {
         key: getattr(policy, key)
         for key in (
@@ -132,6 +130,16 @@ def persist_private_publication(
     snapshot["verification_policy"] = policy.verification_policy.model_dump(mode="json")
     snapshot["flow_id"] = str(flow.id)
     snapshot["flow_fingerprint"] = flow_launch_fingerprint(flow)
+    return snapshot
+
+
+def persist_private_publication(
+    db: Session, flow: models.Flow, policy: IsolatedPublicationPolicy
+) -> None:
+    """Persist only trusted, secret-free policy before a private runner lease."""
+    if not policy.private or not _HEX64.fullmatch(policy.nonce):
+        raise PublicationError("Invalid private publication policy")
+    snapshot = publication_policy_snapshot(flow, policy)
     state = {
         "version": 1,
         "nonce": policy.nonce,
@@ -341,8 +349,6 @@ def load_private_monitoring_policy(
     execution: models.FlowExecution,
 ) -> IsolatedPublicationPolicy:
     """Recover monitoring without relaunch, replay, phase advance or credentials."""
-    from preloop.services.isolated_publication import IsolatedPublicationPolicy
-
     execution = crud_flow_execution.get(
         db, id=execution.id, account_id=str(flow.account_id), refresh=True
     )
@@ -353,6 +359,14 @@ def load_private_monitoring_policy(
     if saved["flow_id"] != str(flow.id) or saved["execution_id"] != str(execution.id):
         raise PublicationError("Private publication recovery binding mismatch")
     _authorized_flow(db, saved)
+    return restore_monitoring_policy(saved, private=True, nonce=state["nonce"])
+
+
+def restore_monitoring_policy(
+    saved: dict[str, Any], *, private: bool, nonce: str = ""
+) -> IsolatedPublicationPolicy:
+    """Rebuild the policy only after the caller validates live authority."""
+    from preloop.services.isolated_publication import IsolatedPublicationPolicy
     from preloop.services.multi_repo_publication import IsolatedPublicationTarget
 
     target_rows = _targets_from_policy_snapshot(saved)
@@ -398,8 +412,8 @@ def load_private_monitoring_policy(
             saved["verification_policy"]
         ),
         read_lease=None,
-        private=True,
-        nonce=state["nonce"],
+        private=private,
+        nonce=nonce,
         targets=restored_targets,
     )
 

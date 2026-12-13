@@ -92,18 +92,22 @@ chatWorker:
 # execute_flow / resume_flow_execution to JetStream instead of asyncio.create_task.
 flowExecution:
   workerEnabled: false
-  claimStaleSeconds: 120
+  # First upgrade from 120s requires an idle old pool and paused execute/resume
+  # consumers until legacy workers exit. Their 30s heartbeat exceeds this window.
+  claimStaleSeconds: 20
   # Periodic re-dispatch of stale/unclaimed actives (deploy handoff). One
   # replica runs the pass per interval: it is held under a database lease.
-  reclaimIntervalSeconds: 30
+  reclaimIntervalSeconds: 5
   # Longest gap the reaper leaves between two re-dispatches of the SAME
-  # execution. The gap doubles from reclaimIntervalSeconds (30s, 60s, 2m,
+  # execution. The gap doubles from reclaimIntervalSeconds (5s, 10s, 20s,
   # ...) up to this cap, so an execution nothing can claim is republished a
   # handful of times an hour instead of on every pass.
   redispatchBackoffMaxSeconds: 900
-  # Long enough to stop fetches, cancel in-flight monitors, and re-dispatch
-  # owned claims — not to wait for agent Jobs to finish.
-  terminationGracePeriodSeconds: 90
+  # Cover the maximum per-flow deadline plus runtime teardown. Idle pods
+  # exit immediately. Effective drain is at least maxWaitSeconds + 60.
+  drainSeconds: 86700
+  # Grace is raised to at least the effective drain + 90s for handoff.
+  terminationGracePeriodSeconds: 86790
   # How many hosted-agent monitors one flow-execution worker process may
   # babysit at once. The loop is wait-bound (poll/heartbeat/logs); this is a
   # semaphore, not "one NATS fetch equals one replica".

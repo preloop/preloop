@@ -307,7 +307,20 @@ through the generic worker 2+4 pool. `flowExecution.maxRunningPerAccount`
 hosted compute only: an execution assigned to one of the account's private
 runners is bounded by that runner's own concurrency.
 
-The stale-claim reaper (`flowExecution.reclaimIntervalSeconds`, default 30)
+The dedicated flow pool rolls one replacement at a time with zero unavailable
+replicas. Its readiness file appears after JetStream subscription. SIGTERM
+stops admission and leaves active monitors and heartbeats running for up to
+`flowExecution.drainSeconds` (default 86700, at least `maxWaitSeconds` plus
+60 seconds). The worker exits when its last handler finishes. Allow capacity
+for terminating pods and their database connections alongside the new pool.
+Kubernetes termination grace includes at least another 90 seconds to hand
+remaining claims to a peer. A forced delete or node loss bypasses this drain.
+
+Upgrade the first time with the old pool idle and new dispatch paused. Apply
+only backward-compatible migrations during rolling upgrades. Wait for old
+controllers to exit before removing columns or retiring runtime credentials.
+
+The stale-claim reaper (`flowExecution.reclaimIntervalSeconds`, default 5)
 runs on one replica per interval: the pass is held under a database lease,
 so replica count no longer multiplies the number of re-dispatches. An
 execution nobody claims is republished on a doubling delay up to

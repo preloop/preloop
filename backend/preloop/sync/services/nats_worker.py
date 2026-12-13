@@ -11,6 +11,7 @@ import logging
 import os
 import datetime
 import inspect
+from pathlib import Path
 import signal
 import nats
 import socket
@@ -102,6 +103,13 @@ class PreloopSyncNatsWorker:
         self.connection_name = f"worker-{socket.gethostname()}-{uuid.uuid4().hex[:6]}"
         # When False, stop fetching new JetStream messages (deploy drain).
         self._accepting = True
+        self._ready_file = os.environ.get("FLOW_WORKER_READY_FILE")
+        drain = os.getenv("FLOW_EXECUTION_DRAIN_SECONDS", "").strip() or "0"
+        if not drain.isascii() or not drain.isdecimal():
+            raise ValueError(
+                "FLOW_EXECUTION_DRAIN_SECONDS must be a non-negative integer"
+            )
+        self._drain_seconds = int(drain)
         self._inflight: Set[asyncio.Task] = set()
         self._run_slots: Optional[asyncio.Semaphore] = None
         self._reclaim_task: Optional[asyncio.Task] = None
@@ -531,6 +539,17 @@ class PreloopSyncNatsWorker:
         if self.handles_flow_orchestration:
             self._reclaim_task = asyncio.create_task(self._stale_claim_reaper_loop())
 
+        # No worker should displace its predecessor until every configured
+        # JetStream consumer has been created and subscribed successfully.
+        if self._ready_file and self._accepting:
+            marker = Path(self._ready_file)
+            try:
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.touch()
+            except OSError as exc:
+                raise RuntimeError(
+                    f"Cannot create FLOW_WORKER_READY_FILE at {marker}"
+                ) from exc
         await asyncio.gather(*self._pull_tasks)
 
     async def _process_pull_messages(self, sub, handler):
@@ -697,11 +716,20 @@ class PreloopSyncNatsWorker:
                 logger.error("Stale-claim reaper failed: %s", type(exc).__name__)
 
     async def begin_drain(self) -> None:
-        """Stop accepting work and hand off owned flow claims to peers."""
+        """Stop admission, let flow monitors finish, then hand off stragglers."""
         if not self._accepting:
             return
         logger.info("Worker drain started: stopping new JetStream fetches")
         self._accepting = False
+        if self._ready_file:
+            try:
+                Path(self._ready_file).unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("Cannot clear worker readiness: %s", type(exc).__name__)
+        # Wake prefetched work waiting behind busy monitors. The post-acquire
+        # check nacks it and passes the slot on. No new handlers can start.
+        if self._run_slots is not None:
+            self._run_slots.release()
 
         if self._reclaim_task and not self._reclaim_task.done():
             self._reclaim_task.cancel()
@@ -711,8 +739,21 @@ class PreloopSyncNatsWorker:
                 # Expected: reclaim loop was cancelled as part of drain.
                 logger.debug("Stale-claim reaper cancelled during drain")
 
-        # Cancel in-flight handlers so claim_and_run finally releases+redispatches.
         inflight = list(self._inflight)
+        if inflight and self._drain_seconds and self._consumes_flow_tasks():
+            logger.info(
+                "Draining %s handlers for up to %ss", len(inflight), self._drain_seconds
+            )
+            # Pull loops may be directly awaiting a handler in serial mode.
+            # Keep those tasks, NATS, audit and heartbeats alive until here.
+            _, pending = await asyncio.wait(inflight, timeout=self._drain_seconds)
+            inflight = list(pending)
+            if inflight:
+                logger.warning(
+                    "Drain deadline reached, handing off %s handlers", len(inflight)
+                )
+
+        # Expired monitors release their claims and redispatch on cancellation.
         for task in inflight:
             if not task.done():
                 task.cancel()

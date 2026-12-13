@@ -192,3 +192,37 @@ def test_helm_render_short_grace_is_raised_to_request_minimum(
         ],
     )
     assert pod_spec["terminationGracePeriodSeconds"] == 7230
+
+
+@pytest.mark.parametrize("template,component", STREAMING_DEPLOYMENTS)
+@pytest.mark.parametrize("timeout", ["readTimeout", "sendTimeout"])
+def test_proxy_override_extends_stream_drain(
+    template: str, component: str, timeout: str
+) -> None:
+    """An extended ingress timeout must survive a rollout after preStop."""
+    spec = _rendered_pod_spec(
+        template,
+        [
+            f"gateway.proxy.{timeout}=7800",
+            f"{component}.terminationGracePeriodSeconds=900",
+        ],
+    )
+    sleep = int(spec["containers"][0]["lifecycle"]["preStop"]["exec"]["command"][-1])
+    assert spec["terminationGracePeriodSeconds"] - sleep >= 7800
+
+
+@pytest.mark.parametrize("template,component", STREAMING_DEPLOYMENTS)
+def test_rollout_waits_for_a_healthy_replacement(template: str, component: str) -> None:
+    """Drain a single replica only after a replacement passes readiness."""
+    deployment = yaml.safe_load(
+        helm_template(template, ["replicaCount=1", "api.replicaCount=1"])
+    )
+    spec = deployment["spec"]
+    assert spec["strategy"]["type"] == "RollingUpdate"
+    assert spec["strategy"]["rollingUpdate"]["maxUnavailable"] == 0
+    assert spec["strategy"]["rollingUpdate"]["maxSurge"] >= 1
+    container = spec["template"]["spec"]["containers"][0]
+    assert container["readinessProbe"]["httpGet"]["path"] == "/api/v1/health"
+    # Allow endpoint withdrawal to reach ingress and service proxies before
+    # SIGTERM closes the listener.
+    assert container["lifecycle"]["preStop"]["exec"]["command"] == ["sleep", "10"]

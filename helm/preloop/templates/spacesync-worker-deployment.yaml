@@ -1,4 +1,6 @@
 {{- range .Values.worker.pools }}
+{{- $flow := eq .name "flow-execution" }}
+{{- $drain := max (int $.Values.flowExecution.drainSeconds) (add (int ($.Values.flowExecution.maxWaitSeconds | default 3600)) 60) }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -9,6 +11,14 @@ metadata:
     app: preloop-sync-worker-{{ .name }}
 spec:
   replicas: {{ .replicaCount }}
+  {{- if $flow }}
+  minReadySeconds: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  {{- end }}
   selector:
     matchLabels:
       {{- include "preloop.selectorLabels" $ | nindent 6 }}
@@ -37,8 +47,8 @@ spec:
       serviceAccountName: {{ include "preloop.serviceAccountName" $ }}
       securityContext:
         {{- toYaml $.Values.podSecurityContext | nindent 8 }}
-      {{- if and (eq .name "flow-execution") $.Values.flowExecution.terminationGracePeriodSeconds }}
-      terminationGracePeriodSeconds: {{ $.Values.flowExecution.terminationGracePeriodSeconds }}
+      {{- if $flow }}
+      terminationGracePeriodSeconds: {{ max (int $.Values.flowExecution.terminationGracePeriodSeconds) (add $drain 90) }}
       {{- end }}
       containers:
         - name: preloop-sync-worker-{{ .name }}
@@ -60,7 +70,20 @@ spec:
             {{- toYaml $.Values.securityContext | nindent 12 }}
           image: "{{ $.Values.image.repository }}:{{ $.Values.image.tag | default $.Chart.AppVersion }}"
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          {{- if $flow }}
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "test -f /tmp/preloop-flow-ready"]
+            periodSeconds: 3
+            failureThreshold: 2
+          {{- end }}
           env:
+            {{- if $flow }}
+            - name: FLOW_WORKER_READY_FILE
+              value: /tmp/preloop-flow-ready
+            - name: FLOW_EXECUTION_DRAIN_SECONDS
+              value: {{ $drain | quote }}
+            {{- end }}
             {{- include "preloop.executionEnv" $ | nindent 12 }}
             {{- include "preloop.governanceReviewEnv" $ | nindent 12 }}
             {{- if eq .name "flow-execution" }}
@@ -170,9 +193,9 @@ spec:
             - name: FLOW_EXECUTION_WORKER_ENABLED
               value: {{ $.Values.flowExecution.workerEnabled | default false | quote }}
             - name: FLOW_EXECUTION_CLAIM_STALE_SECONDS
-              value: {{ $.Values.flowExecution.claimStaleSeconds | default 120 | quote }}
+              value: {{ $.Values.flowExecution.claimStaleSeconds | default 20 | quote }}
             - name: FLOW_EXECUTION_RECLAIM_INTERVAL_SECONDS
-              value: {{ $.Values.flowExecution.reclaimIntervalSeconds | default 30 | quote }}
+              value: {{ $.Values.flowExecution.reclaimIntervalSeconds | default 5 | quote }}
             - name: FLOW_EXECUTION_REDISPATCH_BACKOFF_MAX_SECONDS
               value: {{ $.Values.flowExecution.redispatchBackoffMaxSeconds | default 900 | quote }}
             {{- if eq .name "flow-execution" }}

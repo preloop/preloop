@@ -364,3 +364,193 @@ async def test_peer_follows_the_stored_decision_over_a_later_flow_edit(
 
     assert stored.status == "SUCCEEDED", stored.error_message
     assert stored.result == answer
+
+
+def test_handoff_preserves_launch_budget_and_result_contract(
+    db_session: Session, account: Account, user: User
+) -> None:
+    """An edited or retried run cannot gain time or a different result schema."""
+    from preloop.services.execution_monitor_config import (
+        monitor_config,
+        restore_monitor_config,
+    )
+
+    flow = make_flow(db_session, account, native=True)
+    execution = start(db_session, flow)
+    starter = orchestrator(db_session, flow)
+    starter.execution_log = execution
+    starter._get_flow_details()
+    starter._read_only_admitted_commit = "a" * 40
+    original = monitor_config(starter, hosted=True)
+    assert crud_flow_execution.admit_runtime_start(
+        db_session, execution_id=execution.id, monitor_config=original
+    )
+    db_session.refresh(execution)
+    anchor = execution.launch_requested_at
+    assert crud_flow_execution.admit_runtime_start(
+        db_session,
+        execution_id=execution.id,
+        monitor_config={**original, "timeout_seconds": 62},
+    )
+    crud_flow.update(
+        db_session,
+        db_obj=flow,
+        flow_in=FlowUpdate(timeout_seconds=360, validate_result=False),
+        account_id=account.id,
+    )
+    db_session.refresh(execution)
+    peer = orchestrator(db_session, flow)
+    peer.execution_log = execution
+    restore_monitor_config(peer, execution.monitor_config)
+    assert peer._execution_timeout_budget().seconds == original["timeout_seconds"]
+    assert peer._execution_deadline(peer._execution_timeout_budget()).anchor == anchor
+    assert peer._read_only_admitted_commit == "a" * 40
+    assert peer.flow.validate_result
+    assert not flow.validate_result
+    assert peer.flow.runner_pool == "server"
+
+
+def test_publication_claim_excludes_old_worker_and_duplicate(
+    db_session: Session, account: Account, user: User
+) -> None:
+    """A stale owner and a replacement cannot both publish."""
+    flow = make_flow(db_session, account, native=True)
+    execution = start(db_session, flow)
+    execution.orchestrator_worker_id = "current"
+    db_session.commit()
+    assert not crud_flow_execution.claim_external_effect(
+        db_session, execution_id=execution.id, worker_id="old"
+    )
+    assert crud_flow_execution.claim_external_effect(
+        db_session, execution_id=execution.id, worker_id="current"
+    )
+    assert not crud_flow_execution.claim_external_effect(
+        db_session, execution_id=execution.id, worker_id="current"
+    )
+
+
+@pytest.mark.asyncio
+async def test_interrupted_monitor_leaves_isolated_runtime_intact(
+    db_session: Session, account: Account, user: User
+) -> None:
+    """A draining monitor cannot remove a runtime while a peer adopts it."""
+    import asyncio
+    from types import SimpleNamespace
+
+    flow = make_flow(db_session, account, native=True)
+    worker = orchestrator(db_session, flow)
+    worker.execution_log = start(db_session, flow)
+    worker._get_flow_details()
+    worker._isolated_publication_policy = SimpleNamespace(private=False)
+    executor = AsyncMock()
+    with (
+        patch.object(
+            worker,
+            "_listen_for_commands",
+            AsyncMock(side_effect=asyncio.CancelledError),
+        ),
+        patch.object(worker, "_persist_isolated_recovery", AsyncMock()) as capture,
+        patch(
+            "preloop.services.publication_runtime.remove_owned_publication_runtime",
+            AsyncMock(),
+        ) as remove,
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await worker._monitor_agent_execution(SESSION, executor)
+    capture.assert_not_awaited()
+    remove.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    ["valid", "reference", "claimed", "authority", "version", "binding", "incomplete"],
+)
+async def test_hosted_resume_gate(db_session: Session, user: User, case: str) -> None:
+    """Only the verified original hosted runtime may continue publication."""
+    import asyncio
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from preloop.services.execution_monitor_config import monitor_config
+    from preloop.services.flow_execution_runner import resume_existing_execution
+    from preloop.services.verification import resolve_verification_policy
+    from tests.services.test_isolated_publication import _verification_image
+    from tests.services.test_publication_approval_gate import (
+        _hosted_flow,
+        _hosted_policy,
+        IsolatedPublicationTarget,
+        FIRMWARE,
+        BRANCH,
+    )
+
+    flow, execution = _hosted_flow(db_session, user, approval=False)
+    starter = orchestrator(db_session, flow)
+    starter.execution_log = execution
+    starter._get_flow_details()
+    target = IsolatedPublicationTarget(
+        tracker_id="tracker",
+        repository_url=FIRMWARE,
+        clone_path="firmware",
+        role="code",
+        branch=BRANCH,
+        base="main",
+        expected_remote_sha=None,
+        base_sha="a" * 40,
+    )
+    starter._isolated_publication_policy = replace(
+        _hosted_policy(
+            account_id=str(user.account_id),
+            execution_id=str(execution.id),
+            targets=(target,),
+        ),
+        verification_policy=resolve_verification_policy(
+            {"verification": _verification_image()}
+        ),
+    )
+    saved = monitor_config(starter, hosted=True)
+    if case == "version":
+        saved["version"] = 99
+    if case == "binding":
+        saved["execution_id"] = "other"
+    if case == "incomplete":
+        del saved["timeout_seconds"]
+    assert crud_flow_execution.admit_runtime_start(
+        db_session, execution_id=execution.id, monitor_config=saved
+    )
+    if case == "claimed":
+        assert crud_flow_execution.claim_external_effect(
+            db_session, execution_id=execution.id, worker_id=None
+        )
+    db_session.refresh(execution)
+    peer = orchestrator(db_session, flow)
+    peer.execution_log = execution
+    peer._verified_launch_reference = "other" if case == "reference" else SESSION
+    with (
+        patch(
+            "preloop.models.crud.crud_tracker.get_by_id_and_account",
+            return_value=SimpleNamespace(
+                is_active=case != "authority", is_deleted=False
+            ),
+        ),
+        patch("preloop.agents.create_executor_for_execution"),
+        patch.object(
+            peer, "_monitor_agent_execution", side_effect=asyncio.CancelledError
+        ) as monitor,
+        patch.object(peer, "_notify_terminal") as notify,
+        patch.object(peer, "settle_commit_status") as settle,
+        patch.object(peer, "_sync_runtime_session"),
+        patch.object(peer, "_publish_update"),
+    ):
+        if case == "valid":
+            with pytest.raises(asyncio.CancelledError):
+                await resume_existing_execution(peer, session_reference=SESSION)
+            monitor.assert_awaited_once()
+            assert peer._isolated_publication_policy.execution_id == str(execution.id)
+            return
+        await resume_existing_execution(peer, session_reference=SESSION)
+        monitor.assert_not_awaited()
+        db_session.refresh(execution)
+        assert execution.status == "FAILED"
+        assert execution.failure_category == "verification_blocked"
+        notify.assert_awaited_once()
+        settle.assert_awaited_once()

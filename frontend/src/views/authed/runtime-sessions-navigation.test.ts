@@ -271,6 +271,9 @@ describe('Session route navigation', () => {
         .querySelector('run-investigation')
         ?.shadowRoot?.querySelector('a[href*="executions/"]')
         ?.getAttribute('href');
+    notify('other', 'run-2');
+    await view.updateComplete;
+    expect(runLink()).to.be.undefined;
     notify('child-session', 'run-1');
     await waitUntil(() => !!runLink());
     const expected = '/console/flows/executions/run-1?sessionId=child-session';

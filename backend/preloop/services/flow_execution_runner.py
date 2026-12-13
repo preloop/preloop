@@ -314,7 +314,49 @@ async def resume_existing_execution(
         orchestrator.execution_log, "runtime_attempt_id", None
     )
     orchestrator._is_recovered = True
-    orchestrator._get_flow_details()
+    from preloop.services.trusted_publisher import PublicationError
+
+    saved_result = getattr(orchestrator.execution_log, "result", None)
+
+    async def block_recovery(message: str) -> None:
+        """Settle an unrecoverable run once so the reaper stops retrying."""
+        if orchestrator.flow is None:
+            orchestrator.flow = crud_flow.get(
+                orchestrator.db, id=orchestrator.execution_log.flow_id
+            )
+        await orchestrator._update_execution_log(
+            status="FAILED",
+            error_message=message,
+            failure_category="verification_blocked",
+            end_time=datetime.now(timezone.utc),
+        )
+        await orchestrator.settle_commit_status(
+            "FAILED", error_message=message, result=saved_result
+        )
+        await orchestrator._notify_terminal(
+            status="FAILED",
+            result=saved_result,
+        )
+        orchestrator._sync_runtime_session(ended_at=datetime.now(timezone.utc))
+        orchestrator._revoke_execution_runtime_tokens()
+
+    saved = getattr(orchestrator.execution_log, "monitor_config", None)
+    if saved is not None:
+        from preloop.services.execution_monitor_config import restore_monitor_config
+
+        if not isinstance(saved, dict) or saved.get("version") != 1:
+            await block_recovery("Unsupported execution monitor configuration")
+            return
+        try:
+            restore_monitor_config(orchestrator, saved)
+        except PublicationError as exc:
+            await block_recovery(str(exc))
+            return
+        except (KeyError, TypeError, ValueError):
+            await block_recovery("Invalid execution monitor configuration")
+            return
+    else:
+        orchestrator._get_flow_details()
 
     flow = orchestrator.flow
     if flow is None:
@@ -327,10 +369,8 @@ async def resume_existing_execution(
     orchestrator._read_only_review_execution = orchestrator._read_only_review_mode()
 
     from preloop.services.isolated_publication import isolated_publication_enabled
-    from preloop.services.trusted_publisher import PublicationError
 
     orchestrator._isolated_publication_policy = None
-    saved_result = getattr(orchestrator.execution_log, "result", None)
     protected_private = isinstance(saved_result, dict) and isinstance(
         saved_result.get("_private_publication"), dict
     )
@@ -344,32 +384,44 @@ async def resume_existing_execution(
                     "Queued isolated execution cannot safely replay its original runner lease after recovery; publication blocked, retry explicitly with an eligible runner"
                 )
             if not session_reference.startswith("runner:"):
-                raise PublicationError(
-                    "Recovered hosted isolated execution has no original trusted publication policy snapshot; publication blocked and original runtime retained for recovery"
+                if not isinstance(saved, dict) or not saved.get("hosted_policy"):
+                    raise PublicationError(
+                        "Recovered hosted isolated execution has no original trusted publication policy snapshot; publication blocked and original runtime retained for recovery"
+                    )
+                from preloop.services.execution_monitor_config import (
+                    authorized_hosted_flow,
                 )
-            from preloop.services.private_publication import (
-                load_private_monitoring_policy,
-            )
+                from preloop.services.private_publication import (
+                    restore_monitoring_policy,
+                )
 
-            orchestrator._isolated_publication_policy = load_private_monitoring_policy(
-                orchestrator.db, flow, orchestrator.execution_log
-            )
+                if (
+                    not _is_hosted_container_reference(session_reference)
+                    or getattr(orchestrator, "_verified_launch_reference", None)
+                    != session_reference
+                    or orchestrator.execution_log.external_effect_claimed_at is not None
+                ):
+                    raise PublicationError(
+                        "Hosted publication runtime changed or publication already attempted"
+                    )
+                authorized_hosted_flow(
+                    orchestrator.db, orchestrator.execution_log, saved
+                )
+                orchestrator._isolated_publication_policy = restore_monitoring_policy(
+                    saved["hosted_policy"], private=False
+                )
+            else:
+                from preloop.services.private_publication import (
+                    load_private_monitoring_policy,
+                )
+
+                orchestrator._isolated_publication_policy = (
+                    load_private_monitoring_policy(
+                        orchestrator.db, flow, orchestrator.execution_log
+                    )
+                )
         except PublicationError as exc:
-            await orchestrator._update_execution_log(
-                status="FAILED",
-                error_message=str(exc),
-                failure_category="verification_blocked",
-                end_time=datetime.now(timezone.utc),
-            )
-            await orchestrator.settle_commit_status(
-                "FAILED", error_message=str(exc), result=saved_result
-            )
-            await orchestrator._notify_terminal(
-                status="FAILED",
-                result=saved_result,
-            )
-            orchestrator._sync_runtime_session(ended_at=datetime.now(timezone.utc))
-            orchestrator._revoke_execution_runtime_tokens()
+            await block_recovery(str(exc))
             return
 
     # Matrix-aware: _get_flow_details() above resolved any per-cell agent_type
@@ -636,6 +688,7 @@ async def claim_and_run_execution(
             )
             db.commit()
             return {"status": "missing_flow", "execution_id": execution_id_str}
+        found = None
         launch = getattr(execution, "runtime_launch_name", None)
         if isinstance(launch, str):
             from preloop.agents.container import ContainerAgentExecutor
@@ -719,6 +772,9 @@ async def claim_and_run_execution(
         )
         orchestrator.execution_log = execution
         orchestrator._orchestrator_worker_id = worker_id
+        # The provider probe validates execution and flow labels. Docker
+        # returns a container ID, which differs from its stored launch name.
+        orchestrator._verified_launch_reference = found
 
         # Never start a second agent when a session already exists.
         effective_resume = resume or bool(session_reference)
@@ -770,10 +826,15 @@ async def claim_and_run_execution(
         if heartbeat is not None:
             heartbeat.cancel()
             await asyncio.gather(heartbeat, return_exceptions=True)
+        released = False
         if claimed:
             _active_claimed_execution_ids.discard(execution_id_str)
             try:
-                crud_flow_execution.release_claim(
+                # A cancellation may have left uncommitted status changes.
+                # Never commit them as a side effect of releasing ownership.
+                if interrupted:
+                    db.rollback()
+                released = crud_flow_execution.release_claim(
                     db, execution_id=execution_id, worker_id=worker_id
                 )
             except Exception as release_error:
@@ -783,7 +844,7 @@ async def claim_and_run_execution(
                     type(release_error).__name__,
                 )
         lease.close()
-        if claimed and interrupted:
+        if released and interrupted:
             await _redispatch_after_interrupt(
                 execution_id_str,
                 session_reference=session_reference,
@@ -811,9 +872,10 @@ async def evacuate_owned_claims(*, worker_id: Optional[str] = None) -> int:
             execution_id = str(execution.id)
             session_reference = execution.agent_session_reference
             try:
-                crud_flow_execution.release_claim(
+                if not crud_flow_execution.release_claim(
                     db, execution_id=execution.id, worker_id=owner
-                )
+                ):
+                    continue
             except Exception as release_error:
                 logger.warning(
                     "Evacuate: failed to release claim %s: %s",
