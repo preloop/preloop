@@ -182,6 +182,9 @@ def test_reinstall_upgrades_existing_codex_rule(
     workflow = crud_approval_workflow.create(
         db_session, account_id=account_id, obj_in={"name": "Shell review"}
     )
+    previous = crud_approval_workflow.create(
+        db_session, account_id=account_id, obj_in={"name": "Previous workflow"}
+    )
     config, _ = get_or_create_tool_configuration_sync(
         db_session,
         values={
@@ -202,8 +205,8 @@ def test_reinstall_upgrades_existing_codex_rule(
                 "condition_expression": rule.condition,
                 "description": rule.label,
                 "condition_type": "cel",
-                "approval_workflow_id": workflow.id,
-                "is_enabled": True,
+                "approval_workflow_id": previous.id,
+                "is_enabled": False,
             }
         ],
     )
@@ -214,6 +217,8 @@ def test_reinstall_upgrades_existing_codex_rule(
         db_session, account_id=account_id, workflow_id=workflow.id
     )
     assert result["updated"] == 1
+    assert original.is_enabled
+    assert original.approval_workflow_id == workflow.id
     assert "args.cmd" in original.condition_expression
     assert len(
         crud_tool_access_rule.get_multi_by_config(
