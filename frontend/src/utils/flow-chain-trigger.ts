@@ -79,6 +79,14 @@ export function parseMatchValue(
     }
     return { value: number };
   }
+  if (text.trim() === '') {
+    // A blank value would save a comparison with the empty string, which a
+    // real result field almost never holds, so the chain would never start.
+    return {
+      error:
+        'Enter a value to compare with, or clear the result field to start on every matching run.',
+    };
+  }
   return { value: parseMatchScalar(text) };
 }
 

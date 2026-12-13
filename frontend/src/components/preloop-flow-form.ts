@@ -4907,7 +4907,7 @@ export class PreloopFlowForm extends LitElement {
                   ? 'Separate values with commas. true, false and numbers are read as such.'
                   : isOrderingOp(this.chainMatchOp)
                     ? 'This comparison needs a number.'
-                    : 'true, false and numbers are read as such; anything else is text. Leave the field blank to start on every matching run.'
+                    : 'true, false and numbers are read as such; anything else is text. Leave Result field blank to start on every matching run.'
             }
           </p>
           ${

@@ -320,6 +320,23 @@ describe('PreloopFlowForm flow result trigger', () => {
       'Issue classifier'
     );
   });
+  // protects=a result field with a blank value is refused before saving
+  // instead of being sent as a comparison with the empty string;
+  // fails_when=match {op: 'eq', value: ''} is saved and the chain silently
+  // never starts; no_claim=server-side validation of the value.
+  it('refuses eq and ne with a blank value', async () => {
+    expect(parseMatchValue('eq', '')).to.have.property('error');
+    expect(parseMatchValue('ne', '  ')).to.have.property('error');
+    const element = await mount();
+    await chooseTrigger(element, 'flow');
+    await selectUpstream(element, CLASSIFIER_ID);
+    await typeInto(element, 'match_path', 'verdict');
+    expect(await submit(element)).to.equal(null);
+    await settle(element);
+    expect($(element, '[data-chain-error="match"]').textContent).to.contain(
+      'Enter a value'
+    );
+  });
 });
 
 describe('parseMatchValue', () => {
