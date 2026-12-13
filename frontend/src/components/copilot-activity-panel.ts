@@ -18,6 +18,7 @@ export class CopilotActivityPanel extends LitElement {
   @state() private activity: CopilotSeatActivity | null = null;
   @state() private metrics: CopilotOrganizationMetrics | null = null;
   @state() private error = '';
+  @state() private unavailable = false;
   @state() private loading = false;
   private generation = 0;
 
@@ -80,6 +81,7 @@ export class CopilotActivityPanel extends LitElement {
 
   private async load(): Promise<void> {
     const generation = ++this.generation;
+    this.unavailable = false;
     this.activity = null;
     this.metrics = null;
     this.error = '';
@@ -91,6 +93,7 @@ export class CopilotActivityPanel extends LitElement {
     try {
       const activity = await getCopilotSeatActivity();
       if (generation !== this.generation) return;
+      if (activity === undefined) this.unavailable = true;
       if (!activity) return;
       this.activity = activity;
       if (!this.inventory) {
@@ -282,6 +285,11 @@ export class CopilotActivityPanel extends LitElement {
     if (!this.enabled) return nothing;
     if (this.loading && !this.activity)
       return html`<p role="status">Loading Copilot activity…</p>`;
+    if (this.inventory && this.unavailable)
+      return html`<p class="muted" role="status">
+        Copilot seat activity is unavailable. Inventory gaps could not be
+        checked.
+      </p>`;
     const activity = this.activity;
     if (!activity && !this.error) return nothing;
     const gaps = new Map(

@@ -1659,6 +1659,7 @@ describe('AgentDetailView', () => {
     try {
       invalidateApiCaches();
       (el as any).onBeforeEnter({ params: { agentId: 'agent-2' } });
+      await (el as any).loadInFlight;
       await waitUntil(() => flowCalls === 2);
       releaseOld();
       await stale;
@@ -1936,13 +1937,13 @@ describe('AgentDetailView', () => {
       return element;
     }
 
-    it("reads the header alone, then only the open tab's section", async () => {
+    it('starts sessions and identity before spend and keeps closed tabs lazy', async () => {
       const element = await mount();
       await waitUntil(() => (element as any).loadedSections.has('sessions'));
       const calls = agentCalls();
-      expect(
-        calls.map((url) => url.searchParams.get('include')).sort()
-      ).to.deep.equal(['', 'aggregate', 'sessions']);
+      expect(calls.map((url) => url.searchParams.get('include'))).to.deep.equal(
+        ['sessions', '', 'aggregate']
+      );
       expect(
         calls.every((url) => url.searchParams.get('lightweight') === 'true')
       ).to.equal(true);
@@ -2117,7 +2118,9 @@ describe('AgentDetailView', () => {
           .to.not.exist;
       };
       try {
+        await waitUntil(() => (element as any).loadedSections.has('sessions'));
         await element.updateComplete;
+        expect((element as any).sessions[0].id).to.equal('runtime-session-2');
         expect(element.shadowRoot!.textContent).to.contain('Loading spend');
         const strip = element.shadowRoot!.querySelector('.strip-spend')!;
         expect(

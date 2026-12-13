@@ -156,6 +156,8 @@ def test_untitled_session_is_titled_from_its_first_prompt(
             ("Hello", {"role": "assistant"}),
             ("\nFix the failing build\nthen push", {}),
             ("A later prompt", {}),
+            ("Stop", {"kind": "interrupt"}),
+            ("Progress", {"source": "agent_control_progress", "role": "assistant"}),
         ]
     ):
         _prompt(
@@ -175,6 +177,8 @@ def test_untitled_session_is_titled_from_its_first_prompt(
         for item in client.get("/api/v1/agent-sessions").json()["items"]
     }
     assert items[str(session.id)]["title"] == "Fix the failing build"
+    exchange = datetime.fromisoformat(items[str(session.id)]["last_exchange_at"])
+    assert exchange == start + timedelta(seconds=3)
     assert items[str(titled.id)]["title"] == "Named session"
 
 

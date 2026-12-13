@@ -1788,6 +1788,10 @@ export class AgentsView extends LitElement {
         offset: 0,
         items: [],
       };
+      this.lastAgentListParams = skipAgentsFetch ? null : { ...params };
+      const firstPage = skipAgentsFetch
+        ? Promise.resolve(emptyAgentsData)
+        : getAccountAgents(params);
       void getAIModels()
         .then((models) => {
           if (generation === this.agentsLoadGeneration) this.aiModels = models;
@@ -1807,12 +1811,8 @@ export class AgentsView extends LitElement {
             this.availableUsers = users;
         })
         .catch(() => undefined);
-      this.lastAgentListParams = skipAgentsFetch ? null : { ...params };
       const [agentsData, flowsData] = await Promise.all([
-        (skipAgentsFetch
-          ? Promise.resolve(emptyAgentsData)
-          : getAccountAgents(params)
-        ).then((page) => {
+        firstPage.then((page) => {
           // A page without items (an older server, a partial stub) is an
           // empty page. Every count below reads items.length, and one
           // missing array used to crash the whole render.
