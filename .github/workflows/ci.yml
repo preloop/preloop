@@ -500,6 +500,13 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-selection
+      - name: Provision JetStream when Backend Fast owns the rollover test
+        shell: bash
+        run: |
+          selected=$(python -c 'import json; print("backend/tests/sync/test_jetstream_rollout.py" in json.load(open("ci-selection.json"))["fast_tests"])')
+          if [ "$selected" = True ]; then
+            bash .github/install-ci-nats.sh
+          fi
       # Fast files are left out of the shard plan, so their coverage joins
       # the shards' in the aggregate.
       - name: Run smoke and affected whole-file unit tests
@@ -1034,6 +1041,11 @@ jobs:
         env:
           SHARD_GROUP: ${{ matrix.group }}
         run: python scripts/run_backend_shard.py shard-needs --plan backend-shard-plan.json --group "$SHARD_GROUP"
+
+      - name: Provision JetStream for the flow rollover test
+        if: steps.needs.outputs.nats == 'true'
+        shell: bash
+        run: bash .github/install-ci-nats.sh
 
       # Only shards holding CLI-fixture tests build Go.
       - name: Set up Go for CLI integration fixtures

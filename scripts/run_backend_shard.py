@@ -593,8 +593,11 @@ def command_shard_needs(args: argparse.Namespace) -> int:
     plan = json.loads(args.plan.read_text())
     if not 1 <= args.group <= len(plan["shards"]):
         raise ValueError("group must be between one and the planned shard count")
-    go = plan["shards"][args.group - 1].get("go", True)
+    shard = plan["shards"][args.group - 1]
+    go = shard.get("go", True)
+    nats = "backend/tests/sync/test_jetstream_rollout.py" in shard.get("files", [])
     line = f"go={'true' if go else 'false'}\n"
+    line += f"nats={'true' if nats else 'false'}\n"
     print(line, end="")
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as handle:
