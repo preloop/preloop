@@ -339,7 +339,7 @@ Full onboarding and `--level native` install hooks that send Claude Code's nativ
 - **When `~/.preloop` is read-only, hooks are not installed,** and onboarding says so: `Approval hooks were not installed: the hook reads its credential from ~/.preloop, which is not writable here.` Make `~/.preloop` writable and rerun the onboarding command.
 - **The environment-variable form never enables hooks.**
 
-When the hook cannot reach Preloop, or finds no credential, it **fails closed**: the tool call is denied with a reason that starts with `Preloop approval hook denied by default`. A call that your own Claude Code permissions already deny stays denied. The hook command has a `--fail-open` flag that allows calls on connection failures, timeouts and HTTP 5xx responses only (never on authentication errors or a returned deny), but onboarding does not set it.
+When the hook cannot reach Preloop, or finds no credential, it **fails closed**: the tool call is denied with a reason that starts with `Preloop approval hook denied by default`. A call that your own Claude Code permissions already deny stays denied. The hook command has a `--fail-open` flag that allows calls on eligible connection failures and HTTP 5xx responses only (never on timeouts, authentication errors, a returned deny or a pinned credential profile), but onboarding does not set it.
 
 With native approvals set to Enforce, open **Console > Approvals** to decide a pending tool call before the hook times out. Mobile and chat notifications are optional. During onboarding, the approval hook review shows the notification destinations. For recorded auto-approval, select **Off: auto-approve (recorded)** in the enrolled agent's **Tools & governance** settings.
 

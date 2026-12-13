@@ -110,3 +110,9 @@ func rememberOffboardChoices(agent AgentConfig, out io.Writer) {
 		}
 	}
 }
+
+func rememberEnabledControl(out io.Writer, agent AgentConfig) {
+	if err := setOnboardingCapabilityDeclined(agent, "control", false); err != nil {
+		fmt.Fprintf(out, "Warning: control enabled but could not save preference for %s: %v\n", agent.Name, err)
+	}
+}

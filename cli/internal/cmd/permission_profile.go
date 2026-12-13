@@ -65,7 +65,7 @@ func pinnedPermissionRoute(path, source string) (permissionRoute, error) {
 	if base.Scheme != "https" && !(base.Scheme == "http" && loopback) {
 		return permissionRoute{}, fmt.Errorf("--credential-file requires an HTTPS base_url or loopback HTTP")
 	}
-	key := sha256.Sum256([]byte(path + "\x00" + cred.BaseURL + "\x00" + cred.Token))
+	key := sha256.Sum256([]byte(path + "\x00" + cred.BaseURL + "\x00" + source))
 	return permissionRoute{pinned: &cred, spoolDir: fmt.Sprintf("%x", key[:16])}, nil
 }
 

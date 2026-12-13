@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -230,5 +231,22 @@ func TestPermissionHookTLSOptions(t *testing.T) {
 		if err != nil || json.Unmarshal(raw, &refreshed) != nil || refreshed.TLSHandshakeTimeoutSeconds != nil {
 			t.Fatalf("refresh preserved invalid TLS setting %d", invalid)
 		}
+	}
+}
+
+func TestDialTimeoutBlocksWithFailOpen(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	writeTestPermissionCredential(t, home, "codex-agent", permissionHookCredential{Source: permissionSourceCodexCLI, BaseURL: "https://localhost", Token: "agt_synthetic"})
+	previous := http.DefaultTransport
+	defer func() { http.DefaultTransport = previous }()
+	var attempts atomic.Int32
+	http.DefaultTransport = &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+		attempts.Add(1)
+		return nil, os.ErrDeadlineExceeded
+	}}
+	result := resolvePermissionDecision(permissionSourceCodexCLI, []byte(`{"tool_name":"Bash","tool_input":{"command":"ls"}}`), true)
+	if result.Behavior != "deny" || attempts.Load() != 1 {
+		t.Fatalf("got %s after %d attempts", result.Behavior, attempts.Load())
 	}
 }

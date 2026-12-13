@@ -110,3 +110,25 @@ func TestPermissionHookCredentialFile(t *testing.T) {
 	t.Setenv("PRELOOP_FLOW_CREDENTIAL_REQUIRED", "1")
 	reject(path)
 }
+
+func TestProfileNoteSurvivesTokenRotation(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	path := filepath.Join(home, "profile.json")
+	route := func(token string) permissionRoute {
+		b, _ := json.Marshal(permissionHookCredential{Token: token, Source: permissionSourceCodexCLI, BaseURL: "https://localhost"})
+		if err := os.WriteFile(path, b, 0600); err != nil {
+			t.Fatal(err)
+		}
+		r, err := pinnedPermissionRoute(path, permissionSourceCodexCLI)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	route("original").spoolOperatorNote(permissionSourceCodexCLI, "session", "pending note")
+	notes := route("rotated").drainOperatorNoteSpool(permissionSourceCodexCLI, "session")
+	if len(notes) != 1 || notes[0] != "pending note" {
+		t.Fatalf("lost pending note after rotation: %v", notes)
+	}
+}

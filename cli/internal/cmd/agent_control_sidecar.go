@@ -495,10 +495,11 @@ func runAgentControlSidecarEnable(spec agentControlSidecarSpec, cmd *cobra.Comma
 	// Automatic service repairs must not change the user's choice.
 	agents, err := discoverAgentsWithAuth(io.Discard, false, false)
 	if err != nil {
-		return fmt.Errorf("sidecar installed but could not discover agent: %w", err)
+		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: sidecar installed but could not discover agent: %v\n", err)
+		return nil
 	}
 	if agent := sidecarUpdateAgent(spec, agents); agent.Name != "" {
-		return setOnboardingCapabilityDeclined(agent, "control", false)
+		rememberEnabledControl(cmd.ErrOrStderr(), agent)
 	}
 	return nil
 }

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -150,5 +151,22 @@ func TestOnboardingChoicesModelFallbackPerAgent(t *testing.T) {
 		if !declinedOnboardingCapability(agent, "full") || declinedOnboardingCapability(agents[0], "full") || offer.selection.ModelRouting || !containsString(offer.missing, "approvals") {
 			t.Fatalf("explicit level %v: update lost the per-agent choice: %+v", explicit, offer)
 		}
+	}
+}
+
+func TestEnabledControlPreferenceWarning(t *testing.T) {
+	testenv.SetTempHome(t)
+	agent := threeAgents()[1]
+	path, err := onboardingChoicePath(agent, "control")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	rememberEnabledControl(&out, agent)
+	if !bytes.Contains(out.Bytes(), []byte("Warning: control enabled")) {
+		t.Fatal(out.String())
 	}
 }

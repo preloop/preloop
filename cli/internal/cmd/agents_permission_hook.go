@@ -258,7 +258,7 @@ func init() {
 	agentsPermissionHookCmd.Flags().Bool(
 		"fail-open",
 		false,
-		"allow only transport/timeouts or HTTP 5xx failures; never authentication, invalid responses, or returned denies",
+		"allow eligible transport failures or HTTP 5xx only, never timeouts, authentication failures, invalid responses, denials or pinned profiles",
 	)
 }
 
