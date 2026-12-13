@@ -417,12 +417,13 @@ GitHub can reuse those outputs when a retry skips a successful picker.
    includes queued and running hosted Linux, Windows and macOS jobs from all
    workflows in this repository. If other repositories share the allowance,
    set the variable to the budget available to this repository.
-2. Assign overflow to online, idle runners labeled `preloop-ci-pool-dip`
-   or `preloop-ci-pool-local`. Each local registration spends one slot, and
-   visible queued work for that pool spends a slot before new placements.
-3. Put remaining overflow on `[self-hosted, preloop-ci]` for the shared
-   autoscaler and any fixed capacity that becomes free. The control jobs that
-   start or close the workflow use GitHub-hosted Ubuntu.
+2. Send trusted Linux overflow to `[self-hosted, preloop-ci]`. Any compatible
+   fixed runner can pick it up. The shared autoscaler accounts for idle
+   capacity before adding AWS instances. Pool labels identify registrations
+   for operations only. Requiring one in a job would strand it if that pool
+   disappeared between picking and assignment.
+3. On subsequent attempts, consume no cached private routes. Linux jobs use
+   `ubuntu-24.04` even when GitHub skips a previously successful picker.
 
 Some older PRs still request `preloop-ci-light`. Keep that legacy label
 until no open PR uses the old picker.
@@ -433,11 +434,9 @@ Actions read and install it on this repository only. Store the App PEM as
 `CI_ROUTER_APP_PRIVATE_KEY`, then set `CI_ROUTER_APP_CLIENT_ID` to the App's
 client ID. The picker requests a repository-scoped token on trusted events.
 If a mint attempt fails, CI emits a warning and takes the snapshot using
-the workflow's repository token. For the repository runner inventory,
+the workflow's repository token. For offline detection,
 configure `CI_RUNNER_READ_TOKEN` with repository Administration read
-permission. That credential also supports the hosted recovery workflow.
-The picker falls back to the routing token when the runner-read secret is
-unset.
+permission for the hosted recovery workflow.
 
 The shared AWS autoscaler monitors GitHub's `workflow_job: queued` events
 for the common label pair and pending GitLab jobs that match the shared
@@ -521,8 +520,10 @@ listener can also recover a disk reserve, service startup or runner loss
 failure. Normal queueing on shared pool labels is left for the runners and
 autoscaler. A recovery first waits for cancellation, then calls
 `rerun-failed-jobs` once. Jobs that already passed are kept. Jobs interrupted
-by cancellation lose their progress. A retry uses the usual routing rules.
-GitHub can retain picker outputs when it reuses a successful picker.
+by cancellation lose their progress. The watcher defers to the completion
+listener during active review submission. A canceled private job with a
+step still running and an offline runner can qualify on a failed run.
+A user-canceled workflow stays canceled.
 A missing `CI_RUNNER_READ_TOKEN` disables offline-runner inference.
 
 ### Backend selection and cleanup

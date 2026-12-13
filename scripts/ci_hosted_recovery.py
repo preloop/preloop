@@ -167,6 +167,16 @@ def infrastructure_failure(job: dict, online: set[int] | None) -> bool:
             return True
         if failed_steps or tests_concluded(job):
             return False
+    elif job.get("conclusion") == "cancelled":
+        # A lost runner can leave a step frozen even after GitHub closes the job.
+        # The enclosing run must still pass the independent cancellation guard.
+        if (
+            failed_steps
+            or tests_concluded(job)
+            or not UNIFORM_LABELS <= set(job.get("labels") or [])
+            or not any(step.get("status") == "in_progress" for step in steps)
+        ):
+            return False
     elif job.get("status") != "in_progress":
         return False
     return bool(
@@ -224,7 +234,7 @@ def recovery_snapshot(
         and job.get("runner_id")
         and (
             job.get("status") == "in_progress"
-            or job.get("conclusion") in {"failure", "timed_out"}
+            or job.get("conclusion") in {"failure", "timed_out", "cancelled"}
         )
         for job in jobs
     ):
@@ -241,6 +251,27 @@ def unrelated_failure(jobs: list[dict], runners: list[dict] | None) -> bool:
     return any(
         job.get("conclusion") in {"failure", "timed_out"}
         and job.get("name") != "CI"
+        and not (
+            job.get("name") == "CI Fast"
+            and {
+                step.get("name")
+                for step in job.get("steps") or []
+                if step.get("conclusion") == "failure"
+            }
+            == {"Require complete fast checks"}
+            and any(
+                infrastructure_failure(dep, online)
+                and dep.get("name")
+                in {
+                    "Lint & Format",
+                    "Backend Fast",
+                    "CLI Fast",
+                    "Requirements Resolve",
+                    "Detect changed paths",
+                }
+                for dep in jobs
+            )
+        )
         and not infrastructure_failure(job, online)
         for job in jobs
     )
@@ -350,6 +381,14 @@ def recover(api: GitHub, run_id: int, job_id: int | None = None) -> str:
                 if fresh.get("conclusion") not in {"failure", "timed_out"}:
                     return "run finished before recovery"
             else:
+                # GitHub only offers whole-run cancellation. Leave an active
+                # review submission intact and let completion trigger recovery.
+                if any(
+                    job.get("status") == "in_progress"
+                    and job.get("name", "").split(" / ")[0] == "review"
+                    for job in latest_jobs
+                ):
+                    return "review in progress; defer recovery to workflow completion"
                 api.request(f"{path}/cancel", method="POST")
                 cancel_deadline = time.monotonic() + CANCEL_SECONDS
                 while time.monotonic() < cancel_deadline:
