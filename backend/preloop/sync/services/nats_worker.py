@@ -724,8 +724,8 @@ class PreloopSyncNatsWorker:
         if self._ready_file:
             try:
                 Path(self._ready_file).unlink(missing_ok=True)
-            except OSError:
-                logger.warning("Cannot clear worker readiness", exc_info=True)
+            except OSError as exc:
+                logger.warning("Cannot clear worker readiness: %s", type(exc).__name__)
         # Wake prefetched work waiting behind busy monitors. The post-acquire
         # check nacks it and passes the slot on. No new handlers can start.
         if self._run_slots is not None:
