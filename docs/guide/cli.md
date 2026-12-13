@@ -331,12 +331,20 @@ Check the executable in the agent's configured hook command. Onboarding can
 record an absolute path. Run that exact executable with `version` and compare
 it with `preloop version` in your shell.
 
-The CLI allows 10 seconds for a TLS handshake. If it times out before a
+By default the CLI allows 10 seconds for each TLS handshake. If it times out before a
 connection is available to send the permission check, the CLI tries once
 more within the original request deadline. For example, a 300-second
 approval wait gives both attempts a shared 315-second HTTP budget.
 A connection timeout blocks the operation without expiring an approval.
 Increasing the approval wait does not extend the handshake timeout.
+
+To change the TLS budget for a single profile, add
+`"tls_handshake_timeout_seconds": 15` to its private `permission_hook.json`.
+Use a positive whole number of seconds. For a temporary override, append
+`--tls-handshake-timeout 15s` to the permission hook command. This positive
+Go duration takes precedence over the file. Neither option changes
+`timeout_seconds` or extends the overall HTTP or host deadline. A longer
+handshake leaves less time for a human decision.
 
 To diagnose intermittent failures, set `PRELOOP_HOOK_TIMINGS=1` in the
 environment inherited by the hook. Each attempt writes phase durations

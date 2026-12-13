@@ -192,14 +192,15 @@ type hookDecision struct {
 // permissionHookCredential is the small per-agent file written at onboarding
 // time so the hook can authenticate without re-deriving the durable token.
 type permissionHookCredential struct {
-	BaseURL          string   `json:"base_url"`
-	Token            string   `json:"token"`
-	Source           string   `json:"source"`
-	RuntimePrincipal string   `json:"runtime_principal,omitempty"`
-	ConfigPath       string   `json:"config_path,omitempty"`
-	TimeoutSeconds   int      `json:"timeout_seconds,omitempty"`
-	PolicyPaths      []string `json:"policy_paths,omitempty"`
-	WorkspaceRoot    string   `json:"workspace_root,omitempty"`
+	BaseURL                    string   `json:"base_url"`
+	Token                      string   `json:"token"`
+	Source                     string   `json:"source"`
+	RuntimePrincipal           string   `json:"runtime_principal,omitempty"`
+	ConfigPath                 string   `json:"config_path,omitempty"`
+	TimeoutSeconds             int      `json:"timeout_seconds,omitempty"`
+	TLSHandshakeTimeoutSeconds *int     `json:"tls_handshake_timeout_seconds,omitempty"`
+	PolicyPaths                []string `json:"policy_paths,omitempty"`
+	WorkspaceRoot              string   `json:"workspace_root,omitempty"`
 	// SafeReadAutoAllow gates the built-in read-only shell command allowlist
 	// (isSafeReadShellCommand) that auto-allows would-ask calls like "ls" or
 	// "git status". Written by onboarding; a missing field means enabled so
@@ -250,6 +251,7 @@ func init() {
 		"",
 		"agent source: claude_code, codex_cli, cursor, copilot_cli, or devin_cli",
 	)
+	agentsPermissionHookCmd.Flags().String("tls-handshake-timeout", "", "per-attempt TLS duration (e.g. 15s), overriding the credential setting")
 	agentsPermissionHookCmd.Flags().String("credential-file", "", "use only this absolute path to a private permission_hook.json for this source")
 	agentsPermissionHookCmd.Flags().Bool("require-flow-credential", false, "require execution-scoped flow credentials and fail closed")
 	agentsPermissionHookCmd.Flags().String("hook-event", "", "Codex event: PreToolUse or PermissionRequest (default PermissionRequest)")
@@ -288,6 +290,14 @@ func runAgentsPermissionHook(cmd *cobra.Command, args []string) error {
 		failOpen = false
 	} else {
 		subscriptionNotice = maybeSyncSubscriptionOAuthFromHook(source, false)
+	}
+	if routeErr == nil && cmd.Flags().Changed("tls-handshake-timeout") {
+		value, err := time.ParseDuration(mustFlagString(cmd, "tls-handshake-timeout"))
+		if err != nil || value <= 0 {
+			routeErr = errors.New("--tls-handshake-timeout requires a positive duration such as 15s")
+		} else {
+			route.tlsTimeout = value
+		}
 	}
 	decide := func(raw []byte) hookDecision {
 		if routeErr != nil {
@@ -507,11 +517,21 @@ func (route permissionRoute) resolvePermissionDecision(source string, raw []byte
 	}
 	req.ApprovalRequestID = newApprovalRequestID()
 	deadline := permissionHookDeadline(cred)
-	resp, err := callPermissionCheck(baseURL, cred.Token, req, deadline)
+	if route.tlsTimeout == 0 && cred.TLSHandshakeTimeoutSeconds != nil {
+		seconds := *cred.TLSHandshakeTimeoutSeconds
+		if seconds <= 0 || int64(seconds) > int64((1<<63-1)/time.Second) {
+			return failureDecision(source, false, "invalid tls_handshake_timeout_seconds in permission hook credential")
+		}
+		route.tlsTimeout = time.Duration(seconds) * time.Second
+	}
+	resp, err := callPermissionCheckWithTLS(baseURL, cred.Token, req, deadline, route.tlsTimeout)
 	if err != nil && errors.Is(err, errPermissionWaitExpired) && req.ApprovalRequestID != "" {
 		return hookDeadlineDecision(baseURL, cred.Token, req.ApprovalRequestID, deadline)
 	}
 	if err != nil {
+		if route.pinned != nil {
+			return failureDecision(source, false, fmt.Sprintf("permission check failed for --credential-file: %v", err))
+		}
 		var unavailable *permissionCheckUnavailableError
 		return clientFallbackDecision(req, source, failOpen && errors.As(err, &unavailable), fmt.Sprintf(
 			"could not reach Preloop at %s: %v. %s",
@@ -1105,6 +1125,10 @@ func callPermissionCheck(
 	req permissionCheckRequest,
 	timeout time.Duration,
 ) (permissionCheckResponse, error) {
+	return callPermissionCheckWithTLS(baseURL, token, req, timeout, 0)
+}
+
+func callPermissionCheckWithTLS(baseURL, token string, req permissionCheckRequest, timeout, tlsTimeout time.Duration) (permissionCheckResponse, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return permissionCheckResponse{}, fmt.Errorf("failed to encode request: %w", err)
@@ -1117,6 +1141,16 @@ func callPermissionCheck(
 	deadline, _ := ctx.Deadline()
 	// A 307/308 redirect could otherwise replay the submitted POST.
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if tlsTimeout > 0 {
+		base, ok := http.DefaultTransport.(*http.Transport)
+		if !ok {
+			return permissionCheckResponse{}, errors.New("cannot configure permission hook TLS transport")
+		}
+		transport := base.Clone()
+		transport.TLSHandshakeTimeout = tlsTimeout
+		client.Transport = transport
+		defer transport.CloseIdleConnections()
+	}
 	endpoint := strings.TrimRight(baseURL, "/") + permissionCheckPath
 	var resp *http.Response
 	for attempt := 1; ; attempt++ {

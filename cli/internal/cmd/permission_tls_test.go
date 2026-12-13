@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -8,12 +9,14 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/preloop/preloop/cli/internal/testenv"
+	"github.com/spf13/cobra"
 )
 
 func TestPermissionHookTLSHandshake(t *testing.T) {
@@ -151,4 +154,65 @@ func TestPermissionHookNoRetryAfterWrite(t *testing.T) {
 	if err == nil || posts.Load() != 1 || errors.Is(err, errPermissionWaitExpired) {
 		t.Fatalf("err=%v posts=%d", err, posts.Load())
 	}
+}
+
+func TestPermissionHookTLSOptions(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("PRELOOP_FLOW_CREDENTIAL_REQUIRED", "")
+	var calls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = io.WriteString(w, `{"decision":"deny","reason":"server decision"}`)
+	}))
+	defer server.Close()
+	transport := server.Client().Transport.(*http.Transport).Clone()
+	transport.TLSHandshakeTimeout = time.Nanosecond
+	previous := http.DefaultTransport
+	http.DefaultTransport = transport
+	defer func() { http.DefaultTransport = previous; transport.CloseIdleConnections() }()
+	agent := AgentConfig{Name: "Codex CLI", ConfigPath: filepath.Join(home, "config.toml")}
+	path, err := permissionHookCredentialPath(agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	principal := filepath.Base(filepath.Dir(path))
+	set := func(seconds int) {
+		writeTestPermissionCredential(t, home, principal, permissionHookCredential{Source: permissionSourceCodexCLI, BaseURL: server.URL, Token: "agt_synthetic", TLSHandshakeTimeoutSeconds: &seconds})
+	}
+	run := func(flag string, want bool) {
+		t.Helper()
+		cmd := &cobra.Command{}
+		cmd.Flags().String("source", "codex_cli", "")
+		cmd.Flags().String("credential-file", "", "")
+		cmd.Flags().String("tls-handshake-timeout", "", "")
+		_ = cmd.Flags().Set("credential-file", path)
+		if flag != "" {
+			_ = cmd.Flags().Set("tls-handshake-timeout", flag)
+		}
+		cmd.SetIn(strings.NewReader(`{"tool_name":"Bash","tool_input":{"command":"ls"}}`))
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		before := calls.Load()
+		if err := runAgentsPermissionHook(cmd, nil); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out.String(), "server decision") != want || (calls.Load() > before) != want || !strings.Contains(out.String(), "deny") {
+			t.Fatalf("flag=%s expected request=%v got %s", flag, want, out.String())
+		}
+		if transport.TLSHandshakeTimeout != time.Nanosecond {
+			t.Fatal("mutated shared transport")
+		}
+	}
+	set(3)
+	if err = writePermissionHookCredential(agent, permissionSourceCodexCLI, server.URL, "agt_new", 300, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	run("", true)
+	run("0s", false)
+	run("invalid", false)
+	run("1ns", false)
+	set(0)
+	run("", false)
+	run("3s", true)
 }

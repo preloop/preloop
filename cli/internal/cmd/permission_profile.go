@@ -10,13 +10,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // permissionRoute is scoped to one hook invocation. Its zero value preserves
 // normal credential discovery. An explicit route never tries a second identity.
 type permissionRoute struct {
-	pinned   *permissionHookCredential
-	spoolDir string
+	pinned     *permissionHookCredential
+	spoolDir   string
+	tlsTimeout time.Duration
 }
 
 func (route permissionRoute) credential(source string) (permissionHookCredential, error) {
