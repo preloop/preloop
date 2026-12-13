@@ -824,11 +824,14 @@ async def test_employee_gateway_is_scoped_and_history_is_redacted(
         account_id=agent.account_id,
         limits={"max_turns": 5, "max_total_tokens": 32000, "max_usd": 1},
     )
-    dispatch = AsyncMock(
-        return_value=SimpleNamespace(
+
+    async def deliver(*args: Any, **kwargs: Any) -> SimpleNamespace:
+        kwargs["bind_command"]("employee-command", None)
+        return SimpleNamespace(
             command_id="employee-command", local_delivery=True, subject=None
         )
-    )
+
+    dispatch = AsyncMock(side_effect=deliver)
     monkeypatch.setattr(
         "preloop.agents.agent_control.crud_managed_agent.get_for_account",
         lambda *args, **kwargs: agent,
