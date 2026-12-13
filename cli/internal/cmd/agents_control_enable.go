@@ -97,5 +97,5 @@ func runAgentsControlEnable(cmd *cobra.Command, args []string) error {
 	for _, note := range plan.Notes {
 		fmt.Fprintln(cmd.OutOrStdout(), publicPlanNote(note))
 	}
-	return nil
+	return setOnboardingCapabilityDeclined(agent, "control", false)
 }
