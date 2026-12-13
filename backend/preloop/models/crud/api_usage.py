@@ -2142,15 +2142,18 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             ApiUsage.estimated_cost.is_(None),
             ApiUsage.total_tokens > 0,
         )
+        # Subscription traffic is recorded at $0 on purpose and is not a
+        # pricing question, so "priced at zero" leaves it out. The count reads
+        # ix_api_usage_customer_zero_priced, which carries exactly these rows:
+        # an account that routes subscriptions through the gateway has
+        # hundreds of thousands of subscription zeros and a handful of others,
+        # and counting the former to subtract them cost seconds per request.
+        # Literals, not parameters, so a generic prepared plan can still prove
+        # the index predicate (see gateway_action_condition).
         zero_priced_condition = and_(
-            ApiUsage.estimated_cost.isnot(None),
-            ApiUsage.estimated_cost == 0,
-            ApiUsage.total_tokens > 0,
-        )
-        zero_priced_count = (
-            func.coalesce(func.sum(case((zero_priced_condition, 1), else_=0)), 0)
-            if include_zero_priced_count
-            else literal_column("0")
+            ApiUsage.estimated_cost == literal_column("0"),
+            ApiUsage.total_tokens > literal_column("0"),
+            ApiUsage.cost_source.is_distinct_from(literal_column("'subscription'")),
         )
         failed_condition = ApiUsage.status_code >= 400
         # One OR branch per model the caller asked about, which is bounded by
@@ -2190,7 +2193,6 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             func.coalesce(func.sum(case((unpriced_condition, 1), else_=0)), 0).label(
                 "unpriced_request_count"
             ),
-            zero_priced_count.label("zero_priced_request_count"),
             func.coalesce(func.sum(case((failed_condition, 1), else_=0)), 0).label(
                 "failed_request_count"
             ),
@@ -2285,34 +2287,32 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         if limit is not None:
             query = query.limit(limit)
         if include_zero_priced_count:
-            # Keep the main aggregate covered by the customer totals indexes.
-            # Read subscription provenance from the sparse subscription index.
-            subscription_zeros = (
+            # The main aggregate stays on the customer totals indexes, which
+            # do not carry cost_source. The zero-priced rows come from their
+            # own small covering index and join on the model identity.
+            zero_priced = (
                 base_query.with_entities(
                     *model_key,
-                    func.count().label("subscription_zero_count"),
+                    func.count().label("zero_priced_request_count"),
                 )
-                .filter(
-                    zero_priced_condition,
-                    ApiUsage.cost_source == literal_column("'subscription'"),
-                )
+                .filter(zero_priced_condition)
                 .group_by(*model_key)
                 .subquery()
             )
             totals = query.subquery()
             rows = (
-                db.query(totals, subscription_zeros.c.subscription_zero_count)
+                db.query(totals, zero_priced.c.zero_priced_request_count)
                 .outerjoin(
-                    subscription_zeros,
+                    zero_priced,
                     and_(
                         totals.c.ai_model_id.is_not_distinct_from(
-                            subscription_zeros.c.ai_model_id
+                            zero_priced.c.ai_model_id
                         ),
                         totals.c.model_alias.is_not_distinct_from(
-                            subscription_zeros.c.model_alias
+                            zero_priced.c.model_alias
                         ),
                         totals.c.provider_name.is_not_distinct_from(
-                            subscription_zeros.c.provider_name
+                            zero_priced.c.provider_name
                         ),
                     ),
                 )
@@ -2321,7 +2321,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             )
         else:
             rows = query.add_columns(
-                literal_column("0").label("subscription_zero_count")
+                literal_column("0").label("zero_priced_request_count")
             ).all()
         return [
             {
@@ -2334,8 +2334,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 "total_tokens": int(row.total_tokens or 0),
                 "estimated_cost": float(row.estimated_cost or 0.0),
                 "unpriced_request_count": int(row.unpriced_request_count or 0),
-                "zero_priced_request_count": int(row.zero_priced_request_count or 0)
-                - int(row.subscription_zero_count or 0),
+                "zero_priced_request_count": int(row.zero_priced_request_count or 0),
                 "failed_request_count": int(row.failed_request_count or 0),
                 "failed_request_count_since": int(row.failed_request_count_since or 0),
                 "last_request_at": row.last_request_at,
