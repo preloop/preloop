@@ -95,6 +95,29 @@ describe('FlowExecutionsView', () => {
       );
   }
 
+  it('restores filtered paging and resets page on a changed filter', async () => {
+    history.replaceState(
+      { preloopInAppDepth: 1 },
+      '',
+      '/console/flows/executions?status=FAILED&page=3&size=50'
+    );
+    fetchStub = stub([]);
+    const view = await fixture<FlowExecutionsView>(
+      html`<flow-executions-view></flow-executions-view>`
+    );
+    await waitUntil(() =>
+      fetchStub
+        .getCalls()
+        .some((call) => String(call.args[0]).includes('skip=100'))
+    );
+    view.goToPage(2);
+    expect(location.search).to.include('page=2');
+    expect(location.search).to.include('status=FAILED');
+    view.setStatusFilter('all');
+    expect(location.search).not.to.include('page=');
+    expect(history.state.preloopInAppDepth).to.equal(1);
+  });
+
   it('renders the header and empty state with no executions', async () => {
     fetchStub = stub([]);
     const el = (await fixture(
@@ -142,6 +165,29 @@ describe('FlowExecutionsView', () => {
     ) as HTMLElement & { value: string };
     expect(range.value).to.equal('all');
     expect(el.shadowRoot?.textContent).to.contain('No executions found');
+  });
+
+  it('marks a clicked execution and restores focus on return', async () => {
+    fetchStub = stub(EXECUTIONS);
+    const render = () =>
+      fixture<FlowExecutionsView>(
+        html`<flow-executions-view></flow-executions-view>`
+      );
+    const list = await render();
+    await waitUntil(() => !!list.shadowRoot!.querySelector('tbody a.row-link'));
+    const link =
+      list.shadowRoot!.querySelector<HTMLAnchorElement>('tbody a.row-link')!;
+    link.addEventListener('click', (event) => event.preventDefault());
+    link.click();
+    expect(new URLSearchParams(location.search).get('at')).to.equal(
+      link.dataset.execution
+    );
+    list.remove();
+    const restored = await render();
+    await waitUntil(() => !!restored.shadowRoot!.activeElement);
+    expect(
+      restored.shadowRoot!.activeElement?.getAttribute('data-execution')
+    ).to.equal(link.dataset.execution);
   });
 
   it('renders a table row per execution', async () => {

@@ -7,10 +7,26 @@
  * never danger and never counted as a failure.
  */
 import type {
+  DeliveryReportDetail,
+  DeliveryReportRow,
   PurposeVerdict,
   Ratio,
   ReportSummary,
 } from '../delivery-reports-api';
+
+export function collectionFailed(
+  row: DeliveryReportRow | DeliveryReportDetail
+): boolean {
+  return (
+    ['FAILED', 'TIMEOUT', 'TIMED_OUT'].includes(row.status) ||
+    row.report_status === 'error' ||
+    ('report' in row && row.report.status === 'error')
+  );
+}
+
+export function failureLabel(row: DeliveryReportRow): string {
+  return row.status === 'SUCCEEDED' ? 'FAILED' : row.status;
+}
 
 export interface VerdictChip {
   variant: 'success' | 'warning' | 'neutral';

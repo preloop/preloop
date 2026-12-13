@@ -249,6 +249,7 @@ export class CostView extends AuthedElement {
   @state() private summary: CostAnalyticsSummaryResponse | null = null;
   // Accounting findings shown on this page (#1401); other checks stay in
   // GET /cost/health for operators and alerting.
+  private pendingHealth?: ReturnType<typeof getCostHealth>;
   @state() private accountingFindings: CostHealthCheck[] = [];
   @state() private previousRangeSummary: CostAnalyticsSummaryResponse | null =
     null;
@@ -384,6 +385,7 @@ export class CostView extends AuthedElement {
     }
     return getCostAnalyticsSummary({
       ...(this.currentPeriod ?? this.getDateParams()),
+      projection: 'sections',
       breakdowns: ['sessions'],
       sessionPage,
     });
@@ -785,6 +787,10 @@ export class CostView extends AuthedElement {
           color: var(--sl-color-neutral-600);
         }
 
+        .results > sl-card .loading-state {
+          min-height: var(--sl-spacing-x-large);
+        }
+
         /* The previous range's answers, on their way out: readable, clearly not
          current, and in exactly the place the new ones will appear. Only the
          answers dim and go inert. The side column (budgets, pricing
@@ -799,7 +805,7 @@ export class CostView extends AuthedElement {
         }
 
         .results.is-updating > *:not(.column-layout, .refresh-status),
-        .results.is-updating .main-column {
+        .results.is-updating .main-column > :not(.analytics-card) {
           opacity: 0.6;
           pointer-events: none;
         }
@@ -932,6 +938,7 @@ export class CostView extends AuthedElement {
     );
     this.readUrlPeriod();
     this.unsubscribeSnapshotReset = onApiCachesInvalidated(() => {
+      // Token refresh also fires this hook. Only invalidate saved totals here.
       if (!this.usingSnapshot) return;
       this.usingSnapshot = false;
       this.summary = null;
@@ -1011,6 +1018,7 @@ export class CostView extends AuthedElement {
 
   disconnectedCallback() {
     ++this.loadGeneration;
+    this.pendingHealth = undefined;
     this.unsubscribeSnapshotReset?.();
     this.unsubscribeSnapshotReset = undefined;
     window.removeEventListener('popstate', this.restoreUrlPeriod);
@@ -1222,6 +1230,7 @@ export class CostView extends AuthedElement {
     this.error = null;
     this.previousRangeSummary = null;
     this.currentPeriod = null;
+    this.accountingFindings = [];
     if (
       this.usingSnapshot ||
       this.digestPeriod ||
@@ -1239,6 +1248,8 @@ export class CostView extends AuthedElement {
       this.digestBlocked || this.digestAccountId || this.digestPeriod
         ? null
         : { ...period };
+    // Never carry an in-flight check through a digest account boundary.
+    if (!this.requestedPeriod) this.pendingHealth = undefined;
     this.loadedTabs = new Set();
     this.sectionStates = {};
     this.sectionErrors = {};
@@ -1303,8 +1314,12 @@ export class CostView extends AuthedElement {
         : this.getPreviousDateParams(range, now);
       const headline = getCostAnalyticsSummary({
         ...period,
+        projection: 'headline',
         includeBreakdown: false,
       });
+      // Health covers the last 24 hours independently of the page window.
+      // Start after the digest account check, alongside the headline.
+      void this.loadAccountingFindings();
       const summary = await headline;
       settled = true;
       if (generation !== this.loadGeneration) return;
@@ -1335,13 +1350,15 @@ export class CostView extends AuthedElement {
         });
       });
       this.loading = false;
+      void this.loadTab(this.activeTab, generation);
+      // Imported is a separate card. Older servers return its totals inline.
+      if (summary.has_imported_usage ?? summary.imported_usage?.event_count)
+        void this.loadTab('imported', generation);
+      void this.loadTab('subscription', generation);
+      if (summary.unpriced_requests) void this.loadTab('pricing', generation);
       void this.loadContext(generation);
-      void this.loadAccountingFindings(generation);
       if (previousPeriod)
         void this.loadPreviousRange(previousPeriod, generation);
-      void this.loadTab(this.activeTab, generation);
-      if (summary.imported_usage?.event_count)
-        void this.loadTab('imported', generation);
     } catch (error) {
       if (generation !== this.loadGeneration) return;
       if (costSnapshotUnavailable(error)) {
@@ -1371,6 +1388,7 @@ export class CostView extends AuthedElement {
     try {
       const result = await getCostAnalyticsSummary({
         ...previous,
+        projection: 'comparison',
         includeBreakdown: false,
       });
       if (generation === this.loadGeneration)
@@ -1387,10 +1405,14 @@ export class CostView extends AuthedElement {
     'subscription_billing_coverage',
   ]);
 
-  private async loadAccountingFindings(generation = this.loadGeneration) {
+  private async loadAccountingFindings(): Promise<void> {
+    // Range changes can share this account-wide read until it settles.
+    if (this.pendingHealth) return;
+    const request = getCostHealth();
+    this.pendingHealth = request;
     try {
-      const health = await getCostHealth();
-      if (generation !== this.loadGeneration) return;
+      const health = await request;
+      if (request !== this.pendingHealth) return;
       this.accountingFindings = (health.checks ?? []).filter(
         (check) =>
           CostView.SHOWN_HEALTH_CHECKS.has(check.key) &&
@@ -1399,7 +1421,8 @@ export class CostView extends AuthedElement {
     } catch (error) {
       // Decoration only: the cost numbers stand without it.
       console.warn('Could not load accounting health:', error);
-      if (generation === this.loadGeneration) this.accountingFindings = [];
+    } finally {
+      if (request === this.pendingHealth) this.pendingHealth = undefined;
     }
   }
 
@@ -1473,6 +1496,7 @@ export class CostView extends AuthedElement {
     if (missing.length) {
       const request = getCostAnalyticsSummary({
         ...this.currentPeriod,
+        projection: 'sections',
         breakdowns: missing,
       })
         .then((result) => {
@@ -1512,6 +1536,41 @@ export class CostView extends AuthedElement {
     await Promise.all(names.map((name) => this.pendingBreakdowns.get(name)));
   }
 
+  private async loadCostDetail(
+    projection: 'attribution' | 'subscription' | 'pricing',
+    generation: number
+  ) {
+    if (!this.currentPeriod) return;
+    const detail = await getCostAnalyticsSummary({
+      ...this.currentPeriod,
+      projection,
+      // Older servers ignore projection. Keep their limited Agents fallback.
+      ...(projection === 'attribution'
+        ? { breakdowns: ['sessions', 'flows'] as CostUsageBreakdown[] }
+        : { includeBreakdown: false }),
+    });
+    if (generation !== this.loadGeneration || !this.summary) return;
+    if (projection === 'attribution') {
+      this.summary = detail.attribution
+        ? { ...this.summary, attribution: detail.attribution }
+        : {
+            ...this.summary,
+            usage_by_session: detail.usage_by_session,
+            usage_by_flow: detail.usage_by_flow,
+          };
+    } else if (projection === 'subscription') {
+      this.summary = {
+        ...this.summary,
+        subscription_usage: detail.subscription_usage,
+      };
+    } else {
+      this.summary = {
+        ...this.summary,
+        unpriced_models: detail.unpriced_models,
+      };
+    }
+  }
+
   private async loadTab(tab: string, generation = this.loadGeneration) {
     if (
       !this.currentPeriod ||
@@ -1521,10 +1580,11 @@ export class CostView extends AuthedElement {
     )
       return;
     const sections: Record<string, CostUsageBreakdown[]> = {
-      agents: ['sessions', 'flows'],
+      agents: [],
+      subscription: [],
+      pricing: [],
       models: ['models'],
-      // Paged on its own request (sessionPages); Agents and Users still
-      // group the recent-session window.
+      // Sessions pages independently. Only Users needs recent slices.
       sessions: [],
       users: ['sessions'],
       tools: ['tools'],
@@ -1540,6 +1600,12 @@ export class CostView extends AuthedElement {
     try {
       await Promise.all([
         this.loadBreakdowns(sections[tab], generation),
+        tab === 'agents'
+          ? this.loadCostDetail('attribution', generation)
+          : undefined,
+        tab === 'subscription' || tab === 'pricing'
+          ? this.loadCostDetail(tab, generation)
+          : undefined,
         tab === 'users' ? this.loadAgentOwners(generation) : undefined,
         tab === 'tools' ? this.loadToolFlagCount(generation) : undefined,
         tab === 'sessions' ? this.sessionPages.reset() : undefined,
@@ -2629,6 +2695,18 @@ export class CostView extends AuthedElement {
   // when their session also names an agent, so their cost is counted once.
   // Non-flow sessions retain their agent/Other grouping.
   private buildAgentGroups(): AgentGroupRow[] {
+    if (this.summary?.attribution) {
+      return this.summary.attribution.map((row) => ({
+        key: row.key,
+        name: row.name,
+        agentId: row.agent_id,
+        flowId: row.flow_id,
+        requests: row.request_count,
+        totalTokens: row.token_usage.total_tokens,
+        tokenUsage: row.token_usage,
+        cost: row.estimated_cost,
+      }));
+    }
     const sessions = this.summary?.usage_by_session || [];
     const groups = new Map<string, AgentGroupRow>();
     for (const flow of this.summary?.usage_by_flow || []) {
@@ -4678,6 +4756,7 @@ export class CostView extends AuthedElement {
     // with aria-busy until the new ones arrive.
     const hasAnswer = this.summary !== null;
     const updating = this.loading && hasAnswer;
+    const showDetails = hasAnswer && !this.usingSnapshot;
     return html`
       <div class="page">
         <view-header
@@ -4738,7 +4817,7 @@ export class CostView extends AuthedElement {
                     hasAnswer
                       ? html`${this.renderMetrics()}
                         ${this.renderUnpricedNotice()}
-                        ${this.renderAccountingFindings()}`
+                        ${this.currentPeriod ? this.renderAccountingFindings() : nothing}`
                       : html`<sl-card>
                           <div
                             class="loading-state"
@@ -4762,23 +4841,38 @@ export class CostView extends AuthedElement {
                       : nothing
                   }
                   ${
-                    hasAnswer && !this.usingSnapshot
+                    showDetails
                       ? html`
+                          ${['subscription', 'pricing', 'imported'].map(
+                            (section) =>
+                              this.sectionStates[section] &&
+                              this.sectionStates[section] !== 'ready'
+                                ? this.renderSectionState(section)
+                                : nothing
+                          )}
                           ${this.renderSubscriptionUsage()}
                           ${this.renderCatalogInfo()}
-                          <div class="column-layout dashboard extra-wide">
-                            <div
-                              class="main-column ${this.mainExpanded ? 'expanded' : ''}"
-                            >
-                              ${this.renderBreakdown()}
-                              ${this.renderImportedUsage()}
-                            </div>
-                            <div class="side-column">
-                              <hosted-allowance compact></hosted-allowance>
-                              ${this.renderControls()}
-                            </div>
-                          </div>
                         `
+                      : nothing
+                  }
+                  ${
+                    showDetails || (this.loading && this.requestedPeriod)
+                      ? html`<div class="column-layout dashboard extra-wide">
+                          <div
+                            class="main-column ${this.mainExpanded ? 'expanded' : ''}"
+                          >
+                            ${this.renderBreakdown()}
+                            ${showDetails ? this.renderImportedUsage() : nothing}
+                          </div>
+                          ${
+                            showDetails
+                              ? html`<div class="side-column">
+                                  <hosted-allowance compact></hosted-allowance>
+                                  ${this.renderControls()}
+                                </div>`
+                              : nothing
+                          }
+                        </div>`
                       : nothing
                   }
                 </div>

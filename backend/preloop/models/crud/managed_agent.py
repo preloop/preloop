@@ -275,6 +275,12 @@ def _latest_agent_models(
             ("owned_session_id", "owner_type", "owner_id"),
             "model_owned_sessions",
         )
+        # A session call must strictly beat the principal's own timestamp.
+        # Bound all probes by the oldest winner only when every owner has one.
+        owners = {(kind, key) for _, kind, key in owned_pairs}
+        newer = []
+        if owners <= newest.keys():
+            newer.append(ApiUsage.timestamp > min(newest[key][0] for key in owners))
         session_latest = (
             select(*_own_call_columns())
             .where(
@@ -286,6 +292,7 @@ def _latest_agent_models(
                     end_date=end_date,
                 ),
                 _agent_traffic_condition(),
+                *newer,
             )
             .order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc())
             .limit(1)
@@ -345,12 +352,13 @@ def _latest_gateway_usage_for_principal(
 ):
     """Return the latest gateway usage row for one durable agent principal."""
     q = db.query(
+        _agent_traffic_condition().label("own_call"),
         ApiUsage.model_alias.label("latest_model_alias"),
         ApiUsage.provider_name.label("latest_provider_name"),
         ApiUsage.timestamp.label("last_request_at"),
     ).filter(
         ApiUsage.account_id == account_id,
-        ApiUsage.action_type == "model_gateway",
+        gateway_action_condition(),
         ApiUsage.runtime_principal_type == principal_type,
         ApiUsage.runtime_principal_id == principal_id,
     )
@@ -2273,8 +2281,8 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         stored_ready = _stored_totals_ready(db)
         total = base_query.count()
 
-        # Rank with one index-bounded max() per agent, then count the page's
-        # requests over the page's sessions only. Joining api_usage for every
+        # Rank with one index-bounded max() per agent, then aggregate only
+        # the page's principals. Joining api_usage for every
         # agent and grouping on every column before the LIMIT made the cost
         # follow the account's whole gateway history (#1694).
         last_request = (
@@ -2345,38 +2353,12 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             .offset(offset)
             .all()
         )
-        session_ids = [row.runtime_session_id for row in page if row.runtime_session_id]
-        request_counts: dict[Any, int] = {}
-        if session_ids and stored_ready:
-            stored = models.AgentUsageTotal
-            request_counts = {
-                session_id: int(count or 0)
-                for session_id, count in db.query(
-                    stored.session_id, func.sum(stored.request_count)
-                )
-                .filter(
-                    stored.session_id.in_(session_ids), stored.account_id == account_id
-                )
-                .group_by(stored.session_id)
-                .all()
-            }
-        elif session_ids:
-            request_counts = {
-                session_id: int(count or 0)
-                for session_id, count in db.query(
-                    ApiUsage.runtime_session_id, func.count(ApiUsage.id)
-                )
-                .filter(
-                    ApiUsage.runtime_session_id.in_(session_ids),
-                    ApiUsage.action_type == "model_gateway",
-                )
-                .group_by(ApiUsage.runtime_session_id)
-                .all()
-            }
         rows = [
             _PageRow(
                 **row._asdict(),
-                request_count=request_counts.get(row.runtime_session_id, 0),
+                # Both usage sources have non-null timestamps. The ranking
+                # probe already tells us whether the bound session had traffic.
+                request_count=int(row.last_request_at is not None),
                 # Overwritten below from the principal-scoped aggregates.
                 estimated_cost=0.0,
                 latest_model_alias=None,
@@ -2403,7 +2385,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 _empty_usage_aggregate(),
             )
             # Status reads the agent's traffic in every session it owns, not
-            # only the bound one the page query counted (B-02).
+            # only the bound one the page query ranked (B-02).
             row.request_count = max(
                 int(row.request_count or 0), aggregate["total_requests"]
             )
@@ -2593,14 +2575,19 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             )
             session_latest = None
             if session_ids:
+                # The principal wins ties. Only newer session traffic can
+                # change recency, even if the latest call was internal.
+                newer = [ApiUsage.timestamp > latest.last_request_at] if latest else []
                 session_latest = (
                     db.query(
+                        _agent_traffic_condition().label("own_call"),
                         ApiUsage.model_alias.label("latest_model_alias"),
                         ApiUsage.provider_name.label("latest_provider_name"),
                         ApiUsage.timestamp.label("last_request_at"),
                     )
                     .filter(
                         ApiUsage.runtime_session_id == _session_ids_param(session_ids),
+                        *newer,
                         *_session_usage_filter(
                             account_id=account_id,
                             known_principals=ownership.known_principals,
@@ -2611,13 +2598,10 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                     .order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc())
                     .first()
                 )
-            if session_latest and (
-                latest is None
-                or session_latest.last_request_at > latest.last_request_at
-            ):
-                latest = session_latest
+            latest = session_latest or latest
             latest_fields = latest._asdict() if latest else {}
-            if latest is not None:
+            # Only an internal call needs a second search for the agent's model.
+            if latest is not None and not latest_fields.pop("own_call"):
                 principal = (row.session_source_type, row.session_source_id)
                 alias, provider = _latest_agent_models(
                     db,

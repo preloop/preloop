@@ -347,7 +347,7 @@ If a container is stuck because every tool call is refused, run `preloop agents 
 
 ## In the console
 
-While the setup waits, the agent's page shows **Waiting for local configuration**. **View setup** opens the **Credentials** tab (`?tab=credentials`), where the expiry time, resume command, and **Cancel setup** button appear.
+While the setup waits, the agent's page shows **Waiting for local configuration**. **Resume setup** opens the **Credentials** tab (`?tab=credentials`), where the expiry time, resume command, and **Cancel setup** button appear.
 
 Below the credentials card, **Set up manually** shows the instructions directly, with the placeholder `<AGENT_KEY>` where the key goes. Preloop does not keep the key, so it cannot show the one the CLI printed. The panel can issue a new key, shown once and filled into the instructions while you stay on the page.
 

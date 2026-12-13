@@ -196,9 +196,13 @@ describe('PreloopSessionObserver — async optimization jobs', () => {
   }
 
   async function openOptimizeTab(el: PreloopSessionObserver): Promise<void> {
-    const optimizeButton = Array.from(
-      el.shadowRoot?.querySelectorAll('sl-button') || []
-    ).find((button) => button.textContent?.trim() === 'Optimize');
+    const analysis =
+      el.shadowRoot!.querySelector<HTMLDetailsElement>('.analysis-tools')!;
+    analysis.querySelector('summary')!.click();
+    expect(analysis.open).to.be.true;
+    const optimizeButton = Array.from(analysis.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Optimize'
+    );
     expect(optimizeButton, 'Optimize tab button required').to.exist;
     optimizeButton!.click();
     await el.updateComplete;

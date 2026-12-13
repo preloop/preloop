@@ -559,6 +559,39 @@ describe('FlowExecutionView', () => {
       .to.not.exist;
   });
 
+  it('opens the earliest failed tool outside the visible timeline window', async () => {
+    const view = await fixture<FlowExecutionView>(
+      html`<flow-execution-view></flow-execution-view>`
+    );
+    view.executionId = 'exec-1';
+    await waitUntil(
+      () => (view as any).execution?.id === 'exec-1' && !(view as any).isLoading
+    );
+    (view as any).execution = {
+      ...(view as any).execution,
+      mcp_usage_logs: Array.from({ length: 1000 }, (_, n) => ({
+        id: 'step-' + n,
+        tool_name: 'inspect',
+        status: n === 1 || n === 70 ? 'failed' : 'success',
+        timestamp: new Date(Date.UTC(2026, 2, 9, 10, n)).toISOString(),
+      })),
+    };
+    await view.updateComplete;
+    const root = view.shadowRoot!;
+    expect(root.querySelector('[data-tool-key="step-1"]')).to.be.null;
+    root.querySelector<HTMLButtonElement>('.failure-link')!.click();
+    await waitUntil(
+      () => root.activeElement?.getAttribute('data-tool-key') === 'step-1'
+    );
+    expect(root.activeElement!.querySelector('sl-details')!.open).to.be.true;
+    expect(location.search).to.contain('tab=timeline');
+    expect(root.querySelectorAll('.timeline-row').length).to.be.at.most(60);
+    root.querySelector<HTMLElement>('[data-testid="timeline-later"]')!.click();
+    await view.updateComplete;
+    expect(root.querySelector('[data-tool-key="step-70"]')).to.exist;
+    expect(root.querySelectorAll('.timeline-row').length).to.be.at.most(60);
+  });
+
   it('reads a bounded first page and draws only the newest timeline rows (#1586)', async () => {
     const element = (await fixture(
       html`<flow-execution-view></flow-execution-view>`

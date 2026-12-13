@@ -100,6 +100,32 @@ describe('extension enforcement', () => {
     expect(el.shadowRoot!.querySelector('button')).to.equal(null);
     expect(el.shadowRoot!.textContent?.trim()).to.equal('');
   });
+  // protects=a policy changed elsewhere (another tab, the API) is re-read
+  // when the tab becomes visible and when the section is reopened;
+  // fails_when=the first loaded policy is shown for the life of the tab;
+  // no_claim=server-side policy storage.
+  it('re-reads the policy on return to the tab and on reopen', async () => {
+    let deny = false;
+    const el = await mount({
+      policyLoader: async () => ({
+        ...policy(),
+        options: { ...policy().options, deny_unapproved_at_runtime: deny },
+      }),
+    });
+    const state = () =>
+      el.shadowRoot!.querySelector('.state')!.textContent!.replace(/\s+/g, ' ');
+    expect(state()).not.to.contain('Runtime denial on');
+    deny = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitUntil(() => state().includes('Runtime denial on'));
+    deny = false;
+    const details = el.shadowRoot!.querySelector('details')!;
+    details.open = false;
+    details.dispatchEvent(new Event('toggle'));
+    details.open = true;
+    details.dispatchEvent(new Event('toggle'));
+    await waitUntil(() => !state().includes('Runtime denial on'));
+  });
   // protects=AC10 options/editor, preview/omissions and stale registration;
   // fails_when=controls or out-of-date state disappear; no_claim=fixture APIs.
   it('renders seven options, marketplace editor, preview and registration status', async () => {

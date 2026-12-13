@@ -117,6 +117,28 @@ describe('MCPServerForm catalog', () => {
     expect(root.querySelector('sl-input[name="url"]')).to.exist;
   });
 
+  it('selects advertised OAuth for a custom URL and preserves a manual choice', async () => {
+    const el = await form();
+    pick(el, 'custom');
+    await el.updateComplete;
+    fetchStub
+      .withArgs('/api/v1/mcp-servers/probe-auth')
+      .callsFake(async () => new Response(JSON.stringify({ oauth: true })));
+    const url = el.shadowRoot!.querySelector('sl-input[name="url"]') as any;
+    const auth = el.shadowRoot!.querySelector(
+      'sl-select[name="auth_type"]'
+    ) as any;
+    url.value = 'https://mcp.example.com/mcp';
+    url.dispatchEvent(new Event('sl-input'));
+    url.dispatchEvent(new Event('sl-change'));
+    await waitUntil(() => auth.value === 'oauth');
+    auth.value = 'bearer';
+    auth.dispatchEvent(new Event('sl-change'));
+    url.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    expect(auth.value).to.equal('bearer');
+  });
+
   it('discards credentials when changing providers and renders one key input', async () => {
     const el = await form();
     pick(el, 'example');

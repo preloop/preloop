@@ -2512,7 +2512,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         offset: int,
         now: Optional[datetime] = None,
         agent_source: Optional[tuple[str, str]] = None,
-    ) -> list[tuple[RuntimeSession, bool, int]]:
+    ) -> list[tuple[RuntimeSession, bool, int, Optional[datetime]]]:
         """One page of agent sessions, live first, then most recent.
 
         Args:
@@ -2530,8 +2530,8 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                 conversation is found however old it is.
 
         Returns:
-            ``(session, is_live, queued_prompt_count)`` tuples. Sub-agent
-            sessions are left out; they show under their parent.
+            ``(session, is_live, queued_prompt_count, last_exchange_at)`` tuples.
+            Sub-agent sessions are shown under their parent.
         """
         now = now or datetime.now(UTC)
         activity = func.coalesce(self.model.last_activity_at, self.model.started_at)
@@ -2562,7 +2562,38 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             .correlate(self.model)
             .exists()
         )
-        query = db.query(self.model, is_live, queued).filter(
+        # Keep presence and tool activity out of the conversation timestamp.
+        # PostgreSQL can probe the account/session timestamp index after LIMIT.
+        kind = activity_model.metadata_["kind"].astext
+        last_exchange = (
+            select(activity_model.timestamp)
+            .where(
+                activity_model.account_id == account_id,
+                activity_model.runtime_session_id == self.model.id,
+                or_(
+                    activity_model.activity_type == "user_prompt",
+                    and_(
+                        activity_model.activity_type == "transcript_message",
+                        activity_model.metadata_["role"].astext.in_(
+                            ("user", "assistant")
+                        ),
+                    ),
+                    and_(
+                        activity_model.activity_type == "agent_control_message",
+                        kind.is_distinct_from("interrupt"),
+                        kind.is_distinct_from("operator_note"),
+                        activity_model.metadata_["source"].astext.is_distinct_from(
+                            "agent_control_progress"
+                        ),
+                    ),
+                ),
+            )
+            .order_by(activity_model.timestamp.desc())
+            .limit(1)
+            .correlate(self.model)
+            .scalar_subquery()
+        )
+        query = db.query(self.model, is_live, queued, last_exchange).filter(
             self.model.account_id == account_id,
             self.model.session_source_type.in_(self.CONTROLLABLE_SOURCE_TYPES),
             self.model.parent_session_id.is_(None),
@@ -2603,7 +2634,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             .limit(limit)
             .all()
         )
-        return [(row[0], bool(row[1]), int(row[2] or 0)) for row in rows]
+        return [(row[0], bool(row[1]), int(row[2] or 0), row[3]) for row in rows]
 
     def set_desktop_endpoint(
         self,

@@ -96,7 +96,7 @@ def _hide_content(value: Any) -> Any:
     """Hide message and file content at every depth of a chat preview."""
     if isinstance(value, dict):
         return {
-            redact_agent_config(key): "(see details in Preloop)"
+            redact_agent_config(key): "hidden, open in Preloop"
             if _is_content_field(key) and item != REDACTED_STRING
             else _hide_content(item)
             for key, item in value.items()
@@ -106,24 +106,37 @@ def _hide_content(value: Any) -> Any:
     return value
 
 
-def _argument_preview(tool: str, args: dict[str, Any]) -> str:
-    """Render bounded previews of redacted arguments in call order."""
+def _argument_rows(tool: str, args: dict[str, Any]) -> list[tuple[str, str]]:
+    """Put catalog amounts and target identifiers ahead of optional details."""
     safe = _hide_content(redact_dict(redact_agent_config(args)))
     money = dict(amount_phrases(tool, safe))
-    entries = list(money.values())
-    for key, value in safe.items():
+    rows = list(money.items())
+    priority = {"method", "path", "target", "resource", "id", "destination"}
+    for key in sorted(safe, key=lambda name: name.lower() not in priority):
         if key in money:
             continue
-        if value in (REDACTED_STRING, "(see details in Preloop)"):
-            display = value
-        else:
-            if isinstance(value, str):
-                value = shorten(value, 78)
-            display = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-        entries.append(f"{_display(key, 45)}: {shorten(display, 85)}")
-        if sum(map(len, entries)) > 1800:
+        if len(rows) >= 16:
+            rows.append(("More arguments", "Open in Preloop"))
             break
-    return shorten(" · ".join(entries), 1800)
+        value = safe[key]
+        display = (
+            value
+            if isinstance(value, str)
+            else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        )
+        label = _display(key, 60) or "Argument"
+        if label in {
+            "Agent",
+            "API key",
+            "Tool",
+            "Server",
+            "Rule",
+            "Requests",
+            "Explanation",
+        }:
+            label = f"Argument {label}"
+        rows.append((label, _display(display, 160) or '""'))
+    return rows
 
 
 def approval_context(
@@ -132,6 +145,7 @@ def approval_context(
     summary: str | None = None,
     rule_context: dict[str, Any] | None = None,
     tool_args: dict[str, Any] | None = None,
+    server_name: str | None = None,
     agent_name: str | None = None,
     api_key_name: str | None = None,
 ) -> tuple[str, list[tuple[str, str]]]:
@@ -142,6 +156,7 @@ def approval_context(
         summary: Server-generated ask for runner consent.
         rule_context: Stored rule and optional runner snapshot.
         tool_args: Stored arguments after account-level redaction.
+        server_name: Display name of the tool server.
         agent_name: Display name of the requesting agent.
         api_key_name: Display name of its credential when no agent is known.
 
@@ -166,9 +181,9 @@ def approval_context(
     )
     args = omit_preloop_markers(tool_args or {})
     arguments = (
-        "(reference only)"
-        if is_reference_record(tool_args)
-        else _argument_preview(tool_name, args)
+        [("Arguments", "(reference only)")]
+        if is_reference_record(tool_args) or context.get("reference_only")
+        else _argument_rows(tool_name, args)
     )
     rule_name = context.get("rule_name") or ""
     if rule_name and rule_name == str(context.get("expression") or "").strip():
@@ -176,10 +191,12 @@ def approval_context(
     rows = [
         caller,
         ("Tool", tool),
-        ("Arguments", arguments),
+        ("Server", _display(server_name or "")),
         ("Rule", _display(rule_name)),
         ("Explanation", _display(context.get("explanation") or "")),
     ]
+    requester = f"API key {caller[1]}" if caller[0] == "API key" else caller[1]
+    headline = f"{requester} wants to run {tool}"
     inspection = context.get("code_inspection")
     if (
         inspection
@@ -190,13 +207,14 @@ def approval_context(
             or context.get("tool_args_redacted")
         )
     ):
-        from preloop.services.code_call_profiles import inspection_question
-
-        headline = inspection_question(tool, inspection)
         lines = [_display(f"{r['method']} {r['path']}") for r in inspection["requests"]]
+        requests = shorten("\n".join(lines), 2900)
         if not inspection["complete"]:
-            lines.append("The code could not be fully read.")
-        rows.insert(2, ("Requests", "\n".join(lines)))
+            requests += "\nThe code could not be fully read."
+        rows.append(("Requests", requests))
+        rows.append(("Code", "hidden, open in Preloop"))
+    else:
+        rows.extend(arguments)
     return headline, [(label, value) for label, value in rows if value]
 
 
@@ -217,6 +235,7 @@ def approval_context_for_request(
         summary=getattr(request, "summary", None),
         rule_context=getattr(request, "rule_context", None),
         tool_args=request.tool_args,
+        server_name=getattr(request, "server_name", None),
         agent_name=getattr(request, "managed_agent_name", None),
         api_key_name=api_key_name,
     )

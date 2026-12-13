@@ -1,3 +1,4 @@
+import { loadCapabilities } from '../../capabilities';
 import { REST_API_PREFIX } from '../../api-path';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { ConsoleStatus } from '../../controllers/console-status';
@@ -73,6 +74,7 @@ interface TestPushResult {
 
 @customElement('notification-preferences-view')
 export class NotificationPreferencesView extends AuthedElement {
+  @state() private chatAvailable = false;
   @state() private chatConnections: ChatConnection[] = [];
   @state() private chatLink?: { id: string; code: ChatLinkCode };
   @state() private chatError = '';
@@ -222,6 +224,9 @@ export class NotificationPreferencesView extends AuthedElement {
         color: var(--sl-color-neutral-600);
       }
 
+      .header a {
+        color: var(--sl-color-primary-700);
+      }
       .chat-delivery {
         display: flex;
         flex-direction: column;
@@ -448,6 +453,9 @@ export class NotificationPreferencesView extends AuthedElement {
     this.pageOpenedAt = Date.now();
     await this.loadPreferences();
     void this.fetchAdminStatus();
+    void loadCapabilities().then((capabilities) => {
+      this.chatAvailable = capabilities.has('chat_connections');
+    });
     void this.loadChatConnections();
 
     // Connect to WebSocket for real-time device registration updates
@@ -1082,6 +1090,7 @@ export class NotificationPreferencesView extends AuthedElement {
       <div class="header">
         <h1>Notifications</h1>
         <p>Manage how you receive approval request notifications</p>
+        ${this.chatAvailable ? html`<a href="/console/settings/chat">Chat connections</a>` : ''}
       </div>
 
       ${

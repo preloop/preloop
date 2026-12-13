@@ -454,6 +454,68 @@ def test_overview_counts_failures_after_the_moment_a_model_was_marked_fixed(
     assert rows[str(quiet.id)]["failed_requests_since"] is None
 
 
+def test_failure_counts_only_include_requested_account_failures_in_window(
+    client, db_session: Session, test_user: User
+) -> None:
+    """Count qualifying failures across aliases and omit invisible models."""
+    from preloop.models.crud import crud_account
+
+    model = _make_model(db_session, test_user, "failing-model")
+    quiet = _make_model(db_session, test_user, "quiet-model")
+    other_account = crud_account.create(
+        db_session,
+        obj_in={"organization_name": "Other Organization", "is_active": True},
+    )
+    other_model = AIModel(
+        name="other-model",
+        provider_name="openai",
+        model_identifier="gpt-4o",
+        account_id=other_account.id,
+    )
+    db_session.add(other_model)
+    now = datetime.now(UTC)
+    start = now - timedelta(hours=4)
+    marker = now - timedelta(hours=3)
+    end = now - timedelta(hours=1)
+    for timestamp, status, alias in (
+        (marker, 500, "boundary"),
+        (marker + timedelta(minutes=1), 400, "first"),
+        (marker + timedelta(minutes=2), 503, "second"),
+        (marker + timedelta(minutes=3), 200, "success"),
+        (end, 500, "after"),
+    ):
+        usage = _make_usage(
+            db_session, test_user, model=model, alias=alias, status_code=status
+        )
+        usage.timestamp = timestamp
+    before_window = _make_usage(
+        db_session, test_user, model=quiet, alias="quiet-model", status_code=500
+    )
+    before_window.timestamp = start - timedelta(minutes=1)
+    other_usage = _make_usage(
+        db_session, test_user, model=model, alias="first", status_code=500
+    )
+    other_usage.timestamp = marker + timedelta(minutes=1)
+    other_usage.account_id = other_account.id
+    db_session.commit()
+
+    response = client.get(
+        "/api/v1/ai-models/overview/failure-counts",
+        params={
+            "start_date": start.isoformat(),
+            "end_date": end.isoformat(),
+            "failed_since": [
+                f"{model.id}:{marker.isoformat()}",
+                f"{quiet.id}:{(start - timedelta(hours=1)).isoformat()}",
+                f"{other_model.id}:{marker.isoformat()}",
+            ],
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {str(model.id): 2, str(quiet.id): 0}
+
+
 def test_overview_rejects_a_malformed_failed_since_pair(
     client, db_session: Session, test_user: User
 ) -> None:

@@ -345,6 +345,8 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     # or None if they have not voted. With several approvers a single vote
     # (Deny, or Dismiss on a question) can leave the request pending for the
     # others; surfaces use this to stop asking the same person again.
+    decline_count: int = 0
+    remaining_approver: str | None = None
     my_decision: Optional[Literal["approved", "declined"]] = None
     # Human items ("Needs you"). NULL for approvals and for accounts without
     # ``human_items_enabled``; see services/human_items.py.

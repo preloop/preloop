@@ -654,6 +654,7 @@ def list_claude_org_devices(
         item.device_label = labels.get(inventory_key)
     return ClaudeOrgDevicePage(
         items=items,
+        capacity=claude_org_devices.device_capacity(db, connection=connection),
         bootstrap_counts=crud_claude_org_device.bootstrap_counts(
             db, connection_id=connection.id
         ),

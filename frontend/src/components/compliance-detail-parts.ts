@@ -6,6 +6,17 @@ import { css, html, nothing, type TemplateResult } from 'lit';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
 
+/** Carry only list controls across Compliance detail links. */
+export function complianceHref(path = '/console/settings/compliance'): string {
+  const params = new URLSearchParams(location.search);
+  const list = new URLSearchParams();
+  for (const key of ['tab', 'kind', 'agent', 'legacy', 'sort']) {
+    const value = params.get(key);
+    if (value) list.set(key, value);
+  }
+  return list.size ? `${path}?${list}` : path;
+}
+
 export const NOT_REPORTED = 'Not reported by this device';
 
 /** Where a state falls, best handled first: needs decision, not allowed, approved. */
@@ -127,7 +138,7 @@ export const detailStyles = css`
   }
   .detail-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(24rem, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
     gap: var(--sl-spacing-large);
     align-items: start;
   }

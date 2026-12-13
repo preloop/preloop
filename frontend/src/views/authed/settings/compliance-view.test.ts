@@ -739,6 +739,51 @@ describe('Compliance view', () => {
     }
   });
 
+  it('restores list controls and exposes changed hashes beside verdicts', async () => {
+    // protects=review context; fails_when=filter state or hash evidence is lost; no_claim=content reads.
+    history.replaceState(
+      { complianceQuery: 'sample' },
+      '',
+      '?kind=skill&sort=name'
+    );
+    const el = await render(
+      deps({
+        extensions: async (state: string) => ({
+          items:
+            state === 'content_changed'
+              ? [
+                  AGG('sample', state, 2, {
+                    content_hashes: [
+                      {
+                        content_hash: 'sha256:current',
+                        device_count: 2,
+                        pinned: false,
+                      },
+                    ],
+                  }),
+                ]
+              : [],
+          next_cursor: null,
+        }),
+      })
+    );
+    const root = el.shadowRoot!;
+    expect(
+      root.querySelector('[data-testid="inventory"] tbody')!.textContent
+    ).to.contain('current');
+    expect(root.querySelector('.item-link')!.getAttribute('href')).to.contain(
+      '?kind=skill&sort=name'
+    );
+    const search = root.querySelector<HTMLInputElement>(
+      '[data-testid="search"]'
+    )!;
+    expect(search.value).to.equal('sample');
+    search.value = '';
+    search.dispatchEvent(new Event('sl-input'));
+    expect(location.search).to.equal('?kind=skill&sort=name');
+    expect(history.state.complianceQuery).to.equal(undefined);
+  });
+
   it('lists one row per item, undecided first, with counts and a page limit', async () => {
     // protects=the owner's complaint (one row per device); fails_when=items
     // repeat per device, undecided extensions are hidden or the table draws
@@ -1459,6 +1504,62 @@ describe('Compliance view', () => {
       .textContent!.replace(/\s+/g, ' ');
     expect(text).to.contain('Managed overlay not loaded');
     expect(text).not.to.contain('recorded, not blocked');
+  });
+
+  it('re-reads the enforcement state when the tab becomes visible', async () => {
+    // protects=a Block turned on elsewhere (another tab, the API) shows on
+    // return to this tab; fails_when=the card keeps "Runtime denial Off"
+    // from the first load; no_claim=server policy storage.
+    let deny = false;
+    const el = await render(
+      deps({
+        enforcement: async () => ({ runtimeDenial: deny, delivery: null }),
+      })
+    );
+    const text = () =>
+      el
+        .shadowRoot!.querySelector('[data-testid="stat-enforcement"]')!
+        .textContent!.replace(/\s+/g, ' ');
+    expect(text()).to.contain('Runtime denial Off');
+    deny = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitUntil(() => text().includes('Runtime denial On'));
+  });
+
+  it('keeps a return refresh over a slower first load', async () => {
+    // protects=the enforcement read on return wins over the first load that
+    // was still in flight; fails_when=the first load resolves last and puts
+    // "Runtime denial Off" back after the refresh showed On; no_claim=none.
+    let release: (value: unknown) => void = () => undefined;
+    const slow = new Promise((resolve) => (release = resolve));
+    let calls = 0;
+    const el = await fixture<ComplianceView>(
+      html`<compliance-view
+        .deps=${deps({
+          enforcement: async () => {
+            calls += 1;
+            if (calls === 1) {
+              await slow;
+              return { runtimeDenial: false, delivery: null };
+            }
+            return { runtimeDenial: true, delivery: null };
+          },
+        })}
+      ></compliance-view>`
+    );
+    await waitUntil(() => calls === 1, 'first load asks');
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitUntil(() => calls === 2, 'return refresh asks');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    release(undefined);
+    await waitUntil(
+      () => el.shadowRoot?.querySelector('[data-testid="stat-enforcement"]'),
+      'summary renders'
+    );
+    const text = el
+      .shadowRoot!.querySelector('[data-testid="stat-enforcement"]')!
+      .textContent!.replace(/\s+/g, ' ');
+    expect(text).to.contain('Runtime denial On');
   });
 
   it('states runtime denial and overlay delivery separately', async () => {

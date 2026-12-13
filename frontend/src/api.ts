@@ -1,3 +1,4 @@
+import { measureSession } from './utils/session-timing';
 import type { RunnerDiscoveryStatus } from './utils/discovery-freshness';
 import {
   readOverviewInput,
@@ -1395,6 +1396,7 @@ export interface GatewayUsageSearchParams extends GatewayUsageSummaryParams {
 }
 
 export interface RuntimeSessionListParams extends GatewayUsageSummaryParams {
+  flowExecutionId?: string;
   includeRelated?: boolean;
   sessionIds?: string[];
   workspaceId?: string;
@@ -1540,6 +1542,9 @@ function buildRuntimeSessionListQuery(
     queryParams.set('offset', String(params.offset));
   }
 
+  if (params.flowExecutionId) {
+    queryParams.set('flow_execution_id', params.flowExecutionId);
+  }
   if (params.includeRelated) queryParams.set('include_related', 'true');
   const queryString = queryParams.toString();
   return queryString ? `?${queryString}` : '';
@@ -1654,7 +1659,10 @@ export async function getAccountGatewayUsageSummary(
     // failure, and the caller has to be able to tell them apart.
     const refused = await historyUnavailableError(response);
     if (refused) throw refused;
-    throw new Error('Failed to fetch account gateway usage summary');
+    throw new ApiError(
+      'Failed to fetch account gateway usage summary',
+      response.status
+    );
   }
   return response.json();
 }
@@ -1782,6 +1790,13 @@ export type CostUsageBreakdown =
 
 export async function getCostAnalyticsSummary(
   params: GatewayUsageSummaryParams & {
+    projection?:
+      | 'headline'
+      | 'sections'
+      | 'attribution'
+      | 'comparison'
+      | 'subscription'
+      | 'pricing';
     breakdowns?: CostUsageBreakdown[];
     sessionPage?: SessionPage;
     /** A comparison window; its totals come back as `previous`. */
@@ -1790,6 +1805,7 @@ export async function getCostAnalyticsSummary(
   } = {}
 ): Promise<CostAnalyticsSummaryResponse> {
   const query = new URLSearchParams(buildGatewayUsageQuery(params));
+  if (params.projection) query.set('projection', params.projection);
   params.breakdowns?.forEach((name) => query.append('breakdown', name));
   appendSessionPage(query, params.sessionPage);
   if (params.compareStartDate && params.compareEndDate) {
@@ -2792,8 +2808,10 @@ export async function getAccountRuntimeSessions(
 
 /** Find by identity and captured content, returning family context in one read. */
 export async function findRuntimeSessions(
-  params: RuntimeSessionListParams = {}
+  params: RuntimeSessionListParams = {},
+  signal?: AbortSignal
 ): Promise<AccountRuntimeSessionListResponse> {
+  const started = performance.now();
   const body = Object.fromEntries(
     new URLSearchParams(buildRuntimeSessionListQuery(params))
   );
@@ -2809,10 +2827,21 @@ export async function findRuntimeSessions(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      signal,
     }
   );
-  if (!response.ok) throw new Error('Failed to find sessions');
-  return response.json();
+  let result: AccountRuntimeSessionListResponse | undefined;
+  try {
+    if (!response.ok) throw new Error('Failed to find sessions');
+    result = (await response.json()) as AccountRuntimeSessionListResponse;
+    return result;
+  } finally {
+    measureSession('find', started, {
+      scope: params.agent ? 'agent' : params.sessionIds ? 'scoped' : 'account',
+      status: response.status,
+      count: result?.items?.length,
+    });
+  }
 }
 
 export interface SessionSearchParams {
@@ -2888,7 +2917,7 @@ export async function getAccountAgents(
     `${REST_API_PREFIX}/agents${buildManagedAgentListQuery(params)}`
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch managed agents');
+    throw new ApiError('Failed to fetch managed agents', response.status);
   }
   return response.json();
 }
@@ -5524,6 +5553,31 @@ export async function getAIModelsOverview(
   return response.json();
 }
 
+export async function getAIModelsFailureCounts(
+  params: GatewayUsageSummaryParams
+): Promise<Record<string, number>> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/ai-models/overview/failure-counts${buildGatewayUsageQuery(params)}`
+  );
+  if (response.status === 404) {
+    const overview = await getAIModelsOverview(params);
+    return Object.fromEntries(
+      overview.models.flatMap(({ ai_model_id, failed_requests_since }) =>
+        typeof failed_requests_since === 'number'
+          ? [[ai_model_id, failed_requests_since]]
+          : []
+      )
+    );
+  }
+  if (!response.ok) {
+    throw new ApiError(
+      'Failed to fetch AI model failure counts',
+      response.status
+    );
+  }
+  return response.json();
+}
+
 export async function getAIModelsUsageOverview(
   params: Pick<GatewayUsageSummaryParams, 'startDate' | 'endDate'> = {}
 ): Promise<AIModelsUsageOverviewResponse> {
@@ -5535,7 +5589,10 @@ export async function getAIModelsUsageOverview(
     return getAIModelsOverview(params);
   }
   if (!response.ok) {
-    throw new Error('Failed to fetch AI models usage overview');
+    throw new ApiError(
+      'Failed to fetch AI models usage overview',
+      response.status
+    );
   }
   return response.json();
 }
@@ -5739,7 +5796,8 @@ export async function getFlowSummaries(
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/flows/summary${query}`
   );
-  if (!response.ok) throw new Error('Failed to fetch flow summaries');
+  if (!response.ok)
+    throw new ApiError('Failed to fetch flow summaries', response.status);
   const rows = await response.json();
   return Array.isArray(rows) ? rows.map(withSafeIcon) : rows;
 }
@@ -5796,28 +5854,36 @@ export async function getAllFlows(
 }
 
 /**
- * Page a flows endpoint until a short page, folding duplicate ids. Stops
+ * Page a collection until a short page, folding duplicate ids. Stops
  * after FLOW_LIST_MAX_PAGES pages and reports `truncated`, so a broken skip
  * cannot loop forever. A failed or malformed page throws.
  */
-async function pageFlows<T extends { id?: unknown }>(
+async function pageRows<T extends { id?: unknown }>(
   fetchPage: (skip: number, limit: number) => Promise<T[]>,
   pageSize: number
-): Promise<{ flows: T[]; truncated: boolean }> {
-  const flows: T[] = [];
+): Promise<{ rows: T[]; truncated: boolean }> {
+  const rows: T[] = [];
   let skip = 0;
   for (let page = 0; page < FLOW_LIST_MAX_PAGES; page += 1) {
     const batch = await fetchPage(skip, pageSize);
     if (!Array.isArray(batch)) {
       throw new Error('Failed to fetch flows');
     }
-    flows.push(...batch);
+    rows.push(...batch);
     if (batch.length < pageSize) {
-      return { flows: uniqueFlowsById(flows), truncated: false };
+      return { rows: uniqueFlowsById(rows), truncated: false };
     }
     skip += pageSize;
   }
-  return { flows: uniqueFlowsById(flows), truncated: true };
+  return { rows: uniqueFlowsById(rows), truncated: true };
+}
+
+async function pageFlows<T extends { id?: unknown }>(
+  fetchPage: (skip: number, limit: number) => Promise<T[]>,
+  pageSize: number
+): Promise<{ flows: T[]; truncated: boolean }> {
+  const { rows, truncated } = await pageRows(fetchPage, pageSize);
+  return { flows: rows, truncated };
 }
 
 /**
@@ -5835,6 +5901,31 @@ export async function getAllFlowSummaries(
     (skip, limit) => getFlowSummaries({ includeStats: false, skip, limit }),
     options.pageSize ?? FLOW_SUMMARY_PAGE_SIZE
   );
+}
+
+export interface FlowChoice {
+  id: string;
+  name: string;
+  chat_alias?: string | null;
+  source_preset_id?: string | null;
+  ci_project_ids?: string[];
+  shared?: boolean;
+}
+
+/** Never offer a partial set of bindings or infer that a preset is missing. */
+export async function getFlowChoices(
+  purpose: 'ci' | 'chat'
+): Promise<FlowChoice[]> {
+  const result = await pageFlows<FlowChoice>(async (skip, limit) => {
+    const response = await fetchWithAuth(
+      `${REST_API_PREFIX}/flows/lookup?purpose=${purpose}&skip=${skip}&limit=${limit}`
+    );
+    if (!response.ok)
+      throw new ApiError('Failed to load flow choices', response.status);
+    return response.json();
+  }, FLOW_SUMMARY_PAGE_SIZE);
+  if (result.truncated) throw new Error('Too many flows to list safely.');
+  return result.flows;
 }
 
 /** The ingress credential is available only on this action response. */
@@ -6111,7 +6202,7 @@ export async function getFlowExecutionsPage(options?: {
   const url = `${REST_API_PREFIX}/flows/executions${queryString ? `?${queryString}` : ''}`;
   const response = await fetchWithAuth(url, { signal: options?.signal });
   if (!response.ok) {
-    throw new Error('Failed to fetch flow executions');
+    throw new ApiError('Failed to fetch flow executions', response.status);
   }
   const rows = await response.json();
   const header = response.headers?.get?.('X-Total-Count');
@@ -7267,11 +7358,23 @@ export async function cloneFlowPreset(presetId: string): Promise<any> {
   return response.json();
 }
 
+/** Page all visible projects for CI using the same bounds as flow choices. */
+export async function getCiProjects(): Promise<Project[]> {
+  const result = await pageRows(
+    (offset, limit) => listProjects({ offset, limit }),
+    1000
+  );
+  if (result.truncated) throw new Error('Too many projects to list safely.');
+  return result.rows;
+}
+
 export async function listProjects(options?: {
   organizationId?: string;
   limit?: number;
+  offset?: number;
 }): Promise<Project[]> {
   const params = new URLSearchParams();
+  if (options?.offset) params.set('offset', String(options.offset));
   if (options?.organizationId) {
     params.set('organization_id', options.organizationId);
   }
@@ -7727,7 +7830,7 @@ export interface ToolSummary {
 export async function getToolsSummary(): Promise<ToolSummary[]> {
   const response = await fetchWithAuth(REST_API_PREFIX + '/tools/summary');
   if (!response.ok) {
-    throw new Error('Failed to fetch tool summaries');
+    throw new ApiError('Failed to fetch tool summaries', response.status);
   }
   return response.json();
 }
@@ -7993,7 +8096,7 @@ export async function deleteAccessRule(ruleId: string): Promise<void> {
 export interface ModelIOCondition {
   expression: string;
   /** `notify` is model I/O only: record and tell policy owners, never block. */
-  action: 'allow' | 'deny' | 'require_approval' | 'notify';
+  action: 'allow' | 'deny' | 'require_approval' | 'notify' | 'redact';
   condition_type?: 'simple' | 'cel';
   description?: string | null;
 }
@@ -8793,11 +8896,14 @@ export async function listApprovalRequests(params?: {
   runtime_session_id?: string;
   /** Leave out requests the signed-in user already voted on. */
   awaiting_me?: boolean;
+  uncollected_human_items?: boolean;
   limit?: number;
   skip?: number;
 }): Promise<any[]> {
   const queryParams = new URLSearchParams();
   if (params?.status) queryParams.append('status', params.status);
+  if (params?.uncollected_human_items)
+    queryParams.append('uncollected_human_items', 'true');
   if (params?.awaiting_me) queryParams.append('awaiting_me', 'true');
   if (params?.execution_id)
     queryParams.append('execution_id', params.execution_id);
@@ -8950,7 +9056,7 @@ export async function getUsers(
     `${REST_API_PREFIX}/users?skip=${skip}&limit=${limit}`
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch users');
+    throw new ApiError('Failed to fetch users', response.status);
   }
   return response.json();
 }
@@ -10656,6 +10762,7 @@ export async function getHostedModels(): Promise<HostedModelCatalog> {
 }
 
 export interface PolicyEvaluationResult {
+  model_decision?: string | null;
   decision: string;
   matched_rule: string | null;
   description?: string;
@@ -11106,6 +11213,10 @@ export interface ProviderSubscriptionSeat {
   identity_source: string;
   windows?: SubscriptionQuotaWindow[];
   login_ids: string[];
+  /** 'claude_org' when known only from enrolled Claude organization devices. */
+  source?: 'gateway' | 'claude_org';
+  usage_status?: 'routed' | 'no_usage_routed';
+  device_count?: number;
 }
 
 export interface ProviderSubscription {
@@ -11238,6 +11349,7 @@ export interface CatalogStarterRule {
 
 /** A well-known remote MCP server that can be added in one click. */
 export interface CatalogServer {
+  code_mode?: boolean;
   id: string;
   name: string;
   description: string;
@@ -11253,6 +11365,18 @@ export interface CatalogServer {
   /** Only on an account server's entry, with the server's tool names. */
   hints?: import('./utils/rule-words').RuleHint[] | null;
   amounts?: import('./utils/rule-words').RuleAmount[] | null;
+}
+
+export async function probeMcpOAuth(url: string): Promise<boolean> {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX + '/mcp-servers/probe-auth',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    }
+  );
+  return response.ok && (await response.json()).oauth === true;
 }
 
 export async function getMcpServerCatalog(): Promise<CatalogServer[]> {

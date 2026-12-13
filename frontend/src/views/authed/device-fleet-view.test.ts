@@ -173,6 +173,45 @@ describe('Device fleet', () => {
     await view.updateComplete;
     return view;
   }
+  it('opens summary counts as table filters and preserves the list on device links', async () => {
+    // protects=filter navigation; fails_when=mixed runners are lost; no_claim=server paging.
+    history.replaceState(
+      { fleetList: { search: 'example' } },
+      '',
+      '/console/settings/device-fleet?view=list&attention=offline&runner=online&sort=last_seen&desc=1'
+    );
+    setup();
+    const view = await mount();
+    const root = view.shadowRoot;
+    expect(root.querySelector('#attention-filter').value).to.equal('offline');
+    expect(root.querySelector('.filters select:not([id])').value).to.equal(
+      'online'
+    );
+    expect(root.querySelector('a.primary-link')).not.to.exist;
+    const mixed = {
+      ...device,
+      runners: [...device.runners, { id: 'second', state: 'offline' }],
+    };
+    view.page = { ...view.page, items: [mixed] };
+    await view.updateComplete;
+    const link = new URL(root.querySelector('a.primary-link').href);
+    for (const [key, value] of new URLSearchParams(location.search))
+      expect(link.searchParams.get(key)).to.equal(value);
+    expect(root.querySelector('[data-testid="stat-findings"]').search).to.equal(
+      '?view=list&attention=open'
+    );
+    expect(
+      root.querySelector('[data-testid="stat-ungoverned"]').search
+    ).to.equal('?view=list&agents=ungoverned');
+    const search = root.querySelector('input[type="search"]');
+    expect(search.value).to.equal('example');
+    expect(link.searchParams.has('q')).to.equal(false);
+    search.value = '';
+    search.dispatchEvent(new Event('input'));
+    await view.updateComplete;
+    expect(history.state.fleetList.search).to.equal('');
+  });
+
   it('renders extension findings from the fleet API producer contract', async () => {
     history.replaceState(
       {},

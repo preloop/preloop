@@ -1,6 +1,7 @@
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
+import { answerConfirmDialog } from '../../../utils/test-confirm-dialog';
 import './api-key-view';
 import type { ApiKeyView } from './api-key-view';
 import { unifiedWebSocketManager } from '../../../services/unified-websocket-manager';
@@ -230,7 +231,7 @@ describe('ApiKeyView', () => {
     );
   });
 
-  it('renders the back link and a Revoke button in slots view-header has', async () => {
+  it('keeps revocation outside edits and cancels without deleting', async () => {
     fetchStub = createFetchStub();
     const element = (await fixture(
       html`<api-key-view
@@ -252,11 +253,19 @@ describe('ApiKeyView', () => {
     expect(back?.textContent?.trim()).to.contain('Back to API keys');
 
     const revoke = element.shadowRoot?.querySelector(
-      'view-header [slot="main-column"] sl-button[variant="danger"]'
+      '.revocation sl-button[variant="danger"]'
     );
     expect(revoke, 'Revoke button is rendered').to.exist;
     expect(revoke?.hasAttribute('outline')).to.be.true;
     expect(revoke?.textContent?.trim()).to.contain('Revoke key');
+    expect(revoke?.closest('view-header, .layout')).to.equal(null);
+    (revoke as HTMLElement).click();
+    expect(await answerConfirmDialog(false)).to.contain(
+      'This cannot be undone'
+    );
+    expect(
+      fetchStub.getCalls().some((call) => call.args[1]?.method === 'DELETE')
+    ).to.equal(false);
   });
 
   it('renders an error state when the key fails to load', async () => {
@@ -285,7 +294,7 @@ describe('ApiKeyView', () => {
     expect(status?.getAttribute('variant')).to.equal('danger');
     expect(
       element.shadowRoot!.querySelector(
-        'view-header [slot="main-column"] sl-button[variant="danger"]'
+        '.revocation sl-button[variant="danger"]'
       )
     ).to.not.exist;
     expect(element.shadowRoot!.textContent).to.contain('This key was revoked');

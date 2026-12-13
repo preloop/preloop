@@ -8,6 +8,7 @@ import {
   getTools,
   getToolsSummary,
   getMCPServers,
+  getMcpServerCatalogEntry,
   getMCPServer,
   deleteMCPServer,
   scanMCPServer,
@@ -42,6 +43,7 @@ import {
 } from '../../utils/pending-rule-suggestions';
 import type { SavedSuggestedRule } from '../../api';
 import '../../components/server-rule-suggestions';
+import '../../components/code-rule-presets';
 import '../../components/tools-editor-component';
 import '../../components/mcp-setup-dialog';
 import '../../components/tool-sets-panel';
@@ -58,6 +60,7 @@ import {
 } from '../../utils/view-mode';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
+import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -262,6 +265,7 @@ export class ToolsView extends LitElement {
     server?: Pick<MCPServer, 'id' | 'name'>;
   } | null = null;
   @state() private mcpDefault: McpDefault | null = null;
+  @state() private codeModeServerId: string | null = null;
   @state() private accessServer: MCPServer | null = null;
   @state() private accessSaving = false;
   @state() private accessError = '';
@@ -380,6 +384,11 @@ export class ToolsView extends LitElement {
         margin-bottom: var(--sl-spacing-medium);
       }
 
+      .toolbar-wrap [slot='count'] {
+        white-space: normal;
+        overflow-wrap: anywhere;
+      }
+
       view-header [hidden] {
         display: none;
       }
@@ -494,6 +503,27 @@ export class ToolsView extends LitElement {
         padding: var(--sl-spacing-large) 0;
       }
 
+      .tools-placeholder {
+        display: grid;
+        gap: 1rem;
+      }
+      .tools-placeholder sl-skeleton {
+        height: 2rem;
+      }
+      .tools-placeholder .summary-placeholder {
+        padding: 0.75rem 0;
+        border-block: 1px solid var(--console-hairline);
+      }
+      .tools-placeholder .summary-placeholder sl-skeleton {
+        width: min(100%, 32rem);
+        height: 1.25rem;
+      }
+      .tool-count {
+        display: inline-block;
+        min-width: 3ch;
+        text-align: left;
+        font-variant-numeric: tabular-nums;
+      }
       .loading-indicator {
         display: flex;
         justify-content: center;
@@ -682,7 +712,10 @@ export class ToolsView extends LitElement {
 
     // Which agent import added which server. Best effort and off the
     // critical path for showing the configured servers.
-    void getAccountAgents({ limit: 100 })
+    // Share only this load's first page with the override list, even if it
+    // settles before the governance defaults arrive.
+    const agents = getAccountAgents({ limit: 100 });
+    void agents
       .then((response) => {
         if (generation === this.toolsLoadGeneration) {
           this.importAgents = response.items || [];
@@ -790,7 +823,7 @@ export class ToolsView extends LitElement {
       // list — kick off after list data is assigned so first paint stays fast.
       void this._loadToolUsageStats();
       // Same for the native-approvals defaults card: best-effort side data.
-      void this._loadGovernanceDefaults();
+      void this._loadGovernanceDefaults(agents);
     } catch (err: any) {
       if (generation !== this.toolsLoadGeneration) return;
       this.error = err.message || 'Failed to load data';
@@ -1095,6 +1128,18 @@ export class ToolsView extends LitElement {
   private _chooseAccess(server: MCPServer) {
     this.accessError = '';
     this.accessServer = server;
+    this.codeModeServerId = null;
+    if (
+      server.status === 'active' &&
+      this._getServerTools(server.id).some((tool) => tool.free_form_code)
+    ) {
+      void getMcpServerCatalogEntry(server.id)
+        .then((entry) => {
+          if (entry?.code_mode && this.accessServer === server)
+            this.codeModeServerId = server.id;
+        })
+        .catch(() => undefined);
+    }
   }
 
   private _enabledServerTools(serverId: string): ToolWithRules[] {
@@ -1169,6 +1214,24 @@ export class ToolsView extends LitElement {
         else this.accessServer = null;
       }}
     >
+      ${
+        this.codeModeServerId === server.id && !failed
+          ? enabled
+              .filter((tool) => tool.free_form_code)
+              .map(
+                (tool) =>
+                  html` <code-rule-presets
+                    .serverId=${server.id}
+                    .toolName=${tool.name}
+                    @code-rules-added=${(event: CustomEvent) => {
+                      this.accessServer = null;
+                      if (this._reportSavedRules(event.detail.results, server))
+                        void this.loadData();
+                    }}
+                  ></code-rule-presets>`
+              )
+          : nothing
+      }
       <p>
         ${
           failed
@@ -2099,12 +2162,14 @@ export class ToolsView extends LitElement {
     </div>`;
   }
 
+  private _serverLabel(id: string): string {
+    return id === 'preloop'
+      ? 'Built-in'
+      : this.mcpServers.find((server) => server.id === id)?.name || id;
+  }
+
   private _mcpFilterChips() {
     const { query, statuses, servers, rules, workflows } = this.filters;
-    const serverName = (id: string) =>
-      id === 'preloop'
-        ? 'Built-in'
-        : this.mcpServers.find((server) => server.id === id)?.name || id;
     const workflowName = (id: string) =>
       this.approvalPolicies.find((policy) => policy.id === id)?.name || id;
     const without = (list: string[], value: string) =>
@@ -2127,7 +2192,7 @@ export class ToolsView extends LitElement {
           this._setFilterValues({ statuses: without(statuses, value) }),
       })),
       ...servers.map((value) => ({
-        label: `Server: ${serverName(value)}`,
+        label: `Server: ${this._serverLabel(value)}`,
         remove: () =>
           this._setFilterValues({ servers: without(servers, value) }),
       })),
@@ -2272,18 +2337,21 @@ export class ToolsView extends LitElement {
     this._setNativeFilterValues({ rules: value ? [value] : [] });
   }
 
-  private async _loadGovernanceDefaults() {
+  private async _loadGovernanceDefaults(
+    firstPage?: ReturnType<typeof getAccountAgents>
+  ): Promise<void> {
+    const generation = this.toolsLoadGeneration;
     try {
       const response = await getAccountGovernanceDefaults();
+      if (generation !== this.toolsLoadGeneration) return;
+      this.governanceOverrideAgents = [];
       this.mcpDefault = response.mcp_default ?? null;
       this.governanceDefaults = response.defaults;
       this.governanceLoadFailed = false;
       if (response.override_agent_ids.length > 0) {
-        // Resolve override agent names for the override line. One list call
-        // covers typical fleets; unknown ids degrade to showing the id so
-        // the link still works.
         try {
-          const agents = await getAccountAgents({ limit: 100 });
+          const agents = await (firstPage ?? getAccountAgents({ limit: 100 }));
+          if (generation !== this.toolsLoadGeneration) return;
           const names = new Map<string, string>(
             (agents.items || []).map((agent) => [agent.id, agent.display_name])
           );
@@ -2306,18 +2374,19 @@ export class ToolsView extends LitElement {
                 }
               })
           );
+          if (generation !== this.toolsLoadGeneration) return;
           this.governanceOverrideAgents = response.override_agent_ids.map(
             (id) => ({ id, name: names.get(id) || '' })
           );
         } catch {
+          if (generation !== this.toolsLoadGeneration) return;
           this.governanceOverrideAgents = response.override_agent_ids.map(
             (id) => ({ id, name: '' })
           );
         }
-      } else {
-        this.governanceOverrideAgents = [];
       }
     } catch {
+      if (generation !== this.toolsLoadGeneration) return;
       // Card is additive; a load failure must not degrade the Tools page.
       this.mcpDefault = null;
       this.governanceDefaults = null;
@@ -2689,7 +2758,16 @@ export class ToolsView extends LitElement {
 
   private _renderMcpToolbar() {
     const filtered = this._getFilteredTools();
-    const total = this._mcpTools().length;
+    const { servers, query } = this.filters;
+    const tools = this._mcpTools();
+    const total = servers.length
+      ? tools.filter((tool) =>
+          servers.some((id) => this._toolMatchesServer(tool, id))
+        ).length
+      : tools.length;
+    const scope = servers.length
+      ? servers.map((id) => this._serverLabel(id)).join(', ')
+      : 'All servers';
     const activeFilters = [
       ...this.filters.statuses,
       ...this.filters.servers,
@@ -2775,7 +2853,7 @@ export class ToolsView extends LitElement {
           </div>
 
           <span slot="count"
-            >${this._resultsLabel(filtered.length, total)}</span
+            >${servers.length || query.trim() ? scope + ' · ' : ''}${this._resultsLabel(filtered.length, total)}</span
           >
         </list-toolbar>
         ${this._renderFilterChips(this._mcpFilterChips(), () =>
@@ -3162,15 +3240,23 @@ export class ToolsView extends LitElement {
   }
 
   private _renderTabs() {
-    const mcpCount = this._mcpTools().length;
-    const nativeCount = this._nativeTools().length;
+    const count = (value: number) =>
+      html`<span class="tool-count">${this.loading ? '…' : value}</span>`;
+    const placeholder = html`<div
+      class="tools-placeholder"
+      role="status"
+      aria-label="Loading tools"
+    >
+      <div class="summary-placeholder"><sl-skeleton></sl-skeleton></div>
+      ${Array.from({ length: 8 }, () => html`<sl-skeleton></sl-skeleton>`)}
+    </div>`;
     return html`
       <sl-tab-group @sl-tab-show=${this._handleTabShow}>
         <sl-tab slot="nav" panel="mcp" ?active=${this.activeTab === 'mcp'}
-          >MCP tools ${mcpCount}</sl-tab
+          >MCP tools ${count(this._mcpTools().length)}</sl-tab
         >
         <sl-tab slot="nav" panel="native" ?active=${this.activeTab === 'native'}
-          >Native tools ${nativeCount}</sl-tab
+          >Native tools ${count(this._nativeTools().length)}</sl-tab
         >
         <sl-tab
           slot="nav"
@@ -3182,19 +3268,19 @@ export class ToolsView extends LitElement {
           >Tool sets</sl-tab
         >
         <sl-tab-panel name="sets" ?active=${this.activeTab === 'sets'}>
-          ${this.activeTab === 'sets' ? html`<tool-sets-panel .tools=${this.tools} .servers=${this.mcpServers}></tool-sets-panel>` : nothing}
+          ${this.activeTab === 'sets' ? (this.loading ? placeholder : html`<tool-sets-panel .tools=${this.tools} .servers=${this.mcpServers}></tool-sets-panel>`) : nothing}
         </sl-tab-panel>
         <sl-tab-panel
           name="workflows"
           ?active=${this.activeTab === 'workflows'}
         >
-          ${this._renderWorkflows()}
+          ${this.activeTab === 'workflows' ? (this.loading ? placeholder : this._renderWorkflows()) : nothing}
         </sl-tab-panel>
         <sl-tab-panel name="mcp" ?active=${this.activeTab === 'mcp'}>
-          ${this.activeTab === 'mcp' ? this._renderMcpTab() : nothing}
+          ${this.activeTab === 'mcp' ? (this.loading ? placeholder : this._renderMcpTab()) : nothing}
         </sl-tab-panel>
         <sl-tab-panel name="native" ?active=${this.activeTab === 'native'}>
-          ${this.activeTab === 'native' ? this._renderNativeTab() : nothing}
+          ${this.activeTab === 'native' ? (this.loading ? placeholder : this._renderNativeTab()) : nothing}
         </sl-tab-panel>
       </sl-tab-group>
     `;
@@ -3393,7 +3479,7 @@ export class ToolsView extends LitElement {
             ${this.refreshing ? html`<sl-spinner></sl-spinner> Refreshing tools…` : nothing}
           </div>
           ${
-            this.loading
+            this.loading && this.detailId
               ? html`<div class="loading-indicator">
                   <sl-spinner></sl-spinner>
                 </div>`

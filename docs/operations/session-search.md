@@ -5,13 +5,18 @@ Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless state
 Searching session content is two mechanisms with one entry point. Keyword
 search reads a corpus of text chunks, `session_search_document`, and is the
 half every deployment gets. Semantic search reads vectors over the same
-chunks, and an account has to opt in before any exist. The endpoint is
-`POST /api/v1/runtime-sessions/search`; the console box at the top of the
-sessions view calls it in `keyword` mode. The console also queries the sessions
-list using `POST /api/v1/runtime-sessions` with `query` in the body to find titles, agent names and aliases even when no content
-has been indexed. It merges those matches first, deduplicates by session ID,
-and labels identity and content hits separately. If either source fails, the
-other source's results remain available alongside the error.
+chunks, and an account has to opt in before any exist. The console calls `POST /api/v1/runtime-sessions/find` for identity
+and content matches together. It can show title matches in the sessions
+already loaded while a request is pending or unavailable.
+
+## Sharing a search
+
+The console keeps search text on the browser history entry. Ordinary links
+include the session and selected turn. Choose **Copy link including search
+text** to share a query deliberately. Anyone with that URL can see the words
+in the query. Existing `?q=` links still open a search, then the console removes
+the text from the address bar. This cannot remove it from logs of the initial
+request or from the original shared link.
 
 ![The Sessions view with search, filters and the Semantic search settings link](../images/reference/console-sessions.png)
 

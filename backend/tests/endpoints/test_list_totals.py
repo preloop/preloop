@@ -108,23 +108,32 @@ def hide_odd_flows() -> Iterator[None]:
         account_hooks.register_authorizer(previous)
 
 
-@pytest.mark.parametrize("path", ["/api/v1/flows", "/api/v1/flows/summary"])
+@pytest.mark.parametrize(
+    "path,params",
+    [
+        ("/api/v1/flows", {}),
+        ("/api/v1/flows/summary", {}),
+        ("/api/v1/flows/lookup", {"purpose": "ci"}),
+        ("/api/v1/flows/lookup", {"purpose": "chat"}),
+    ],
+)
 def test_flow_lists_filter_visibility_before_paging(
     client: TestClient,
     account_flows: list[models.Flow],
     hide_odd_flows: None,
     path: str,
+    params: dict[str, str],
 ) -> None:
     """A full page comes back while visible flows remain, with their total."""
     visible = {str(flow.id) for flow in account_flows if flow.name.startswith("shown")}
     assert all(isinstance(flow.id, UUID) for flow in account_flows)
 
-    first = client.get(path, params={"skip": 0, "limit": 2})
+    first = client.get(path, params={**params, "skip": 0, "limit": 2})
     assert first.status_code == 200, first.text
     assert first.headers["X-Total-Count"] == "3"
     assert len(first.json()) == 2
 
-    second = client.get(path, params={"skip": 2, "limit": 2})
+    second = client.get(path, params={**params, "skip": 2, "limit": 2})
     assert second.status_code == 200, second.text
     assert second.headers["X-Total-Count"] == "3"
     ids = [row["id"] for row in first.json() + second.json()]
@@ -132,14 +141,107 @@ def test_flow_lists_filter_visibility_before_paging(
     assert set(ids) == visible
 
 
-@pytest.mark.parametrize("path", ["/api/v1/flows", "/api/v1/flows/summary"])
+@pytest.mark.parametrize(
+    "path,params",
+    [
+        ("/api/v1/flows", {}),
+        ("/api/v1/flows/summary", {}),
+        ("/api/v1/flows/lookup", {"purpose": "ci"}),
+        ("/api/v1/flows/lookup", {"purpose": "chat"}),
+    ],
+)
 def test_flow_lists_without_authorizer_page_in_sql(
-    client: TestClient, account_flows: list[models.Flow], path: str
+    client: TestClient,
+    account_flows: list[models.Flow],
+    path: str,
+    params: dict[str, str],
 ) -> None:
     """With nothing hidden, SQL paging and the SQL count agree."""
-    pages = [client.get(path, params={"skip": skip, "limit": 4}) for skip in (0, 4)]
+    pages = [
+        client.get(path, params={**params, "skip": skip, "limit": 4}) for skip in (0, 4)
+    ]
     assert all(page.status_code == 200 for page in pages)
     assert {page.headers["X-Total-Count"] for page in pages} == {"6"}
     assert [len(page.json()) for page in pages] == [4, 2]
     ids = {row["id"] for page in pages for row in page.json()}
     assert ids == {str(flow.id) for flow in account_flows}
+
+
+def test_flow_choice_scopes() -> None:
+    """Only account-local eligible bindings cross the selector boundary."""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from preloop.api.endpoints.flows import _flow_choice
+
+    owner = uuid4()
+    config = {"enabled": True, "repositories": [{"project_id": "a"}]}
+    flow = SimpleNamespace(
+        id=uuid4(),
+        account_id=owner,
+        name="Review",
+        publication_mode=None,
+        chat_alias="review",
+        source_preset_id=uuid4(),
+        runner_pool="server",
+        is_enabled=True,
+        trigger_project_ids=["a"],
+        git_clone_config=config,
+        agent_type="codex",
+        allowed_mcp_tools=[],
+        allowed_mcp_servers=[],
+        agent_config={"host_exec_profile": "local"},
+    )
+
+    def choices() -> list[str] | None:
+        """Return the matching project ids."""
+        return _flow_choice(flow, "ci", owner).ci_project_ids
+
+    assert choices() == ["a"]
+    assert _flow_choice(flow, "ci", uuid4()).ci_project_ids is None
+    chat = _flow_choice(flow, "chat", owner)
+    assert chat.chat_alias == "review"
+    assert chat.source_preset_id == flow.source_preset_id
+    assert set(chat.model_dump(exclude_none=True)) == {
+        "id",
+        "name",
+        "chat_alias",
+        "source_preset_id",
+    }
+    flow.is_enabled = False
+    assert choices() is None
+    assert _flow_choice(flow, "chat", owner).chat_alias is None
+    flow.is_enabled = True
+    flow.trigger_project_ids = ["b"]
+    assert choices() is None
+    flow.trigger_project_ids = ["a", "b"]
+    config["repositories"] = [{"project_id": "a"}, {"project_id": "b"}]
+    assert choices() is None
+    flow.publication_mode = "read_only"
+    config.update(publication_mode="read_only", ci_project_selection=True)
+    assert choices() == ["a", "b"]
+    assert _flow_choice(flow, "ci", owner).shared
+    assert _flow_choice(flow, "chat", owner).chat_alias is None
+    flow.runner_pool = "local"
+    assert choices() == ["a", "b"]
+    flow.agent_config = {"agent_config": flow.agent_config}
+    assert choices() == ["a", "b"]
+    for field, invalid in [
+        ("agent_type", "openhands"),
+        ("runner_pool", "auto"),
+        ("allowed_mcp_tools", ["tool"]),
+        ("allowed_mcp_servers", ["server"]),
+        ("agent_config", {}),
+        ("agent_config", {"host_exec_profile": "local", "workspace": "dir"}),
+        (
+            "agent_config",
+            {"host_exec_profile": "local", "execution_path": "persistent"},
+        ),
+        ("agent_config", {"host_exec_profile": "local", "harness": True}),
+    ]:
+        original = getattr(flow, field)
+        setattr(flow, field, invalid)
+        assert choices() is None
+        setattr(flow, field, original)
+    config["repositories"] = [{"project_id": "a"}, {"project_id": "a"}]
+    assert choices() is None

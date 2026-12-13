@@ -9,6 +9,8 @@ import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import '../../../components/view-header';
 import { confirmDialog, showToast } from '../../../components/confirm-dialog';
 import {
+  shortHash,
+  complianceHref,
   detailStyles,
   factList,
   stateChip,
@@ -220,9 +222,7 @@ export class ComplianceDeviceView extends LitElement {
   private renderHeader(device: DiscoveryDevice | null): TemplateResult {
     const name = device ? deviceName(device) : 'Device';
     return html`<view-header headerText=${name} width="wide">
-      <a slot="top" class="back" href="/console/settings/compliance"
-        >← Compliance</a
-      >
+      <a slot="top" class="back" href=${complianceHref()}>← Compliance</a>
       ${
         device
           ? html`<div slot="description" class="identity-line">
@@ -421,9 +421,10 @@ export class ComplianceDeviceView extends LitElement {
                       (row) =>
                         html`<tr>
                           <td>
-                            <a href=${extensionHref(row)}
+                            <a href=${complianceHref(extensionHref(row))}
                               >${displayName(row)}</a
                             >
+                            ${row.effective_state === 'content_changed' ? html`<div class="meta">Changed since approval${row.content_hash ? html` · Current <code title=${row.content_hash}>${shortHash(row.content_hash)}</code>` : nothing}</div>` : nothing}
                           </td>
                           <td>${extensionKindLabel(row.extension_kind)}</td>
                           <td>${agentLabel(row.agent_kind)}</td>
@@ -457,7 +458,7 @@ export class ComplianceDeviceView extends LitElement {
         <div class="content">
           <p class="page-message" data-testid="not-found">
             No device with this identifier reports to this account.
-            <a href="/console/settings/compliance">Back to Compliance</a>
+            <a href=${complianceHref()}>Back to Compliance</a>
           </p>
         </div>`;
     if (this.status === 'error' || !this.device)

@@ -261,6 +261,14 @@ describe('extension-detail-view', () => {
     expect(q(el, '[data-testid="content-changed"]')!.textContent).to.contain(
       'Changed since approval'
     );
+    const evidence = q(
+      el,
+      '[data-testid="extension-decide"] [data-testid="decision-evidence"]'
+    )!;
+    expect(evidence.textContent).to.contain('old');
+    expect(evidence.textContent).to.contain('new');
+    expect(evidence.textContent).to.contain('1 device');
+    expect(q(el, '.detail-grid [data-testid="extension-decide"]')).to.exist;
     (q(el, 'sl-button.compare') as HTMLElement).click();
     await waitUntil(() => q(el, '[data-testid="content-diff"]'));
     const diff = q(el, '[data-testid="content-diff"]')!.textContent!;

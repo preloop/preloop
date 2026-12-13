@@ -107,6 +107,12 @@ The agent calls `get_approval_status(request_id)` periodically. The response car
 ### 3. Human Decides
 
 The human approves or declines via mobile app, email, Slack, or web UI.
+New workflows enable **One decline closes the request**. Existing workflows
+keep their voting rule until edited. With this setting off, one of two named
+approvers can decline while a request needing one approval stays pending.
+The poll response includes `decline_count`, and the console shows the voter
+who can still act. A workflow configured to approve at timeout always lets
+a decline stop the request.
 
 ### 4. Agent Receives Result
 

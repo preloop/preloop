@@ -10,7 +10,7 @@ import pytest
 
 from preloop.models import models
 from preloop.services.approval_service import ApprovalService
-from preloop.services.chat_worker import _approval_prompt
+from preloop.services.chat_worker import _approval_prompt, _other_recipients
 from preloop.services.event_webhooks import approval_shim, outbox
 from preloop.services.runner_flow_consent_context import runner_flow_summary
 from preloop.services.slack_approvals import approval_message, settings
@@ -97,9 +97,18 @@ async def render(
 def body(provider: str, delivery: str, message: Any) -> str:
     """Read the visible headline and details in delivery order."""
     if provider == "slack":
-        return "\n".join(
-            block["text"]["text"] for block in message["blocks"] if "text" in block
-        )
+        lines = []
+        for block in message["blocks"]:
+            if "text" in block:
+                lines.append(block["text"]["text"])
+            fields = iter(block.get("fields", []))
+            lines.extend(
+                f"{label['text']}: {value['text']}"
+                for label, value in zip(fields, fields, strict=False)
+            )
+            if block["type"] == "context":
+                lines.extend(element["text"] for element in block["elements"])
+        return "\n".join(lines)
     if (provider, delivery) == ("teams", "webhook"):
         blocks = message["attachments"][0]["content"]["body"]
         return (
@@ -109,7 +118,7 @@ def body(provider: str, delivery: str, message: Any) -> str:
                 f"{fact['title']}: {fact['value']}" for fact in blocks[1]["facts"]
             )
         )
-    return message if isinstance(message, str) else message["text"]
+    return message.replace("**", "") if isinstance(message, str) else message["text"]
 
 
 @pytest.mark.asyncio
@@ -170,12 +179,10 @@ async def test_tool_approval_context(
         monkeypatch,
     )
     visible = body(provider, delivery, message)
-    assert visible.splitlines()[0] == "Allow update_record?"
+    mention = "@\u200b" if provider == "mattermost" else "@"
     assert (
-        "Agent: Review @" + ("\u200b" if provider == "mattermost" else "") + "agent"
-        in visible
+        visible.splitlines()[0] == f"Review {mention}agent wants to run update_record"
     )
-    assert "Tool: update_record" in visible
     assert "Rule: Sensitive record" in visible
     assert "Explanation: Changes require a reviewer." in visible
     assert "record:" in visible and "sample-" in visible and "…" in visible
@@ -206,8 +213,8 @@ async def test_bot_uses_api_key_attribution_without_a_rule(
         },
         monkeypatch,
     )
-    assert "API key: Automation key" in message
-    assert 'Arguments: record: "sample-record"' in message
+    assert "API key Automation key wants to run read_record" in message
+    assert "record: sample-record" in message
     assert "private content" not in message
     assert "Rule:" not in message
 
@@ -266,7 +273,7 @@ async def test_unconditional_arguments(
     if reference_only:
         assert "reference only" in visible and "blue" not in visible
     else:
-        assert 'color: "blue"' in visible
+        assert "color: blue" in visible
         assert "value: 42" in visible and "active: false" in visible
         assert '"kind":"tag"' in visible
 
@@ -283,10 +290,10 @@ def test_inspected_requests_precede_arguments_and_respect_redaction() -> None:
     headline, rows = approval_context(
         tool_name="execute", tool_args={"code": "snippet"}, rule_context=ctx
     )
-    assert "could not be fully read" in headline
+    assert "wants to run execute" in headline
     assert rows.index(
         ("Requests", "PUT /zones/demo\nThe code could not be fully read.")
-    ) < next(i for i, row in enumerate(rows) if row[0] == "Arguments")
+    ) < next(i for i, row in enumerate(rows) if row[0] == "Code")
     for args, context in [
         ({"_preloop_reference": True}, ctx),
         ({"code": "…"}, {**ctx, "tool_args_redacted": True}),
@@ -295,3 +302,115 @@ def test_inspected_requests_precede_arguments_and_respect_redaction() -> None:
             tool_name="execute", tool_args=args, rule_context=context
         )
         assert "Requests" not in dict(rows)
+
+
+def test_slack_bounds_and_literal_fields() -> None:
+    """A large call fits Slack limits and preserves the final actions and deadline."""
+    request = models.ApprovalRequest(
+        id=REQUEST_ID,
+        status="pending",
+        expires_at=datetime(2099, 1, 1),
+        managed_agent_name="📦" * 100,
+        tool_name="update_record",
+        server_name="Records",
+        tool_args={
+            **{f"field_{i}": "📦" * 2000 for i in range(60)},
+            "id": "<!channel>",
+        },
+        approval_workflow=models.ApprovalWorkflow(approval_type="standard"),
+    )
+    message, pending = approval_message(
+        request, REQUEST_ID, [], asked="Also asked: Review team"
+    )
+    assert pending
+    blocks = message["blocks"]
+    assert blocks[0]["type"] == "header"
+    assert len(blocks[0]["text"]["text"].encode("utf-16-le")) <= 300
+    assert len(blocks) <= 50
+    fields = [b["fields"] for b in blocks if "fields" in b]
+    assert len(fields[0]) == 10
+    assert fields[0][:2] == [
+        {"type": "plain_text", "text": "id"},
+        {"type": "plain_text", "text": "<!channel>"},
+    ]
+    assert all(len(group) <= 10 for group in fields)
+    assert all(
+        len(f["text"].encode("utf-16-le")) <= 4000 for group in fields for f in group
+    )
+    assert all(
+        len(b["text"]["text"].encode("utf-16-le")) <= 6000
+        for b in blocks
+        if "text" in b
+    )
+    assert "More arguments" in str(blocks)
+    assert "<!date^" in str(blocks)
+    deadline = next(b for b in blocks if "<!date^" in str(b))
+    assert deadline["elements"][0] == {
+        "type": "plain_text",
+        "text": "Also asked: Review team",
+    }
+    assert [b.get("style") for b in blocks[-1]["elements"]] == [
+        "primary",
+        "danger",
+        None,
+    ]
+
+
+def test_teams_bot_card_uses_safe_argument_facts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Private Teams deliveries attach the same withheld values and review URL."""
+    monkeypatch.setattr(settings, "preloop_url", "https://app.example.com")
+    presentation: dict[str, Any] = {}
+    _approval_prompt(
+        models.ChatConnection(provider="teams"),
+        REQUEST_ID,
+        {"tool_name": "save_record", "tool_args": {"body": "private text", "id": 4}},
+        presentation=presentation,
+    )
+    card = presentation["card"]["content"]
+    assert card["type"] == "AdaptiveCard"
+    assert {"title": "body", "value": "hidden, open in Preloop"} in card["body"][1][
+        "facts"
+    ]
+    assert [a["url"] for a in card["actions"]] == [
+        REVIEW_URL + "?action=approve",
+        REVIEW_URL + "?action=decline",
+        REVIEW_URL,
+    ]
+    assert "private text" not in str(presentation)
+
+
+def test_other_recipients_bound_and_exclude_viewer() -> None:
+    """A sole recipient gets no line and a large audience keeps five names."""
+    labels = {UUID(int=i): f"Reviewer {i}" for i in range(7)}
+    assert _other_recipients({REQUEST_ID: "Reviewer"}, REQUEST_ID) == ""
+    assert _other_recipients(labels, UUID(int=1)) == (
+        "Also asked: Reviewer 0, Reviewer 2, Reviewer 3, Reviewer 4, Reviewer 5 and others"
+    )
+
+
+@pytest.mark.parametrize("provider", ["mattermost", "discord", "teams"])
+def test_private_approval_recipient_and_expiry_notice(provider: str) -> None:
+    """Show the private recipients and deadline in the actual provider format."""
+    connection = models.ChatConnection(
+        provider=provider,
+        credentials_encrypted=encrypt_value(
+            json.dumps({"bot_token": "fixture", "verification_secret": ""})
+        ),
+    )
+    presentation: dict[str, Any] = {}
+    text = _approval_prompt(
+        connection,
+        REQUEST_ID,
+        {
+            "tool_name": "read_record",
+            "chat_recipient_context": "Also asked: Review team",
+            "expires_at": "2026-01-01T12:00:00Z",
+        },
+        presentation=presentation,
+    )
+    notice = "Also asked: Review team\nExpires 2026-01-01T12:00:00Z"
+    assert notice in text
+    if provider == "teams":
+        assert presentation["card"]["content"]["body"][-1]["text"] == notice

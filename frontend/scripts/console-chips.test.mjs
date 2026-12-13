@@ -72,7 +72,6 @@ const UNVERIFIED_ALLOWANCE = {
   'views/authed/attention-view.ts': 1,
   'views/authed/audit-view.ts': 2,
   'views/authed/cost-view.ts': 1,
-  'views/authed/dashboard-control-plane-view.ts': 1,
   'views/authed/delivery-report-view.ts': 1,
   'views/authed/delivery-reports-view.ts': 1,
   'views/authed/device-fleet-view.ts': 2,

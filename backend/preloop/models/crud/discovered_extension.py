@@ -497,6 +497,50 @@ class CRUDDiscoveredExtension:
             )
         )
 
+    def present_from_source(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        fingerprint: str,
+        source_ref: UUID,
+        agent_kind: str,
+    ) -> list[models.DiscoveredExtension]:
+        """Present rows of one device whose last report came from one source.
+
+        The CLI layer of an enrolled organization device reports with its
+        runner credential under a profile reference only the device can
+        compute, so its rows are found by the reporting runner instead.
+
+        Args:
+            db: Database session.
+            account_id: Owning account.
+            fingerprint: Workstation fingerprint.
+            source_ref: Reporter of record, for example the device's runner.
+            agent_kind: Agent kind.
+
+        Returns:
+            The rows still present.
+        """
+        model = models.DiscoveredExtension
+        observation = models.DiscoveryObservation
+        return list(
+            db.scalars(
+                select(model).where(
+                    model.account_id == account_id,
+                    model.workstation_fingerprint == fingerprint,
+                    model.agent_kind == agent_kind,
+                    model.present.is_(True),
+                    model.last_observation_id.in_(
+                        select(observation.id).where(
+                            observation.account_id == account_id,
+                            observation.source_ref == source_ref,
+                        )
+                    ),
+                )
+            )
+        )
+
     def retire_profile(
         self,
         db: Session,

@@ -476,7 +476,8 @@ def test_cancel_removes_credential_model_secret_and_created_agent(
     assert _get(db_session, models.ManagedAgent, agent_id) is None
     assert _get(db_session, models.AIModel, model_id) is None
     assert _get(db_session, models.SecretReference, secret_id) is None
-    assert _get(db_session, models.ApiKey, api_key_id).is_active is False
+    # The removed agent's revoked key goes with it.
+    assert _get(db_session, models.ApiKey, api_key_id) is None
     audit = (
         db_session.query(models.AuditLog)
         .filter(

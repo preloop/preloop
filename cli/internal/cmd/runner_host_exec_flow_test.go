@@ -412,6 +412,7 @@ func TestBeginHostExecJobChecksOutThenRunsCLIWithPreamble(t *testing.T) {
 	setupCopilotHost(t, `
 case "$*" in *"/workspace is $PWD/workspace"*) ;; *) echo "Error: missing preamble"; exit 3;; esac
 test -f workspace/CHANGE.md || { echo "Error: checkout missing"; exit 4; }
+echo '{"signals":["one"]}' > workspace/result.json
 echo '{"type":"result","sessionId":"33810b72-1e9a-4a02-bbcb-a125d10b886c","exitCode":0,"usage":{"premiumRequests":2}}'`)
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -437,6 +438,10 @@ echo '{"type":"result","sessionId":"33810b72-1e9a-4a02-bbcb-a125d10b886c","exitC
 		}
 		if outcome.result["premium_requests"] != float64(2) {
 			t.Fatalf("result = %#v", outcome.result)
+		}
+		document, err := json.Marshal(outcome.agentResult)
+		if err != nil || string(document) != `{"signals":["one"]}` || outcome.result["signals"] != nil {
+			t.Fatalf("document = %s, runner = %#v", document, outcome.result)
 		}
 		logs := strings.Join(outcome.logBuffer.pending, "\n")
 		if !strings.Contains(logs, "cloning "+repoURL) || strings.Contains(logs, hostFlowTestGitToken) {

@@ -958,6 +958,39 @@ def validate_host_exec_completion(
     return "SUCCEEDED", None, result
 
 
+def _host_agent_document(message: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Return the bounded agent document without platform or transport fields."""
+    from preloop.services.flow_artifacts import sanitize_captured_result
+    from preloop.services.flow_result_schema import PLATFORM_RESULT_KEYS
+    from preloop.services.native_result import NATIVE_CANDIDATES_KEY
+
+    raw = message.get("agent_result")
+    if not isinstance(raw, dict):
+        return None
+    try:
+        encoded = json.dumps(raw, ensure_ascii=False, separators=(",", ":")).encode()
+    except (TypeError, ValueError, RecursionError):
+        return None
+    if len(encoded) > HOST_EXEC_MAX_RESULT_BYTES:
+        return None
+    document = sanitize_captured_result(raw)
+    if document is not None:
+        for key in PLATFORM_RESULT_KEYS | {
+            NATIVE_CANDIDATES_KEY,
+            "pr_url",
+            "pr_source_branch",
+            "published_prs",
+            "published_prs_truncated",
+            "native_resume",
+            "continuation",
+            "decisions",
+            "decisions_truncated",
+            "brief",
+        }:
+            document.pop(key, None)
+    return document
+
+
 def finalize_runner_completion(
     message: Mapping[str, Any],
     pending_job: Any = None,
@@ -1007,6 +1040,23 @@ def finalize_runner_completion(
         from preloop.services.host_exec_continuation import check_resumed_session
 
         status, error = check_resumed_session(status, error, result, pending)
+        if status == "SUCCEEDED" and result is not None and "agent_result" in message:
+            from preloop.services.flow_orchestrator import _result_artifact_confirmation
+
+            document = _host_agent_document(message)
+            if document is None:
+                status = "FAILED"
+                error = (
+                    "Invalid host execution agent result: expected a JSON object "
+                    f"of at most {HOST_EXEC_MAX_RESULT_BYTES} bytes"
+                )
+            else:
+                if _result_artifact_confirmation(document) == "failure":
+                    status = "FAILED"
+                    error = "Agent reported an explicit failure in result.json."
+                metadata = dict(result)
+                metadata.pop("status", None)
+                result = {**document, **metadata}
         status, error, result = apply_host_publication_completion(
             status, error, result, message, pending
         )

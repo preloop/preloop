@@ -2467,8 +2467,10 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                 from preloop.services.approval_outcome import (
                     ApprovalOutcome,
                     read_approval_outcome,
+                    decline_count,
                 )
 
+                response["decline_count"] = decline_count(approval_request)
                 if approval_request.status != "pending":
                     outcome = await db.run_sync(
                         lambda session: read_approval_outcome(session, approval_request)

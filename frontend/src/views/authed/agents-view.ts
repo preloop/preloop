@@ -1,5 +1,13 @@
 import { confirmAgentOffboard } from '../../components/agent-offboard-dialog';
+import { getConsoleAuthIdentity } from '../../utils/console-auth-identity';
 import { claimedBadge, claimedName } from '../../utils/claimed-identity';
+import {
+  getConsoleSnapshotScope,
+  readConsoleSnapshot,
+  removeConsoleSnapshot,
+  removeConsoleSnapshots,
+  writeConsoleSnapshot,
+} from '../../utils/console-snapshot';
 import { clearOnboardingStep } from '../../utils/cli-install';
 import { getExtensionCount } from '../../extension-inventory-api';
 import { REST_API_PREFIX } from '../../api-path';
@@ -79,6 +87,7 @@ import {
   updateAccountAgent,
   getUserProfile,
   onApiCachesInvalidated,
+  ApiError,
   type ManagedAgentListParams,
 } from '../../api';
 import type {
@@ -232,53 +241,74 @@ const CANVAS_CARD_HALF_WIDTH = 160;
 const CANVAS_CARD_HALF_HEIGHT = 118;
 const CANVAS_CARD_GAP = 48;
 
-// Account-wide gateway totals on the Agents canvas — OK if briefly stale.
-// Cache in sessionStorage and refresh in the background so agent list paint
-// never waits on the summary endpoint.
-const GATEWAY_SUMMARY_CACHE_TTL_MS = 90_000;
-const GATEWAY_SUMMARY_CACHE_KEY = 'preloop.agents.gateway_summary.v1';
+const AGENT_SNAPSHOT_LIMIT = 25;
+const AGENT_SNAPSHOT_PREFIX = 'agents-list-v1:';
+const AGENT_GATEWAY_SNAPSHOT_KEY = 'agents-gateway-v1';
 
-type CachedGatewaySummary = {
-  cachedAt: number;
-  data: AccountGatewayUsageSummaryResponse;
-};
-
-function readCachedGatewaySummary(options?: {
-  allowStale?: boolean;
-}): AccountGatewayUsageSummaryResponse | null {
-  try {
-    const raw = sessionStorage.getItem(GATEWAY_SUMMARY_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as CachedGatewaySummary;
-    if (!parsed?.data || typeof parsed.cachedAt !== 'number') {
-      return null;
-    }
-    const isStale = Date.now() - parsed.cachedAt > GATEWAY_SUMMARY_CACHE_TTL_MS;
-    // Stale-while-revalidate: still paint expired cache while a background
-    // refresh runs (callers pass allowStale for first paint).
-    if (isStale && !options?.allowStale) {
-      return null;
-    }
-    return parsed.data;
-  } catch {
-    return null;
-  }
+/** Keep the first page's display fields. Control and edit state come from live rows. */
+function agentListSnapshot(
+  page: AccountManagedAgentListResponse
+): AccountManagedAgentListResponse {
+  return {
+    query: null,
+    agent_kind: page.agent_kind,
+    last_seen_after: null,
+    status: page.status,
+    total: page.total,
+    limit: AGENT_SNAPSHOT_LIMIT,
+    offset: 0,
+    items: page.items.slice(0, AGENT_SNAPSHOT_LIMIT).map((agent) => ({
+      id: agent.id,
+      display_name: agent.display_name,
+      agent_kind: agent.agent_kind,
+      session_source_type: agent.session_source_type,
+      session_source_id: '',
+      session_reference: null,
+      runtime_session_id: null,
+      owner_user_id: agent.owner_user_id,
+      owner_username: agent.owner_username,
+      owner_email: null,
+      enrolled_via: '',
+      managed_mcp_servers: [],
+      lifecycle_state: agent.lifecycle_state,
+      lifecycle_reason: null,
+      lifecycle_updated_at: null,
+      is_active_now: agent.is_active_now,
+      activity_status: agent.activity_status,
+      last_seen_at: agent.last_seen_at,
+      last_activity_at: agent.last_activity_at,
+      started_at: agent.started_at,
+      ended_at: agent.ended_at,
+      total_requests: agent.total_requests,
+      failed_requests: agent.failed_requests,
+      usage_computed: agent.usage_computed,
+      token_usage: agent.token_usage,
+      estimated_cost: agent.estimated_cost,
+      subscription_usage: agent.subscription_usage,
+      subscription_usage_computed: agent.subscription_usage_computed,
+      configured_model_alias: agent.configured_model_alias,
+      configured_model_id: agent.configured_model_id,
+      latest_model_alias: agent.latest_model_alias,
+      latest_provider_name: agent.latest_provider_name,
+      last_request_at: agent.last_request_at,
+      mcp_proxy_configured: agent.mcp_proxy_configured,
+      model_gateway_configured: agent.model_gateway_configured,
+      model_routing_disabled: agent.model_routing_disabled,
+      onboarding_state: agent.onboarding_state,
+      live_validation_supported: agent.live_validation_supported,
+      live_validation_passed: agent.live_validation_passed,
+      live_validation_status: agent.live_validation_status,
+      last_validated_at: agent.last_validated_at,
+    })),
+  };
 }
 
-function writeCachedGatewaySummary(
-  data: AccountGatewayUsageSummaryResponse
-): void {
-  try {
-    const payload: CachedGatewaySummary = { cachedAt: Date.now(), data };
-    sessionStorage.setItem(GATEWAY_SUMMARY_CACHE_KEY, JSON.stringify(payload));
-  } catch {
-    // ignore quota / private-mode failures
-  }
-}
+type AgentGatewaySnapshot = Pick<
+  AccountGatewayUsageSummaryResponse,
+  'period_start' | 'period_end' | 'token_usage' | 'requests_by_day'
+>;
 
-function gatewaySummaryDays(
-  summary: AccountGatewayUsageSummaryResponse
-): number {
+function gatewaySummaryDays(summary: AgentGatewaySnapshot): number {
   // Prefer timeseries length when present; otherwise derive from the period
   // window so include_breakdown=false still yields a sensible tokens/day.
   if (summary.requests_by_day?.length > 0) {
@@ -301,11 +331,12 @@ export class AgentsView extends LitElement {
    */
   readonly selection = new ListSelectionController<AgentListRow>(this, {
     idOf: (row) => row.id,
-    selectable: (row) => !row.isFlow,
+    selectable: (row) => !this.showingAgentSnapshot && !row.isFlow,
   });
 
   @state() private agents: AccountManagedAgentListResponse | null = null;
   @state() private loading = true;
+  @state() private showingAgentSnapshot = false;
   @state() private error: string | null = null;
   @state() private searchQuery = '';
   @state() private agentKinds: string[] = loadInitialAgentKinds();
@@ -334,14 +365,11 @@ export class AgentsView extends LitElement {
     }
   > = {};
 
-  @state() private gatewaySummary: AccountGatewayUsageSummaryResponse | null =
-    null;
+  @state() private gatewaySummary: AgentGatewaySnapshot | null = null;
 
   @state() private showOnboardingDialog = ['govern', 'cli'].includes(
     new URL(window.location.href).searchParams.get('onboard') ?? ''
   );
-  // Used to track agents count from the last fetch to detect new registrations
-  private previousAgentCount = -1;
   // Used to track the exact set of agent IDs to detect additions/removals for layout resets
   private previousAgentIds: string[] | null = null;
   // Tracks if the onboarding dialog was automatically opened at least once upon page load
@@ -1242,22 +1270,6 @@ export class AgentsView extends LitElement {
   private extensionCountGeneration = 0;
   private extensionSessionIdentity: string | null = null;
 
-  /** Compare login identity for UI retention only; the API authorizes every read. */
-  private currentExtensionSession(): string | null {
-    const token = localStorage.getItem('accessToken');
-    if (!token) return null;
-    try {
-      const payload = JSON.parse(
-        atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))
-      );
-      if (typeof payload.sub === 'string')
-        return JSON.stringify([payload.sub, payload.account_id ?? null]);
-    } catch {
-      // Opaque test or legacy credentials are retained only while unchanged.
-    }
-    return token;
-  }
-
   private async loadExtensionCount(): Promise<void> {
     const generation = ++this.extensionCountGeneration;
     this.extensionCount = null;
@@ -1280,7 +1292,7 @@ export class AgentsView extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
-    this.extensionSessionIdentity = this.currentExtensionSession();
+    this.extensionSessionIdentity = getConsoleAuthIdentity();
     void this.loadExtensionCount();
     if (
       new URLSearchParams(window.location.search).get('section') ===
@@ -1288,7 +1300,7 @@ export class AgentsView extends LitElement {
     )
       this.openExtensions();
     this.unsubscribeCacheReset = onApiCachesInvalidated(() => {
-      const identity = this.currentExtensionSession();
+      const identity = getConsoleAuthIdentity();
       if (identity !== this.extensionSessionIdentity) {
         this.extensionsMounted = false;
         this.extensionsOpen = false;
@@ -1298,6 +1310,10 @@ export class AgentsView extends LitElement {
       const generation = ++this.agentsLoadGeneration;
       this.subscriptionEstimates.clear();
       this.agents = null;
+      this.exitingCanvasItems.clear();
+      this.flows = [];
+      this.gatewaySummary = null;
+      this.showingAgentSnapshot = false;
       this.loading = false;
       // Silent token refresh also invalidates caches. Replace the discarded
       // read after the cache broom finishes, so this cannot join an old GET.
@@ -1351,15 +1367,6 @@ export class AgentsView extends LitElement {
       console.warn('Failed to parse saved canvas positions', e);
     }
 
-    // Hydrate gateway totals from cache immediately (including stale); network
-    // refresh runs after the agent list paints.
-    if (!this.gatewaySummary) {
-      const cached = readCachedGatewaySummary({ allowStale: true });
-      if (cached) {
-        this.gatewaySummary = cached;
-      }
-    }
-
     void this.loadAgents();
     void this.fetchAdminStatus();
     this.connectRealtime();
@@ -1379,15 +1386,46 @@ export class AgentsView extends LitElement {
   }
 
   private async refreshGatewaySummary(): Promise<void> {
+    const generation = this.agentsLoadGeneration;
+    const isCurrent = () => generation === this.agentsLoadGeneration;
+    const scope = getConsoleSnapshotScope(['view_cost']);
+    let received = false;
+    void scope.then((identity) => {
+      if (!received && isCurrent() && !this.gatewaySummary) {
+        this.gatewaySummary = readConsoleSnapshot<AgentGatewaySnapshot>(
+          identity,
+          AGENT_GATEWAY_SNAPSHOT_KEY
+        );
+      }
+    });
     try {
-      // Agents canvas only shows totals (tokens + tokens/day) — skip heavy
-      // model/session/tool breakdowns.
       const gatewayData = await getAccountGatewayUsageSummary({
         includeBreakdown: false,
       });
+      if (!isCurrent()) return;
+      received = true;
       this.gatewaySummary = gatewayData;
-      writeCachedGatewaySummary(gatewayData);
+      void scope.then((identity) => {
+        if (isCurrent())
+          writeConsoleSnapshot(identity, AGENT_GATEWAY_SNAPSHOT_KEY, {
+            period_start: gatewayData.period_start,
+            period_end: gatewayData.period_end,
+            token_usage: gatewayData.token_usage,
+            requests_by_day: [],
+          });
+      });
     } catch (error) {
+      if (
+        isCurrent() &&
+        error instanceof ApiError &&
+        [401, 403].includes(error.status)
+      ) {
+        received = true;
+        this.gatewaySummary = null;
+        void scope.then((identity) =>
+          removeConsoleSnapshot(identity, AGENT_GATEWAY_SNAPSHOT_KEY)
+        );
+      }
       console.error('Failed to refresh gateway usage summary:', error);
     }
   }
@@ -1617,7 +1655,6 @@ export class AgentsView extends LitElement {
 
   private async loadAgents(): Promise<void> {
     const generation = ++this.agentsLoadGeneration;
-    this.loading = true;
     this.error = null;
 
     const params: ManagedAgentListParams = {
@@ -1705,7 +1742,38 @@ export class AgentsView extends LitElement {
     ) {
       params.limit = Math.min(AGENT_PAGE_CAP, this.agents.items.length);
     }
+    const sameQuery = queryKey === this.lastAgentQueryKey;
     this.lastAgentQueryKey = queryKey;
+    if (!sameQuery) {
+      this.agents = null;
+      this.flows = [];
+      this.showingAgentSnapshot = false;
+    }
+    this.loading = true;
+
+    // Free-text queries and shifting last-seen cutoffs have no disk snapshot.
+    const snapshotKey =
+      !skipAgentsFetch &&
+      !this.searchQuery.trim() &&
+      this.lastSeenAfter === 'all'
+        ? AGENT_SNAPSHOT_PREFIX + (params.agentKind || 'all')
+        : null;
+    const scope = snapshotKey ? getConsoleSnapshotScope(['view_agents']) : null;
+    const isCurrent = () => generation === this.agentsLoadGeneration;
+    let received = false;
+    if (snapshotKey && scope)
+      void scope.then((identity) => {
+        if (received || !isCurrent() || this.agents) return;
+        const snapshot = readConsoleSnapshot<AccountManagedAgentListResponse>(
+          identity,
+          snapshotKey
+        );
+        if (!Array.isArray(snapshot?.items) || !snapshot.items.length) return;
+        this.agents = snapshot;
+        this.showingAgentSnapshot = true;
+        this.loading = false;
+        this.initializeNodePositions(false);
+      });
 
     try {
       // Agent list first — gateway summary is refreshed separately so it never
@@ -1720,6 +1788,10 @@ export class AgentsView extends LitElement {
         offset: 0,
         items: [],
       };
+      this.lastAgentListParams = skipAgentsFetch ? null : { ...params };
+      const firstPage = skipAgentsFetch
+        ? Promise.resolve(emptyAgentsData)
+        : getAccountAgents(params);
       void getAIModels()
         .then((models) => {
           if (generation === this.agentsLoadGeneration) this.aiModels = models;
@@ -1739,12 +1811,8 @@ export class AgentsView extends LitElement {
             this.availableUsers = users;
         })
         .catch(() => undefined);
-      this.lastAgentListParams = skipAgentsFetch ? null : { ...params };
       const [agentsData, flowsData] = await Promise.all([
-        (skipAgentsFetch
-          ? Promise.resolve(emptyAgentsData)
-          : getAccountAgents(params)
-        ).then((page) => {
+        firstPage.then((page) => {
           // A page without items (an older server, a partial stub) is an
           // empty page. Every count below reads items.length, and one
           // missing array used to crash the whole render.
@@ -1752,7 +1820,20 @@ export class AgentsView extends LitElement {
             ...page,
             items: Array.isArray(page?.items) ? page.items : [],
           };
-          if (generation === this.agentsLoadGeneration) {
+          if (isCurrent()) {
+            received = true;
+            this.showingAgentSnapshot = false;
+            if (snapshotKey && scope)
+              void scope.then((identity) => {
+                if (!isCurrent()) return;
+                if (data.items.length)
+                  writeConsoleSnapshot(
+                    identity,
+                    snapshotKey,
+                    agentListSnapshot(data)
+                  );
+                else removeConsoleSnapshot(identity, snapshotKey);
+              });
             this.rememberSubscriptionEstimates(data.items);
             this.agents = data;
             this.loading = false;
@@ -1767,27 +1848,9 @@ export class AgentsView extends LitElement {
       if (generation !== this.agentsLoadGeneration) return;
       void this.refreshGatewaySummary();
 
-      // Check if a new agent was registered while the dialog is open
-      if (
-        this.showOnboardingDialog &&
-        this.previousAgentCount !== -1 &&
-        agentsData.items.length > this.previousAgentCount
-      ) {
-        this.showOnboardingDialog = false;
-
-        // Show success toast
-        const alertEl = Object.assign(document.createElement('sl-alert'), {
-          variant: 'success',
-          duration: 4000,
-          closable: true,
-          innerHTML: `<sl-icon slot="icon" name="check2-circle"></sl-icon> <strong>Success</strong><br>A new agent was successfully registered!`,
-        });
-        document.body.append(alertEl);
-        alertEl.toast();
-      }
-
+      // Registration can precede credential delivery. Keep the wizard open
+      // until the user finishes, even when a fleet refresh finds new agents.
       this.agents = agentsData;
-      this.previousAgentCount = agentsData.items.length;
       // Only a first visit with no agents at all opens the wizard. A filter
       // that matches nothing (a kind hidden last time, a search) is not "no
       // agents": it gets the filtered empty state instead.
@@ -1795,7 +1858,7 @@ export class AgentsView extends LitElement {
         !this.hasAutoOpenedOnboarding &&
         !this.agentFiltersActive &&
         (agentsData.total ?? 0) === 0 &&
-        this.previousAgentCount === 0
+        agentsData.items.length === 0
       ) {
         this.showOnboardingDialog = true;
         this.hasAutoOpenedOnboarding = true;
@@ -1867,6 +1930,15 @@ export class AgentsView extends LitElement {
       this.previousAgentIds = currentAgentIds;
     } catch (error) {
       if (generation !== this.agentsLoadGeneration) return;
+      if (error instanceof ApiError && [401, 403].includes(error.status)) {
+        received = true;
+        this.agents = null;
+        this.showingAgentSnapshot = false;
+        this.exitingCanvasItems.clear();
+        void (scope ?? getConsoleSnapshotScope()).then((identity) =>
+          removeConsoleSnapshots(identity, AGENT_SNAPSHOT_PREFIX)
+        );
+      }
       console.error('Failed to load managed agents or gateway summary:', error);
       this.error =
         error instanceof Error
@@ -2916,7 +2988,9 @@ export class AgentsView extends LitElement {
     if (!confirmed) return;
     this.actionAgentId = agent.id;
     try {
+      const scope = getConsoleSnapshotScope(['view_agents']);
       await removeAccountAgent(agent.id, { detachSubscriptions: true });
+      removeConsoleSnapshots(await scope, AGENT_SNAPSHOT_PREFIX);
       await this.loadAgents();
     } catch (error) {
       console.error('Failed to remove managed agent:', error);
@@ -2935,7 +3009,9 @@ export class AgentsView extends LitElement {
   ): Promise<void> {
     this.actionAgentId = agent.id;
     try {
+      const scope = getConsoleSnapshotScope(['view_agents']);
       await updateAccountAgent(agent.id, payload);
+      removeConsoleSnapshots(await scope, AGENT_SNAPSHOT_PREFIX);
       await this.loadAgents();
     } catch (error) {
       console.error('Failed to update managed agent:', error);
@@ -3371,7 +3447,8 @@ export class AgentsView extends LitElement {
       }));
     if (!confirmed) return;
 
-    await this.selection.run(
+    const scope = getConsoleSnapshotScope(['view_agents']);
+    const result = await this.selection.run(
       actionId,
       rows.map((row) => ({ id: row.id, name: row.name })),
       (item) =>
@@ -3382,6 +3459,8 @@ export class AgentsView extends LitElement {
         }),
       { verb: wording.verb, verbPast: wording.verbPast, noun: 'agent' }
     );
+    if (result.succeeded.length)
+      removeConsoleSnapshots(await scope, AGENT_SNAPSHOT_PREFIX);
     await this.loadAgents();
   }
 
@@ -3396,7 +3475,7 @@ export class AgentsView extends LitElement {
   ): ResourceAction[] {
     const isFlow =
       'flow_status' in item || ('name' in item && !('display_name' in item));
-    if (isFlow) {
+    if (isFlow || this.showingAgentSnapshot) {
       return [];
     }
 
@@ -3530,6 +3609,7 @@ export class AgentsView extends LitElement {
     agent: ManagedAgentSummary | null,
     sourceContext: string
   ) {
+    if (this.showingAgentSnapshot) return nothing;
     const controlState = agent ? getAgentControlState(agent) : null;
     if (!agent || !controlState?.visible) {
       return null;
@@ -3703,7 +3783,12 @@ export class AgentsView extends LitElement {
 
   /** Fetches the next page of agents with the same filters and appends it. */
   private loadMoreAgents = async (): Promise<void> => {
-    if (!this.agents || !this.lastAgentListParams || this.loadingMoreAgents) {
+    if (
+      this.showingAgentSnapshot ||
+      !this.agents ||
+      !this.lastAgentListParams ||
+      this.loadingMoreAgents
+    ) {
       return;
     }
     const generation = this.agentsLoadGeneration;
@@ -3726,7 +3811,6 @@ export class AgentsView extends LitElement {
           ...page.items.filter((item) => !seen.has(item.id)),
         ],
       };
-      this.previousAgentCount = this.agents.items.length;
       this.initializeNodePositions(false);
     } catch (error) {
       showToast(
@@ -3741,7 +3825,8 @@ export class AgentsView extends LitElement {
   };
 
   private renderLoadMore() {
-    if (!this.hasMoreAgents || !this.agents) return nothing;
+    if (this.showingAgentSnapshot || !this.hasMoreAgents || !this.agents)
+      return nothing;
     return html`<div class="load-more">
       <sl-button
         size="small"
@@ -3860,7 +3945,10 @@ export class AgentsView extends LitElement {
           ? subscriptionEstimate(agent.estimated_cost, agent.subscription_usage)
           : (this.subscriptionEstimates.get(agent.id) ?? null),
         withoutSubscriptionsStale:
-          this.loading || !!this.error || !this.hasSubscriptionEstimate(agent),
+          this.showingAgentSnapshot ||
+          this.loading ||
+          !!this.error ||
+          !this.hasSubscriptionEstimate(agent),
         lastSeen: live?.lastActivityAt || agent.last_seen_at || null,
         source: agent,
       };
@@ -4094,14 +4182,18 @@ export class AgentsView extends LitElement {
   private renderListView() {
     const rows = this.selectionRows;
 
-    if (rows.length === 0) {
+    const pending = this.loading && !this.agents;
+    if (rows.length === 0 && !pending) {
       return html` <div class="list-bounds">${this.renderEmptyState()}</div> `;
     }
 
     return html`
       <div class="list-bounds">
         <sl-card class="table-card">
+          ${pending ? html`<span role="status" class="visually-hidden">Loading agents…</span>` : nothing}
           <data-table
+            .loading=${pending}
+            skeleton-rows="8"
             .table=${this.agentTable}
             .rows=${rows}
             .selection=${this.selection}
@@ -5161,7 +5253,7 @@ export class AgentsView extends LitElement {
         <div class="content-bounds ${this.pageBoxClass}">
           <view-header
             headerText="Agents"
-            description=${this.agents?.items.length ? '' : 'Agents connected to Preloop: their gateway credentials, MCP access, and live status. Onboard agents you already run with the CLI, or deploy new ones.'}
+            description=${!this.agents || this.agents.items.length ? '' : 'Agents connected to Preloop: their gateway credentials, MCP access, and live status. Onboard agents you already run with the CLI, or deploy new ones.'}
             width="extra-wide"
           >
             <div
@@ -5294,6 +5386,17 @@ export class AgentsView extends LitElement {
             }
             ${this.renderBulkBar()}
           </list-toolbar>
+          ${
+            this.showingAgentSnapshot
+              ? html`<p role="status">
+                  ${
+                    this.error
+                      ? 'Showing saved agents. Refresh failed.'
+                      : 'Showing saved agents while refreshing.'
+                  }
+                </p>`
+              : nothing
+          }
           ${
             this.error
               ? html`<sl-alert open variant="danger" class="mx-6 mb-4"
