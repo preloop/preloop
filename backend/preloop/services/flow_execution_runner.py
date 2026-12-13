@@ -314,11 +314,47 @@ async def resume_existing_execution(
         orchestrator.execution_log, "runtime_attempt_id", None
     )
     orchestrator._is_recovered = True
+    from preloop.services.trusted_publisher import PublicationError
+
+    saved_result = getattr(orchestrator.execution_log, "result", None)
+
+    async def block_recovery(message: str) -> None:
+        """Settle an unrecoverable run once so the reaper stops retrying."""
+        if orchestrator.flow is None:
+            orchestrator.flow = crud_flow.get(
+                orchestrator.db, id=orchestrator.execution_log.flow_id
+            )
+        await orchestrator._update_execution_log(
+            status="FAILED",
+            error_message=message,
+            failure_category="verification_blocked",
+            end_time=datetime.now(timezone.utc),
+        )
+        await orchestrator.settle_commit_status(
+            "FAILED", error_message=message, result=saved_result
+        )
+        await orchestrator._notify_terminal(
+            status="FAILED",
+            result=saved_result,
+        )
+        orchestrator._sync_runtime_session(ended_at=datetime.now(timezone.utc))
+        orchestrator._revoke_execution_runtime_tokens()
+
     saved = getattr(orchestrator.execution_log, "monitor_config", None)
-    if isinstance(saved, dict):
+    if saved is not None:
         from preloop.services.execution_monitor_config import restore_monitor_config
 
-        restore_monitor_config(orchestrator, saved)
+        if not isinstance(saved, dict) or saved.get("version") != 1:
+            await block_recovery("Unsupported execution monitor configuration")
+            return
+        try:
+            restore_monitor_config(orchestrator, saved)
+        except PublicationError as exc:
+            await block_recovery(str(exc))
+            return
+        except (KeyError, TypeError, ValueError):
+            await block_recovery("Invalid execution monitor configuration")
+            return
     else:
         orchestrator._get_flow_details()
 
@@ -333,10 +369,8 @@ async def resume_existing_execution(
     orchestrator._read_only_review_execution = orchestrator._read_only_review_mode()
 
     from preloop.services.isolated_publication import isolated_publication_enabled
-    from preloop.services.trusted_publisher import PublicationError
 
     orchestrator._isolated_publication_policy = None
-    saved_result = getattr(orchestrator.execution_log, "result", None)
     protected_private = isinstance(saved_result, dict) and isinstance(
         saved_result.get("_private_publication"), dict
     )
@@ -387,21 +421,7 @@ async def resume_existing_execution(
                     )
                 )
         except PublicationError as exc:
-            await orchestrator._update_execution_log(
-                status="FAILED",
-                error_message=str(exc),
-                failure_category="verification_blocked",
-                end_time=datetime.now(timezone.utc),
-            )
-            await orchestrator.settle_commit_status(
-                "FAILED", error_message=str(exc), result=saved_result
-            )
-            await orchestrator._notify_terminal(
-                status="FAILED",
-                result=saved_result,
-            )
-            orchestrator._sync_runtime_session(ended_at=datetime.now(timezone.utc))
-            orchestrator._revoke_execution_runtime_tokens()
+            await block_recovery(str(exc))
             return
 
     # Matrix-aware: _get_flow_details() above resolved any per-cell agent_type

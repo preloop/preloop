@@ -92,6 +92,8 @@ chatWorker:
 # execute_flow / resume_flow_execution to JetStream instead of asyncio.create_task.
 flowExecution:
   workerEnabled: false
+  # First upgrade from 120s requires an idle old pool and paused execute/resume
+  # consumers until legacy workers exit. Their 30s heartbeat exceeds this window.
   claimStaleSeconds: 20
   # Periodic re-dispatch of stale/unclaimed actives (deploy handoff). One
   # replica runs the pass per interval: it is held under a database lease.

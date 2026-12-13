@@ -1425,8 +1425,13 @@ async def test_hosted_finish_persists_trusted_receipt_for_resume(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("blocked", ["verification", "approval", None])
 async def test_hosted_partial_finish_persists_receipt_for_resume(
-    tmp_path: Path, db_session: Session, test_user: models.User, tracker: Any
+    tmp_path: Path,
+    db_session: Session,
+    test_user: models.User,
+    tracker: Any,
+    blocked: str | None,
 ) -> None:
     from preloop.services.isolated_publication import prepare_isolated_publication
     from tests.services.test_multi_repo_publication import (
@@ -1445,7 +1450,9 @@ async def test_hosted_partial_finish_persists_receipt_for_resume(
     tracker.id = "tracker"
     _, fw_head, fw_bundle = _init_repo(tmp_path, "firmware", "fw")
     _, app_head, app_bundle = _init_repo(tmp_path, "app", "app")
-    flow, execution = _hosted_flow(db_session, test_user, approval=False)
+    flow, execution = _hosted_flow(
+        db_session, test_user, approval=blocked == "approval"
+    )
     targets = (
         IsolatedPublicationTarget(
             tracker_id="tracker",
@@ -1488,6 +1495,9 @@ async def test_hosted_partial_finish_persists_receipt_for_resume(
     async def fake_verify(
         _executor: Any, _policy: Any, bundle: bytes
     ) -> SimpleNamespace:
+        assert execution.external_effect_claimed_at is None
+        if blocked == "verification":
+            raise PublicationError("verification refused")
         digest = hashlib.sha256(bundle).hexdigest()
         head = {
             hashlib.sha256(fw_bundle).hexdigest(): fw_head,
@@ -1497,8 +1507,13 @@ async def test_hosted_partial_finish_persists_receipt_for_resume(
             verification=VerifiedPublication(str(execution.id), head, digest)
         )
 
+    attempted: list[str] = []
+
     async def fake_publish(**kwargs: Any) -> dict[str, Any]:
+        assert blocked is None
+        assert execution.external_effect_claimed_at is not None
         binding = kwargs["binding"]
+        attempted.append(binding.repository_url)
         if binding.repository_url == APP:
             raise PublicationError("provider unavailable")
         lease = await kwargs["acquire_lease"]()
@@ -1569,6 +1584,14 @@ async def test_hosted_partial_finish_persists_receipt_for_resume(
         await orchestrator._finish_isolated_publication(agent_result)
         await _persist_finished_result(orchestrator, agent_result)
 
+    db_session.refresh(execution)
+    if blocked:
+        assert not attempted
+        assert agent_result["status"] == "FAILED"
+        assert execution.external_effect_claimed_at is None
+        return
+    assert attempted == [FIRMWARE, APP]
+    assert execution.external_effect_claimed_at is not None
     persisted = orchestrator.execution_log.result
     receipt = persisted["trusted_publication"]
     assert agent_result["status"] == "FAILED"

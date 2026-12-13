@@ -12277,6 +12277,7 @@ class FlowExecutionOrchestrator:
         from preloop.services.isolated_publication import finish_isolated_publication
         from preloop.services.multi_repo_publication import (
             IncompleteMultiRepoPublicationError,
+            finish_multi_repo_isolated_publication,
             is_multi_repo_policy,
         )
         from preloop.services.publication_credentials import revoke_repository_lease
@@ -12350,14 +12351,14 @@ class FlowExecutionOrchestrator:
                                 executor, target_policy, bundle
                             )
 
-                        publication = await finish_isolated_publication(
-                            self.db,
-                            policy,
-                            agent_result,
-                            self._evidence_archive,
-                            None,
+                        publication = await finish_multi_repo_isolated_publication(
+                            db=self.db,
+                            policy=policy,
+                            agent_result=agent_result,
+                            archive=self._evidence_archive,
                             verify=verify,
-                            flow=claim_publication(),
+                            flow=self.flow,
+                            claim_publication=claim_publication,
                         )
                     else:
                         verified = await verify_hosted_publication(
