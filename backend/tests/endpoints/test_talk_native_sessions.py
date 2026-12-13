@@ -245,7 +245,7 @@ def test_resume_cancels_only_pending_notes(
     assert [note.status for note in notes] == ["cancelled", "delivered"]
 
 
-@pytest.mark.parametrize("kind", ["claude_code", "codex", "opencode"])
+@pytest.mark.parametrize("kind", ["claude_code", "codex", "opencode", "custom"])
 def test_new_command_binds_hook_session_among_other_live_sessions(
     client: TestClient,
     db_session: Session,
@@ -258,6 +258,9 @@ def test_new_command_binds_hook_session_among_other_live_sessions(
     from preloop.schemas.agent_control import AgentControlInboundEnvelope
 
     agent, unrelated = native_session(client, db_session, test_user, kind)
+    if kind == "custom":
+        agent.agent_kind = "codex"
+        db_session.commit()
     with patch.object(
         agent_control.agent_control_manager,
         "send_to_agent",
@@ -300,6 +303,7 @@ def test_new_command_binds_hook_session_among_other_live_sessions(
     context = SimpleNamespace(
         account_id=test_user.account_id,
         managed_agent_id=agent.id,
+        agent_kind=agent.agent_kind,
         managed_agent_session_source_type=kind,
         managed_agent_session_source_id=agent.session_source_id,
     )
@@ -998,13 +1002,19 @@ def report_daemon(
 
 
 @pytest.mark.parametrize("turn", ["working", "your_turn", "waiting_for_approval"])
+@pytest.mark.parametrize("source", ["codex", "custom"])
 def test_codex_daemon_thread_is_live_without_becoming_sdk_owned(
-    client: TestClient, db_session: Session, test_user: models.User, turn: str
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    turn: str,
+    source: str,
 ) -> None:
     native = str(uuid4())
     agent, session = native_session(
-        client, db_session, test_user, "codex", external_session_id=native
+        client, db_session, test_user, source, external_session_id=native
     )
+    agent.agent_kind = "codex"
     session.control_owned = False
     session.turn_state = turn
     agent.control_session_mode = None
@@ -1039,13 +1049,15 @@ def test_codex_daemon_thread_is_live_without_becoming_sdk_owned(
     assert session.control_owned is False
 
 
+@pytest.mark.parametrize("source", ["codex", "custom"])
 def test_daemon_route_requires_current_explicit_live_reachability(
-    client: TestClient, db_session: Session, test_user: models.User
+    client: TestClient, db_session: Session, test_user: models.User, source: str
 ) -> None:
     native = str(uuid4())
     agent, session = native_session(
-        client, db_session, test_user, "codex", external_session_id=native
+        client, db_session, test_user, source, external_session_id=native
     )
+    agent.agent_kind = "codex"
     session.control_owned = False
     agent.control_reachable_session_ids = [native]
     db_session.commit()
@@ -1208,3 +1220,24 @@ def test_daemon_preserves_explicit_notes_and_keeps_native_ids_private(
         db_session, account_id=test_user.account_id, command_id=note_id
     )
     assert note.status == "pending"
+
+
+@pytest.mark.parametrize("source_id", ["other-host:thread", "example-host"])
+def test_custom_codex_rejects_unbound_thread(
+    client: TestClient, db_session: Session, test_user: models.User, source_id: str
+) -> None:
+    """A matching principal alone must never turn another thread into a prompt."""
+    agent, session = native_session(client, db_session, test_user, "custom")
+    agent.agent_kind = "codex"
+    session.session_source_id = source_id
+    db_session.commit()
+    with patch(
+        "preloop.api.endpoints.agent_control.agent_control_manager.send_to_agent",
+        new_callable=AsyncMock,
+    ) as send:
+        response = client.post(
+            f"/api/v1/agents/{agent.id}/control/prompts",
+            json={"message": "Continue", "target_session_id": str(session.id)},
+        )
+    assert response.status_code == 409, response.text
+    send.assert_not_awaited()

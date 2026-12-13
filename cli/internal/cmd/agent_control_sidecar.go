@@ -103,7 +103,8 @@ type agentControlSidecarServiceEnv struct {
 	LogPath string
 	// Home pins HOME to the enabling user's home, so the job reads the same
 	// control config and socket the enabling shell does (#1531).
-	Home string
+	Home      string
+	CodexHome string
 }
 
 // npm and the plugin use env node, so Node must be on this process's PATH.
@@ -253,7 +254,12 @@ func agentControlSidecarServicePath(spec agentControlSidecarSpec, shellPath stri
 
 func agentControlSidecarServiceEnvFor(spec agentControlSidecarSpec) agentControlSidecarServiceEnv {
 	home, _ := os.UserHomeDir()
+	var codexHome string
+	if spec.Command == "codex" {
+		codexHome = strings.TrimSpace(os.Getenv("CODEX_HOME"))
+	}
 	return agentControlSidecarServiceEnv{
+		CodexHome:   codexHome,
 		PluginEntry: servicePluginEntry(spec),
 		Path:        agentControlSidecarServicePath(spec, os.Getenv("PATH")),
 		LogPath:     spec.logPath(),
@@ -264,8 +270,11 @@ func agentControlSidecarServiceEnvFor(spec agentControlSidecarSpec) agentControl
 func renderAgentControlSidecarLaunchd(spec agentControlSidecarSpec, bin string, env agentControlSidecarServiceEnv) string {
 	escaped := xmlEscapeAttr(bin)
 	var extra strings.Builder
-	if env.Path != "" || env.Home != "" || env.PluginEntry != "" {
+	if env.CodexHome != "" || env.Path != "" || env.Home != "" || env.PluginEntry != "" {
 		extra.WriteString("  <key>EnvironmentVariables</key>\n  <dict>")
+		if env.CodexHome != "" {
+			fmt.Fprintf(&extra, "<key>CODEX_HOME</key><string>%s</string>", xmlEscapeAttr(env.CodexHome))
+		}
 		if env.Home != "" {
 			fmt.Fprintf(&extra, "<key>HOME</key><string>%s</string>", xmlEscapeAttr(env.Home))
 		}
@@ -307,6 +316,9 @@ func renderAgentControlSidecarSystemd(spec agentControlSidecarSpec, bin string, 
 	var extra strings.Builder
 	if env.PluginEntry != "" {
 		fmt.Fprintf(&extra, "Environment=%s\n", systemdQuote(sidecarEntryEnv+"="+env.PluginEntry))
+	}
+	if env.CodexHome != "" {
+		fmt.Fprintf(&extra, "Environment=%s\n", systemdQuote("CODEX_HOME="+env.CodexHome))
 	}
 	if env.Home != "" {
 		fmt.Fprintf(&extra, "Environment=%s\n", systemdQuote("HOME="+env.Home))

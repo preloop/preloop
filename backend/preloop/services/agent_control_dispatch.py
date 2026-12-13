@@ -472,7 +472,7 @@ def create_command_history_session(
             runtime_session_id=str(agent.runtime_session_id),
         )
 
-    if agent.session_source_type in {"claude_code", "codex"} and not shared:
+    if control_runtime(agent) in {"claude_code", "codex"} and not shared:
         # The harness start hook creates the canonical conversation row.
         return None
     if agent.session_source_type == "opencode" and not shared:
@@ -766,7 +766,7 @@ async def dispatch_operator_message(
         payload=payload,
     )
     if start_new_session and (
-        managed_agent.session_source_type in {"claude_code", "codex"}
+        control_runtime(managed_agent) in {"claude_code", "codex"}
         or history_session_id is None
     ):
         # A new conversation never runs in the agent's current session; the
@@ -897,7 +897,7 @@ class SessionControlMode:
                     or "The runner resumes this session when it reconnects",
                 )
             if (
-                session.session_source_type in {"claude_code", "codex"}
+                native_control_session(self.agent, session)
                 and self.herdr_target is None
                 and (
                     session.ended_at is not None
@@ -915,7 +915,7 @@ class SessionControlMode:
         if (
             self.reason_code in {"turn_in_progress", "terminal_session", "not_managed"}
             or (
-                session.session_source_type not in {"claude_code", "codex"}
+                not native_control_session(self.agent, session)
                 and self.reason_code != "session_ended"
             )
         ) and getattr(session, "control_owned", None) is not True:
@@ -991,11 +991,33 @@ def resume_command(session: Any) -> Optional[str]:
     return f"cd {shlex.quote(directory)} && {harness} {shlex.quote(native)}"
 
 
-def native_session_id(session: Any) -> Optional[str]:
+def control_runtime(agent: Any) -> str:
+    """Resolve the control protocol without changing the registered principal."""
+    source = getattr(agent, "session_source_type", "")
+    if source == "custom" and getattr(agent, "agent_kind", None) == "codex":
+        return "codex"
+    return source
+
+
+def native_control_session(agent: Any, session: Any) -> bool:
+    """Recognize native sessions, including an explicitly registered Codex."""
+    return session.session_source_type in {"claude_code", "codex"} or (
+        session.session_source_type == "custom"
+        and control_runtime(agent) == "codex"
+        and agent.session_source_type == "custom"
+    )
+
+
+def native_session_id(session: Any, agent: Any = None) -> Optional[str]:
     """Return the harness identity without the durable principal prefix."""
     source = str(session.session_source_id or "")
     if session.session_reference == COMMAND_HISTORY_SESSION_REFERENCE:
         return None
+    if session.session_source_type == "custom" and native_control_session(
+        agent, session
+    ):
+        prefix = f"{agent.session_source_id}:"
+        return (source[len(prefix) :] or None) if source.startswith(prefix) else None
     if session.session_source_type in {"claude_code", "codex"}:
         from preloop.services.agent_session_headers import harness_resume_id
 
@@ -1020,12 +1042,12 @@ def live_codex_daemon_thread(
     from preloop.services.talk_capabilities import sidecar_features
 
     if (
-        session.session_source_type != "codex"
+        session.session_source_type != getattr(agent, "session_source_type", None)
         or session.ended_at is not None
         or getattr(session, "control_owned", None) is True
         or (getattr(session, "terminal_location", None) or {}).get("multiplexer")
         == "herdr"
-        or getattr(agent, "session_source_type", None) != "codex"
+        or control_runtime(agent) != "codex"
         or getattr(agent, "control_session_mode", None) == "local"
         or not getattr(agent, "control_connection_id", None)
         or not getattr(agent, "runtime_session_id", None)
@@ -1033,7 +1055,7 @@ def live_codex_daemon_thread(
         or not control_heartbeat_is_fresh(agent.control_last_heartbeat_at, now=now)
     ):
         return None
-    native = native_session_id(session)
+    native = native_session_id(session, agent)
     reachable = agent.control_reachable_session_ids
     if not native or not isinstance(reachable, list) or native not in reachable:
         return None
@@ -1056,7 +1078,7 @@ def sidecar_owns_live_session(db: Session, agent: Any, session: Any) -> bool:
         or not isinstance(reachable, list)
     ):
         return False
-    native = native_session_id(session)
+    native = native_session_id(session, agent)
     if not native or native not in reachable:
         return False
     if getattr(session, "control_owned", None) is True:
@@ -1087,11 +1109,11 @@ def session_reachable_by_control(agent: Any, session: Any) -> bool:
         and getattr(session, "ended_at", None) is None
     ):
         return False
-    if session.session_source_type in {"claude_code", "codex"} and (
+    if native_control_session(agent, session) and (
         getattr(session, "control_owned", False) is True
         or getattr(session, "ended_at", None) is not None
     ):
-        return native_session_id(session) is not None
+        return native_session_id(session, agent) is not None
     reachable = getattr(agent, "control_reachable_session_ids", None)
     if reachable is None:
         # The plugin predates the list; keep the earlier behaviour.
@@ -1107,9 +1129,8 @@ def session_reachable_by_control(agent: Any, session: Any) -> bool:
         return True
     if _is_command_history_session(agent, session):
         return True
-    return bool(native_session_id(session)) and native_session_id(session) in set(
-        str(item) for item in reachable
-    )
+    native = native_session_id(session, agent)
+    return bool(native) and native in {str(item) for item in reachable}
 
 
 def session_managed_agent(db: Session, *, account_id: str, session: Any) -> Any:
@@ -1255,16 +1276,16 @@ def resolve_session_control_mode(
 
     if is_ended_subagent(session):
         return SessionControlMode("note", "session_ended", ENDED_SUBAGENT_REASON)
-    if session.ended_at is not None and session.session_source_type not in {
-        "claude_code",
-        "codex",
-    }:
+    if (
+        session.session_source_type == RUNNER_SESSION_SOURCE_TYPE
+        and session.ended_at is None
+    ):
+        return _runner_session_control_mode(db, account_id=account_id, session=session)
+    agent = session_managed_agent(db, account_id=account_id, session=session)
+    if session.ended_at is not None and not native_control_session(agent, session):
         return SessionControlMode(
             "note", "session_ended", "the session has ended; nothing can be sent"
         )
-    if session.session_source_type == RUNNER_SESSION_SOURCE_TYPE:
-        return _runner_session_control_mode(db, account_id=account_id, session=session)
-    agent = session_managed_agent(db, account_id=account_id, session=session)
     location = getattr(session, "terminal_location", None) or {}
     live_owner = sidecar_owns_live_session(db, agent, session)
     owned = live_owner or getattr(session, "control_owned", None)
@@ -1287,10 +1308,7 @@ def resolve_session_control_mode(
             "command", None, None, agent, daemon_thread_id=daemon_thread
         )
     ownership_unavailable = None
-    if (
-        session.session_source_type in {"claude_code", "codex"}
-        and session.ended_at is None
-    ):
+    if native_control_session(agent, session) and session.ended_at is None:
         if owned is False:
             ownership_unavailable = SessionControlMode(
                 "note", TERMINAL_SESSION_REASON_CODE, TERMINAL_SESSION_REASON, agent
@@ -1327,7 +1345,7 @@ def resolve_session_control_mode(
     if ownership_unavailable is not None and location.get("multiplexer") != "herdr":
         return ownership_unavailable
     if agent is None:
-        if session.session_source_type in {"claude_code", "codex"}:
+        if native_control_session(agent, session):
             return SessionControlMode(
                 "note",
                 "session_unavailable",
@@ -1341,7 +1359,7 @@ def resolve_session_control_mode(
             "model call",
         )
     if (
-        session.session_source_type in {"claude_code", "codex"}
+        native_control_session(agent, session)
         and session.ended_at is None
         and owned is not True
         and getattr(session, "turn_state", None) in {"working", "waiting_for_approval"}
@@ -1403,7 +1421,7 @@ def resolve_session_control_mode(
         )
     elif (
         not live_owner
-        and session.session_source_type in {"claude_code", "codex"}
+        and native_control_session(agent, session)
         and not getattr(session, "start_directory", None)
     ):
         unavailable = SessionControlMode(
@@ -1414,7 +1432,7 @@ def resolve_session_control_mode(
         )
     else:
         if (
-            session.session_source_type in {"claude_code", "codex"}
+            native_control_session(agent, session)
             and owned is True
             and not live_owner
             and getattr(session, "turn_state", None)
