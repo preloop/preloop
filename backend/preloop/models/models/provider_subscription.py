@@ -162,6 +162,8 @@ class ProviderSubscriptionLogin(Base):
         JSONB(none_as_null=True)
     )
     identity_failures: Mapped[int] = mapped_column(Integer(), server_default="0")
+    #: Bounded code for why the last lookup did not resolve; never a token or body.
+    identity_failure_reason: Mapped[str | None] = mapped_column(String(32))
     secret_version: Mapped[int] = mapped_column(Integer(), server_default="1")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

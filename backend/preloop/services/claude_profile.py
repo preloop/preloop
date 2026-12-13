@@ -31,8 +31,45 @@ class SeatProfile:
     plan_label: str | None = None
 
 
+#: Plan names for the observed ``organization.organization_type`` values. A Team
+#: or Enterprise profile carries no ``plan_display_name``; the type names the
+#: plan instead.
+ORGANIZATION_PLANS = {
+    "claude_team": "Team",
+    "claude_enterprise": "Enterprise",
+    "claude_max": "Max",
+    "claude_pro": "Pro",
+}
+
+#: Display names the profile has been observed to report directly.
+DISPLAY_PLANS = frozenset({"Ultra"})
+
+
 class SeatTokenRejectedError(Exception):
     """Anthropic did not accept the seat token, or it named no organization."""
+
+
+def _plan_label(account: dict[str, Any], organization: dict[str, Any]) -> str | None:
+    """Name the plan from the profile's organization, then its account flags.
+
+    Args:
+        account: The profile's ``account`` object.
+        organization: The profile's ``organization`` object.
+
+    Returns:
+        A known plan name, or None when the profile names no plan we recognize.
+    """
+    display = organization.get("plan_display_name")
+    if display in DISPLAY_PLANS:
+        return str(display)
+    plan = ORGANIZATION_PLANS.get(str(organization.get("organization_type") or ""))
+    if plan:
+        return plan
+    if account.get("has_claude_max") is True:
+        return "Max"
+    if account.get("has_claude_pro") is True:
+        return "Pro"
+    return None
 
 
 def parse_profile(payload: Any) -> SeatProfile:
@@ -64,9 +101,7 @@ def parse_profile(payload: Any) -> SeatProfile:
         account_uuid=account_uuid,
         email=email.strip().lower() if isinstance(email, str) else "",
         organization_uuid=org_uuid.strip().lower(),
-        plan_label="Ultra"
-        if organization.get("plan_display_name") == "Ultra"
-        else None,
+        plan_label=_plan_label(account, organization),
     )
 
 
